@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Thornwood Watch: the Bandit Trail ambush is still there, now with a clear rule: one Stealth check for each crossing, and a passed check lets you spot the bandits first and slip past or strike before they do; ringing all three tower bells again warns you where they wait, and the East Tower bell can now be freed and rung once its thorns are gone. Commander Elen now advises ringing the bells and searching the Wolf's Den before taking the trail, and once you have seen the bandits' stronghold you can ask her for help: she sends Ranger Marcus, and Ranger Gareth if you rescued him, to fight beside you there, and Gareth may stay with you afterwards if you win him over. These changes reach new games and a Reset of the module (#2146).
 - At the start of a fight, the check that reviews the opening scene now follows the house rule: a party member, companion or other person at 0 HP is unconscious and stable, only a monster at 0 HP is dead, and nobody at 0 HP is targeted (#2147).
+- When a fight begins and the game offers your declared first action back to you, answering with your own words (such as "Send it as is.") no longer loses that action: the combat narrator now sees what was offered (#2147).
 
 ## [1.2.13] - 2026-11-29
 

@@ -803,6 +803,9 @@ def take_opening_action(encounter_path, timeout_seconds=5.0):
         if exchanges and exchanges[-1].get("dmRequest"):
             return None
         encounter["openingActionOffered"] = True
+        # #2147: the player's answer to this offer is not in yet; the claim
+        # that records it keeps the offered text beside a typed answer.
+        encounter["openingActionAnswered"] = False
         try:
             _write_object(encounter_path, encounter, "opening action offer")
         except CombatTransactionError as exc:
@@ -866,7 +869,17 @@ def claim_turn(
             )
         initial_input = _player_text(player_input)
         if initial_input:
-            pending["playerExchanges"] = [{"playerInput": initial_input}]
+            first_exchange = {"playerInput": initial_input}
+            # #2147: the first answer after the declared action was offered
+            # back (take_opening_action). A typed answer other than the offer
+            # keeps the offered text, so T096 reads the answer against it. A
+            # save from before the flag (no key) never adds it.
+            if encounter.get("openingActionAnswered") is False:
+                encounter["openingActionAnswered"] = True
+                offered = _player_text(encounter.get("openingAction"))
+                if offered and offered != initial_input:
+                    first_exchange["offeredAction"] = offered
+            pending["playerExchanges"] = [first_exchange]
         state.pop("pauseReason", None)
         if state.get("pipelineMode") == "agentic":
             ensure_agentic_roll_reserve(encounter, actor_ids)

@@ -1265,6 +1265,11 @@ def _composed_player_input(pending, fallback):
         if player_text:
             if not lines:
                 label = "Original player action"
+                # #2147: the declared action the game offered back, when the
+                # player answered the offer with typed words (claim_turn).
+                offered_text = str(exchange.get("offeredAction") or "").strip()
+                if offered_text:
+                    lines.append("Declared action offered back to the player: %s" % offered_text)
             elif not live_seen:
                 label = "Player action"
             else:
