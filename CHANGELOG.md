@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.11] - 2026-11-29
+
 - The README now opens with what the game is: a never-ending adventure with an AI dungeon master that plays by the rules, on the Firelight Engine, so the story is told accurately and carries on from module to module. It also has a section on playing locally with the Firelight DM model in LM Studio (#2137, #2138).
 - In combat, a hit the DM rules without a dice score now shows its damage line ("Longbow damage on the bandit: 9, as ruled."), and the level-up summary shows spell slots as current/max ("Spell slots 1: 0/2."); a Stealth check you pass just before the DM starts a fight now leaves the monsters surprised, unless the DM says otherwise (#2127).
 - When every main quest of an adventure is closed, the journal now says so under Current Objectives: "<adventure> is complete. Every main quest is closed." (#2127).
