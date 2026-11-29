@@ -1,15 +1,19 @@
 # NeverEndingQuest
 
-NeverEndingQuest is a rules-based tabletop game run by an AI dungeon master. It is built on the
-[Firelight Engine](https://github.com/MoonlightByte/firelight), a compiled rules engine by Eternal Tavern.
-The engine decides the rules: dice, totals, hit points, inventory, conditions, spell slots and the clock,
-by the SRD 5.2.1 rules for 5th edition play. The language model tells the story and declares what happens.
-On everything the engine covers, the model never decides a rule: when it gets one wrong, the engine
-refuses and the model tries again.
+NeverEndingQuest is a never-ending adventure. You make a character, step into a world, and an AI dungeon
+master tells your story. Talk to it as you would to a person running a game: ask where you can go, bargain
+with an innkeeper, pick a fight or talk your way out of one. When one adventure ends, the next begins, with
+your party, your gear and your history kept.
 
-Your adventures carry on from one module to the next, with your party, your gear and your history kept.
-That is the never-ending quest. Play with a hosted model (OpenAI or Gemini), or on your own graphics card
-with [Firelight DM](#play-locally-firelight-dm), the local model made for the engine.
+What makes the story hold up is that it plays by the rules. The game is built on the
+[Firelight Engine](https://github.com/MoonlightByte/firelight), a compiled rules engine by Eternal Tavern.
+The dungeon master tells the story; the engine keeps it accurate: dice, totals, hit points, inventory,
+conditions, spell slots and the clock, by the SRD 5.2.1 rules for 5th edition play. On everything the
+engine covers, the model never decides a rule: when it gets one wrong, the engine refuses and the model
+tries again. So a hit is a hit, your gold is your gold, and what happened yesterday still happened today.
+
+Play with a hosted model (OpenAI or Gemini), or on your own graphics card with
+[Firelight DM](#play-locally-firelight-dm), the local model made for the engine.
 
 ## Windows: download the app
 
@@ -340,8 +344,8 @@ be entered again after a restart. Existing keys in the local, gitignored
 ## Key Features
 
 ### Core Game Systems
-- **Firelight Engine** - SRD 5.2.1 mechanics decided by a compiled rules engine, not the language model (see [The Rules Engine](#the-rules-engine))
 - **AI Dungeon Master** - Storytelling that adapts to your actions, by the model you choose (OpenAI, Gemini or local)
+- **Firelight Engine** - SRD 5.2.1 mechanics decided by a compiled rules engine, not the language model (see [The Rules Engine](#the-rules-engine))
 - **Turn-Based Combat** - Initiative tracking, with damage, saves, conditions and XP applied by the engine
 - **Character Progression** - Full leveling system from 1-20 with all class features
 - **Party Management** - Recruit NPCs, manage equipment, track relationships
@@ -1653,6 +1657,6 @@ This is the first iteration of the compression system designed to reduce API cos
 ---
 
 **Created by MoonlightByte**
-*A rules-based adventure that never ends, on the Firelight Engine*
+*A never-ending adventure that plays by the rules, on the Firelight Engine*
 
 For support, bug reports, or contributions, visit our [GitHub repository](https://github.com/MoonlightByte/NeverEndingQuest).
