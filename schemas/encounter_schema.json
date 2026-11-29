@@ -245,10 +245,21 @@
                       "stat": {"type": "string"},
                       "value": {"type": "integer"},
                       "die": {"type": "string", "pattern": "^[1-4]d(4|6|8|10|12)$"},
+                      "set": {
+                        "type": "object",
+                        "properties": {
+                          "base": {"type": "integer", "minimum": 0, "maximum": 30},
+                          "plusAbility": {"type": ["string", "null"], "enum": ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma", null]}
+                        },
+                        "required": ["base"],
+                        "additionalProperties": false
+                      },
+                      "atLeast": {"type": "integer", "minimum": 1, "maximum": 30},
                       "affectsMax": {"type": "boolean"}
                     },
                     "required": ["stat"],
-                    "oneOf": [{"required": ["value"]}, {"required": ["die"]}]
+                    "oneOf": [{"required": ["value"]}, {"required": ["die"]}, {"required": ["set"]},
+                              {"required": ["atLeast"]}]
                   }
                 },
                 "created": {"type": "object"},
