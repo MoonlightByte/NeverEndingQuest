@@ -12,11 +12,11 @@ The path to the keep is plagued by an unnatural darkness because the forest's an
 
 **The Clever Solution: The Ritual in the Book**
 
-Two specters and a will-o'-wisp haunt the circle, so expect a fight before the ritual can begin. To restore the ward, players must follow the instructions in the ritual book found at the site.
+A specter and a will-o'-wisp haunt the circle, so expect a fight before the ritual can begin. To restore the ward, players must follow the instructions in the ritual book found at the site.
 
 - **Item-Based Interaction**: The ritual needs a ward stone and runestones. The party finds a ward stone fragment and a pouch of five runestones at the circle itself.
 - **Personal Cost**: The ritual also needs either blood or powerful magic, offered at the central dais.
-- **Skill Check**: Completing the rite takes a successful Arcana check (DC 15). Failure attracts additional specters.
+- **Skill Check**: Completing the rite takes a successful Arcana check (DC 15). Failure leaves the circle broken until the rite is tried again with fresh components.
 
 **Developer Insight**: This encounter is designed to reward players who engage with NPCs and explore. It shows that solutions can involve roleplaying, resource management, and interacting with the environment, not just combat. Successfully restoring the ward weakens the forest's undead for 24 hours (they have disadvantage on attacks) and reveals a clearer path to the keep.
 
@@ -35,7 +35,7 @@ This encounter is a direct test of observation. Throughout the keep, players can
 - **Item Presentation**: The Cleric presents the Captain's Badge.
 - **Password**: The party speaks the password found in a logbook: "Honor and Shadow are One."
 
-**Developer Insight**: The game engine recognizes this combination of item and dialogue. The armor guardian stands down, granting passage without a single sword swing. This demonstrates how lore is not just flavor text but a key mechanical component for bypassing difficult encounters.
+**Developer Insight**: Either the badge or the password is enough: the DM has the armor guardian stand down, granting passage without a single sword swing. This demonstrates how lore is not just flavor text but a key mechanical component for bypassing difficult encounters.
 
 ### The Challenge: The Collapsing Staircase (C06 - Broken Tower)
 
@@ -71,16 +71,16 @@ The answers to the riddles are not random. They are found within the Chaplain's 
 
 ### The Challenge: The Final Battle & Elen's Rescue (E07 - Relic Chamber)
 
-The final encounter is a multi-stage fight against the Shadow Relic and its manifestations, with Scout Elen trapped in a Shadow Cage that drains her life.
+The final encounter is a multi-stage fight against Sir Garran, the Shadow Relic and its manifestations, with Scout Elen trapped in a Shadow Cage. It is the hardest fight in the module.
 
 **The Clever Solution: Tactical Prioritization**
 
-A brute-force approach against the main relic will fail, as Elen will perish. The key is a split-focus strategy.
+Elen stays trapped until the cage is broken, so the key is a split-focus strategy.
 
 - **Objective 1: Free Elen**. The party must first focus their attacks on the Shadow Cage. This structure is vulnerable to radiant damage, making a Cleric's Sacred Flame or other holy attacks highly effective.
-- **Objective 2: Destroy the Relic**. Once Elen is freed, the entire party can turn their attention to the Shadow Relic. Using the vulnerabilities noted on the Cryptic Map (found in the Ossuary) allows for targeted strikes that deal extra damage.
+- **Objective 2: Destroy the Relic**. Once Elen is freed, she fights beside the party, and everyone can turn their attention to the Shadow Relic. The relic lies dormant until it is struck, and each blow calls up a shadow manifestation, so choose the moment. The experimental journal locked in the Storage Vaults notes its weakness to light: radiant attacks deal extra damage to it.
 
-**Developer Insight**: This encounter is designed to test tactical decision-making under pressure. The game tracks the status of multiple objectives, and the party's success hinges on their ability to prioritize and adapt.
+**Developer Insight**: This encounter is designed to test tactical decision-making under pressure. The party's success hinges on their ability to prioritize and adapt.
 
 ## A New Beginning: A Keep to Call Home
 
@@ -88,10 +88,6 @@ With the curse broken, the module's focus shifts from survival to legacy.
 
 **Recruiting Elen**: Upon being freed, Elen is exhausted but resolute. A simple dialogue invitation from the player to join the party triggers the updatePartyNPCs action. This is a narrative reward that provides a powerful and loyal new ally for future adventures.
 
-**Taking Ownership & Establishing a Hub**: The discovery of the Deed to Shadowfall Keep is a pivotal moment. When the party returns to Harrow's Hollow and declares their intention to claim the keep, the game engine processes this through the establishHub action.
+**Taking Ownership**: The Deed to Shadowfall Keep lies in the chest in the Relic Chamber and goes into the party's inventory like any other item. When the party returns to Harrow's Hollow and declares their claim, the DM can record the keep as the party's base in the campaign. Today that claim is a story record: it grants no special services.
 
-- **Hub Name**: Shadowfall Keep
-- **Ownership**: Party
-- **Services**: Rest, Storage, Sanctuary
-
-**Developer Insight**: This transforms a completed dungeon into a persistent, player-owned base. It provides a tangible reward for their efforts and a narrative anchor for all future modules, giving the party a true home in the world and a reason to invest in the region's safety.
+**Developer Insight**: The deed is the party's proof of the claim, a tangible reward for their efforts and a narrative anchor for the adventures that follow.

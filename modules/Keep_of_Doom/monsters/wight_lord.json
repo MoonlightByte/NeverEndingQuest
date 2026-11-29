@@ -1,0 +1,122 @@
+{
+  "name": "Sir Garran Vael",
+  "size": "Medium",
+  "type": "Undead",
+  "alignment": "Lawful Evil",
+  "armorClass": 17,
+  "hitPoints": 60,
+  "maxHitPoints": 60,
+  "speed": 30,
+  "abilities": {
+    "strength": 17,
+    "dexterity": 12,
+    "constitution": 16,
+    "intelligence": 12,
+    "wisdom": 13,
+    "charisma": 15
+  },
+  "savingThrows": [
+    "constitution"
+  ],
+  "skills": {
+    "athletics": 5,
+    "perception": 3
+  },
+  "damageVulnerabilities": [],
+  "damageResistances": [
+    "necrotic"
+  ],
+  "damageImmunities": [
+    "poison"
+  ],
+  "conditionImmunities": [
+    "exhaustion",
+    "poisoned"
+  ],
+  "senses": {
+    "darkvision": 60,
+    "passivePerception": 13
+  },
+  "languages": "Common",
+  "challengeRating": 4,
+  "specialAbilities": [
+    {
+      "name": "Bound to the Relic",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "Sir Garran is tied to the Shadow Relic. While the relic is destroyed, contained or cleansed, he has Disadvantage on attack rolls."
+    },
+    {
+      "name": "The Heart That Remembers",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "When a creature presents the Knight's Heart Amulet and calls on his love, duty or first purpose, Sir Garran makes a DC 15 Wisdom saving throw. On a success he briefly regains control: he stops attacking long enough to speak, or attack rolls against him have Advantage for 1d4 rounds."
+    },
+    {
+      "name": "Sunlight Sensitivity",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "While in sunlight, Sir Garran has Disadvantage on ability checks and attack rolls."
+    }
+  ],
+  "actions": [
+    {
+      "name": "Multiattack",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "Sir Garran makes one Longsword attack and one Life Drain attack."
+    },
+    {
+      "name": "Longsword",
+      "kind": "attack",
+      "attackKind": "melee",
+      "attackBonus": 5,
+      "damageDice": "1d8",
+      "damageBonus": 3,
+      "damageType": "slashing",
+      "description": "Melee Attack Roll: +5, reach 5 ft. Hit: 7 (1d8 + 3) Slashing damage plus 3 (1d6) Necrotic damage.",
+      "onHit": {
+        "damage": [
+          {
+            "damageDice": "1d6",
+            "damageType": "necrotic"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Life Drain",
+      "kind": "attack",
+      "attackKind": "melee",
+      "attackBonus": 5,
+      "damageDice": "2d6",
+      "damageBonus": 0,
+      "damageType": "necrotic",
+      "description": "Melee Attack Roll: +5, reach 5 ft. Hit: 7 (2d6) Necrotic damage. If the target is a creature, its Hit Point maximum decreases by an amount equal to the damage taken."
+    }
+  ],
+  "multiattackSequence": [
+    {
+      "name": "Longsword",
+      "count": 1
+    },
+    {
+      "name": "Life Drain",
+      "count": 1
+    }
+  ],
+  "legendaryActions": [],
+  "condition": "Alive"
+}

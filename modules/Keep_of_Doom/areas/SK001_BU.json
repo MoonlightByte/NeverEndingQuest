@@ -129,18 +129,18 @@
     },
     {
       "roll": "31-45",
-      "encounter": "1 wraith",
-      "description": "A hooded figure glides through the air, trailing wisps of darkness and soul-chilling cold"
+      "encounter": "1 specter",
+      "description": "A translucent figure glides through the air, trailing wisps of darkness and soul-chilling cold"
     },
     {
       "roll": "46-60",
-      "encounter": "1d4 spectres",
-      "description": "Translucent figures in tattered noble clothing manifest, uttering warnings or threats in archaic language"
+      "encounter": "1d2 phantom servants",
+      "description": "Translucent figures in tattered livery manifest, offering hospitality in archaic language"
     },
     {
       "roll": "61-75",
-      "encounter": "1 ghost",
-      "description": "The fully-formed apparition of a castle resident, caught in an endless loop of their final moments"
+      "encounter": "1d2 specters",
+      "description": "The apparitions of castle residents, caught in an endless loop of their final moments"
     },
     {
       "roll": "76-90",
@@ -149,8 +149,8 @@
     },
     {
       "roll": "91-100",
-      "encounter": "Shadow Knight Patrol",
-      "description": "A lesser shadow aspect of Sir Garran Vael patrols with 1d4 shadow skeletons"
+      "encounter": "1d4 skeletons and 1 shadow",
+      "description": "A patrol of the keep's dead soldiers, led by a shadow that wears the shape of a knight"
     }
   ],
   "areaFeatures": [
@@ -564,6 +564,7 @@
         },
         {
           "name": "Skeletal Archer",
+          "monsterType": "skeleton",
           "quantity": {
 
             "min": 2,
@@ -596,7 +597,7 @@
           "locked": true,
           "lockDC": 14,
           "breakDC": 16,
-          "keyname": "Commander's key (found on skeletal archer)",
+          "keyname": "Ancient key with skull motif (from Keeper Morvath)",
           "trapped": false,
           "trap": ""
         }
@@ -686,7 +687,7 @@
           "name": "Phantom Servant",
           "quantity": {"min": 2, "max": 4},
           "disposition": "hostile",
-          "strategy": "These spectral beings perform a mockery of their former duties, serving poisoned phantom food and attacking those who refuse their hospitality. (CR 1, AC 12, HP 24, Spectral Slam 1d6+2, Haunting Touch 1d8+1)"
+          "strategy": "These spectral beings perform a mockery of their former duties, serving poisoned phantom food and attacking those who refuse their hospitality."
         },
         {
           "name": "Mimic",
@@ -698,7 +699,7 @@
 
           },
           "disposition": "ambush",
-          "strategy": "Disguised as an ornate chair at the head of the table, this creature waits for someone to sit before attacking. (CR 1, AC 12, HP 33, Pseudopod 1d6+2, Bite 1d6+2, Acid 1d4)"
+          "strategy": "Disguised as an ornate chair at the head of the table, this creature waits for someone to sit before attacking."
         }
       ],
       "lootTable": [
@@ -713,7 +714,7 @@
         "The chronicle reveals Sir Garran originally acquired the relic to protect his people from a rival lord's necromancy.",
         "The scribe hints that something in 'the lowest chamber beneath the study' holds the key to Sir Garran's salvation or destruction."
       ],
-      "dmInstructions": "The phantom servants appear when players approach the table, offering food and drink\u2014those who accept must make a DC 12 Constitution save or suffer 1d8 poison damage and the poisoned condition for 1 hour. The mimic attacks only if someone sits in the ornate chair. The Spectral Scribe ignores the party until directly addressed or until combat ends, at which point he offers his knowledge exchange. He knows most of the keep's history and Sir Garran's tragedy but speaks in formal, archaic language and never directly names the shadow relic (always referring to it as 'the artifact' or 'his lordship's burden').",
+      "dmInstructions": "The phantom servants appear when players approach the table, offering food and drink\u2014those who accept must make a DC 12 Constitution save or suffer 1d8 poison damage and the poisoned condition for 1 hour. The mimic attacks only if someone sits in the ornate chair. The Spectral Scribe ignores the party until directly addressed or until combat ends, at which point he offers his knowledge exchange. He knows most of the keep's history and Sir Garran's tragedy but speaks in formal, archaic language and never directly names the shadow relic (always referring to it as 'the artifact' or 'his lordship's burden'). Lord Vael's signet ring is still on the finger of a skeletal hand resting on the arm of the ornate chair at the head of the table: the mimic. It can be slipped free with a DC 15 Sleight of Hand check without waking the mimic, or taken once the mimic is dealt with. Elder Mirna's old bronze key also opens the study door. The phantom servants and the mimic are separate fights.",
       "doors": [
         {
           "name": "Study Door",
@@ -722,7 +723,7 @@
           "locked": true,
           "lockDC": 16,
           "breakDC": 20,
-          "keyname": "Lord Vael's signet ring (used as key)",
+          "keyname": "Lord Vael's signet ring or the old bronze key",
           "trapped": false,
           "trap": ""
         },
@@ -841,7 +842,7 @@
         "From the observatory, players can spot an ancient ritual site in the forest that amplifies or diminishes the keep's power at certain lunar phases.",
         "Scout Elen's final journal entry is found here, noting her intention to confront Sir Garran directly after finding 'the heart that remembers love.'"
       ],
-      "dmInstructions": "Climbing the tower requires multiple Acrobatics or Athletics checks (DC 13) to navigate missing steps and unstable sections. Each failure results in 1d6 fall damage and loud noise that attracts shadows. The gargoyles attack when players reach the observatory platform. The celestial map (found in a locked cabinet, DC 14 to pick) reveals optimal times for confronting the shadow relic\u2014if players wait for the right stellar alignment (or create it artificially), they gain advantage on saves against the relic's powers during the final confrontation.",
+      "dmInstructions": "Climbing the tower requires multiple Acrobatics or Athletics checks (DC 13) to navigate missing steps and unstable sections. Each failure results in 1d6 fall damage and loud noise that attracts shadows. The gargoyles attack when players reach the observatory platform. The celestial map (found in a locked cabinet, DC 14 to pick) reveals optimal times for confronting the shadow relic\u2014if players wait for the right stellar alignment (or create it artificially), they gain advantage on saves against the relic's powers during the final confrontation. This fight is optional and deadly for a level 3 party: a wary party can stay off the upper stairs and the platform, or come back stronger.",
       "doors": [
         {
           "name": "Observatory Cabinet",
@@ -969,7 +970,7 @@
           "locked": true,
           "lockDC": 16,
           "breakDC": 20,
-          "keyname": "Lord Vael's signet ring (used as key)",
+          "keyname": "Lord Vael's signet ring or the old bronze key",
           "trapped": false,
           "trap": ""
         },

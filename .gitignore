@@ -436,6 +436,18 @@ modules/*/monsters/*
 !modules/Keep_of_Doom/monsters/swarm_of_spiders.json
 !modules/Keep_of_Doom/monsters/will_o_wisp.json
 !modules/Keep_of_Doom/monsters/zombie.json
+!modules/Keep_of_Doom/monsters/animated_torture_device.json
+!modules/Keep_of_Doom/monsters/animated_weapon.json
+!modules/Keep_of_Doom/monsters/black_banner_guard.json
+!modules/Keep_of_Doom/monsters/bog_mummy.json
+!modules/Keep_of_Doom/monsters/phantom_servant.json
+!modules/Keep_of_Doom/monsters/phantom_torturer.json
+!modules/Keep_of_Doom/monsters/shadow_cage_object.json
+!modules/Keep_of_Doom/monsters/shadow_mastiff.json
+!modules/Keep_of_Doom/monsters/shadow_of_sir_garran.json
+!modules/Keep_of_Doom/monsters/shadow_relic.json
+!modules/Keep_of_Doom/monsters/twig_blight.json
+!modules/Keep_of_Doom/monsters/wight_lord.json
 modules/*/encounters/
 
 # Campaign archives and summaries - keep local, don't commit to repository

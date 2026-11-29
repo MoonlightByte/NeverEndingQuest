@@ -1,0 +1,97 @@
+{
+  "name": "Shadow Relic",
+  "size": "Tiny",
+  "type": "Construct",
+  "alignment": "Neutral Evil",
+  "armorClass": 17,
+  "hitPoints": 35,
+  "maxHitPoints": 35,
+  "speed": 0,
+  "abilities": {
+    "strength": 1,
+    "dexterity": 1,
+    "constitution": 16,
+    "intelligence": 14,
+    "wisdom": 14,
+    "charisma": 16
+  },
+  "savingThrows": [],
+  "skills": {},
+  "damageVulnerabilities": [
+    "radiant"
+  ],
+  "damageResistances": [
+    "bludgeoning",
+    "piercing",
+    "slashing"
+  ],
+  "damageImmunities": [
+    "necrotic",
+    "poison",
+    "psychic"
+  ],
+  "conditionImmunities": [
+    "blinded",
+    "charmed",
+    "deafened",
+    "exhaustion",
+    "frightened",
+    "grappled",
+    "paralyzed",
+    "petrified",
+    "poisoned",
+    "prone",
+    "restrained",
+    "stunned",
+    "unconscious"
+  ],
+  "senses": {
+    "blindsight": 60,
+    "passivePerception": 12
+  },
+  "languages": "Telepathy 60 ft.",
+  "challengeRating": 2,
+  "specialAbilities": [
+    {
+      "name": "Object",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "The relic can't move. It is a black crystal set in the pedestal at the centre of the chamber."
+    },
+    {
+      "name": "Dormant Until Struck",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "The relic takes no actions until it first takes damage."
+    },
+    {
+      "name": "Spawn Manifestation",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "Each time the relic takes damage, one Shadow Manifestation rises beside it, unless two are already in the fight."
+    }
+  ],
+  "actions": [
+    {
+      "name": "Relic Bolt",
+      "kind": "attack",
+      "attackKind": "ranged",
+      "attackBonus": 5,
+      "damageDice": "2d8",
+      "damageBonus": 0,
+      "damageType": "necrotic",
+      "description": "Ranged Attack Roll: +5, range 60 ft. Hit: 9 (2d8) Necrotic damage."
+    }
+  ],
+  "legendaryActions": [],
+  "condition": "Alive"
+}

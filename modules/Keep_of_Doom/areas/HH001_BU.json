@@ -96,53 +96,53 @@
   "randomEncounters": [
     {
       "roll": "1-10",
-      "encounter": "wandering animal",
-      "description": "A wandering animal appropriate for level 1 parties"
+      "encounter": "1d4 giant rats",
+      "description": "Rats as big as dogs, driven up from the cellars by the cold creeping out of the Gloamwood"
     },
     {
       "roll": "11-20",
-      "encounter": "environmental hazard",
-      "description": "A environmental hazard appropriate for level 1 parties"
+      "encounter": "frightened villager",
+      "description": "A thick fog rolls in from the Gloamwood; until it lifts, anyone more than 30 feet away is only a shape in the grey"
     },
     {
       "roll": "21-30",
-      "encounter": "wandering animal",
-      "description": "A wandering animal appropriate for level 1 parties"
+      "encounter": "frightened villager",
+      "description": "A villager hurries up with a fresh rumor about lights in the woods or the missing Scout Elen"
     },
     {
       "roll": "31-40",
       "encounter": "wandering animal",
-      "description": "A wandering animal appropriate for level 1 parties"
+      "description": "A loose goat or a nervous farm dog that bolts at the sound of the forest bells"
     },
     {
       "roll": "41-50",
-      "encounter": "environmental hazard",
-      "description": "A environmental hazard appropriate for level 1 parties"
+      "encounter": "1 will-o'-wisp",
+      "description": "An icy wind off the hills; the lanterns along the street gutter and go out one by one"
     },
     {
       "roll": "51-60",
       "encounter": "environmental hazard",
-      "description": "A environmental hazard appropriate for level 1 parties"
+      "description": "A cart has lost a wheel in the square; townsfolk need help shifting its load before dark"
     },
     {
       "roll": "61-70",
       "encounter": "environmental hazard",
-      "description": "A environmental hazard appropriate for level 1 parties"
+      "description": "Old Tommen, or someone who believes him, insists a shade was seen at the edge of town"
     },
     {
       "roll": "71-80",
       "encounter": "environmental hazard",
-      "description": "A environmental hazard appropriate for level 1 parties"
+      "description": "A cold rain sets in; the road east turns to mud and every footprint shows"
     },
     {
       "roll": "81-90",
       "encounter": "environmental hazard",
-      "description": "A environmental hazard appropriate for level 1 parties"
+      "description": "A pale light bobs at the treeline beyond the East Gate, trying to draw a lone watcher into the woods"
     },
     {
       "roll": "91-100",
       "encounter": "environmental hazard",
-      "description": "A environmental hazard appropriate for level 1 parties"
+      "description": "Every dog in the village begins to howl at once, then falls silent"
     }
   ],
   "areaFeatures": [
@@ -223,7 +223,7 @@
         "The village faces a lurking dark influence tied to the keep and ongoing disappearances.",
         "A worn parchment tacked to the notice board offers a reward for information about recent livestock thefts."
       ],
-      "dmInstructions": "Use Elder Mirna as the party's primary source of local lore and rumors about the keep. She may offer quests, provide supplies at a discount, or quietly warn against meddling with old magics. If players inquire about the bronze key, Mirna reveals its significance and entrusts it to the party after a successful Insight check. IMPORTANT: If the party returns after successfully dealing with the Keep of Doom, immediately update the 'Breach the Keep' (PP003) quest to 'completed' status using updatePlot action. When Elder Mirna offers rewards for their heroic deeds, update the 'Resolution and Rewards' (PP005) quest to 'completed' status using updatePlot action. These updates should trigger module completion checks.",
+      "dmInstructions": "Use Elder Mirna as the party's primary source of local lore and rumors about the keep. She may offer quests, provide supplies at a discount, or quietly warn against meddling with old magics. Scout Elen is the ranger commander from the Thornwood outpost who rode in to look into the disappearances, joined Sergeant Feld's patrols and vanished on the Witchlight Trail; Mirna feels responsible for her. If players inquire about the bronze key, Mirna reveals its significance and entrusts it to the party after a successful Insight check: it bears the Vael crest and once opened Lord Vael's study in the keep. When the party returns after Sir Garran's fate is settled (PP004), Mirna thanks them and pays each party member, companions included, 100 gold pieces from the village chest (updateCharacterInfo for each); then record 'Resolution and Rewards' (PP005) as completed with updatePlot.",
       "doors": [
         {
           "name": "Front Door",
@@ -357,7 +357,7 @@
         "readables": [
           {
             "name": "Patrol Roster",
-            "summary": "Elen's name is circled in chalk beside her last shift, a patrol of the Witchlight Trailhead."
+            "summary": "Elen's name, added in a different hand as a volunteer from the Thornwood outpost, is circled in chalk beside the last patrol she joined, to the Witchlight Trailhead."
           },
           {
             "name": "Town patrol schedule",
@@ -407,12 +407,12 @@
         "Town patrol schedule (handwritten, with notes about recent disturbances near the keep)"
       ],
       "plotHooks": [
-        "Sergeant Feld asks the party to help search for Scout Elen, missing after a routine patrol.",
+        "Sergeant Feld asks the party to help search for Scout Elen, the Thornwood ranger commander who joined the town's patrols and went missing on one.",
         "Feld warns the party: the east road is dangerous after dark, and the keep is strictly off limits to townsfolk.",
         "A bloodstained scrap of cloth is found snagged on the gate; Feld suspects foul play nearby.",
         "Militia provide valuable intelligence about dangers along the Witchlight Trail and the approach to the keep."
       ],
-      "dmInstructions": "Sergeant Feld can provide basic information about town defenses and recent troubles. She may require a DC 13 Persuasion check before allowing non-residents to leave after dusk. Searching the area (DC 14 Investigation) uncovers subtle tracks leading toward the woods. Note the absence of magical quest markers or HUD indicators which may challenge new adventurers.",
+      "dmInstructions": "Sergeant Feld can provide basic information about town defenses and recent troubles. She may require a DC 13 Persuasion check before allowing non-residents to leave after dusk. Searching the area (DC 14 Investigation) uncovers subtle tracks leading toward the woods.",
       "doors": [
         {
           "name": "Main Gate",
@@ -613,7 +613,7 @@
           "attitude": "Quiet and observant, slow to speak but when he does, people listen. Deeply troubled by the unnatural changes he's witnessed in the wild."
         },
         {
-          "name": "Off-Duty Militiaman Gareth",
+          "name": "Off-Duty Militiaman Garrick",
           "description": "A young soldier from the local militia who comes to the tavern to unwind after long patrol shifts. He's eager to prove himself but still green, often seeking advice from more experienced patrons about handling dangerous situations.",
           "attitude": "Earnest and enthusiastic, sometimes overeager to impress but genuine in his desire to protect the town and its people."
         },
@@ -640,7 +640,7 @@
         "Cira offers the party free rooms if they can calm frightened townsfolk.",
         "A drunken patron insists the keep's curse is growing stronger and tries to start a brawl."
       ],
-      "dmInstructions": "Cira is the party's best source for rumors and local color. She can direct them to Elder Mirna or Sergeant Feld for more official matters. A DC 10 Persuasion check gets her to share stories about the keep and its past. If trouble starts, Cira expects the party to help keep peace.",
+      "dmInstructions": "Cira is the party's best source for rumors and local color. She can direct them to Elder Mirna or Sergeant Feld for more official matters. A DC 10 Persuasion check gets her to share stories about the keep and its past. If trouble starts, Cira expects the party to help keep peace. The inn's cellar is troubled by a poltergeist (SQ002): the frightened spirit of a kitchen girl who died there long ago, stirred by the keep's growing darkness. Jars fall, candles gutter and a child's sobbing comes from the cellar walls. A DC 12 Religion or Persuasion check, or a small kindness left at the cellar hearth, calms it. Only once the spirit is calm does Cira share her clue about Elen.",
       "doors": [
         {
           "name": "Inn Door",
@@ -668,7 +668,8 @@
       "traps": [],
       "dcChecks": [
         "Persuasion DC 10: Convince Cira to share confidential rumors or grant a favor.",
-        "Insight DC 12: Detect if a patron is hiding something about recent ghost sightings."
+        "Insight DC 12: Detect if a patron is hiding something about recent ghost sightings.",
+        "Religion or Persuasion DC 12: Calm the poltergeist in Cira's cellar."
       ],
       "accessibility": "Easily reached from the square, step-free entrance, welcoming to all.",
       "dangerLevel": "Low",
