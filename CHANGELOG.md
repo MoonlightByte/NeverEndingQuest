@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The README now opens with what the game is: a rules-based tabletop game on the Firelight Engine, where the engine decides the rules and the AI dungeon master tells the story, with adventures that carry on from module to module. It also has a new section on playing locally with the Firelight DM model in LM Studio (#2137).
 - In combat, a hit the DM rules without a dice score now shows its damage line ("Longbow damage on the bandit: 9, as ruled."), and the level-up summary shows spell slots as current/max ("Spell slots 1: 0/2."); a Stealth check you pass just before the DM starts a fight now leaves the monsters surprised, unless the DM says otherwise (#2127).
 - When every main quest of an adventure is closed, the journal now says so under Current Objectives: "<adventure> is complete. Every main quest is closed." (#2127).
 - The Thornwood Watch is fuller and holds together: its creatures have stat blocks, a new ambush on the Bandit Trail and a deeper cave chamber, keys, charms and offerings you can carry, a way to break the Voidstone, a ranger to save at his camp, and an ending in which Commander Elen rides to Harrow's Hollow and does not join the party (#2127).
