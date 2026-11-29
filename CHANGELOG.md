@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.13] - 2026-11-29
+
 - Keep of Doom is ready to play through: every creature on the way to Sir Garran now has its own stat block, so the guardian of the dungeon key and the final battle are no longer made up mid-fight; the fights on the main path and at the ward circle are sized for a level 3 party of four, with Sir Garran's chamber as the climax; the main quest closes when Sir Garran's fate is settled, and back in the village Elder Mirna pays each of you 100 gold pieces; Old Tommen's shade and Cira's cellar spirit can be found, the old bronze key and Morvath's skull key open doors in the keep, Scout Elen's story matches The Thornwood Watch, and the deed to the keep is an item you carry. These changes reach new games and a Reset of the module (#2142).
 
 ## [1.2.12] - 2026-11-29
