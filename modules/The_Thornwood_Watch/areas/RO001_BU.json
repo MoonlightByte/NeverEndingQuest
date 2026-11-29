@@ -134,7 +134,7 @@
         {
           "name": "Ranger Marcus",
           "description": "A grizzled veteran scout with weathered hands and keen eyes, Marcus speaks grimly of clever bandits leaving no survivors. He remains grim but helpful, sharing patrol knowledge and trail wisdom with those who prove themselves worthy of respect.",
-          "attitude": "Gruff but helpful, willing to share patrol knowledge and trail wisdom with those who prove themselves worthy of respect."
+          "attitude": "Gruff but helpful, willing to share patrol knowledge and trail wisdom with those who prove themselves worthy of respect. He goes with the party when Elen sends him to help with the stronghold assault."
         },
         {
           "name": "Scout Kira",
@@ -166,7 +166,7 @@
         "EXPEDITION SUPPORT (after interrogation): Scout Kira immediately volunteers to join the expedition once the bandit camp location is revealed",
         "SUPPLY LOGISTICS (when preparing): Strange reports suggest supernatural corruption - supplies and preparation will be crucial"
       ],
-      "dmInstructions": "PRIORITY STAGING: Elen should focus on the main crisis initially. She prioritizes: 1) Getting intel from Rusk about bandit command structure (main plot critical path). AFTER Rusk interrogation reveals Malarok and the bandit camp location, Elen should: FIRST mention that Scout Kira is eager to help and can join the party for the expedition. SECOND, Elen should explain that while the party prepares for the Thornwood expedition, restoring the silver bell network (SQ001) would help secure the outpost's defenses - presenting it as a tactical preparation that can be done before or after the main mission. The merchant's problem (SQ002) can be mentioned if the party asks about supplies or other concerns. Emphasize the tense atmosphere and highlight Rusk's fear when speaking of Malarok. Elen is the outpost's commander. She does not join the party under any persuasion; her place is here until the debt is paid, and then she rides to Harrow's Hollow (PP005). Elen and Marcus want word of Ranger Corwin; his token or body brought home earns the rangers' trust.",
+      "dmInstructions": "PRIORITY STAGING: Elen should focus on the main crisis initially. She prioritizes: 1) Getting intel from Rusk about bandit command structure (main plot critical path). AFTER Rusk interrogation reveals Malarok and the bandit camp location, Elen should: FIRST mention that Scout Kira is eager to help and can join the party for the expedition. SECOND, Elen advises against going up the Bandit Trail at once: first ring the three tower bells again (SQ001), so the rangers' warning reaches anyone on the trail, and look into the Wolf's Den north of the Ambush Site, where her scout Ranger Gareth went after the bandits and has not come back (SQ004). The Bandit Trail and the stronghold are written for a party that has done both, about level 2. The merchant's problem (SQ002) can be mentioned if the party asks about supplies or other concerns. Emphasize the tense atmosphere and highlight Rusk's fear when speaking of Malarok. Elen is the outpost's commander. She does not join the party under any persuasion; her place is here until the debt is paid, and then she rides to Harrow's Hollow (PP005). HELP FOR THE ASSAULT: once the party has been to the stronghold or brought back word of it, and asks Elen for help with the assault, she sends Ranger Marcus, and Ranger Gareth too if he was rescued from the Wolf's Den, to fight beside the party at the stronghold and on through what follows. Add each with updatePartyNPCs (operation add): Marcus by his occupant id here; Gareth by occ:The_Thornwood_Watch/TW06/ranger_gareth (if he was recorded departed when he went home, first bring him back with returnOccupant on that id, outcome departed). Elen and Marcus want word of Ranger Corwin; his token or body brought home earns the rangers' trust, but it is not a condition for Marcus's help.",
       "doors": [],
       "traps": [],
       "dcChecks": [
@@ -467,7 +467,8 @@
         "Survival DC 12: Understand the significance of wildlife migration patterns Neris describes",
         "Investigation DC 11: Study Neris's annotated maps to identify patterns in the strange phenomena",
         "Perception DC 13: Notice that some of the dead branches and debris around the platform base are actually motionless Twig Blights using their False Appearance ability",
-        "Nature DC 12: Find where the enhanced vines root, so they can be cut or burned away from the East Tower bell"
+        "Nature DC 12: Find where the enhanced vines root, so they can be cut or burned away from the East Tower bell",
+        "Athletics DC 10: With the vines gone, work the thorn splinters out of the East Tower bell's yoke and swing it until it rings (on a failure it still comes free after an hour's work, and then it rings)"
       ],
       "accessibility": "Elevated watch platform accessible by wooden ladder",
       "dangerLevel": "Low",
@@ -486,7 +487,7 @@
         },
         {
           "name": "East Tower Bell",
-          "description": "One of three silver bell towers in the communication network. Thick, unnatural vines with razor-sharp thorns have grown over its bell, clearly enhanced by Malarok's magic; the bell mechanism will need restoration once they are cleared."
+          "description": "One of three silver bell towers in the communication network. Thick, unnatural vines with razor-sharp thorns have grown over its bell, clearly enhanced by Malarok's magic; once they are cleared, thorn splinters still jam the bell's yoke and must be worked free before it will swing and ring."
         }
       ],
       "encounters": [],

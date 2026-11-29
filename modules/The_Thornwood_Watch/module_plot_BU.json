@@ -30,7 +30,7 @@
             "RO06"
           ],
           "status": "not started",
-          "plotImpact": "Restored bells warn the party of the ambush on the Bandit Trail (TW02). When all three bells ring again, the DM closes this quest with updatePlot."
+          "plotImpact": "The quest is done when all three bells ring again: the North Tower's recovered clapper re-hung in its frame (RO06), the East Tower's thorn vines cut or burned away and its yoke worked free (RO04), and the West Tower's spare harmonic crystal attuned and set in its cradle (RO05). Then the DM closes this quest with updatePlot. With all three ringing, the rangers' warning reaches the party on the Bandit Trail before the ambush there (TW02)."
         },
         {
           "id": "SQ002",
@@ -197,7 +197,7 @@
     {
       "id": "PP005",
       "title": "Report to Commander Elen (but she's gone!)",
-      "description": "When the party reports their success to Ranger Marcus at the Rangers' Command Post, they discover Ranger Elen has vanished! Ranger Marcus explains that Elen received an urgent message: people are vanishing in Harrow's Hollow with the same signs of corruption seen here. She rode out at once, leaving a note: 'Disappearances in Harrow's Hollow - same signs as here. I am going. Tell our allies to follow if they can. -E' DM NOTE: In the response that narrates the report, record Ranger Elen's departure with resolveOccupant, outcome departed, reason \"rode to Harrow's Hollow\"; she does not join the party and does not stay. As the outpost's reward, Ranger Marcus pays each party member, companions included, fifty gold pieces from the outpost's coffers: Marcus is not a party character, so record it as an updateCharacterInfo change adding 50 gold on each party member, never transferCurrency or splitCurrency. Then wrap up this module's storylines and tell the players they can travel to Harrow's Hollow to find Elen and investigate the disappearances.",
+      "description": "When the party reports their success to Ranger Marcus at the Rangers' Command Post, they discover Ranger Elen has vanished! Ranger Marcus explains that Elen received an urgent message: people are vanishing in Harrow's Hollow with the same signs of corruption seen here. She rode out at once, leaving a note: 'Disappearances in Harrow's Hollow - same signs as here. I am going. Tell our allies to follow if they can. -E' DM NOTE: In the response that narrates the report, record Ranger Elen's departure with resolveOccupant, outcome departed, reason \"rode to Harrow's Hollow\"; she does not join the party and does not stay. If Marcus came back with the party, he learns the news with them from Messenger Tom and her note, then leaves the party to hold the outpost in her place (updatePartyNPCs remove) before the reward. As the outpost's reward, Ranger Marcus pays each party member, companions included, fifty gold pieces from the outpost's coffers: Marcus is not a party character, so record it as an updateCharacterInfo change adding 50 gold on each party member, never transferCurrency or splitCurrency. Then wrap up this module's storylines and tell the players they can travel to Harrow's Hollow to find Elen and investigate the disappearances.",
       "location": "RO001",
       "nextPoints": [],
       "prerequisites": ["PP001", "PP002", "PP003", "PP004"],
