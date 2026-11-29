@@ -5293,6 +5293,19 @@ def _assemble_validation_messages(
     return messages
 
 
+def _down_companion_marks(party_tracker_data):
+    """#2147: the roster companions whose sheet is down, for the scene gate's
+    seating rule; None (rule off) when the sheets cannot be read, so a read
+    fault never refuses a fight."""
+    try:
+        from core.generators.combat_builder import down_companion_marks
+
+        return down_companion_marks(party_tracker_data)
+    except Exception as exc:
+        print(f"WARNING: companion sheets not read for the scene gate: {exc}")
+        return None
+
+
 def _normalize_dm_candidate(primary_response, party_tracker_data):
     """One structural boundary before semantic review (#193 D-NPC-PARTY-3).
 
@@ -5337,7 +5350,11 @@ def _normalize_dm_candidate(primary_response, party_tracker_data):
     try:
         from core.combat.scene import validate_typed_encounter_actions
 
-        validate_typed_encounter_actions(json.loads(response_to_validate), party_tracker_data)
+        validate_typed_encounter_actions(
+            json.loads(response_to_validate),
+            party_tracker_data,
+            down_companions=_down_companion_marks(party_tracker_data),
+        )
     except (json.JSONDecodeError, ValueError, TypeError) as exc:
         return (False, f"Typed combat scene error: {exc}")
 

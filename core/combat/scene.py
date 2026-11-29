@@ -74,6 +74,26 @@ def _folded(value):
     return value.strip().casefold() if isinstance(value, str) and value.strip() else None
 
 
+def _roster_change_marks(roster_changes):
+    """The (folded names, occupant ids) the same response's updatePartyNPCs
+    changes name, or None when one change is addressed only by rosterSlot
+    (the gate cannot tell whom it means)."""
+    changed_names, changed_ids = set(), set()
+    for change in roster_changes or ():
+        if not isinstance(change, dict):
+            continue
+        npc = change.get("npc") if isinstance(change.get("npc"), dict) else {}
+        named = _folded(npc.get("name"))
+        occupant = change.get("occupantId") if isinstance(change.get("occupantId"), str) else None
+        if named:
+            changed_names.add(named)
+        if occupant and occupant != "new":
+            changed_ids.add(occupant)
+        if not named and not (occupant and occupant != "new"):
+            return None
+    return changed_names, changed_ids
+
+
 def companion_participant_keys(parameters, party_tracker, roster_changes=()):
     """#1551: the ``npc:N`` keys of this proposal that are roster companions.
 
@@ -93,19 +113,10 @@ def companion_participant_keys(parameters, party_tracker, roster_changes=()):
                 names.add(_folded(entry.get("name")))
             if isinstance(entry.get("occupantId"), str) and entry["occupantId"]:
                 ids.add(entry["occupantId"])
-    changed_names, changed_ids = set(), set()
-    for change in roster_changes or ():
-        if not isinstance(change, dict):
-            continue
-        npc = change.get("npc") if isinstance(change.get("npc"), dict) else {}
-        named = _folded(npc.get("name"))
-        occupant = change.get("occupantId") if isinstance(change.get("occupantId"), str) else None
-        if named:
-            changed_names.add(named)
-        if occupant and occupant != "new":
-            changed_ids.add(occupant)
-        if not named and not (occupant and occupant != "new"):
-            return frozenset()
+    changes = _roster_change_marks(roster_changes)
+    if changes is None:
+        return frozenset()
+    changed_names, changed_ids = changes
     declared = params.get("occupantIds") if isinstance(params.get("occupantIds"), dict) else {}
     keys = set()
     for index, name in enumerate(params.get("npcs") or []):
@@ -184,12 +195,13 @@ def reconcile_scene_manifest(parameters, canonical_snapshot, companion_keys=froz
             if type(side) is not str or side not in SIDE_VALUES:
                 raise SceneReconciliationError(f"invalid side for {key}: side is hostile or party")
             # #1935 (D-1935-1): a party companion is never seated on the hostile side.
+            # #2147 (owner, Q5-1): an objecting companion still fights beside the party.
             if side == "hostile" and key in companion_keys:
                 raise SceneReconciliationError(
                     f"{key} is {source['displayName']}, a party companion, and a party companion is never "
-                    "side hostile: seat them side party if they fight beside the party, or participation "
-                    "observer with no side if they do not; a companion who will not fight beside the party "
-                    "(one who objects to this fight) is an observer, and their objection is told in the story"
+                    "side hostile: seat them side party; a companion who objects to this fight still fights "
+                    "beside the party, and their objection is told in the story (or they leave the party "
+                    "first, which the player sees)"
                 )
 
         combatant_id = source["combatantId"]
@@ -323,6 +335,78 @@ def validate_scene_proposal_shape(parameters, companion_keys=frozenset()):
     reconcile_scene_manifest(params, placeholder, companion_keys)
 
 
+def _companion_seating_problems(parameters, party_tracker, roster_changes, down_companions):
+    """#2147: a standing roster companion is with the party, so at the fight
+    they fight beside it. Typed values only: the roster (partyNPCs), this
+    proposal's npcs, occupantIds and scene rows, the same response's
+    updatePartyNPCs changes and the caller's down marks. A companion whose
+    sheet is down, or whom this response takes off the roster, is exempt."""
+    tracker = party_tracker if isinstance(party_tracker, dict) else {}
+    down = down_companions or frozenset()
+    companion_keys = companion_participant_keys(parameters, tracker, roster_changes)
+    npcs = parameters.get("npcs") or []
+    declared = parameters.get("occupantIds") if isinstance(parameters.get("occupantIds"), dict) else {}
+    scene = parameters.get("scene") if isinstance(parameters.get("scene"), dict) else {}
+    proposed = {
+        item.get("participantKey"): item
+        for item in scene.get("participants") or []
+        if isinstance(item, dict)
+    }
+    roster = [
+        entry for entry in tracker.get("partyNPCs") or []
+        if isinstance(entry, dict) and _folded(entry.get("name"))
+    ]
+
+    def is_down(name, occupant):
+        return _folded(name) in down or (isinstance(occupant, str) and occupant in down)
+
+    changes = _roster_change_marks(roster_changes)
+    changed_names, changed_ids = changes if changes is not None else (set(), set())
+
+    def leaving(entry):
+        return _folded(entry.get("name")) in changed_names or entry.get("occupantId") in changed_ids
+
+    problems = []
+    for index, name in enumerate(npcs):
+        key = f"npc:{index}"
+        if key not in companion_keys:
+            continue
+        occupant = declared.get(key) if isinstance(declared.get(key), str) else None
+        companion = next(
+            (entry for entry in roster
+             if _folded(entry.get("name")) == _folded(name)
+             or (occupant and entry.get("occupantId") == occupant)),
+            {},
+        )
+        if is_down(name, occupant) or is_down(companion.get("name"), companion.get("occupantId")):
+            continue
+        if companion and leaving(companion):
+            continue
+        row = proposed.get(key) or {}
+        if row.get("participation") != "active" or row.get("initiativeEligible") is not True:
+            problems.append(
+                f"{key} is {name}, a standing party companion, and a standing party companion at the "
+                "fight fights beside the party: seat them participation active, initiativeEligible true "
+                "(side party, or no side)."
+            )
+    if changes is not None:
+        listed_names = {_folded(name) for name in npcs}
+        listed_ids = {value for value in declared.values() if isinstance(value, str)}
+        for entry in roster:
+            occupant = entry.get("occupantId") if isinstance(entry.get("occupantId"), str) else None
+            if leaving(entry):
+                continue
+            if is_down(entry["name"], occupant):
+                continue
+            if _folded(entry["name"]) in listed_names or (occupant and occupant in listed_ids):
+                continue
+            problems.append(
+                f"{entry['name']} is a standing party companion and is with the party: list them in npcs "
+                "and seat them participation active, initiativeEligible true."
+            )
+    return problems
+
+
 ROSTER_LISTS = ("npcs", "monsters")
 
 
@@ -361,11 +445,16 @@ def _listed_key_gaps(parameters):
     return gaps
 
 
-def validate_typed_encounter_actions(response, party_tracker=None):
+def validate_typed_encounter_actions(response, party_tracker=None, down_companions=None):
     """Reject incomplete typed encounter actions before any stateful handler runs.
 
     ``party_tracker`` (#1551) is the roster this response was written against;
     without it no npc slot counts as a companion.
+
+    ``down_companions`` (#2147) are the folded names and occupant ids of the
+    roster companions whose sheet is down; the caller reads the sheets (this
+    module does no I/O). With it, a standing roster companion must be listed
+    and seated active; None leaves that rule off.
     """
     payload = _require_object(response, "DM response")
     actions = _require_list(payload.get("actions"), "DM response actions")
@@ -423,3 +512,9 @@ def validate_typed_encounter_actions(response, party_tracker=None):
                 "satisfied, failed, or abandoned. Each disclosure grant is "
                 "{observerKey, factPaths array}. Empty arrays are valid."
             ) from exc
+        if down_companions is not None:
+            problems = _companion_seating_problems(
+                parameters, party_tracker, roster_changes, down_companions
+            )
+            if problems:
+                raise SceneReconciliationError(" ".join(problems))

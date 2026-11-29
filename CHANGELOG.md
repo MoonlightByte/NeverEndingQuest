@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - At the start of a fight, the check that reviews the opening scene now follows the house rule: a party member, companion or other person at 0 HP is unconscious and stable, only a monster at 0 HP is dead, and nobody at 0 HP is targeted (#2147).
 - When a fight begins and the game offers your declared first action back to you, answering with your own words (such as "Send it as is.") no longer loses that action: the combat narrator now sees what was offered (#2147).
 - Mage Armor and Barkskin cast outside a fight now take effect: the character sheet accepted only some of the game's own effect forms, so these two spells were refused every time, even though the story said they worked (#2147).
+- A companion travelling with you now always fights beside you when a fight starts where you are: the game no longer lets a standing companion watch from the sidelines or be left out of the fight (a companion who is down, or who has left the party, still can), and a companion who objects to a fight still fights and says so in the story (#2147).
 
 ## [1.2.13] - 2026-11-29
 
