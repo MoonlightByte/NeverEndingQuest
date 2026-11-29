@@ -14,7 +14,7 @@ A 5th Edition adventure module for levels 1-3.
 
 ## Resources
 
-- [**Player Guide**](PLAYER_GUIDE.md) - A first-person walkthrough of the module by a player who completed it, showcasing creative solutions and roleplay opportunities
+- [**Player Guide**](PLAYER_GUIDE.md) - A walkthrough of the module's intended paths, showcasing creative solutions and roleplay opportunities
 
 ## Plot Summary
 

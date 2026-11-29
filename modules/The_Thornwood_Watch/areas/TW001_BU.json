@@ -109,7 +109,7 @@
           },
           {
             "name": "Bandit tracks",
-            "summary": "Boot prints and cart ruts head for the Bandit Trail and Malarok's stronghold beyond it.",
+            "summary": "Boot prints and cart ruts head for the Bandit Trail and the bandits' stronghold beyond it.",
             "check": {
               "stat": "skill:survival",
               "dc": 13
@@ -142,18 +142,18 @@
         "Trail rations and medical supplies from overturned wagon"
       ],
       "plotHooks": [
-        "Tracks at the site show bandits taking captives to Malarok's camp at the Bandit Stronghold",
+        "Tracks at the site show bandits taking captives to their camp at the Bandit Stronghold",
         "Bandit equipment shows signs of magical enhancement, suggesting Malarok's influence",
-        "Fresh tracks lead toward the Bandit Stronghold where Malarok has established his base",
+        "Fresh tracks lead toward the Bandit Stronghold where Malarok's bandits have their base",
         "Survivors who fled north may have seen dark energy and heard the sorcerer's voice commanding the bandits"
       ],
-      "dmInstructions": "This location serves as the entry point into the Thornwood investigation. The tracks here point to Malarok's base at the Bandit Stronghold and to survivors who fled toward the Wolf's Den Cave. Use them to drive the party onward.",
+      "dmInstructions": "This location serves as the entry point into the Thornwood investigation. The tracks here point to the bandits' base at the Bandit Stronghold and to survivors who fled toward the Wolf's Den Cave. Use them to drive the party onward.",
       "doors": [],
       "traps": [],
       "dcChecks": [
         "Medicine DC 12: Corwin died of crossbow bolts in the back, shot while he covered the wagons' retreat",
         "Investigation DC 11: Study the ambush site to find evidence of Malarok's magical corruption affecting the bandits",
-        "Survival DC 13: Follow the tracks leading toward Malarok's Bandit Stronghold"
+        "Survival DC 13: Follow the tracks leading toward the Bandit Stronghold"
       ],
       "accessibility": "Forest clearing accessible from main trade road",
       "dangerLevel": "Medium",
@@ -370,7 +370,7 @@
         "Half-burned journal mentions Malarok's growing power and need for tribute",
         "Ritual symbols found match those seen at other corruption sites"
       ],
-      "dmInstructions": "This abandoned camp contains corrupted remnants of a failed ritual. The Whispering Ashlings (CR 1/8, 4-5 HP each) emerge first as eerie harassment, followed by the Ashbound Bandit (CR 1, ~18-20 HP) who is mad but can provide intel if spared. Start with discovery through investigation, not immediate combat. The encounter emphasizes Malarok's corruption theme while providing crucial plot information through the journal and bandit's ravings.",
+      "dmInstructions": "This abandoned camp contains corrupted remnants of a failed ritual. The Whispering Ashlings (CR 1/8) emerge first as eerie harassment, followed by the Ashbound Bandit (CR 1) who is mad but can provide intel if spared. Start with discovery through investigation, not immediate combat. The encounter emphasizes Malarok's corruption theme while providing crucial plot information through the journal and bandit's ravings.",
       "doors": [],
       "traps": [],
       "dcChecks": [
@@ -539,7 +539,7 @@
             "name": "Gorvek's strongbox",
             "lockDC": 15,
             "breakDC": 17,
-            "keyname": "Strongbox key (on Gorvek)",
+            "keyname": "Strongbox key",
             "contents": "The letter that matches his orders, under the same twisted-tree sigil, promising gold and equipment for each tribute sent north, and 30 gold pieces in mixed coin."
           }
         ]
@@ -682,6 +682,14 @@
           {
             "name": "Partial map of bandit patrols",
             "summary": "Gareth's sketch shows the sentry posts around the stronghold and the gaps in their rounds, enough to pass them unseen."
+          },
+          {
+            "name": "Ranger's patrol slate",
+            "summary": "A wax slate from a northern patrol post. Its last marks show wolves coming down from a cave mouth in the black-needled woods to the north, and the post's call sign struck through.",
+            "check": {
+              "stat": "skill:investigation",
+              "dc": 11
+            }
           }
         ],
         "leads": [
@@ -693,13 +701,22 @@
               "dc": 10
             },
             "destinationLocationId": "TW05"
+          },
+          {
+            "name": "The pack's old trail",
+            "summary": "The pack's old trail runs north out of the den toward a cave mouth at the edge of the corrupted woods.",
+            "check": {
+              "stat": "skill:survival",
+              "dc": 12
+            },
+            "destinationLocationId": "NC01"
           }
         ]
       },
       "locationId": "TW06",
       "name": "Wolf's Den Cave",
       "type": "cave",
-      "description": "A narrow cave mouth, partially obscured by thorny bushes, leads into darkness. The sounds of snarling wolves and the desperate clang of steel echo from within.",
+      "description": "A narrow cave mouth, half hidden by thorny bushes, opens into a low den that reeks of wolf. Gnawed bones and torn hide litter the floor, and the stone near the entrance is scored with claw marks gone black at the edges, as if the claws were rotting. Further back, where the light gives out, a heap of old bedding and debris lies against the wall. The sounds of snarling wolves and the desperate clang of steel echo from within.",
       "coordinates": "X1Y1",
       "connectivity": [
         "TW04",
@@ -734,7 +751,14 @@
         "Partial map of bandit patrols (Gareth's intelligence)",
         "Pouch with 20 gold pieces (Kael's emergency funds, which he offers the party as thanks)",
         "Healer's kit dropped by fleeing bandits",
-        "Evidence of Malarok's corruption affecting local wildlife"
+        "Evidence of Malarok's corruption affecting local wildlife",
+        "Fallen ranger's gear under the debris: a weathered longbow, a quiver of 12 arrows, and a northern patrol badge (the outpost will want it back)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "patrol_badge",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The survivors reveal they were being held as captives for a terrible sacrifice ritual",
@@ -742,15 +766,19 @@
         "Kael's information points directly to Malarok's ritual site and ultimate plan",
         "Both NPCs can serve as guides to help the party navigate the Thornwood",
         "Their rescue provides significant advantages for tackling Malarok's forces",
-        "With the wolves defeated, the survivors can return safely to the command post on their own if the party continues forward"
+        "With the wolves defeated, the survivors can return safely to the command post on their own if the party continues forward",
+        "The pack came south out of the corrupted woods, carrying the same taint that marks its eyes",
+        "A fallen ranger from a silenced northern patrol post lies under the den's debris, his badge owed to the outpost"
       ],
-      "dmInstructions": "This location resolves the 'Rescue the Lost' (SQ004) side quest. The party's arrival turns the tide of the fight against the corrupted wolves. After the wolves are defeated, the survivors reveal they were being held captive and were intended to be part of a terrible sacrifice ritual. Rescuing both NPCs provides significant tactical advantages and crucial plot information for the final confrontation with Malarok. The survivors can either be escorted back to the Rangers' Command Post for safety, or if the party chooses to push forward, Gareth and Kael are now confident enough to return on their own since the wolves are dead.",
+      "dmInstructions": "This location resolves the 'Rescue the Lost' (SQ004) side quest. The party's arrival turns the tide of the fight against the corrupted wolves. After the wolves are defeated, the survivors reveal they were being held captive and were intended to be part of a terrible sacrifice ritual. Rescuing both NPCs provides significant tactical advantages and crucial plot information for the final confrontation with Malarok. The survivors can either be escorted back to the Rangers' Command Post for safety, or if the party chooses to push forward, Gareth and Kael are now confident enough to return on their own since the wolves are dead. The pack denned here after the corruption drove it south out of the Northern Corrupted Woods; the taint in its blood came down the tribute road from the cave at NC01. Under the debris at the back of the den (Investigation DC 11) lie the bones and gear of a ranger from one of the northern patrol posts that fell silent before the caravans were hit; the pack dragged him here. His patrol badge belongs to the outpost: Elen and Marcus will want it back, and its return earns their thanks. His patrol slate and the pack's old trail (Survival DC 12) both point north to the cave mouth at the edge of the corrupted woods.",
       "doors": [],
       "traps": [],
       "dcChecks": [
         "Medicine DC 12: Treat Gareth's wound effectively and restore his mobility",
         "Investigation DC 11: Study the corrupted wolves to understand Malarok's influence on wildlife",
-        "Survival DC 10: Use Gareth's map to identify the best approach to the bandit stronghold"
+        "Survival DC 10: Use Gareth's map to identify the best approach to the bandit stronghold",
+        "Investigation DC 11: Search the debris at the back of the den and find a fallen ranger's bones, gear and patrol badge",
+        "Survival DC 12: Follow the pack's old trail out of the den north toward the cave mouth at the edge of the corrupted woods"
       ],
       "accessibility": "Hidden cave entrance accessible through dense undergrowth from the forest trail",
       "dangerLevel": "Medium",
@@ -766,6 +794,10 @@
         {
           "name": "Corruption Signs",
           "description": "The wolves show visible signs of Malarok's influence - glowing eyes and unnatural aggression."
+        },
+        {
+          "name": "Debris Heap",
+          "description": "Old bedding, bones and torn hide piled against the back wall, where the light gives out."
         }
       ],
       "encounters": [],
@@ -780,13 +812,13 @@
     },
     {
       "roll": "11-20",
-      "encounter": "bandit scouts",
-      "description": "2 bandit scouts on patrol, may flee to warn the main camp if not stopped quickly"
+      "encounter": "bandit sentries",
+      "description": "2 bandit sentries on patrol, may flee to warn the stronghold if not stopped quickly"
     },
     {
       "roll": "21-30",
-      "encounter": "dire boar",
-      "description": "A territorial dire boar protecting its young, made more aggressive by the spreading corruption"
+      "encounter": "wolves",
+      "description": "2 wolves made bold by the spreading corruption, circling to test the party's flanks"
     },
     {
       "roll": "31-40",
@@ -805,23 +837,23 @@
     },
     {
       "roll": "61-70",
-      "encounter": "entangling thorns",
-      "description": "Animated thornbushes reach out with grasping vines, a manifestation of the forest's corruption"
+      "encounter": "corrupted thorns",
+      "description": "A tangle of corrupted thornbushes across the trail, not a creature; a blade or fire clears the way"
     },
     {
       "roll": "71-80",
-      "encounter": "shadow-touched deer",
-      "description": "A once-majestic deer with antlers dripping dark ichor, eyes glowing with malevolent intelligence"
+      "encounter": "whispering ashlings",
+      "description": "2 whispering ashlings drifting out of the burned undergrowth near the Abandoned Camp, murmuring Malarok's commands"
     },
     {
       "roll": "81-90",
       "encounter": "lost ranger patrol",
-      "description": "2 rangers from the outpost searching for their missing scout, can share information about recent sightings"
+      "description": "2 rangers from the outpost searching for Ranger Corwin, who never came back, can share information about recent sightings"
     },
     {
       "roll": "91-100",
-      "encounter": "corrupted treant sapling",
-      "description": "A young treant twisted by Malarok's influence, attacks with whipping branches and thrown rocks"
+      "encounter": "awakened shrub",
+      "description": "An awakened shrub twisted by Malarok's influence, lashing at anyone who brushes past it"
     }
   ],
   "areaFeatures": [
