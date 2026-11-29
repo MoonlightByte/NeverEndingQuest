@@ -30,7 +30,7 @@
             "RO06"
           ],
           "status": "not started",
-          "plotImpact": "Restored bells warn the party of the ambush on the Bandit Trail (TW02). When all three bells ring again, the DM closes this quest with updatePlot."
+          "plotImpact": "The quest is done when all three bells ring again: the North Tower's recovered clapper re-hung in its frame (RO06), the East Tower's thorn vines cut or burned away and its yoke worked free (RO04), and the West Tower's spare harmonic crystal attuned and set in its cradle (RO05). Then the DM closes this quest with updatePlot. With all three ringing, the rangers' warning reaches the party on the Bandit Trail before the ambush there (TW02)."
         },
         {
           "id": "SQ002",
