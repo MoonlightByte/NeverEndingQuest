@@ -369,7 +369,8 @@
         "Assorted trade goods from various regions",
         "Merchant's ledger detailing recent attacks",
         "Map of regional trade routes with danger markings",
-        "Parchment with Malarok's sigil - a twisted tree surrounded by dark energy"
+        "Parchment with Malarok's sigil - a twisted tree surrounded by dark energy",
+        "Potion of Healing (one for each party member, Sila's thanks when her chest comes back; each restores 2d4 + 2 hit points)"
       ],
       "plotHooks": [
         "Evidence of Malarok's magical corruption affecting the trading post",
@@ -377,7 +378,7 @@
         "Fresh trail leads toward the Forgotten Waystation at the West Tower where Malarok's agents may have been active",
         "Magical thorny vines and other supernatural elements threaten merchant safety"
       ],
-      "dmInstructions": "ACTIVATION TRIGGER: Only introduce Sila's quest (SQ002) when the party shows interest in supplies/preparation for wilderness expedition, OR after they've assessed the bell network situation. Sila should approach the party naturally when they're gathering resources, not as part of the initial crisis briefing. This represents the 'supply chain' phase of expedition planning, not an immediate crisis. The magically enhanced thorny vines on the East Tower at Scout's Watch are evidence of Malarok's corruption and should be mentioned when discussing the bell network restoration.",
+      "dmInstructions": "ACTIVATION TRIGGER: Only introduce Sila's quest (SQ002) when the party shows interest in supplies/preparation for wilderness expedition, OR after they've assessed the bell network situation. Sila should approach the party naturally when they're gathering resources, not as part of the initial crisis briefing. This represents the 'supply chain' phase of expedition planning, not an immediate crisis. The magically enhanced thorny vines on the East Tower at Scout's Watch are evidence of Malarok's corruption and should be mentioned when discussing the bell network restoration. Sila keeps the key to her iron-banded chest (Sila's key) and gives it to the party when she asks them to fetch the chest. When the party brings the chest or its supplies back to her, SQ002 is done: close it with updatePlot. Sila then stays, gives each party member a Potion of Healing, and sells to the party at fair prices from then on.",
       "doors": [],
       "traps": [],
       "dcChecks": [
@@ -585,7 +586,7 @@
         "Equipment suggests the sorcerer has been scrying on ranger operations",
         "Evidence points to Malarok's systematic corruption of the entire region"
       ],
-      "dmInstructions": "This location serves as evidence of the Crow's Hand's organized campaign against the outpost. The cache reveals their systematic approach and provides clues about their next target (Scout's Watch at the East Tower). Use investigation checks to uncover layers of evidence showing this isn't random banditry but coordinated sabotage.",
+      "dmInstructions": "This location serves as evidence of the Crow's Hand's organized campaign against the outpost. The Crow's Hand is the name Gorvek's bandit gang gives itself. The cache reveals their systematic approach and provides clues about their next target (Scout's Watch at the East Tower). Use investigation checks to uncover layers of evidence showing this isn't random banditry but coordinated sabotage.",
       "doors": [],
       "traps": [],
       "dcChecks": [
@@ -688,7 +689,7 @@
       "traps": [],
       "dcChecks": [
         "Investigation DC 12: Find the missing silver bell clapper hidden in the undergrowth near the tower base",
-        "Perception DC 13: Notice the two bandits watching from concealed positions before they spot the party",
+        "Perception DC 13: Notice the bandits watching from concealed positions before they spot the party",
         "Investigation DC 10: Discover evidence of the sabotage including cut ropes and deliberate damage to the bell mechanism",
         "Survival DC 11: Track the bandits' movement patterns and identify their escape routes",
         "Athletics DC 10: Re-hang the recovered clapper in the North Tower bell frame"

@@ -121,6 +121,12 @@
       "disposition": "indifferent"
     },
     {
+      "location": "RO04",
+      "name": "Scout Neris",
+      "index": 0,
+      "disposition": "friendly"
+    },
+    {
       "location": "TW04",
       "name": "Spirit-Touched Hermit Maelo",
       "index": 0,

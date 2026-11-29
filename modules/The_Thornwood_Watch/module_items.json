@@ -74,6 +74,15 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "patrol_badge",
+      "name": "Northern patrol badge",
+      "description": "A tin ranger's badge from a northern patrol post that fell silent; the outpost will want it back.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
     }
   ]
 }

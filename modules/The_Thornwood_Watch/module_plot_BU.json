@@ -5,7 +5,7 @@
     {
       "id": "PP001",
       "title": "Desperate Defense",
-      "description": "The party arrives at Rangers' Outpost to find it in crisis. Three caravans have been massacred in five days with unnatural precision. Ranger Elen, the outpost's commander, recruits the party. Her prime lead is the captured Bandit Leader, Rusk, a man now terrified of his new master. The party must interrogate Rusk to learn the location of the main bandit camp and the identity of the sorcerer, Malarok, who now commands them. IMPORTANT: This plot point should be marked COMPLETED immediately after Rusk reveals the bandit camp location (the Bandit Stronghold in the Thornwood Wilds) and Malarok's identity - do not wait for expedition planning or other preparations.",
+      "description": "The party arrives at Rangers' Outpost to find it in crisis. Three caravans have been massacred in five days with unnatural precision. Ranger Elen, the outpost's commander, recruits the party. Her prime lead is the captured Bandit Leader, Rusk, a man now terrified of his new master. The party must interrogate Rusk to learn the location of the main bandit camp and the identity of the sorcerer, Malarok, who now commands them.",
       "location": "RO001",
       "nextPoints": [
         "PP002"
@@ -30,17 +30,18 @@
             "RO06"
           ],
           "status": "not started",
-          "plotImpact": "Restored bells warn the party of the ambush on the Bandit Trail (TW02)."
+          "plotImpact": "Restored bells warn the party of the ambush on the Bandit Trail (TW02). When all three bells ring again, the DM closes this quest with updatePlot."
         },
         {
           "id": "SQ002",
           "title": "Merchant's Dilemma",
           "description": "Trader Sila, the outpost's primary goods supplier, is packing to leave. Her cart of rare alchemical supplies was stolen in a raid. She asks the party to retrieve a specific iron-banded chest from a small bandit cache a few miles away. If they succeed, she'll stay.",
           "involvedLocations": [
-            "RO001"
+            "RO03",
+            "RO05"
           ],
           "status": "not started",
-          "plotImpact": ""
+          "plotImpact": "Sila stays at Trader's Rest, gives each party member a Potion of Healing and sells to the party at fair prices. When the chest or its supplies are back with her, the DM closes this quest with updatePlot."
         }
       ]
     },

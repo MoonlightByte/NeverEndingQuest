@@ -15,7 +15,7 @@ The base of this tower is choked by thick, unnatural vines that pulse with a fai
 The key here is the description: "magical" and "unnatural." This signals to the player that a magical solution is optimal.
 
 - **Spell Application**: A Cleric or other caster can target the vines with a cantrip like Sacred Flame or Fire Bolt.
-- **Environmental Reaction**: The game engine recognizes the fire/radiant damage type as a vulnerability for this specific environmental hazard. The vines instantly wither and burn away, clearing the path without a single attack roll against a creature.
+- **Environmental Reaction**: The DM's description marks fire and radiant damage as the cure for this hazard. The vines wither and burn away, clearing the path without a single attack roll against a creature.
 
 **Developer Insight**: This is an early, low-stakes introduction to the concept of using spells on the environment. It teaches players to listen to descriptions and think beyond their attack actions.
 
@@ -76,7 +76,7 @@ The forest's last guardian, a wounded white Hart, holds the hollow against a mad
 
 Defend the Hart and steady it: Maelo's Iron Charm, tending its wounds (Medicine), or approaching it calmly (Animal Handling) earns its trust.
 
-**Developer Insight**: This encounter directly links a side quest reward to a main quest solution. It teaches players that exploration is never wasted and that unique items can unlock unique outcomes. The reward for this peaceful solution is significant: the Hart reveals a hidden path to the Nexus, allowing the party to bypass a final wave of enemies.
+**Developer Insight**: This encounter directly links a side quest reward to a main quest solution. It teaches players that exploration is never wasted and that unique items can unlock unique outcomes. The reward for this peaceful solution is significant: the Hart reveals a hidden path to the Nexus.
 
 ## Part 4: The Corrupted Nexus - A New Beginning
 
