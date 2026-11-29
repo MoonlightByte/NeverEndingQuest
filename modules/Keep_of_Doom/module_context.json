@@ -41,7 +41,7 @@
       "appears_in": []
     },
     "scout_elen_(missing_villager,_possibly_rescued)": {
-      "name": "Scout Elen (missing villager, possibly rescued)",
+      "name": "Scout Elen (missing ranger commander, possibly rescued)",
       "role": "",
       "faction": "",
       "appears_in": []
@@ -181,7 +181,7 @@
     "npc:Wandering Shade (restless spirit)": [
       "campaign:plotStages"
     ],
-    "npc:Scout Elen (missing villager, possibly rescued)": [
+    "npc:Scout Elen (missing ranger commander, possibly rescued)": [
       "campaign:plotStages"
     ],
     "npc:Sir Garran Vael (cursed knight)": [
@@ -247,7 +247,7 @@
     "NPC 'Old Tommen (superstitious herdsman)' is referenced in ['campaign:plotStages'] but not placed in any location",
     "NPC 'Cira the Innkeeper' is referenced in ['campaign:plotStages'] but not placed in any location",
     "NPC 'Wandering Shade (restless spirit)' is referenced in ['campaign:plotStages'] but not placed in any location",
-    "NPC 'Scout Elen (missing villager, possibly rescued)' is referenced in ['campaign:plotStages'] but not placed in any location",
+    "NPC 'Scout Elen (missing ranger commander, possibly rescued)' is referenced in ['campaign:plotStages'] but not placed in any location",
     "NPC 'Sir Garran Vael (cursed knight)' is referenced in ['campaign:plotStages'] but not placed in any location",
     "NPC 'Spectral Scribe (ghostly historian)' is referenced in ['campaign:plotStages'] but not placed in any location",
     "NPC 'The Shadow Relic (sentient artifact, communicates telepathically)' is referenced in ['campaign:plotStages'] but not placed in any location",

@@ -930,6 +930,18 @@
           },
           "disposition": "hostile",
           "strategy": "These malevolent lights try to lead travelers into deep water or quicksand before attacking with electrical discharges."
+        },
+        {
+          "name": "Shambling Mound",
+          "quantity": {
+
+            "min": 1,
+
+            "max": 1
+
+          },
+          "disposition": "territorial",
+          "strategy": "This monstrous plant creature hides beneath the surface, emerging to engulf creatures that wander too close to its territory."
         }
       ],
       "lootTable": [
@@ -943,7 +955,7 @@
         "A half-sunken rowboat contains a journal page describing sensing 'the knight's sorrow' emanating from the keep.",
         "Strange runes carved into certain trees form a path of safe passage through the marsh."
       ],
-      "dmInstructions": "Navigating the marsh requires either careful pathfinding (Survival check DC 14) or following the dangerous lights. Failed checks result in stepping into deep water or quicksand, requiring Athletics checks (DC 13) to escape. The deeper central area is sucking mud: anyone who wades in sinks to the waist and is Restrained until they or a companion succeed on a DC 13 Athletics check. Finding the hidden runes (Perception DC 15) reveals a safe path and grants advantage on navigation checks.",
+      "dmInstructions": "Navigating the marsh requires either careful pathfinding (Survival check DC 14) or following the dangerous lights. Failed checks result in stepping into deep water or quicksand, requiring Athletics checks (DC 13) to escape. The shambling mound only attacks if players venture into the deeper central area. Finding the hidden runes (Perception DC 15) reveals a safe path and grants advantage on navigation checks. This fight is optional and deadly for a level 3 party: a wary party can skirt the deeper water and go around the marsh, or come back stronger.",
       "doors": [],
       "traps": [
         {

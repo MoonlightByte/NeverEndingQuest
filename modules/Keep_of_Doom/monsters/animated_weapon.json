@@ -8,6 +8,9 @@
   "hitPoints": 14,
   "maxHitPoints": 14,
   "speed": 5,
+  "alternateSpeeds": {
+    "fly": 50
+  },
   "abilities": {
     "strength": 12,
     "dexterity": 15,
