@@ -1,0 +1,16 @@
+{
+  "format": "neq-module-items",
+  "version": 1,
+  "namespace": "keep_of_doom",
+  "items": [
+    {
+      "itemKey": "deed_to_shadowfall_keep",
+      "name": "Deed to Shadowfall Keep",
+      "description": "An old deed under the Vael seal that grants Shadowfall Keep and its lands to whoever holds it.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    }
+  ]
+}

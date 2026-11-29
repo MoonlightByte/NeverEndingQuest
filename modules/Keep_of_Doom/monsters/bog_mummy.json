@@ -1,0 +1,106 @@
+{
+  "_srd_attribution": "Portions of this monster data derived from SRD 5.2.1, licensed under CC BY 4.0",
+  "name": "Bog Mummy",
+  "size": "Medium",
+  "type": "Undead",
+  "alignment": "Lawful Evil",
+  "armorClass": 11,
+  "hitPoints": 58,
+  "maxHitPoints": 58,
+  "speed": 20,
+  "abilities": {
+    "strength": 16,
+    "dexterity": 8,
+    "constitution": 15,
+    "intelligence": 6,
+    "wisdom": 12,
+    "charisma": 12
+  },
+  "savingThrows": [
+    "wisdom"
+  ],
+  "skills": {},
+  "damageVulnerabilities": [
+    "fire"
+  ],
+  "damageResistances": [],
+  "damageImmunities": [
+    "necrotic",
+    "poison"
+  ],
+  "conditionImmunities": [
+    "charmed",
+    "exhaustion",
+    "frightened",
+    "paralyzed",
+    "poisoned"
+  ],
+  "senses": {
+    "darkvision": 60,
+    "passivePerception": 11
+  },
+  "languages": "Common plus two other languages",
+  "challengeRating": 3,
+  "specialAbilities": [],
+  "actions": [
+    {
+      "name": "Multiattack",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "The mummy makes two Rotting Fist attacks and uses Dreadful Glare."
+    },
+    {
+      "name": "Rotting Fist",
+      "kind": "attack",
+      "attackKind": "melee",
+      "attackBonus": 5,
+      "damageDice": "1d10",
+      "damageBonus": 3,
+      "damageType": "bludgeoning",
+      "description": "Melee Attack Roll: +5, reach 5 ft. Hit: 8 (1d10 + 3) Bludgeoning damage plus 10 (3d6) Necrotic damage. If the target is a creature, it is cursed. While cursed, the target can't regain Hit Points, its Hit Point maximum doesn't return to normal when finishing a Long Rest, and its Hit Point maximum decreases by 10 (3d6) every 24 hours that elapse. A creature dies and turns to dust if reduced to 0 Hit Points by this attack.",
+      "onHit": {
+        "damage": [
+          {
+            "damageDice": "3d6",
+            "damageType": "necrotic"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Dreadful Glare",
+      "kind": "save",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "save": {
+        "ability": "wisdom",
+        "dc": 11,
+        "halfOnSave": false,
+        "onFail": {
+          "damageDice": "",
+          "damageBonus": 0,
+          "damageType": "",
+          "conditions": [
+            "frightened"
+          ],
+          "roundsRemaining": 1,
+          "repeatAtEndOfTurn": false
+        }
+      },
+      "description": "Wisdom Saving Throw: DC 11, one creature the mummy can see within 60 feet. Failure: The target has the Frightened condition until the end of the mummy's next turn. Success: The target is immune to this mummy's Dreadful Glare for 24 hours."
+    }
+  ],
+  "multiattackSequence": [
+    {
+      "name": "Rotting Fist",
+      "count": 2
+    }
+  ],
+  "legendaryActions": [],
+  "condition": "Alive"
+}

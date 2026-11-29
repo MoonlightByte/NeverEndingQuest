@@ -5,7 +5,7 @@
     {
       "id": "PP001",
       "title": "Shadows Over Harrow's Hollow",
-      "description": "The party arrives in Harrow's Hollow, a small, anxious village gripped by fear. Elder Mirna Harrow asks the characters to investigate recent disappearances, including that of Scout Elen. Tensions run high as rumors of curses, spirits, and the haunted Keep of Doom swirl among the villagers. Players must gather information, win trust, and follow leads to piece together the mystery.",
+      "description": "The party arrives in Harrow's Hollow, a small, anxious village gripped by fear. Elder Mirna Harrow asks the characters to investigate recent disappearances, including that of Scout Elen, the ranger commander from the Thornwood outpost who rode in to look into the disappearances and went missing on patrol. Tensions run high as rumors of curses, spirits, and the haunted Keep of Doom swirl among the villagers. Players must gather information, win trust, and follow leads to piece together the mystery.",
       "location": "HH001",
       "nextPoints": [
         "PP002"
@@ -23,12 +23,13 @@
         {
           "id": "SQ001",
           "title": "Superstition and Shadows",
-          "description": "Old Tommen believes a wandering spirit haunts the village. If the party investigates, they may encounter the Wandering Shade—a restless ghost whose cryptic words offer hints about the keep and the missing villagers.",
+          "description": "Old Tommen warns of 'the shade on the moor', a restless spirit seen drifting toward the village at night. If the party follows his tale into the Gloamwood, it leads to the Mournful Ghost of the Spectral Clearing, whose cryptic words offer hints about the keep and the missing villagers.",
           "involvedLocations": [
-            "HH001"
+            "HH001",
+            "G001"
           ],
           "status": "not started",
-          "plotImpact": ""
+          "plotImpact": "When the Mournful Ghost in the Spectral Clearing (B06) has been eased and heard out, the DM closes this quest with updatePlot."
         },
         {
           "id": "SQ002",
@@ -38,7 +39,7 @@
             "HH001"
           ],
           "status": "not started",
-          "plotImpact": ""
+          "plotImpact": "Once the cellar spirit is calmed, Cira shares her clue about Elen: the smuggler's tunnel behind the cellar's false wall (A06). The DM then closes this quest with updatePlot."
         }
       ]
     },
@@ -123,6 +124,16 @@
       "nextPoints": [
         "PP005"
       ],
+      "completion": {
+        "version": 1,
+        "resolved": [
+          {
+            "locationId": "E07",
+            "occupant": "sir_garran_vael"
+          }
+        ],
+        "impact": "Sir Garran's fate is settled and the relic's hold on him is broken."
+      },
       "status": "not started",
       "plotImpact": "",
       "sideQuests": []
@@ -130,11 +141,11 @@
     {
       "id": "PP005",
       "title": "Resolution and Rewards",
-      "description": "Return to Harrow's Hollow after dealing with the shadow relic. This quest completes when the party returns to the village after defeating or destroying the shadow relic in the keep.",
+      "description": "Return to Harrow's Hollow after dealing with the shadow relic. Elder Mirna thanks the party and pays each party member, companions included, 100 gold pieces from the village chest. This quest completes when the party returns to the village after Sir Garran's fate is settled.",
       "location": "HH001",
       "nextPoints": [],
       "status": "not started",
-      "plotImpact": "",
+      "plotImpact": "When Mirna has paid the reward, the DM closes this quest with updatePlot.",
       "sideQuests": []
     }
   ]

@@ -1,0 +1,73 @@
+{
+  "name": "Shadow Cage",
+  "size": "Large",
+  "type": "Construct",
+  "alignment": "Unaligned",
+  "armorClass": 15,
+  "hitPoints": 20,
+  "maxHitPoints": 20,
+  "speed": 0,
+  "abilities": {
+    "strength": 10,
+    "dexterity": 1,
+    "constitution": 10,
+    "intelligence": 1,
+    "wisdom": 1,
+    "charisma": 1
+  },
+  "savingThrows": [],
+  "skills": {},
+  "damageVulnerabilities": [
+    "radiant"
+  ],
+  "damageResistances": [],
+  "damageImmunities": [
+    "necrotic",
+    "poison",
+    "psychic"
+  ],
+  "conditionImmunities": [
+    "blinded",
+    "charmed",
+    "deafened",
+    "exhaustion",
+    "frightened",
+    "grappled",
+    "paralyzed",
+    "petrified",
+    "poisoned",
+    "prone",
+    "restrained",
+    "stunned",
+    "unconscious"
+  ],
+  "senses": {
+    "passivePerception": 5
+  },
+  "languages": "None",
+  "challengeRating": 0,
+  "specialAbilities": [
+    {
+      "name": "Object",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "The cage can't move and takes no actions. When it drops to 0 Hit Points it dissolves and Scout Elen is free."
+    }
+  ],
+  "actions": [
+    {
+      "name": "Inert",
+      "kind": "trait",
+      "attackBonus": 0,
+      "damageDice": "0d0",
+      "damageBonus": 0,
+      "damageType": "none",
+      "description": "The cage takes no actions."
+    }
+  ],
+  "legendaryActions": [],
+  "condition": "Alive"
+}

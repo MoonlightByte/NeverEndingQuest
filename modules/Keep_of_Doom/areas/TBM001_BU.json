@@ -91,13 +91,13 @@
   "randomEncounters": [
     {
       "roll": "1-15",
-      "encounter": "2d4 will-o'-wisps",
+      "encounter": "1d2 will-o'-wisps",
       "description": "Malevolent lights that hover over the marsh, leading travelers to their doom"
     },
     {
       "roll": "16-30",
-      "encounter": "1 wraith with 1d6 shadows",
-      "description": "A hooded figure trailing wisps of darkness, accompanied by lesser shadow entities"
+      "encounter": "1d6 shadows",
+      "description": "Lesser shadow entities that slide across the moor in the shape of hooded walkers"
     },
     {
       "roll": "31-45",
@@ -111,18 +111,18 @@
     },
     {
       "roll": "61-75",
-      "encounter": "1d4 Black Banner scouts",
-      "description": "Hooded figures in dark clothing who observe from a distance before disappearing"
+      "encounter": "1d4 Black Banner guards",
+      "description": "Hooded mercenaries in dark clothing who observe from a distance before disappearing"
     },
     {
       "roll": "76-90",
-      "encounter": "1 ghost",
-      "description": "The fully manifested spirit of someone with unfinished business in the marches"
+      "encounter": "1 bog mummy",
+      "description": "A peat-blackened corpse wrapped in rotted linen drags itself out of the bog"
     },
     {
       "roll": "91-100",
-      "encounter": "1 young black dragon",
-      "description": "A dragon corrupted by proximity to the shadow relic, now territorial and malevolent"
+      "encounter": "1d4 ghouls",
+      "description": "Pale, starving dead that follow the smell of the living across the marsh"
     }
   ],
   "areaFeatures": [
@@ -640,12 +640,6 @@
           "quantity": {"min": 1, "max": 4},
           "disposition": "judging",
           "strategy": "These animated constructs resemble rough humanoid figures formed from the same material as the standing stones. They remain inanimate until someone attempts improper rituals or damages the stones, then attack with devastating force."
-        },
-        {
-          "name": "Wisps of Memory",
-          "quantity": {"min": 2, "max": 12},
-          "disposition": "reminiscent",
-          "strategy": "These benign but disorienting spirits manifest as small, floating lights containing fragments of memories from past rituals. They attempt to merge with living minds, sharing their knowledge but potentially overwhelming the unprepared."
         }
       ],
       "lootTable": [
@@ -683,6 +677,10 @@
         {
           "name": "Convergence Point",
           "description": "The spot where shadows cast by the stones meet during specific astronomical alignments."
+        },
+        {
+          "name": "Wisps of Memory",
+          "description": "Small floating lights that hold fragments of memories from past rituals. They are benign but disorienting, and drift toward anyone who lingers in the circle."
         }
       ],
       "encounters": [],
@@ -724,18 +722,6 @@
           "quantity": {"min": 2, "max": 4},
           "disposition": "protective",
           "strategy": "These spectral warriors were bound to protect the barrow long before the shadow relic's creation. They attack those who bring shadow-corrupted items too close to the inner chambers."
-        },
-        {
-          "name": "The Entity",
-          "quantity": {
-
-            "min": 1,
-
-            "max": 1
-
-          },
-          "disposition": "imprisoned",
-          "strategy": "This is not a true monster but a fragment of the ancient being once imprisoned here. It cannot physically attack but attempts to influence intruders through whispered promises and illusions, seeking freedom or a new vessel."
         }
       ],
       "lootTable": [
@@ -805,6 +791,10 @@
         {
           "name": "Whispering Alcoves",
           "description": "Small recesses in the barrow walls where the Entity's influence is strongest."
+        },
+        {
+          "name": "The Entity",
+          "description": "A fragment of the ancient being once imprisoned in the barrow. It cannot physically attack; it works through whispered promises and illusions, seeking freedom or a new vessel."
         }
       ],
       "encounters": [],

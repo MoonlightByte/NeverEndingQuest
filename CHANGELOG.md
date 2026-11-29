@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Keep of Doom is ready to play through: every creature on the way to Sir Garran now has its own stat block, so the guardian of the dungeon key and the final battle are no longer made up mid-fight; the fights on the main path and at the ward circle are sized for a level 3 party of four, with Sir Garran's chamber as the climax; the last quests close when Sir Garran's fate is settled and Elder Mirna pays each of you 100 gold pieces on your return; Old Tommen's shade and Cira's cellar spirit can be found, the old bronze key and Morvath's skull key open doors in the keep, Scout Elen's story matches The Thornwood Watch, and the deed to the keep is an item you carry (#2142).
+
 ## [1.2.12] - 2026-11-29
 
 - The Thornwood Watch reads more cleanly: Trader Sila now hands over the key to her stolen chest and rewards its return with a Potion of Healing for each of you and fair prices, the fate of the captives taken north is told at the Nexus, the Crow's Hand is named as Gorvek's gang, the tracks at the Ambush Site no longer call the bandit stronghold Malarok's, Scout Neris starts out friendly, the Wolf's Den Cave now shows why the corrupted wolves came south and hides a fallen ranger's gear, his patrol badge for the outpost and a trail north, random encounters in the Thornwood Wilds use creatures the module has stat blocks for, and a few stale lines in the module notes, README and player guide are corrected. These changes reach new games and a Reset of the module (#2127).

@@ -131,38 +131,38 @@
   "randomEncounters": [
     {
       "roll": "1-15",
-      "encounter": "2d4 ghouls",
-      "description": "A pack of ghouls lurks in the mist, pale and hungry for flesh"
+      "encounter": "2d4 twig blights",
+      "description": "Twisted plant creatures animated by dark magic creep out of the underbrush"
     },
     {
       "roll": "16-30",
-      "encounter": "1d4 will-o'-wisps",
-      "description": "Ethereal lights bob through the fog, trying to lead travelers astray"
+      "encounter": "1 will-o'-wisp",
+      "description": "An ethereal light bobs through the fog, trying to lead travelers astray"
     },
     {
       "roll": "31-45",
-      "encounter": "1 wraith with 2d4 shadows",
-      "description": "A dark, hooded figure surrounded by shadowy forms slips between the trees"
+      "encounter": "1d4 shadows",
+      "description": "Shadowy forms slip between the trees, darker than the dusk around them"
     },
     {
       "roll": "46-60",
-      "encounter": "2d6 giant spiders",
+      "encounter": "1d2 giant spiders",
       "description": "Massive spiders descend on silken threads from the canopy above"
     },
     {
       "roll": "61-75",
-      "encounter": "2d4 blights",
-      "description": "Twisted plant creatures animated by dark magic stalk through the underbrush"
+      "encounter": "1 swarm of spiders",
+      "description": "A carpet of small spiders boils out of a rotten log"
     },
     {
       "roll": "76-90",
-      "encounter": "1 ghost",
+      "encounter": "1 specter",
       "description": "The translucent form of a lost traveler appears, seeking help or vengeance"
     },
     {
       "roll": "91-100",
-      "encounter": "1 Spectral Knight",
-      "description": "A spectral knight, similar to Sir Garran Vael but lesser in power, patrols on a ghostly steed"
+      "encounter": "1d4 skeletons",
+      "description": "Fallen soldiers of the keep's old patrol rise from the leaf litter, still keeping their watch"
     }
   ],
   "areaFeatures": [
@@ -512,7 +512,7 @@
       "locationId": "B08",
       "name": "Secret Forest Path",
       "type": "trail",
-      "description": "A hidden trail winds through the densest part of Gloamwood, barely visible beneath centuries of overgrowth. Following the route marked on the faded parchment map, this narrow path twists between massive oaks and through tangles of thorny underbrush. Broken branches and disturbed foliage suggest recent passage--likely Scout Elen following the same secret route. The path is treacherous, with roots that seem to shift underfoot and branches that reach out like grasping fingers. Ethereal mist clings to the ground, muffling sound and distorting distance. As the trail progresses northeast, the oppressive presence of the keep grows stronger, and whispers on the wind speak of ancient secrets and hidden doors.",
+      "description": "A hidden trail winds through the densest part of Gloamwood, barely visible beneath centuries of overgrowth. This narrow path twists between massive oaks and through tangles of thorny underbrush. Broken branches and disturbed foliage suggest recent passage--likely Scout Elen following the same secret route. The path is treacherous, with roots that seem to shift underfoot and branches that reach out like grasping fingers. Ethereal mist clings to the ground, muffling sound and distorting distance. As the trail progresses northeast, the oppressive presence of the keep grows stronger, and whispers on the wind speak of ancient secrets and hidden doors.",
       "coordinates": "X4Y1",
       "connectivity": [
         "B02",
@@ -603,13 +603,13 @@
       "locationId": "B09",
       "name": "Hidden Keep Entrance",
       "type": "entrance",
-      "description": "This hidden entrance bypasses the main keep defenses but has its own protections. Speaking the password 'Dusk' (found on the map) allows safe passage. Without the password, anyone crossing the threshold triggers a fear effect (DC 14 Wisdom save or be frightened for 1 minute). The entrance leads to the Secret Passage C08. Once inside, players can hear distant sounds echoing from the keep's depths--clanking armor, mournful wails, and perhaps Elen's voice calling for help.",
+      "description": "The hidden trail ends at a sheer rock face curtained with moss, below the dark bulk of the keep. Faint runes are cut into the stone at shoulder height, and they brighten as anyone draws near. A cold draft breathes from a seam in the rock that no hand can widen. From somewhere beyond the stone come distant sounds: clanking armor, mournful wails, and perhaps a voice calling for help.",
       "coordinates": "X5Y1",
       "connectivity": [
         "B08"
       ],
       "areaConnectivity": [
-        "Secret Forest Path"
+        "Secret Passage"
       ],
       "areaConnectivityId": [
         "C08"
@@ -626,7 +626,7 @@
         "Ancient runes around the doorframe warn of the curse within but also hint at a way to break it.",
         "A carved message inside the entrance reads: 'May those who enter with pure intent find what was lost.'"
       ],
-      "dmInstructions": "This hidden entrance bypasses the main keep defenses but has its own protections. Speaking the password 'Dusk' (found on the map) allows safe passage. Without the password, anyone crossing the threshold triggers a fear effect (DC 14 Wisdom save or be frightened for 1 minute). The entrance leads to area SK001 in Shadowfall Keep. Once inside, players can hear distant sounds echoing from the keep's depths--clanking armor, mournful wails, and perhaps Elen's voice calling for help.",
+      "dmInstructions": "This hidden entrance bypasses the main keep defenses but has its own protections. Speaking the password 'Dusk' (found on the map) allows safe passage. Without the password, anyone crossing the threshold triggers a fear effect (DC 14 Wisdom save or be frightened for 1 minute). The door opens on the keep's Secret Passage (C08). Once inside, players can hear distant sounds echoing from the keep's depths--clanking armor, mournful wails, and perhaps Elen's voice calling for help.",
       "doors": [
         {
           "name": "Hidden Stone Door",
@@ -816,11 +816,11 @@
         {
           "name": "Specter",
           "quantity": {
-            "min": 2,
-            "max": 2
+            "min": 1,
+            "max": 1
           },
           "disposition": "hostile",
-          "strategy": "These are the spirits of failed guardians who now attack anyone attempting to repair the ward circle. They phase through stones for cover and target spellcasters first."
+          "strategy": "This is the spirit of a failed guardian who now attacks anyone attempting to repair the ward circle. It phases through stones for cover and targets spellcasters first."
         },
         {
           "name": "Will-o'-Wisp",
@@ -845,7 +845,7 @@
         "Evidence suggests Scout Elen attempted a ritual here but fled when something went wrong.",
         "Whatever Scout Elen learned here may be the key to the creeping darkness and the spirits haunting Harrow's Hollow."
       ],
-      "dmInstructions": "This location offers a significant side quest opportunity. Players can attempt to restore the ward circle with a successful Arcana check (DC 15) and appropriate components (ward stone, runestones, and either blood or powerful magic). Success temporarily weakens undead in the forest (they have disadvantage on attacks for 24 hours) and reveals a clearer path to the keep. Failure attracts additional specters. The will-o'-wisp initially appears as a helpful spirit guide but turns hostile if followed away from the group.",
+      "dmInstructions": "This location offers a significant side quest opportunity. Players can attempt to restore the ward circle with a successful Arcana check (DC 15) and appropriate components (ward stone, runestones, and either blood or powerful magic). Success temporarily weakens undead in the forest (they have disadvantage on attacks for 24 hours) and reveals a clearer path to the keep. Failure leaves the circle broken until the rite is tried again with fresh components. The will-o'-wisp initially appears as a helpful spirit guide but turns hostile if followed away from the group.",
       "doors": [],
       "traps": [],
       "dcChecks": [
@@ -930,18 +930,6 @@
           },
           "disposition": "hostile",
           "strategy": "These malevolent lights try to lead travelers into deep water or quicksand before attacking with electrical discharges."
-        },
-        {
-          "name": "Shambling Mound",
-          "quantity": {
-
-            "min": 1,
-
-            "max": 1
-
-          },
-          "disposition": "territorial",
-          "strategy": "This monstrous plant creature hides beneath the surface, emerging to engulf creatures that wander too close to its territory."
         }
       ],
       "lootTable": [
@@ -955,7 +943,7 @@
         "A half-sunken rowboat contains a journal page describing sensing 'the knight's sorrow' emanating from the keep.",
         "Strange runes carved into certain trees form a path of safe passage through the marsh."
       ],
-      "dmInstructions": "Navigating the marsh requires either careful pathfinding (Survival check DC 14) or following the dangerous lights. Failed checks result in stepping into deep water or quicksand, requiring Athletics checks (DC 13) to escape. The shambling mound only attacks if players venture into the deeper central area. Finding the hidden runes (Perception DC 15) reveals a safe path and grants advantage on navigation checks.",
+      "dmInstructions": "Navigating the marsh requires either careful pathfinding (Survival check DC 14) or following the dangerous lights. Failed checks result in stepping into deep water or quicksand, requiring Athletics checks (DC 13) to escape. The deeper central area is sucking mud: anyone who wades in sinks to the waist and is Restrained until they or a companion succeed on a DC 13 Athletics check. Finding the hidden runes (Perception DC 15) reveals a safe path and grants advantage on navigation checks.",
       "doors": [],
       "traps": [
         {
@@ -1062,7 +1050,7 @@
         "Scout Elen's torn cloak clasp (recognizable to villagers)",
         "Dust of disappearance (partial, enough for one use; scatter it at the faerie circle with a token of the lost to renew the circle's warding)"
       ],
-      "dmInstructions": "This clearing serves as an information hub where players can learn crucial details about the keep and Scout Elen's mission. The Echo appears when players mention Elen or the keep, repeating phrases she spoke when passing through. The mournful ghost offers cryptic guidance after players offer healing. The faerie circle can be investigated to discover arcane runes and remnants of a partial ritual. Players may perform the ancient warding ritual by scattering dust of disappearance and placing Elen's clasp as a token, renewing protective magic and weakening the spectral curse. Afterward, footprints leading north provide a clear path toward the Keeper's Cottage.",
+      "dmInstructions": "This clearing serves as an information hub where players can learn crucial details about the keep and Scout Elen's mission. The Echo appears when players mention Elen or the keep, repeating phrases she spoke when passing through. The mournful ghost offers cryptic guidance after players offer healing. It is the wandering shade Old Tommen warns of (SQ001): once the party has eased it with healing or kind words and heard it out, it drifts toward the village no more. The faerie circle can be investigated to discover arcane runes and remnants of a partial ritual. Players may perform the ancient warding ritual by scattering dust of disappearance and placing Elen's clasp as a token, renewing protective magic and weakening the spectral curse. Afterward, footprints leading north provide a clear path toward the Keeper's Cottage.",
       "doors": [],
       "traps": [
         {
@@ -1181,7 +1169,7 @@
         "Potion of Greater Healing (offered as a gift if Morvath is pleased; drink it as a Bonus Action to regain 4d4 + 4 hit points)",
         "Wand of secrets (hidden on a shelf amongst curious trinkets)",
         "Scout Elen's journal (containing her observations about the keep and Sir Garran)",
-        "Ancient key with skull motif (opens a specific door in the keep)",
+        "Ancient key with skull motif (opens the Commander's Quarters in the keep's Fallen Barracks)",
         "Potion of Healing (a potent herbal concoction brewed by Morvath; restores 2d4 + 2 hit points)"
       ],
       "plotHooks": [

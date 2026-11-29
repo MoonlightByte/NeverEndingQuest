@@ -104,38 +104,38 @@
   "randomEncounters": [
     {
       "roll": "1-15",
-      "encounter": "2d4 shadows",
+      "encounter": "1d4 shadows",
       "description": "Shadows that seep from the walls and floor, temporarily taking on the forms of former prisoners"
     },
     {
       "roll": "16-30",
-      "encounter": "1d6 ghouls",
+      "encounter": "1d3 ghouls",
       "description": "Emaciated, unnaturally pale humanoids that feast on the flesh of the dead and living alike"
     },
     {
       "roll": "31-45",
-      "encounter": "1 wraith and 1d4 specters",
-      "description": "A hooded wraith commanding lesser spirits, all bearing marks of torture or execution"
+      "encounter": "1 specter and 1d2 shadows",
+      "description": "A spirit bearing the marks of torture, with lesser shadows at its heels"
     },
     {
       "roll": "46-60",
-      "encounter": "1d4 wights",
-      "description": "Preserved corpses of dungeon guards who still patrol with cold purpose"
+      "encounter": "1d4 zombies",
+      "description": "Corpses of dungeon guards who still patrol with cold purpose"
     },
     {
       "roll": "61-75",
-      "encounter": "2d6 animated bones",
+      "encounter": "2d4 skeletons",
       "description": "Skeletal remains that rise from the floor and walls, assembling into mismatched attackers"
     },
     {
       "roll": "76-90",
-      "encounter": "1 ghost",
-      "description": "The vengeful spirit of someone who suffered greatly in these dungeons"
+      "encounter": "1 shadow mastiff",
+      "description": "A hound of living shadow that served the guards in life, hunting by scent"
     },
     {
       "roll": "91-100",
-      "encounter": "Shadow Knight Patrol",
-      "description": "A more powerful shadow aspect of Sir Garran Vael accompanied by 2d4 shadows"
+      "encounter": "1d2 animated torture devices",
+      "description": "Irons and racks that drag themselves across the stone toward the warm and living"
     }
   ],
   "areaFeatures": [
@@ -313,7 +313,7 @@
       "monsters": [
         {
           "name": "Ghoul",
-          "quantity": {"min": 2, "max": 4},
+          "quantity": {"min": 2, "max": 3},
           "disposition": "hungry",
           "strategy": "These ghouls were once prisoners who resorted to cannibalism. They hide in cells, springing out to paralyze and drag away isolated targets."
         },
@@ -342,7 +342,7 @@
         "The echo crystal, when activated, plays a conversation between Shadow Knight Garran and the shadow relic, revealing their conflicted relationship.",
         "Cell 13 contains temporal distortions showing possible futures\u2014including one where the shadow relic escapes to consume the entire region in darkness."
       ],
-      "dmInstructions": "This area focuses on psychological horror and information gathering. The ghouls attack from cells when players investigate suspicious sounds. The gibbering mouther emerges only if players respond to cries for help from the last cell. The Prisoner Echo provides cryptic but valuable information if engaged with respectfully (speaking to it as if it were the real Scout Elen). The echo crystal is hidden in the guard station desk (DC 14 Investigation to find) and provides crucial insight into Sir Garran's tragic situation when activated (no check required).",
+      "dmInstructions": "This area focuses on psychological horror and information gathering. The ghouls attack from cells when players investigate suspicious sounds. The gibbering mouther emerges only if players respond to cries for help from the last cell. The Prisoner Echo provides cryptic but valuable information if engaged with respectfully (speaking to it as if it were the real Scout Elen). The echo crystal is hidden in the guard station desk (DC 14 Investigation to find) and provides crucial insight into Sir Garran's tragic situation when activated (no check required). The ghouls and the gibbering mouther are separate fights: the mouther stays in its cell while the ghouls attack.",
       "doors": [
         {
           "name": "Cell Doors",
@@ -590,7 +590,7 @@
         "A hidden letter from Sir Garran orders the guard captain to 'end him' should he ever lose control completely, suggesting he feared his own corruption.",
         "Scratched into the table's surface is a crude map showing a hidden escape tunnel that connects to the Forgotten Ossuary."
       ],
-      "dmInstructions": "This area presents a tactical combat challenge. The wights begin by firing crossbows from behind cover (arrow slits and pillars), while the shadow mastiff circles to attack from behind. The shrine (DC 14 Investigation) contains the potion and a holy symbol that grants advantage against the shadow relic's mental influence. The scratched map (no check needed if the table is examined) reveals a secret passage to the Forgotten Ossuary that bypasses some of the dungeon's dangers. Players who restore the desecrated shrine (any appropriate religious action) receive a blessing of protection against undead (+2 AC against undead for 8 hours).",
+      "dmInstructions": "This area presents a tactical combat challenge. The zombies shamble out from behind the pillars to surround intruders, while the shadow mastiff circles to attack from behind. The shrine (DC 14 Investigation) contains the potion and a holy symbol that grants advantage against the shadow relic's mental influence. The scratched map (no check needed if the table is examined) reveals a secret passage to the Forgotten Ossuary that bypasses some of the dungeon's dangers. Players who restore the desecrated shrine (any appropriate religious action) receive a blessing of protection against undead (+2 AC against undead for 8 hours).",
       "doors": [
         {
           "name": "Barred Gate",
@@ -956,13 +956,14 @@
 
           },
           "disposition": "manipulative_source",
-          "strategy": "This semi-sentient artifact is the source of corruption. While it cannot move, it can be targeted. On its turn, it uses 'Relic Bolt' against a random enemy and can use 'Spawn Manifestation' as a legendary action when damaged."
+          "strategy": "This semi-sentient artifact is the source of corruption. While it cannot move, it can be targeted. It takes no actions until it is first struck; after that, on its turn it uses Relic Bolt against a random enemy, and each time it takes damage one Shadow Manifestation rises beside it (never more than two in the fight)."
         },
         {
           "name": "Shadow Manifestation",
-          "quantity": {"min": 2, "max": 4},
+          "monsterType": "shadow",
+          "quantity": {"min": 1, "max": 2},
           "disposition": "protective",
-          "strategy": "These shadows are spawned by the relic and will defend it and Sir Garran, prioritizing attackers who are dealing the most damage."
+          "strategy": "These shadows are spawned by the relic, one each time it is struck and never more than two in the fight. They defend it and Sir Garran, prioritizing attackers who are dealing the most damage."
         }
       ],
       "lootTable": [
@@ -972,12 +973,18 @@
         "Amulet of protection against shadow magic",
         "Chest containing 5d20 gp, 3d6 gemstones, and a deed to the keep"
       ],
+      "lootItems": [
+        {
+          "itemKey": "deed_to_shadowfall_keep",
+          "quantity": 1
+        }
+      ],
       "plotHooks": [
         "If redeemed, Sir Garran reveals the shadow relic was originally created to defend the region against necromantic invasion\u2014a protective tool that became corrupted.",
         "The pillars show scenes of a rival lord using similar shadow magic against innocent villages, explaining why Sir Garran sought such power in the first place.",
         "Scout Elen made it this far and actually managed to partially awaken Sir Garran's humanity before being captured, explaining his current conflicted state."
       ],
-      "dmInstructions": "This is the campaign's climactic encounter with multiple possible resolutions. COMBAT BALANCE for Level 4 Party: Sir Garran (wight lord) is the main threat with moderate HP (around 45-60). The Shadow Cage has AC 15, 20 HP, vulnerable to radiant damage. The Shadow Relic should have AC 17, 30-40 HP, resistance to non-magical damage. Start with only 1-2 Shadow Manifestations and spawn more gradually. Consider reducing damage if party is struggling - this should be challenging but winnable. Sir Garran attacks when players approach the relic, commanding shadow manifestations to aid him. The Knight's Heart Amulet is crucial - when presented and accompanied by words calling to his humanity (referencing his love, duty, or original purpose), it forces a DC 15 Wisdom save from Sir Garran. Success means he briefly regains control, allowing negotiation or providing advantage against him for 1d4 rounds. The shadow relic attempts to influence party members with whispered offers (DC 14 Wisdom saves to resist). Players can choose to destroy the relic (requiring specific light-based attacks discovered earlier), contain it using the ritual markings (requiring Arcana DC 16), or attempt to cleanse it of corruption (requiring the Knight's Heart and a major sacrifice). Each choice has different consequences for Sir Garran, Scout Elen, and the keep's future.",
+      "dmInstructions": "This is the campaign's climactic encounter with multiple possible resolutions. COMBAT BALANCE for a level 3 party of four: this is the hardest fight in the module. Sir Garran is the main threat. The Shadow Cage is an object (AC 15, 20 HP, vulnerable to radiant damage) that takes no actions. The Shadow Relic takes no actions until it is first struck; each time it takes damage one Shadow Manifestation rises beside it, never more than two in the fight, so start the fight with Sir Garran and at most one manifestation. Once the cage is destroyed, Scout Elen fights beside the party for the rest of the battle. This should be challenging but winnable. Sir Garran attacks when players approach the relic, commanding shadow manifestations to aid him. The Knight's Heart Amulet is crucial - when presented and accompanied by words calling to his humanity (referencing his love, duty, or original purpose), it forces a DC 15 Wisdom save from Sir Garran. Success means he briefly regains control, allowing negotiation or providing advantage against him for 1d4 rounds. The shadow relic attempts to influence party members with whispered offers (DC 14 Wisdom saves to resist). Players can choose to destroy the relic (requiring specific light-based attacks discovered earlier), contain it using the ritual markings (requiring Arcana DC 16), or attempt to cleanse it of corruption (requiring the Knight's Heart and a major sacrifice). Each choice has different consequences for Sir Garran, Scout Elen, and the keep's future.",
       "doors": [
         {
           "name": "Chamber Entrance",
