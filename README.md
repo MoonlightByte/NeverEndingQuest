@@ -4,7 +4,8 @@ NeverEndingQuest is a rules-based tabletop game run by an AI dungeon master. It 
 [Firelight Engine](https://github.com/MoonlightByte/firelight), a compiled rules engine by Eternal Tavern.
 The engine decides the rules: dice, totals, hit points, inventory, conditions, spell slots and the clock,
 by the SRD 5.2.1 rules for 5th edition play. The language model tells the story and declares what happens.
-It never decides a rule: when it gets one wrong, the engine refuses and the model tries again.
+On everything the engine covers, the model never decides a rule: when it gets one wrong, the engine
+refuses and the model tries again.
 
 Your adventures carry on from one module to the next, with your party, your gear and your history kept.
 That is the never-ending quest. Play with a hosted model (OpenAI or Gemini), or on your own graphics card
