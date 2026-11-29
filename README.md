@@ -1,5 +1,15 @@
 # NeverEndingQuest
 
+NeverEndingQuest is a rules-based tabletop game run by an AI dungeon master. It is built on the
+[Firelight Engine](https://github.com/MoonlightByte/firelight), a compiled rules engine by Eternal Tavern.
+The engine decides the rules: dice, totals, hit points, inventory, conditions, spell slots and the clock,
+by the SRD 5.2.1 rules for 5th edition play. The language model tells the story and declares what happens.
+It never decides a rule: when it gets one wrong, the engine refuses and the model tries again.
+
+Your adventures carry on from one module to the next, with your party, your gear and your history kept.
+That is the never-ending quest. Play with a hosted model (OpenAI or Gemini), or on your own graphics card
+with [Firelight DM](#play-locally-firelight-dm), the local model made for the engine.
+
 ## Windows: download the app
 
 Download `NeverEndingQuest-Setup-1.2.10.exe` from the
@@ -99,8 +109,6 @@ build or the legacy player. See [Quick Start](#quick-start) for installation.
 
 **Version 1.2.10**
 
-An AI-powered Dungeon Master for running SRD 5.2.1 compatible tabletop RPG campaigns with infinite adventure potential. Experience the world's most popular roleplaying game with an intelligent AI that remembers every decision, adapts to your playstyle, and creates endless adventures tailored to your party.
-
 ## Rules first: the Firelight Engine
 
 At its heart NeverEndingQuest is a rules-based game, not just a continuing
@@ -122,18 +130,16 @@ after first publication. NeverEndingQuest ships it in `bin/` as `firelight-apply
 [README](https://github.com/MoonlightByte/firelight#readme) and its
 [protocol](https://github.com/MoonlightByte/firelight/blob/main/docs/PROTOCOL.md).
 
-**NEW: The Firelight Engine** - Dice, totals, inventories, conditions and the clock are
-now decided by a separate compiled rules engine, not by the language model. The AI
-Dungeon Master tells the story and declares what happens; the engine applies the SRD
-rules, keeps the books and journals every change. See
-[The Rules Engine](#the-rules-engine) for what it covers today and what is still moving.
+The Dungeon Master declares what happens; the engine applies the SRD rules, keeps the
+books and journals every change. See [The Rules Engine](#the-rules-engine) for what it
+covers today and what is still moving.
 
-**🚀 NEW: React Player and Multi-Provider AI** - The component-based React player
+**React player and your choice of model** - The component-based React player
 is now the default; the established legacy player remains an explicit launch option.
 Run the game with the current
-cost-optimized OpenAI GPT-5.x models (**the new default**), the stable GPT-4.1
+cost-optimized OpenAI GPT-5.x models (the default), the stable GPT-4.1
 baseline (one toggle away), Gemini, or an OpenAI-compatible local or remote
-server.
+server, such as LM Studio with [Firelight DM](#play-locally-firelight-dm).
 
 ---
 
@@ -150,6 +156,7 @@ server.
 ## Table of Contents
 
 - [Quick Start](#quick-start)
+- [Play locally: Firelight DM](#play-locally-firelight-dm)
 - [Key Features](#key-features)
 - [The Rules Engine](#the-rules-engine)
 - [Module Toolkit](#module-toolkit)
@@ -302,6 +309,24 @@ Connection** before starting a game.
 > matrix already binds most call sites to the lowest reasoning tier that passed
 > each site's tests. Higher reasoning is retained only where it measurably won.
 
+#### Play locally: Firelight DM
+
+[Firelight DM 12B](https://huggingface.co/LoupGarou/Firelight-DM-12B-GGUF) is the local dungeon master
+model for the Firelight Engine: a fine-tune of Google's Gemma 4 12B that runs on your own graphics card
+through LM Studio. It is an early release, tuned for character creation only, and it is not fault-free.
+Nothing is claimed yet for running the adventure itself.
+
+- **File:** `firelight-dm-12b-r1-Q6_K.gguf` (Q6_K, 9.8 GB), the only file published.
+- **LM Studio settings:**
+  - **Max Concurrent Predictions: 1.** The default is 4, and with 4 the model no longer fits on a 12 GB card.
+  - Context Length: up to 73,728 on a 12 GB card.
+  - GPU Offload: Max (all layers).
+  - Thinking off: the game sends this itself on every local call.
+  - Everything else: LM Studio defaults.
+- **Connect the game:** load the model in LM Studio, then follow
+  [Local / Custom Server Setup](#local--custom-server-setup): in **Settings > AI Provider** choose
+  **Local / Custom Server**, keep `http://localhost:1234/v1`, select **Save**, then **Test Connection**.
+
 The selected provider and non-secret endpoint settings persist in
 `user_settings.json`. Keys entered through Settings use the operating system's
 credential store when one is available. On a headless system without a usable
@@ -313,19 +338,10 @@ be entered again after a restart. Existing keys in the local, gitignored
 
 ## Key Features
 
-### 💰 Advanced Token Compression (NEW!)
-- **70-90% Cost Reduction** - Revolutionary compression cuts API expenses dramatically
-- **Open-Source Model Support** - Run with a local model such as Gemma 4 12B
-- **Parallel Processing** - 5x faster compression with multi-threaded architecture
-- **Smart Caching** - Intelligent compression cache reduces redundant processing
-- **Compressed Prompts** - System prompts reduced from 101K to 8K characters (92% reduction)
-- **Combat Optimization** - Special compression for verbose combat narration
-- **Automatic Routing** - Intelligent model selection for optimal cost/quality balance
-
 ### Core Game Systems
 - **Firelight Engine** - SRD 5.2.1 mechanics decided by a compiled rules engine, not the language model (see [The Rules Engine](#the-rules-engine))
-- **AI Dungeon Master** - GPT-powered storytelling that adapts to your actions
-- **Turn-Based Combat** - Tactical combat with initiative tracking and AI validation
+- **AI Dungeon Master** - Storytelling that adapts to your actions, by the model you choose (OpenAI, Gemini or local)
+- **Turn-Based Combat** - Initiative tracking, with damage, saves, conditions and XP applied by the engine
 - **Character Progression** - Full leveling system from 1-20 with all class features
 - **Party Management** - Recruit NPCs, manage equipment, track relationships
 - **Save/Load System** - Automatic progress saving with backup protection
@@ -335,6 +351,15 @@ save's display history instead of keeping dialogue from later play, and resuming
 preserves it in both React and explicit legacy. Older saves without a captured
 display transcript recover available saved narration with a notice; this is not
 the complete original screen history. Reset clears the previous campaign display.
+
+### Advanced Token Compression
+- **70-90% Cost Reduction** - Revolutionary compression cuts API expenses dramatically
+- **Open-Source Model Support** - Run with a local model such as Gemma 4 12B
+- **Parallel Processing** - 5x faster compression with multi-threaded architecture
+- **Smart Caching** - Intelligent compression cache reduces redundant processing
+- **Compressed Prompts** - System prompts reduced from 101K to 8K characters (92% reduction)
+- **Combat Optimization** - Special compression for verbose combat narration
+- **Automatic Routing** - Intelligent model selection for optimal cost/quality balance
 
 ### Web Interface Features
 - **Real-Time Updates** - Live game state synchronization via SocketIO
@@ -356,7 +381,7 @@ the complete original screen history. Reset clears the previous campaign display
 
 ## Module Toolkit
 
-**NEW: Complete content creation suite for building custom adventures!**
+**A content creation suite for building custom adventures.**
 
 Access the toolkit from the web interface or launch directly with `python launch_toolkit.py`
 
@@ -775,6 +800,8 @@ The compression system enables deployment with open-source models:
 
 #### Compatible Models
 - **Gemma 4 12B** (`google/gemma-4-12b-qat`): the smallest verified local model
+- **Firelight DM 12B**: a Gemma 4 12B fine-tune for the engine, an early release tuned for character
+  creation; see [Play locally: Firelight DM](#play-locally-firelight-dm)
 - Other models are not recommended at this time; see the Local / Custom Server
   section for what was verified and what is known not to work
 - **Solar**: 10K context window
@@ -900,7 +927,7 @@ The system automatically adjusts compression based on content type:
 - **Tactical Combat AI** - Intelligent enemy behavior and positioning
 - **Content Generation** - Endless adventures created based on your interests
 - **Natural Language** - Use plain English, no commands to memorize
-- **Flexible Rules** - AI can be convinced, negotiated with, or surprised
+- **Open-Ended Play** - NPCs can be convinced, negotiated with, or surprised; the engine still applies the rules
 
 ### Module System
 - **Self-Contained Adventures** - Each module is a complete experience
@@ -984,7 +1011,7 @@ All state modifications use atomic patterns:
 - **Static File Serving** - Efficient portrait and video delivery
 
 ### AI Integration Patterns
-- **Specialized Models** - Different GPT models for different tasks
+- **Specialized Models** - A model and reasoning setting chosen per call site
 - **Validation Layers** - AI responses validated before application
 - **Fallback Mechanisms** - Graceful degradation on AI failures
 - **Subprocess Isolation** - Complex operations in separate processes
@@ -1625,6 +1652,6 @@ This is the first iteration of the compression system designed to reduce API cos
 ---
 
 **Created by MoonlightByte**
-*An AI-powered adventure that never ends*
+*A rules-based adventure that never ends, on the Firelight Engine*
 
 For support, bug reports, or contributions, visit our [GitHub repository](https://github.com/MoonlightByte/NeverEndingQuest).
