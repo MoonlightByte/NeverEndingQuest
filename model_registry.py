@@ -774,7 +774,11 @@ OPENAI_OUTPUT_CEILING_CHARS: Mapping[str, int] = {
     "T097": 3012,  # n=122 p95=753 max=826
     "T105": 2776,  # n=477 p95=694 max=1275
     "T107": 5372,  # n=858 p95=1343 max=1884
-    "T112": 376,  # n=102 p95=94 max=175
+    # T112 (owner 2026-11-29, #2147): not the 4x p95 rule. The 2026-09-29 sample (n=102 p95=94 max=175)
+    # predates answers that name each companion and memory by a 36-character id: three companions
+    # with no memory chosen take 211 characters and each chosen memory adds about 39, so real answers
+    # were cut at the old 376 (PS-STD leg d answers reached 365). Twice a structural cap of about 1,350.
+    "T112": 2700,
 }
 
 
