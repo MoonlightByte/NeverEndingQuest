@@ -1203,9 +1203,10 @@ MODULE INDEPENDENCE RULES:
     def _name_antagonist_in_last_stub(self):
         """#2150 (D-MECH-27, D-MECH-30): before T026, choose the antagonist's one
         place, the last stub of the last area in build order, record it as
-        ``antagonist_place``, and put his typed name, and nothing else, into that
-        stub. T026 then writes him there (location contract item 3): what he is,
-        where he is and what makes him act are the model's. Step 4.7 adds a row
+        ``antagonist_place``, and put his typed name into that stub, with his
+        role from Step 1's typed fields (D-MECH-31, ``_antagonist_role``). T026
+        then writes him there (location contract item 3): where he is and what
+        makes him act are the model's. Step 4.7 adds a row
         only at this place, and only if T026 left him out."""
         main_plot = (self.module_data or {}).get("mainPlot")
         antagonist_name = main_plot.get("antagonistName") if isinstance(main_plot, dict) else None
@@ -1223,9 +1224,21 @@ MODULE INDEPENDENCE RULES:
             return
         if any(isinstance(npc, dict) and npc.get("name") == antagonist_name for npc in npcs):
             return
-        npcs.append({"name": antagonist_name})
+        npcs.append(self._antagonist_role({"name": antagonist_name}))
         self.log(f"  - Antagonist '{antagonist_name}' named in stub "
                  f"{last_area_id}:{stubs[-1].get('locationId')}")
+
+    def _antagonist_role(self, entry):
+        """#2150 (D-MECH-31): the villain's role, from Step 1's typed fields
+        only: the npc disposition "hostile", and mainPlot.antagonist (Step 1's
+        own line about him, byte for byte) as the description when it is a
+        non-empty string. No prose is written here."""
+        entry["disposition"] = "hostile"
+        main_plot = (self.module_data or {}).get("mainPlot")
+        antagonist = main_plot.get("antagonist") if isinstance(main_plot, dict) else None
+        if isinstance(antagonist, str) and antagonist.strip():
+            entry["description"] = antagonist
+        return entry
 
     def _inject_antagonist_into_climactic_location(self):
         """#2150 (D-MECH-30): the main antagonist has one place, chosen once by
@@ -1277,11 +1290,11 @@ MODULE INDEPENDENCE RULES:
             return
 
         # 4. Create and inject the antagonist NPC
-        antagonist_npc_entry = {
+        antagonist_npc_entry = self._antagonist_role({
             "name": antagonist_name,
             "description": f"The main antagonist of the story, {antagonist_name}.",
             "attitude": "hostile"
-        }
+        })
         
         climactic_location.setdefault("npcs", []).append(antagonist_npc_entry)
         
