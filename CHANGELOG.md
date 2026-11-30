@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Companions no longer lose their recalled memories on some turns when several companions travel together. The step that picks which memories each companion recalls was being cut off before it finished, so on those turns they spoke without them (#2147).
 - Rolls for searching, sneaking and the like keep the difficulty the storyteller set, so they end in a clear pass or fail instead of a bare total (#2151).
 - Monsters waiting in ambush that never noticed the party can be caught by surprise when the place says so (#2151).
-- A successful sneak at a place now holds there until the party leaves or a fight starts there: if the party attacks from hiding later, the monsters are surprised (#2151).
+- A Stealth check you pass at a place now holds there on later turns, until you leave, fail one there or a fight opens there, and the fight it earns opens with the enemies surprised; a check rolled before you travel does not carry over (#2151).
 - A person who lives at one place in the adventure is no longer created a second time somewhere else, and their experience is no longer paid twice (#2151).
 
 ## [1.2.13] - 2026-11-29
