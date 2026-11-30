@@ -69,6 +69,24 @@ def slug(name):
     return normalize_character_name(name or "") or "unnamed"
 
 
+def occupant_ids(location):
+    """#2150 (D-MECH-32): the occupant ids of one authored location, in file
+    order, monsters then npcs: slug(name), with -2, -3 for repeats at the
+    place. The ids seeds() gives a place with no declared being, the ids
+    validate_typed_facts checks and the ids T037 is shown. An entry without
+    a text name has none."""
+    used, out = collections.Counter(), []
+    for field in ("monsters", "npcs"):
+        for entry in (location or {}).get(field) or []:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name.strip():
+                continue
+            s = slug(name)
+            used[s] += 1
+            out.append(s + ("" if used[s] == 1 else "-%d" % used[s]))
+    return out
+
+
 def key(name):
     """The matching key for one-time name matches: letters and spaces, a
     leading "the" and one trailing s dropped, so "Skeletons" matches

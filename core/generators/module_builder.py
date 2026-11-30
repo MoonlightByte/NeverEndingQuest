@@ -1595,6 +1595,47 @@ MODULE INDEPENDENCE RULES:
 
             self.log(f"Generated {len(location_data['locations'])} locations for {area_id}")
     
+    def _drop_unplaced_occupants(self, area_id, plot_data, module_location_data):
+        """#2150 (D-MECH-32): every completion.resolved item must name an
+        occupant id of its place, among all the module's places (the ids
+        roster_conversion.occupant_ids gives, which the validator checks and
+        the engine seeds). An item that does not is counted, logged with the
+        area id and dropped; a block left with no place and no occupant is
+        dropped by the #2158 rule, and that entry stays the DM's. No call."""
+        from utils.roster_conversion import occupant_ids
+        from core.generators.plot_generator import _keep_typed_completions
+        occupants = {}
+        for location in module_location_data.get("locations") or []:
+            if isinstance(location, dict) and location.get("locationId"):
+                occupants.setdefault(location["locationId"], set()).update(occupant_ids(location))
+        dropped = []
+        for point in plot_data.get("plotPoints") or []:
+            if not isinstance(point, dict):
+                continue
+            for record in [point] + [quest for quest in point.get("sideQuests") or [] if isinstance(quest, dict)]:
+                block = record.get("completion")
+                if not isinstance(block, dict) or not isinstance(block.get("resolved"), list):
+                    continue
+                kept = []
+                for item in block["resolved"]:
+                    item_ok = isinstance(item, dict) and item.get("occupant") in occupants.get(item.get("locationId"), ())
+                    if item_ok:
+                        kept.append(item)
+                    else:
+                        item = item if isinstance(item, dict) else {}
+                        dropped.append(f"{record.get('id', '?')} {item.get('locationId')} {item.get('occupant')}")
+                if len(kept) != len(block["resolved"]):
+                    if kept:
+                        block["resolved"] = kept
+                    else:
+                        del block["resolved"]
+        if not dropped:
+            return
+        emptied = _keep_typed_completions(plot_data)
+        self.log(f"T037: {len(dropped)} occupant(s) not at their place; dropped for {area_id}: "
+                 + "; ".join(dropped)
+                 + (f"; completion left with no place or occupant, dropped: {', '.join(emptied)}" if emptied else ""))
+
     def generate_plots(self):
         """Generate plot files for each area"""
         # T037 is area-scoped, but legitimate side-quest links may cross
@@ -1704,6 +1745,7 @@ The area ID {area_id} is not a location ID and must never be used in those field
                     f"Plot validation failed for {area_id}: {'; '.join(errors)}"
                 )
 
+            self._drop_unplaced_occupants(area_id, plot_data, module_location_data)
             self.plots_data[area_id] = plot_data
             # Individual plot files removed - using centralized module_plot.json instead
 

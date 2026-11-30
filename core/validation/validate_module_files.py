@@ -843,7 +843,7 @@ class ModuleValidator:
         """#1733: every `typedFacts` and `completion` block has a version this
         game reads and points at real places and occupants. Authored `_BU`
         data wins over a played copy. A module with no block counts nothing."""
-        from utils.roster_conversion import slug
+        from utils.roster_conversion import occupant_ids
 
         files = {}
         for path in sorted((self.module_path / "areas").glob("*.json")):
@@ -863,15 +863,7 @@ class ModuleValidator:
                     locations[location["locationId"]] = location
 
         def occupants_at(location):
-            used, out = defaultdict(int), set()
-            for field in ("monsters", "npcs"):
-                for entry in location.get(field) or []:
-                    name = entry.get("name") if isinstance(entry, dict) else None
-                    if name and name.strip():
-                        used[slug(name)] += 1
-                        count = used[slug(name)]
-                        out.add(slug(name) + ("" if count == 1 else "-%d" % count))
-            return out
+            return set(occupant_ids(location))
 
         errors, blocks = [], 0
         for location_id, location in locations.items():
