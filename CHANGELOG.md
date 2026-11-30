@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A companion travelling with you now always fights beside you when a fight starts where you are, unless you told them to stay out of it: the game no longer lets a standing companion watch from the sidelines or be left out of the fight (a companion who is down, or who has left the party, still can), and a companion who objects to a fight still fights and says so in the story (#2147).
 - Companions no longer lose their recalled memories on some turns when several companions travel together. The step that picks which memories each companion recalls was being cut off before it finished, so on those turns they spoke without them (#2147).
 - Rolls for searching, sneaking and the like keep the difficulty the storyteller set, so they end in a clear pass or fail instead of a bare total (#2151).
+- Monsters waiting in ambush that never noticed the party can be caught by surprise when the place says so (#2151).
 
 ## [1.2.13] - 2026-11-29
 
