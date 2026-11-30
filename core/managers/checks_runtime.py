@@ -519,6 +519,36 @@ def sweep_standing_stealth() -> None:
         warning(f"CHECK: standing Stealth record not swept ({exc})", category="character_updates")
 
 
+# #2151: the name on the standing Stealth pass the DM was shown this turn, for
+# the validator's line ("" when none was shown).
+STANDING_STEALTH = ""
+
+
+def standing_stealth_note(turn_marker=None) -> str:
+    """#2151: the DM's line while the player's Stealth pass stands where the
+    party is now (checks_state.placeStealth, success True) and no Stealth
+    result was handed to this turn; "" otherwise. Run after
+    check_results_note for the same turn marker. Never raises."""
+    global STANDING_STEALTH
+    STANDING_STEALTH = ""
+    try:
+        place = current_place()
+        record = checks_state.standing_place_stealth(*place) if place else None
+        if (not record or record.get("success") is not True or checks_state.stealth_for_turn(turn_marker)
+                or not str(record.get("characterName") or "").strip()):
+            return ""
+    except (OSError, ValueError) as exc:
+        warning(f"CHECK: standing Stealth record not read ({exc})", category="character_updates")
+        return ""
+    name = str(record["characterName"]).strip()
+    STANDING_STEALTH = name
+    return (f"\nSTANDING STEALTH (the rules engine): {name}'s Stealth check passed where the party is now, in an "
+            f"earlier turn. It stands until the party leaves, {name} fails a Stealth check here, or a fight opens "
+            "here, whichever comes first. It is settled: ask for another Stealth check only for a new attempt. If "
+            "the next fight here opens while it stands, the engine marks the monsters surprised unless your "
+            "createEncounter gives a monster surprised itself.")
+
+
 def check_results_note(turn_marker=None) -> str:
     """turn_marker: the count of DM replies in the history (the turn this note is for); see checks_state.consume_results."""
     global LAST_NOTE
@@ -703,7 +733,7 @@ def validation_context() -> str:
     """What the validator must know: the engine already scored these checks and the DM was told to narrate them."""
     if not LAST_NOTE:
         return (_rest_offers_validation() + _pending_validation() + _quest_notes_validation()
-                + _levelup_offer_validation()).lstrip("\n")
+                + _levelup_offer_validation() + _standing_stealth_validation()).lstrip("\n")
     return ("The Dungeon Master Note for this turn carried the rules engine's scored check results below. The candidate "
             "is REQUIRED to narrate each outcome (success or failure and what it means in the scene) as a settled fact; "
             "a candidate that calls such a check pending or unresolved, contradicts its success or failure, or asks for "
@@ -712,4 +742,15 @@ def validation_context() -> str:
             "a candidate for leaving them out. The DM never scores a number the player typed; only these lines are results. A READ "
             "line governs how its read is narrated: a candidate in which an NPC confesses, explains or names what they are "
             "hiding in answer to that read is invalid." + LAST_NOTE + _rest_offers_validation() + _pending_validation()
-            + _quest_notes_validation() + _levelup_offer_validation())
+            + _quest_notes_validation() + _levelup_offer_validation() + _standing_stealth_validation())
+
+
+def _standing_stealth_validation() -> str:
+    """#2151: the validator's line while the DM was shown a standing Stealth pass this turn."""
+    name = STANDING_STEALTH
+    if not name:
+        return ""
+    return (f"\nSTANDING STEALTH (engine record): {name}'s Stealth check passed where the party is now, in an earlier "
+            "turn, and still stands; it is scored, not pending. Never demand it again for the same approach. It ends "
+            "when a fight opens here. A createEncounter here may set surprised:true on monsters that had not noticed "
+            "the party, or leave it to the engine.")
