@@ -28,7 +28,31 @@ def _stealth_record(name: Any, stat: Any, result: Any) -> Optional[Dict[str, Any
     Stealth neither surprises the monsters nor blocks the player's success)."""
     if stat != "skill:stealth" or type(getattr(result, "success", None)) is not bool:
         return None
-    return {"characterName": str(name), "skill": "stealth", "success": result.success}
+    record = {"characterName": str(name), "skill": "stealth", "success": result.success}
+    place = current_place()
+    if place:
+        # #2151: the place it was scored at, for the standing record (checks_state.placeStealth).
+        record["place"] = {"module": place[0], "locationId": place[1]}
+    return record
+
+
+def current_place() -> Optional[tuple]:
+    """#2151: the party's (module, current location id) from party_tracker.json,
+    or None when it cannot be read or names no location."""
+    from utils.encoding_utils import safe_json_load
+
+    try:
+        tracker = safe_json_load("party_tracker.json")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(tracker, dict):
+        return None
+    location_id = (tracker.get("worldConditions") or {}).get("currentLocationId") if isinstance(
+        tracker.get("worldConditions"), dict) else None
+    module = tracker.get("module")
+    if not isinstance(module, str) or not isinstance(location_id, str) or not location_id:
+        return None
+    return module, location_id
 
 
 def stage_roll_check(parameters: Dict[str, Any]) -> Dict[str, Any]:
@@ -483,9 +507,23 @@ def read_note(line: str) -> str:
             "presses, asks or persuades them. Then stop and leave the next move to the player.\n")
 
 
+def sweep_standing_stealth() -> None:
+    """#2151: drop the standing Stealth record when the party is no longer at
+    the place it was scored at (or the place cannot be read). Run at every
+    DM turn's note and at the start of every processed DM response; writes
+    only on a drop; never raises."""
+    try:
+        place = current_place()
+        checks_state.sweep_place_stealth(*(place or (None, None)))
+    except (OSError, ValueError) as exc:
+        warning(f"CHECK: standing Stealth record not swept ({exc})", category="character_updates")
+
+
 def check_results_note(turn_marker=None) -> str:
     """turn_marker: the count of DM replies in the history (the turn this note is for); see checks_state.consume_results."""
     global LAST_NOTE
+    # #2151: once per turn, a standing Stealth pass scored at a place the party has left is dropped.
+    sweep_standing_stealth()
     lines = checks_state.consume_results(turn_marker)
     if not lines:
         LAST_NOTE = ""

@@ -5252,8 +5252,13 @@ def _stealth_surprise(action, conversation_history):
     opens the fight and no monster participant says surprised either way.
     Every Stealth result of the turn must be a success. Typed fields only: the
     stored check record and the scene participants. Returns the action to
-    build (a copy when changed)."""
-    from core.managers.checks_state import stealth_for_turn
+    build (a copy when changed).
+
+    #2151 (owner approved): on a turn that was handed no Stealth result, the
+    player's standing Stealth result at the party's current place
+    (checks_state.placeStealth) decides instead: a success marks them, as above."""
+    from core.managers.checks_runtime import current_place
+    from core.managers.checks_state import standing_place_stealth, stealth_for_turn
 
     scene = (action.get("parameters") or {}).get("scene") if isinstance(action.get("parameters"), dict) else None
     participants = scene.get("participants") if isinstance(scene, dict) else None
@@ -5265,14 +5270,20 @@ def _stealth_surprise(action, conversation_history):
         return action
     turn = sum(1 for m in conversation_history or [] if isinstance(m, dict) and m.get("role") == "assistant")
     results = stealth_for_turn(turn)
+    source = "this turn's"
+    if not results:
+        place = current_place()
+        standing = standing_place_stealth(*place) if place else None
+        results = [standing] if standing else []
+        source = "a standing"
     if not results or not all(r.get("success") is True for r in results):
         return action
     built = copy.deepcopy(action)
     for item in built["parameters"]["scene"]["participants"]:
         if isinstance(item, dict) and str(item.get("participantKey") or "").startswith("monster:"):
             item["surprised"] = True
-    info("SURPRISE: monsters surprised from this turn's Stealth success (%s)"
-         % ", ".join(str(r.get("characterName")) for r in results), category="combat_processing")
+    info("SURPRISE: monsters surprised from %s Stealth success (%s)"
+         % (source, ", ".join(str(r.get("characterName")) for r in results)), category="combat_processing")
     return built
 
 
@@ -6235,6 +6246,12 @@ def process_action(
 
             if encounter_id:
                 print(f"[DEBUG ACTION_HANDLER] SUCCESS! Encounter created with ID: {encounter_id}")
+                # #2151 (D-AUTH-1): a built fight spends the standing Stealth record (one pass, one surprise).
+                try:
+                    from core.managers.checks_state import spend_place_stealth
+                    spend_place_stealth()
+                except (OSError, ValueError) as exc:
+                    warning(f"SURPRISE: standing Stealth record not spent ({exc})", category="combat_processing")
 
                 # The builder persists an inactive typed candidate. Combat
                 # setup writes the complete history marker and conditionally
