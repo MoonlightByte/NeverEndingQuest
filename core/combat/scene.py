@@ -135,6 +135,11 @@ def reconcile_scene_manifest(parameters, canonical_snapshot, companion_keys=froz
     ``companion_keys`` (#1551) are the npc slots that are roster companions:
     they fight on the party side without a stated side. Any other npc whose
     participation is active must state its side.
+
+    A companion slot may carry playerOrderedStayOut true (#2147, owner B):
+    the DM's typed statement that the player told that companion to stay out
+    of this fight. It is allowed only as an observer with initiativeEligible
+    false and no side, and it is never written to the scene row.
     """
     params = _require_object(parameters, "createEncounter parameters")
     scene = _require_object(params.get("scene"), "scene")
@@ -202,6 +207,20 @@ def reconcile_scene_manifest(parameters, canonical_snapshot, companion_keys=froz
                     "side hostile: seat them side party; a companion who objects to this fight still fights "
                     "beside the party, and their objection is told in the story (or they leave the party "
                     "first, which the player sees)"
+                )
+        # #2147 (owner B): the player's own order keeps a party companion out of this fight.
+        stay_out = proposal.get("playerOrderedStayOut", False)
+        if type(stay_out) is not bool:
+            raise SceneReconciliationError(f"playerOrderedStayOut must be boolean for {key}")
+        if stay_out:
+            if key not in companion_keys:
+                raise SceneReconciliationError(
+                    f"playerOrderedStayOut applies only to a party companion's npc row, not {key}"
+                )
+            if participation != "observer" or proposal["initiativeEligible"] is not False or side is not None:
+                raise SceneReconciliationError(
+                    f"{key} has playerOrderedStayOut true: seat them participation observer, "
+                    "initiativeEligible false, with no side"
                 )
 
         combatant_id = source["combatantId"]
@@ -340,7 +359,9 @@ def _companion_seating_problems(parameters, party_tracker, roster_changes, down_
     they fight beside it. Typed values only: the roster (partyNPCs), this
     proposal's npcs, occupantIds and scene rows, the same response's
     updatePartyNPCs changes and the caller's down marks. A companion whose
-    sheet is down, or whom this response takes off the roster, is exempt."""
+    sheet is down, or whom this response takes off the roster, is exempt, and
+    so is one seated with playerOrderedStayOut true (the shape check has
+    already held that row to observer, initiativeEligible false, no side)."""
     tracker = party_tracker if isinstance(party_tracker, dict) else {}
     down = down_companions or frozenset()
     companion_keys = companion_participant_keys(parameters, tracker, roster_changes)
@@ -383,11 +404,15 @@ def _companion_seating_problems(parameters, party_tracker, roster_changes, down_
         if companion and leaving(companion):
             continue
         row = proposed.get(key) or {}
+        if row.get("playerOrderedStayOut") is True:
+            continue
         if row.get("participation") != "active" or row.get("initiativeEligible") is not True:
             problems.append(
                 f"{key} is {name}, a standing party companion, and a standing party companion at the "
                 "fight fights beside the party: seat them participation active, initiativeEligible true "
-                "(side party, or no side)."
+                f"(side party, or no side). Only if the player, in their own words in this scene, told {name} "
+                "to stay out of this fight, seat them participation observer, initiativeEligible false, "
+                "playerOrderedStayOut true; never for the companion's own wish or for your staging."
             )
     if changes is not None:
         listed_names = {_folded(name) for name in npcs}
@@ -402,7 +427,10 @@ def _companion_seating_problems(parameters, party_tracker, roster_changes, down_
                 continue
             problems.append(
                 f"{entry['name']} is a standing party companion and is with the party: list them in npcs "
-                "and seat them participation active, initiativeEligible true."
+                "and seat them participation active, initiativeEligible true. Only if the player, in their "
+                f"own words in this scene, told {entry['name']} to stay out of this fight, list them and seat "
+                "them participation observer, initiativeEligible false, playerOrderedStayOut true; never for "
+                "the companion's own wish or for your staging."
             )
     return problems
 
@@ -505,6 +533,8 @@ def validate_typed_encounter_actions(response, party_tracker=None, down_companio
                 "A monster participant may add surprised: true (boolean). "
                 "An npc participant whose participation is active must have side: hostile or party "
                 "(whom it fights for in this fight), unless it is a party companion; any other npc omits it. "
+                "A party companion's npc row may add playerOrderedStayOut: true (boolean) only on the "
+                "player's own order. "
                 "participation is one of active, observer, hidden, unaware, departed; "
                 "controller is human or actor_agent; the engine sets persistence. "
                 "Each relation is {subjectKey, objectKey, disposition}. Each objective "
