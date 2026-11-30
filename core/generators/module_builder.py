@@ -250,6 +250,8 @@ def _publication_step(prepare_candidate, builder_holder):
             verdict = load_declared_world(candidate_path, final_name)
             verdict.update(reach_check(candidate_path, final_name))
             builder.record_engine_verdict(verdict)
+        if builder is not None:
+            builder.report_undeclared_repeats(candidate_path)
         return registry_bytes
 
     return step
@@ -701,6 +703,23 @@ class ModuleBuilder:
 
     # Classifications whose occurrences are one being (owner ruling Q3).
     ONE_BEING = ("same_mobile_person", "deliberate_attitude_change")
+
+    def report_undeclared_repeats(self, module_path) -> None:
+        """#2150 (D-MECH-34), report only: after the module declaration, one
+        build log line per exact NPC name written at two or more places that
+        no declared being joins (each such place is its own person in play).
+        Changes nothing and never raises."""
+        try:
+            from utils import roster_conversion
+
+            path = os.fspath(module_path)
+            module = os.path.basename(path.rstrip(os.sep))
+            game = roster_conversion.Game(path, [module], paths={module: path}, tracker={})
+            for name, held, loose in roster_conversion.undeclared_repeats(game, module):
+                self.log(f"NPC repeats: '{name}' is written at {len(held)} places ({', '.join(held)}); "
+                         f"not joined by a declared being: {', '.join(loose)}")
+        except Exception as exc:
+            self.log(f"NPC repeats: report skipped ({exc})")
 
     def emit_module_declaration(self) -> bool:
         """Write module_declaration.json: the typed facts the build already holds

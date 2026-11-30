@@ -580,6 +580,22 @@ class ModuleValidator:
                             "unusable quantity range"
                         )
 
+        # #2150 (D-MECH-34): an NPC name written at two or more places that no
+        # declared being joins is two (or more) people in play. Report only.
+        try:
+            from utils import roster_conversion
+
+            path = os.fspath(self.module_path)
+            module = os.path.basename(path.rstrip(os.sep))
+            game = roster_conversion.Game(path, [module], paths={module: path}, tracker={})
+            for name, held, loose in roster_conversion.undeclared_repeats(game, module):
+                advisories.append(
+                    f"NPC '{name}' is written at {len(held)} places ({', '.join(held)}); "
+                    f"not joined by a declared being: {', '.join(loose)}"
+                )
+        except Exception:
+            pass
+
         result = self.results["content_advisories"]
         result["advisories"] = advisories
         result["not_applicable"] = int(not advisories)

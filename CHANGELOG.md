@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Module creator and module check: when a new module writes the same character's name at two or more places and nothing marks them as one person, the build log and the module check now say so, place by place; in play each such place has its own person of that name, as before (#2150).
 - Module creator: the step that writes each area's story now sees who is at each place, and is told that a story step names someone to deal with only when it ends with them gone from that place (defeated, surrendered, departed, joined the party or dead), never someone the party only talks to. A step that names someone who is not at that place no longer keeps that name: it is counted in the build log and left out, so the step closes by the place to visit or by the storyteller, as before (#2150).
 - Module creator: the main villain now reaches the model that writes his place already marked hostile and with the module's own line about him, so he is written as the enemy he is; if the model leaves him out, the short entry added for him is marked hostile too, where before he could start out indifferent (#2150).
 - Creating a new adventure with an OpenAI model works again: the step that writes each area's plot sent a reply format the provider refuses, so every new adventure stopped there. A story step whose completion names no place to visit and no one to deal with is now left for the storyteller to close, as before, instead of stopping the adventure (#2158).

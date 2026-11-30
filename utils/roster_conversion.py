@@ -87,6 +87,36 @@ def occupant_ids(location):
     return out
 
 
+def undeclared_repeats(game, module, notes=None):
+    """#2150 (D-MECH-34), report only: every exact NPC name authored at two
+    or more places of the module (the masters seeds() reads), with the
+    places no declared being joins, by declared_beings' own rule: a place is
+    joined when a used being has it as its home or another appearance under
+    that name. Each place not joined is its own person in play. Returns
+    [(name, [place ids], [not joined])] by name; nothing is changed or
+    seeded here."""
+    notes = [] if notes is None else notes
+    places = collections.OrderedDict()
+    for loc_id, (_, location) in game.masters[module].items():
+        for entry in location.get("npcs") or []:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if isinstance(name, str) and name.strip():
+                held = places.setdefault(name.strip(), [])
+                if loc_id not in held:
+                    held.append(loc_id)
+    homes, elsewhere, _ = declared_beings(game, module, notes)
+    joined = set(homes) | set(elsewhere)
+    out = []
+    for name in sorted(places):
+        held = places[name]
+        if len(held) < 2:
+            continue
+        loose = [p for p in held if (p, name) not in joined]
+        if loose:
+            out.append((name, held, loose))
+    return out
+
+
 def key(name):
     """The matching key for one-time name matches: letters and spaces, a
     leading "the" and one trailing s dropped, so "Skeletons" matches
