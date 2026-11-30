@@ -733,7 +733,7 @@ def validation_context() -> str:
     """What the validator must know: the engine already scored these checks and the DM was told to narrate them."""
     if not LAST_NOTE:
         return (_rest_offers_validation() + _pending_validation() + _quest_notes_validation()
-                + _levelup_offer_validation()).lstrip("\n")
+                + _levelup_offer_validation() + _standing_stealth_validation()).lstrip("\n")
     return ("The Dungeon Master Note for this turn carried the rules engine's scored check results below. The candidate "
             "is REQUIRED to narrate each outcome (success or failure and what it means in the scene) as a settled fact; "
             "a candidate that calls such a check pending or unresolved, contradicts its success or failure, or asks for "
@@ -742,4 +742,15 @@ def validation_context() -> str:
             "a candidate for leaving them out. The DM never scores a number the player typed; only these lines are results. A READ "
             "line governs how its read is narrated: a candidate in which an NPC confesses, explains or names what they are "
             "hiding in answer to that read is invalid." + LAST_NOTE + _rest_offers_validation() + _pending_validation()
-            + _quest_notes_validation() + _levelup_offer_validation())
+            + _quest_notes_validation() + _levelup_offer_validation() + _standing_stealth_validation())
+
+
+def _standing_stealth_validation() -> str:
+    """#2151: the validator's line while the DM was shown a standing Stealth pass this turn."""
+    name = STANDING_STEALTH
+    if not name:
+        return ""
+    return (f"\nSTANDING STEALTH (engine record): {name}'s Stealth check passed where the party is now, in an earlier "
+            "turn, and still stands; it is scored, not pending. Never demand it again for the same approach. It ends "
+            "when a fight opens here. A createEncounter here may set surprised:true on monsters that had not noticed "
+            "the party, or leave it to the engine.")
