@@ -613,6 +613,32 @@ def _load_npc_sheet(npc_name, path_manager):
     return (npc_data, npc_file) if isinstance(npc_data, dict) and npc_data.get("name") else None
 
 
+def down_companion_marks(party_tracker):
+    """#2147: the folded names and occupant ids of the roster companions whose
+    sheet is down (combat_state.sheet_is_down: status not alive, or 0 HP or
+    less), for the pre-write scene gate. Load only (_load_npc_sheet), no model
+    call; a companion with no sheet counts as standing."""
+    from core.combat.scene import _folded
+    from core.managers.combat_state import sheet_is_down
+
+    tracker = party_tracker if isinstance(party_tracker, dict) else {}
+    entries = [
+        entry for entry in tracker.get("partyNPCs") or []
+        if isinstance(entry, dict) and _folded(entry.get("name"))
+    ]
+    if not entries:
+        return frozenset()
+    path_manager = ModulePathManager(str(tracker.get("module") or "").replace(" ", "_") or None)
+    marks = set()
+    for entry in entries:
+        loaded = _load_npc_sheet(entry["name"], path_manager)
+        if loaded and sheet_is_down(loaded[0]):
+            marks.add(_folded(entry["name"]))
+            if isinstance(entry.get("occupantId"), str) and entry["occupantId"]:
+                marks.add(entry["occupantId"])
+    return frozenset(marks)
+
+
 def _sheet_dead(npc_data):
     """A sheet that records death: status dead, or 0 HP with no unconscious
     status and no stable or unconscious condition entry. Typed fields only."""
