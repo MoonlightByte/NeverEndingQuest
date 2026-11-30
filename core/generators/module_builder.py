@@ -912,6 +912,11 @@ MODULE INDEPENDENCE RULES:
         self.log("Step 2: Generating areas...")
         self.generate_areas()
         
+        # Step 2.5 (#2150): name the antagonist in the last area's last stub so
+        # T026 writes him there; Step 4.7 stays the backstop.
+        self.log("Step 2.5: Naming the antagonist in the last stub...")
+        self._name_antagonist_in_last_stub()
+
         # Step 3: Generate locations for each area
         self.log("Step 3: Generating locations for each area...")
         self.generate_locations()
@@ -1192,6 +1197,32 @@ MODULE INDEPENDENCE RULES:
         self.log("Story-first module generation complete!")
         self.log(f"Output saved to: {self.config.output_directory}")
     
+    def _name_antagonist_in_last_stub(self):
+        """#2150 (D-MECH-27): before T026, put the antagonist's typed name, and
+        nothing else, into the last stub of the last area in build order. That
+        is the place Step 4.7 picks when the plot's last point stays in its own
+        area. T026 then writes him there (location contract item 3): what he is,
+        where he is and what makes him act are the model's. Step 4.7 is
+        unchanged and covers every other case by its exact-name check."""
+        main_plot = (self.module_data or {}).get("mainPlot")
+        antagonist_name = main_plot.get("antagonistName") if isinstance(main_plot, dict) else None
+        if not isinstance(antagonist_name, str) or not antagonist_name.strip():
+            return
+        if not self.areas_data:
+            return
+        last_area_id = list(self.areas_data)[-1]
+        stubs = self.areas_data[last_area_id].get("locations")
+        if not isinstance(stubs, list) or not stubs or not isinstance(stubs[-1], dict):
+            return
+        npcs = stubs[-1].setdefault("npcs", [])
+        if not isinstance(npcs, list):
+            return
+        if any(isinstance(npc, dict) and npc.get("name") == antagonist_name for npc in npcs):
+            return
+        npcs.append({"name": antagonist_name})
+        self.log(f"  - Antagonist '{antagonist_name}' named in stub "
+                 f"{last_area_id}:{stubs[-1].get('locationId')}")
+
     def _inject_antagonist_into_climactic_location(self):
         """
         Ensures the main antagonist is placed in the final location of the module.
