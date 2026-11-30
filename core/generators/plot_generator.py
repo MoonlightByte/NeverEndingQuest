@@ -653,9 +653,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
         if not isinstance(structure, dict):
             raise ValueError("Plot structure generation returned a non-object")
         structure = _drop_null_keys(structure)
-        dropped = _keep_typed_completions(structure)
-        if dropped:
-            print(f"T037: completion names no place or occupant; dropped for {', '.join(dropped)}")
+        self.dropped_completions = _keep_typed_completions(structure)
         return structure
     
     def generate_plot(self, module_data: Dict[str, Any], 
@@ -747,6 +745,9 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             valid_location_ids=valid_location_ids, repair=repair)
         
         plot_data["plotPoints"] = plot_structure["plotPoints"]
+        if self.dropped_completions:
+            print(f"T037: completion names no place or occupant; dropped for "
+                  f"{area_data.get('areaId', '?')}: {', '.join(self.dropped_completions)}")
         
         # Ensure each plot point has proper structure
         for plot_point in plot_data["plotPoints"]:
