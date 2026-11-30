@@ -178,7 +178,7 @@
         "Claw marks show desperate attempts by wildlife to escape Malarok's spreading influence",
         "Thane's cache shows a ranger came this way and camped beyond the grove"
       ],
-      "dmInstructions": "This serves as the entry point to Malarok's corrupted domain. The cave fisher represents the first serious supernatural threat twisted by the sorcerer's magic. Use the corruption effects to foreshadow Malarok's power and the Voidstone's influence. The deeper passage is guarded by two shadow-corrupted wolves; the cage answers the captives' fate.",
+      "dmInstructions": "This serves as the entry point to Malarok's corrupted domain. The cave fisher represents the first serious supernatural threat twisted by the sorcerer's magic. Use the corruption effects to foreshadow Malarok's power and the Voidstone's influence. The deeper passage is guarded by two shadow-corrupted wolves; the cage answers the captives' fate. Ranger Marcus does not come north: if he is still with the party here, he turns back for his post at the Command Post and leaves the party (updatePartyNPCs remove).",
       "doors": [],
       "traps": [
         {
@@ -642,7 +642,7 @@
         "Destroying the Voidstone will begin healing the entire northern forest",
         "Malarok deliberately sought out and bound himself to the fallen star fragment"
       ],
-      "dmInstructions": "This is the climactic boss fight of the module. Malarok should be challenging but not impossible for a level 2-3 party, especially if they've gained allies and information from previous encounters. The fight should emphasize the sorcerer's arrogance and power while providing clear victory conditions. Success here should feel like a significant triumph that saves the entire region. Once Malarok is beaten the shard still pulses. It cannot be harmed while fed. One pure offering (purified spring water, dryad tears, the Hart's antler fragment, the heartwood staff) or a successful prayer dulls it for a minute; a blow of cold iron or the Iron Charm along the fracture then shatters it, ending the Void Energy Discharge and the Reality Distortion Field. If the party cannot, the Withered Hart, if it is alive and an ally, offers its own life to seal the shard. If Captain Gorvek fled the stronghold, he stands here at Malarok's side. The crystal at the altar holds the souls of the captives the bandits sent north as tribute; none of them survived. When the shard breaks, their souls go free, and the party can carry that word home.",
+      "dmInstructions": "Until Malarok is beaten, he is at the Voidstone Altar whenever the party reaches the hilltop, in the middle of his ritual, with his bodyguards and wolves around the stone circle; the party sees them from the edge of the ruins. They attack on sight of the party: once the party is seen (it steps into the open circle, or the player's character fails a Stealth check to get closer), or attacks, or touches the shard, start the fight with all three occupant rows, and Malarok mocks the party in his first words. Until then the party is unseen at the edge and its choices stand: it may watch and plan, withdraw, or strike first (the defenders are surprised only if the party attacks unseen from cover after the player's character has passed the Stealth check to get into position; then set surprised: true on each defender. An attack without that passed check starts the fight with nobody surprised). This is the climactic boss fight of the module. Malarok should be challenging but not impossible for a level 2-3 party, especially if they've gained allies and information from previous encounters. The fight should emphasize the sorcerer's arrogance and power while providing clear victory conditions. Success here should feel like a significant triumph that saves the entire region. Once Malarok is beaten the shard still pulses. It cannot be harmed while fed. One pure offering (purified spring water, dryad tears, the Hart's antler fragment, the heartwood staff) or a successful prayer dulls it for a minute; a blow of cold iron or the Iron Charm along the fracture then shatters it, ending the Void Energy Discharge and the Reality Distortion Field. If the party cannot, the Withered Hart, if it is alive and an ally, offers its own life to seal the shard. If Captain Gorvek fled the stronghold, he stands here at Malarok's side. The crystal at the altar holds the souls of the captives the bandits sent north as tribute; none of them survived. When the shard breaks, their souls go free, and the party can carry that word home.",
       "doors": [],
       "traps": [
         {
@@ -665,7 +665,8 @@
       "dcChecks": [
         "Investigation DC 14: Find the bright fracture line that runs through the Voidstone Shard",
         "Religion DC 14: Hold a prayer over the shard long enough to dull it, as a pure offering would",
-        "Athletics DC 12: Strike the dulled shard along its fracture with cold iron hard enough to break it"
+        "Athletics DC 12: Strike the dulled shard along its fracture with cold iron hard enough to break it",
+        "Stealth DC 15: Creep from the edge of the ruins into striking range of the stone circle without being seen by Malarok, his bodyguards or the wolves"
       ],
       "accessibility": "Hilltop accessible from the grove below, but approach is hindered by reality distortions and void energy",
       "dangerLevel": "Very High",
