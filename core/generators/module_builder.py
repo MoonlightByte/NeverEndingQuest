@@ -1653,7 +1653,7 @@ MODULE INDEPENDENCE RULES:
         name, _, target = self._antagonist_fallback(places)
         if target is not None:
             npcs = target.get("npcs") if isinstance(target.get("npcs"), list) else []
-            occupants.setdefault(target["locationId"], set()).update(
+            occupants.setdefault(target.get("locationId"), set()).update(
                 occupant_ids({**target, "npcs": npcs + [{"name": name}]}))
         dropped = []
         for point in plot_data.get("plotPoints") or []:
