@@ -63,10 +63,21 @@ def add_pending(entry: Dict[str, Any]) -> bool:
 
 
 def _add_stealth(state: Dict[str, Any], stealth: Any) -> None:
-    """#2127 B8: a typed Stealth result kept beside its line (optional key)."""
+    """#2127 B8: a typed Stealth result kept beside its line (optional key).
+
+    #2151: the same result, when it carries the place it was scored at,
+    replaces the standing record for that place (placeStealth; the latest
+    wins); a result with no place clears it."""
     if isinstance(stealth, dict):
+        record = {k: v for k, v in stealth.items() if k != "place"}
         kept = state.get("stealthResults") if isinstance(state.get("stealthResults"), list) else []
-        state["stealthResults"] = kept + [dict(stealth)]
+        state["stealthResults"] = kept + [record]
+        place = stealth.get("place")
+        if isinstance(place, dict) and type(record.get("success")) is bool:
+            state["placeStealth"] = {"module": place.get("module"), "locationId": place.get("locationId"),
+                                     "characterName": record.get("characterName"), "success": record["success"]}
+        else:
+            state.pop("placeStealth", None)
 
 
 @_locked
@@ -156,6 +167,41 @@ def stealth_for_turn(turn_marker: Any) -> List[Dict[str, Any]]:
     if turn_marker is None or not isinstance(delivered, dict) or delivered.get("turn") != turn_marker:
         return []
     return [dict(s) for s in delivered.get("stealth") or [] if isinstance(s, dict)]
+
+
+def _place_matches(record: Any, module: Any, location_id: Any) -> bool:
+    return (isinstance(record, dict) and isinstance(module, str) and isinstance(location_id, str)
+            and bool(location_id) and record.get("module") == module and record.get("locationId") == location_id)
+
+
+def standing_place_stealth(module: Any, location_id: Any) -> Dict[str, Any] | None:
+    """#2151: the player's standing Stealth result for the party's current
+    place (module and location id), or None when there is none or it was
+    scored elsewhere."""
+    record = load_checks_state().get("placeStealth")
+    return dict(record) if _place_matches(record, module, location_id) else None
+
+
+@_locked
+def sweep_place_stealth(module: Any, location_id: Any) -> None:
+    """#2151: drop the standing Stealth record unless the party is still at the
+    place it was scored at (an unknown place drops it). Writes only on a drop."""
+    state = load_checks_state()
+    if "placeStealth" not in state or _place_matches(state["placeStealth"], module, location_id):
+        return
+    state.pop("placeStealth", None)
+    write_checks_state(state)
+
+
+@_locked
+def spend_place_stealth() -> None:
+    """#2151 (D-AUTH-1): a fight that opens spends the standing Stealth record:
+    one pass, one surprise. Writes only when there is one."""
+    state = load_checks_state()
+    if "placeStealth" not in state:
+        return
+    state.pop("placeStealth", None)
+    write_checks_state(state)
 
 
 # #1122: an updatePlot the engine refused during a travel, told to the DM once.

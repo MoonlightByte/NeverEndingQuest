@@ -7568,6 +7568,13 @@ def process_ai_response(
     if turn_roster is None:
         turn_roster = action_handler.TurnRoster.get(action_handler.turn_key(invocation_claim))
 
+    # #2151: every processed DM response (a follow-up of the same turn
+    # included) starts with the standing Stealth record swept to where the
+    # party is now.
+    from core.managers.checks_runtime import sweep_standing_stealth
+
+    sweep_standing_stealth()
+
     level_up_context = {
         'accepted_history': copy.deepcopy(conversation_history),
         'player_input': player_input,

@@ -5252,8 +5252,13 @@ def _stealth_surprise(action, conversation_history):
     opens the fight and no monster participant says surprised either way.
     Every Stealth result of the turn must be a success. Typed fields only: the
     stored check record and the scene participants. Returns the action to
-    build (a copy when changed)."""
-    from core.managers.checks_state import stealth_for_turn
+    build (a copy when changed).
+
+    #2151 (owner approved): on a turn that was handed no Stealth result, the
+    player's standing Stealth result at the party's current place
+    (checks_state.placeStealth) decides instead: a success marks them, as above."""
+    from core.managers.checks_runtime import current_place
+    from core.managers.checks_state import standing_place_stealth, stealth_for_turn
 
     scene = (action.get("parameters") or {}).get("scene") if isinstance(action.get("parameters"), dict) else None
     participants = scene.get("participants") if isinstance(scene, dict) else None
@@ -5265,14 +5270,20 @@ def _stealth_surprise(action, conversation_history):
         return action
     turn = sum(1 for m in conversation_history or [] if isinstance(m, dict) and m.get("role") == "assistant")
     results = stealth_for_turn(turn)
+    source = "this turn's"
+    if not results:
+        place = current_place()
+        standing = standing_place_stealth(*place) if place else None
+        results = [standing] if standing else []
+        source = "a standing"
     if not results or not all(r.get("success") is True for r in results):
         return action
     built = copy.deepcopy(action)
     for item in built["parameters"]["scene"]["participants"]:
         if isinstance(item, dict) and str(item.get("participantKey") or "").startswith("monster:"):
             item["surprised"] = True
-    info("SURPRISE: monsters surprised from this turn's Stealth success (%s)"
-         % ", ".join(str(r.get("characterName")) for r in results), category="combat_processing")
+    info("SURPRISE: monsters surprised from %s Stealth success (%s)"
+         % (source, ", ".join(str(r.get("characterName")) for r in results)), category="combat_processing")
     return built
 
 
@@ -5531,6 +5542,13 @@ def _person_monster_lines(rows):
             return "", True
         if route == "id":
             clause = "occupantIds puts the person %s (%s) on %s" % (owner, occupant_id, slot)
+        elif route == "key" and row.get("creature") is True:
+            clause = _single_person_clause(row)
+            if not clause:
+                return "", True
+            clauses.append(clause)
+            all_here = False
+            continue
         elif route == "key":
             if not key:
                 return "", True
@@ -5548,6 +5566,29 @@ def _person_monster_lines(rows):
             all_here = False
         clauses.append(clause)
     return ", and ".join(clauses), all_here
+
+
+def _single_person_clause(row):
+    """#2151: "monsterKeys gives monster:0 the key <key>, which is <name>
+    (<occupant id>), a single person recorded at <place>, not here" for a
+    builder row marked "creature"; "" when it is unusable."""
+    slot, key = str(row.get("slot") or "").strip(), str(row.get("key") or "").strip()
+    occupant_id, owner = str(row.get("occupantId") or "").strip(), str(row.get("recordName") or "").strip()
+    place = str(row.get("location") or "").rsplit("/", 1)[-1].strip()
+    if not (slot and key and occupant_id and owner and place):
+        return ""
+    return "monsterKeys gives %s the key %s, which is %s (%s), a single person recorded at %s, not here" % (
+        slot, key, owner, occupant_id, place)
+
+
+def _single_person_lines(rows):
+    """#2151: the clauses when every person row is a single person recorded
+    elsewhere (builder mark "creature"); "" otherwise."""
+    if not isinstance(rows, list) or not rows or not all(
+            isinstance(row, dict) and row.get("creature") is True and row.get("route") == "key" for row in rows):
+        return ""
+    clauses = [_single_person_clause(row) for row in rows]
+    return ", and ".join(clauses) if all(clauses) else ""
 
 
 def is_encounter_payment(action):
@@ -5731,6 +5772,7 @@ def _combat_start_failed(reason, conversation_history, invocation_claim, payment
     elsewhere, several = _elsewhere_lines(down_hostiles) if reason == "named_elsewhere" else ("", False)
     person_slots, all_here = (_person_monster_lines(down_hostiles) if reason == "person_on_monster_slot"
                               else ("", True))
+    single = _single_person_lines(down_hostiles) if reason == "person_on_monster_slot" else ""
     beaten, beaten_count = _group_lines(down_hostiles, False) if reason == "recorded_beaten" else ("", 0)
     back_rows = []
     left_rows = down_hostiles
@@ -5753,6 +5795,17 @@ def _combat_start_failed(reason, conversation_history, invocation_claim, payment
             "(npc:N is npcs[N]): add that person to npcs if they fight, or remove the occupantId, then "
             "request the fight again." % (
                 misbound, "" if payments is None else " " + _encounter_payment_lines(payments))
+        )
+    elif single and here:
+        # #2151: a single person recorded at another place is never created again here.
+        which = "each one's occupantId" if len(down_hostiles) > 1 else "that occupantId"
+        content = (
+            "Combat Error: the encounter you requested could not be set up, because %s. No fight has "
+            "started.%s A person recorded at one place is never created again at another. Request the fight "
+            "without them; only if the story brings them here now, send moveOccupant with %s and "
+            "\"locationId\": \"%s\" before the createEncounter in the same reply, and put %s on their "
+            "monster slot in occupantIds. Then request the fight again." % (
+                single, "" if payments is None else " " + _encounter_payment_lines(payments), which, here, which)
         )
     elif person_slots and (all_here or here):
         # #2010 (D-2010-1): a person never fills a monster slot.
@@ -6235,6 +6288,12 @@ def process_action(
 
             if encounter_id:
                 print(f"[DEBUG ACTION_HANDLER] SUCCESS! Encounter created with ID: {encounter_id}")
+                # #2151 (D-AUTH-1): a built fight spends the standing Stealth record (one pass, one surprise).
+                try:
+                    from core.managers.checks_state import spend_place_stealth
+                    spend_place_stealth()
+                except (OSError, ValueError) as exc:
+                    warning(f"SURPRISE: standing Stealth record not spent ({exc})", category="combat_processing")
 
                 # The builder persists an inactive typed candidate. Combat
                 # setup writes the complete history marker and conditionally

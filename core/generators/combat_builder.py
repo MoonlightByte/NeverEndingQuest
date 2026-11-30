@@ -1642,12 +1642,18 @@ def person_monster_rows(encounter_data, response, location_id):
     record, or a fight bound by id would be booked to a person's record).
     People are occupants of kind "person" with count not 0 whose id is in this
     module, and the companions: the records the roster's partyNPCs occupantIds
-    name, from any module, counted as here (a creature group, even one the
-    area data marks a person, is never one). Per monster slot, the first
-    route that matches gives its row: "id", occupantIds[monster:N] is a
-    person's id (always refused); "key", monsterKeys[monster:N] is not a
-    compendium key and is a person's id stem (a module-own or minted key; of
-    two people with that stem, the one here); "name", when the slot has no
+    name, from any module, counted as here (a creature group is never one).
+    #2151: a single person the area data marks ("person": true, authored
+    quantity exactly 1) is counted too, by the "key" route only (a compendium
+    key included: the mark names one individual), when no one with that stem
+    is here and their record is at another place of this module (row mark
+    "creature": True):
+    a person recorded at one place is never created again at another. Per
+    monster slot, the first route that matches gives its row: "id",
+    occupantIds[monster:N] is a person's id (always refused); "key",
+    monsterKeys[monster:N] is not a compendium key and is a person's id stem
+    (a module-own or minted key; of two people with that stem, the one here),
+    else a single marked person's elsewhere; "name", when the slot has no
     occupantIds entry (with or without a key), monsters[N] is not a compendium monster
     (its slug is no compendium key and no compendium name's slug) and is the
     exact name of a person here, or of none here and exactly one elsewhere
@@ -1680,6 +1686,13 @@ def person_monster_rows(encounter_data, response, location_id):
     by_stem = {}
     for o in people:
         by_stem.setdefault(occupants.id_stem(o), []).append(o)
+    # #2151: single persons the area data marks, recorded in this module.
+    single_by_stem = {}
+    for o in (response.get("live_state") or {}).get("occupants") or []:
+        if (isinstance(o, dict) and o.get("kind") == "creatures" and isinstance(o.get("id"), str)
+                and o["id"].startswith("occ:%s/" % module) and o["id"] not in companions
+                and o.get("count", 1) in (0, 1) and _authored_single_person(module, o["id"])):
+            single_by_stem.setdefault(occupants.id_stem(o), []).append(o)
     compendium = _compendium()
     generic = set(compendium) | {slug(name) for name in compendium.values()}
     declared_ids = encounter_data.get("occupantIds") or {}
@@ -1696,6 +1709,12 @@ def person_monster_rows(encounter_data, response, location_id):
         elif isinstance(key, str) and key not in compendium and key in by_stem:
             # Two people can share a stem at different places: the one here first.
             record, route = next((o for o in by_stem[key] if is_here(o)), by_stem[key][0]), "key"
+        elif (isinstance(key, str) and key in single_by_stem
+              and not any(o.get("location") == place for o in single_by_stem[key])):
+            # The area data's own mark names one individual, so a compendium
+            # key of that stem names them too; one here is the person the
+            # fight binds, so only when none is here.
+            record, route = single_by_stem[key][0], "key"
         elif declared is None and isinstance(name, str) and name.strip() and slug(name) not in generic:
             same = [o for o in people if occupants._person_matches(o, slug(name))]
             here = [o for o in same if is_here(o)]
@@ -1705,10 +1724,29 @@ def person_monster_rows(encounter_data, response, location_id):
                 record, route = same[0], "name"
         if record is None:
             continue
-        rows.append({"slot": slot, "name": name, "route": route, "key": key if route == "key" else None,
-                     "occupantId": record["id"], "recordName": record.get("name"),
-                     "location": record.get("location"), "here": is_here(record)})
+        row = {"slot": slot, "name": name, "route": route, "key": key if route == "key" else None,
+               "occupantId": record["id"], "recordName": record.get("name"),
+               "location": record.get("location"), "here": is_here(record)}
+        if record.get("kind") == "creatures":
+            row["creature"] = True
+        rows.append(row)
     return rows
+
+
+def _authored_single_person(module, occupant_id):
+    """#2151: whether the area data at the occupant id's own place marks its
+    entry a person ("person": true) authored exactly once (quantity min 1,
+    max 1). Found by the id, never by a name."""
+    from core.nql import occupants
+
+    parts = occupant_id.split("/")
+    if len(parts) != 3:
+        return False
+    location = occupants._authored(".").get(module, {}).get(parts[1])
+    entry = occupants._authored_entry(location, occupant_id)
+    quantity = entry.get("quantity") if isinstance(entry, dict) else None
+    return (isinstance(entry, dict) and entry.get("person") is True and isinstance(quantity, dict)
+            and quantity.get("min") == 1 and quantity.get("max") == 1)
 
 
 def party_held_rows(encounter, sheets, allowed=()):

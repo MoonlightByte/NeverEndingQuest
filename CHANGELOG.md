@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mage Armor and Barkskin cast outside a fight now take effect: the character sheet accepted only some of the game's own effect forms, so these two spells were refused every time, even though the story said they worked (#2147).
 - A companion travelling with you now always fights beside you when a fight starts where you are, unless you told them to stay out of it: the game no longer lets a standing companion watch from the sidelines or be left out of the fight (a companion who is down, or who has left the party, still can), and a companion who objects to a fight still fights and says so in the story (#2147).
 - Companions no longer lose their recalled memories on some turns when several companions travel together. The step that picks which memories each companion recalls was being cut off before it finished, so on those turns they spoke without them (#2147).
+- Rolls for searching, sneaking and the like keep the difficulty the storyteller set, so they end in a clear pass or fail instead of a bare total (#2151).
+- Monsters waiting in ambush that never noticed the party can be caught by surprise when the place says so (#2151).
+- A successful sneak at a place now holds there until the party leaves or a fight starts there: if the party attacks from hiding later, the monsters are surprised (#2151).
+- A person who lives at one place in the adventure is no longer created a second time somewhere else, and their experience is no longer paid twice (#2151).
 
 ## [1.2.13] - 2026-11-29
 
