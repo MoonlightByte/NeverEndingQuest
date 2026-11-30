@@ -593,8 +593,8 @@ class ModuleValidator:
                     f"NPC '{name}' is written at {len(held)} places ({', '.join(held)}); "
                     f"not joined by a declared being: {', '.join(loose)}"
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            advisories.append(f"NPC repeats: report skipped ({exc})")
 
         result = self.results["content_advisories"]
         result["advisories"] = advisories

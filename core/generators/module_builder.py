@@ -1259,6 +1259,29 @@ MODULE INDEPENDENCE RULES:
             entry["description"] = antagonist
         return entry
 
+    def _antagonist_fallback(self, places):
+        """#2150 (D-MECH-32 fix): Step 4.7's rule, the one copy that Step 4.7
+        and the T037 occupant check both call. ``places`` is (area id,
+        location) pairs in build order. Returns (name, holders, target): name
+        is mainPlot.antagonistName, or None when there is none; holders are
+        the "area:location" places whose npcs hold that exact name; target is
+        the location at the recorded place (``antagonist_place``, area id and
+        location id), given only when Step 4.7 adds his row there: a name, no
+        holder, a recorded place, and that place among ``places``."""
+        main_plot = (self.module_data or {}).get("mainPlot")
+        name = main_plot.get("antagonistName") if isinstance(main_plot, dict) else None
+        if not name:
+            return None, [], None
+        holders = [f"{area_id}:{location.get('locationId')}" for area_id, location in places
+                   if isinstance(location, dict)
+                   and any(isinstance(npc, dict) and npc.get("name") == name for npc in location.get("npcs") or [])]
+        target = None
+        if not holders and self.antagonist_place:
+            target = next((location for area_id, location in places
+                           if isinstance(location, dict)
+                           and (area_id, location.get("locationId")) == tuple(self.antagonist_place)), None)
+        return name, holders, target
+
     def _inject_antagonist_into_climactic_location(self):
         """#2150 (D-MECH-30): the main antagonist has one place, chosen once by
         Step 2.5. When any location holds him by exact name, nothing is added
@@ -1267,21 +1290,18 @@ MODULE INDEPENDENCE RULES:
         """
         self.log("Injecting main antagonist into climactic location...")
 
-        # 1. Identify the main antagonist by the worker's typed name field
-        antagonist_name = self.module_data.get("mainPlot", {}).get("antagonistName")
+        # 1-2. The worker's typed name, and every place that already holds him,
+        # in build order (_antagonist_fallback: the one rule the T037 check reads too)
+        from utils.file_operations import safe_read_json
+        places, area_docs = [], {}
+        for area_id in self.areas_data:
+            area = safe_read_json(os.path.join(self.config.output_directory, "areas", f"{area_id}.json")) or {}
+            area_docs[area_id] = area
+            places += [(area_id, location) for location in area.get("locations") or []]
+        antagonist_name, holders, climactic_location = self._antagonist_fallback(places)
         if not antagonist_name:
             self.log("  - WARNING: No antagonist name found in module data. Skipping injection.")
             return
-
-        # 2. Every place that already holds him, in build order
-        from utils.file_operations import safe_read_json
-        holders = []
-        for area_id in self.areas_data:
-            area = safe_read_json(os.path.join(self.config.output_directory, "areas", f"{area_id}.json")) or {}
-            for location in area.get("locations") or []:
-                if any(isinstance(npc, dict) and npc.get("name") == antagonist_name
-                       for npc in location.get("npcs") or []):
-                    holders.append(f"{area_id}:{location.get('locationId')}")
         if holders:
             chosen = ":".join(str(part) for part in self.antagonist_place) if self.antagonist_place else None
             if chosen and chosen not in holders:
@@ -1298,12 +1318,10 @@ MODULE INDEPENDENCE RULES:
             return
         climactic_area_id, climactic_location_id = self.antagonist_place
         area_file_path = os.path.join(self.config.output_directory, "areas", f"{climactic_area_id}.json")
-        area_data = safe_read_json(area_file_path)
+        area_data = area_docs.get(climactic_area_id)
         if not area_data:
             self.log(f"  - WARNING: Could not read area file {area_file_path}.")
             return
-        climactic_location = next((location for location in area_data.get("locations") or []
-                                   if location.get("locationId") == climactic_location_id), None)
         if climactic_location is None:
             self.log(f"  - WARNING: Location {climactic_area_id}:{climactic_location_id} not found.")
             return
@@ -1614,19 +1632,29 @@ MODULE INDEPENDENCE RULES:
 
             self.log(f"Generated {len(location_data['locations'])} locations for {area_id}")
     
-    def _drop_unplaced_occupants(self, area_id, plot_data, module_location_data):
+    def _drop_unplaced_occupants(self, area_id, plot_data, places):
         """#2150 (D-MECH-32): every completion.resolved item must name an
         occupant id of its place, among all the module's places (the ids
         roster_conversion.occupant_ids gives, which the validator checks and
         the engine seeds). An item that does not is counted, logged with the
         area id and dropped; a block left with no place and no occupant is
-        dropped by the #2158 rule, and that entry stays the DM's. No call."""
+        dropped by the #2158 rule, and that entry stays the DM's. The villain's
+        recorded place also counts the row Step 4.7 will add there when T026
+        left him out everywhere (_antagonist_fallback). No call."""
         from utils.roster_conversion import occupant_ids
         from core.generators.plot_generator import _keep_typed_completions
         occupants = {}
-        for location in module_location_data.get("locations") or []:
+        for _, location in places:
             if isinstance(location, dict) and location.get("locationId"):
                 occupants.setdefault(location["locationId"], set()).update(occupant_ids(location))
+        # Step 4.7 adds the villain's row at his recorded place after this step
+        # exactly when _antagonist_fallback (the same rule) gives a target:
+        # that row's id counts as present there.
+        name, _, target = self._antagonist_fallback(places)
+        if target is not None:
+            npcs = target.get("npcs") if isinstance(target.get("npcs"), list) else []
+            occupants.setdefault(target["locationId"], set()).update(
+                occupant_ids({**target, "npcs": npcs + [{"name": name}]}))
         dropped = []
         for point in plot_data.get("plotPoints") or []:
             if not isinstance(point, dict):
@@ -1764,7 +1792,10 @@ The area ID {area_id} is not a location ID and must never be used in those field
                     f"Plot validation failed for {area_id}: {'; '.join(errors)}"
                 )
 
-            self._drop_unplaced_occupants(area_id, plot_data, module_location_data)
+            self._drop_unplaced_occupants(area_id, plot_data, [
+                (place_area, location)
+                for place_area, generated_area in self.locations_data.items()
+                for location in (generated_area or {}).get("locations", [])])
             self.plots_data[area_id] = plot_data
             # Individual plot files removed - using centralized module_plot.json instead
 
