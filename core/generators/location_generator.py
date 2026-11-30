@@ -1175,7 +1175,7 @@ Avoid any variations, surnames, or titles using these names.
 
 Ensure locations:
 1. Connect logically based on the map layout
-2. Support the plot's needs (place key items, NPCs, and clues appropriately)
+2. Support the plot's needs (place key items, NPCs, and clues appropriately). What the party must know to move on (where to go next, what to prepare first) is never only behind one check or one NPC's answer: give it a second way as well (another NPC, a found note, or the NPC says it anyway)
 3. If a location stub already has an NPC entry (like a pre-placed antagonist), you MUST include that NPC. You can enhance their description, but their name and presence are mandatory
 4. Vary in purpose and challenge
 5. Include a mix of combat, exploration, and roleplay opportunities
@@ -1232,8 +1232,10 @@ CRITICAL COMPLETE LOCATION CHECKLIST -- field names and nesting must match EXACT
   Tinker's Tools proficiency applies."
 - "coordinates" uses "X<number>Y<number>"; "dangerLevel" is exactly one of
   "Low", "Medium", "High", or "Very High".
+- When a fight here is too hard to take head on and there is a smarter way to win it, put that way in a dcCheck the party can make while scouting, not only in dmInstructions. Its description says what the scouting shows in this place; choose the skill and the DC that fit it.
 - Use "dmInstructions" for DM-only notes and "plotHooks" (NOT "clues")
   for story hooks.
+- When a hostile creature or NPC here is one the story needs the party to face, its location's dmInstructions say where it is when the party arrives (in sight or hidden) and what makes it act (for example: on sight of the party, when the party is seen, attacks, or touches something named). Until then the party's choices stand: watch, talk, withdraw or strike first.
 
 DOOR STRUCTURE: Every door must have ALL these fields:
 - name (string): e.g., "North Door", "Secret Panel"

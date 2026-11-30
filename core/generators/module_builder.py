@@ -628,6 +628,9 @@ class ModuleBuilder:
         # they survive publication id normalization; the module declaration
         # is written from them after the stitcher re-prefix.
         self.npc_identity_decisions = []
+        # The main antagonist's one place, (areaId, locationId), chosen once by
+        # Step 2.5 (D-MECH-30). Builder state only: never saved.
+        self.antagonist_place = None
         # The (scope, status sink) this build's advisory calls (T104, T123)
         # bind, set by the build's entry (#204); unset, the builder owns its
         # scope and logs its status (_provider_binding).
@@ -912,6 +915,11 @@ MODULE INDEPENDENCE RULES:
         self.log("Step 2: Generating areas...")
         self.generate_areas()
         
+        # Step 2.5 (#2150): name the antagonist in the last area's last stub so
+        # T026 writes him there; Step 4.7 stays the backstop.
+        self.log("Step 2.5: Naming the antagonist in the last stub...")
+        self._name_antagonist_in_last_stub()
+
         # Step 3: Generate locations for each area
         self.log("Step 3: Generating locations for each area...")
         self.generate_locations()
@@ -1192,10 +1200,38 @@ MODULE INDEPENDENCE RULES:
         self.log("Story-first module generation complete!")
         self.log(f"Output saved to: {self.config.output_directory}")
     
+    def _name_antagonist_in_last_stub(self):
+        """#2150 (D-MECH-27, D-MECH-30): before T026, choose the antagonist's one
+        place, the last stub of the last area in build order, record it as
+        ``antagonist_place``, and put his typed name, and nothing else, into that
+        stub. T026 then writes him there (location contract item 3): what he is,
+        where he is and what makes him act are the model's. Step 4.7 adds a row
+        only at this place, and only if T026 left him out."""
+        main_plot = (self.module_data or {}).get("mainPlot")
+        antagonist_name = main_plot.get("antagonistName") if isinstance(main_plot, dict) else None
+        if not isinstance(antagonist_name, str) or not antagonist_name.strip():
+            return
+        if not self.areas_data:
+            return
+        last_area_id = list(self.areas_data)[-1]
+        stubs = self.areas_data[last_area_id].get("locations")
+        if not isinstance(stubs, list) or not stubs or not isinstance(stubs[-1], dict):
+            return
+        self.antagonist_place = (last_area_id, stubs[-1].get("locationId"))
+        npcs = stubs[-1].setdefault("npcs", [])
+        if not isinstance(npcs, list):
+            return
+        if any(isinstance(npc, dict) and npc.get("name") == antagonist_name for npc in npcs):
+            return
+        npcs.append({"name": antagonist_name})
+        self.log(f"  - Antagonist '{antagonist_name}' named in stub "
+                 f"{last_area_id}:{stubs[-1].get('locationId')}")
+
     def _inject_antagonist_into_climactic_location(self):
-        """
-        Ensures the main antagonist is placed in the final location of the module.
-        This works by reading the generated area files and updating them directly.
+        """#2150 (D-MECH-30): the main antagonist has one place, chosen once by
+        Step 2.5. When any location holds him by exact name, nothing is added
+        and the places are logged. Only when T026 left him out is the one-line
+        row added, at Step 2.5's place. The plot does not choose the place.
         """
         self.log("Injecting main antagonist into climactic location...")
 
@@ -1205,60 +1241,42 @@ MODULE INDEPENDENCE RULES:
             self.log("  - WARNING: No antagonist name found in module data. Skipping injection.")
             return
 
-        # 2. Identify the climactic area by reading the unified plot file
-        plot_file_path = os.path.join(self.config.output_directory, "module_plot.json")
-        if not os.path.exists(plot_file_path):
-            self.log(f"  - WARNING: module_plot.json not found. Cannot determine climactic location.")
-            return
-
+        # 2. Every place that already holds him, in build order
         from utils.file_operations import safe_read_json
-        unified_plot = safe_read_json(plot_file_path)
-        if not unified_plot:
-            # safe_read_json returns None on unreadable/corrupt JSON (issue #128) --
-            # guard before .get() so we degrade gracefully instead of crashing.
-            self.log("  - WARNING: module_plot.json unreadable. Cannot determine climactic location.")
-            return
-        plot_points = unified_plot.get("plotPoints", [])
-        if not plot_points:
-            self.log("  - WARNING: No plot points found. Cannot determine climactic location.")
-            return
-
-        # The climactic plot point is the last one in the list
-        climactic_plot_point = plot_points[-1]
-        climactic_area_id = climactic_plot_point.get("location") # This gives us the area ID, e.g., "SD001"
-
-        if not climactic_area_id:
-            self.log(f"  - WARNING: No location specified in climactic plot point.")
+        holders = []
+        for area_id in self.areas_data:
+            area = safe_read_json(os.path.join(self.config.output_directory, "areas", f"{area_id}.json")) or {}
+            for location in area.get("locations") or []:
+                if any(isinstance(npc, dict) and npc.get("name") == antagonist_name
+                       for npc in location.get("npcs") or []):
+                    holders.append(f"{area_id}:{location.get('locationId')}")
+        if holders:
+            chosen = ":".join(str(part) for part in self.antagonist_place) if self.antagonist_place else None
+            if chosen and chosen not in holders:
+                # Counted in live builds (review-2150-creator r1): T026 wrote him, but not at his place.
+                self.log(f"  - WARNING: Antagonist '{antagonist_name}' is not at the place chosen for him "
+                         f"({chosen}); present in {', '.join(holders)}. Nothing added.")
+            else:
+                self.log(f"  - INFO: Antagonist '{antagonist_name}' already present in {', '.join(holders)}.")
             return
 
-        # 3. Load the area file
+        # 3. T026 left him out: Step 2.5's place
+        if not self.antagonist_place:
+            self.log("  - WARNING: No place was chosen for the antagonist. Skipping injection.")
+            return
+        climactic_area_id, climactic_location_id = self.antagonist_place
         area_file_path = os.path.join(self.config.output_directory, "areas", f"{climactic_area_id}.json")
-        if not os.path.exists(area_file_path):
-            self.log(f"  - WARNING: Area file {area_file_path} not found.")
-            return
-            
         area_data = safe_read_json(area_file_path)
         if not area_data:
             self.log(f"  - WARNING: Could not read area file {area_file_path}.")
             return
-        
-        # 4. Find the last location in this area
-        locations = area_data.get("locations", [])
-        if not locations:
-            self.log(f"  - WARNING: No locations found in area {climactic_area_id}.")
-            return
-            
-        # The last location is our target
-        climactic_location = locations[-1]
-        climactic_location_id = climactic_location.get("locationId")
-
-        # 5. Check if antagonist is already there
-        npcs = climactic_location.get("npcs", [])
-        if any(npc.get("name") == antagonist_name for npc in npcs):
-            self.log(f"  - INFO: Antagonist '{antagonist_name}' already present in {climactic_area_id}:{climactic_location_id}.")
+        climactic_location = next((location for location in area_data.get("locations") or []
+                                   if location.get("locationId") == climactic_location_id), None)
+        if climactic_location is None:
+            self.log(f"  - WARNING: Location {climactic_area_id}:{climactic_location_id} not found.")
             return
 
-        # 6. Create and inject the antagonist NPC
+        # 4. Create and inject the antagonist NPC
         antagonist_npc_entry = {
             "name": antagonist_name,
             "description": f"The main antagonist of the story, {antagonist_name}.",
@@ -1267,7 +1285,7 @@ MODULE INDEPENDENCE RULES:
         
         climactic_location.setdefault("npcs", []).append(antagonist_npc_entry)
         
-        # 7. Save the updated area file (check the atomic-write result -- issue #128:
+        # 5. Save the updated area file (check the atomic-write result -- issue #128:
         #    do not report SUCCESS if the write failed and the antagonist was not persisted)
         if not safe_write_json(area_file_path, area_data):
             self.log(f"  - ERROR: Failed to persist antagonist injection for {climactic_area_id}:{climactic_location_id}.")
@@ -2645,7 +2663,12 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
                 self.log(f"Step 7.5: NPC coherence response failed validation "
                          f"{errors[:3]}; leaving NPCs unchanged")
                 return
-            patched, apply_errors = nc.apply_coherence_patch(parsed, staged, packet, party_names)
+            # D-MECH-30: the antagonist's row at his one place is never popped
+            # as an accidental duplicate.
+            name = (self.module_data or {}).get("mainPlot", {}).get("antagonistName")
+            protected = (name, *self.antagonist_place) if name and self.antagonist_place else None
+            patched, apply_errors = nc.apply_coherence_patch(parsed, staged, packet, party_names,
+                                                             protected=protected)
             if apply_errors:
                 self.log(f"Step 7.5: NPC coherence apply blocked {apply_errors[:3]}; "
                          "leaving NPCs unchanged")

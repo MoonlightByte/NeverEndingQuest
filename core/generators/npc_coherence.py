@@ -298,8 +298,13 @@ def apply_coherence_patch(
     staged_areas: Dict[str, Dict[str, Any]],
     packet: Dict[str, Any],
     party_names: Optional[List[str]] = None,
+    protected: Optional[Tuple[str, str, str]] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Apply a VALIDATED response to a DEEP COPY of staged_areas, fail-closed.
+
+    ``protected`` (exact name, areaId, locationId) names the one row an
+    accidental_duplicate never removes: the main antagonist at his one place
+    (D-MECH-30).
 
     Returns (patched_areas, errors). The canonical name is FROZEN (never taken from
     the model). Only description/attitude/dmInstructions and (accidental_duplicate)
@@ -340,6 +345,9 @@ def apply_coherence_patch(
                 continue  # advisory: no change
             keep = bool(r.get("keepInRoster"))
             if not keep and classification in _COLLAPSE:
+                if protected and (loc["npcs"][i].get("name"), meta["area_id"],
+                                  meta["location_id"]) == tuple(protected):
+                    continue  # D-MECH-30: the antagonist's row at his place stays as written
                 # remove this secondary static roster entry
                 loc["npcs"].pop(i)
                 continue
