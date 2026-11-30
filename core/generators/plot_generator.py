@@ -370,16 +370,35 @@ class PlotPromptGuide:
     """
 
 
+_COMBINATORS = ("anyOf", "oneOf", "allOf")
+
+
+def _constraint_only(branches: Any) -> bool:
+    """True for combinator branches that only add constraints (such as
+    ``{"required": ["visited"]}``) and declare no type of their own."""
+    return isinstance(branches, list) and all(
+        isinstance(branch, dict) and not ({"type", "$ref", "properties", "enum"} & set(branch))
+        for branch in branches)
+
+
 def _nullable_strict_schema(schema: Any) -> Any:
     """OpenAI strict subset of ``schema`` (D-COST-5 F1): every property is
     required, and a property the source schema leaves optional is nullable
-    instead. The caller drops null keys, so saved plots keep today's format."""
+    instead. The caller drops null keys, so saved plots keep today's format.
+
+    #2158: the provider refuses a combinator branch that is not a full typed
+    schema, so a constraint-only combinator (completion's "visited or
+    resolved") is left out here and checked in code on the parsed reply
+    (_keep_typed_completions). ``const`` is sent as the one-value ``enum``."""
     if isinstance(schema, list):
         return [_nullable_strict_schema(value) for value in schema]
     if not isinstance(schema, dict):
         return copy.deepcopy(schema)
     strict = {key: _nullable_strict_schema(value) for key, value in schema.items()
-              if key not in {"$schema", "examples"}}
+              if key not in {"$schema", "examples"}
+              and not (key in _COMBINATORS and _constraint_only(value))}
+    if "const" in strict:
+        strict["enum"] = [strict.pop("const")]
     if strict.get("type") == "object" or "properties" in strict:
         source_required = set(schema.get("required", []))
         for name, prop in strict.get("properties", {}).items():
@@ -397,6 +416,26 @@ def _drop_null_keys(value: Any) -> Any:
     if isinstance(value, list):
         return [_drop_null_keys(item) for item in value]
     return value
+
+
+def _keep_typed_completions(structure: Dict[str, Any]) -> List[str]:
+    """#2158: plot_schema.json's rule that a ``completion`` block names a
+    place to visit or an occupant to resolve, checked on the parsed T037 reply
+    (the strict form sent to OpenAI cannot carry it). A block with neither
+    could never close, so it is dropped and its entry stays the DM's, as for
+    an entry written without one. Returns the ids whose block was dropped;
+    mutates ``structure`` in place."""
+    dropped = []
+    for point in structure.get("plotPoints") or []:
+        if not isinstance(point, dict):
+            continue
+        records = [point] + [quest for quest in point.get("sideQuests") or [] if isinstance(quest, dict)]
+        for record in records:
+            block = record.get("completion")
+            if isinstance(block, dict) and not block.get("visited") and not block.get("resolved"):
+                del record["completion"]
+                dropped.append(str(record.get("id", "?")))
+    return dropped
 
 
 class PlotGenerator:
@@ -613,7 +652,9 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             raise ValueError(f"Plot structure generation returned invalid JSON: {e}")
         if not isinstance(structure, dict):
             raise ValueError("Plot structure generation returned a non-object")
-        return _drop_null_keys(structure)
+        structure = _drop_null_keys(structure)
+        self.dropped_completions = _keep_typed_completions(structure)
+        return structure
     
     def generate_plot(self, module_data: Dict[str, Any], 
                      area_data: Dict[str, Any],
@@ -704,6 +745,9 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             valid_location_ids=valid_location_ids, repair=repair)
         
         plot_data["plotPoints"] = plot_structure["plotPoints"]
+        if self.dropped_completions:
+            print(f"T037: completion names no place or occupant; dropped for "
+                  f"{area_data.get('areaId', '?')}: {', '.join(self.dropped_completions)}")
         
         # Ensure each plot point has proper structure
         for plot_point in plot_data["plotPoints"]:
