@@ -1251,7 +1251,13 @@ MODULE INDEPENDENCE RULES:
                        for npc in location.get("npcs") or []):
                     holders.append(f"{area_id}:{location.get('locationId')}")
         if holders:
-            self.log(f"  - INFO: Antagonist '{antagonist_name}' already present in {', '.join(holders)}.")
+            chosen = ":".join(str(part) for part in self.antagonist_place) if self.antagonist_place else None
+            if chosen and chosen not in holders:
+                # Counted in live builds (review-2150-creator r1): T026 wrote him, but not at his place.
+                self.log(f"  - WARNING: Antagonist '{antagonist_name}' is not at the place chosen for him "
+                         f"({chosen}); present in {', '.join(holders)}. Nothing added.")
+            else:
+                self.log(f"  - INFO: Antagonist '{antagonist_name}' already present in {', '.join(holders)}.")
             return
 
         # 3. T026 left him out: Step 2.5's place
