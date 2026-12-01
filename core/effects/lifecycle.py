@@ -19,9 +19,9 @@ INCAPACITATING_CONDITIONS = ("incapacitated", "paralyzed", "petrified", "stunned
 def combat_effect_states(effects):
     """The SRD condition names stated by the live combat-born effects, in order of first mention.
 
-    Only effects a fight created (they carry ``sourceEncounterId``) count: a
-    condition the DM wrote on the sheet outside a fight is a fact the DM
-    states and ends, never a function of an effect.
+    Only effects a fight created (they carry ``sourceEncounterId``) count.
+    Their names can be added by sync_condition_states, including when the
+    effect survives combat.
     """
     from core.nql.srd_stats import STATE_NAMES
 
@@ -33,6 +33,44 @@ def combat_effect_states(effects):
             name = str(item).strip().casefold() if isinstance(item, str) else ""
             if name in STATE_NAMES and name not in names:
                 names.append(name)
+    return names
+
+
+# #2162: the additional removal rule leaves out unconscious (the engine's
+# 0 HP hold) and exhaustion (the level field) on effects born outside combat.
+ENGINE_HELD_STATES = ("unconscious", "exhaustion")
+
+
+def managed_effect_states(effects):
+    """The SRD condition names stated by the live managed effects, in order of first mention.
+
+    Used to take names off when an effect ends, never to put them on (#2162).
+    An effect a fight created (it carries ``sourceEncounterId``) states every
+    SRD condition it lists, as in combat_effect_states. Any other effect the
+    runtime manages (``authoredBy`` engine or classifier) contributes SRD
+    names from its conditions array except those in ENGINE_HELD_STATES.
+    Untagged legacy records contribute no names.
+    """
+    from core.nql.genesis import EFFECT_AUTHORS
+    from core.nql.srd_stats import STATE_NAMES
+
+    names = []
+    for effect in effects or []:
+        if not isinstance(effect, dict):
+            continue
+        fight = bool(effect.get("sourceEncounterId"))
+        if not fight and effect.get("authoredBy") not in EFFECT_AUTHORS:
+            continue
+        conditions = effect.get("conditions") or []
+        if not fight and not isinstance(conditions, list):
+            continue
+        for item in conditions:
+            name = str(item).strip().casefold() if isinstance(item, str) else ""
+            if name not in STATE_NAMES or name in names:
+                continue
+            if not fight and name in ENGINE_HELD_STATES:
+                continue
+            names.append(name)
     return names
 
 
@@ -51,22 +89,26 @@ def effect_incapacitates(effect):
 def sync_condition_states(listed, before_effects, after_effects):
     """The condition list after an effect operation: a function of the effects, replay-safe.
 
-    Names the combat effects stated before and no longer state leave the
-    list; names they state now are on it. Every other entry (the DM's own,
-    the engine's unconscious hold) is kept as it was.
+    A listed name leaves when the last fight-born effect stating it ends or
+    when the last managed effect stating it ends (#2162). An older effect
+    born outside combat cannot keep a fight-born condition on the list.
+    Only a fight's effects put names on it.
     """
-    before = combat_effect_states(before_effects)
-    after = combat_effect_states(after_effects)
+    fight_after = combat_effect_states(after_effects)
+    fight_ended = set(combat_effect_states(before_effects)).difference(fight_after)
+    managed_after = managed_effect_states(after_effects)
+    managed_ended = set(managed_effect_states(before_effects)).difference(managed_after)
+    ended = fight_ended | managed_ended
     kept = [c for c in (listed or []) if isinstance(c, str)]
-    result = [c for c in kept if not (c.casefold() in before and c.casefold() not in after)]
-    for name in after:
+    result = [c for c in kept if c.casefold() not in ended]
+    for name in fight_after:
         if name not in [c.casefold() for c in result]:
             result.append(name)
     return result
 
 
 def _sync_sheet_states(before_effects, result):
-    """Write the combat effects' conditions onto the sheet's condition_affected / condition."""
+    """Write the condition list sync_condition_states gives onto the sheet's condition_affected / condition."""
     names = sync_condition_states(result.get("condition_affected"), before_effects, result.get("temporaryEffects"))
     if names != [c for c in (result.get("condition_affected") or []) if isinstance(c, str)]:
         result["condition_affected"] = names
@@ -273,7 +315,9 @@ def apply_effect_ops(sheet, operations, *, engine=True):
             effects[:] = retained
     # A fight's effect that states an SRD condition puts it on the sheet
     # (CSb), before the engine request so genesis declares the state and
-    # the engine prices it (speed, save modes, concentration) at once.
+    # the engine prices it (speed, save modes, concentration) at once. The
+    # last fight-born effect or the last managed effect can end a listed
+    # condition (#2162).
     _sync_sheet_states(before_effects, result)
     if engine:
         result = _reconcile_with_engine(result, removed_owned)
