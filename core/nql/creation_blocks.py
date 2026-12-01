@@ -218,19 +218,34 @@ def gear_lines(blocks: Dict[str, Any], sheet: Optional[Dict[str, Any]] = None) -
         gold = int((option.get("coins") or {}).get("gp") or 0)
         lines.append("%s %s: %s" % (label, blocks["starting_equipment"][kind + "_package"], ", ".join(
             [n for n in names if n] + (["%d gold" % gold] if gold else []))))
-    if sheet is None or not gear["worn"]:
-        return lines + _worn_lines(facts, [(i, False, None) for i in gear["worn"]])
+    # #2147: a carried-only item (a focus, a holy symbol) is told from the chosen packages, whatever equipped says, so
+    # the sheet reads the same whether or not the guide lists it; the worn and held lines and their form leave it out.
+    worn = [i for i in gear["worn"] if i not in facts.d.carried]
+    never = _carried_only(facts, blocks, picked)
+    if sheet is None or not worn:
+        return lines + _worn_lines(facts, [(i, False, None) for i in worn], never)
     return lines + _worn_lines(facts, startup_rows.worn_preview(sheet, _chosen_items(facts, blocks), gear["slots"],
-                                                                gear["worn"]))
+                                                                worn), never)
 
 
-def _worn_lines(facts: _Facts, worn: List[Tuple[str, bool, Optional[bool]]]) -> List[str]:
+def _carried_only(facts: _Facts, blocks: Dict[str, Any], picked: Dict[str, Dict[str, Any]]) -> List[str]:
+    """The chosen packages' items whose catalog type is carried, never worn or held (#2147), in package order: a
+    fixed item by its catalog id, a slot by its filled pick (a slot not picked yet gives none)."""
+    out: List[str] = []
+    for _, item in _chosen_items(facts, blocks):
+        slot = item.get("slot") if isinstance(item.get("slot"), str) else None
+        item_id = (picked.get(slot) or {}).get("catalog_id") if slot else item.get("catalog_id")
+        if item_id in facts.d.carried and item_id not in out:
+            out.append(item_id)
+    return out
+
+
+def _worn_lines(facts: _Facts, worn: List[Tuple[str, bool, Optional[bool]]], never: List[str]) -> List[str]:
     """What is worn and what is held, split by the save's hand rule (worn_preview); one line while nothing is
-    equipped, or without the sheet (no hand rule to read). A row whose catalog type has no equipment (#2147: a
-    focus; not ammunition, which keeps its own handling) is in its own tail, apart from the hands-full one."""
+    equipped, or without the sheet (no hand rule to read). The chosen packages' carried-only items (#2147: a focus;
+    not ammunition, which keeps its own handling) are in their own tail, apart from the hands-full one."""
     names = lambda rows: ", ".join(facts.d.catalog.get(i, i) for i in rows)
-    never = [i for i, _, _ in worn if i in facts.d.carried]
-    rest = [w for w in worn if w[0] not in never]
+    rest = [w for w in worn if w[0] not in facts.d.carried]
     full = names(i for i, carried, _ in rest if carried)
     tail = "; carried (hands full): %s" % full if full else ""
     if never:

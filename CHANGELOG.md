@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Stealth check you pass at a place now holds there on later turns, until you leave, fail one there or a fight opens there, and the fight it earns opens with the enemies surprised; a check rolled before you travel does not carry over (#2151).
 - A person who lives at one place in the adventure is no longer created a second time somewhere else, and their experience is no longer paid twice (#2151).
 - An enemy that is present stays in the scene when a search for it fails, unless the place says it is hidden (#2151).
-- When you make a character, a spellcasting focus or holy symbol is simply carried, never worn or held: the guide no longer asks which hand holds it, and saying you hold or wear it no longer makes the guide ask again and again (#2147).
+- When you make a character, a spellcasting focus or holy symbol is simply carried, never worn or held, and the sheet always shows it that way: if you say your character holds or wears it, the guide tells you once that it is carried and comes to hand whenever you cast, instead of asking again and again (#2147).
 
 ## [1.2.13] - 2026-11-29
 
