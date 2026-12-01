@@ -580,6 +580,22 @@ class ModuleValidator:
                             "unusable quantity range"
                         )
 
+        # #2150 (D-MECH-34): an NPC name written at two or more places that no
+        # declared being joins is two (or more) people in play. Report only.
+        try:
+            from utils import roster_conversion
+
+            path = os.fspath(self.module_path)
+            module = os.path.basename(path.rstrip(os.sep))
+            game = roster_conversion.Game(path, [module], paths={module: path}, tracker={})
+            for name, held, loose in roster_conversion.undeclared_repeats(game, module):
+                advisories.append(
+                    f"NPC '{name}' is written at {len(held)} places ({', '.join(held)}); "
+                    f"not joined by a declared being: {', '.join(loose)}"
+                )
+        except Exception as exc:
+            advisories.append(f"NPC repeats: report skipped ({exc})")
+
         result = self.results["content_advisories"]
         result["advisories"] = advisories
         result["not_applicable"] = int(not advisories)
@@ -843,7 +859,7 @@ class ModuleValidator:
         """#1733: every `typedFacts` and `completion` block has a version this
         game reads and points at real places and occupants. Authored `_BU`
         data wins over a played copy. A module with no block counts nothing."""
-        from utils.roster_conversion import slug
+        from utils.roster_conversion import occupant_ids
 
         files = {}
         for path in sorted((self.module_path / "areas").glob("*.json")):
@@ -863,15 +879,7 @@ class ModuleValidator:
                     locations[location["locationId"]] = location
 
         def occupants_at(location):
-            used, out = defaultdict(int), set()
-            for field in ("monsters", "npcs"):
-                for entry in location.get(field) or []:
-                    name = entry.get("name") if isinstance(entry, dict) else None
-                    if name and name.strip():
-                        used[slug(name)] += 1
-                        count = used[slug(name)]
-                        out.add(slug(name) + ("" if count == 1 else "-%d" % count))
-            return out
+            return set(occupant_ids(location))
 
         errors, blocks = [], 0
         for location_id, location in locations.items():

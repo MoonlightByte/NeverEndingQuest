@@ -557,6 +557,8 @@ The plot should:
 5. Have clear connections between plot points
 6. Include 1-3 side quests per plot point where appropriate
 
+When a plot point or side quest is only done once a creature or person is gone from its place (defeated, surrendered, departed, joined the party, or died; talking someone into leaving counts as departed), name it in that entry's completion.resolved: its locationId and its id from that place's occupants. Do not name anyone the party only talks to, trades with or learns from.
+
 Return a JSON object with this structure:
 {{
     "plotPoints": [
@@ -728,11 +730,16 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
         # context. Regression from commit 0f718e7 (which deleted _slim_context_for_plot):
         # generate_plot_structure dumps `context` into its prompt, so without this the AI
         # had no valid locationIds and guessed plotPoints[].location / involvedLocations.
+        # #2150 (D-MECH-32): each place's occupant ids, so completion.resolved
+        # can name a real occupant (roster_conversion.occupant_ids, the ids
+        # the validator checks and the engine seeds).
+        from utils.roster_conversion import occupant_ids
         field_context["availableLocations"] = [
             {
                 "locationId": loc.get("locationId"),
                 "name": loc.get("name"),
                 "type": loc.get("type"),
+                "occupants": occupant_ids(loc),
             }
             for loc in location_data.get("locations", [])
         ]
