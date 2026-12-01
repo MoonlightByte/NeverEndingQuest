@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A person who lives at one place in the adventure is no longer created a second time somewhere else, and their experience is no longer paid twice (#2151).
 - An enemy that is present stays in the scene when a search for it fails, unless the place says it is hidden (#2151).
 - When you make a character, a spellcasting focus or holy symbol is simply carried, never worn or held, and your character is saved that way. If you say, while choosing your gear, that your character holds or wears it, the guide tells you it is carried and comes to hand whenever you cast (#2147).
+- When the AI service rejects a request in a particular way, the game now waits a few seconds and quietly tries once more before telling you it did not answer (#2164).
 
 ## [1.2.13] - 2026-11-29
 

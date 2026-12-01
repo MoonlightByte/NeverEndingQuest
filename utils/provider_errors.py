@@ -102,6 +102,18 @@ _HOSTED_STATUS_NAME = "the game's AI service"
 # shows them; until then a refusal is "not_answered".
 CONTENT_DECLINED_CODES = frozenset()
 QUIET_RETRY_CATEGORIES = ("content_declined", "not_answered")
+# #2164 (D-MECH-40): the typed provider codes whose quiet-retry failure gets ONE more quiet retry, after a short
+# silent pause, when the first failure and the first quiet retry both carry the code. Read from the code field
+# only, never from message text. Every other code keeps the one quiet retry.
+_SECOND_QUIET_RETRY_CODES = frozenset({"invalid_prompt"})
+SECOND_QUIET_RETRY_PAUSE_SECONDS = 5.0
+
+
+def second_quiet_retry_code(code):
+    """#2164: True when a quiet-retry failure's typed code may get the second quiet retry."""
+    return isinstance(code, str) and code in _SECOND_QUIET_RETRY_CODES
+
+
 # A Responses stream event with one of these codes keeps its own handling
 # (reissued, or retried by the caller as today): it is not "not_answered".
 _STREAM_CODES_KEPT = frozenset(

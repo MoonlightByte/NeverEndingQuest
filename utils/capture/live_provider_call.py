@@ -2332,6 +2332,20 @@ def _quiet_retry_category(envelope):
         return None
 
 
+def _second_quiet_retry(first, now):
+    """#2164: may this call make its second quiet retry? Only when the first
+    failure's and the quiet retry's typed codes are both invalid_prompt."""
+    try:
+        from utils.provider_errors import second_quiet_retry_code
+
+        return bool(
+            second_quiet_retry_code((first or {}).get("error_code"))
+            and second_quiet_retry_code((now or {}).get("error_code"))
+        )
+    except Exception:
+        return False
+
+
 def _claim_quiet_retry(scope, task_id):
     """#2046: may this call make its one quiet retry? T067 and T065 in the
     player's turn share one per turn (a test-and-set on the turn scope); every
@@ -2511,6 +2525,8 @@ def _call_live_provider(
     # retry cannot be sent).
     quiet_envelope = None
     quiet_pending = False
+    # #2164: the quiet retries this call has made (a second only for invalid_prompt twice).
+    quiet_retries = 0
     # #1587: every claim of an advisory, reissues included, keeps the reserve. A
     # maintenance scope runs no required call, so it has nothing to keep.
     reserve = (
@@ -3130,8 +3146,28 @@ def _call_live_provider(
                 # status reason, no card (D-FLAG-1).
                 quiet_envelope = envelope
                 quiet_pending = True
+                quiet_retries = 1
                 _provider_debug(
                     "PROVIDER_QUIET_RETRY task=%s category=%s" % (task_id, quiet_category)
+                )
+                continue
+            if quiet_retries == 1 and _second_quiet_retry(quiet_envelope, envelope):
+                # #2164: invalid_prompt on the first failure and on the quiet
+                # retry: one more quiet retry of the same frozen request after
+                # a short silent pause (no notice, status reason or card). No
+                # new turn claim; it claims its generation like any send, and
+                # a refused claim sends nothing (the first failure is raised).
+                quiet_retries = 2
+                from utils.provider_errors import SECOND_QUIET_RETRY_PAUSE_SECONDS
+
+                _interruptible_wait(
+                    SECOND_QUIET_RETRY_PAUSE_SECONDS, scope, "",
+                    emit=lambda _text: None, authority_check=authority_check,
+                )
+                quiet_pending = True
+                _provider_debug(
+                    "PROVIDER_QUIET_RETRY task=%s category=%s n=2 code=invalid_prompt"
+                    % (task_id, quiet_category)
                 )
                 continue
         if envelope.get("error_code") == "runaway_output":

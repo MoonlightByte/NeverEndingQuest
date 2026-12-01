@@ -499,6 +499,29 @@ def _route_p_claim_quiet_retry(task_id):
     return True
 
 
+def _route_p_error_code(exc):
+    """#2164: a Route P failure's typed provider code (the code field, never
+    the message text), or None."""
+    from utils.capture import live_provider_call as live
+
+    try:
+        return live._structured_error_code(exc, getattr(exc, "original_error", None))
+    except Exception:
+        return None
+
+
+def _route_p_claim_build_generation():
+    """#2164: the second quiet retry claims no turn retry; inside an in-game
+    build it claims one generation on the build's scope (#2011), as any send
+    there does. Outside a build it claims nothing, as Route P sends today."""
+    from utils.capture import live_provider_call as live
+
+    scope = live.get_live_provider_scope()
+    if isinstance(scope, live.BuildProviderScope):
+        return bool(scope.claim_provider_generation())
+    return True
+
+
 def _route_p_child_end(seq, model, provider, response, billed_error, empty):
     """#2036: a helper process's attempt ``seq`` ends: done (a call), possibly
     billed (an empty answer, or a billed-class error, as for a scoped call),
@@ -822,6 +845,10 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
     # #2046: the one quiet retry, its own count (not an empty-answer attempt
     # and not a billed reissue).
     quiet_retried = False
+    # #2164: the first quiet failure's typed code, and whether the second
+    # quiet retry (invalid_prompt twice) was made.
+    quiet_code = None
+    second_quiet = False
     # #2033: the session cost line counts what this call spends under a live
     # scope (a turn's, a build's, the announcement's); read once, here.
     # #2036: a scope the caller named (_detached_scope: the welcome, the
@@ -874,9 +901,34 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
                                   child_seq=child_seq)
             quiet_category = _route_p_quiet_category(exc)
             if quiet_category is not None:
-                if quiet_retried or not _route_p_claim_quiet_retry(task_id):
+                if quiet_retried:
+                    code = _route_p_error_code(exc)
+                    if second_quiet or not (
+                        live._second_quiet_retry({"error_code": quiet_code}, {"error_code": code})
+                    ):
+                        raise
+                    # #2164: invalid_prompt twice: one more quiet retry after
+                    # a short silent pause. No new turn claim; inside a build
+                    # it claims one generation on the build's scope, and a
+                    # refused claim sends nothing.
+                    second_quiet = True
+                    from utils.provider_errors import SECOND_QUIET_RETRY_PAUSE_SECONDS
+
+                    _route_p_wait(SECOND_QUIET_RETRY_PAUSE_SECONDS)
+                    if not _route_p_claim_build_generation():
+                        raise
+                    from utils.enhanced_logger import file_only
+
+                    file_only(
+                        "PROVIDER_QUIET_RETRY task=%s category=%s n=2 code=invalid_prompt"
+                        % (task_id, quiet_category),
+                        category="ai_routing",
+                    )
+                    continue
+                if not _route_p_claim_quiet_retry(task_id):
                     raise
                 quiet_retried = True
+                quiet_code = _route_p_error_code(exc)
                 from utils.enhanced_logger import file_only
 
                 file_only(
