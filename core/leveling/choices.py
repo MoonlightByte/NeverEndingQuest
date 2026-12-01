@@ -284,7 +284,7 @@ def data_choice_points(sheet: Dict[str, Any], cls: str, new_level: int) -> List[
         if free_pick(entry.get("option_source")):
             point["free_pick"] = True
             point["prompt"] += " (Options listed are what the character carries; any other suitable named choice is accepted.)"
-        for key in ("named_option", "recommended", "alternatives", "then", "table_column"):
+        for key in ("named_option", "recommended", "alternatives", "then", "table_column", "subclass"):
             if entry.get(key) is not None:
                 point[key] = entry[key]
         if entry["kind"] == "asi_or_feat":

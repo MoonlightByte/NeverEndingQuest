@@ -425,6 +425,23 @@ def choice_points(sheet: Dict[str, Any], cls: str, new_level: int) -> List[Dict[
         if point["kind"] == "subclass" and infer_subclass(sheet, cls) is not None:
             continue
         points.append(point)
+    subclass_level = c.get("subclass_level")
+    if type(subclass_level) is int and new_level > subclass_level and infer_subclass(sheet, cls):
+        completed = [row["name"].strip().casefold() for row in sheet.get("classFeatures") or []
+                     if isinstance(row, dict) and isinstance(row.get("name"), str)]
+        for point in srd_choices.data_choice_points(sheet, cls, subclass_level):
+            if not point.get("subclass"):
+                continue
+            # A historical choice may only add a note. Skills can already be
+            # on a saved sheet without a note identifying the grant.
+            if point["kind"] != "other_named":
+                continue
+            label = point.get("feature") or point.get("name")
+            if any(name.startswith(f"{label}:".casefold()) for name in completed):
+                continue
+            if len({option.lower() for option in point["options"] or []}) < point["count"]:
+                continue
+            points.append(dict(point, id=f"{point['id']}_owed", owed_level=subclass_level))
     counts_now, counts_before = spell_counts(cls, new_level), spell_counts(cls, new_level - 1)
     if counts_now["cantrips"] and counts_now["cantrips"] != counts_before["cantrips"]:
         points.append({"id": "cantrips", "kind": "cantrips", "count": counts_now["cantrips"],

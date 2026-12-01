@@ -267,7 +267,7 @@ class LevelUpSession:
         casting = sheet.get("spellcasting") if isinstance(sheet.get("spellcasting"), dict) else {}
         points = []
         for point in s.choice_points:
-            p = {k: v for k, v in point.items() if k != "source"}
+            p = {k: v for k, v in point.items() if k not in ("source", "subclass")}
             if point.get("source"):
                 p["options"] = self._spell_options(point)
             if point["id"] in self._choices:
@@ -316,6 +316,13 @@ class LevelUpSession:
     def _take_choices(self, choices: Dict[str, Any]) -> List[str]:
         problems: List[str] = []
         by_id = {c["id"]: c for c in self._settled.choice_points}
+        subclass_point = by_id.get("subclass")
+        subclass = choices.get("subclass")
+        # Open the subclass choices first, then record answers in reply order.
+        if (subclass_point and subclass != self._settled.subclass
+                and self._check_choice(subclass_point, subclass)[0]):
+            self._set_subclass(subclass)
+            by_id = {c["id"]: c for c in self._settled.choice_points}
         for cid, value in choices.items():
             point = by_id.get(cid)
             if point is None:
@@ -327,6 +334,30 @@ class LevelUpSession:
             else:
                 problems.append(f"{cid}: {why}")
         return problems
+
+    def _set_subclass(self, subclass: str) -> None:
+        from core.leveling import choices as srd_choices
+
+        s = self._settled
+        s.subclass = subclass
+        s.features = tables.features_for(s.cls, subclass, s.new_level)
+        for point in s.choice_points:
+            if point.get("subclass"):
+                self._choices.pop(point["id"], None)
+        points = [point for point in s.choice_points if not point.get("subclass")]
+        after_subclass = next(i for i, point in enumerate(points) if point["kind"] == "subclass") + 1
+        projected = dict(self._sheet, subclass=subclass)
+        own_points = []
+        for point in srd_choices.data_choice_points(projected, s.cls, s.new_level):
+            if not point.get("subclass"):
+                continue
+            if point["kind"] == "skill" and point["id"] == "bonus_proficiencies":
+                point["count"] = min(point["count"], len(point["options"]))
+                if not point["count"]:
+                    continue
+            own_points.append(point)
+        points[after_subclass:after_subclass] = own_points
+        s.choice_points = points
 
     def _check_choice(self, point: Dict[str, Any], value: Any) -> Tuple[bool, str]:
         kind = point["kind"]
@@ -384,6 +415,7 @@ class LevelUpSession:
         feats = list(sheet.get("feats") or [])
         extra_features: List[Dict[str, Any]] = []
         skill_times: Dict[str, int] = {}
+        new_subclass = self._choices.get("subclass")
         by_id = {c["id"]: c for c in s.choice_points}
         for cid, value in self._choices.items():
             point = by_id.get(cid) or {}
@@ -412,15 +444,22 @@ class LevelUpSession:
             elif kind == "expertise":
                 for name in (value if isinstance(value, list) else [value]):
                     skill_times[str(name).lower().replace(" ", "_")] = 2
-            elif kind == "skill":
-                for name in (value if isinstance(value, list) else [value]):
-                    skill_times.setdefault(str(name).lower().replace(" ", "_"), 1)
-            elif kind == "other_named":
+            elif kind in ("skill", "other_named"):
                 picks = value if isinstance(value, list) else [value]
+                opened_here = new_subclass and point.get("subclass")
+                if kind == "skill":
+                    for name in picks:
+                        skill_times.setdefault(str(name).lower().replace(" ", "_"), 1)
+                    if not opened_here:
+                        continue
                 label = str(point.get("feature") or point.get("name"))
-                extra_features.append({"name": f"{label}: {', '.join(picks)}" if picks else label,
-                                       "description": self._features_text.get(label, "") or f"Chosen: {', '.join(picks)}.",
-                                       "source": f"{sheet.get('class')} level {s.new_level}"})
+                source_level = point.get("owed_level", s.new_level)
+                note = {"name": f"{label}: {', '.join(picks)}" if picks else label,
+                        "description": self._features_text.get(label, "") or f"Chosen: {', '.join(picks)}.",
+                        "source": f"{sheet.get('class')} level {source_level}"}
+                if opened_here or point.get("owed_level"):
+                    note["srd_name"] = None
+                extra_features.append(note)
         # #1045: this level's gain uses the Constitution after this level's increase,
         # and a higher modifier adds the difference for every earlier level.
         gain, how = tables.hp_gain(dict(sheet, abilities=abilities), cls, hp_choice.get("method", "fixed"),
@@ -459,10 +498,10 @@ class LevelUpSession:
                 changes[nql_stats.EXPERTISE_FIELD] = expertise
         if feats != (sheet.get("feats") or []):
             changes["feats"] = feats
-        chosen_subclass = self._choices.get("subclass") or s.subclass
+        chosen_subclass = new_subclass or s.subclass
         if chosen_subclass and chosen_subclass != sheet.get("subclass"):
             changes["subclass"] = chosen_subclass
-        if self._choices.get("subclass"):
+        if new_subclass:
             # the chosen subclass's features at this level join the gained list
             s.features = tables.features_for(cls, chosen_subclass, s.new_level)
         # #858: the typed per-level hit point bonuses (species trait, subclass feature)
@@ -618,9 +657,11 @@ class LevelUpSession:
         new = [f for f in s.features if f not in ("Ability Score Improvement", "Subclass feature")]
         if new:
             bits.append("Gained: " + ", ".join(new) + ".")
+        owed = {point["id"] for point in s.choice_points if point.get("owed_level")}
         for cid, value in self._choices.items():
             if cid != "hit_points":
-                bits.append(f"{cid.replace('_', ' ')}: {json.dumps(value, ensure_ascii=True)}.")
+                display_id = cid.removesuffix("_owed") if cid in owed else cid
+                bits.append(f"{display_id.replace('_', ' ')}: {json.dumps(value, ensure_ascii=True)}.")
         return " ".join(bits)
 
     # ---- turns ---------------------------------------------------------------------

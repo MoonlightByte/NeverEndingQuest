@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - When you level up, your sheet and the level-up summary now show any new spell slot level and how many slots are available. Newly gained slots start empty and refill with a long rest (#2169).
+- When you choose a subclass at level 3, the DM now also offers its extra choice, such as a druid's land type. If your character missed recording that choice, the DM offers it at a later level-up when it can be made in full (#2168).
 - A condition that comes with a timed effect, such as being poisoned for an hour, now ends when the effect does, outside a fight too (#2162).
 - Module creator and module check: when a new module writes the same character's name at two or more places and nothing marks them as one person, the build log and the module check now say so, place by place; in play each such place has its own person of that name, as before (#2150).
 - Module creator: the step that writes each area's story now sees who is at each place, and is told that a story step names someone to deal with only when it ends with them gone from that place (defeated, surrendered, departed, joined the party or dead), never someone the party only talks to. A step that names someone who is not at that place no longer keeps that name: it is counted in the build log and left out, so the step closes by the place to visit or by the storyteller, as before (#2150).
