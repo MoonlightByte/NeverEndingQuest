@@ -226,14 +226,19 @@ def gear_lines(blocks: Dict[str, Any], sheet: Optional[Dict[str, Any]] = None) -
 
 def _worn_lines(facts: _Facts, worn: List[Tuple[str, bool, Optional[bool]]]) -> List[str]:
     """What is worn and what is held, split by the save's hand rule (worn_preview); one line while nothing is
-    equipped, or without the sheet (no hand rule to read)."""
+    equipped, or without the sheet (no hand rule to read). A row whose catalog type has no equipment (#2147: a
+    focus) is in its own tail, apart from the hands-full one."""
     names = lambda rows: ", ".join(facts.d.catalog.get(i, i) for i in rows)
-    full = names(i for i, carried, _ in worn if carried)
+    never = [i for i, _, _ in worn if i in facts.d.equipment and facts.d.equipment[i] is None]
+    rest = [w for w in worn if w[0] not in never]
+    full = names(i for i, carried, _ in rest if carried)
     tail = "; carried (hands full): %s" % full if full else ""
+    if never:
+        tail += "; carried, never worn or held: %s" % names(never)
     if not worn or any(hand is None for _, _, hand in worn):
-        return ["Worn or held: %s%s" % (names(i for i, carried, _ in worn if not carried) or "nothing chosen yet", tail)]
-    return ["Worn: %s" % (names(i for i, carried, hand in worn if not carried and not hand) or "nothing"),
-            "Held: %s%s" % (names(i for i, carried, hand in worn if not carried and hand) or "nothing", tail)]
+        return ["Worn or held: %s%s" % (names(i for i, carried, _ in rest if not carried) or "nothing chosen yet", tail)]
+    return ["Worn: %s" % (names(i for i, carried, hand in rest if not carried and not hand) or "nothing"),
+            "Held: %s%s" % (names(i for i, carried, hand in rest if not carried and hand) or "nothing", tail)]
 
 
 _METHODS = {"standard_array": "Standard Array", "point_buy": "Point Buy", "random": "Rolled"}

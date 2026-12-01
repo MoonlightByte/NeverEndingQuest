@@ -937,77 +937,66 @@ item type "itemdef:srd/arcane-focus-crystal" named "Arcane Focus (Crystal)" {
  description "An Arcane Focus takes one of the forms in the Arcane Focuses table and is bejeweled or carved to channel arcane magic. A Sorcerer, Warlock, or Wizard can use such an item as a Spellcasting Focus.";
  kind "equipment"; subtype "other";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 10 per 1;
 }
 item type "itemdef:srd/arcane-focus-orb" named "Arcane Focus (Orb)" {
  description "An Arcane Focus takes one of the forms in the Arcane Focuses table and is bejeweled or carved to channel arcane magic. A Sorcerer, Warlock, or Wizard can use such an item as a Spellcasting Focus.";
  kind "equipment"; subtype "other";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 20 per 1;
 }
 item type "itemdef:srd/arcane-focus-rod" named "Arcane Focus (Rod)" {
  description "An Arcane Focus takes one of the forms in the Arcane Focuses table and is bejeweled or carved to channel arcane magic. A Sorcerer, Warlock, or Wizard can use such an item as a Spellcasting Focus.";
  kind "equipment"; subtype "rod";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 10 per 1;
 }
 item type "itemdef:srd/arcane-focus-staff" named "Arcane Focus (Staff)" {
  description "An Arcane Focus takes one of the forms in the Arcane Focuses table and is bejeweled or carved to channel arcane magic. A Sorcerer, Warlock, or Wizard can use such an item as a Spellcasting Focus. This form: also a Quarterstaff.";
  kind "equipment"; subtype "staff";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 5 per 1;
 }
 item type "itemdef:srd/arcane-focus-wand" named "Arcane Focus (Wand)" {
  description "An Arcane Focus takes one of the forms in the Arcane Focuses table and is bejeweled or carved to channel arcane magic. A Sorcerer, Warlock, or Wizard can use such an item as a Spellcasting Focus.";
  kind "equipment"; subtype "wand";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 10 per 1;
 }
 item type "itemdef:srd/druidic-focus-sprig-of-mistletoe" named "Druidic Focus (Sprig of mistletoe)" {
  description "A Druidic Focus takes one of the forms in the Druidic Focuses table and is carved, tied with ribbon, or painted to channel primal magic. A Druid or Ranger can use such an object as a Spellcasting Focus.";
  kind "equipment"; subtype "other";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 1 per 1;
 }
 item type "itemdef:srd/druidic-focus-wooden-staff" named "Druidic Focus (Wooden staff)" {
  description "A Druidic Focus takes one of the forms in the Druidic Focuses table and is carved, tied with ribbon, or painted to channel primal magic. A Druid or Ranger can use such an object as a Spellcasting Focus. This form: also a Quarterstaff.";
  kind "equipment"; subtype "staff";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 5 per 1;
 }
 item type "itemdef:srd/druidic-focus-yew-wand" named "Druidic Focus (Yew wand)" {
  description "A Druidic Focus takes one of the forms in the Druidic Focuses table and is carved, tied with ribbon, or painted to channel primal magic. A Druid or Ranger can use such an object as a Spellcasting Focus.";
  kind "equipment"; subtype "wand";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 10 per 1;
 }
 item type "itemdef:srd/holy-symbol-amulet" named "Holy Symbol (Amulet)" {
  description "A Holy Symbol takes one of the forms in the Holy Symbol table and is bejeweled or painted to channel divine magic. A Cleric or Paladin can use a Holy Symbol as a Spellcasting Focus. The table indicates whether a Holy Symbol needs to be held, worn, or borne on fabric (such as a tabard or banner) or a Shield. This form: worn or held.";
  kind "equipment"; subtype "amulet";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 5 per 1;
 }
 item type "itemdef:srd/holy-symbol-emblem" named "Holy Symbol (Emblem)" {
  description "A Holy Symbol takes one of the forms in the Holy Symbol table and is bejeweled or painted to channel divine magic. A Cleric or Paladin can use a Holy Symbol as a Spellcasting Focus. The table indicates whether a Holy Symbol needs to be held, worn, or borne on fabric (such as a tabard or banner) or a Shield. This form: borne on fabric or a Shield.";
  kind "equipment"; subtype "other";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 5 per 1;
 }
 item type "itemdef:srd/holy-symbol-reliquary" named "Holy Symbol (Reliquary)" {
  description "A Holy Symbol takes one of the forms in the Holy Symbol table and is bejeweled or painted to channel divine magic. A Cleric or Paladin can use a Holy Symbol as a Spellcasting Focus. The table indicates whether a Holy Symbol needs to be held, worn, or borne on fabric (such as a tabard or banner) or a Shield. This form: held.";
  kind "equipment"; subtype "other";
  magical false; consumable false;
- equipment "gear:worn";
  price "gold" 5 per 1;
 }
 item type "itemdef:srd/armor-of-invulnerability" named "Armor of Invulnerability" {

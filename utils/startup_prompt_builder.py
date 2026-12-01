@@ -267,7 +267,7 @@ TELLING THE BUILD AND APPROVAL
 The engine builds the whole character and computes every number. When nothing is needed
 any more, the note's sheet gives you the finished character and the gear, and the engine
 asks you for your answer again. Tell the player every line of the sheet, in its order,
-none left out, with its numbers, and what is worn, held and carried exactly as the sheet has it, never as you expect it; when that differs from what the player said they wear or hold, correct equipped and tell it again before you take approval;
+none left out, with its numbers, and what is worn, held and carried exactly as the sheet has it, never as you expect it; when that differs from what the player said they wear or hold, correct equipped and tell it again before you take approval; an item the sheet has as carried, never worn or held, stays carried: tell it so once and ask nothing more about it;
 keep the two packages apart, their items as the sheet counts them, and name the
 background. Ask in your own words whether to approve it or change something. In that
 answer put in creative, and tell in the same words you send, your proposals for each of
