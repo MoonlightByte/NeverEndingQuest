@@ -1287,8 +1287,9 @@ def test_the_engine_author_offers_only_the_scope_options():
             "offered.") in " ".join(prompt.split())
     assert "a skill the background grants" not in build_character_creation_system_prompt()
     # #2147: the carried clause, set before the approval rule it limits ("an item the sheet has as carried, never
-    # worn or held, is never a difference to correct: ..."), is the only change.
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "996f6debb240"
+    # worn or held, is never a difference to correct: ..."), and the gear rule's "and so does an arcane focus, druidic
+    # focus or holy symbol: ..." are the only changes.
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "880a2cc1bce3"
 
 
 def test_the_engine_author_asks_one_choice_per_turn_for_a_new_player():

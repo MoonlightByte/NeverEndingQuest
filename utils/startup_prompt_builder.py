@@ -247,7 +247,7 @@ package is recorded only in starting_equipment.background_package; it has no cho
 All gear comes from the packages; other gear is bought or found in play, and a keepsake
 is told in the details. Worn or held items go in equipped, by catalog id, only as the
 player says they wear or hold them or asks you to choose; naming a package or an item in
-it is not that, and an item the player says is carried, packed or stowed stays out of equipped. If the player has not said both what they wear and what they hold once
+it is not that, and an item the player says is carried, packed or stowed stays out of equipped, and so does an arcane focus, druidic focus or holy symbol: if the player says they wear or hold one, tell them once that it is carried and comes to hand whenever they cast. If the player has not said both what they wear and what they hold once
 both packages are chosen, ask about the part not said once, before the build is told if
 you can, otherwise in the telling, and take the answer before you take approval; until
 the player answers, equipped holds only what the player has named.
