@@ -1286,7 +1286,10 @@ def test_the_engine_author_offers_only_the_scope_options():
     assert ("Offer only a choice's option_keys from the scope; a skill the background grants is never "
             "offered.") in " ".join(prompt.split())
     assert "a skill the background grants" not in build_character_creation_system_prompt()
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "31230ed6ef35"
+    # #2147: the carried clause, set before the approval rule it limits ("an item the sheet has as carried, never
+    # worn or held, is never a difference to correct: ..."), and the gear rule's "and so does an arcane focus, druidic
+    # focus or holy symbol: ..." are the only changes.
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "880a2cc1bce3"
 
 
 def test_the_engine_author_asks_one_choice_per_turn_for_a_new_player():
@@ -1308,7 +1311,8 @@ def test_package_items_say_whether_equipped_can_name_them_and_their_aliases():
     items = {i.get("catalog_id") or i.get("key"): i for i in package["options"]["A"]["items"]}
     assert items["spellbook"]["equippable"] is False and "aliases" not in items["spellbook"]
     staff = items["itemdef:srd/arcane-focus-staff"]
-    assert staff["equippable"] is True and staff["aliases"] == ["Arcane Focus (Quarterstaff)", "Quarterstaff"]
+    # #2147 (D-MECH-13): a focus is carried, never worn or held, so equipped cannot name it.
+    assert staff["equippable"] is False and staff["aliases"] == ["Arcane Focus (Quarterstaff)", "Quarterstaff"]
     assert items["itemdef:srd/robe"]["equippable"] is True
     # The aliases are authored in the data (choices.json), never read from evidence text (D-KW).
     import json as _json

@@ -4725,8 +4725,7 @@
     "section": "Equipment > Adventuring Gear > Arcane Focuses table",
     "page": 96
    },
-   "form": "Crystal",
-   "equipment": "gear:worn"
+   "form": "Crystal"
   },
   {
    "id": "itemdef:srd/arcane-focus-orb",
@@ -4747,8 +4746,7 @@
     "section": "Equipment > Adventuring Gear > Arcane Focuses table",
     "page": 96
    },
-   "form": "Orb",
-   "equipment": "gear:worn"
+   "form": "Orb"
   },
   {
    "id": "itemdef:srd/arcane-focus-rod",
@@ -4769,8 +4767,7 @@
     "section": "Equipment > Adventuring Gear > Arcane Focuses table",
     "page": 96
    },
-   "form": "Rod",
-   "equipment": "gear:worn"
+   "form": "Rod"
   },
   {
    "id": "itemdef:srd/arcane-focus-staff",
@@ -4791,8 +4788,7 @@
     "section": "Equipment > Adventuring Gear > Arcane Focuses table",
     "page": 96
    },
-   "form": "Staff (also a Quarterstaff)",
-   "equipment": "gear:worn"
+   "form": "Staff (also a Quarterstaff)"
   },
   {
    "id": "itemdef:srd/arcane-focus-wand",
@@ -4813,8 +4809,7 @@
     "section": "Equipment > Adventuring Gear > Arcane Focuses table",
     "page": 96
    },
-   "form": "Wand",
-   "equipment": "gear:worn"
+   "form": "Wand"
   },
   {
    "id": "itemdef:srd/druidic-focus-sprig-of-mistletoe",
@@ -4835,8 +4830,7 @@
     "section": "Equipment > Adventuring Gear > Druidic Focuses table",
     "page": 97
    },
-   "form": "Sprig of mistletoe",
-   "equipment": "gear:worn"
+   "form": "Sprig of mistletoe"
   },
   {
    "id": "itemdef:srd/druidic-focus-wooden-staff",
@@ -4857,8 +4851,7 @@
     "section": "Equipment > Adventuring Gear > Druidic Focuses table",
     "page": 97
    },
-   "form": "Wooden staff (also a Quarterstaff)",
-   "equipment": "gear:worn"
+   "form": "Wooden staff (also a Quarterstaff)"
   },
   {
    "id": "itemdef:srd/druidic-focus-yew-wand",
@@ -4879,8 +4872,7 @@
     "section": "Equipment > Adventuring Gear > Druidic Focuses table",
     "page": 97
    },
-   "form": "Yew wand",
-   "equipment": "gear:worn"
+   "form": "Yew wand"
   },
   {
    "id": "itemdef:srd/holy-symbol-amulet",
@@ -4901,8 +4893,7 @@
     "section": "Equipment > Adventuring Gear > Holy Symbols table",
     "page": 97
    },
-   "form": "Amulet (worn or held)",
-   "equipment": "gear:worn"
+   "form": "Amulet (worn or held)"
   },
   {
    "id": "itemdef:srd/holy-symbol-emblem",
@@ -4923,8 +4914,7 @@
     "section": "Equipment > Adventuring Gear > Holy Symbols table",
     "page": 97
    },
-   "form": "Emblem (borne on fabric or a Shield)",
-   "equipment": "gear:worn"
+   "form": "Emblem (borne on fabric or a Shield)"
   },
   {
    "id": "itemdef:srd/holy-symbol-reliquary",
@@ -4945,8 +4935,7 @@
     "section": "Equipment > Adventuring Gear > Holy Symbols table",
     "page": 97
    },
-   "form": "Reliquary (held)",
-   "equipment": "gear:worn"
+   "form": "Reliquary (held)"
   },
   {
    "id": "itemdef:srd/armor-of-invulnerability",
