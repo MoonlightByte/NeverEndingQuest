@@ -44,13 +44,18 @@ def grow(sheet: Dict[str, Any], hp_gain: int, slot_targets: Dict[str, int], *, l
     if type(hp_gain) is not int or hp_gain < 0:
         return GrowthOutcome(False, reason="hit point gain must be a non-negative whole number")
     cid = genesis.character_id(sheet)
+    slots = (sheet.get("spellcasting") or {}).get("spellSlots") if isinstance(sheet.get("spellcasting"), dict) else None
+    if isinstance(slots, dict):
+        # Declare new pools at zero so the engine can expand them in this transaction.
+        for key, target in slot_targets.items():
+            if target > 0 and not isinstance(slots.get(key), dict):
+                slots[key] = {"current": 0, "max": 0}
     world = genesis.build_world([sheet], location)
     gaps = list(world.gaps)
     lines: List[str] = []
     if hp_gain:
         lines.append(f'expand {_q(cid)} resource "hp" by {hp_gain};')
         lines.append(f'heal {_q(cid)} resource "hp" by {hp_gain};')
-    slots = (sheet.get("spellcasting") or {}).get("spellSlots") if isinstance(sheet.get("spellcasting"), dict) else None
     if isinstance(slots, dict):
         for key, target in sorted(slot_targets.items()):
             pool = slots.get(key)
