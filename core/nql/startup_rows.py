@@ -116,13 +116,14 @@ def type_catalog_rows(character: Dict[str, Any],
 
 
 def release_carried(character: Dict[str, Any], location: str) -> List[str]:
-    """Unequip, in place, each typed row whose type has no equipment (#2147: a focus is carried, never worn
-    or held), each typed stack and each row the hand rule declares carried. Returns notes."""
+    """Unequip, in place, each typed row whose type has no equipment and is not ammunition (#2147: a focus is
+    carried, never worn or held), each typed stack and each row the hand rule declares carried. Returns notes."""
     rows = character.get("equipment") or []
     notes: List[str] = []
     for row in rows:
         if (isinstance(row, dict) and row.get("equipped") is True and item_catalog.row_entry(row)[0] is not None
-                and item_catalog.equipment_mode(item_catalog.row_entry(row)[0]) is None):
+                and item_catalog.equipment_mode(item_catalog.row_entry(row)[0]) is None
+                and item_catalog.row_entry(row)[0].get("kind") != "ammunition"):
             row["equipped"] = False
             notes.append(f"equipment {row.get('item_name')!r}: equipped -> false "
                          f"(its type is carried, never worn or held)")

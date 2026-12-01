@@ -81,9 +81,11 @@ class _Data:
         items = _load(CATALOG_PATH) or {}
         self.catalog = {e["id"]: e["name"] for e in items.get("entries") or []}
         self.items = items.get("entries") or []
-        # #2147: each catalog type's equipment mode (None: carried, never worn or held).
-        self.equipment = {e["id"]: item_catalog.equipment_mode(e) for e in self.items
-                          if isinstance(e, dict) and isinstance(e.get("id"), str)}
+        # #2147: the catalog types that are carried, never worn or held (a focus, a holy symbol): no equipment
+        # reference. Ammunition has none either and keeps its own handling, so it is not among them.
+        self.carried = frozenset(e["id"] for e in self.items
+                                 if isinstance(e, dict) and isinstance(e.get("id"), str)
+                                 and item_catalog.equipment_mode(e) is None and e.get("kind") != "ammunition")
         repo = _load(SPELLS_PATH) or {}
         self.spell_key = {v["name"]: k for k, v in repo.items()
                           if k != "_metadata" and isinstance(v, dict) and v.get("name")}
@@ -122,15 +124,14 @@ def background_keys() -> List[str]:
 # --- typed options (moved from utils/startup_prompt_builder.py; the whole reference keeps using them) ---
 
 def typed_options(option_items: Dict[str, Any], catalog: Dict[str, str], flags: bool = False,
-                  equipment: Optional[Dict[str, Optional[str]]] = None) -> Dict[str, Any]:
+                  carried: frozenset = frozenset()) -> Dict[str, Any]:
     """A starting-package choice's typed options, whole: each option's key, its items (catalog ids with
     the catalog's printed names, choose_one ids, uncatalogued keys, slots) and its coins. The game's own
     fields for an uncatalogued item (item_type, description) stay in the data. With flags (the engine
     scope, D-ALLCLASS-1 after dplay-AC-wizard), each item says whether starting_equipment.equipped can
-    name it (a catalog item whose type has equipment, or a choose_one slot with such an option; #2147: a
-    focus is carried, never worn or held) and the data's authored aliases, when it has them. equipment is
-    each catalog type's equipment mode, by id (_Data.equipment)."""
-    modes = equipment or {}
+    name it (a catalog item or a choose_one slot; #2147: not a type carried, never worn or held, such as a
+    focus, nor a slot whose every option is one) and the data's authored aliases, when it has them. carried
+    is those types' ids (_Data.carried)."""
     def item(entry):
         typed = {k: v for k, v in entry.items() if k not in ("item_type", "description", "aliases")}
         if entry.get("catalog_id") in catalog:
@@ -139,9 +140,9 @@ def typed_options(option_items: Dict[str, Any], catalog: Dict[str, str], flags: 
             typed["choose_one"] = [{"catalog_id": i, "name": catalog.get(i)} for i in entry["choose_one"]]
         if flags:
             typed["equippable"] = (
-                (entry.get("catalog_id") in catalog and modes.get(entry.get("catalog_id")) is not None)
+                (entry.get("catalog_id") in catalog and entry.get("catalog_id") not in carried)
                 or (isinstance(entry.get("choose_one"), list)
-                    and any(modes.get(i) is not None for i in entry["choose_one"])))
+                    and any(i not in carried for i in entry["choose_one"])))
             if entry.get("aliases"):
                 typed["aliases"] = list(entry["aliases"])
         return typed
@@ -192,7 +193,7 @@ def _resolved(point: Dict[str, Any], cls: str, d: _Data) -> Dict[str, Any]:
     source = point.get("option_source")
     if isinstance(point.get("option_items"), dict):
         return {"option_keys": sorted(point["option_items"]),
-                "options": typed_options(point["option_items"], d.catalog, flags=True, equipment=d.equipment)}
+                "options": typed_options(point["option_items"], d.catalog, flags=True, carried=d.carried)}
     if isinstance(source, str) and source.startswith("spells:"):
         if "spellbook" in source:
             # The prepared spells come from this character's own spellbook picks (an empty sheet resolves
@@ -853,7 +854,7 @@ def _background_facts(key: str, d: _Data) -> Dict[str, Any]:
     entry = dict(d.backgrounds()[key])
     if isinstance(entry.get("equipment_options"), dict):
         entry["equipment_options"] = typed_options(entry["equipment_options"], d.catalog, flags=True,
-                                                   equipment=d.equipment)
+                                                   carried=d.carried)
     feat_key = (entry.get("feat_ref") or {}).get("feat_key")
     feat = [f for f in d.origins.get("origin_feats") or [] if f.get("key") == feat_key]
     if feat:
