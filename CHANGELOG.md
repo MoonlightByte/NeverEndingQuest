@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Thornwood Watch: the DM is no longer told to remove a one-task helper the game has already released (#2201).
+- The Thornwood Watch: the grove's DM notes now say when the shrub and the wolves act (#2195).
 - A fight no longer pauses when the game rolled the player's damage itself or a target's armor class changed during the round (#2190).
 - A refused party change no longer leaves the turn's travel cancelled (#2189).
 - Pressing Start from two pages at the same moment now starts one game, and the second page joins it (#2077).
