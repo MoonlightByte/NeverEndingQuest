@@ -329,7 +329,8 @@ class AtomicFileWriter:
             if lock_acquired:
                 self.release_lock(filepath)
     
-    def read_json(self, filepath: str, acquire_lock: bool = False) -> Optional[Dict[str, Any]]:
+    def read_json(self, filepath: str, acquire_lock: bool = False, *,
+                  open_file=None, quiet=False) -> Optional[Dict[str, Any]]:
         """
         Safely read JSON file with optional locking.
         
@@ -349,21 +350,24 @@ class AtomicFileWriter:
                 self.acquire_lock(filepath)
                 lock_acquired = True
             
-            if not os.path.exists(filepath):
-                logger.warning(f"File not found: {filepath}")
+            if open_file is None and not os.path.exists(filepath):
+                if not quiet:
+                    logger.warning(f"File not found: {filepath}")
                 return None
             
-            with open(filepath, 'r', encoding='utf-8') as f:
+            with (open_file or open)(filepath, 'r', encoding='utf-8') as f:
                 data = json.load(f)
                 # Suppress success messages - only log errors
                 # logger.debug(f"Successfully read {filepath}")
                 return data
                 
         except json.JSONDecodeError as e:
-            logger.error(f"Invalid JSON in {filepath}: {e}")
+            if not quiet:
+                logger.error(f"Invalid JSON in {filepath}: {e}")
             return None
         except Exception as e:
-            logger.error(f"Error reading {filepath}: {e}")
+            if not quiet:
+                logger.error(f"Error reading {filepath}: {e}")
             return None
         finally:
             if lock_acquired:
@@ -389,9 +393,12 @@ def safe_write_json(filepath: str, data: Dict[str, Any],
                                     commit_guard=commit_guard,
                                     on_read_only=on_read_only)
 
-def safe_read_json(filepath: str, acquire_lock: bool = False) -> Optional[Dict[str, Any]]:
+def safe_read_json(filepath: str, acquire_lock: bool = False, *,
+                   open_file=None, quiet=False) -> Optional[Dict[str, Any]]:
     """Safely read JSON file"""
-    return atomic_writer.read_json(filepath, acquire_lock)
+    if open_file is None and not quiet:
+        return atomic_writer.read_json(filepath, acquire_lock)
+    return atomic_writer.read_json(filepath, acquire_lock, open_file=open_file, quiet=quiet)
 
 def cleanup_locks():
     """Clean up any remaining lock files"""

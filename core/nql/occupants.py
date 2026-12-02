@@ -66,31 +66,41 @@ def _modules(root: str) -> List[str]:
     return modules
 
 
-def _world(root: str, joins: Tuple[Tuple[str, str, int], ...] = (), *, posts=None):
+def _world(root: str, joins: Tuple[Tuple[str, str, int], ...] = (), *, posts=None, probe_live=None):
     """The world source and the places it declares, from the masters, with
-    the cross-module `joins` a module switch declares (C12)."""
+    the cross-module `joins` a module switch declares (C12). A Load probe
+    supplies its decoded document and requires a source without I/O fallbacks."""
     from utils import roster_conversion
-    modules = _modules(root)
+    notes: List[Tuple[str, str]] = []
+    probing = probe_live is not None
+    modules = roster_conversion.world_modules(root, require_readable=True) if probing else _modules(root)
     game = roster_conversion.Game(root, modules)
     for module in modules:
-        if not game.masters[module]:
+        if not probing and not game.masters[module]:
             warning(
                 "OCCUPANTS: module %s has no authored masters (areas/*_BU.json); "
                 "its places come from the played files with no seeds" % module,
                 category="location_transitions",
             )
-    notes: List[Tuple[str, str]] = []
-    seed_list = roster_conversion.seeds(game, notes, posts=posts)
-    world, places = roster_conversion.world_source(game, seed_list, _held_party(root), notes, joins)
-    for kind, text in notes:
-        debug("OCCUPANTS: seed note (%s): %s" % (kind, text), category="location_transitions")
+    seed_list = roster_conversion.seeds(game, notes, posts=posts, require_readable=probing)
+    if probing:
+        held = _party_in_document(probe_live) if probe_live.get("format") == "nql-live-state" else None
+    else:
+        held = _held_party(root)
+    world, places = roster_conversion.world_source(game, seed_list, held, notes, joins, quiet=probing)
+    if not probing:
+        for kind, text in notes:
+            debug("OCCUPANTS: seed note (%s): %s" % (kind, text), category="location_transitions")
     return world, places, game
 
 
 def _held_party(root: str) -> Optional[Dict[str, Any]]:
     """The document's party and character places (C10a), so the world keeps
     declaring a member the document's party still holds."""
-    live = _load(root)
+    return _party_in_document(_load(root))
+
+
+def _party_in_document(live):
     if not live:
         return None
     return {

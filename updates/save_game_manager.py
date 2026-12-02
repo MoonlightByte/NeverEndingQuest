@@ -428,7 +428,7 @@ class SaveGameManager:
         except Exception as exc:
             warning(f"Saved compression cache not merged: {exc}", category="save_game")
 
-    def _freeze_restore_inventory(self, save_path):
+    def _freeze_restore_inventory(self, source_files):
         """Freeze original membership/values before cleanup can change its inputs.
 
         Task 9: get_essential_files includes live globs and cannot be called
@@ -438,7 +438,6 @@ class SaveGameManager:
         import glob
 
         inventory = {}
-        source_files = {}
         directory_roots = set()
 
         def record(path, *, recursive=False):
@@ -472,6 +471,23 @@ class SaveGameManager:
         ):
             record(path, recursive=True)
 
+        for relative in source_files:
+            record(relative, recursive=True)
+        # A top-level frozen tree already covers its descendants. Avoid
+        # rescanning every nested directory during postcondition verification.
+        roots = set(directory_roots)
+        for path in directory_roots:
+            parent = os.path.dirname(path)
+            while parent:
+                if parent in directory_roots:
+                    roots.discard(path)
+                    break
+                parent = os.path.dirname(parent)
+        return inventory, frozenset(roots)
+
+    def _freeze_selected_files(self, save_path):
+        source_files = {}
+
         def walk_error(exc):
             raise exc
 
@@ -497,23 +513,12 @@ class SaveGameManager:
                     or (self._module_owned_path(relative) and os.path.isfile(relative))
                 ):
                     continue
-                record(relative, recursive=True)
                 source_files[relative] = self._restore_path_value(
                     os.path.join(save_path, relative)
                 )
                 if source_files[relative][0] != "file":
                     raise OSError("A selected save file changed during validation")
-        # A top-level frozen tree already covers its descendants. Avoid
-        # rescanning every nested directory during postcondition verification.
-        roots = set(directory_roots)
-        for path in directory_roots:
-            parent = os.path.dirname(path)
-            while parent:
-                if parent in directory_roots:
-                    roots.discard(path)
-                    break
-                parent = os.path.dirname(parent)
-        return inventory, source_files, frozenset(roots)
+        return source_files
 
     def _backup_restore_inventory(self, backup_dir, inventory):
         """Back up and verify every original node before any live mutation."""
@@ -1533,6 +1538,7 @@ class SaveGameManager:
                 _party_module_transition_lock,
                 _recover_campaign_completion_transaction_locked,
             )
+            from utils.build_record import remove_record_for_lifecycle
             from utils.module_refresh_lock import module_refresh_lock
 
             wait_reporter = _lifecycle_wait_reporter("Load")
@@ -1551,29 +1557,28 @@ class SaveGameManager:
                         # build's publish holds: a build that started after
                         # the entry bump never publishes into this Load.
                         bump_game_epoch("restore")
-                        # #2052 J3c: the loaded world never had this
-                        # folder's build; its record goes (a build that
-                        # started before is already superseded above).
-                        from utils.build_record import remove_record_for_lifecycle
-
-                        remove_record_for_lifecycle("load")
-                        # P2b: restore no longer consults the module-lifecycle
-                        # store. Loading a save must NEVER be refused -- a
-                        # published module is already live on disk regardless of
-                        # any leftover marker, and a missing creation narration is
-                        # cosmetic. Fail-forward: always let the player load.
                         with _campaign_transaction_lock(
                             "modules/campaign.json", wait_callback=wait_reporter
                         ):
                             valid, validation_error = self.validate_restore_target(
                                 save_folder,
-                                include_manifest=False,
+                                include_manifest=True,
                             )
                             if not valid:
                                 return RestoreOutcome(
                                     "unchanged" if previous_clean else "recovery_required",
                                     validation_error,
                                 )
+                            save_path = self._restore_io(self._resolve_save_target, save_folder)
+                            source_files = self._restore_io(self._freeze_selected_files, save_path)
+                            if not self._restore_io(self._selected_authority_ok, source_files):
+                                return RestoreOutcome(
+                                    "unchanged" if previous_clean else "recovery_required",
+                                    _restore_failure_text(FileNotFoundError()),
+                                )
+                            # Only an accepted selection retires the outgoing
+                            # build's durable record (#2052 J3c).
+                            remove_record_for_lifecycle("load")
                             # Reconciliation can apply multiple canonical writes.
                             # Until preparation finishes, failure cannot certify
                             # that the original clean boundary still exists.
@@ -1596,7 +1601,7 @@ class SaveGameManager:
                                 atomic_writer.acquire_lock(cache_path, wait_reporter=wait_reporter)
                                 try:
                                     restore_outcome = self._restore_save_game_locked(
-                                        save_folder, previous_clean=previous_clean
+                                        save_path, source_files, previous_clean=previous_clean
                                     )
                                 finally:
                                     atomic_writer.release_lock(cache_path)
@@ -1675,44 +1680,31 @@ class SaveGameManager:
             cancel_check()
         return True, ""
 
+    def _selected_authority_ok(self, source_files):
+        try:
+            from core.nql import party_helpers
+            from updates.save_load_authority import selection_ok
+
+            tracker = "party_tracker.json"
+            original = {tracker: self._restore_path_value(tracker)}
+            return (party_helpers.selected_authority(original, source_files)
+                    and selection_ok(source_files, self.current_module, self._restore_preserves_path))
+        except Exception:
+            # An inconclusive read leaves restore on its existing path.
+            return True
+
     def _restore_save_game_locked(
-        self, save_folder: str, *, previous_clean: bool = True
+        self, save_path, source_files, *, previous_clean: bool = True
     ) -> RestoreOutcome:
-        """
-        Restore a save game by copying files back to the main game directory.
-        
-        Args:
-            save_folder: Name of the save folder to restore
-            
-        Returns:
-            Verified selected, previous, unchanged, or recovery-required outcome.
-        """
+        """Back up and apply the selection already checked by the Load boundary."""
+        from core.nql import party_helpers
+
         backup_complete = False
         restore_mutation_started = False
         try:
-            save_path = self._restore_io(self._resolve_save_target, save_folder)
-            
-            valid, validation_error = self.validate_restore_target(
-                save_folder,
-                include_manifest=True,
+            original_inventory, directory_roots = self._restore_io(
+                self._freeze_restore_inventory, source_files,
             )
-            if not valid:
-                return RestoreOutcome(
-                    "unchanged" if previous_clean else "recovery_required",
-                    validation_error,
-                )
-
-            original_inventory, source_files, directory_roots = self._restore_io(
-                self._freeze_restore_inventory, save_path,
-            )
-
-            from core.nql import party_helpers
-
-            if not party_helpers.selected_authority(original_inventory, source_files):
-                return RestoreOutcome(
-                    "unchanged" if previous_clean else "recovery_required",
-                    _restore_failure_text(FileNotFoundError()),
-                )
 
             # Create backup of current state before restoring
             backup_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -1816,7 +1808,7 @@ class SaveGameManager:
             self._merge_saved_compression_cache(save_path)
             
             info(
-                f"SUCCESS: Save game restored from: {save_folder}; "
+                f"SUCCESS: Save game restored from: {os.path.basename(save_path)}; "
                 f"{len(source_files)} files; backup {backup_dir}",
                 category="save_game",
             )
