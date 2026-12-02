@@ -47,6 +47,7 @@ from core.managers.combat_state import (
     recovery_action,
     stage_turn_events,
     valid_pending_delivery,
+    world_focus_pending,
     combat_provenance,
     combatant_by_id,
     join_as_hostile,
@@ -82,6 +83,10 @@ class CombatPreconditionChanged(CombatTransactionError):
     """A staged turn was safely returned to intent resolution after drift."""
 
     retryable = True
+
+
+class WorldFocusProofChanged(CombatPreconditionChanged):
+    """The old world group no longer has complete pre-stage proof."""
 
 
 def _combat_coordinator(encounter_path, character_paths):
@@ -553,7 +558,7 @@ def _initial_intent_dependencies(encounter, actor_ids):
     return dependencies
 
 
-def _freeze_typed_resolution(encounter, pending, events, value_preconditions):
+def _freeze_typed_resolution(encounter, pending, events, value_preconditions, focus_dependencies=None):
     """Persist the accepted intent/roll/dependency/atom image exactly once."""
     event = events[0] if events else {}
     intent = event.get("intent") or {}
@@ -569,7 +574,9 @@ def _freeze_typed_resolution(encounter, pending, events, value_preconditions):
         if target_id and str(target_id) not in target_ids:
             target_ids.append(str(target_id))
     dependencies = list(pending.get("intentDependencies") or [])
-    if outcome.get("targetAC") is not None and target_ids:
+    if focus_dependencies is not None:
+        dependencies.extend(focus_dependencies)
+    elif outcome.get("targetAC") is not None and target_ids:
         dependencies.append({
             "recordRef": "encounter:%s" % encounter.get("encounterId"),
             "fieldPath": "creatures.%s.armorClass" % target_ids[0],
@@ -1231,6 +1238,71 @@ def write_weapon_attack(
         return deepcopy(pending)
 
 
+def _scoring_basis(encounter):
+    # Staging itself changes only the pending journal and roll cursors.
+    fields = {k: v for k, v in encounter.items() if k not in ("combatState", "preroll_cache")}
+    fields["combatState"] = {k: v for k, v in (encounter.get("combatState") or {}).items() if k != "pendingTurn"}
+    return fields
+
+
+def _focus_dependencies(encounter, characters, events):
+    """Use original values even for reads following an earlier event's write."""
+    from core.combat.resolver import _combatant_ac, _resource_snapshot
+
+    values = {}
+    for event in events:
+        for action in (event, event.get("bonusAction") or {}):
+            intent = action.get("intent") or action
+            target = combatant_by_id(encounter, intent.get("targetId"))
+            if (action.get("outcome") or {}).get("targetAC") is not None:
+                if not target or (target.get("type") in ("player", "npc") and target.get("name") not in characters
+                                  or target.get("type") not in ("player", "npc") and type(target.get("armorClass")) is not int):
+                    raise WorldFocusProofChanged("A scored target lacks a durable AC baseline")
+                key = ("encounter:%s" % encounter["encounterId"], "creatures.%s.armorClass" % target["combatantId"])
+                values[key] = _combatant_ac(encounter, characters, target)
+            for spend in action.get("resources") or []:
+                name, kind, resource = (spend[k] for k in ("owner", "kind", "name"))
+                key = ("character:%s" % name, "resource.%s.%s" % (kind, resource))
+                sheet = characters.get(name)
+                snapshot = _resource_snapshot(sheet, kind, resource) if isinstance(sheet, dict) else None
+                if snapshot is None:
+                    raise WorldFocusProofChanged("A resource lacks a durable baseline")
+                values[key] = snapshot[0]
+    return [{"recordRef": ref, "fieldPath": field, "value": value} for (ref, field), value in values.items()]
+
+
+def _focus_paths(character_paths, focus):
+    if focus is None:
+        return character_paths
+    paths = {name: release._sheet_ref(path) for name, path in character_paths.items()}
+    for owner, sheet in focus["outside"].items():
+        if owner in paths:
+            raise WorldFocusProofChanged("The old concentration group's holder is ambiguous")
+        paths[owner] = release._sheet_ref(sheet["path"])
+    if not all(paths.values()) or len(set(paths.values())) != len(paths):
+        raise WorldFocusProofChanged("The old concentration group lacks unique canonical paths")
+    return paths
+
+
+def _freeze_focus(focus, paths, before, after):
+    source, result = focus["encounterBefore"], focus["encounterAfter"]
+    # Exercise the same preview used for scoring. Reapplying lifecycle
+    # operations to a partly written sheet would spend or remove twice.
+    return {
+        "paths": paths,
+        "seated": sorted(focus["paths"]),
+        "sheets": {name: {"before": _json_fingerprint(before[name]), "after": _json_fingerprint(after[name])}
+                   for name in paths},
+        "basis": _json_fingerprint(_scoring_basis(source)),
+        "encounter": {key: deepcopy(result[key]) for key in ("creatures", "sceneFacts")},
+        "turnOrder": {key: deepcopy(result["combatState"][key]) for key in ("initiativeOrder", "actedThisRound")},
+        "casts": [{"caster": cast["proof"]["actorId"], "group": cast["proof"]["pointer"]["group"],
+                   "eventId": cast["eventId"], "holders": {
+                       name: [e["effectId"] for e in holder["effects"]] for name, holder in cast["proof"]["holders"].items()
+                   }} for cast in focus["casts"]],
+    }
+
+
 def stage_events(
     encounter_path,
     turn_id,
@@ -1243,8 +1315,18 @@ def stage_events(
     npc_voice_intents=None,
     timeout_seconds=5.0,
     invocation_claim=None,
+    world_focus=None,
 ):
     """Persist fully resolved events before applying any of their effects."""
+    ordinary_paths = character_paths
+    character_paths = _focus_paths(character_paths, world_focus)
+    if world_focus is not None:
+        from core.combat import world_concentration
+
+        character_preconditions = {**character_preconditions, **{
+            name: sheet["before"] for name, sheet in world_focus["outside"].items()}}
+        character_postconditions = {**character_postconditions, **{
+            name: sheet["after"] for name, sheet in world_focus["outside"].items()}}
     lease = (
         _combat_leases(encounter_path, character_paths, timeout_seconds)
         if character_paths is not None
@@ -1260,6 +1342,10 @@ def stage_events(
         encounter = _load_object(encounter_path, "encounter")
         fingerprints = None
         value_preconditions = None
+        focus_dependencies = None
+        if world_focus is not None:
+            if not world_concentration.recheck(encounter, ordinary_paths, world_focus["casts"]):
+                raise WorldFocusProofChanged("The old concentration group changed before staging")
         if character_paths is not None:
             if combat_provenance(encounter) == "typed":
                 value_preconditions = _character_value_preconditions(
@@ -1282,8 +1368,13 @@ def stage_events(
                     encounter,
                     authoritative,
                     ensure_combat_state(encounter).get("pendingTurn") or {},
-                    events,
+                    [] if world_focus is not None else events,
                 )
+                if world_focus is not None:
+                    if (_scoring_basis(encounter) != _scoring_basis(world_focus["encounterBefore"])
+                            or any(authoritative[name] != character_preconditions[name] for name in character_paths)):
+                        dependency_conflicts.append({"recordRef": str(encounter_path), "fieldPath": "worldFocusBasis"})
+                    focus_dependencies = _focus_dependencies(encounter, character_preconditions, events)
                 if dependency_conflicts:
                     pending = ensure_combat_state(encounter).get("pendingTurn")
                     if isinstance(pending, dict) and pending.get("turnId") == turn_id:
@@ -1340,7 +1431,11 @@ def stage_events(
                 pending,
                 events,
                 value_preconditions,
+                focus_dependencies,
             )
+        if world_focus is not None:
+            pending["worldFocus"] = _freeze_focus(world_focus, character_paths, character_preconditions,
+                                                   character_postconditions)
         context = delivery_context if isinstance(delivery_context, dict) else {}
         pending["deliveryContext"] = {
             "historyInput": str(context.get("historyInput") or ""),
@@ -1623,6 +1718,8 @@ def exit_effect_clock(
                        if isinstance(r, dict) and isinstance(r.get("combatantId"), str)
                        and r.get("faction") == "hostile"} if scoped else set()
         state = ensure_combat_state(encounter)
+        if world_focus_pending(encounter):
+            raise CombatStateConflict("The staged combat turn must recover before closing the effect clock")
         # #1908: completion starts in the state a resolving commit leaves: a
         # claimed turn with nothing to resolve is dropped and the phase is
         # complete (the after-fight turn reads it), in this same write. A
@@ -1699,6 +1796,71 @@ def exit_effect_clock(
         _write_object(encounter_path, encounter, "world effect-clock receipt")
 
 
+def _turn_write_paths(encounter_path, character_paths):
+    saved = _load_object(encounter_path, "encounter")
+    pending = (saved.get("combatState") or {}).get("pendingTurn") or {}
+    focus = pending.get("worldFocus")
+    if focus is None:
+        return character_paths
+    return {name: path for name, path in focus["paths"].items() if release._sheet_ref(path) == path}
+
+
+def _commit_world_focus(encounter_path, encounter, pending, character_paths, leased_paths):
+    """Recognize each whole before/after sheet, then publish the frozen values."""
+    focus = pending["worldFocus"]
+    paths = focus["paths"]
+    conflicts = []
+    if (leased_paths != paths or set(character_paths) != set(focus["seated"])
+            or any(paths.get(name) != release._sheet_ref(path) for name, path in character_paths.items())):
+        conflicts.append({"recordRef": str(encounter_path), "fieldPath": "worldFocusPaths"})
+    if _json_fingerprint(_scoring_basis(encounter)) != focus["basis"]:
+        conflicts.append({"recordRef": str(encounter_path), "fieldPath": "worldFocusBasis"})
+    try:
+        party = safe_json_load("party_tracker.json")
+    except (OSError, ValueError):
+        party = None
+    casters = release.holder_proofs(encounter, party, character_paths) if release.active_for(encounter, party) else {}
+    if any(cast["caster"] not in casters for cast in focus["casts"]):
+        conflicts.append({"recordRef": "party_tracker.json", "fieldPath": "worldFocusCaster"})
+    sheets = {}
+    for name, path in paths.items():
+        try:
+            sheet = _load_object(path, "character") if leased_paths.get(name) == path else None
+        except (OSError, ValueError, CombatTransactionError):
+            sheet = None
+        image = focus["sheets"][name]
+        if sheet is None or _json_fingerprint(sheet) not in (image["before"], image["after"]):
+            conflicts.append({"recordRef": path, "fieldPath": "worldFocusSheet"})
+        else:
+            sheets[name] = sheet
+    records = pending["valuePreconditions"]
+    available = [record for record in records if record["ownerName"] in sheets]
+    _, applied = _value_precondition_conflicts(available, sheets)
+    if conflicts:
+        enter_recovery_conflict(encounter, pending, conflicts, applied)
+        _write_object(encounter_path, encounter, "combat recovery conflict")
+        raise CombatPreconditionChanged("Combat recovery needs attention -- Load or Reset")
+
+    for record in records:
+        sheet = sheets[record["ownerName"]]
+        field = record["fieldPath"]
+        if record["afterExists"]:
+            sheet[field] = deepcopy(record["afterValue"])
+        else:
+            sheet.pop(field, None)
+    encounter.update(deepcopy(focus["encounter"]))
+    encounter["combatState"].update(deepcopy(focus["turnOrder"]))
+    violations = check_invariants(encounter, sheets)
+    if violations or any(_json_fingerprint(sheet) != focus["sheets"][name]["after"] for name, sheet in sheets.items()):
+        raise CombatTransactionError("Frozen combat resolution could not be applied safely")
+
+    for name, path in paths.items():
+        _write_object(path, sheets[name], "character %s" % name)
+    commit_turn(encounter, pending["turnId"], [str(event["eventId"]) for event in pending["events"]])
+    _write_object(encounter_path, encounter, "combat turn commit")
+    return deepcopy(encounter), {name: sheets[name] for name in character_paths}
+
+
 def apply_staged_turn(
     encounter_path,
     character_paths,
@@ -1715,7 +1877,7 @@ def apply_staged_turn(
     """
     with _invocation_commit_authority(invocation_claim), _combat_leases(
         encounter_path,
-        character_paths,
+        leased_paths := _turn_write_paths(encounter_path, character_paths),
         timeout_seconds,
     ):
         encounter = _load_object(encounter_path, "encounter")
@@ -1730,6 +1892,8 @@ def apply_staged_turn(
         if pending.get("stage") != "events_staged":
             raise CombatStateConflict("The pending turn has no resolved events to apply")
         turn_id = pending["turnId"]
+        if pending.get("worldFocus") is not None:
+            return _commit_world_focus(encounter_path, encounter, pending, character_paths or {}, leased_paths)
 
         characters = {}
         for name, path in (character_paths or {}).items():

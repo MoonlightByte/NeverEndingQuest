@@ -622,7 +622,7 @@ def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonu
 
 
 def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_source, clamp_feature_heals=False,
-                           drop_removals_for=(), durable_owners=frozenset()):
+                           drop_removals_for=(), durable_owners=frozenset(), world_focus=None):
     """Resolve a provider batch sequentially and return staged events.
 
     The batch must contain one ordered intent per claimed actor. Actors
@@ -875,7 +875,14 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 if refused.refusal is not None:
                     feedback["playerResourceRefusal"] = [refused.refusal]
                 raise CombatIntentError(feedback["violations"][0], actor_id, feedback) from refused
+        replacement = None
         weapon_attack = pending_turn.get("weaponAttack")
+        if world_focus is not None and mode == "adjudicated" and weapon_attack is None:
+            from core.combat import world_concentration
+
+            replacement = world_concentration.prepare(next_encounter, next_characters, actor, intent, world_focus)
+            if replacement is not None:
+                next_encounter, next_characters = replacement[:2]
         off_hand_phase = None
         if (
             isinstance(weapon_attack, dict)
@@ -1106,6 +1113,10 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             resolution,
         )
         _record_draw_applied(resolution["event"], next_characters)
+        if replacement is not None:
+            world_focus["casts"].append({"eventId": event_id, "proof": replacement[2]})
+            world_focus["outside"].update(replacement[3])
+            world_concentration.reconcile_new_pointer(next_encounter, next_characters, actor_id, event_id)
         if off_hand:
             resolution["event"]["bonusAction"], next_encounter, next_characters = _resolve_off_hand(
                 next_encounter, next_characters, actor, controller, bonus, event_id, roll_source, off_hand_phase,

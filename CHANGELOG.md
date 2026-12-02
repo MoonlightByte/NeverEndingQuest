@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Casting a second concentration spell in a fight now ends the one your character was already concentrating on from before the fight (#2174).
 - Spells you choose through a class feature at level-up now appear on your character's spell list (#2171).
 - Someone with a post, such as a garrison commander, now returns to it after the party leaves them behind somewhere else (#2165).
 - Harmful conditions a fight puts on your party, such as being poisoned or frightened, can now end when the fight ends. Being turned to stone, exhaustion and invisibility are not affected (#2174).
