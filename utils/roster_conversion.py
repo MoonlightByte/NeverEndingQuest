@@ -436,7 +436,7 @@ def declared_routes(module_dir, notes=None):
     return reverse
 
 
-def declared_beings(game, module, notes):
+def declared_beings(game, module, notes, *, posted_homes=None):
     """What the module's declaration says about its people: ({(home, name):
     aliases}, {(place, name)} for the same being's other appearances,
     {(place, name, index): attitude} for the declared dispositions). No file
@@ -462,6 +462,7 @@ def declared_beings(game, module, notes):
         notes.append(("declaration", "%s: %s is not a version 1 declaration; derived as before" % (module, DECLARATION)))
         return homes, elsewhere, words
     masters = game.masters[module]
+    seen_homes = set()
 
     def authored_once(loc_id, name):
         if loc_id not in masters:
@@ -486,6 +487,13 @@ def declared_beings(game, module, notes):
                           "not seeded" % (module, name, len(usable), ENGINE_MAX_ALIASES,
                                           len(usable) - ENGINE_MAX_ALIASES)))
         homes[(home, named[home])] = usable[:ENGINE_MAX_ALIASES]
+        if posted_homes is not None:
+            identity = (home, named[home])
+            if identity not in seen_homes and being.get("recruitable") is False:
+                posted_homes.add(identity)
+            else:
+                posted_homes.discard(identity)
+            seen_homes.add(identity)
         elsewhere.update((p, n) for p, n in named.items() if p != home)
     for item in data.get("dispositions") if isinstance(data.get("dispositions"), list) else []:
         item = item if isinstance(item, dict) else {}
@@ -527,7 +535,7 @@ def declared_not_recruitable(module, root="."):
     return out
 
 
-def seeds(game, notes):
+def seeds(game, notes, *, posts=None):
     """Every authored monster and NPC of the masters, in file order, with
     IDs occ:<Module>/<LocationId>/<slug>, -2, -3 for repeats at one place.
     A being the module declares as one figure across places is one person at
@@ -536,7 +544,8 @@ def seeds(game, notes):
     declaration gives that occurrence, else indifferent."""
     out = []
     for m in game.modules:
-        homes, elsewhere, words = declared_beings(game, m, notes)
+        posted_homes = set() if posts is not None else None
+        homes, elsewhere, words = declared_beings(game, m, notes, posted_homes=posted_homes)
         for loc_id, (_, loc) in game.masters[m].items():
             used = collections.Counter()
             index = collections.Counter()
@@ -555,6 +564,8 @@ def seeds(game, notes):
                     ident = "occ:%s/%s/%s" % (m, loc_id, s) + ("" if used[s] == 1 else "-%d" % used[s])
                     seed = Seed(m, loc_id, name.strip(), kind, entry, ident)
                     if kind == "person":
+                        if posted_homes and (loc_id, seed.name) in posted_homes:
+                            posts[ident] = "loc:%s/%s" % (m, loc_id)
                         seed.aliases = homes.get((loc_id, name.strip()), [])
                         declared = words.get((loc_id, name.strip(), index[name.strip()] - 1))
                         if declared and entry.get("disposition") not in ATTITUDES:

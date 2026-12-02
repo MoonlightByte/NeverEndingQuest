@@ -3835,7 +3835,9 @@ def _resume_cross_module_root(operation_id, *, publish=True, publication=None):
     return {"status": "completed", "narration": final_text, "published_here": published_here}
 
 
-def _resume_v2_location_transition(operation_id, *, publish=True, publication=None):
+def _resume_v2_location_transition(
+    operation_id, *, publish=True, publication=None, fresh_departure=None
+):
     """Resume one committed-movement v2 workflow from its durable receipts."""
     from core.combat.invocation import InvocationSupersededError
     from utils.capture.live_provider_call import (
@@ -4174,6 +4176,11 @@ def _resume_v2_location_transition(operation_id, *, publish=True, publication=No
         if checkpoint["departure_commit"].get("status") != "committed":
             action_handler.resolve_current_transition_departure(operation_id, context)
         departure_records()
+
+    if arrival_first and fresh_departure is not None and fresh_departure == operation_id:
+        from core.nql.posted_return import after_departure
+
+        after_departure(operation_id, scope=scope)
 
     final_history = load_json_file(json_file) or []
     final_party = load_json_file("party_tracker.json") or {}
@@ -7981,7 +7988,13 @@ def process_ai_response(
                         checkpoint_id = response_data.get(
                             "location_transition_id"
                         )
-                        if isinstance(checkpoint_id, str) and checkpoint_id:
+                        if (
+                            action.get("action") == "transitionLocation"
+                            and result.get("status") == "continue"
+                            and result.get("needs_update")
+                            and isinstance(checkpoint_id, str)
+                            and checkpoint_id
+                        ):
                             location_transition_id = checkpoint_id
                     if result.get("needs_update"):
                         needs_conversation_history_update = True
@@ -8129,7 +8142,9 @@ def process_ai_response(
                     location_transition_id, departure_narration
                 )
                 resumed = _resume_v2_location_transition(
-                    location_transition_id, publish=True
+                    location_transition_id,
+                    publish=True,
+                    fresh_departure=location_transition_id,
                 )
                 if resumed.get("status") != "completed":
                     return {
