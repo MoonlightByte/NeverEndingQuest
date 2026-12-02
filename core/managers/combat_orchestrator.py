@@ -70,6 +70,7 @@ from core.managers.combat_state import (
 )
 from core.managers.combat_transaction import (
     CombatPreconditionChanged,
+    WorldFocusProofChanged,
     append_pending_player_input,
     mark_rider_reask,
     live_exchanges,
@@ -3815,6 +3816,7 @@ def execute_agentic_turn(
     events = None
     roll_consumption = None
     _preview_characters = None
+    world_focus = None
     ready_attack = pending.get("weaponAttack")
     scored_cast = _scored_cast(pending)
     if isinstance(ready_attack, dict) and ready_attack.get("ready") is True and scored_cast is None:
@@ -4186,18 +4188,20 @@ def execute_agentic_turn(
             _attach_answered_rolls(batch, encounter, pending, accepted_faces)
             batch = _with_scored_caster(batch, pending)
             rolls = _fresh_rolls(encounter)
-            events, _preview_encounter, _preview_characters = resolve_claimed_window(
-                encounter,
-                characters,
-                pending,
-                batch,
-                rolls,
+            window_options = {
                 # #669: a correction that still breaks the limit is clamped.
-                clamp_feature_heals=feature_heal_limits is not None,
-                # #725: an actor whose remove op was refused once has it dropped.
-                drop_removals_for=frozenset(removal_refused_actors),
+                "clamp_feature_heals": feature_heal_limits is not None,
+                # #725: this actor's refused remove op was re-ruled once.
+                "drop_removals_for": frozenset(removal_refused_actors),
                 # #145: a hand-over moves only between sheets the commit writes.
-                durable_owners=frozenset(character_paths or ()),
+                "durable_owners": frozenset(character_paths or ()),
+            }
+            world_focus = ({"paths": character_paths, "casts": [], "outside": {}}
+                           if invocation_claim is not None and character_paths
+                           and ready_attack is None and pending.get("weaponAttack") is None
+                           else None)
+            events, _preview_encounter, _preview_characters = resolve_claimed_window(
+                encounter, characters, pending, batch, rolls, world_focus=world_focus, **window_options,
             )
             roll_consumption = rolls.consumption()
             record_combat_diagnostic(
@@ -4431,18 +4435,31 @@ def execute_agentic_turn(
                 # never replace the existing safe correction/retry behavior.
                 pass
 
-    stage_events(
-        encounter_path,
-        pending["turnId"],
-        events,
-        roll_consumption=roll_consumption,
-        delivery_context=persisted_context,
-        character_paths=character_paths,
-        character_preconditions=characters,
-        character_postconditions=_preview_characters,
-        npc_voice_intents=immutable_voice_intents,
-        invocation_claim=invocation_claim,
-    )
+    stage_options = {
+        "delivery_context": persisted_context,
+        "character_paths": character_paths,
+        "character_preconditions": characters,
+        "npc_voice_intents": immutable_voice_intents,
+        "invocation_claim": invocation_claim,
+    }
+    focus = (dict(world_focus, encounterBefore=encounter, encounterAfter=_preview_encounter)
+             if world_focus and world_focus["casts"] else None)
+    try:
+        stage_events(encounter_path, pending["turnId"], events, roll_consumption=roll_consumption,
+                     character_postconditions=_preview_characters, **stage_options,
+                     **({"world_focus": focus} if focus else {}))
+    except WorldFocusProofChanged:
+        # The stage still belongs to the same claim. Use its persisted rolls
+        # and accepted batch with the ordinary resolver when proof is lost.
+        rolls = _fresh_rolls(encounter)
+        try:
+            events, _, _preview_characters = resolve_claimed_window(
+                encounter, characters, pending, batch, rolls, **window_options,
+            )
+        except CombatIntentError as exc:
+            raise CombatPreconditionChanged("Combat mechanics changed while intent was resolving") from exc
+        stage_events(encounter_path, pending["turnId"], events, roll_consumption=rolls.consumption(),
+                     character_postconditions=_preview_characters, **stage_options)
     committed, committed_characters = apply_staged_turn(
         encounter_path,
         character_paths,

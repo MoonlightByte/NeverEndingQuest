@@ -171,6 +171,7 @@ from core.managers.combat_state import (
     stated_incapacitation,
     stated_only,
     turn_awaits_recovery,
+    world_focus_pending,
     valid_pending_delivery,
 )
 from core.combat.down_scene import (
@@ -3225,6 +3226,9 @@ def sync_active_encounter():
             error(f"FAILURE: Failed to load encounter file: {encounter_file}", category="file_operations")
             return {}
             
+        # A partially written turn owns its projections until its receipt.
+        if world_focus_pending(encounter_data):
+            return
         # Track if any changes were made
         changes_made = False
             
@@ -5266,6 +5270,7 @@ This is narration only. Do not advance the round or apply any combat action."""
            and (encounter_data.get("combatState") or {}).get(
                "pendingDelivery"
            ) is None
+           and not world_focus_pending(encounter_data)
            and all_party_resolved(encounter_data)
        ):
            state = encounter_data.get("combatState") or {}

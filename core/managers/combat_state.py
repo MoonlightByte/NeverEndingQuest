@@ -535,6 +535,11 @@ def turn_awaits_recovery(encounter):
     )
 
 
+def world_focus_pending(encounter):
+    pending = (encounter.get("combatState") or {}).get("pendingTurn")
+    return turn_awaits_recovery(encounter) and pending.get("worldFocus") is not None
+
+
 def abandon_unstaged_turn(state):
     """At completion, drop a claimed turn that has nothing to resolve (#1908).
 
