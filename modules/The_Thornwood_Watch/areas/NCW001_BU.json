@@ -178,7 +178,7 @@
         "Claw marks show desperate attempts by wildlife to escape Malarok's spreading influence",
         "Thane's cache shows a ranger came this way and camped beyond the grove"
       ],
-      "dmInstructions": "This serves as the entry point to Malarok's corrupted domain. The cave fisher represents the first serious supernatural threat twisted by the sorcerer's magic. Use the corruption effects to foreshadow Malarok's power and the Voidstone's influence. The deeper passage is guarded by two shadow-corrupted wolves; the cage answers the captives' fate. Ranger Marcus does not come north: if he is still with the party here, he turns back for his post at the Command Post and leaves the party (updatePartyNPCs remove).",
+      "dmInstructions": "This serves as the entry point to Malarok's corrupted domain. The cave fisher represents the first serious supernatural threat twisted by the sorcerer's magic. Use the corruption effects to foreshadow Malarok's power and the Voidstone's influence. The deeper passage is guarded by two shadow-corrupted wolves; the cage answers the captives' fate. Marcus does not continue farther north with the party. If he is still on the roster as a temporary helper, have him turn back for his post and use updatePartyNPCs remove with his occupantId on a turn without travel.",
       "doors": [],
       "traps": [
         {
@@ -317,7 +317,7 @@
         "Ancient druidic wards still function partially, suggesting a way to cleanse or contain the corruption",
         "Sylara's corruption is spreading to other nature spirits throughout the region"
       ],
-      "dmInstructions": "Sylara is the key NPC for this area. Her internal struggle between corruption and her true nature should drive the encounter. If the party can help her resist the corruption (through roleplay, magic, or completing her requests), she becomes a valuable ally. If they attack or fail to connect with her, she becomes a tragic boss fight. Sylara's request is the rite: she weeps the tears when reached (Persuasion DC 16), and the heartwood must be found. A cleansed grove frees her and she aids the party. The grove rite cleanses the grove, not the Voidstone, though the heartwood and the tears are also pure offerings there.",
+      "dmInstructions": "Sylara is the key NPC for this area. Her internal struggle between corruption and her true nature should drive the encounter. If the party can help her resist the corruption (through roleplay, magic, or completing her requests), she becomes a valuable ally. If they attack or fail to connect with her, she becomes a tragic boss fight. The Awakened Shrub attacks when the grove itself is disturbed. The Corrupted Wolves come to Sylara's defense only if she turns on the party in the scene. Sylara's request is the rite: she weeps the tears when reached (Persuasion DC 16), and the heartwood must be found. A cleansed grove frees her and she aids the party. The grove rite cleanses the grove, not the Voidstone, though the heartwood and the tears are also pure offerings there.",
       "doors": [],
       "traps": [
         {
