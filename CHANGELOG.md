@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Loading a save with an unusable companion sheet or a world file the engine rejects now stops before changing your game (#2178).
 - The module creator can now mark people whose duties keep them from joining the party, so they stay at their post (#2148).
 
 ## [1.2.14] - 2026-12-02

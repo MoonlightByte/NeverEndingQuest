@@ -61,21 +61,23 @@ set_script_name(__name__)
 # and maintainable while supporting seamless legacy migration.
 # ============================================================================
 
-def character_sheet_path(character_name):
+def character_sheet_path(character_name, *, root="", files=None):
     """characters/<stem>.json; a pre-#894 sheet at characters/.json keeps its file.
 
     The one sheet-path rule; it needs no active module, so the relationship store
     can resolve a legacy memory file to a companion's identity seed (#1346)."""
     from updates.update_character_info import normalize_character_name
+    exists = files.exists if files is not None else os.path.exists
+    open_file = files.open if files is not None else open
     stem = normalize_character_name(character_name)
-    path = f"characters/{stem}.json"
-    if stem.isascii() or os.path.exists(path):
+    path = os.path.join(root, f"characters/{stem}.json")
+    if stem.isascii() or exists(path):
         return path
-    legacy = "characters/.json"
-    if not os.path.exists(legacy):
+    legacy = os.path.join(root, "characters/.json")
+    if not exists(legacy):
         return path
     try:
-        with open(legacy, "r", encoding="utf-8") as handle:
+        with open_file(legacy, "r", encoding="utf-8") as handle:
             legacy_name = json.load(handle).get("name")
     except (OSError, ValueError, AttributeError):
         return legacy  # never fork an existing sheet on a failed read

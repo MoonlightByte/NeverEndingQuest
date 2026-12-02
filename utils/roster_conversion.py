@@ -164,7 +164,7 @@ def installed_modules(root):
     return out
 
 
-def world_modules(root, notes=None):
+def world_modules(root, notes=None, *, require_readable=False):
     """The installed modules whose place ids are final, for the engine world
     (LIVE_STATE.md: seed a module only once its place ids are final): those
     the world registry has integrated, by the rule detect_new_modules uses
@@ -180,7 +180,11 @@ def world_modules(root, notes=None):
         modules = registry.get("modules") if isinstance(registry, dict) else None
         if not isinstance(modules, dict):
             raise ValueError("no modules table")
+        if require_readable and not isinstance(registry.get("areas", {}), dict):
+            raise ValueError("areas table is not an object")
     except (OSError, ValueError) as exc:
+        if require_readable:
+            raise
         if notes is not None:
             notes.append(("registry", "world_registry.json unreadable (%s); every installed "
                                       "module is declared" % exc))
@@ -437,7 +441,7 @@ def declared_routes(module_dir, notes=None):
     return reverse
 
 
-def declared_beings(game, module, notes, *, posted_homes=None):
+def declared_beings(game, module, notes, *, posted_homes=None, require_readable=False):
     """What the module's declaration says about its people: ({(home, name):
     aliases}, {(place, name)} for the same being's other appearances,
     {(place, name, index): attitude} for the declared dispositions). No file
@@ -461,6 +465,8 @@ def declared_beings(game, module, notes, *, posted_homes=None):
         else:
             data = load(path)
     except (OSError, ValueError) as exc:
+        if require_readable:
+            raise
         notes.append(("declaration", "%s: %s unreadable (%s); derived as before" % (module, DECLARATION, exc)))
         return homes, elsewhere, words
     if not isinstance(data, dict) or data.get("format") != "neq-module-declaration" or data.get("version") != 1:
@@ -553,7 +559,7 @@ def declaration_recruitment_blocks(data, module, *, require_home=True):
     return out
 
 
-def seeds(game, notes, *, posts=None):
+def seeds(game, notes, *, posts=None, require_readable=False):
     """Every authored monster and NPC of the masters, in file order, with
     IDs occ:<Module>/<LocationId>/<slug>, -2, -3 for repeats at one place.
     A being the module declares as one figure across places is one person at
@@ -563,7 +569,9 @@ def seeds(game, notes, *, posts=None):
     out = []
     for m in game.modules:
         posted_homes = set() if posts is not None else None
-        homes, elsewhere, words = declared_beings(game, m, notes, posted_homes=posted_homes)
+        homes, elsewhere, words = declared_beings(
+            game, m, notes, posted_homes=posted_homes, require_readable=require_readable,
+        )
         for loc_id, (_, loc) in game.masters[m].items():
             used = collections.Counter()
             index = collections.Counter()
@@ -1026,7 +1034,7 @@ def npc_decision(game, s, fights, played, persons, played_lists, claimed):
 
 # Output -------------------------------------------------------------------
 
-def world_source(game, seed_list, held=None, notes=None, joins=()):
+def world_source(game, seed_list, held=None, notes=None, joins=(), *, quiet=False):
     """Every place of the modules, masters first, then any place only the
     played files have; and the map with the party (utils/travel_map.py).
     `held` is the document's party and character places, when there is a
@@ -1049,7 +1057,7 @@ def world_source(game, seed_list, held=None, notes=None, joins=()):
     # document and keeps its own clock after (core/nql/game_clock.py).
     from core.nql import game_clock
     lines = ["rules { transfer unequips; wear any; }",
-             'clock "second" at %d;' % game_clock.declared_tick(game.tracker)]
+             'clock "second" at %d;' % game_clock.declared_tick(game.tracker, quiet=quiet)]
     lines += ["location %s named %s;" % (q(p), q(n)) for p, n in places]
     lines.append("character %s named %s at %s { }" % (q(ACTOR), q("Roster conversion"), q(here or places[0][0])))
     lines += [s.declaration() for s in seed_list]

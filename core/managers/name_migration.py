@@ -35,11 +35,11 @@ class NameMigrationError(RuntimeError):
     pass
 
 
-def _load(path):
+def _load(path, *, open_file=None):
     """The document as stored, or None. A plain load: safe_json_load also
     rewrites typography, and only name fields may change here."""
     try:
-        with open(path, encoding="utf-8") as handle:
+        with (open_file or open)(path, encoding="utf-8") as handle:
             return json.load(handle)
     except (OSError, ValueError):
         return None
@@ -58,8 +58,11 @@ def _key_proper(key):
     return proper.replace(" ", "_") if proper else None
 
 
-def _roster_renames(party):
-    from updates.update_character_info import find_character_file_fuzzy
+def _roster_renames(party, *, find_sheet=None, report=warning):
+    if find_sheet is None:
+        from updates.update_character_info import find_character_file_fuzzy
+
+        find_sheet = find_character_file_fuzzy
 
     renames = []
     roster = party.get("partyNPCs") or []
@@ -72,13 +75,13 @@ def _roster_renames(party):
         if not new:
             continue
         if new.casefold() in taken:
-            warning(f"NAME_MIGRATION: party NPC {old!r} kept: {new!r} is already in the party",
+            report(f"NAME_MIGRATION: party NPC {old!r} kept: {new!r} is already in the party",
                     category="character_updates")
-        elif find_character_file_fuzzy(old):
-            warning(f"NAME_MIGRATION: party NPC {old!r} kept: it has its own sheet",
+        elif find_sheet(old):
+            report(f"NAME_MIGRATION: party NPC {old!r} kept: it has its own sheet",
                     category="character_updates")
-        elif not find_character_file_fuzzy(new):
-            warning(f"NAME_MIGRATION: party NPC {old!r} kept: no sheet named {new!r}",
+        elif not find_sheet(new):
+            report(f"NAME_MIGRATION: party NPC {old!r} kept: no sheet named {new!r}",
                     category="character_updates")
         else:
             renames.append(("party_tracker.json", f"partyNPCs[{index}]", old, new))

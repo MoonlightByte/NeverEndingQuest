@@ -65,12 +65,13 @@ def tracker_seconds(tracker: Any) -> Optional[int]:
         return None
 
 
-def declared_tick(tracker: Any) -> int:
+def declared_tick(tracker: Any, *, quiet=False) -> int:
     """The tick a live-state world declares: the tracker's time, else START."""
     seconds = tracker_seconds(tracker)
     if seconds is None:
-        warning("CLOCK: the tracker's time is unreadable; the world declares the new-game start",
-                category="location_transitions")
+        if not quiet:
+            warning("CLOCK: the tracker's time is unreadable; the world declares the new-game start",
+                    category="location_transitions")
         return calendar.scalar_from_calendar(START)
     return seconds
 

@@ -203,13 +203,14 @@ def unicode_name_stem(name):
     return stem if any(ch.isalnum() for ch in stem) else ""
 
 
-def safe_json_load(filepath: str) -> Any:
+def safe_json_load(filepath: str, *, open_file=None, quiet=False) -> Any:
     """
     Load JSON file with proper encoding and error handling.
     Returns None if file doesn't exist.
     """
+    open_file = open_file or open
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
+        with open_file(filepath, 'r', encoding='utf-8') as f:
             data = json.load(f)
             # Sanitize the loaded data
             return sanitize_dict(data)
@@ -217,11 +218,12 @@ def safe_json_load(filepath: str) -> Any:
         return None
     except UnicodeDecodeError:
         # Try with different encoding if UTF-8 fails
-        with open(filepath, 'r', encoding='utf-8', errors='replace') as f:
+        with open_file(filepath, 'r', encoding='utf-8', errors='replace') as f:
             data = json.load(f)
             return sanitize_dict(data)
     except Exception as e:
-        print(f"Error loading JSON from {filepath}: {e}")
+        if not quiet:
+            print(f"Error loading JSON from {filepath}: {e}")
         raise
 
 

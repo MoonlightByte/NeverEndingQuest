@@ -219,14 +219,15 @@ def name_refusal(character_name, status_words=True):
 def _is_backup_sheet_file(filename):
     return filename.endswith(".bak") or filename.endswith("_BU.json") or "backup" in filename
 
-def _legacy_sheet_id(sheet):
+def _legacy_sheet_id(sheet, root="", *, exists=None):
     """The file id of a sheet saved before #894 as characters/.json: its name's
     stem, which ModulePathManager maps back to that file; None when it would
     not (#1082)."""
+    exists = exists or os.path.exists
     name = sheet.get("name") if isinstance(sheet, dict) else None
     stem = normalize_character_name(name) if isinstance(name, str) else ""
     if (not stem or stem.isascii() or normalize_character_name(stem) != stem
-            or os.path.exists(os.path.join("characters", f"{stem}.json"))):
+            or exists(os.path.join(root, "characters", f"{stem}.json"))):
         return None
     return stem
 
@@ -254,30 +255,31 @@ def _read_sheet_waiting(path, wait):
         wait()
 
 
-def _sheet_candidates(wait, *, strict=False):
+def _sheet_candidates(wait, *, strict=False, root=""):
     """The sheet files a name lookup reads. Without ``wait``, glob plus the
     legacy characters/.json, as since #1082; with ``wait``, the same names
     through scandir_names, so a busy listing waits instead of listing nothing."""
     import glob
 
+    directory = os.path.join(root, "characters")
     if wait is None and not strict:
-        char_files = glob.glob(os.path.join("characters", "*.json"))
+        char_files = glob.glob(os.path.join(directory, "*.json"))
     else:
         from utils.transient_filesystem import scandir_names
 
         def unavailable():
             raise OSError("Character sheet directory is busy")
 
-        names, complete = scandir_names("characters", wait or unavailable, pattern="*.json")
+        names, complete = scandir_names(directory, wait or unavailable, pattern="*.json")
         if strict and not complete:
             try:
-                os.stat("characters")
+                os.stat(directory)
             except FileNotFoundError:
                 return []
             raise OSError("Character sheet directory could not be read")
-        char_files = [os.path.join("characters", name) for name in names]
+        char_files = [os.path.join(directory, name) for name in names]
     # glob never matches a dotfile; a sheet saved before #894 is characters/.json (#1082)
-    legacy = os.path.join("characters", ".json")
+    legacy = os.path.join(directory, ".json")
     if (os.path.lexists if strict else os.path.isfile)(legacy):
         char_files.append(legacy)
     return char_files
@@ -289,7 +291,8 @@ def numbered_sheet_base(character_name):
     return duplicate.group(1) if duplicate else None
 
 
-def find_character_file_fuzzy(character_name, *, wait=None, strict_path=False, file_id=None):
+def find_character_file_fuzzy(character_name, *, wait=None, strict_path=False, file_id=None,
+                              root="", files=None):
     """Find the character file for a name, exactly (#855, family 2 Part B).
 
     The name is kept for its callers; it no longer matches loosely. In order:
@@ -315,20 +318,40 @@ def find_character_file_fuzzy(character_name, *, wait=None, strict_path=False, f
     Returns:
         str: The matched filename (without .json extension) or None if no match found
     """
-    if not isinstance(character_name, str) or not character_name.strip():
-        return None
+    matched, _, _ = find_character_binding(
+        character_name, wait=wait, strict_path=strict_path, file_id=file_id, root=root, files=files,
+    )
+    return matched
 
-    def key(name):
-        return " ".join(str(name or "").replace("_", " ").lower().split())
+
+def _character_name_key(name):
+    return " ".join(str(name or "").replace("_", " ").lower().split())
+
+
+def character_sheet_matches_name(sheet, name):
+    return (isinstance(sheet, dict) and isinstance(sheet.get("name"), str)
+            and _character_name_key(sheet["name"]) == _character_name_key(name))
+
+
+def find_character_binding(character_name, *, wait=None, strict_path=False, file_id=None,
+                           root="", files=None):
+    """Return the bound file ID (or strict path), bound name, and whether candidates exist."""
+    if not isinstance(character_name, str) or not character_name.strip():
+        return None, None, False
+
+    exists = files.exists if files is not None else os.path.exists
+    open_file = files.open if files is not None else open
 
     def resolve(name):
         normalized_name = normalize_character_name(name)
-        if not strict_path and normalized_name and os.path.exists(os.path.join("characters", f"{normalized_name}.json")):
-            return normalized_name
+        if not strict_path and normalized_name and exists(
+            os.path.join(root, "characters", f"{normalized_name}.json")
+        ):
+            return normalized_name, True
         exact_ids = {normalized_name, normalize_character_name(file_id or name)} if strict_path else ()
-        wanted = key(name)
         matches = []
-        char_files = _sheet_candidates(wait, strict=strict_path)
+        char_files = (files.character_paths(root) if files is not None
+                      else _sheet_candidates(wait, strict=strict_path, root=root))
         is_backup = is_character_backup_file if strict_path else _is_backup_sheet_file
         for char_file in sorted(char_files):
             filename = os.path.basename(char_file)
@@ -336,7 +359,7 @@ def find_character_file_fuzzy(character_name, *, wait=None, strict_path=False, f
                 continue
             try:
                 if wait is None:
-                    with open(char_file, "rb") as f:
+                    with open_file(char_file, "rb") as f:
                         raw = f.read()
                 else:
                     raw = _read_sheet_waiting(char_file, wait)
@@ -352,30 +375,57 @@ def find_character_file_fuzzy(character_name, *, wait=None, strict_path=False, f
             except Exception as e:
                 if strict_path or (wait is not None and isinstance(e, _lookup_stops())):
                     raise
-                warning(f"CHARACTER_LOOKUP: skipped unreadable sheet {char_file} ({type(e).__name__})", category="character_updates")
+                if files is not None and not isinstance(e, (FileNotFoundError, json.JSONDecodeError)):
+                    raise
+                if files is None:
+                    warning(f"CHARACTER_LOOKUP: skipped unreadable sheet {char_file} ({type(e).__name__})", category="character_updates")
                 continue
             if strict_path and not isinstance(sheet, dict):
                 raise ValueError("Character sheet is not an object")
             stem = os.path.splitext(filename)[0]
             if ((strict_path and stem in exact_ids)
-                    or (isinstance(sheet, dict) and isinstance(sheet.get("name"), str) and key(sheet["name"]) == wanted)):
+                    or character_sheet_matches_name(sheet, name)):
                 if strict_path:
                     matches.append(char_file)
                 elif filename == ".json":
-                    legacy_id = _legacy_sheet_id(sheet)
+                    legacy_id = _legacy_sheet_id(sheet, root, exists=exists)
                     if legacy_id:
                         matches.append(legacy_id)
                 else:
                     matches.append(stem)
         if strict_path and len(matches) > 1:
             raise ValueError("More than one character sheet matches")
-        return matches[0] if len(matches) == 1 else None
+        return (matches[0] if len(matches) == 1 else None), bool(matches)
 
-    found = resolve(character_name)
-    if found or strict_path:
-        return found
-    base = numbered_sheet_base(character_name)
-    return resolve(base) if base is not None else None
+    found, has_candidates = resolve(character_name)
+    if found:
+        return found, character_name, True
+    if not strict_path:
+        base = numbered_sheet_base(character_name)
+        if base is not None:
+            found, base_has_candidates = resolve(base)
+            if found:
+                return found, base, True
+            has_candidates = has_candidates or base_has_candidates
+    return None, None, has_candidates
+
+
+def ordinary_sheet_bound(name, files, *, allow_missing):
+    """Check the name-based combat binding against a read-only file source."""
+    from utils.module_path_manager import character_sheet_path
+
+    matched, bound_name, has_candidates = find_character_binding(name, files=files)
+    if matched is None:
+        return allow_missing and not has_candidates
+    path = character_sheet_path(matched, files=files)
+    try:
+        sheet = safe_json_load(path, open_file=files.open, quiet=True)
+    except json.JSONDecodeError:
+        # The normal combat reader cannot use a sheet with broken JSON.
+        return False
+    base = numbered_sheet_base(bound_name)
+    return (character_sheet_matches_name(sheet, bound_name)
+            or base is not None and character_sheet_matches_name(sheet, base))
 
 def resolve_npc_sheet_id(npc_name, encounter=None, creature=None):
     """The file id of an encounter NPC's sheet (#855, family 2 Part B).
