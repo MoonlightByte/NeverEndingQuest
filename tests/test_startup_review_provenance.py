@@ -1292,6 +1292,25 @@ def test_the_engine_author_offers_only_the_scope_options():
     assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "880a2cc1bce3"
 
 
+@pytest.mark.parametrize("decision, items, digest", [
+    ("continue_interview", ("arcane-focus-staff",),
+     "f645182086a3a95adfb7300debda6b958aed87ef3422fb1835ba73a03c01ac61"),
+    ("finalize_character", ("arcane-focus-staff",),
+     "26466e073b1ac2a9f41bb4b2c75ec53e59f97b829b5c0a7bb55dedc2d9e6c73e"),
+    ("continue_interview", ("holy-symbol-emblem", "holy-symbol-amulet"),
+     "83edd8212eb99b5d5123ae1f34ee5dc7bd8208c6e9da842b692189408ecd6fb9"),
+    ("finalize_character", ("holy-symbol-emblem", "holy-symbol-amulet"),
+     "3fc3f79a02d06fe2b71228198c2d925972cf35b083faaa27dc9ccf81cbe63ef2"),
+])
+def test_carried_equipped_guide_instruction_bytes(wizard, decision, items, digest):
+    import hashlib
+
+    message = wizard._carried_equipped_item(["itemdef:srd/" + item for item in items], decision)
+    record = json.loads(message["content"])
+    assert message["role"] == "system" and record["task_purpose"] == "startup_equipped_carried"
+    assert hashlib.sha256(record["instruction"].encode("utf-8")).hexdigest() == digest
+
+
 def test_the_engine_author_asks_one_choice_per_turn_for_a_new_player():
     # D-ALLCLASS-6 P2 (dplay-AC-difficult turn 9): four long lists in one turn; the new player gave up the character.
     from utils.startup_prompt_builder import build_character_creation_system_prompt
