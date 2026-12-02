@@ -18,6 +18,7 @@ code-issued roll phase.
 
 from contextlib import contextmanager
 from copy import deepcopy
+import json
 import logging
 import os
 import re
@@ -55,7 +56,7 @@ from core.managers.combat_state import (
     normalize_status,
     resolve_creature_controller,
 )
-from utils.encoding_utils import safe_json_load
+from utils.encoding_utils import safe_json_load, sanitize_dict, sanitize_text
 from utils.file_operations import safe_write_json
 from utils.path_transaction_lock import path_transaction_lock
 from utils.state_transaction import (
@@ -558,7 +559,7 @@ def _initial_intent_dependencies(encounter, actor_ids):
     return dependencies
 
 
-def _freeze_typed_resolution(encounter, pending, events, value_preconditions, focus_dependencies=None):
+def _freeze_typed_resolution(encounter, pending, events, value_preconditions, scored_dependencies=None):
     """Persist the accepted intent/roll/dependency/atom image exactly once."""
     event = events[0] if events else {}
     intent = event.get("intent") or {}
@@ -574,14 +575,12 @@ def _freeze_typed_resolution(encounter, pending, events, value_preconditions, fo
         if target_id and str(target_id) not in target_ids:
             target_ids.append(str(target_id))
     dependencies = list(pending.get("intentDependencies") or [])
-    if focus_dependencies is not None:
-        dependencies.extend(focus_dependencies)
-    elif outcome.get("targetAC") is not None and target_ids:
-        dependencies.append({
-            "recordRef": "encounter:%s" % encounter.get("encounterId"),
-            "fieldPath": "creatures.%s.armorClass" % target_ids[0],
-            "value": outcome.get("targetAC"),
-        })
+    if scored_dependencies is not None:
+        dependencies.extend(scored_dependencies)
+    elif outcome.get("targetAC") is not None:
+        scored_target = _scored_outcome_target_id(outcome)
+        if scored_target is not None:
+            dependencies.append(_ac_dependency(encounter, scored_target, outcome["targetAC"]))
     for record in value_preconditions or []:
         dependencies.append({
             "recordRef": str(record.get("recordRef")),
@@ -666,9 +665,122 @@ def _freeze_typed_resolution(encounter, pending, events, value_preconditions, fo
         invocation["status"] = "accepted"
 
 
-def _typed_dependency_conflicts(encounter, characters, pending, events):
+def _scored_outcome_target_id(outcome):
+    """Get the resolved target of an AC score, including a miss."""
+    targets = outcome.get("targets")
+    if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict):
+        return None
+    target_id = targets[0].get("combatantId")
+    return target_id if isinstance(target_id, str) and target_id.strip() else None
+
+
+def _scored_target_acs(events, include_bonus=True):
+    for event in events:
+        actions = (event, event.get("bonusAction") or {}) if include_bonus else (event,)
+        for action in actions:
+            outcome = action.get("outcome") or {}
+            if outcome.get("targetAC") is not None:
+                yield _scored_outcome_target_id(outcome), outcome["targetAC"]
+
+
+def _read_combat_record(path):
+    try:
+        with open(path, encoding="utf-8") as source:
+            record = json.load(source)
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _target_records(encounter, characters, target_id):
+    if target_id is None:
+        return None
+    targets = [creature for creature in (encounter or {}).get("creatures", []) or []
+               if isinstance(creature, dict) and sanitize_text(creature.get("combatantId")) == target_id]
+    if len(targets) != 1:
+        return None
+    target = targets[0]
+    sheet = None
+    if target.get("type") in ("player", "npc"):
+        sheet = characters.get(sanitize_text(target.get("name")))
+        if not isinstance(sheet, dict):
+            return None
+    return {"encounter": target, "character": sheet}
+
+
+def _scored_target_ac(records):
+    """Use the resolver's AC read only with a proved numeric source."""
+    from core.combat.resolver import _combatant_ac
+
+    if records is None:
+        return None
+    target, sheet = records["encounter"], records["character"]
+    if sheet is not None:
+        base_ac = sheet.get("armorClass")
+    else:
+        base = target.get("effectBaseStats") or {}
+        base_ac = base.get("armorClass", target.get("armorClass"))
+    if type(base_ac) not in (int, float):
+        return None
+    characters = {target.get("name"): sheet} if sheet is not None else {}
+    return _combatant_ac(None, characters, target)
+
+
+def _same_typed_value(before, current):
+    """Preserve field types as well as values (for example, int versus bool)."""
+    if type(before) is not type(current):
+        return False
+    if isinstance(before, dict):
+        return before.keys() == current.keys() and all(
+            _same_typed_value(value, current[key]) for key, value in before.items()
+        )
+    if isinstance(before, list):
+        return len(before) == len(current) and all(
+            _same_typed_value(left, right) for left, right in zip(before, current)
+        )
+    return before == current
+
+
+def capture_target_records(encounter_path, encounter, characters, character_paths):
+    """Copy durable target records before walking, and bind them to the scoring input."""
+    if character_paths is None or combat_provenance(encounter) != "typed":
+        return None
+    durable_encounter = _read_combat_record(encounter_path)
+    durable_characters = {name: _read_combat_record(path) for name, path in character_paths.items()}
+    captured = {}
+    for creature in encounter.get("creatures", []):
+        target_id = creature.get("combatantId")
+        source = _target_records(encounter, characters, target_id)
+        durable = _target_records(durable_encounter, durable_characters, target_id)
+        if durable is not None and _same_typed_value(sanitize_dict(durable), source):
+            captured[target_id] = deepcopy(durable)
+    return captured
+
+
+def scored_target_ac_baselines(captured, events):
+    """Select the pre-walk baselines for the targets actually scored."""
+    if captured is None:
+        return None
+    baselines = {}
+    for target_id in dict.fromkeys(target_id for target_id, _ac in _scored_target_acs(events)):
+        records = captured.get(target_id)
+        ac = _scored_target_ac(sanitize_dict(records))
+        baselines[target_id] = {"effectiveAC": ac, "records": records} if ac is not None else None
+    return baselines
+
+
+def _ac_dependency(encounter, target_id, value):
+    return {
+        "recordRef": "encounter:%s" % encounter.get("encounterId"),
+        "fieldPath": "creatures.%s.armorClass" % target_id if target_id else "creatures.armorClass",
+        "value": value,
+    }
+
+
+def _typed_dependency_conflicts(encounter, characters, pending, events, target_ac_baselines=None,
+                                durable_records=None, *, check_resources=True):
     """Compare represented mechanics inputs without relying on revision bumps."""
-    from core.combat.resolver import _combatant_ac, _resource_snapshot
+    from core.combat.resolver import _resource_snapshot
 
     state = ensure_combat_state(encounter)
     conflicts = []
@@ -685,20 +797,35 @@ def _typed_dependency_conflicts(encounter, characters, pending, events):
                     "beforeValue": deepcopy(dependency.get("value")),
                     "currentValue": current,
                 })
-    for event in events or []:
-        outcome = event.get("outcome") or {}
-        intent = event.get("intent") or {}
-        target_id = intent.get("targetId")
-        if target_id and outcome.get("targetAC") is not None:
-            target = combatant_by_id(encounter, target_id)
-            current_ac = _combatant_ac(encounter, characters, target)
-            if current_ac != outcome.get("targetAC"):
-                conflicts.append({
-                    "recordRef": "encounter:%s" % encounter.get("encounterId"),
-                    "fieldPath": "creatures.%s.armorClass" % target_id,
-                    "beforeValue": outcome.get("targetAC"),
-                    "currentValue": current_ac,
-                })
+    # Direct callers without scoring inputs retain the old primary-event check.
+    scored_targets = _scored_target_acs(events or [], include_bonus=target_ac_baselines is not None)
+    if target_ac_baselines is not None:
+        # The event AC may reflect an earlier write inside the scoring walk.
+        scored_targets = ((target_id, None)
+                          for target_id in dict.fromkeys(target_id for target_id, _ac in scored_targets))
+    for target_id, before_ac in scored_targets:
+        current = _target_records(encounter, characters, target_id)
+        current_ac = _scored_target_ac(current)
+        if target_ac_baselines is None:
+            if current_ac == before_ac:
+                continue
+        else:
+            before = target_ac_baselines.get(target_id)
+            durable = _target_records(*durable_records, target_id)
+            if (before is not None and current_ac is not None
+                    and _same_typed_value(before["records"], durable)):
+                continue
+            before_ac = before["effectiveAC"] if before is not None else None
+        dependency = _ac_dependency(encounter, target_id, before_ac)
+        if before_ac is not None and before_ac == current_ac:
+            dependency["fieldPath"] = "creatures.%s" % target_id
+        conflicts.append({
+            "recordRef": dependency["recordRef"],
+            "fieldPath": dependency["fieldPath"],
+            "beforeValue": before_ac,
+            "currentValue": current_ac,
+        })
+    for event in (events or []) if check_resources else []:
         for resource in event.get("resources") or []:
             if not isinstance(resource, dict):
                 continue
@@ -1161,6 +1288,25 @@ def write_pending_stats(
         return encounter
 
 
+def _keep_code_weapon_damage(exchanges, record):
+    """Retain the identity of a completed plain swing on its own answer."""
+    if (not isinstance(record, dict) or record.get("ready") is not True
+            or record.get("phase") != "damage" or record.get("spell") is not None
+            or record.get("bonusAttack") or record.get("damageRiders")
+            or (record.get("sources") or {}).get("damage") != "game"
+            or not isinstance(record.get("abilityRow"), dict)
+            or len(exchanges) < 2):
+        return
+    ask, answer = exchanges[-2:]
+    if (not isinstance(ask, dict) or not isinstance(answer, dict)
+            or ask.get("withdrawn", False) is not False or answer.get("withdrawn", False) is not False
+            or ask.get("requestedPhase") != "damage" or answer.get("rolledBy") != "game"
+            or answer.get("rolledFaces") != [(record.get("faces") or {}).get("damageFaces")]):
+        return
+    answer["codeWeaponDamage"] = {key: deepcopy(record.get(key))
+                                  for key in ("actorId", "targetId", "abilityRow", "rowAtOpen", "critical")}
+
+
 def write_weapon_attack(
     encounter_path,
     turn_id,
@@ -1173,6 +1319,7 @@ def write_weapon_attack(
     requested_phase=None,
     rolled_faces=None,
     withdraw=False,
+    keep_damage_receipt=False,
 ):
     """Item 3: persist the code-issued roll phase, pendingTurn.weaponAttack.
 
@@ -1185,7 +1332,8 @@ def write_weapon_attack(
     the faces per term); the answer text may then be empty. ``withdraw``
     (with ``record`` None, #1118 r4) marks every exchange so far as the
     player's withdrawn action: the swing did not happen, and T096 rules only
-    the lines after it.
+    the lines after it. A completed swing that falls back can retain its
+    typed damage receipt beside the stored game roll for #1606.
     """
     with path_transaction_lock(
         encounter_path,
@@ -1204,6 +1352,8 @@ def write_weapon_attack(
         exchanges = pending.get("playerExchanges")
         if not isinstance(exchanges, list) or not exchanges:
             exchanges = [{"playerInput": ""}]
+        if record is None and keep_damage_receipt and not withdraw:
+            _keep_code_weapon_damage(exchanges, pending.get("weaponAttack"))
         exchanges = [item for item in exchanges if isinstance(item, dict)]
         if answer is not None and rolled_faces is not None:
             exchanges.append({"playerInput": _player_text(answer), "rolledBy": "game",
@@ -1247,19 +1397,19 @@ def _scoring_basis(encounter):
 
 def _focus_dependencies(encounter, characters, events):
     """Use original values even for reads following an earlier event's write."""
-    from core.combat.resolver import _combatant_ac, _resource_snapshot
+    from core.combat.resolver import _resource_snapshot
 
     values = {}
     for event in events:
         for action in (event, event.get("bonusAction") or {}):
-            intent = action.get("intent") or action
-            target = combatant_by_id(encounter, intent.get("targetId"))
-            if (action.get("outcome") or {}).get("targetAC") is not None:
-                if not target or (target.get("type") in ("player", "npc") and target.get("name") not in characters
-                                  or target.get("type") not in ("player", "npc") and type(target.get("armorClass")) is not int):
+            outcome = action.get("outcome") or {}
+            if outcome.get("targetAC") is not None:
+                target_id = _scored_outcome_target_id(outcome)
+                ac = _scored_target_ac(_target_records(encounter, characters, target_id))
+                if ac is None:
                     raise WorldFocusProofChanged("A scored target lacks a durable AC baseline")
-                key = ("encounter:%s" % encounter["encounterId"], "creatures.%s.armorClass" % target["combatantId"])
-                values[key] = _combatant_ac(encounter, characters, target)
+                dependency = _ac_dependency(encounter, target_id, ac)
+                values[(dependency["recordRef"], dependency["fieldPath"])] = dependency["value"]
             for spend in action.get("resources") or []:
                 name, kind, resource = (spend[k] for k in ("owner", "kind", "name"))
                 key = ("character:%s" % name, "resource.%s.%s" % (kind, resource))
@@ -1316,6 +1466,7 @@ def stage_events(
     timeout_seconds=5.0,
     invocation_claim=None,
     world_focus=None,
+    target_ac_baselines=None,
 ):
     """Persist fully resolved events before applying any of their effects."""
     ordinary_paths = character_paths
@@ -1339,10 +1490,17 @@ def stage_events(
     with _invocation_commit_authority(invocation_claim), lease as acquired:
         if character_paths is None and acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
-        encounter = _load_object(encounter_path, "encounter")
+        durable_encounter = None
+        if target_ac_baselines is None:
+            encounter = _load_object(encounter_path, "encounter")
+        else:
+            durable_encounter = _read_combat_record(encounter_path)
+            if durable_encounter is None:
+                raise CombatPreconditionChanged("Combat mechanics changed while intent was resolving")
+            encounter = sanitize_dict(durable_encounter)
         fingerprints = None
         value_preconditions = None
-        focus_dependencies = None
+        scored_dependencies = None
         if world_focus is not None:
             if not world_concentration.recheck(encounter, ordinary_paths, world_focus["casts"]):
                 raise WorldFocusProofChanged("The old concentration group changed before staging")
@@ -1359,36 +1517,52 @@ def stage_events(
                     character_preconditions,
                     character_postconditions,
                 )
-            authoritative = {
-                name: _load_object(path, "character %s" % name)
-                for name, path in character_paths.items()
-            }
+            durable_records = None
+            if target_ac_baselines is None:
+                authoritative = {name: _load_object(path, "character %s" % name)
+                                 for name, path in character_paths.items()}
+            else:
+                durable_characters = {name: _read_combat_record(path) for name, path in character_paths.items()}
+                durable_records = (durable_encounter, durable_characters)
+                authoritative = {name: sanitize_dict(sheet) for name, sheet in durable_characters.items()
+                                 if sheet is not None}
             if value_preconditions is not None:
                 dependency_conflicts = _typed_dependency_conflicts(
                     encounter,
                     authoritative,
                     ensure_combat_state(encounter).get("pendingTurn") or {},
-                    [] if world_focus is not None else events,
+                    events if target_ac_baselines is not None or world_focus is None else [],
+                    target_ac_baselines=target_ac_baselines,
+                    durable_records=durable_records,
+                    check_resources=world_focus is None,
                 )
                 if world_focus is not None:
                     if (_scoring_basis(encounter) != _scoring_basis(world_focus["encounterBefore"])
-                            or any(authoritative[name] != character_preconditions[name] for name in character_paths)):
+                            or any(authoritative.get(name) != character_preconditions[name] for name in character_paths)):
                         dependency_conflicts.append({"recordRef": str(encounter_path), "fieldPath": "worldFocusBasis"})
-                    focus_dependencies = _focus_dependencies(encounter, character_preconditions, events)
+                    scored_dependencies = _focus_dependencies(encounter, character_preconditions, events)
                 if dependency_conflicts:
-                    pending = ensure_combat_state(encounter).get("pendingTurn")
+                    receipt_encounter = durable_encounter if durable_encounter is not None else encounter
+                    pending = (receipt_encounter.get("combatState") or {}).get("pendingTurn")
                     if isinstance(pending, dict) and pending.get("turnId") == turn_id:
                         pending["stage"] = "intent_pending"
                         pending["retryReason"] = "mechanics_dependency_changed"
                         pending["dependencyConflicts"] = dependency_conflicts
                         _write_object(
                             encounter_path,
-                            encounter,
+                            receipt_encounter,
                             "mechanics dependency reconsideration",
                         )
                     raise CombatPreconditionChanged(
                         "Combat mechanics changed while intent was resolving"
                     )
+                if world_focus is None and target_ac_baselines is not None:
+                    scored_dependencies = [
+                        _ac_dependency(encounter, target_id, baseline["effectiveAC"])
+                        for target_id, baseline in target_ac_baselines.items()
+                    ]
+            for name in character_paths.keys() - authoritative.keys():
+                raise CombatTransactionError("Could not load character %s" % name)
             stale_values = False
             if value_preconditions is not None:
                 conflicts, applied = _value_precondition_conflicts(
@@ -1431,7 +1605,7 @@ def stage_events(
                 pending,
                 events,
                 value_preconditions,
-                focus_dependencies,
+                scored_dependencies,
             )
         if world_focus is not None:
             pending["worldFocus"] = _freeze_focus(world_focus, character_paths, character_preconditions,
