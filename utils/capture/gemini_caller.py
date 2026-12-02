@@ -64,7 +64,21 @@ def gemini_configured():
     return _resolve_api_key() is not None
 
 
-def _get_client():
+def _get_client(*, single_attempt=False):
+    if single_attempt:
+        import httpx
+        from google import genai
+        from google.genai import types
+        from utils.provider_gateway import gateway
+
+        api_key = _resolve_api_key()
+        if not api_key:
+            raise RuntimeError("Gemini API key not configured")
+        return genai.Client(vertexai=False, api_key=api_key, http_options=types.HttpOptions(
+            base_url=gateway(), httpx_client=httpx.Client(follow_redirects=False),
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ))
+
     global _gemini_client
     if _gemini_client is None:
         with _client_lock:

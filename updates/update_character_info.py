@@ -283,6 +283,12 @@ def _sheet_candidates(wait, *, strict=False):
     return char_files
 
 
+def numbered_sheet_base(character_name):
+    """The unsuffixed sheet name a numbered encounter copy may resolve to."""
+    duplicate = re.match(r"^(.+)_([2-9]|[1-9][0-9]+)$", character_name.strip())
+    return duplicate.group(1) if duplicate else None
+
+
 def find_character_file_fuzzy(character_name, *, wait=None, strict_path=False, file_id=None):
     """Find the character file for a name, exactly (#855, family 2 Part B).
 
@@ -368,10 +374,8 @@ def find_character_file_fuzzy(character_name, *, wait=None, strict_path=False, f
     found = resolve(character_name)
     if found or strict_path:
         return found
-    duplicate = re.match(r"^(.+)_([2-9]|[1-9][0-9]+)$", character_name.strip())
-    if duplicate:
-        return resolve(duplicate.group(1))
-    return None
+    base = numbered_sheet_base(character_name)
+    return resolve(base) if base is not None else None
 
 def resolve_npc_sheet_id(npc_name, encounter=None, creature=None):
     """The file id of an encounter NPC's sheet (#855, family 2 Part B).

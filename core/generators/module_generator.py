@@ -20,6 +20,8 @@ Creates module JSON files with detailed content based on schema requirements.
 """
 
 import json
+from collections import Counter
+from pathlib import Path
 # ============================================================================
 # MODULE_GENERATOR.PY - CONTENT GENERATION LAYER - MODULES
 # ============================================================================
@@ -635,6 +637,433 @@ def validate_module_structure(module_name):
             issues.append(f"Could not open area file: {area_file}")
     
     return issues
+
+def _creator_roster(path):
+    """Index authored masters only, after checking the IDs cannot collapse."""
+    roster = {}
+    places = set()
+    for file in sorted((Path(path) / "areas").glob("*_BU.json")):
+        area = json.loads(file.read_bytes())
+        area_id = area["areaId"]
+        if not isinstance(area_id, str) or not area_id or area_id in roster:
+            raise ValueError("invalid or duplicate area ID")
+        roster[area_id] = area["locations"]
+        for location in area["locations"]:
+            location_id = location["locationId"]
+            if not isinstance(location_id, str) or not location_id or location_id in places:
+                raise ValueError("invalid or duplicate location ID")
+            places.add(location_id)
+    return roster
+
+
+def _project_creator_plot(plot):
+    """Keep authored story evidence and typed links, including side quests."""
+    def field_subset(value, keys):
+        return {key: value[key] for key in keys if key in value
+                and (type(value[key]) in {str, int}
+                     or isinstance(value[key], list) and all(isinstance(s, str) for s in value[key]))}
+
+    def entry(value):
+        result = field_subset(value, (
+            "id", "title", "description", "location", "nextPoints", "prerequisites", "involvedLocations",
+        ))
+        completion = value.get("completion")
+        if isinstance(completion, dict):
+            result["completion"] = field_subset(completion, ("version", "visited", "impact"))
+            if "resolved" in completion:
+                result["completion"]["resolved"] = [
+                    field_subset(row, ("locationId", "occupant")) for row in completion["resolved"]
+                ]
+        return result
+
+    result = field_subset(plot, ("plotTitle", "mainObjective"))
+    result["plotPoints"] = []
+    for point in plot["plotPoints"]:
+        projected = entry(point)
+        if "sideQuests" in point:
+            projected["sideQuests"] = [entry(quest) for quest in point["sideQuests"]]
+        result["plotPoints"].append(projected)
+    return result
+
+
+def _creator_answer(response, supplied_ids):
+    """Strict parsing local to this optional answer."""
+    choice = response.choices[0]
+    content = choice.message.content
+    if str(choice.finish_reason).lower() in {"refused", "safety", "content_filter", "blocked"}:
+        return (), "refused"
+    if str(choice.finish_reason).lower() != "stop":
+        return (), "non_success_finish"
+    if not isinstance(content, str) or not content.strip():
+        return (), "empty"
+    if len(content.encode("utf-8")) > 4096:
+        return (), "answer_too_large"
+    if content.lstrip().startswith("```"):
+        return (), "fenced_answer"
+
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise KeyError(key)
+            result[key] = value
+        return result
+
+    try:
+        value = json.loads(content, object_pairs_hook=unique_keys)
+    except KeyError:
+        return (), "duplicate_key"
+    except (ValueError, RecursionError):
+        return (), "invalid_json"
+    if not isinstance(value, dict) or set(value) != {"inServiceHomeIds"}:
+        return (), "invalid_shape"
+    ids = value["inServiceHomeIds"]
+    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        return (), "invalid_shape"
+    if len(ids) != len(set(ids)):
+        return (), "duplicate_id"
+    if any(item not in supplied_ids for item in ids):
+        return (), "unbound_id"
+    return tuple(ids), "selected" if ids else "no_selection"
+
+
+def _creator_sheet_stems(name):
+    """Potential filename and existing internal-name matches of a placed person."""
+    from updates.update_character_info import (
+        find_character_file_fuzzy, normalize_character_name, numbered_sheet_base,
+    )
+    from utils.module_path_manager import character_sheet_path
+
+    names = [name]
+    base = numbered_sheet_base(name)
+    if base:
+        names.append(base)
+    possible = {normalize_character_name(value) for value in names}
+    for value in names:
+        # An unreadable or ambiguous listing can't prove exclusivity.
+        strict = find_character_file_fuzzy(value, strict_path=True)
+        if strict:
+            possible.add(Path(strict).stem)
+    resolved = find_character_file_fuzzy(name) or normalize_character_name(name)
+    stem = Path(character_sheet_path(resolved)).stem
+    return stem, possible | {stem}
+
+
+def declaration_mark_diagnostics(path):
+    """Report-only declaration checks, shared with the creator's seed binding."""
+    from utils import roster_conversion as roster
+
+    declaration_path = Path(path) / roster.DECLARATION
+    if not declaration_path.is_file():
+        return []
+    try:
+        data = roster.load(declaration_path)
+        if not isinstance(data, dict) or not isinstance(data.get("beings"), list):
+            return []
+        if not any(isinstance(row, dict) and "recruitable" in row for row in data["beings"]):
+            return []
+        module = Path(path).name
+        game = roster.Game(path, [module], paths={module: path}, tracker={})
+        posts = {}
+        roster.seeds(game, [], posts=posts)
+        blocks = roster.declaration_recruitment_blocks(data, module)
+        issues = []
+        for index, being in enumerate(data["beings"]):
+            if not isinstance(being, dict) or "recruitable" not in being:
+                continue
+            name, home = being.get("name"), being.get("home")
+            if type(being["recruitable"]) is not bool:
+                issues.append(f"Beings entry {index}: recruitable must be a boolean.")
+            elif being["recruitable"] is False:
+                names = being.get("names")
+                if isinstance(names, dict) and isinstance(home, str):
+                    name = names.get(home, name)
+                oid = f"occ:{module}/{home}/{roster.slug(name)}" if isinstance(name, str) else ""
+                if not oid or oid not in blocks or posts.get(oid) != f"loc:{module}/{home}":
+                    issues.append(f"Beings entry {index}: recruitable false has no safe occupant binding.")
+        return issues
+    except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+        return [f"Could not check recruitment declarations ({type(exc).__name__})."]
+
+
+def _check_creator_variant(game, module, being, expected_id, received_stem, other_stems,
+                           base_blocks, base_posts, proposed):
+    """Require agreement between the exact-ID, new-sheet and #2165 readers."""
+    from utils import roster_conversion as roster
+
+    overlay = dict(proposed, beings=proposed["beings"] + [being])
+    game.declarations[module] = overlay
+    posts = {}
+    seeds = {seed.id: seed for seed in roster.seeds(game, [], posts=posts)}
+    home, name = being["home"], being["name"]
+    seed = seeds.get(expected_id)
+    if seed is None or seed.kind != "person" or seed.name != name or seed.loc != home:
+        return None, "seed_binding"
+    if posts != {**base_posts, expected_id: f"loc:{module}/{home}"} or expected_id in base_posts:
+        return None, "seed_binding"
+    blocked = roster.declaration_recruitment_blocks(overlay, module)
+    row = blocked.get(expected_id)
+    additions = set(blocked) - set(base_blocks)
+    if (additions != {expected_id} or not row or received_stem not in row["stems"]
+            or row["stems"] & other_stems
+            or any(blocked.get(key) != value for key, value in base_blocks.items())
+            or any(row["stems"] & value["stems"] for value in base_blocks.values())):
+        return None, "sheet_binding"
+    return overlay, None
+
+
+class CreatorCasting:
+    """One private candidate's optional decision, binding and output accounting."""
+
+    def __init__(self):
+        self.status = "not_attempted"
+        self.omitted = Counter()
+        self.positions = {}
+        self.selected = ()
+        self.applied = []
+        self.base_written = False
+
+    def choose(self, path, binding, identity_decisions):
+        from core.generators.module_declaration import creator_casting_check
+        from core.ai.module_creation_contract import ModuleCreationCancelledError
+        from core.combat.invocation import InvocationSupersededError
+        from utils.capture.live_provider_call import LiveProviderSuperseded, LiveProviderUnavailable
+        from utils.provider_errors import BuildCeilingReached, BuildConnectionStopped
+        from utils.transient_filesystem import ReadOnlySaveStop
+
+        try:
+            self._choose(path, binding, identity_decisions, creator_casting_check)
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop,
+                BuildConnectionStopped, BuildCeilingReached, ModuleCreationCancelledError):
+            raise
+        except LiveProviderUnavailable as exc:
+            error_class = exc.envelope.get("error_class")
+            finish = str(exc.envelope.get("finish_reason", "")).lower()
+            if error_class in {"deadline", "advisory_reserve", "authority_unavailable"}:
+                self.status = error_class
+            elif finish in {"safety", "content_filter", "refused", "blocked"}:
+                self.status = "refused"
+            elif exc.envelope.get("disposition") == "empty":
+                self.status = "empty"
+            elif exc.envelope.get("http_status") in {400, 401, 402, 403, 429}:
+                self.status = "provider_refused"
+            else:
+                self.status = "provider_unavailable"
+        except Exception as exc:
+            self.status = "casting_check_failed"
+            debug(f"Creator casting check skipped ({type(exc).__name__})", category="module_creation")
+
+    def _choose(self, path, binding, identity_decisions, fetch):
+        from utils.roster_conversion import slug
+
+        path = Path(path)
+        areas = _creator_roster(path)
+        context_file = path / "module_context.json"
+        context = json.loads(context_file.read_bytes()) if context_file.is_file() else {}
+        grouped = {
+            slug(row["name"]) for group in identity_decisions for row in group["occurrences"]
+        }
+        for npc in (context.get("npcs") or {}).values():
+            name = slug(npc["name"])
+            if any(alias.strip() != npc["name"].strip() for alias in npc.get("aliases") or []):
+                grouped.add(name)  # Includes T088's merged entries.
+        counts = Counter(
+            slug(row["name"]) for locations in areas.values() for loc in locations
+            for row in loc.get("npcs") or [] if isinstance(row.get("name"), str) and row["name"].strip()
+        )
+        people = []
+        for area_id, locations in areas.items():
+            for location_index, loc in enumerate(locations):
+                rows = loc.get("npcs") or []
+                for index, npc in enumerate(rows):
+                    name = npc.get("name")
+                    if not isinstance(name, str) or not name.strip() or counts[slug(name)] != 1 or slug(name) in grouped:
+                        continue
+                    key = f"person-{len(people) + 1}"
+                    self.positions[key] = area_id, loc["locationId"], location_index, index, rows
+                    people.append({
+                        "id": key,
+                        "person": {key: npc[key] for key in ("name", "description", "attitude")
+                                   if isinstance(npc.get(key), str)},
+                        "scene": {key: loc[key] for key in ("name", "description", "dmInstructions")
+                                  if isinstance(loc.get(key), str)},
+                    })
+                    hooks = loc.get("plotHooks")
+                    if isinstance(hooks, list) and all(isinstance(hook, str) for hook in hooks):
+                        people[-1]["scene"]["plotHooks"] = hooks
+        if not people:
+            self.status = "no_eligible_people"
+            return
+        plot = _project_creator_plot(json.loads((path / "module_plot.json").read_bytes()))
+        answer, reason = fetch({"people": people, "plot": plot}, binding)
+        if reason:
+            self.status = reason
+        else:
+            self.selected, self.status = _creator_answer(answer, self.positions)
+
+    def _variant(self, path, module, base, normalization):
+        from utils import quest_record, roster_conversion as roster
+
+        final = _creator_roster(path)
+        by_location = {loc["locationId"]: loc for locations in final.values() for loc in locations}
+        plot = json.loads((Path(path) / "module_plot.json").read_bytes())
+        referenced = {
+            f"occ:{module}/{row['locationId']}/{row['occupant']}"
+            for _, block in quest_record._typed_blocks(plot, module) for row in block.get("resolved") or []
+        }
+        game = roster.Game(path, [module], paths={module: path}, tracker={}, declarations={module: base})
+        if set(game.masters[module]) != set(by_location):
+            raise ValueError("candidate master roster differs from the seed reader")
+        posts = {}
+        seeds = roster.seeds(game, [], posts=posts)
+        blocks = roster.declaration_recruitment_blocks(base, module)
+        names = {
+            row["name"].strip() for loc in by_location.values() for row in loc.get("npcs") or []
+            if isinstance(row.get("name"), str) and row["name"].strip()
+        }
+        declared_names = set()
+        for being in base["beings"]:
+            declared_names.add(being["name"])
+            declared_names.update(being.get("aliases") or [])
+            declared_names.update((being.get("names") or {}).values())
+        declared_keys = {roster.slug(name) for name in declared_names}
+        sheet_evidence = {}
+        for name in sorted(names | declared_names):
+            try:
+                sheet_evidence[name] = _creator_sheet_stems(name)
+            except (OSError, ValueError):
+                sheet_evidence[name] = None
+        variant, marked = base, []
+        for key in self.selected:
+            area_id, loc_id, loc_index, npc_index, original = self.positions[key]
+            for id_map in normalization:
+                area_id, loc_id = id_map.get(area_id, area_id), id_map.get(loc_id, loc_id)
+            locations = final.get(area_id, [])
+            if (loc_index >= len(locations) or locations[loc_index]["locationId"] != loc_id
+                    or (locations[loc_index].get("npcs") or []) != original):
+                self.omitted["unbound_location"] += 1
+                continue
+            name = original[npc_index]["name"].strip()
+            name_key = roster.slug(name)
+            oid = f"occ:{module}/{loc_id}/{name_key}"
+            if oid in referenced:
+                self.omitted["quest_completion"] += 1
+                continue
+            if (sum(1 for loc in by_location.values() for row in loc.get("npcs") or []
+                    if isinstance(row.get("name"), str) and roster.slug(row["name"]) == roster.slug(name)) != 1
+                    or any(being["home"] == loc_id and (being.get("names") or {}).get(loc_id, being["name"]) == name
+                           for being in base["beings"])):
+                self.omitted["not_singleton"] += 1
+                continue
+            # The singleton is outside the base beings. Every base claim
+            # belongs to an existing person, even when its spelling is identical.
+            if name_key in declared_keys:
+                self.omitted["shared_sheet"] += 1
+                continue
+            if any(value is None for value in sheet_evidence.values()):
+                self.omitted["sheet_unproven"] += 1
+                continue
+            stem, possible = sheet_evidence[name]
+            other_stems = set().union(*(row[1] for other, row in sheet_evidence.items() if other != name))
+            if possible & other_stems:
+                self.omitted["shared_sheet"] += 1
+                continue
+            being = {"name": name, "home": loc_id, "appearances": [loc_id], "recruitable": False}
+            accepted, reason = _check_creator_variant(game, module, being, oid, stem, other_stems,
+                                                      blocks, posts, variant)
+            if reason:
+                self.omitted[reason] += 1
+                continue
+            variant = accepted
+            blocks = roster.declaration_recruitment_blocks(variant, module)
+            posts[oid] = f"loc:{module}/{loc_id}"
+            marked.append(being)
+        return variant, marked
+
+    def emit(self, path, module, normalization):
+        """Prove a draft while the already written base remains active."""
+        from tempfile import NamedTemporaryFile
+
+        from core.ai.module_creation_contract import ModuleCreationCancelledError
+        from core.combat.invocation import InvocationSupersededError
+        from core.generators.module_declaration import creator_engine_call, declaration_world
+        from core.nql import apply
+        from utils.capture.live_provider_call import LiveProviderSuperseded
+        from utils.roster_conversion import DECLARATION
+        from utils.transient_filesystem import ReadOnlySaveStop
+
+        self.base_written = True
+        if not self.selected:
+            return None
+        if normalization is None:
+            self._fallback("normalization_unproven")
+            return None
+        temporary = None
+        reason = "variant_failed"
+        try:
+            base = json.loads((Path(path) / DECLARATION).read_bytes())
+            variant, marked = self._variant(path, module, base, normalization)
+            if not marked:
+                self.status = "omitted"
+                return None
+            reply = creator_engine_call({"world": declaration_world(path, module, overlay=variant)})
+            if not isinstance(reply, dict) or reply.get("ok") is not True:
+                reason = "engine_refused" if isinstance(reply, dict) and reply.get("ok") is False else "engine_unknown"
+                self._fallback(reason)
+                return None
+            reason = "variant_write_failed"
+            with NamedTemporaryFile(dir=path, prefix=".creator-declaration-", suffix=".tmp",
+                                    mode="w", encoding="utf-8", delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump(variant, stream, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if json.loads(temporary.read_bytes()) != variant:
+                raise ValueError("Creator declaration readback differs")
+            os.replace(temporary, Path(path) / DECLARATION)
+            self.applied = marked
+            self.status = "accepted"
+            return {"loaded": "declared", "reason": None}
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop,
+                ModuleCreationCancelledError):
+            raise
+        except apply.EngineUnavailable:
+            self._fallback("engine_unknown")
+        except Exception as exc:
+            self._fallback(reason)
+            debug(f"Creator declarations kept the base ({type(exc).__name__})", category="module_creation")
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return None
+
+    def _fallback(self, reason):
+        self.status = reason
+        remaining = len(self.selected) - sum(self.omitted.values())
+        if remaining:
+            self.omitted[reason] += remaining
+
+    def published_details(self, directory):
+        from utils.roster_conversion import DECLARATION
+
+        count = 0
+        if not self.base_written:
+            self._fallback("base_declaration_unavailable")
+        elif self.applied:
+            try:
+                data = json.loads((Path(directory) / DECLARATION).read_bytes())
+                rows = data["beings"]
+                if all(rows.count(being) == 1 for being in self.applied):
+                    count = len(self.applied)
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+            if not count:
+                return {"status": "published_count_unavailable", "omitted": dict(self.omitted)}
+        return {"status": self.status, "marked": count, "omitted": dict(self.omitted)}
+
 
 class ModuleGenerator:
     def __init__(self):

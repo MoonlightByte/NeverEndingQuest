@@ -7117,10 +7117,12 @@ def simulate_build_process(params):
         }
         if per_area_locations is not None:
             creation_params['per_area_locations'] = per_area_locations
+        creator_details = {}
         success, created_name = ai_driven_module_creation(
             creation_params,
             progress_callback=progress_callback,
             policy="toolkit",
+            result_details=creator_details,
         )
         if not success or not created_name:
             raise RuntimeError("Module generation failed")
@@ -7128,6 +7130,7 @@ def simulate_build_process(params):
             'module_complete',
             {
                 'module_name': created_name,
+                **creator_details,
                 'message': f'Module "{created_name}" successfully generated.',
             },
         )

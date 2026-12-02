@@ -43,6 +43,7 @@ class ModuleValidator:
         self.results = defaultdict(lambda: {"files": [], "passed": 0, "failed": 0, "errors": []})
         self.schemas = {}
         self.encounter_creatures_checked = 0
+        self.declaration_mark_advisories = []
         
     def load_schemas(self, strict: bool = False):
         """Load all available schemas.
@@ -979,6 +980,17 @@ class ModuleValidator:
         self.results["declaration_continues"]["passed" if not errors else "failed"] = 1
         self.results["declaration_continues"]["errors"] = errors
 
+    def _check_declaration_marks(self):
+        self.declaration_mark_advisories = []
+        if not (self.module_path / "module_declaration.json").is_file():
+            return
+        try:
+            from core.generators.module_generator import declaration_mark_diagnostics
+
+            self.declaration_mark_advisories = declaration_mark_diagnostics(self.module_path)
+        except Exception as exc:
+            self.declaration_mark_advisories = [f"Could not check recruitment declarations ({type(exc).__name__})."]
+
     def get_success_rate(self):
         """Get overall validation success rate"""
         total_passed = sum(r["passed"] for r in self.results.values())
@@ -1010,6 +1022,7 @@ class ModuleValidator:
         self.validate_legacy_content_advisories()
         self.validate_typed_facts()
         self.validate_declaration_continues()
+        self._check_declaration_marks()
 
         # Run connectivity validation
         success, errors = self.validate_area_connectivity()
@@ -1063,6 +1076,7 @@ class ModuleValidator:
         self.validate_legacy_content_advisories()
         self.validate_typed_facts()
         self.validate_declaration_continues()
+        self._check_declaration_marks()
 
         # VAL-H2 / MP-H4: bidirectional location-to-location connectivity
         bi_success, bi_errors = self.validate_bidirectional_connectivity()
@@ -1088,6 +1102,8 @@ class ModuleValidator:
         print("VALIDATION REPORT")
         print("=" * 80)
         print(f"Module: {self.module_path.name}")
+        for advisory in self.declaration_mark_advisories:
+            print(f"  Recruitment declaration advisory: {advisory}")
         print(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         print("\n")
         
@@ -1276,7 +1292,8 @@ class ModuleValidator:
                 "total_passed": sum(r["passed"] for r in self.results.values()),
                 "total_failed": sum(r["failed"] for r in self.results.values())
             },
-            "results": dict(self.results)
+            "results": dict(self.results),
+            "declarationMarkAdvisories": self.declaration_mark_advisories,
         }
         
         with open(output_file, 'w') as f:

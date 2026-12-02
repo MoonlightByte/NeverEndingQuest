@@ -162,10 +162,12 @@ def build_module_thread(module_name, narrative, num_areas, locations_per_area, s
         }
 
         # Execute module creation
+        creator_details = {}
         success, created_name = ai_driven_module_creation(
             params,
             progress_callback=progress_callback,
             policy="toolkit",
+            result_details=creator_details,
         )
         
         if success:
@@ -173,6 +175,7 @@ def build_module_thread(module_name, narrative, num_areas, locations_per_area, s
             socketio.emit('module_complete', {
                 'success': True,
                 'module_name': created_name,
+                **creator_details,
                 'message': f"Module '{created_name}' created successfully!"
             }, room=socket_id)
             info(f"Module '{created_name}' created successfully")

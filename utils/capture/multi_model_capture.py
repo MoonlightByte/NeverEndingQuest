@@ -985,6 +985,10 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
     # made by either route: no live child is started and no request is sent.
     # The check in _fire_primary_with_retry stays for its direct callers.
     _raise_if_build_stopped()
+    from model_registry import CREATOR_MARK_TASK, CREATOR_MARK_PROVIDERS
+
+    creator_check = task_id == CREATOR_MARK_TASK
+    creator_deadline = kwargs.pop("_creator_deadline", None)
     live_selected = kwargs.pop("_live_selected", None)
     # Detached execution context (issue #214): an off-thread caller (the
     # startup welcome) passes its own cancellable scope + status sink so its
@@ -1024,10 +1028,20 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
     # capture selection. Only model-profile options are replaced; the callsite's
     # prompt, response_format/schema, temperature, and other overlays remain
     # exactly as assembled by its production caller.
+    if creator_check and (live_policy != "advisory" or creator_deadline is None
+                          or request_provider not in CREATOR_MARK_PROVIDERS):
+        raise ValueError("Creator casting check requires an enabled bounded advisory adapter")
     callsite_attempt = kwargs.pop("_callsite_attempt", 0)
     kwargs = _resolve_effective_callsite_kwargs(
         task_id, request_provider, kwargs, callsite_attempt
     )
+
+    if creator_check:
+        # Permit only the transport's known options, even if a profile override
+        # later supplies a token cap or an option that can change dispatch.
+        kwargs = {key: value for key, value in kwargs.items() if key in {
+            "model", "thinking_level", "reasoning_effort", "response_format", "response_schema",
+        }}
 
     # Freeze the effective production inputs before the primary callable or its
     # caller can mutate shared message/config objects.
@@ -1078,9 +1092,11 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
                 status_emit=detached_status,
                 authority_check=authority_check,
                 purpose=wait_purpose,
+                **({"creator_deadline": creator_deadline} if creator_check else {}),
             )
         except (LiveProviderUnavailable, LiveProviderCompletedError) as exc:
-            _record_live_give_up(exc, live_policy, detached_scope, request_provider)
+            if not creator_check:
+                _record_live_give_up(exc, live_policy, detached_scope, request_provider)
             raise
         primary_latency = round(time.time() - start, 3)
         _track_module_primary(
@@ -1108,6 +1124,9 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
         # Account before either capture-disabled return below. Diagnostic capture
         # settings must not control production usage totals.
         _track_module_primary(response, task_id, request_provider, requested_model)
+
+    if creator_check:
+        return response
 
     # Capture/fanout must describe the request that produced the response.
     # When the adapter reshaped it for a strict local template (#389) the
