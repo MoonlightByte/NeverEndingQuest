@@ -2275,10 +2275,16 @@ def combat_end_state(encounter, sheets=None):
     effect exit wakes the sheet but leaves the row's seated "unconscious"."""
     from core.combat import sleeper
     from core.effects.effective import effective_sheet
+    from core.managers import fight_effect_release
     from core.managers.combat_state import PARTICIPATION_DISPLAY
 
     sheets = sheets if isinstance(sheets, dict) else {}
     woken = _woken_at_round_end(encounter)
+    ended = {}
+    for grant in fight_effect_release.committed_grants(encounter):
+        ended.setdefault(grant["combatantId"], []).append({
+            "name": grant["name"], "conditions": grant["conditions"],
+        })
     entries = []
     for creature in (encounter or {}).get("creatures") or []:
         if not isinstance(creature, dict):
@@ -2340,6 +2346,8 @@ def combat_end_state(encounter, sheets=None):
             )
         ):
             entry["asleepAtStart"] = True
+        if combatant_id in ended:
+            entry["endedEffects"] = ended[combatant_id]
         entries.append(entry)
     return entries
 
@@ -2915,6 +2923,7 @@ def _complete_agentic_combat(
             ),
             timeout_seconds=None,
             fence=completion_fence,
+            scoped=True,
         )
         encounter_data = safe_json_load(encounter_path) or encounter_data
     except (InvocationSupersededError, ReadOnlySaveStop):
@@ -4757,7 +4766,15 @@ def _run_combat_simulation(
            or combat_state.get("pendingDelivery") is not None
        )
    )
-   resume_party_defeated = _resume_party_defeated(encounter_data)
+   from core.managers import fight_effect_release
+
+   def recorded_effect_close(data):
+       if fight_effect_release.exit_stage(data) is None:
+           return False
+       return bool(fight_effect_release.recorded_close(data, safe_json_load("party_tracker.json")))
+
+   resume_effect_close = is_resuming and recorded_effect_close(encounter_data)
+   resume_party_defeated = not resume_effect_close and _resume_party_defeated(encounter_data)
    # #1891: a resumed fight that is already over gets no re-engagement
    # narration; the completion below runs first (the same condition).
    resume_already_over = bool(
@@ -4765,7 +4782,7 @@ def _run_combat_simulation(
        and combat_state.get("pipelineMode") == "agentic"
        and combat_state.get("pendingDelivery") is None
        and not turn_awaits_recovery(encounter_data)
-       and combat_resolved(encounter_data)
+       and (resume_effect_close or combat_resolved(encounter_data))
    )
    if (
        is_resuming
@@ -5213,7 +5230,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                "pendingDelivery"
            ) is None
            and not turn_awaits_recovery(encounter_data)
-           and combat_resolved(encounter_data)
+           and (recorded_effect_close(encounter_data) or combat_resolved(encounter_data))
        ):
            character_paths, _context_sheets = _agentic_combat_context(
                encounter_data,

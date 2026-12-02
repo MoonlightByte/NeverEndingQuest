@@ -36,6 +36,7 @@ from core.combat.resolver import settle_effect_zero_status
 from core.combat.sleeper import is_wake_effect, restore_woken_after
 from core.effects.lifecycle import apply_effect_ops, enter_combat_effect, exit_combat_effect
 from core.effects.effective import effective_sheet
+from core.managers import fight_effect_release as release
 from core.managers.combat_state import (
     CombatStateConflict,
     abandon_unstaged_turn,
@@ -49,6 +50,8 @@ from core.managers.combat_state import (
     combat_provenance,
     combatant_by_id,
     join_as_hostile,
+    left_by_resolution,
+    normalize_status,
     resolve_creature_controller,
 )
 from utils.encoding_utils import safe_json_load
@@ -1557,14 +1560,56 @@ def enter_effect_clock(
         _write_object(encounter_path, encounter, "combat effect-clock receipt")
 
 
+def _project_released_holder(encounter, entry, sheet):
+    """Use the proven seat and final sheet, including after an interrupted write."""
+    from core.combat.sleeper import held_effect_holds
+
+    row = combatant_by_id(encounter, entry["combatantId"])
+    row["conditions"] = deepcopy(sheet.get("condition_affected") or [])
+    if "condition" in row:
+        row["condition"] = sheet.get("condition", "none")
+    row["effectIncapacitated"] = any(held_effect_holds(e, sheet) for e in sheet.get("temporaryEffects") or [])
+    if not left_by_resolution(row) and normalize_status(row.get("status")) != "dead":
+        row["status"] = sheet.get("status", row.get("status"))
+
+
+def _stage_effect_exit(encounter_path, encounter, character_paths, now_scalar, hostile_ids):
+    party = safe_json_load("party_tracker.json")
+    state = encounter["combatState"]
+    stage = release.exit_stage(encounter)
+    kind = release.recorded_close(encounter, party) if stage is not None else release.close_kind(encounter)
+    if not kind or not release.active_for(encounter, party):
+        if stage is not None:
+            raise CombatTransactionError("The staged effect exit is no longer the active completion")
+        return None, {}
+    proofs = release.holder_proofs(encounter, party, character_paths)
+    sheets = {proof["holder"]: _load_object(proof["path"], "character %s" % proof["holder"])
+              for proof in proofs.values()}
+    if stage is not None:
+        if not release.validate_stage(encounter, party, stage, proofs, sheets, hostile_ids):
+            raise CombatTransactionError("The staged effect exit no longer matches its holders or grants")
+        return stage, sheets
+    grants = release.exit_grants(encounter, party, proofs, sheets, now_scalar, hostile_ids)
+    if not grants:
+        return None, sheets
+    completion = state["completion"]
+    stage = {"encounterId": encounter["encounterId"], "recordId": completion["recordId"],
+             "kind": kind, "scalar": int(now_scalar), "grants": grants}
+    completion["effectExit"] = stage
+    _write_object(encounter_path, encounter, "staged world effect-clock exit")
+    return stage, sheets
+
+
 def exit_effect_clock(
     encounter_path,
     character_paths,
     now_scalar,
     timeout_seconds=5.0,
     fence=None,
+    *,
+    scoped=False,
 ):
-    """Idempotently return surviving round effects to the world clock."""
+    """Return surviving effects to world time and release proven grants on a scoped close."""
     with _combat_leases(
         encounter_path,
         character_paths,
@@ -1572,6 +1617,11 @@ def exit_effect_clock(
         fence=fence,
     ):
         encounter = _load_object(encounter_path, "encounter")
+        # The normalizer supplies display factions on old rows. Only stored
+        # source identity may authorize the extra release.
+        hostile_ids = {r.get("combatantId") for r in encounter.get("creatures") or []
+                       if isinstance(r, dict) and isinstance(r.get("combatantId"), str)
+                       and r.get("faction") == "hostile"} if scoped else set()
         state = ensure_combat_state(encounter)
         # #1908: completion starts in the state a resolving commit leaves: a
         # claimed turn with nothing to resolve is dropped and the phase is
@@ -1591,8 +1641,18 @@ def exit_effect_clock(
             if settled:
                 _write_object(encounter_path, encounter, "completed combat state")
             return
+        stage, known = _stage_effect_exit(
+            encounter_path, encounter, character_paths or {}, now_scalar, hostile_ids
+        ) if scoped else (None, {})
+        release_by_holder = {}
+        if stage:
+            now_scalar = stage["scalar"]
+            for entry in stage["grants"]:
+                release_by_holder.setdefault(entry["holder"], []).append(entry)
         for name, path in (character_paths or {}).items():
-            character = _load_object(path, "character %s" % name)
+            character = known.get(name)
+            if character is None:
+                character = _load_object(path, "character %s" % name)
             # An effect that ended in combat (no rounds left, or an encounter
             # effect) leaves through the lifecycle operation so its onRemove
             # change applies and the engine takes its numbers off the sheet.
@@ -1611,6 +1671,17 @@ def exit_effect_clock(
                 # the status a hit would (D-242-1 by the encounter row).
                 settle_effect_zero_status(encounter, {name: before}, {name: character})
                 restore_woken_after({name: before}, {name: character})
+            plan = release_by_holder.get(name, [])
+            if plan:
+                present = release.effect_ids(character.get("temporaryEffects"))
+                extra = [{"op": "remove", "effectId": entry["effectId"]} for entry in plan
+                         if present[entry["effectId"]]]
+                if extra:
+                    updated = apply_effect_ops(character, extra)
+                    if any(updated.get(k) != character.get(k) for k in ("hitPoints", "maxHitPoints")):
+                        raise CombatTransactionError("Extra effect release would alter hit points")
+                    character = updated
+                _project_released_holder(encounter, plan[0], character)
             surviving = []
             for effect in character.get("temporaryEffects", []) or []:
                 converted = (

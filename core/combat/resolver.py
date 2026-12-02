@@ -1582,10 +1582,11 @@ def _end_stated_condition(encounter, characters, op):
         sheet = (characters or {}).get(op.get("owner"))
         if not isinstance(sheet, dict):
             raise ValueError("Effect owner is not durably addressable")
+        from core.managers.fight_effect_release import named_fight_grants
+
         remove_ops = [
             {"op": "remove", "effectId": effect.get("effectId"), "name": effect.get("name")}
-            for effect in sheet.get("temporaryEffects") or []
-            if _states(effect) and effect.get("sourceEncounterId")
+            for effect in named_fight_grants(sheet, name)
         ]
         if remove_ops:
             sheet = apply_effect_ops(sheet, remove_ops)
