@@ -284,36 +284,72 @@ class ModuleValidator:
                 self.results["party"]["failed"] += 1
                 self.results["party"]["errors"].append(f"party_tracker.json: {error}")
                 
-    def validate_module_context(self):
-        """Cross-check internal context locations against live area files."""
+    def validate_module_context(self, *, include_authored=False):
+        """Cross-check the context index, with an authored fallback for the CLI."""
         context_file = self.module_path / "module_context.json"
+        if include_authored and not context_file.exists():
+            context_file = self.module_path / "module_context_BU.json"
 
         if not context_file.exists():
             self.results["module_context"]["not_applicable"] = 1
             return
 
         result = self.results["module_context"]
-        result["files"].append("module_context.json")
+        result["files"].append(context_file.name)
         errors = []
         try:
             with open(context_file, "r", encoding="utf-8") as handle:
                 context = json.load(handle)
         except Exception as exc:
             result["failed"] += 1
-            result["errors"].append(f"module_context.json: unreadable context: {exc}")
+            result["errors"].append(f"{context_file.name}: unreadable context: {exc}")
+            return
+
+        is_master_context = context_file.name == "module_context_BU.json"
+        if is_master_context and not isinstance(context, dict):
+            result["failed"] += 1
+            result["errors"].append(f"{context_file.name}: context must be an object")
             return
 
         expected_locations = {}
         expected_by_area = {}
         areas_dir = self.module_path / "areas"
         area_files = sorted(areas_dir.glob("*.json")) if areas_dir.exists() else []
+        comparing_masters = False
+        if include_authored and (
+            is_master_context
+            or all(path.name.endswith("_BU.json") for path in area_files)
+        ):
+            masters = [
+                path for path in area_files
+                if path.name.endswith("_BU.json")
+                and not any(part in path.name for part in (".bak", ".backup", ".tmp"))
+            ]
+            if masters:
+                area_files = masters
+                comparing_masters = True
+                print(f"  Checking {context_file.name} against authored area files")
+
+        area_source = "authored" if comparing_masters else "live"
         for area_file in area_files:
-            if any(part in area_file.name for part in ["_BU", ".bak", ".backup", ".tmp"]):
+            if not comparing_masters and any(
+                part in area_file.name for part in ["_BU", ".bak", ".backup", ".tmp"]
+            ):
                 continue
             try:
                 with open(area_file, "r", encoding="utf-8") as handle:
                     area = json.load(handle)
-            except Exception:
+            except Exception as exc:
+                if comparing_masters:
+                    errors.append(f"{area_file.name}: unreadable area: {exc}")
+                continue
+            if comparing_masters and (
+                not isinstance(area, dict)
+                or not isinstance(area.get("areaId"), str)
+                or not area["areaId"]
+                or not isinstance(area.get("locations"), list)
+            ):
+                errors.append(f"{area_file.name}: expected an area ID and location list")
                 continue
             area_id = area.get("areaId")
             if not area_id:
@@ -346,7 +382,7 @@ class ModuleValidator:
             missing = sorted(set(expected_locations) - set(actual_locations))
             extra = sorted(set(actual_locations) - set(expected_locations))
             if missing:
-                errors.append(f"locations missing live area IDs: {missing}")
+                errors.append(f"locations missing {area_source} area IDs: {missing}")
             if extra:
                 errors.append(f"locations contain unknown IDs: {extra}")
 
@@ -357,7 +393,7 @@ class ModuleValidator:
             for field in ("name", "area", "connections"):
                 if actual.get(field) != expected[field]:
                     errors.append(
-                        f"location '{location_id}' {field} differs from live area data"
+                        f"location '{location_id}' {field} differs from {area_source} area data"
                     )
 
         context_areas = context.get("areas")
@@ -371,13 +407,13 @@ class ModuleValidator:
                 continue
             if actual_area.get("locations") != expected_ids:
                 errors.append(
-                    f"area '{area_id}' location list differs from live area data"
+                    f"area '{area_id}' location list differs from {area_source} area data"
                 )
 
         if errors:
             result["failed"] += 1
             result["errors"].extend(
-                f"module_context.json: {message}" for message in errors
+                f"{context_file.name}: {message}" for message in errors
             )
         else:
             result["passed"] += 1
@@ -1050,12 +1086,15 @@ class ModuleValidator:
             self.results["encounter_creature_resolution"]["failed"] = 1
             self.results["encounter_creature_resolution"]["errors"] = enc_errors
 
-    def run_validation(self, strict: bool = False):
+    def run_validation(self, strict: bool = False, *, include_authored_context: bool = False):
         """Run all validations.
 
         VAL-C2: Pass strict=True to enforce the composed strict area
         schema. Default strict=False preserves backward compatibility
         with existing callers and the CLI entry point.
+
+        The CLI opts into checking authored context and area masters.
+        Publication uses run_all_validations with the legacy comparison.
         """
         print(f"\nValidating module: {self.module_path}")
         print("=" * 80)
@@ -1071,7 +1110,10 @@ class ModuleValidator:
         self.validate_map_files()
         self.validate_plot_files()
         self.validate_party_tracker()
-        self.validate_module_context()
+        if include_authored_context:
+            self.validate_module_context(include_authored=True)
+        else:
+            self.validate_module_context()
         self.validate_encounter_files()
         self.validate_legacy_content_advisories()
         self.validate_typed_facts()
@@ -1312,7 +1354,7 @@ def main():
 
     # Create validator and run
     validator = ModuleValidator(module_path, schema_dir)
-    validator.run_validation()
+    validator.run_validation(include_authored_context=True)
     validator.print_report()
     validator.save_report()
     

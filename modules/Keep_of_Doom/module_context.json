@@ -5,13 +5,66 @@
     "HH001": {
       "name": "Harrow's Hollow",
       "type": "town",
-      "locations": [],
+      "locations": [
+        "A01",
+        "A02",
+        "A03",
+        "A04",
+        "A05",
+        "A06"
+      ],
       "npcs": [],
       "plot_points": [
         "PP001",
         "PP002",
         "PP003",
         "PP004"
+      ]
+    },
+    "G001": {
+      "locations": [
+        "B01",
+        "B02",
+        "B08",
+        "B09",
+        "B03",
+        "B04",
+        "B05",
+        "B06",
+        "B07"
+      ]
+    },
+    "SK001": {
+      "locations": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05",
+        "C06",
+        "C07",
+        "C08"
+      ]
+    },
+    "TBM001": {
+      "locations": [
+        "D01",
+        "D02",
+        "D03",
+        "D04",
+        "D05",
+        "D06"
+      ]
+    },
+    "TCD001": {
+      "locations": [
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E05",
+        "E06",
+        "E07"
       ]
     }
   },
@@ -161,7 +214,312 @@
       "appears_in": []
     }
   },
-  "locations": {},
+  "locations": {
+    "B01": {
+      "name": "Witchlight Trailhead",
+      "area": "G001",
+      "connections": [
+        "B02",
+        "B03",
+        "A03"
+      ]
+    },
+    "B02": {
+      "name": "Abandoned Ranger Outpost",
+      "area": "G001",
+      "connections": [
+        "B01",
+        "B04",
+        "B08"
+      ]
+    },
+    "B08": {
+      "name": "Secret Forest Path",
+      "area": "G001",
+      "connections": [
+        "B02",
+        "B09"
+      ]
+    },
+    "B09": {
+      "name": "Hidden Keep Entrance",
+      "area": "G001",
+      "connections": [
+        "B08",
+        "C08"
+      ]
+    },
+    "B03": {
+      "name": "The Withered Shrine",
+      "area": "G001",
+      "connections": [
+        "B01",
+        "B05",
+        "B06"
+      ]
+    },
+    "B04": {
+      "name": "Lost Ward Circle",
+      "area": "G001",
+      "connections": [
+        "B02",
+        "B07"
+      ]
+    },
+    "B05": {
+      "name": "Boggard Marsh",
+      "area": "G001",
+      "connections": [
+        "B03",
+        "B06"
+      ]
+    },
+    "B06": {
+      "name": "Spectral Clearing",
+      "area": "G001",
+      "connections": [
+        "B03",
+        "B05",
+        "B07"
+      ]
+    },
+    "B07": {
+      "name": "Keeper's Cottage",
+      "area": "G001",
+      "connections": [
+        "B04",
+        "B06",
+        "C01",
+        "D01"
+      ]
+    },
+    "A01": {
+      "name": "Harrow's Hollow General Store",
+      "area": "HH001",
+      "connections": [
+        "A02",
+        "A03",
+        "A04",
+        "A05"
+      ]
+    },
+    "A02": {
+      "name": "Harrow's Hollow Town Square",
+      "area": "HH001",
+      "connections": [
+        "A01"
+      ]
+    },
+    "A03": {
+      "name": "East Gate and Guardhouse",
+      "area": "HH001",
+      "connections": [
+        "A01",
+        "A05",
+        "A06",
+        "B01"
+      ]
+    },
+    "A04": {
+      "name": "Militia Barracks",
+      "area": "HH001",
+      "connections": [
+        "A01"
+      ]
+    },
+    "A05": {
+      "name": "The Wyrd Lantern Inn",
+      "area": "HH001",
+      "connections": [
+        "A01",
+        "A03",
+        "A06"
+      ]
+    },
+    "A06": {
+      "name": "Smuggler's Tunnel",
+      "area": "HH001",
+      "connections": [
+        "A05",
+        "A03"
+      ]
+    },
+    "C01": {
+      "name": "Outer Courtyard",
+      "area": "SK001",
+      "connections": [
+        "C02",
+        "C03",
+        "C08",
+        "B07"
+      ]
+    },
+    "C02": {
+      "name": "Gatehouse Ruins",
+      "area": "SK001",
+      "connections": [
+        "C01",
+        "C04"
+      ]
+    },
+    "C03": {
+      "name": "The Ruined Chapel",
+      "area": "SK001",
+      "connections": [
+        "C01",
+        "C05"
+      ]
+    },
+    "C04": {
+      "name": "Fallen Barracks",
+      "area": "SK001",
+      "connections": [
+        "C02",
+        "C06"
+      ]
+    },
+    "C05": {
+      "name": "Great Hall",
+      "area": "SK001",
+      "connections": [
+        "C03",
+        "C06",
+        "C07"
+      ]
+    },
+    "C06": {
+      "name": "Broken Tower",
+      "area": "SK001",
+      "connections": [
+        "C04",
+        "C05"
+      ]
+    },
+    "C07": {
+      "name": "Lord's Study",
+      "area": "SK001",
+      "connections": [
+        "C05",
+        "E01"
+      ]
+    },
+    "C08": {
+      "name": "Secret Passage",
+      "area": "SK001",
+      "connections": [
+        "C01",
+        "B09"
+      ]
+    },
+    "D01": {
+      "name": "The Sundered Causeway",
+      "area": "TBM001",
+      "connections": [
+        "D02",
+        "D03",
+        "B07"
+      ]
+    },
+    "D02": {
+      "name": "The Mire of Echoes",
+      "area": "TBM001",
+      "connections": [
+        "D01",
+        "D04",
+        "D05"
+      ]
+    },
+    "D03": {
+      "name": "Abandoned Watchtower",
+      "area": "TBM001",
+      "connections": [
+        "D01",
+        "D06"
+      ]
+    },
+    "D04": {
+      "name": "Black Banner Encampment",
+      "area": "TBM001",
+      "connections": [
+        "D02",
+        "D05"
+      ]
+    },
+    "D05": {
+      "name": "Ancient Standing Stones",
+      "area": "TBM001",
+      "connections": [
+        "D02",
+        "D04",
+        "D06"
+      ]
+    },
+    "D06": {
+      "name": "The Cursed Barrow",
+      "area": "TBM001",
+      "connections": [
+        "D03",
+        "D05"
+      ]
+    },
+    "E01": {
+      "name": "Dungeon Entrance",
+      "area": "TCD001",
+      "connections": [
+        "E02",
+        "E03",
+        "C07"
+      ]
+    },
+    "E02": {
+      "name": "The Gaol",
+      "area": "TCD001",
+      "connections": [
+        "E01",
+        "E04"
+      ]
+    },
+    "E03": {
+      "name": "Torture Chamber",
+      "area": "TCD001",
+      "connections": [
+        "E01",
+        "E05"
+      ]
+    },
+    "E04": {
+      "name": "Guard Post",
+      "area": "TCD001",
+      "connections": [
+        "E02",
+        "E06"
+      ]
+    },
+    "E05": {
+      "name": "Storage Vaults",
+      "area": "TCD001",
+      "connections": [
+        "E03",
+        "E06"
+      ]
+    },
+    "E06": {
+      "name": "Forgotten Ossuary",
+      "area": "TCD001",
+      "connections": [
+        "E04",
+        "E05",
+        "E07"
+      ]
+    },
+    "E07": {
+      "name": "Relic Chamber",
+      "area": "TCD001",
+      "connections": [
+        "E06"
+      ]
+    }
+  },
   "plot_scopes": {
     "PP001": "HH001",
     "PP002": "HH001",
