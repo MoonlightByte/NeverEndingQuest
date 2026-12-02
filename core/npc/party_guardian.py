@@ -194,4 +194,6 @@ def review_party_membership(
         require_current_invocation(invocation_claim)
     if scope is not None and scope.is_superseded():
         raise LiveProviderSuperseded("party membership review superseded")
-    return _parse_verdict(response.choices[0].message.content)
+    choices = getattr(response, "choices", None)
+    message = getattr(choices[0], "message", None) if choices else None
+    return _parse_verdict(getattr(message, "content", None))
