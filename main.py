@@ -3243,7 +3243,11 @@ def _transition_previous_visit(checkpoint, party):
         if now is None:
             now = tracker_seconds(party)
         if now is not None and now >= left[-1]["tick"]:
-            visit["minutesSinceLeaving"] = (now - left[-1]["tick"]) // 60
+            elapsed_minutes = (now - left[-1]["tick"]) // 60
+            days, remaining_minutes = divmod(elapsed_minutes, 24 * 60)
+            hours, minutes = divmod(remaining_minutes, 60)
+            visit["minutesSinceLeaving"] = elapsed_minutes
+            visit["elapsedSinceLeaving"] = {"days": days, "hours": hours, "minutes": minutes}
     return {key: value for key, value in visit.items() if value is not None} or None
 
 

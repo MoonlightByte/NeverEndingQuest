@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The travel narrator gets the time since the last visit in days, hours and minutes (#2193).
+- The DM's plot status keeps unfinished side quests of a completed plot point (#2191).
 - The Thornwood Watch: the bell quest now has a lead to the spare crystal and to the clapper (#2194).
 - The standalone module checker now validates the context index against authored areas when the played areas or played context are absent (#2131).
 - Loading a save with an unusable companion sheet or a world file the engine rejects now stops before changing your game (#2178).
