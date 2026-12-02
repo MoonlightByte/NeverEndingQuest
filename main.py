@@ -4454,28 +4454,18 @@ def _parse_dm_validation_verdict(response_text):
 def create_module_validation_context(party_tracker_data, path_manager, *, module_snapshot=None):
     """Create module data context for validation system to check location/NPC references"""
     try:
+        from core.ai.atlas_builder import ATLAS_CAUTION, format_current_place_atlas_lines
+
         current_area_id = party_tracker_data["worldConditions"]["currentAreaId"]
         current_location_id = party_tracker_data["worldConditions"]["currentLocationId"]
         current_module = party_tracker_data.get("module", "Unknown")
         from utils.path_encounter_analyzer import build_active_module_snapshot
         snapshot = module_snapshot
-        if snapshot is None or snapshot["module_name"] != str(current_module).replace(" ", "_"):
+        matches_attempt = snapshot is not None and snapshot["module_name"] == str(current_module).replace(" ", "_")
+        if not matches_attempt:
             snapshot = build_active_module_snapshot(current_module)
         
         validation_context = f"MODULE VALIDATION DATA:\nCurrent Module: {current_module}\nCurrent Area: {current_area_id}\nCurrent Location: {current_location_id}\n\n"
-        try:
-            from core.nql import occupants as _occupants_mod
-            _module_roster = _occupants_mod.module_roster(str(current_module))
-        except Exception:
-            _module_roster = None
-        
-        # NPC context now dynamically built in validate_dm_response function
-        # No longer loading static NPC compendium here
-        
-        # Get all valid locations in current area and location-specific NPCs
-        current_location_npcs = []
-        area_locations_with_npcs = {}
-        
         try:
             area_data = next(
                 (source["area"] for source in snapshot["source_records"]
@@ -4486,11 +4476,6 @@ def create_module_validation_context(party_tracker_data, path_manager, *, module
             if area_data is None or not isinstance(area_data.get("locations"), list):
                 raise FileNotFoundError("Current area has no readable location list")
 
-            # C2: the current area's locations are listed once, under CURRENT MODULE
-            # IDENTITIES below; who is where is told once, by the canonical location
-            # records (occupants from the rules engine) and the character records.
-            pass
-                
         except (FileNotFoundError, json.JSONDecodeError):
             validation_context += f"ERROR: Could not load area data for {current_area_id}\n\n"
         
@@ -4522,6 +4507,10 @@ def create_module_validation_context(party_tracker_data, path_manager, *, module
             "Travel requires the supplied route/target preflight; these labels alone "
             "do not authorize movement or disclosure of unsensed facts.\n\n"
         )
+        if matches_attempt:
+            lines = format_current_place_atlas_lines(snapshot, current_area_id, current_location_id)
+            if lines:
+                validation_context += "\n".join([*lines, ATLAS_CAUTION]) + "\n\n"
         
         # Get all valid NPCs from ALL module codexes
         try:
@@ -4614,9 +4603,8 @@ def create_module_validation_context(party_tracker_data, path_manager, *, module
             else:
                 validation_context += "- No character files found"
         
-        # C2: NPCs present, the engine's occupant record and NPCs at other
-        # locations are told once, by the canonical location records and the
-        # NPC validation data; this block keeps identities and rules only.
+        # C2: Canonical location records and NPC validation data supply
+        # occupant evidence. The atlas line is advisory.
         validation_context += "\n\n"
         validation_context += """ENHANCED VALIDATION RULES:
 1. For interactions happening AT the current location, ONLY use the occupants listed in the canonical location record for the origin (the rules engine's view; party NPCs travel with the party and appear in the character records); when that record is unavailable, the @CURRENT_LOC list stands in for it
