@@ -73,7 +73,7 @@ from collections import deque
 import io
 import zipfile
 from uuid import uuid4
-from contextlib import redirect_stdout, redirect_stderr, nullcontext
+from contextlib import ExitStack, redirect_stdout, redirect_stderr, nullcontext
 from utils.capture.live_provider_call import LiveProviderSuperseded
 from core.ai import api_client
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
@@ -277,6 +277,7 @@ from web.shared_state import (
     message_cache_lock,
     module_progress_queue,
     set_message_log_reset_listener,
+    get_player_output_sink,
     set_player_output_sink,
 )
 
@@ -288,6 +289,7 @@ PLAYER_DATA_NO_HERO_NOTICE = 'No hero yet. Start a game to make one.'
 user_input_queue = queue.Queue()
 # module_progress_queue imported from shared_state
 game_thread = None
+_game_start_lock = threading.Lock()
 _ui_revision = 0
 _ui_revision_lock = threading.Lock()
 _server_instance_id = uuid4().hex
@@ -364,10 +366,18 @@ def _web_restore_state():
         return dict(_ui_operations.get('restore') or {})
 
 
+def _restore_pauses_gameplay(state):
+    return bool(state and (state.get('pending') or state.get('restart_required')
+                           or state.get('can_resume') is False))
+
+
 def _web_gameplay_paused():
-    state = _web_restore_state()
-    return bool(state.get('pending') or state.get('restart_required')
-                or state.get('can_resume') is False)
+    return _restore_pauses_gameplay(_web_restore_state())
+
+
+def _game_thread_running():
+    thread = game_thread
+    return thread is not None and thread.is_alive()
 
 
 def _web_save_manager():
@@ -507,14 +517,15 @@ def _follow_web_lifecycle_owner(owner, kind, data, operation_id):
 
 def _stop_web_game_reader():
     """Unwind stale in-memory gameplay before an idle controller replaces disk."""
-    if game_thread and game_thread.is_alive():
-        if game_thread is threading.current_thread():
+    thread = game_thread
+    if thread and thread.is_alive():
+        if thread is threading.current_thread():
             raise RuntimeError('A welcome restore must use its game-thread terminal')
         user_input_queue.put(None)
         started = time.monotonic()
-        while game_thread.is_alive():
-            game_thread.join(0.5)
-            if game_thread.is_alive():
+        while thread.is_alive():
+            thread.join(0.5)
+            if thread.is_alive():
                 try:
                     emit_status_update(
                         'Waiting for the previous game to stop safely (%d seconds)...'
@@ -646,6 +657,14 @@ def _tracker_names_module():
 
 
 def load_message_cache(on_recovery=None):
+    """Load the display cache and deliver any recovery notice to the caller."""
+    cached_messages, notice = _recover_message_cache()
+    if notice is not None and on_recovery is not None:
+        on_recovery(notice)
+    return cached_messages
+
+
+def _recover_message_cache():
     """Load/preserve delivery records, or initialize a labeled saved projection."""
     global message_cache
     from utils.file_operations import atomic_writer
@@ -657,7 +676,7 @@ def load_message_cache(on_recovery=None):
     try:
         with message_cache_lock:
             if _web_gameplay_paused():
-                return []
+                return [], None
             atomic_writer.acquire_lock(MESSAGE_CACHE_FILE)
             try:
                 try:
@@ -706,10 +725,8 @@ def load_message_cache(on_recovery=None):
                 atomic_writer.release_lock(MESSAGE_CACHE_FILE)
     except Exception as e:
         warning(f"[MESSAGE_CACHE] Failed to load cache: {e}", category='web_interface')
-        return []
-    if notice is not None and on_recovery is not None:
-        on_recovery(notice)
-    return cached_messages
+        return [], None
+    return cached_messages, notice
 
 def _set_message_cache_loaded(value):
     """#2086: record whether the deque describes the cache file."""
@@ -3203,8 +3220,9 @@ def handle_ui_snapshot_request(data=None):
         status_message, is_processing, wait, _seq = status_manager.get_status_detail()
     except Exception:
         status_message, is_processing, wait = '', False, None
-    running = bool(game_thread and game_thread.is_alive() and not _web_gameplay_paused())
     with _ui_operation_lock:
+        running = _game_thread_running() and not _restore_pauses_gameplay(_ui_operations['restore'])
+        startup = _startup_ui_projection(running)
         operations = {
             key: dict(value) if isinstance(value, dict) else None
             for key, value in _ui_operations.items()
@@ -3219,7 +3237,7 @@ def handle_ui_snapshot_request(data=None):
         'is_processing': bool(is_processing),
         'status_message': status_message or '',
         'wait': wait_payload(wait) if wait is not None and is_processing else None,
-        'startup': _startup_ui_projection(running),
+        'startup': startup,
         'operations': operations,
         'roll_prompt': rules_roll_prompt.current() if running else None,
     }))
@@ -3298,7 +3316,7 @@ def handle_connect():
                 emit(event, payload)
 
     # If a game is already running, tell THIS client to reattach (issue #122).
-    if game_thread and game_thread.is_alive() and not _web_gameplay_paused():
+    if _game_thread_running() and not _web_gameplay_paused():
         _emit_game_resumed()
 
     # Send any queued messages
@@ -3358,7 +3376,7 @@ def _play_allowance_refuses(refused_input=None):
 @socketio.on('submit_check_roll')
 def handle_check_roll(data):
     activity.touch()
-    if _web_gameplay_paused() or not (game_thread and game_thread.is_alive()):
+    if _web_gameplay_paused() or not _game_thread_running():
         emit('error', {'message': 'Your game is not waiting for a roll.'})
         return
     try:
@@ -4054,48 +4072,102 @@ def handle_action(data, _operation_id=None):
 @socketio.on('start_game')
 def handle_start_game():
     """Start the game in a separate thread"""
-    global game_thread, startup_handoff_active, startup_ready_emitted, startup_phase, message_cache
-    if _web_gameplay_paused():
-        emit('error', {'message': 'Gameplay is paused. Choose Load, Reset, or Exit.'})
-        return
-    
-    if game_thread and game_thread.is_alive():
-        # Browser reopened on a live game: reconnect this client instead of
-        # erroring out (issue #122 -- this error was the literal report title).
-        _emit_game_resumed()
-        return
-    # #2072 (auditor 2c): starting a game is gated like a submission; a game
-    # already running was rejoined above. A game saved or loaded mid-fight
-    # starts by resuming that fight (D-TURN-1), so a live fight on disk starts.
-    from utils import play_allowance as _allowance
-    if _allowance.refuses_turn():
-        _allowance.publish(to=request.sid, refused_start=True)
-        return
-    
-    # Uninstall debug interceptor to prevent competing stdout redirections
-    uninstall_debug_interceptor()
+    global game_thread, startup_handoff_active, startup_ready_emitted, startup_phase
+    with _game_start_lock:
+        if _web_gameplay_paused():
+            emit('error', {'message': 'Gameplay is paused. Choose Load, Reset, or Exit.'})
+            return
 
-    # Set up output capture - both go to debug by default, filtering happens in write()
-    sys.stdout = WebOutputCapture(debug_output_queue, original_stdout)
-    sys.stderr = WebOutputCapture(debug_output_queue, original_stderr, is_error=True)
-    sys.stdin = WebInput(user_input_queue)
-    # Claim the player-output sink only now that a web game session owns
-    # the frontend (see the note at the old import-time install site).
-    set_player_output_sink(_queue_safe_player_output)
-    # Startup imports can install the terminal callback before capture exists.
-    # Reclaim status delivery when this browser owns the game.
-    set_status_callback(None)
-    set_detail_callback(emit_status_detail)
+        if _game_thread_running():
+            # Browser reopened on a live game: reconnect this client instead of
+            # erroring out (issue #122 -- this error was the literal report title).
+            _emit_game_resumed()
+            return
+        # #2072 (auditor 2c): starting a game is gated like a submission; a game
+        # already running was rejoined above. A game saved or loaded mid-fight
+        # starts by resuming that fight (D-TURN-1), so a live fight on disk starts.
+        try:
+            from utils import play_allowance as _allowance
+            from core.managers.status_manager import status_manager
 
-    # Start the game in a separate thread
-    startup_handoff_active = True
-    startup_ready_emitted = False
-    startup_phase = "launching"
-    load_message_cache(on_recovery=lambda notice: socketio.emit('game_output', notice))
-    game_thread = threading.Thread(target=run_game_loop, daemon=True)
-    # Publish launching before a fast worker can emit its first ready prompt.
-    emit('startup_status', {'status': 'in_progress', 'phase': 'launching'})
-    game_thread.start()
+            if _allowance.refuses_turn():
+                _allowance.publish(to=request.sid, refused_start=True)
+                return
+
+            with ExitStack() as rollback:
+                streams = sys.stdout, sys.stderr, sys.stdin
+                status_callback, detail_callback = status_manager.get_callbacks()
+
+                def restore_streams():
+                    sys.stdout, sys.stderr, sys.stdin = streams
+
+                rollback.callback(restore_streams)
+                rollback.callback(set_player_output_sink, get_player_output_sink())
+                rollback.callback(set_status_callback, status_callback)
+                rollback.callback(set_detail_callback, detail_callback)
+
+                # Uninstall debug interceptor to prevent competing stdout redirections
+                uninstall_debug_interceptor()
+
+                # Set up output capture - both go to debug by default, filtering happens in write()
+                sys.stdout = WebOutputCapture(debug_output_queue, original_stdout)
+                sys.stderr = WebOutputCapture(debug_output_queue, original_stderr, is_error=True)
+                sys.stdin = WebInput(user_input_queue)
+                # Claim the player-output sink only now that a web game session owns
+                # the frontend (see the note at the old import-time install site).
+                set_player_output_sink(_queue_safe_player_output)
+                # Startup imports can install the terminal callback before capture exists.
+                # Reclaim status delivery when this browser owns the game.
+                set_status_callback(None)
+
+                starting_thread = threading.current_thread()
+                previous_status = status_manager.get_status_detail()
+                cache_status_sequence = None
+
+                def cache_status(detail):
+                    nonlocal cache_status_sequence
+                    if threading.current_thread() is starting_thread:
+                        cache_status_sequence = detail[3]
+                    emit_status_detail(detail)
+
+                def restore_cache_status(exc_type, *_):
+                    # Other threads may have published since the cache wait.
+                    if exc_type is not None and cache_status_sequence is not None:
+                        message, processing, wait, _seq = previous_status
+                        status_manager.update_status(message, processing, wait=wait,
+                                                     expected_sequence=cache_status_sequence)
+
+                rollback.push(restore_cache_status)
+                set_detail_callback(cache_status)
+                _, notice = _recover_message_cache()
+                set_detail_callback(emit_status_detail)
+                if notice is not None:
+                    socketio.emit('game_output', notice)
+
+                # Order the launch against Load/Reset publishing their pending state.
+                # The cache read and the lifecycle join both run outside this lock.
+                with _ui_operation_lock:
+                    if _restore_pauses_gameplay(_ui_operations['restore']):
+                        emit('error', {'message': 'Gameplay is paused. Choose Load, Reset, or Exit.'})
+                        return
+
+                    previous_launch = (game_thread, startup_handoff_active, startup_ready_emitted, startup_phase)
+                    thread = threading.Thread(target=run_game_loop, daemon=True)
+                    game_thread = thread
+                    startup_handoff_active = True
+                    startup_ready_emitted = False
+                    startup_phase = "launching"
+                    try:
+                        # Publish launching before a fast worker can emit its first ready prompt.
+                        emit('startup_status', {'status': 'in_progress', 'phase': 'launching'})
+                        thread.start()
+                    except Exception:
+                        game_thread, startup_handoff_active, startup_ready_emitted, startup_phase = previous_launch
+                        raise
+                rollback.pop_all()
+        except Exception:
+            emit('game_loop_ended', {})
+            raise
 
 @socketio.on('request_player_data')
 def handle_player_data_request(data=None):
@@ -5190,7 +5262,7 @@ def handle_set_openai_key(data):
         emit('openai_key_check', {
             'result': check['result'],
             'wait_seconds': check['wait_seconds'],
-            'restart_needed': check['result'] != REJECTED and bool(game_thread and game_thread.is_alive()),
+            'restart_needed': check['result'] != REJECTED and _game_thread_running(),
         })
         emit('openai_key_status', _openai_key_status(), broadcast=True)
     except Exception:
@@ -7833,7 +7905,7 @@ def _health_state():
         'ready': _server_serving.is_set(),
         'in_flight': in_flight,
         'background_pending': activity.sends_in_flight(),
-        'at_start': not (game_thread and game_thread.is_alive()) and not restore.get('pending'),
+        'at_start': not _game_thread_running() and not restore.get('pending'),
         'save_seq': activity.save_seq(),
         'last_activity': activity.last_activity(),
     }

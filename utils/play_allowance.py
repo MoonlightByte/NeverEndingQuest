@@ -368,19 +368,27 @@ def _schedule(value, seq=None):
                 return
             delay = FOLLOWUP_READ_SECONDS[_followups] - (
                 FOLLOWUP_READ_SECONDS[_followups - 1] if _followups else 0.0)
-            _followups += 1
-        else:
+            fired, followups = _timer_fired, _followups + 1
+        elif moment is None or stopping:
             if _timer is not None:
                 _timer.cancel()
             _timer, _timer_time, _timer_fired, _followups = None, moment, False, 0
-            if moment is None or stopping:
-                return
+            return
+        else:
             delay = max(TIMER_FLOOR_SECONDS,
                         (moment - datetime.now(timezone.utc)).total_seconds() + TIMER_SLACK_SECONDS)
-        timer = threading.Timer(delay, _on_timer)
-        timer.daemon = True
-        _timer = timer
-    timer.start()
+            fired, followups = False, 0
+        # The stored answer already governs admission. Only replace the
+        # timer and its bookkeeping once the new timer has started.
+        try:
+            timer = threading.Timer(delay, _on_timer)
+            timer.daemon = True
+            timer.start()
+        except Exception:
+            return
+        if _timer is not None:
+            _timer.cancel()
+        _timer, _timer_time, _timer_fired, _followups = timer, moment, fired, followups
 
 
 def _on_timer():
