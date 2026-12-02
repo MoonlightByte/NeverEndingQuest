@@ -13094,6 +13094,22 @@ def _review_dm_candidate_body(
     retry_stage = "publication" if correction_reason else "structure"
     review_feedback = copy.deepcopy(review_feedback or [])
     planner_projection = None
+    roster_proposal = None
+    # A validator correction issued under O1 can include movement guidance.
+    # Track its scope without interpreting the reviewer's reason.
+    roster_feedback_indexes = set()
+    guardian_redraft_reason = None
+
+    def retire_roster_cancellation():
+        nonlocal planner_projection, roster_proposal
+        planner_projection = None
+        roster_proposal = None
+        review_feedback[:] = [
+            entry for index, entry in enumerate(review_feedback)
+            if index not in roster_feedback_indexes
+        ]
+        roster_feedback_indexes.clear()
+
     retry_count = 0
     previous_semantic_rejection = None
     consecutive_semantic_rejections = 0
@@ -13162,13 +13178,20 @@ def _review_dm_candidate_body(
             _interruptible_wait(0.25, scope, "Checking the travel map...")
             continue
         if retry_correction:
+            if retry_stage == "validator" and roster_proposal is not None:
+                roster_feedback_indexes.add(len(review_feedback))
             review_feedback.append({"stage": retry_stage, "reason": retry_correction})
             retry_correction = None
             needs_generation = True
         try:
             if needs_generation:
+                request_feedback = review_feedback
+                if guardian_redraft_reason is not None:
+                    request_feedback = review_feedback + [{
+                        "stage": "guardian", "reason": guardian_redraft_reason,
+                    }]
                 request_history = _build_dm_review_request(
-                    accepted_history, rejected_candidate, review_feedback,
+                    accepted_history, rejected_candidate, request_feedback,
                     planner_projection,
                     module_snapshot=module_snapshot,
                     installed_module_references=installed_module_references,
@@ -13180,14 +13203,12 @@ def _review_dm_candidate_body(
                     detached_context=detached_context,
                 )
                 needs_generation = False
+                guardian_redraft_reason = None
                 normalization = None
                 # The request keeps prior route feedback, but its approval
-                # cannot describe a newly generated draft. The explicit
-                # in-place roster constraint remains a structural correction.
-                if not (
-                    isinstance(planner_projection, dict)
-                    and planner_projection.get("reason_code") == "roster_change_in_place"
-                ):
+                # cannot describe a newly generated draft. An in-place
+                # ruling below is checked against the draft's roster actions.
+                if roster_proposal is None:
                     planner_projection = None
             require_current()
             if normalization is None and hosted_drops is not None:
@@ -13233,11 +13254,16 @@ def _review_dm_candidate_body(
             # checks then provide provisional facts to full validation;
             # only the existing publisher can authorize a state change.
             transition_check_passed = True
-            transition_action = None
             try:
                 response_data = json.loads(ai_response_content)
 
                 actions = response_data.get("actions", [])
+                roster_actions = [
+                    action for action in actions
+                    if isinstance(action, dict) and action.get("action") == "updatePartyNPCs"
+                ]
+                if roster_proposal is not None and roster_actions != roster_proposal:
+                    retire_roster_cancellation()
 
                 transition_indexes = [
                     index
@@ -13355,6 +13381,8 @@ def _review_dm_candidate_body(
                     if transition_check_passed else None
                 )
                 if party_refusal:
+                    if roster_proposal is not None:
+                        retire_roster_cancellation()
                     retry_count += 1
                     transition_check_passed = False
                     rejected_candidate = ai_response_content
@@ -13370,32 +13398,16 @@ def _review_dm_candidate_body(
                     )
                     review_retry_status(retry_count)
 
-                for action in actions if transition_check_passed else []:
-                    if isinstance(action, dict) and action.get("action") == "transitionLocation":
-                        new_location = action.get("parameters", {}).get("newLocation", "")
-                        current_location_id = party_tracker_data["worldConditions"]["currentLocationId"]
-
-                        if new_location == current_location_id or (
-                            isinstance(planner_projection, dict)
-                            and planner_projection.get("reason_code") == "roster_change_in_place"
-                        ):
-                            # Same location transition - STRIP the action instead of retrying
-                            info(f"VALIDATION: Same-location transition detected ({current_location_id}), stripping action", category="location_transitions")
-                            print(f"DEBUG: [SAME-LOCATION] Stripping transitionLocation({current_location_id}) from response")
-
-                            # Remove this action from the actions array
-                            actions.remove(action)
-
-                            # Update the response content with stripped actions
-                            response_data['actions'] = actions
-                            ai_response_content = json.dumps(response_data)
-
-                            # Don't retry - continue with modified response
-                            info(f"VALIDATION: Same-location action stripped, continuing with narration only", category="location_transitions")
-                            transition_action = None
-                            break
-                        transition_action = action
-                        break
+                if transition_check_passed and transition_indexes:
+                    new_location = actions[0].get("parameters", {}).get("newLocation", "")
+                    current_location_id = party_tracker_data["worldConditions"]["currentLocationId"]
+                    if new_location == current_location_id:
+                        info(f"VALIDATION: Same-location transition detected ({current_location_id}), stripping action", category="location_transitions")
+                        print(f"DEBUG: [SAME-LOCATION] Stripping transitionLocation({current_location_id}) from response")
+                        del actions[0]
+                        transition_indexes = []
+                        ai_response_content = json.dumps(response_data)
+                        info("VALIDATION: Same-location action stripped, continuing with narration only", category="location_transitions")
 
                 first_candidate = (
                     actions[0]
@@ -13534,48 +13546,19 @@ def _review_dm_candidate_body(
                     # the single depart/join-preserving resolution for RC-A / RC-A'.
                     # It resolves deterministically here (no corrective retry), so
                     # a non-compliant model can never loop the turn (B2).
-                    roster_change_coemitted = any(
-                        isinstance(item, dict)
-                        and item.get("action") == "updatePartyNPCs"
-                        for item in actions[1:]
-                    )
                     contract_error = None
-                    if roster_change_coemitted:
-                        stripped_actions = [
-                            item
-                            for item in actions
-                            if not (
-                                isinstance(item, dict)
-                                and item.get("action") == "transitionLocation"
-                            )
-                        ]
+                    if roster_actions:
                         info(
                             "VALIDATION: updatePartyNPCs co-emitted with within-module "
                             "travel; cancelling the travel and applying the roster "
                             "change in place (owner ruling O1 2026-09-03).",
                             category="location_transitions",
                         )
-                        # The cancelled transition is captured as an accepted
-                        # fact for THIS turn so T065 and any retry see the same
-                        # ruling (NEQ-OPS-02 coherence: the validator must never
-                        # demand back what the gate cancelled).
-                        cancelled_transition = next(
-                            (
-                                item for item in actions
-                                if isinstance(item, dict)
-                                and item.get("action") == "transitionLocation"
-                            ),
-                            {},
-                        )
-                        roster_action = next(
-                            (
-                                item for item in actions
-                                if isinstance(item, dict)
-                                and item.get("action") == "updatePartyNPCs"
-                            ),
-                            {},
-                        )
-                        roster_params = roster_action.get("parameters") or {}
+                        # #2189: O1 facts follow this ordered set of proposals,
+                        # including a retry that keeps them but drops travel.
+                        cancelled_transition = actions.pop(0)
+                        roster_proposal = roster_actions
+                        roster_params = roster_actions[0].get("parameters") or {}
                         planner_projection = {
                             "reason_code": "roster_change_in_place",
                             "ruling": (
@@ -13602,10 +13585,7 @@ def _review_dm_candidate_body(
                                 turn_roster,
                             ),
                         }
-                        actions[:] = stripped_actions
-                        response_data["actions"] = actions
                         ai_response_content = json.dumps(response_data)
-                        transition_indexes = []
                     elif unsupported:
                         contract_error = (
                             "Travel ends at the committed destination. These "
@@ -13682,8 +13662,7 @@ def _review_dm_candidate_body(
             if not transition_check_passed:
                 continue
 
-            # Apply previously established cancellation before either semantic
-            # reviewer, never change a guardian-approved candidate afterward.
+            # Both reviewers see the result of the structural travel gate.
             validated_data = json.loads(ai_response_content)
             validated_actions = validated_data.get("actions", [])
             transition_action = next(
@@ -13691,62 +13670,38 @@ def _review_dm_candidate_body(
                  if isinstance(action, dict) and action.get("action") == "transitionLocation"),
                 None,
             )
-            if transition_action is not None:
-                proposed_location = str(
-                    (transition_action.get("parameters") or {}).get(
-                        "newLocation", ""
-                    )
-                )
-                current_location = str(
-                    party_tracker_data.get("worldConditions", {}).get(
-                        "currentLocationId", ""
-                    )
-                )
-                roster_ruling_in_force = (
-                    isinstance(planner_projection, dict)
-                    and planner_projection.get("reason_code")
-                    == "roster_change_in_place"
-                )
-                if proposed_location == current_location or roster_ruling_in_force:
-                    # A transition that survives T065 while a roster-change
-                    # ruling is in force is the same spurious party travel
-                    # the gate already cancelled: strip it deterministically
-                    # (no retry) so the ruling cannot be lost to route
-                    # planning or a later planner_projection overwrite.
-                    if roster_ruling_in_force:
-                        info(
-                            "VALIDATION: roster_change_in_place ruling in force; "
-                            "stripping a re-emitted transitionLocation before "
-                            "route planning.",
-                            category="location_transitions",
-                        )
-                    validated_actions.remove(transition_action)
-                    validated_data["actions"] = validated_actions
-                    ai_response_content = json.dumps(validated_data)
-                    transition_action = None
-
-            normalization["candidate"] = ai_response_content
-            require_current()
+            reviewed_normalization = {**normalization, "candidate": ai_response_content}
             guardian_feedback = list(review_feedback)
             if planner_projection:
                 guardian_feedback.append({"stage": "route_facts", "facts": planner_projection})
-            guardian_result = review_party_membership(
-                ai_response_content, accepted_history=accepted_history,
-                player_input=player_input, party=party,
-                review_feedback=guardian_feedback,
-                invocation_claim=invocation_claim, detached_context=detached_context,
-                turn_roster=turn_roster,
-            )
-            require_current()
+            guardian_result = None
+            while guardian_result is None and unusable_guardian_verdicts < _GUARDIAN_UNUSABLE_LIMIT:
+                require_current()
+                guardian_result = review_party_membership(
+                    ai_response_content, accepted_history=accepted_history,
+                    player_input=player_input, party=party,
+                    review_feedback=guardian_feedback,
+                    invocation_claim=invocation_claim, detached_context=detached_context,
+                    turn_roster=turn_roster,
+                )
+                require_current()
+                if guardian_result is None:
+                    unusable_guardian_verdicts += 1
+                    warning("T114 malformed verdict; reissuing guardian on the same candidate",
+                            category="ai_validation")
             if guardian_result is None:
-                unusable_guardian_verdicts += 1
-                warning("T114 malformed verdict; reissuing guardian on the same candidate",
-                        category="ai_validation")
                 continue
             if not guardian_result[0]:
                 retry_stage = "guardian"
                 rejected_candidate = ai_response_content
-                retry_correction = guardian_result[1]
+                if roster_proposal is not None:
+                    retire_roster_cancellation()
+                    # Give the next redraft the verdict on rejected_candidate.
+                    # Keep it out of the feedback shared with later reviewers.
+                    guardian_redraft_reason = guardian_result[1]
+                    needs_generation = True
+                else:
+                    retry_correction = guardian_result[1]
                 retry_count += 1
                 review_retry_status(retry_count)
                 continue
@@ -13888,7 +13843,7 @@ def _review_dm_candidate_body(
                 # as a typed fact that the engine owns it.
                 ai_response_content, minutes_applied = _engine_timed_candidate(
                     ai_response_content, getattr(route_outcome.plan, "travel_minutes", None))
-                normalization["candidate"] = ai_response_content
+                reviewed_normalization["candidate"] = ai_response_content
                 if minutes_applied is not None:
                     planner_projection["travel_time"] = {
                         "owner": "engine", "minutes_applied": minutes_applied}
@@ -13898,7 +13853,7 @@ def _review_dm_candidate_body(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,
                 npc_voice_batch=npc_voice_batch, transition_facts=planner_projection,
-                invocation_claim=invocation_claim, normalization=normalization,
+                invocation_claim=invocation_claim, normalization=reviewed_normalization,
                 review_feedback=review_feedback, detached_context=detached_context,
                 module_snapshot=module_snapshot,
                 installed_module_references=installed_module_references,
@@ -13933,7 +13888,8 @@ def _review_dm_candidate_body(
                         # reviewed draft, not a replacement returned by T065.
                         ai_response_content = validated_content
                         normalization = None
-                        planner_projection = None
+                        if roster_proposal is None:
+                            planner_projection = None
                         continue
             else:
                 is_valid = validation_result is True
