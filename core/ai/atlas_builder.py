@@ -15,6 +15,9 @@ from pathlib import Path
 from utils.path_encounter_analyzer import build_active_module_snapshot, _id_list, _read_json_object
 
 
+ATLAS_CAUTION = "This atlas identifies places; it does not authorize movement or reveal facts to the player."
+
+
 def _module_reference_facts(entry) -> str:
     """\" [Level a-b]; starting location: name [id] in area [id]\" from the registry entry, or \"\"."""
     if not isinstance(entry, dict):
@@ -350,6 +353,41 @@ def build_atlas_text(module_name: str, current_location_id: Optional[str] = None
         cached_atlas_for_module(module_name, modules_root), current_location_id)
 
 
+def format_atlas_location_lines(loc_id: str, loc_data: Dict[str, Any]) -> list[str]:
+    """The location row and its outgoing inter-area links in the atlas."""
+    loc_line = f"    {loc_id}: {loc_data['name']} ({loc_data['type']})"
+    if loc_data.get("connectivity"):
+        loc_line += f" -> [{', '.join(loc_data['connectivity'])}]"
+
+    # #1359: traps, monsters and treasure at other places are DM-only records
+    # (the destination projection excludes them); the engine owns halts,
+    # Current Location owns who is here.
+    if loc_data.get("npcs"):
+        loc_line += f" <NPCs: {', '.join(loc_data['npcs'])}>"
+
+    lines = [loc_line]
+    for index, connection in enumerate(loc_data.get("areaConnectivity") or []):
+        targets = loc_data["areaConnectivityId"]
+        target_id = targets[index] if index < len(targets) else "?"
+        lines.append(f"      +--> To {connection} ({target_id})")
+    return lines
+
+
+def format_current_place_atlas_lines(snapshot, area_id, location_id):
+    """Advisory topology for a valid place in this attempt's snapshot."""
+    if not isinstance(area_id, str) or not area_id or not isinstance(location_id, str) or not location_id:
+        return []
+    node = snapshot.get("nodes", {}).get(location_id)
+    if (not isinstance(node, dict) or node.get("area_id") != area_id
+            or node.get("location_id") != location_id or location_id in snapshot.get("invalid_location_ids", ())):
+        return []
+    location = node.get("location_data")
+    if not isinstance(location, dict) or location.get("locationId") != location_id:
+        return []
+    # The canonical scene record supplies occupants. This row only supplies exits.
+    return format_atlas_location_lines(location_id, extract_location_info(location, {}))
+
+
 def format_atlas_for_conversation(atlas: Dict[str, Any], current_location_id: Optional[str] = None) -> str:
     # #1359: no line carries a per-place trap, hostile or treasure marker, so
     # the text no longer depends on current_location_id (kept for callers).
@@ -371,32 +409,8 @@ def format_atlas_for_conversation(atlas: Dict[str, Any], current_location_id: Op
         if area_data.get("locations"):
             lines.append("  Locations:")
             for loc_id, loc_data in area_data["locations"].items():
-                # Build location line
-                loc_line = f"    {loc_id}: {loc_data['name']} ({loc_data['type']})"
-                
-                # Add local connections
-                if loc_data.get("connectivity"):
-                    loc_line += f" -> [{', '.join(loc_data['connectivity'])}]"
-                
-                # Add special markers
-                markers = []
-                if loc_data.get("npcs"):
-                    markers.append(f"NPCs: {', '.join(loc_data['npcs'])}")
-                # #1359: traps, monsters and treasure at other places are
-                # DM-only records (the destination projection excludes them);
-                # the engine owns halts, Current Location owns who is here.
-                
-                if markers:
-                    loc_line += f" <{', '.join(markers)}>"
-                
-                lines.append(loc_line)
-                
-                # Show inter-area connections
-                if loc_data.get("areaConnectivity"):
-                    for i, conn in enumerate(loc_data["areaConnectivity"]):
-                        target_id = loc_data["areaConnectivityId"][i] if i < len(loc_data["areaConnectivityId"]) else "?"
-                        lines.append(f"      +--> To {conn} ({target_id})")
-        
+                lines.extend(format_atlas_location_lines(loc_id, loc_data))
+
         lines.append("")  # Blank line between areas
     
     # Add inter-area connection summary
@@ -427,7 +441,7 @@ def format_atlas_for_conversation(atlas: Dict[str, Any], current_location_id: Op
     lines.append("NAVIGATION SUMMARY:")
     lines.append(f"  Total Connections: {atlas['statistics']['total_connections']}")
     lines.append(f"  Inter-Area Transitions: {len(atlas.get('inter_area_connections', []))}")
-    lines.append("This atlas identifies places; it does not authorize movement or reveal facts to the player.")
+    lines.append(ATLAS_CAUTION)
     if atlas.get("reference_records"):
         lines.append("PRISTINE REFERENCE LABELS ONLY (not live destinations or route permission):")
         for source in atlas["reference_records"]:

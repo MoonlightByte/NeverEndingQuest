@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The DM's checker now sees the current place's exits (#2192).
 - The travel narrator gets the time since the last visit in days, hours and minutes (#2193).
 - The DM's plot status keeps unfinished side quests of a completed plot point (#2191).
 - The Thornwood Watch: the bell quest now has a lead to the spare crystal and to the clapper (#2194).
