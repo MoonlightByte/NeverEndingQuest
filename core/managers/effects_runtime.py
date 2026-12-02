@@ -290,6 +290,38 @@ def _end_condition(sheet, condition):
     return updated
 
 
+def _named_group_safe(sheet, path, named):
+    from core.managers.fight_effect_release import named_groups_safe
+
+    if not any(e.get("concentrationId") for e in named):
+        return True
+    party = safe_json_load("party_tracker.json")
+    if not isinstance(party, dict):
+        return False
+    try:
+        return named_groups_safe(sheet, path, named, party, _world_scalar(party))
+    except (ValueError, TypeError):
+        return False
+
+
+def _apply_named_cure(sheet, path, condition):
+    """Apply the extra exact-ID removals only when the whole named cure is safe."""
+    from core.managers.fight_effect_release import PROTECTED, conditions, named_fight_grants, named_grants_safe
+
+    named = named_fight_grants(sheet, condition)
+    if any(conditions(e) & (PROTECTED - {condition}) for e in named):
+        raise NoActiveEffect("removeEffect found no active effect to end")
+    try:
+        safe = named and named_grants_safe(sheet, named, _world_scalar())
+    except (EffectsRuntimeError, ValueError, TypeError):
+        safe = False
+    if safe and _named_group_safe(sheet, path, named):
+        updated = apply_effect_ops(sheet, [{"op": "remove", "effectId": e["effectId"]} for e in named])
+        if all(updated.get(k) == sheet.get(k) for k in ("hitPoints", "maxHitPoints")):
+            return _end_condition(updated, condition), any(e.get("concentrationId") for e in named)
+    return _end_condition(sheet, condition), False
+
+
 def remove_effect(character_name, *, effect_id=None, name=None, reason="removed"):
     """Deterministically remove one uniquely identified active effect."""
     if not campaign_effects_migrated():
@@ -313,7 +345,15 @@ def remove_effect(character_name, *, effect_id=None, name=None, reason="removed"
             current = read_sheet_waiting(path, resolved, load=safe_json_load)
             if not isinstance(current, dict):
                 raise EffectsRuntimeError("character sheet became unavailable")
-            updated = _end_condition(current, condition) if condition else apply_effect_ops(current, operations)
+            if condition:
+                matches = _resolve_effect_reference(
+                    current.get("temporaryEffects") or [], effect_id=effect_id, name=name
+                )
+                condition = None if matches else _condition_reference(current, effect_id=effect_id, name=name)
+                if not matches and condition is None:
+                    raise NoActiveEffect("removeEffect found no active effect to end")
+                operations = [{"op": "remove", "effectId": e.get("effectId"), "name": e.get("name")} for e in matches]
+            updated = _apply_named_cure(current, path, condition)[0] if condition else apply_effect_ops(current, operations)
             if not safe_write_json(path, updated):
                 raise EffectsRuntimeError("effect removal could not be persisted")
     if condition:
@@ -350,9 +390,11 @@ def prepare_remove_effect(character_name, *, effect_id=None, name=None, reason="
     ]
     # The whole sheet is frozen: ending an effect also changes the numbers
     # the engine holds for it (armor class, maximum and current hit points).
-    after = _end_condition(sheet, condition) if condition else apply_effect_ops(sheet, operations)
+    after, named_group = (_apply_named_cure(sheet, path, condition) if condition
+                          else (apply_effect_ops(sheet, operations), False))
     effect = {"effectId": condition, "name": condition} if condition else matches[0]
     return {
+        **({"namedGroupCondition": condition} if named_group else {}),
         "kind": "removeEffect",
         "owner": resolved,
         "role": role,
@@ -449,6 +491,12 @@ def apply_staged_remove_effect(receipt):
                 return "already_committed"
             if current != receipt["before"]:
                 return "blocked_conflict"
+            condition = receipt.get("namedGroupCondition")
+            if condition:
+                from core.managers.fight_effect_release import named_fight_grants
+
+                if not _named_group_safe(current, receipt["path"], named_fight_grants(current, condition)):
+                    return "blocked_conflict"
             if not safe_write_json(receipt["path"], deepcopy(receipt["after"])):
                 raise EffectsRuntimeError("effect removal could not be persisted")
     if receipt.get("concentration_groups"):
