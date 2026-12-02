@@ -1235,6 +1235,7 @@ CRITICAL COMPLETE LOCATION CHECKLIST -- field names and nesting must match EXACT
 - When a fight here is too hard to take head on and there is a smarter way to win it, put that way in a dcCheck the party can make while scouting, not only in dmInstructions. Its description says what the scouting shows in this place; choose the skill and the DC that fit it.
 - Use "dmInstructions" for DM-only notes and "plotHooks" (NOT "clues")
   for story hooks.
+- Just narrate a temporary helper's confirmed release, and use updatePartyNPCs remove only for a real departure by someone still on the party roster, on a turn without travel.
 - When a hostile creature or NPC here is one the story needs the party to face, its location's dmInstructions say where it is when the party arrives (in sight or hidden) and what makes it act (for example: on sight of the party, when the party is seen, attacks, or touches something named). Until then the party's choices stand: watch, talk, withdraw or strike first.
 
 DOOR STRUCTURE: Every door must have ALL these fields:
