@@ -66,7 +66,7 @@ def _modules(root: str) -> List[str]:
     return modules
 
 
-def _world(root: str, joins: Tuple[Tuple[str, str, int], ...] = ()):
+def _world(root: str, joins: Tuple[Tuple[str, str, int], ...] = (), *, posts=None):
     """The world source and the places it declares, from the masters, with
     the cross-module `joins` a module switch declares (C12)."""
     from utils import roster_conversion
@@ -80,7 +80,7 @@ def _world(root: str, joins: Tuple[Tuple[str, str, int], ...] = ()):
                 category="location_transitions",
             )
     notes: List[Tuple[str, str]] = []
-    seed_list = roster_conversion.seeds(game, notes)
+    seed_list = roster_conversion.seeds(game, notes, posts=posts)
     world, places = roster_conversion.world_source(game, seed_list, _held_party(root), notes, joins)
     for kind, text in notes:
         debug("OCCUPANTS: seed note (%s): %s" % (kind, text), category="location_transitions")

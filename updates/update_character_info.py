@@ -254,25 +254,36 @@ def _read_sheet_waiting(path, wait):
         wait()
 
 
-def _sheet_candidates(wait):
+def _sheet_candidates(wait, *, strict=False):
     """The sheet files a name lookup reads. Without ``wait``, glob plus the
     legacy characters/.json, as since #1082; with ``wait``, the same names
     through scandir_names, so a busy listing waits instead of listing nothing."""
     import glob
 
-    if wait is None:
+    if wait is None and not strict:
         char_files = glob.glob(os.path.join("characters", "*.json"))
     else:
         from utils.transient_filesystem import scandir_names
-        names, _ = scandir_names("characters", wait, pattern="*.json")
+
+        def unavailable():
+            raise OSError("Character sheet directory is busy")
+
+        names, complete = scandir_names("characters", wait or unavailable, pattern="*.json")
+        if strict and not complete:
+            try:
+                os.stat("characters")
+            except FileNotFoundError:
+                return []
+            raise OSError("Character sheet directory could not be read")
         char_files = [os.path.join("characters", name) for name in names]
     # glob never matches a dotfile; a sheet saved before #894 is characters/.json (#1082)
-    if os.path.isfile(os.path.join("characters", ".json")):
-        char_files.append(os.path.join("characters", ".json"))
+    legacy = os.path.join("characters", ".json")
+    if (os.path.lexists if strict else os.path.isfile)(legacy):
+        char_files.append(legacy)
     return char_files
 
 
-def find_character_file_fuzzy(character_name, *, wait=None):
+def find_character_file_fuzzy(character_name, *, wait=None, strict_path=False, file_id=None):
     """Find the character file for a name, exactly (#855, family 2 Part B).
 
     The name is kept for its callers; it no longer matches loosely. In order:
@@ -288,6 +299,9 @@ def find_character_file_fuzzy(character_name, *, wait=None):
     so one bad file cannot make a lookup fail.
     With ``wait``, a busy sheet or listing waits and a stop propagates; other
     unreadable sheets are still skipped.
+    With ``strict_path``, return the exact file path matching the supplied file
+    ID or internal name. Raise on unreadable or ambiguous evidence, and omit
+    the copy-suffix fallback.
 
     Args:
         character_name (str): The character name to search for
@@ -303,14 +317,16 @@ def find_character_file_fuzzy(character_name, *, wait=None):
 
     def resolve(name):
         normalized_name = normalize_character_name(name)
-        if normalized_name and os.path.exists(os.path.join("characters", f"{normalized_name}.json")):
+        if not strict_path and normalized_name and os.path.exists(os.path.join("characters", f"{normalized_name}.json")):
             return normalized_name
+        exact_ids = {normalized_name, normalize_character_name(file_id or name)} if strict_path else ()
         wanted = key(name)
         matches = []
-        char_files = _sheet_candidates(wait)
+        char_files = _sheet_candidates(wait, strict=strict_path)
+        is_backup = is_character_backup_file if strict_path else _is_backup_sheet_file
         for char_file in sorted(char_files):
             filename = os.path.basename(char_file)
-            if _is_backup_sheet_file(filename):
+            if is_backup(filename):
                 continue
             try:
                 if wait is None:
@@ -321,26 +337,36 @@ def find_character_file_fuzzy(character_name, *, wait=None):
                 try:
                     text = raw.decode("utf-8")
                 except UnicodeDecodeError:
+                    if strict_path:
+                        raise
                     # safe_json_load's retry, without its sanitizing: the
                     # stored name is compared as written (#938).
                     text = raw.decode("utf-8", errors="replace")
                 sheet = json.loads(text)
             except Exception as e:
-                if wait is not None and isinstance(e, _lookup_stops()):
+                if strict_path or (wait is not None and isinstance(e, _lookup_stops())):
                     raise
                 warning(f"CHARACTER_LOOKUP: skipped unreadable sheet {char_file} ({type(e).__name__})", category="character_updates")
                 continue
-            if isinstance(sheet, dict) and isinstance(sheet.get("name"), str) and key(sheet["name"]) == wanted:
-                if filename == ".json":
+            if strict_path and not isinstance(sheet, dict):
+                raise ValueError("Character sheet is not an object")
+            stem = os.path.splitext(filename)[0]
+            if ((strict_path and stem in exact_ids)
+                    or (isinstance(sheet, dict) and isinstance(sheet.get("name"), str) and key(sheet["name"]) == wanted)):
+                if strict_path:
+                    matches.append(char_file)
+                elif filename == ".json":
                     legacy_id = _legacy_sheet_id(sheet)
                     if legacy_id:
                         matches.append(legacy_id)
-                    continue
-                matches.append(os.path.splitext(filename)[0])
+                else:
+                    matches.append(stem)
+        if strict_path and len(matches) > 1:
+            raise ValueError("More than one character sheet matches")
         return matches[0] if len(matches) == 1 else None
 
     found = resolve(character_name)
-    if found:
+    if found or strict_path:
         return found
     duplicate = re.match(r"^(.+)_([2-9]|[1-9][0-9]+)$", character_name.strip())
     if duplicate:
