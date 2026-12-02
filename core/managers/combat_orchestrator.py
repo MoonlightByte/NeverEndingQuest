@@ -76,12 +76,14 @@ from core.managers.combat_transaction import (
     live_exchanges,
     mark_pending_game_roll,
     apply_staged_turn,
+    capture_target_records,
     claim_turn,
     enter_effect_clock,
     inspect_recovery,
     record_delivery_narration,
     record_narration_attempt,
     record_pending_player_request,
+    scored_target_ac_baselines,
     stage_events,
     write_pending_stats,
     write_weapon_attack,
@@ -1457,6 +1459,50 @@ def _damage_is_dice(intent, sheet, actor_id):
     return False, None
 
 
+def _has_code_weapon_damage(pending, intent, sheet):
+    """Only #1606 reads this proof from a completed code weapon fallback."""
+    exchanges = (pending or {}).get("playerExchanges")
+    actors = (pending or {}).get("actorIds")
+    if (intent.get("action") != "attack"
+            or not isinstance(actors, list) or not actors or intent.get("actorId") != actors[0]
+            or not isinstance(exchanges, list) or len(exchanges) < 2):
+        return False
+    ask, answer = exchanges[-2:]
+    if not isinstance(ask, dict) or not isinstance(answer, dict):
+        return False
+    if (ask.get("withdrawn", False) is not False or answer.get("withdrawn", False) is not False
+            or not isinstance(ask.get("dmRequest"), str) or not ask["dmRequest"] or "requestedRoll" in ask
+            or ask.get("requestedPhase") != "damage"
+            or "dmRequest" in answer or answer.get("rolledBy") != "game"):
+        return False
+    proof = answer.get("codeWeaponDamage")
+    target = intent.get("targetId")
+    targets = intent.get("targets")
+    if (not isinstance(proof, dict) or proof.get("actorId") != intent.get("actorId")
+            or not target or proof.get("targetId") != target
+            or proof.get("abilityRow") != intent.get("abilityRow")
+            or type(proof.get("critical")) is not bool
+            or not isinstance(targets, list) or len(targets) != 1
+            or not isinstance(targets[0], dict) or targets[0].get("combatantId") != target
+            or (intent.get("attacks") is not None
+                and (type(intent["attacks"]) is not int or intent["attacks"] != 1))):
+        return False
+    row = attack_row(sheet, proof.get("abilityRow"), proof["actorId"])
+    if row is None or row != proof.get("rowAtOpen"):
+        return False
+    try:
+        count, sides = player_weapon_attack_dice({"phase": "damage", "critical": proof["critical"]}, row)
+    except ValueError:
+        return False
+    faces = answer.get("rolledFaces")
+    return (
+        ask.get("requestedDie") == "%dd%d" % (count, sides)
+        and isinstance(faces, list) and len(faces) == 1
+        and isinstance(faces[0], list) and len(faces[0]) == count
+        and all(type(face) is int and 1 <= face <= sides for face in faces[0])
+    )
+
+
 def _validate_unrolled_player_damage(batch, encounter, characters, pending, kept=None):
     """#1606 (D-652b-1 A): the player's adjudicated intent that states damage
     (a target's hpDelta below 0) from dice nobody rolled this turn goes back
@@ -1484,8 +1530,9 @@ def _validate_unrolled_player_damage(batch, encounter, characters, pending, kept
                       if intent.get("action") == "cast" and isinstance(intent.get(f), str) and intent[f].strip()), "")
         if any(_roll_request_purpose({"phase": item["phase"], "spellName": spell}) == "damage" for item in answered):
             continue
-        dice, name = _damage_is_dice(intent, (characters or {}).get(actor.get("name")), actor.get("combatantId"))
-        if not dice:
+        sheet = (characters or {}).get(actor.get("name"))
+        dice, name = _damage_is_dice(intent, sheet, actor.get("combatantId"))
+        if not dice or _has_code_weapon_damage(pending, intent, sheet):
             continue
         raise CombatIntentError(
             (
@@ -2733,9 +2780,10 @@ def _open_off_hand_phase(encounter_path, encounter, characters, pending, batch, 
 def _resolve_ready_phase(encounter_path, encounter, characters, pending, character_paths=None):
     """Item 3: resolve the window from a completed code-issued roll phase,
     with the batch the model gave when the phase opened (no second T096
-    pass). Returns (pending, events, roll_consumption, preview_characters);
+    pass). Returns (pending, events, roll_consumption, preview_characters, captured);
     events is None after a fallback, when the model rules the window."""
     ready_attack = pending.get("weaponAttack")
+    captured = capture_target_records(encounter_path, encounter, characters, character_paths)
     try:
         rolls = _fresh_rolls(encounter)
         events, _preview_encounter, preview_characters = resolve_claimed_window(
@@ -2758,7 +2806,7 @@ def _resolve_ready_phase(encounter_path, encounter, characters, pending, charact
             window_kind="player",
             actor_count=len(pending.get("actorIds") or []),
         )
-        return pending, events, roll_consumption, preview_characters
+        return pending, events, roll_consumption, preview_characters, captured
     except CombatBonusAttackRollRequired as signal:
         # R3: the Action's swing is scored; code asks the Off-hand Attack's dice.
         record = _open_off_hand_phase(
@@ -2769,7 +2817,9 @@ def _resolve_ready_phase(encounter_path, encounter, characters, pending, charact
     except (CombatIntentError, IndexError, TypeError, ValueError):
         # Fail forward: the stored batch no longer resolves, so the model
         # rules the window from the exchanges, which keep the typed faces.
-        pending = write_weapon_attack(encounter_path, pending.get("turnId"), None)
+        pending = write_weapon_attack(
+            encounter_path, pending.get("turnId"), None, keep_damage_receipt=True,
+        )
         record_combat_diagnostic(
             record_type="window_outcome",
             callsite="T096",
@@ -2781,7 +2831,7 @@ def _resolve_ready_phase(encounter_path, encounter, characters, pending, charact
             window_kind="player",
             actor_count=len(pending.get("actorIds") or []),
         )
-        return pending, None, None, None
+        return pending, None, None, None, None
 
 
 def _phase_request(record, entry):
@@ -3817,12 +3867,13 @@ def execute_agentic_turn(
     roll_consumption = None
     _preview_characters = None
     world_focus = None
+    captured_targets = None
     ready_attack = pending.get("weaponAttack")
     scored_cast = _scored_cast(pending)
     if isinstance(ready_attack, dict) and ready_attack.get("ready") is True and scored_cast is None:
         # Item 3: the swing's dice are in; resolve the window with the batch
         # the model gave when the roll phase opened (no second T096 pass).
-        pending, events, roll_consumption, _preview_characters = _resolve_ready_phase(
+        pending, events, roll_consumption, _preview_characters, captured_targets = _resolve_ready_phase(
             encounter_path, encounter, characters, pending, character_paths,
         )
     provider_player_input = _composed_player_input(pending, player_input)
@@ -4101,7 +4152,7 @@ def execute_agentic_turn(
                 # #723: every target saved against a spell that does nothing
                 # on a save, so no roll is asked: the window resolves now. A
                 # fallback sends this batch down today's path below.
-                pending, events, roll_consumption, _preview_characters = _resolve_ready_phase(
+                pending, events, roll_consumption, _preview_characters, captured_targets = _resolve_ready_phase(
                     encounter_path, encounter, characters, written, character_paths,
                 )
                 if events is not None:
@@ -4200,6 +4251,7 @@ def execute_agentic_turn(
                            if invocation_claim is not None and character_paths
                            and ready_attack is None and pending.get("weaponAttack") is None
                            else None)
+            captured_targets = capture_target_records(encounter_path, encounter, characters, character_paths)
             events, _preview_encounter, _preview_characters = resolve_claimed_window(
                 encounter, characters, pending, batch, rolls, world_focus=world_focus, **window_options,
             )
@@ -4445,13 +4497,16 @@ def execute_agentic_turn(
     focus = (dict(world_focus, encounterBefore=encounter, encounterAfter=_preview_encounter)
              if world_focus and world_focus["casts"] else None)
     try:
+        target_ac_baselines = scored_target_ac_baselines(captured_targets, events)
         stage_events(encounter_path, pending["turnId"], events, roll_consumption=roll_consumption,
-                     character_postconditions=_preview_characters, **stage_options,
+                     character_postconditions=_preview_characters, target_ac_baselines=target_ac_baselines,
+                     **stage_options,
                      **({"world_focus": focus} if focus else {}))
     except WorldFocusProofChanged:
         # The stage still belongs to the same claim. Use its persisted rolls
         # and accepted batch with the ordinary resolver when proof is lost.
         rolls = _fresh_rolls(encounter)
+        captured_targets = capture_target_records(encounter_path, encounter, characters, character_paths)
         try:
             events, _, _preview_characters = resolve_claimed_window(
                 encounter, characters, pending, batch, rolls, **window_options,
@@ -4459,7 +4514,9 @@ def execute_agentic_turn(
         except CombatIntentError as exc:
             raise CombatPreconditionChanged("Combat mechanics changed while intent was resolving") from exc
         stage_events(encounter_path, pending["turnId"], events, roll_consumption=rolls.consumption(),
-                     character_postconditions=_preview_characters, **stage_options)
+                     character_postconditions=_preview_characters,
+                     target_ac_baselines=scored_target_ac_baselines(captured_targets, events),
+                     **stage_options)
     committed, committed_characters = apply_staged_turn(
         encounter_path,
         character_paths,
