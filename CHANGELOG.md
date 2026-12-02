@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Character creation: if the guide writes a spellcasting focus or holy symbol down as worn or held, the game now sets it right in the same reply and has the guide tell you once that it stays carried, so the sheet and the guide's words agree (#2147).
 - When you level up, your sheet and the level-up summary now show any new spell slot level and how many slots are available. Newly gained slots start empty and refill with a long rest (#2169).
 - When you choose a subclass at level 3, the DM now also offers its extra choice, such as a druid's land type. If your character missed recording that choice, the DM offers it at a later level-up when it can be made in full (#2168).
 - A condition that comes with a timed effect, such as being poisoned for an hour, now ends when the effect does, outside a fight too (#2162).
