@@ -20,6 +20,7 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.ai import api_client
+from core.leveling import choices as srd_choices
 from core.leveling import tables
 from core.managers.level_up_manager import LevelUpTurn, _level_up_commit_guard
 from core.nql import leveling as nql_leveling
@@ -38,17 +39,8 @@ _MAX_CORRECTIONS_PER_TURN = 2
 _MAX_AGENT_FAILURES = 3
 
 
-def _spell_index() -> Dict[str, Dict[str, Any]]:
-    path = os.path.join(os.path.dirname(_PROMPT), "..", "..", "data", "spell_repository.json")
-    data = safe_read_json(os.path.normpath(path)) or {}
-    out: Dict[str, Dict[str, Any]] = {}
-    for key, entry in data.items():
-        if key == "_metadata" or not isinstance(entry, dict) or not entry.get("name"):
-            continue
-        out[str(entry["name"]).strip().lower()] = entry
-        for alias in entry.get("aliases") or []:
-            out[str(alias).strip().lower()] = entry
-    return out
+def _pick_names(value: Any) -> List[str]:
+    return value if isinstance(value, list) else [value]
 
 
 def _species_changes(sheet: Dict[str, Any], changes: Dict[str, Any],
@@ -56,26 +48,30 @@ def _species_changes(sheet: Dict[str, Any], changes: Dict[str, Any],
     """The sheet changes for gained species grants (#1292). A spell joins its level's list (and the
     prepared list when the sheet keeps one); a racialTraits entry records its ability and its free
     cast. A trait joins racialTraits with its text. The per-spell ability and the use count are text:
-    no char_schema field holds them (NEQ-SCHEMA-01). A sheet with no spellcasting block gets no spell."""
+    no char_schema field holds them (NEQ-SCHEMA-01). Use the saved or staged spellcasting block."""
     out: Dict[str, Any] = {}
     names: List[str] = []
     traits = list(sheet.get("racialTraits") or [])
     known = {t.get("name") for t in traits if isinstance(t, dict)}
     stored = sheet.get("spellcasting") if isinstance(sheet.get("spellcasting"), dict) else None
-    casting = copy.deepcopy(changes.get("spellcasting") or {})
-    lists = copy.deepcopy(casting.get("spells") or (stored or {}).get("spells") or {})
-    prepared = casting.get("preparedSpells", (stored or {}).get("preparedSpells"))
+    pending = changes.get("spellcasting")
+    casting = dict(pending or {})
+    existing_lists = {**((stored or {}).get("spells") or {}), **(casting.get("spells") or {})}
+    lists = copy.deepcopy(existing_lists)
+    existing_prepared = casting.get("preparedSpells", (stored or {}).get("preparedSpells"))
+    prepared = copy.deepcopy(existing_prepared)
     for grant in grants:
         if grant["kind"] == "spell":
-            if stored is None:
+            if stored is None and pending is None:
                 warning(f"LEVEL-UP: species spell {grant['name']} not added: the sheet has no spellcasting block",
                         category="level_up")
                 continue
-            slot = "level%d" % grant["level"]
-            if grant["name"] not in (lists.get(slot) or []):
-                lists[slot] = list(lists.get(slot) or []) + [grant["name"]]
-            if isinstance(prepared, list) and grant["name"] not in prepared:
-                prepared = list(prepared) + [grant["name"]]
+            slot = srd_choices.spell_bucket(grant["level"])
+            names_at_level = list(lists.get(slot) or [])
+            srd_choices.append_spell(names_at_level, grant["name"])
+            lists[slot] = names_at_level
+            if isinstance(prepared, list):
+                srd_choices.append_spell(prepared, grant["name"])
             entry = {"name": "%s (%s)" % (grant["name"], grant["source"]),
                      "description": ("Always prepared. Cast it once without a spell slot and regain that use when "
                                      "you finish a Long Rest; it can also be cast with spell slots of its level. "
@@ -89,10 +85,11 @@ def _species_changes(sheet: Dict[str, Any], changes: Dict[str, Any],
             names.append(entry["name"])
     if names:
         out["racialTraits"] = traits
-    if stored is not None and lists != (stored.get("spells") or {}):
+    if lists != existing_lists:
         casting["spells"] = lists
-        if isinstance(prepared, list):
-            casting["preparedSpells"] = prepared
+    if prepared != existing_prepared:
+        casting["preparedSpells"] = prepared
+    if casting != (pending or {}):
         out["spellcasting"] = casting
     return out, names
 
@@ -115,7 +112,7 @@ class LevelUpSession:
         self._settled: Optional[tables.Settled] = None
         self._choices: Dict[str, Any] = {}
         self._features_text: Dict[str, str] = {}
-        self._spells = _spell_index()
+        self._spells = srd_choices.spells()
         self._last_turn: Optional[LevelUpTurn] = None
         self.is_player = False
         self._failures = 0
@@ -148,9 +145,12 @@ class LevelUpSession:
             if self._committed:
                 return self._terminal("complete", f"{self.character_name} is now level "
                                       f"{self._settled.new_level}; the summary could not be built.")
-            return self._terminal("not_applied", "Your level-up has not been applied: the rules could not "
-                                  f"read part of {self.character_name}'s sheet. Nothing changed; the game "
-                                  "goes on, and the level-up can be asked for again.")
+            return self._not_applied()
+
+    def _not_applied(self) -> LevelUpTurn:
+        return self._terminal("not_applied", "Your level-up has not been applied: the rules could not "
+                              f"read part of {self.character_name}'s sheet. Nothing changed; the game "
+                              "goes on, and the level-up can be asked for again.")
 
     def _start(self) -> LevelUpTurn:
         self._scope = get_live_turn_scope()
@@ -220,7 +220,7 @@ class LevelUpSession:
                 continue
             if answer.get("done") is True and self._all_settled():
                 return self._commit(narration)
-            missing = [c["id"] for c in self._settled.choice_points if c["id"] not in self._choices]
+            missing = [c["id"] for c in self._effective_points() if c["id"] not in self._choices]
             if answer.get("done") is True and missing:
                 corrections = [f"not done: these choices are still open: {', '.join(missing)}"]
                 continue
@@ -266,8 +266,9 @@ class LevelUpSession:
         s, sheet = self._settled, self._sheet
         casting = sheet.get("spellcasting") if isinstance(sheet.get("spellcasting"), dict) else {}
         points = []
-        for point in s.choice_points:
-            p = {k: v for k, v in point.items() if k not in ("source", "subclass")}
+        for point in self._effective_points():
+            p = {k: v for k, v in point.items()
+                 if k not in ("source", "subclass", "spell_grant", "spell_grant_order")}
             if point.get("source"):
                 p["options"] = self._spell_options(point)
             if point["id"] in self._choices:
@@ -313,6 +314,69 @@ class LevelUpSession:
         return sorted(out)
 
     # ---- validation ----------------------------------------------------------------
+    @staticmethod
+    def _grant_point(point: Dict[str, Any], accepted: Dict[str, Any]) -> Dict[str, Any]:
+        used = {srd_choices.spell_key(name) for cid, value in accepted.items() if cid != point["id"]
+                for name in _pick_names(value)}
+        options = [name for name in point["options"] if srd_choices.spell_key(name) not in used]
+        return dict(point, options=options, count=min(point["count"], len(options)))
+
+    def _effective_points(self) -> List[Dict[str, Any]]:
+        raw = self._settled.choice_points
+        accepted = {p["id"]: self._choices[p["id"]] for p in raw
+                    if p.get("spell_grant") and p["id"] in self._choices}
+        points = []
+        for point in raw:
+            if point.get("spell_grant"):
+                point = self._grant_point(point, accepted)
+                if not point["count"]:
+                    continue
+            if not srd_choices.empty_required(point):
+                points.append(point)
+        return points
+
+    def _stage_grants(self, points: List[Dict[str, Any]], draft: Dict[str, Any]
+                      ) -> Tuple[Dict[str, Any], Dict[str, str]]:
+        """Release requested replacements together, then validate narrow grants first."""
+        # Subclass regeneration can move a point in the interview packet.
+        ranked = sorted(points, key=lambda point: (len(point["options"]), point["spell_grant_order"]))
+        held = {p["id"]: self._choices[p["id"]] for p in ranked if p["id"] in self._choices}
+        proposed = {p["id"]: draft[p["id"]] for p in ranked if p["id"] in draft}
+        problems = {}
+        while True:
+            accepted = {cid: value for cid, value in held.items() if cid not in proposed}
+            for point in ranked:
+                cid = point["id"]
+                if cid not in proposed:
+                    continue
+                effective = self._grant_point(point, accepted)
+                if effective["count"]:
+                    ok, why = self._check_choice(effective, proposed[cid])
+                    if ok:
+                        accepted[cid] = proposed[cid]
+                        continue
+                    problems[cid] = f"{cid}: {why}"
+                else:
+                    problems[cid] = f"{cid!r} is not a choice this level opens"
+                # Recheck the batch with the rejected proposal's prior answer restored.
+                del proposed[cid]
+                break
+            else:
+                break
+        while True:
+            # A release can raise another point's required count. Clear its short answer.
+            invalid = []
+            for point in ranked:
+                cid = point["id"]
+                if cid in accepted:
+                    effective = self._grant_point(point, accepted)
+                    if not effective["count"] or not self._check_choice(effective, accepted[cid])[0]:
+                        invalid.append(cid)
+            if not invalid:
+                return accepted, problems
+            for cid in invalid:
+                del accepted[cid]
+
     def _take_choices(self, choices: Dict[str, Any]) -> List[str]:
         problems: List[str] = []
         by_id = {c["id"]: c for c in self._settled.choice_points}
@@ -323,7 +387,22 @@ class LevelUpSession:
                 and self._check_choice(subclass_point, subclass)[0]):
             self._set_subclass(subclass)
             by_id = {c["id"]: c for c in self._settled.choice_points}
+        grants = [point for point in by_id.values() if point.get("spell_grant")]
+        staged, grant_problems = self._stage_grants(grants, choices)
+        grant_ids = {point["id"] for point in grants}
+        for cid in grant_ids & self._choices.keys():
+            if cid in staged:
+                self._choices[cid] = staged[cid]
+            else:
+                del self._choices[cid]
+        by_id = {p["id"]: p for p in self._effective_points()}
         for cid, value in choices.items():
+            if cid in grant_ids:
+                if cid in grant_problems:
+                    problems.append(grant_problems[cid])
+                elif cid in staged:
+                    self._choices[cid] = staged[cid]
+                continue
             point = by_id.get(cid)
             if point is None:
                 problems.append(f"{cid!r} is not a choice this level opens")
@@ -336,8 +415,6 @@ class LevelUpSession:
         return problems
 
     def _set_subclass(self, subclass: str) -> None:
-        from core.leveling import choices as srd_choices
-
         s = self._settled
         s.subclass = subclass
         s.features = tables.features_for(s.cls, subclass, s.new_level)
@@ -372,8 +449,6 @@ class LevelUpSession:
                     return False, str(exc)
             return True, ""
         if kind in ("asi_or_feat", "epic_boon", "subclass", "fighting_style", "expertise", "skill", "other_named"):
-            from core.leveling import choices as srd_choices
-
             return srd_choices.check_pick(point, value, self._sheet, cls, self._settled.new_level)
         if kind in ("cantrips", "prepared_spells"):
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
@@ -399,7 +474,7 @@ class LevelUpSession:
         return False, f"unknown choice kind {kind!r}"
 
     def _all_settled(self) -> bool:
-        return all(c["id"] in self._choices for c in self._settled.choice_points)
+        return all(c["id"] in self._choices for c in self._effective_points())
 
     # ---- commit ------------------------------------------------------------------
     def _commit(self, narration: str) -> LevelUpTurn:
@@ -415,13 +490,19 @@ class LevelUpSession:
         feats = list(sheet.get("feats") or [])
         extra_features: List[Dict[str, Any]] = []
         skill_times: Dict[str, int] = {}
-        new_subclass = self._choices.get("subclass")
-        by_id = {c["id"]: c for c in s.choice_points}
-        for cid, value in self._choices.items():
-            point = by_id.get(cid) or {}
+        by_id = {c["id"]: c for c in self._effective_points()}
+        picked = {cid: value for cid, value in self._choices.items() if cid in by_id}
+        new_subclass = picked.get("subclass")
+        if s.new_level == tables.tables()["classes"][cls].get("subclass_level"):
+            for point in s.choice_points:
+                if point["id"] not in by_id and srd_choices.subclass_record_choice(point):
+                    label = str(point.get("feature") or point.get("name"))
+                    extra_features.append({"name": f"{label}:", "description": self._features_text.get(label, ""),
+                                           "source": f"{sheet.get('class')} level {s.new_level}", "srd_name": None})
+        for cid, value in picked.items():
+            point = by_id[cid]
             kind = point.get("kind")
             if kind in ("asi_or_feat", "epic_boon"):
-                from core.leveling import choices as srd_choices
                 name = value.get("feat") if isinstance(value, dict) else value
                 increases = value.get("asi") if isinstance(value, dict) else None
                 rule = srd_choices.feat_rule(name) if name else None
@@ -445,7 +526,7 @@ class LevelUpSession:
                 for name in (value if isinstance(value, list) else [value]):
                     skill_times[str(name).lower().replace(" ", "_")] = 2
             elif kind in ("skill", "other_named"):
-                picks = value if isinstance(value, list) else [value]
+                picks = _pick_names(value)
                 opened_here = new_subclass and point.get("subclass")
                 if kind == "skill":
                     for name in picks:
@@ -554,25 +635,38 @@ class LevelUpSession:
             changes["classFeatures"] = feature_updates
         # 3. spells
         casting = sheet.get("spellcasting") if isinstance(sheet.get("spellcasting"), dict) else None
+        spell_changes: Dict[str, Any] = {}
+        spell_grants = [value for cid, value in picked.items() if by_id[cid].get("spell_grant")]
         if casting:
-            spell_changes: Dict[str, Any] = {}
             # Pact slots move as one set to the new level's slot level (#704,
             # H4-Q4 a); the growth below then finds the table's count in place.
             pact = copy.deepcopy(casting.get("spellSlots")) if isinstance(casting.get("spellSlots"), dict) else None
             if pact is not None and tables.move_pact_slots(pact, cls, s.new_level):
                 spell_changes["spellSlots"] = pact
-            if isinstance(self._choices.get("prepared_spells"), list):
-                spell_changes["preparedSpells"] = list(self._choices["prepared_spells"])
-            if isinstance(self._choices.get("cantrips"), list):
-                spells = copy.deepcopy(casting.get("spells") or {})
-                known = list(spells.get("cantrips") or [])
-                for name in self._choices["cantrips"]:
-                    if name not in known:
-                        known.append(name)
-                spells["cantrips"] = known
-                spell_changes["spells"] = spells
-            if spell_changes:
-                changes["spellcasting"] = spell_changes
+        cantrips = picked.get("cantrips")
+        if isinstance(cantrips, list) and (casting or (spell_grants and cantrips)):
+            spells = copy.deepcopy((casting or {}).get("spells") or {})
+            known = list(spells.get("cantrips") or [])
+            for name in cantrips:
+                if name not in known:
+                    known.append(name)
+            spells["cantrips"] = known
+            spell_changes["spells"] = spells
+        for value in spell_grants:
+            if "spells" not in spell_changes:
+                spell_changes["spells"] = copy.deepcopy((casting or {}).get("spells") or {})
+            spells = spell_changes["spells"]
+            for name in _pick_names(value):
+                entry = srd_choices.spell(name)
+                bucket = srd_choices.spell_bucket(entry["level"])
+                listed = list(spells.get(bucket) or [])
+                srd_choices.append_spell(listed, entry["name"])
+                spells[bucket] = listed
+        prepared = picked.get("prepared_spells")
+        if isinstance(prepared, list) and (casting is not None or "spells" in spell_changes):
+            spell_changes["preparedSpells"] = list(prepared)
+        if spell_changes:
+            changes["spellcasting"] = spell_changes
         # 3b. species grants at this character level (#1292): typed from the creation archive, else a gap
         species_grants, species_gap = tables.species_grants_gained(sheet, picks, s.new_level)
         species_names: List[str] = []
@@ -625,11 +719,15 @@ class LevelUpSession:
                 wait_for_sheet_lease(self._path, self.character_name, scope=self._scope):
             from updates.update_character_info import create_character_backup
             create_character_backup(self._path)
-            commit_character_sheet(self._path, after, commit_guard=self.commit_guard, expected_before=self._loaded if self._loaded is not None else sheet)
+            if not commit_character_sheet(self._path, after, commit_guard=self.commit_guard,
+                                          expected_before=self._loaded if self._loaded is not None else sheet):
+                error(f"LEVEL-UP: {self.character_name} sheet write returned false", category="level_up")
+                return self._not_applied()
             self._committed = True
         info(f"LEVEL-UP: {self.character_name} -> level {s.new_level} ({how}); engine ops {growth.operations}",
              category="level_up")
-        summary = self._summary(after, how)
+        owed = {cid for cid, point in by_id.items() if point.get("owed_level")}
+        summary = self._summary(after, how, picked, owed)
         if species_names:
             summary += " Species: %s." % ", ".join(species_names)
         elif species_gap:
@@ -639,7 +737,7 @@ class LevelUpSession:
         text = (narration + " " if narration else "") + summary
         return self._terminal("complete", text)
 
-    def _summary(self, after: Dict[str, Any], how: str) -> str:
+    def _summary(self, after: Dict[str, Any], how: str, picked: Dict[str, Any], owed: set) -> str:
         s = self._settled
         bits = [f"{self.character_name} is now level {s.new_level}.",
                 f"Hit points {after['hitPoints']}/{after['maxHitPoints']} ({how}).",
@@ -657,8 +755,7 @@ class LevelUpSession:
         new = [f for f in s.features if f not in ("Ability Score Improvement", "Subclass feature")]
         if new:
             bits.append("Gained: " + ", ".join(new) + ".")
-        owed = {point["id"] for point in s.choice_points if point.get("owed_level")}
-        for cid, value in self._choices.items():
+        for cid, value in picked.items():
             if cid != "hit_points":
                 display_id = cid.removesuffix("_owed") if cid in owed else cid
                 bits.append(f"{display_id.replace('_', ' ')}: {json.dumps(value, ensure_ascii=True)}.")

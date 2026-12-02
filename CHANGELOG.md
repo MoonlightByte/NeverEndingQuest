@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Spells you choose through a class feature at level-up now appear on your character's spell list (#2171).
 - Harmful conditions a fight puts on your party, such as being poisoned or frightened, can now end when the fight ends. Being turned to stone, exhaustion and invisibility are not affected (#2174).
 - Character creation: if the guide writes a spellcasting focus or holy symbol down as worn or held, the game now sets it right in the same reply and has the guide tell you once that it stays carried, so the sheet and the guide's words agree (#2147).
 - When you level up, your sheet and the level-up summary now show any new spell slot level and how many slots are available. Newly gained slots start empty and refill with a long rest (#2169).

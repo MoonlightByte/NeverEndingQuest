@@ -16,6 +16,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.ai.srd_reference import load_srd_reference_index
 from core.leveling import tables
 
 _DATA = os.path.join(os.path.dirname(tables._DATA), "choices.json")
@@ -36,26 +37,62 @@ def data() -> Dict[str, Any]:
 
 
 def spells() -> Dict[str, Dict[str, Any]]:
-    """The spell repository keyed by lower-case name and alias."""
+    """Display-name and alias view used by ordinary cantrip and preparation choices."""
     global _SPELLS
     if _SPELLS is None:
-        path = os.path.join(os.path.dirname(os.path.dirname(tables._DATA)), "spell_repository.json")
-        with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
         out: Dict[str, Dict[str, Any]] = {}
-        for key, entry in raw.items():
-            if key == "_metadata" or not isinstance(entry, dict) or not entry.get("name"):
-                continue
-            out[str(entry["name"]).strip().lower()] = entry
+        for entry in load_srd_reference_index().entries.values():
+            out[entry["name"].strip().lower()] = entry
             for alias in entry.get("aliases") or []:
-                out[str(alias).strip().lower()] = entry
-        return_value = out
-        _SPELLS = return_value
+                out[alias.strip().lower()] = entry
+        _SPELLS = out
     return _SPELLS
 
 
 def spell(name: str) -> Optional[Dict[str, Any]]:
-    return spells().get(str(name).strip().lower())
+    return load_srd_reference_index().resolve(name)
+
+
+def spell_key(name: str) -> Optional[str]:
+    return load_srd_reference_index().resolve_key(name)
+
+
+def spell_bucket(level: int) -> str:
+    return f"level{level}" if level else "cantrips"
+
+
+def append_spell(names: List[str], name: str) -> None:
+    key = spell_key(name)
+    if name not in names and (key is None or all(spell_key(n) != key for n in names)):
+        names.append(name)
+
+
+def _saved_spell_keys(sheet: Dict[str, Any], grant: str) -> set:
+    casting = sheet.get("spellcasting")
+    if not isinstance(casting, dict):
+        return set()
+    buckets = casting.get("spells")
+    known = {spell_key(name) for bucket in buckets.values() if isinstance(bucket, list)
+             for name in bucket} if isinstance(buckets, dict) else set()
+    prepared = casting.get("preparedSpells")
+    if grant == "known" and isinstance(prepared, list):
+        known.update(spell_key(name) for name in prepared)
+    known.discard(None)
+    return known
+
+
+def empty_required(point: Dict[str, Any]) -> bool:
+    """Whether an empty enumerated option list prevents any valid answer."""
+    if point.get("options") != []:
+        return False
+    if point["kind"] == "epic_boon":
+        return True
+    return (point["kind"] in ("fighting_style", "expertise", "skill", "other_named")
+            and point.get("count", 1) > 0 and not point.get("free_pick"))
+
+
+def subclass_record_choice(point: Dict[str, Any]) -> bool:
+    return bool(point.get("subclass")) and point["kind"] == "other_named"
 
 
 def _names(rows: Any, key: str = "name") -> List[str]:
@@ -262,12 +299,13 @@ def apply_feat_increase(abilities: Dict[str, Any], rule: Dict[str, Any], increas
     return out, ""
 
 
-def data_choice_points(sheet: Dict[str, Any], cls: str, new_level: int) -> List[Dict[str, Any]]:
+def data_choice_points(sheet: Dict[str, Any], cls: str, new_level: int, *,
+                       record_only: bool = False) -> List[Dict[str, Any]]:
     """Typed choice points for this level from the SRD data, options resolved."""
     entries = ((data().get("choice_points") or {}).get(cls) or {}).get(str(new_level)) or []
     points: List[Dict[str, Any]] = []
     seen: Dict[str, int] = {}
-    for entry in entries:
+    for row_order, entry in enumerate(entries):
         if entry.get("applies") == "multiclass" or entry.get("kind") in TABLE_SIZED_KINDS:
             continue
         if entry.get("subclass") and entry["subclass"] != tables.infer_subclass(sheet, cls):
@@ -275,12 +313,21 @@ def data_choice_points(sheet: Dict[str, Any], cls: str, new_level: int) -> List[
         base = re.sub(r"[^a-z0-9]+", "_", str(entry.get("name") or entry["kind"]).lower()).strip("_")
         seen[base] = seen.get(base, 0) + 1
         cid = base if seen[base] == 1 else f"{base}_{seen[base]}"
-        options = resolve_options(entry.get("option_source"), sheet, cls, new_level, entry.get("filters"))
+        grant = None if record_only else entry.get("spell_grant")
+        filters = entry.get("filters")
+        if grant:
+            filters = [name for name in filters or [] if name != "not_known"]
+        options = resolve_options(entry.get("option_source"), sheet, cls, new_level, filters)
         point = {
             "id": cid, "kind": entry["kind"], "name": entry.get("name"), "feature": entry.get("feature"),
-            "count": int(entry.get("count") or 1), "options": options,
+            "count": int(entry.get("count", 1)), "options": options,
             "prompt": str(entry.get("evidence") or entry.get("name") or ""),
         }
+        if grant:
+            known = _saved_spell_keys(sheet, grant)
+            point["options"] = [name for name in options or [] if (key := spell_key(name)) and key not in known]
+            point["spell_grant"] = grant
+            point["spell_grant_order"] = row_order
         if free_pick(entry.get("option_source")):
             point["free_pick"] = True
             point["prompt"] += " (Options listed are what the character carries; any other suitable named choice is accepted.)"
@@ -410,13 +457,16 @@ def check_pick(point: Dict[str, Any], value: Any, sheet: Dict[str, Any], cls: st
     picks = value if isinstance(value, list) else [value]
     if not all(isinstance(p, str) and p.strip() for p in picks):
         return False, f"{point['id']} must be a name or a list of names"
-    if len(picks) != int(point.get("count") or 1):
+    if len(picks) != int(point.get("count", 1)):
         return False, f"{point['id']} needs exactly {point.get('count')} pick(s)"
-    if len(set(p.lower() for p in picks)) != len(picks):
+    grant = point.get("spell_grant")
+    keys = [spell_key(p) or p.strip().lower() for p in picks] if grant else [p.lower() for p in picks]
+    if len(set(keys)) != len(picks):
         return False, "an option is listed twice"
     if options is not None and not point.get("free_pick"):
+        allowed = {spell_key(name) for name in options} if grant else set(options)
         for p in picks:
-            if p not in options:
+            if (spell_key(p) if grant else p) not in allowed:
                 return False, f"{p!r} is not one of the options for {point['id']}: {options}"
     return True, ""
 
