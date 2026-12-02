@@ -353,6 +353,8 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
 
     # --- Pop wrapper-only params (never forwarded to provider) ---
     task_id = kwargs.pop("task_id", None)
+    from model_registry import CREATOR_MARK_TASK
+    creator_check = task_id == CREATOR_MARK_TASK
     request_provider = kwargs.pop("_request_provider", None)
     # Private live-request snapshot; never an SDK payload or capture option.
     local_endpoint = kwargs.pop("_request_local_endpoint", None)
@@ -431,10 +433,13 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                         output_ceiling=_output_ceiling,
                         sdk_max_retries=_sdk_max_retries,
                         sdk_timeout=_sdk_timeout,
+                        **({"require_terminal": True} if creator_check else {}),
                         **local_options,
                         **kwargs,
                     )
                 except Exception as exc:
+                    if creator_check:
+                        raise
                     status = _completed_http_status(exc)
                     if schema_sent and sent_format is not None and _refused(status):
                         _note_format_dropped("status=%s" % status)
@@ -462,6 +467,7 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                 model,
                 temperature,
                 response_format=_response_format,
+                **({"single_attempt": True} if creator_check else {}),
                 **kwargs,
             )
     except ProviderCallError:
@@ -970,7 +976,8 @@ def _final_answer_text(final):
 
 
 def _responses_stream_completion(client, messages, model, temperature, strip_temp,
-                                 response_format, phase_emit, output_ceiling=None, **kwargs):
+                                 response_format, phase_emit, output_ceiling=None,
+                                 require_terminal=False, **kwargs):
     """One streamed Responses request assembled into a ChatCompletion-shaped
     answer. The stream is consumed here only for liveness (D-PROVIDER-
     LIVENESS): nothing partial leaves this function.
@@ -1007,6 +1014,7 @@ def _responses_stream_completion(client, messages, model, temperature, strip_tem
     phases = {}  # output_index -> message phase ("commentary" / "final_answer"), when the model labels it
     final = None
     last_receiving = 0.0
+    refused = False
     runaway = _RunawayGuard(ceiling=output_ceiling)
     for event in stream:
         kind = getattr(event, "type", "")
@@ -1024,6 +1032,8 @@ def _responses_stream_completion(client, messages, model, temperature, strip_tem
                 _phase(phase_emit, "receiving")
                 last_receiving = time.monotonic()
             parts.append((getattr(event, "output_index", None), event.delta))
+        elif kind in {"response.refusal.delta", "response.refusal.done"}:
+            refused = True
         elif kind == "response.output_item.added":
             item = getattr(event, "item", None)
             if getattr(item, "type", None) == "message" and getattr(item, "phase", None):
@@ -1063,6 +1073,15 @@ def _responses_stream_completion(client, messages, model, temperature, strip_tem
         reason = str(getattr(details, "reason", "") or "incomplete")
         finish_reason = _INCOMPLETE_FINISH_REASONS.get(reason, reason)
         incomplete_reason = getattr(details, "reason", None)
+    if require_terminal:
+        if refused or any(
+            getattr(part, "type", None) == "refusal"
+            for item in (getattr(final, "output", None) or [])
+            for part in (getattr(item, "content", None) or [])
+        ):
+            finish_reason = "refused"
+        elif getattr(final, "status", None) != "completed" and finish_reason == "stop":
+            finish_reason = "unknown"
     usage = getattr(final, "usage", None)
     input_details = getattr(usage, "input_tokens_details", None)
     output_details = getattr(usage, "output_tokens_details", None)
@@ -1080,7 +1099,8 @@ def _responses_stream_completion(client, messages, model, temperature, strip_tem
     )
 
 
-def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None):
+def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None, *,
+                            require_terminal=False):
     """One streamed Chat Completions request (legacy OpenAI models, LM Studio
     and other OpenAI-compatible servers) assembled into the completed answer.
     The first chunk is the acknowledgment; content deltas are progress."""
@@ -1091,6 +1111,7 @@ def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None
     stream = client.chat.completions.create(**call_kwargs)
     parts = []
     finish_reason = None
+    refused = False
     usage = None
     response_id = ""
     reported_model = ""
@@ -1110,6 +1131,7 @@ def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None
             continue
         choice = choices[0]
         delta = getattr(choice, "delta", None)
+        refused = refused or bool(getattr(delta, "refusal", None))
         text = getattr(delta, "content", None) if delta is not None else None
         if text:
             if runaway.feed(text):
@@ -1130,6 +1152,8 @@ def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None
         cached_tokens=cached_tokens,
         reasoning_tokens=reasoning_tokens,
     )
+    if require_terminal:
+        finish_reason = "refused" if refused else (finish_reason or "unknown")
     return _AssembledCompletion(
         "".join(parts), finish_reason or "stop", assembled_usage,
         response_id, reported_model or call_kwargs.get("model", ""),
@@ -1138,7 +1162,7 @@ def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None
 
 def _openai_completion(messages, model, temperature, provider, response_format=_UNSET,
                        phase_emit=None, output_ceiling=None, local_endpoint=None,
-                       sdk_max_retries=None, sdk_timeout=None, **kwargs):
+                       sdk_max_retries=None, sdk_timeout=None, require_terminal=False, **kwargs):
     """Execute a completion via the OpenAI-compatible API."""
     if provider == "lmstudio" and local_endpoint is not None:
         client = get_openai_client(provider=provider, local_endpoint=local_endpoint)
@@ -1202,7 +1226,7 @@ def _openai_completion(messages, model, temperature, provider, response_format=_
         # Chat Completions cannot give.
         return _responses_stream_completion(
             client, messages, model, temperature, strip_temp, response_format,
-            phase_emit, output_ceiling=output_ceiling, **kwargs,
+            phase_emit, output_ceiling=output_ceiling, require_terminal=require_terminal, **kwargs,
         )
 
     # Chat Completions receives each history message as stored; the game's
@@ -1227,14 +1251,16 @@ def _openai_completion(messages, model, temperature, provider, response_format=_
     # Forward remaining kwargs (reasoning_effort, max_tokens, etc.)
     call_kwargs.update(kwargs)
 
-    return _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=output_ceiling)
+    return _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=output_ceiling,
+                                   require_terminal=require_terminal)
 
 
 # ---------------------------------------------------------------------------
 # Gemini path -- reuses helpers from utils/capture/gemini_caller.py
 # ---------------------------------------------------------------------------
 
-def _gemini_completion(messages, model, temperature, response_format=_UNSET, **kwargs):
+def _gemini_completion(messages, model, temperature, response_format=_UNSET, *,
+                       single_attempt=False, **kwargs):
     """Execute a completion via the Gemini API and return a normalized response.
 
     Reuses conversion and detection helpers from utils.capture.gemini_caller
@@ -1303,9 +1329,11 @@ def _gemini_completion(messages, model, temperature, response_format=_UNSET, **k
         config_kwargs["max_output_tokens"] = max_tokens
 
     if isinstance(request_timeout, (int, float)) and request_timeout > 0:
-        config_kwargs["http_options"] = types.HttpOptions(
-            timeout=int(float(request_timeout) * 1000)
-        )
+        http_options = {"timeout": int(float(request_timeout) * 1000)}
+        if single_attempt:
+            http_options["timeout"] = max(1, http_options["timeout"])
+            http_options["retry_options"] = types.HttpRetryOptions(attempts=1)
+        config_kwargs["http_options"] = types.HttpOptions(**http_options)
 
     gen_config = types.GenerateContentConfig(**config_kwargs)
 
@@ -1319,7 +1347,7 @@ def _gemini_completion(messages, model, temperature, response_format=_UNSET, **k
     ]
 
     # --- Execute ---
-    client = gemini_get_client()
+    client = gemini_get_client(single_attempt=True) if single_attempt else gemini_get_client()
     response = client.models.generate_content(
         model=model,
         contents=gemini_contents,

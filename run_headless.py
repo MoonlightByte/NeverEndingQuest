@@ -377,11 +377,13 @@ def cmd_build_module(args):
             "num_areas": args.areas,
             "locations_per_area": args.locations_per_area,
         }
+        creator_details = {}
         success, created_name = ai_driven_module_creation(
-            params, progress_callback=progress_callback, policy="toolkit")
+            params, progress_callback=progress_callback, policy="toolkit", result_details=creator_details,
+        )
         if not success or not created_name:
             raise RuntimeError("Module generation failed")
-        writer.emit("build_complete", module_name=created_name)
+        writer.emit("build_complete", module_name=created_name, **creator_details)
         return EXIT_OK
     except ModuleCreationCancelledError:
         writer.emit("build_error", error="Module generation cancelled.",

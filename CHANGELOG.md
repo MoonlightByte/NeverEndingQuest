@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The module creator can now mark people whose duties keep them from joining the party, so they stay at their post (#2148).
+
 ## [1.2.14] - 2026-12-02
 
 - A person who is in service, such as a ranger at a command post, can now help the party for one local task and returns to duty when it ends (#2148).

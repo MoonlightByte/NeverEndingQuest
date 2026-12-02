@@ -78,6 +78,7 @@ _ADVISORY_TASK_IDS = frozenset(
         "T104",
         "T122",
         "T123",
+        "T129",  # Creator casting check, D-MECH-73.
     }
 )
 _LIVE_TASK_IDS = _REQUIRED_TASK_IDS | _ADVISORY_TASK_IDS
@@ -792,7 +793,7 @@ class BuildYield:
         self.turns_seen = set()
         self.waited = 0.0
 
-    def wait_before_attempt(self):
+    def wait_before_attempt(self, deadline=None):
         """Return why the next attempt may go: "idle", "refresh_lock",
         "turns" (N reached), "time" (K reached), or "superseded" (the fence
         says stop; the caller raises the build's stop)."""
@@ -801,6 +802,8 @@ class BuildYield:
         while True:
             if self.fence.is_superseded():
                 return "superseded"
+            if deadline is not None and time.monotonic() >= deadline:
+                return "deadline"
             if module_refresh_lock_owned():
                 return "refresh_lock"
             busy = _game_busy_operations(self.extra_scopes)
@@ -812,7 +815,8 @@ class BuildYield:
             if self.waited >= self.max_seconds:
                 return "time"
             started = time.monotonic()
-            time.sleep(self.beat)
+            beat = self.beat if deadline is None else min(self.beat, max(0, deadline - started))
+            time.sleep(beat)
             self.waited += time.monotonic() - started
 
 
@@ -828,7 +832,7 @@ def _current_build_fence():
     return None
 
 
-def begin_build_attempt():
+def begin_build_attempt(deadline=None):
     """#2021 J1b-2: before one send of a background build (every Route P
     send, its empty-response retries and reissues included, and every Route L
     child): wait while the player's game is busy, then mark the send in
@@ -840,9 +844,12 @@ def begin_build_attempt():
         return None
     build_yield = fence.build_yield
     while True:
-        reason = build_yield.wait_before_attempt()
+        reason = (build_yield.wait_before_attempt() if deadline is None
+                  else build_yield.wait_before_attempt(deadline))
         if reason == "superseded":
             raise LiveProviderSuperseded("in-game build stopped")
+        if reason == "deadline":
+            raise LiveProviderUnavailable("T129", {"error_class": "deadline"})
         with _scope_guard:
             if reason == "idle" and _game_busy_operations(build_yield.extra_scopes):
                 continue
@@ -1553,6 +1560,9 @@ def _primitive_usage(response):
 
 def _success_envelope(response, request_kwargs):
     choice = response.choices[0]
+    finish = getattr(choice, "finish_reason", None)
+    if request_kwargs.get("task_id") == "T129":
+        finish = getattr(finish, "value", finish)
     return {
         "kind": "success",
         "content": choice.message.content,
@@ -1560,7 +1570,7 @@ def _success_envelope(response, request_kwargs):
         "provider": str(getattr(response, "provider", "") or ""),
         "task_id": getattr(response, "task_id", None),
         "model": str(getattr(response, "model", "") or request_kwargs.get("model", "")),
-        "finish_reason": str(getattr(choice, "finish_reason", "unknown") or "unknown"),
+        "finish_reason": str(finish or "unknown"),
         "usage": _primitive_usage(response),
         "usage_invocation_id": getattr(response, "_usage_invocation_id", None),
         "sent_messages": getattr(response, "sent_messages", None),
@@ -1931,7 +1941,7 @@ def _close_process_streams(process):
             pass
 
 
-def _terminate_process(process, reader=None):
+def _terminate_process(process, reader=None, *, bounded=False):
     """Terminate, hard-kill if needed, wait, drain the reader, close handles.
 
     The child's stdout belongs to the generation reader, never to
@@ -1939,6 +1949,18 @@ def _terminate_process(process, reader=None):
     whatever final envelope it captured is returned.
     """
     try:
+        if bounded:
+            if process.poll() is None:
+                try:
+                    process.kill()
+                    process.wait(timeout=0.5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if reader is not None:
+                reader.join(timeout=0.5)
+                return reader.output
+            return None
+
         if process.poll() is None:
             try:
                 process.terminate()
@@ -2373,6 +2395,7 @@ def call_live_provider(
     status_emit=None,
     authority_check=None,
     purpose=None,
+    creator_deadline=None,
 ):
     """Run one frozen selected request under its required/advisory policy.
 
@@ -2392,7 +2415,7 @@ def call_live_provider(
         return _call_live_provider(
             task_id, messages, request_kwargs, policy=policy, scope=scope,
             status_emit=status_emit, authority_check=authority_check,
-            purpose=purpose, shown=shown,
+            purpose=purpose, shown=shown, creator_deadline=creator_deadline,
         )
     finally:
         # #2021 J1b-2: a child that was never started was never sent.
@@ -2436,6 +2459,7 @@ def _call_live_provider(
     authority_check,
     purpose,
     shown,
+    creator_deadline=None,
 ):
     """call_live_provider's body; ``shown`` records the status it published (#1088)."""
     if task_id not in _LIVE_TASK_IDS:
@@ -2447,6 +2471,9 @@ def _call_live_provider(
         raise ValueError(
             "%s is classified %s, not %s" % (task_id, expected_policy, policy)
         )
+    creator_check = task_id == "T129"
+    if creator_check and creator_deadline is None:
+        raise ValueError("Creator casting check requires a deadline")
     scope = scope if scope is not None else get_live_provider_scope()
     shown["scope"] = scope
     emit = status_emit if status_emit is not None else _emit_working
@@ -2495,7 +2522,25 @@ def _call_live_provider(
         request_provider, request_chars, request_base_url,
         frozen_kwargs.get("reasoning_effort"),
     )
-    if level_up_task:
+    def check_creator_time():
+        if not creator_check:
+            return
+        from core.nql.apply import engine_stop_check
+        from utils.transient_filesystem import raise_if_save_stopped
+
+        raise_if_save_stopped()
+        stop_check = engine_stop_check.get()
+        if stop_check is not None:
+            stop_check()
+        if time.monotonic() >= creator_deadline:
+            raise LiveProviderUnavailable(task_id, {"error_class": "deadline"})
+
+    if creator_check:
+        check_creator_time()
+        frozen_kwargs["timeout"] = httpx.Timeout(
+            creator_deadline - time.monotonic(), connect=_CONNECT_SECONDS,
+        )
+    elif level_up_task:
         frozen_kwargs["timeout"] = httpx.Timeout(
             _LEVEL_UP_BACKSTOP_SECONDS, connect=_CONNECT_SECONDS
         )
@@ -2723,9 +2768,12 @@ def _call_live_provider(
             pass
 
     while True:
+        check_creator_time()
         try:
             _check_live_authority(scope, authority_check)
         except OSError:
+            if creator_check:
+                raise LiveProviderUnavailable(task_id, {"error_class": "authority_unavailable"})
             failure_count += 1
             retry_wait(
                 _delay_for_error({}, failure_count),
@@ -2735,7 +2783,9 @@ def _call_live_provider(
         # #2021 J1b-2: a background build yields before each child. A mark
         # a `continue` left behind (no child started) is ended first.
         end_build_attempt(shown.pop("build_attempt", None), sent=False)
-        shown["build_attempt"] = begin_build_attempt()
+        shown["build_attempt"] = (begin_build_attempt(creator_deadline) if creator_check
+                                  else begin_build_attempt())
+        check_creator_time()
         # #2069: the claim returns what it did, so the record below is this
         # claim's own (a concurrent claim on the same scope cannot change it).
         claim = getattr(scope, "claim_provider_generation_detail", None)
@@ -2821,6 +2871,7 @@ def _call_live_provider(
             },
             protocol=pickle.HIGHEST_PROTOCOL,
         )
+        check_creator_time()
         helper_path = os.path.abspath(__file__)
         from utils.provider_gateway import child_argv
         try:
@@ -2860,6 +2911,9 @@ def _call_live_provider(
             )
             continue
 
+        if creator_check and time.monotonic() >= creator_deadline:
+            _terminate_process(process, bounded=True)
+            check_creator_time()
         started = time.monotonic()
         generation_limit = (
             _LEVEL_UP_BACKSTOP_SECONDS
@@ -2925,6 +2979,10 @@ def _call_live_provider(
                 except OSError:
                     authority_unavailable = True
                     break
+                if creator_check and time.monotonic() >= creator_deadline:
+                    backstop_exhausted = True
+                    break
+                check_creator_time()
                 if process.poll() is not None and reader.finished:
                     output = reader.output
                     break
@@ -2960,8 +3018,9 @@ def _call_live_provider(
                 ):
                     backstop_exhausted = True
                     break
-                time.sleep(0.25)
-                if time.monotonic() >= next_heartbeat:
+                remaining = creator_deadline - time.monotonic() if creator_check else 0.25
+                time.sleep(max(0, min(0.25, remaining)))
+                if time.monotonic() >= next_heartbeat and not creator_check:
                     emit_status(
                         wizard_heartbeat() if wizard_task else (
                             turn_heartbeat(generation)
@@ -2970,15 +3029,16 @@ def _call_live_provider(
                     next_heartbeat = time.monotonic() + _HEARTBEAT_SECONDS
         finally:
             if process.poll() is None:
-                terminated_output = _terminate_process(process, reader)
+                terminated_output = (_terminate_process(process, reader, bounded=True)
+                                     if creator_check else _terminate_process(process, reader))
                 if output is None:
                     output = terminated_output
             else:
-                reader.join()
+                reader.join(timeout=0.5 if creator_check else None)
                 if output is None:
                     output = reader.output
                 _close_process_streams(process)
-            writer.join()
+            writer.join(timeout=0.5 if creator_check else None)
             end_build_attempt(shown.pop("build_attempt", None))
         phase_state = reader.snapshot()
         if superseded_error is None:
@@ -2994,6 +3054,11 @@ def _call_live_provider(
                 output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build
             )
             raise superseded_error
+        if creator_check and time.monotonic() >= creator_deadline:
+            _record_unused_generation(
+                output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build
+            )
+            check_creator_time()
         if output and authority_unavailable:
             _record_unused_generation(
                 output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build
@@ -3087,6 +3152,8 @@ def _call_live_provider(
             try:
                 _check_live_authority(scope, authority_check)
             except OSError:
+                if creator_check:
+                    raise LiveProviderUnavailable(task_id, {"error_class": "authority_unavailable"})
                 failure_count += 1
                 last_silent = False
                 retry_wait(
@@ -3111,8 +3178,15 @@ def _call_live_provider(
                     )
                 else:
                     _safe_emit(emit, restored)
+            check_creator_time()
             return response
 
+        if creator_check:
+            if not spend_recorded:
+                _record_unused_generation(
+                    output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build
+                )
+            raise LiveProviderUnavailable(task_id, envelope)
         failure_count += 1
         envelope = envelope if isinstance(envelope, dict) else {}
         if wizard_task:

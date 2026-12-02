@@ -2640,7 +2640,7 @@ Create atmospheric travel narration that leads into this adventure."""
         return conflict_registry
 
     def build_publication_registry_bytes(
-        self, candidate_path, module_name, *, replacing_live=False
+        self, candidate_path, module_name, *, replacing_live=False, normalization=None
     ):
         """Store-free registry preparation for the atomic-publish path (P2b).
 
@@ -2743,6 +2743,7 @@ Create atmospheric travel narration that leads into this adventure."""
             module_data,
             registry_snapshot=conflict_registry,
             module_path=candidate_text,
+            **({"normalization": normalization} if normalization is not None else {}),
         )
         if normalized:
             self._update_bu_files_after_conflict_resolution(
@@ -3438,6 +3439,7 @@ Create atmospheric travel narration that leads into this adventure."""
         registry_snapshot: Dict[str, Any],
         *,
         module_path: str,
+        normalization=None,
     ) -> int:
         """Resolve area ID and location ID conflicts by modifying the new module"""
         try:
@@ -3513,6 +3515,9 @@ Create atmospheric travel narration that leads into this adventure."""
                 exact_reference_mapping,
             )
 
+            if normalization is not None:
+                normalization.append(dict(exact_reference_mapping))
+
             current_area_documents = self._capture_area_documents_from_path(
                 module_path
             )
@@ -3523,6 +3528,7 @@ Create atmospheric travel narration that leads into this adventure."""
                 module_path,
                 current_area_documents,
                 registry_snapshot=registry,
+                **({"normalization": normalization} if normalization is not None else {}),
             )
             conflicts_resolved += location_conflicts
 
@@ -3719,6 +3725,8 @@ Create atmospheric travel narration that leads into this adventure."""
         module_path: str,
         pre_reprefix_area_documents: Dict[str, Dict[str, Any]],
         registry_snapshot: Dict[str, Any],
+        *,
+        normalization=None,
     ) -> int:
         """
         Ensures all location IDs in a new module are globally unique.
@@ -3842,11 +3850,13 @@ Create atmospheric travel narration that leads into this adventure."""
                 conflicts_resolved += len(updated_area_data.get('locations', []))
 
         # After re-prefixing, we need to update all references to the old IDs
-        self._update_all_location_references(
+        remap = self._update_all_location_references(
             module_name,
             pre_reprefix_area_documents,
             module_path=module_path,
         )
+        if normalization is not None:
+            normalization.append(remap)
 
         return conflicts_resolved
     
@@ -3892,7 +3902,7 @@ Create atmospheric travel narration that leads into this adventure."""
         pre_reprefix_area_documents: Dict[str, Dict[str, Any]],
         *,
         module_path: str,
-    ) -> None:
+    ) -> Dict[str, str]:
         """
         Update all internal references to location IDs after re-prefixing using a safe, recursive JSON traversal.
         This function avoids blind text replacement to prevent corrupting external references like 'areaConnectivityId'.
@@ -3938,7 +3948,7 @@ Create atmospheric travel narration that leads into this adventure."""
 
         if not id_mapping:
             print(f"DEBUG: [Module Stitcher] No location ID changes detected for {module_name}. Skipping reference update.")
-            return
+            return id_mapping
 
         print(f"DEBUG: [Module Stitcher] Built ID mapping with {len(id_mapping)} entries for {module_name}. Applying updates...")
 
@@ -3965,6 +3975,8 @@ Create atmospheric travel narration that leads into this adventure."""
                                 f"ID reference readback differs: {file_path}"
                             )
                         print(f"DEBUG: [Module Stitcher] Updated location ID references in {os.path.relpath(file_path, module_path)}")
+
+        return id_mapping
 
     def _validate_module_safety(
         self,

@@ -7616,7 +7616,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 _queue_module_progress(payload)
                 return True
 
-        def terminal_progress(status, message, module_name=None):
+        def terminal_progress(status, message, module_name=None, creator_details=None):
             terminal_status = (
                 status
                 if status in {"published", "generated", "failed"}
@@ -7647,6 +7647,8 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 }
                 if isinstance(module_name, str) and module_name.strip():
                     payload["module_name"] = module_name.strip()[:200]
+                if creator_details:
+                    payload.update(creator_details)
                 _queue_module_progress(payload)
                 return True
 
@@ -7819,6 +7821,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                         # the advisory registry via the store-free helper. A
                         # failure here NEVER touches live state -- the build simply
                         # did not happen and the player keeps playing.
+                        creator_details = {}
                         success, module_name = ai_driven_module_creation(
                             parameters,
                             progress_callback=module_progress_callback,
@@ -7828,6 +7831,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                             ),
                             fence=claimed_fence,
                             inputs=job_inputs,
+                            result_details=creator_details,
                         )
                     except ModuleCreationCancelledError:
                         mark_module_build_outcome("not_generated")
@@ -7900,6 +7904,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                         "published",
                         f"Module {module_name} was published successfully.",
                         module_name,
+                        creator_details,
                     )
                     info(
                         f"SUCCESS: Module '{module_name}' created and published",

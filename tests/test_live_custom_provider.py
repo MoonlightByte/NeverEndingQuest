@@ -82,20 +82,25 @@ def installed_openai_sdk(tmp_path_factory):
     spec = importlib.util.find_spec('openai')
     assert spec and spec.submodule_search_locations, 'Install the OpenAI SDK to run these tests'
     destination = tmp_path_factory.mktemp('installed-openai-sdk')
-    shutil.copytree(
-        next(iter(spec.submodule_search_locations)), destination / 'openai',
-        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'),
-    )
+    for package in ('openai', 'idna', 'sniffio', 'filelock', 'jsonschema',
+                    'jsonschema_specifications', 'referencing', 'rpds', 'attrs', 'attr', 'annotated_types', 'typing_inspection', 'exceptiongroup'):
+        installed = spec if package == 'openai' else importlib.util.find_spec(package)
+        if installed and installed.submodule_search_locations:
+            shutil.copytree(
+                next(iter(installed.submodule_search_locations)), destination / package,
+                ignore=shutil.ignore_patterns('__pycache__', '*.pyc'),
+            )
     return destination
 
 SITE_CUSTOMIZE = r'''
-import json, socket, httpx
+import json, socket
 from pathlib import Path
 
 def forbidden(*a, **k):
     raise AssertionError("External networking forbidden in provider fixture")
 socket.socket.connect = forbidden
 socket.create_connection = forbidden
+import httpx
 
 def handler(request):
     body = json.loads(request.content)
@@ -131,14 +136,27 @@ def handler(request):
     if plan.get('require_key') and not record['auth_matches']:
         return httpx.Response(401,json={'error':{'message':'Fixture credential unavailable','type':'authentication_error'}})
     status = plan.get("statuses", [200])[min(calls-1, len(plan.get("statuses", [200]))-1)]
+    if status == 307:
+        return httpx.Response(307, headers={"location": "/fixture-redirect"})
     if status != 200:
-        return httpx.Response(status, json={"error": {"message": "Fixture rejected request", "type": "fixture_error"}})
+        error = {"message": "Fixture rejected request", "type": "fixture_error"}
+        if plan.get("error_code"):
+            error["code"] = plan["error_code"]
+        return httpx.Response(status, json={"error": error})
+    if plan.get("delay_first") and calls == 1:
+        __import__("time").sleep(plan["delay_first"])
     text = plan.get("content", '{"ok":true}')
     if "generateContent" in request.url.path:
         return httpx.Response(200, json={"candidates":[{"content":{"parts":[{"text":text}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":3,"totalTokenCount":7}})
     if request.url.path.endswith("/responses"):
         response = {"id":"fixture-response-"+str(__import__("os").getpid()), "object":"response", "status":"completed", "model":body["model"], "output":[],"usage":{"input_tokens":4,"output_tokens":3,"total_tokens":7}}
         events = [dict(type="response.created", response=dict(response,status="in_progress")),dict(type="response.output_text.delta",delta=text,output_index=0,content_index=0,item_id="fixture-message"),dict(type="response.completed",response=response)]
+        if plan.get("finish") == "length":
+            events[-1] = dict(type="response.incomplete", response=dict(
+                response, status="incomplete", incomplete_details={"reason": "max_output_tokens"}))
+        elif plan.get("finish") == "refused":
+            events.insert(-1, dict(type="response.refusal.delta", delta="Fixture refusal",
+                                   output_index=0, content_index=0, item_id="fixture-message"))
         content = ''.join('data: '+json.dumps(event)+'\n\n' for event in events)
     else:
         chunk = {"id":"fixture-response-"+str(__import__("os").getpid()), "object":"chat.completion.chunk", "model":body["model"],"choices":[{"index":0,"delta":{"content":text},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}
@@ -226,7 +244,72 @@ usage._global_tracker=usage.OpenAIUsageTracker(telemetry_log='fixture-usage.json
 result={}
 try:
     with usage.module_build_usage_scope('fixture-startup'):
-        if scenario.get('parallel'):
+        if scenario.get('creator'):
+            from core.generators import module_declaration as declaration, module_generator as generator
+            context=usage.get_module_build_usage_context()
+            context.connection.armed=True
+            case=scenario['creator']
+            if case=='latched':
+                context.connection.record_failure('bad_key','openai',reissued=False)
+            area=Path('modules/Fixture/areas/A.json')
+            row={'name':'Aster','description':'Holds the gate.','attitude':'friendly','private':'NPC_SENTINEL'}
+            scene={'locationId':'A01','name':'Gate','npcs':[row],'description':'Gate notes.',
+                   'private':'SCENE_SENTINEL'}
+            if case=='no-candidates':
+                scene['npcs']=[]
+            area.write_text(json.dumps({'areaId':'A','locations':[scene]}))
+            area.with_name('A_BU.json').write_bytes(area.read_bytes())
+            area.parents[1].joinpath('module_plot.json').write_text(json.dumps({
+                'plotTitle':'Gate work','plotPoints':[{'id':'PP001','description':'Open the gate.',
+                'private':'PLOT_SENTINEL'}], 'unrelated':'METADATA_SENTINEL'}))
+            Path('party_tracker.json').write_text('{"private":"TRACKER_SENTINEL"}')
+            Path('journal.json').write_text('{"private":"JOURNAL_SENTINEL"}')
+            if case=='literal':
+                declaration.CREATOR_IN_SERVICE_PROMPT += '\n'
+            if case=='reserve':
+                scope.claim_provider_generation_detail=lambda reserve=0: 'ceiling' if reserve else 'ok'
+            measured={}
+            if case=='oversize':
+                send=declaration.creator_casting_check
+                def measure(packet):
+                    messages=[{'role':'system','content':declaration.CREATOR_IN_SERVICE_PROMPT},
+                              {'role':'user','content':json.dumps(packet,ensure_ascii=False,separators=(',',':'))}]
+                    return len(json.dumps(messages,ensure_ascii=False,separators=(',',':')).encode('utf-8'))
+                def over_limit(packet,binding):
+                    scene=packet['people'][0]['scene']
+                    remaining=131073-measure(packet)
+                    scene['description']+='\u00e9'*(remaining//2)+'x'*(remaining%2)
+                    measured['request_size']=measure(packet)
+                    return send(packet,binding)
+                declaration.creator_casting_check=over_limit
+            if case in {'late','admission'}:
+                transport=live.call_live_provider
+                def shortened(*args, **kwargs):
+                    if 'creator_deadline' in kwargs:
+                        kwargs['creator_deadline']=time.monotonic()+(2.0 if case=='late' else 0.05)
+                    return transport(*args, **kwargs)
+                live.call_live_provider=shortened
+                if case=='admission':
+                    admit=live.begin_build_attempt
+                    def slow_admission(*args):
+                        time.sleep(.10)
+                        return admit(*args)
+                    live.begin_build_attempt=slow_admission
+            casting=generator.CreatorCasting()
+            try:
+                candidate=Path('modules/Keep_of_Doom') if case=='shipped' else area.parents[1]
+                casting.choose(candidate, (scope,statuses.append), ())
+                result={'kind':'creator','status':casting.status,'selected':list(casting.selected),
+                        'stop':context.connection.stopped_class}
+                result.update(measured)
+                if scenario.get('after'):
+                    result['ordinary']=declaration._t122_call('Ordinary T122 fixture')
+            except Exception as exc:
+                result={'kind':type(exc).__name__, 'stop':context.connection.stopped_class}
+        elif scenario.get('ordinary_probe'):
+            from core.generators.module_declaration import _t122_call
+            result={'kind':'ordinary','ordinary':_t122_call('Ordinary T122 fixture')}
+        elif scenario.get('parallel'):
             from concurrent.futures import ThreadPoolExecutor
             from contextvars import copy_context
             def call_one():
@@ -284,7 +367,7 @@ Path('result.json').write_text(json.dumps(result))
 
 @pytest.fixture
 def run_case(tmp_path, installed_openai_sdk):
-    for name in ('core', 'utils'):
+    for name in ('core', 'utils', 'updates', 'schemas'):
         shutil.copytree(ROOT / name, tmp_path / name,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
     for path in ROOT.glob('*.py'):
@@ -301,6 +384,14 @@ def run_case(tmp_path, installed_openai_sdk):
     (area/'A.json').write_text(json.dumps({'areaId':'A','areaName':'Fixture Area','locations':[{'locationId':'A01','name':'Fixture Entry'}]}))
     def run(scenario=None, plan=None, endpoint=None):
         scenario=scenario or {}
+        if scenario.get('creator') == 'shipped':
+            source = ROOT / 'modules' / 'Keep_of_Doom'
+            candidate = tmp_path / 'modules' / source.name
+            (candidate / 'areas').mkdir(parents=True)
+            for master in (source / 'areas').glob('*_BU.json'):
+                shutil.copy2(master, candidate / 'areas' / master.name)
+            shutil.copy2(source / 'module_context.json', candidate / 'module_context.json')
+            shutil.copy2(source / 'module_plot_BU.json', candidate / 'module_plot.json')
         settings={'model_provider':scenario.get('provider','lmstudio'),
                   'local_base_url':'https://openrouter.invalid/api/v1',
                   'local_model':'fixture/openrouter-model','local_api_key':'fixture-token'}
@@ -531,3 +622,117 @@ def test_non_live_local_path_keeps_existing_routing(run_case):
     assert result['model']=='fixture/openrouter-model'
     assert result['http_requests'][0]['auth_matches']
     assert len(result['usage_rows'])==1
+
+
+@pytest.mark.parametrize("provider", ["openai", "legacy", "gemini"])
+def test_creator_mark_wire_projection_and_prompt_pin(run_case, provider):
+    from hashlib import sha256
+
+    result = run_case({"creator": "ok", "provider": provider, "capture": True},
+                      {"content": '{"inServiceHomeIds":["person-1"]}'})
+    assert result["status"] == "selected" and result["selected"] == ["person-1"], result
+    assert result["children"] == len(result["http_requests"]) == 1
+    assert not result["capture_records"]
+    body = result["http_requests"][0]["body"]
+    if provider == "openai":
+        assert body["model"] == "gpt-6-luna"
+        assert body["reasoning"] == {"effort": "low"}
+    if provider == "gemini":
+        instruction = body["systemInstruction"]["parts"][0]["text"]
+        data = body["contents"][0]["parts"][0]["text"]
+        assert len(body["contents"]) == 1
+    else:
+        system, user = body["input"] if provider == "openai" else body["messages"]
+        assert [system["role"], user["role"]] == ["system", "user"]
+        instruction, data = system["content"], user["content"]
+    raw = instruction.encode("utf-8")
+    assert len(raw) == 476 and not raw.endswith(b"\n")
+    assert sha256(raw).hexdigest() == "e93b9b73cf4bafaa5be281353c906b5bb7718b5a6847700d63b19f80baa43bdd"
+    assert json.loads(data) == {
+        "people": [{"id": "person-1",
+                    "person": {"name": "Aster", "description": "Holds the gate.", "attitude": "friendly"},
+                    "scene": {"name": "Gate", "description": "Gate notes."}}],
+        "plot": {"plotTitle": "Gate work", "plotPoints": [{"id": "PP001", "description": "Open the gate."}]},
+    }
+    assert "SENTINEL" not in json.dumps(body)
+    assert not {"max_tokens", "max_completion_tokens", "max_output_tokens", "maxOutputTokens"} & body.keys()
+    assert "maxOutputTokens" not in body.get("generationConfig", {})
+
+
+@pytest.mark.parametrize(("case", "provider", "reason"), [
+    ("literal", "openai", "instruction_unavailable"),
+    ("oversize", "openai", "input_too_large"),
+    ("no-candidates", "openai", "no_eligible_people"),
+    ("reserve", "openai", "advisory_reserve"),
+    ("admission", "openai", "deadline"),
+    ("ok", "lmstudio", "unsupported_adapter"),
+])
+def test_creator_mark_zero_sends(run_case, case, provider, reason):
+    result = run_case({"creator": case, "provider": provider})
+    assert result["status"] == reason, result
+    assert result["selected"] == [] and result["stop"] is None
+    assert result["children"] == 0 and result["http_requests"] == []
+    if case == "oversize":
+        assert result["request_size"] == 131073
+
+
+def test_creator_mark_sends_full_shipped_module(run_case):
+    result = run_case({"creator": "shipped", "provider": "openai"}, {"content": '{"inServiceHomeIds":[]}'})
+    assert result["status"] == "no_selection" and result["selected"] == [], result
+    assert result["children"] == len(result["http_requests"]) == 1
+    messages = result["http_requests"][0]["body"]["input"]
+    assert len(json.dumps(messages, ensure_ascii=True, separators=(",", ":")).encode("utf-8")) == 66589
+    packet = json.loads(messages[1]["content"])
+    assert any(row["scene"].get("dmInstructions") for row in packet["people"])
+
+
+@pytest.mark.parametrize(("plan", "reason"), [
+    ({"content": ""}, "empty"),
+    ({"content": '{"inServiceHomeIds":[]}', "finish": "refused"}, "refused"),
+    ({"content": '{"inServiceHomeIds":["person-1"]}', "finish": "length"}, "non_success_finish"),
+    ({"content": '   ' + 'x' * 4100}, "answer_too_large"),
+    ({"content": '```json\n{"inServiceHomeIds":[]}\n```'}, "fenced_answer"),
+    ({"content": '{"inServiceHomeIds":[],"inServiceHomeIds":["person-1"]}'}, "duplicate_key"),
+    ({"content": '{"inServiceHomeIds":["person-1","person-1"]}'}, "duplicate_id"),
+    ({"content": '{"inServiceHomeIds":["person-1","unbound"]}'}, "unbound_id"),
+    ({"content": '{"inServiceHomeIds":["person-1"]'}, "invalid_json"),
+    ({"statuses": [400, 200], "error_code": "invalid_prompt"}, "provider_refused"),
+    ({"statuses": [401, 200]}, "provider_refused"),
+    ({"statuses": [429, 200], "error_code": "insufficient_quota"}, "provider_refused"),
+])
+def test_creator_mark_failures_never_retry_or_stop_the_ordinary_call(run_case, plan, reason):
+    result = run_case({"creator": "ok", "provider": "openai", "after": bool(plan.get("statuses"))}, plan)
+    assert result["stop"] is None, (result["kind"], result["stop"])
+    assert result.get("status") == reason and result["selected"] == [], result
+    if plan.get("statuses"):
+        assert len(result["http_requests"]) == 2 and result["ordinary"] == {"ok": True}
+        assert result["http_requests"][1]["body"]["input"][1]["content"] == "Ordinary T122 fixture"
+    else:
+        assert len(result["http_requests"]) == 1
+
+
+@pytest.mark.parametrize("provider", ["openai", "legacy", "gemini"])
+def test_creator_mark_does_not_follow_redirects(run_case, provider):
+    result = run_case({"creator": "ok", "provider": provider}, {"statuses": [307, 200]})
+    assert result["kind"] == "creator" and not result["selected"]
+    assert result["stop"] is None and len(result["http_requests"]) == 1
+
+
+def test_creator_mark_late_answer_is_reaped(run_case):
+    result = run_case({"creator": "late", "provider": "openai"},
+                      {"content": '{"inServiceHomeIds":["person-1"]}', "delay_first": 4})
+    assert result["status"] == "deadline" and not result["selected"]
+    assert result["children"] == len(result["http_requests"]) == 1
+
+
+@pytest.mark.parametrize(("case", "cancel_after_response", "kind", "sends"), [
+    ("latched", False, "BuildConnectionStopped", 0),
+    ("ok", True, "LiveProviderSuperseded", 1),
+])
+def test_creator_mark_preserves_stops(run_case, case, cancel_after_response, kind, sends):
+    result = run_case({"creator": case, "provider": "openai",
+                       "cancel_after_response": cancel_after_response},
+                      {"content": '{"inServiceHomeIds":["person-1"]}'})
+    assert result["kind"] == kind, result
+    assert len(result["http_requests"]) == sends
+    assert result["stop"] == ("bad_key" if case == "latched" else None)

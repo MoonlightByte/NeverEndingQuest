@@ -143,6 +143,7 @@ def build_attempt_bound(arm, num_areas, locations_per_area, creatures=0):
         + module_stitcher.T032_ATTEMPTS
         + module_stitcher.T033_ATTEMPTS
         + module_declaration.T123_ATTEMPTS
+        + 1  # The optional creator casting check, shared across both arms.
     )
     if arm == "story_first":
         return (
@@ -170,7 +171,7 @@ def build_attempt_bound(arm, num_areas, locations_per_area, creatures=0):
         )
     )
     if arm == "fallback":
-        return legacy - T030_ATTEMPTS - _REQUIRED_RESERVE
+        return legacy - T030_ATTEMPTS - _REQUIRED_RESERVE - 1
     return legacy
 
 
@@ -240,15 +241,34 @@ def _publication_step(prepare_candidate, builder_holder):
         # "integration deferred" path run inside prepare_candidate).
         _raise_if_build_stopped()
         registry_bytes = None
-        if prepare_candidate is not None:
-            registry_bytes = prepare_candidate(candidate_path, final_name)
-        _raise_if_build_stopped()
         builder = builder_holder.get("builder")
+        casting = getattr(builder, "creator_casting", None)
+        normalization = []
+        if prepare_candidate is not None:
+            from core.generators.module_stitcher import ModuleStitcher
+
+            if (casting is not None and getattr(prepare_candidate, "__func__", None)
+                    is ModuleStitcher.build_publication_registry_bytes):
+                registry_bytes = prepare_candidate(candidate_path, final_name, normalization=normalization)
+            else:
+                normalization = None
+                registry_bytes = prepare_candidate(candidate_path, final_name)
+        _raise_if_build_stopped()
         if builder is not None and builder.emit_module_declaration():
             from core.generators.module_declaration import load_declared_world, reach_check
 
-            verdict = load_declared_world(candidate_path, final_name)
-            verdict.update(reach_check(candidate_path, final_name))
+            verdict = casting.emit(candidate_path, final_name, normalization) if casting is not None else None
+            if verdict is None:
+                # The optional variant never replaced the ordinary declaration.
+                # Use normal recovery if the ordinary declaration is also refused.
+                verdict = load_declared_world(candidate_path, final_name)
+                verdict.update(reach_check(candidate_path, final_name))
+            else:
+                verdict.update(reach_check(candidate_path, final_name, bounded=True))
+                from core.nql.apply import _check_stop as check_engine_stop
+
+                check_engine_stop()
+                _raise_if_build_stopped()
             builder.record_engine_verdict(verdict)
         if builder is not None:
             builder.report_undeclared_repeats(candidate_path)
@@ -3476,6 +3496,7 @@ def _ai_driven_module_creation_impl(
     *,
     policy: Any = "game",
     prepare_candidate: Optional[Callable[[Path, str], Any]] = None,
+    result_details: Optional[Dict[str, Any]] = None,
 ) -> tuple[bool, Optional[str]]:
     """Build and atomically publish one validated module from hidden workspace.
 
@@ -3483,6 +3504,7 @@ def _ai_driven_module_creation_impl(
         params: Narrative plus optional snake-case typed toolkit values.
         progress_callback: Optional callback function for progress updates
         policy: ``game`` for the DM action or ``toolkit`` for manual builds.
+        result_details: Optional metadata filled after the final publish rename.
 
     Returns:
         tuple[bool, Optional[str]]: (success_status, module_name)
@@ -3605,6 +3627,7 @@ def _ai_driven_module_creation_impl(
         # The builder of the candidate being published, for the publication
         # step's module declaration (set per attempt by build_candidate).
         builder_holder: Dict[str, Any] = {}
+        casting_scheduled = False
 
         def build_candidate(
             candidate_path: Path,
@@ -3612,6 +3635,7 @@ def _ai_driven_module_creation_impl(
             *,
             story_first_path: bool,
         ) -> Dict[str, Any]:
+            nonlocal casting_scheduled
             if progress_callback:
                 progress_callback(
                     {
@@ -3751,6 +3775,13 @@ def _ai_driven_module_creation_impl(
                     f"{len(unified_plot['plotPoints'])} plot points",
                     category="module_creation",
                 )
+            from core.generators.module_generator import CreatorCasting
+
+            builder.creator_casting = CreatorCasting()
+            if not casting_scheduled:
+                casting_scheduled = True
+                builder.creator_casting.choose(candidate_path, builder._provider_binding(),
+                                               builder.npc_identity_decisions)
             return {"output_directory": os.fspath(candidate_path)}
 
         result = _run_managed_module_build(
@@ -3777,6 +3808,11 @@ def _ai_driven_module_creation_impl(
             ),
         )
         module_name = result.module_name
+        casting = builder_holder["builder"].creator_casting
+        details = casting.published_details(result.workspace_path.parent / module_name)
+        if result_details is not None:
+            result_details["creatorMarks"] = details
+        info(f"Creator in-service marks for {module_name}: {details}", category="module_creation")
         info(
             f"SUCCESS: Module '{module_name}' created and published",
             category="module_creation",
@@ -3922,6 +3958,7 @@ def ai_driven_module_creation(
     prepare_candidate: Optional[Callable[[Path, str], Any]] = None,
     fence=None,
     inputs=None,
+    result_details: Optional[Dict[str, Any]] = None,
 ) -> tuple[bool, Optional[str]]:
     """Run a module build inside exactly one nested-safe usage scope.
 
@@ -3957,6 +3994,7 @@ def ai_driven_module_creation(
                     progress_callback=progress_callback,
                     policy=policy,
                     prepare_candidate=prepare_candidate,
+                    **({"result_details": result_details} if result_details is not None else {}),
                 )
         except Exception:
             if owns_usage_scope:

@@ -195,9 +195,10 @@ def world_modules(root, notes=None):
 
 
 class Game:
-    def __init__(self, root, modules, paths=None, tracker=None):
+    def __init__(self, root, modules, paths=None, tracker=None, *, declarations=None):
         self.root = root
         self.modules = modules
+        self.declarations = declarations or {}
         # Each module's directory: modules/<M> under the root, unless given
         # (a module checked in its publication workspace before it is live).
         self.paths = {m: os.path.join(root, "modules", m) for m in modules}
@@ -451,10 +452,14 @@ def declared_beings(game, module, notes, *, posted_homes=None):
     re-prefix that rewrites the module's ids rewrites them too."""
     homes, elsewhere, words = {}, set(), {}
     path = os.path.join(game.paths[module], DECLARATION)
-    if not os.path.exists(path):
-        return homes, elsewhere, words
     try:
-        data = load(path)
+        declarations = getattr(game, "declarations", {})
+        if module in declarations:
+            data = declarations[module]
+        elif not os.path.exists(path):
+            return homes, elsewhere, words
+        else:
+            data = load(path)
     except (OSError, ValueError) as exc:
         notes.append(("declaration", "%s: %s unreadable (%s); derived as before" % (module, DECLARATION, exc)))
         return homes, elsewhere, words
@@ -519,6 +524,11 @@ def declared_not_recruitable(module, root=".", *, require_home=True):
         data = load(os.path.join(root, "modules", folder, DECLARATION))
     except (OSError, ValueError):
         return {}
+    return declaration_recruitment_blocks(data, folder, require_home=require_home)
+
+
+def declaration_recruitment_blocks(data, module, *, require_home=True):
+    """The same recruitment gate, projected on a declaration before publication."""
     if not isinstance(data, dict) or data.get("format") != "neq-module-declaration" or data.get("version") != 1:
         return {}
     out = {}
@@ -533,7 +543,7 @@ def declared_not_recruitable(module, root=".", *, require_home=True):
         at_home = names.get(home) if has_home and isinstance(names.get(home), str) else name
         aliases = being.get("aliases") if isinstance(being.get("aliases"), list) else []
         stems = {slug(n) for n in [name, at_home] + [a for a in aliases if isinstance(a, str) and a.strip()]}
-        ident = "occ:%s/%s/%s" % (folder, home, slug(at_home)) if has_home else None
+        ident = "occ:%s/%s/%s" % (module, home, slug(at_home)) if has_home else None
         if require_home:
             out[ident] = {"name": at_home.strip(), "stems": stems}
         else:
