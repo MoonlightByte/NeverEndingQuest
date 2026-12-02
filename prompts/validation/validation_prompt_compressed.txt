@@ -203,6 +203,7 @@ NARRATIVE ELABORATION: Location descriptions and NPC sketches are starting seeds
 
 @NPC_JOINING={
   valid: Player accepts + NPC AGREES -> MUST have updatePartyNPCs in SAME response
+  On updatePartyNPCs add, optional helperTaskId is the active quest:<Module>/<ID> for agreed temporary help from a present person in service. Omit it for ordinary recruitment. A confirmed release is already recorded.
   invalid: NPC agrees to join but NO updatePartyNPCs action = ALWAYS INVALID
   no_action_needed: NPC declines/refuses/can't join = NO updatePartyNPCs (correct)
   mandatory: If narration shows NPC accepting and joining, updatePartyNPCs REQUIRED or invalid

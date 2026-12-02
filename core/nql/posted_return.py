@@ -307,6 +307,10 @@ def _move_checked(path, before, live, world_source, module, ident, post, authori
     moved = occupants.world_occupant(after, ident) if isinstance(after, dict) else None
     if not response.get("ok") or response.get("historical") or not moved or not _present_at(moved, post):
         return None
+    return after if _publish_checked(path, before, after, authority) else None
+
+
+def _publish_checked(path, before, after, authority):
     deadline = time.monotonic() + _PUBLISH_TIMEOUT
 
     @contextmanager
@@ -315,9 +319,7 @@ def _move_checked(path, before, live, world_source, module, ident, post, authori
             raise RuntimeError("The checked occupant document is no longer available")
         yield
 
-    if not safe_write_json(str(path), after, create_backup=False, commit_guard=unchanged, on_read_only="raise"):
-        return None
-    return after
+    return safe_write_json(str(path), after, create_backup=False, commit_guard=unchanged, on_read_only="raise")
 
 
 def after_departure(operation_id, *, scope=None):

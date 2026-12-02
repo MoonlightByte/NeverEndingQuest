@@ -506,13 +506,14 @@ def declared_beings(game, module, notes, *, posted_homes=None):
     return homes, elsewhere, words
 
 
-def declared_not_recruitable(module, root="."):
+def declared_not_recruitable(module, root=".", *, require_home=True):
     """#2127: the people modules/<module>/module_declaration.json marks
     `"recruitable": false`, as {occupant id: {"name", "stems"}}. The id is the
     one seeds() gives the being at its home (occ:<Module>/<home>/<slug>);
     "stems" are the slugs of its name and aliases, the sheet stems an add
     "new" must not take. No file, an unreadable file, another format or a
-    being without a text name and home gives nothing for it."""
+    being without a text name and home gives nothing for it by default.
+    A helper check asks for the mark even when a declared home is absent."""
     folder = str(module or "").replace(" ", "_")
     try:
         data = load(os.path.join(root, "modules", folder, DECLARATION))
@@ -525,13 +526,20 @@ def declared_not_recruitable(module, root="."):
         if not isinstance(being, dict) or being.get("recruitable") is not False:
             continue
         name, home = being.get("name"), being.get("home")
-        if not (isinstance(name, str) and name.strip() and isinstance(home, str) and home.strip()):
+        has_home = isinstance(home, str) and bool(home.strip())
+        if not isinstance(name, str) or not name.strip() or (require_home and not has_home):
             continue
         names = being.get("names") if isinstance(being.get("names"), dict) else {}
-        at_home = names.get(home) if isinstance(names.get(home), str) else name
+        at_home = names.get(home) if has_home and isinstance(names.get(home), str) else name
         aliases = being.get("aliases") if isinstance(being.get("aliases"), list) else []
         stems = {slug(n) for n in [name, at_home] + [a for a in aliases if isinstance(a, str) and a.strip()]}
-        out["occ:%s/%s/%s" % (folder, home, slug(at_home))] = {"name": at_home.strip(), "stems": stems}
+        ident = "occ:%s/%s/%s" % (folder, home, slug(at_home)) if has_home else None
+        if require_home:
+            out[ident] = {"name": at_home.strip(), "stems": stems}
+        else:
+            exact_names = {n.strip() for n in [name, at_home, *names.values()] if isinstance(n, str) and n.strip()}
+            out[len(out)] = {"id": ident, "name": at_home.strip(), "stems": stems | {slug(n) for n in exact_names},
+                             "names": exact_names}
     return out
 
 

@@ -1706,6 +1706,14 @@ class SaveGameManager:
                 self._freeze_restore_inventory, save_path,
             )
 
+            from core.nql import party_helpers
+
+            if not party_helpers.selected_authority(original_inventory, source_files):
+                return RestoreOutcome(
+                    "unchanged" if previous_clean else "recovery_required",
+                    _restore_failure_text(FileNotFoundError()),
+                )
+
             # Create backup of current state before restoring
             backup_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             backup_dir = (
@@ -1812,6 +1820,7 @@ class SaveGameManager:
                 f"{len(source_files)} files; backup {backup_dir}",
                 category="save_game",
             )
+            party_helpers.forget_notes()
             return RestoreOutcome("selected_applied", RESTORE_PLAYER_LINES["selected_applied"])
             
         except Exception as e:
