@@ -12,11 +12,15 @@ the AI DM.
 """
 
 
-def _sq_lines(point, status, label, detail=False):
+def _sq_lines(point, status, label, detail=False, *, skip_bypassed=False):
     """detail (#1723): side quests of an active or next objective carry their
     authored places and description, so the DM can surface one in play."""
     out = ""
-    quests = [sq for sq in point.get('sideQuests', []) or [] if isinstance(sq, dict) and sq.get('status') == status]
+    quests = [
+        sq for sq in point.get('sideQuests', []) or []
+        if isinstance(sq, dict) and sq.get('status') == status
+        and not (skip_bypassed and sq.get('bypassed'))
+    ]
     if quests:
         out += f"  - {label}:\n"
         for sq in quests:
@@ -113,6 +117,8 @@ def format_plot_for_ai(plot_data):
             reason = point.get('aheadReason') or ''
             output += f"  - Completed ahead of: {', '.join(str(x) for x in point['aheadOf'])}"
             output += f" ({reason})\n" if reason else "\n"
+        output += _sq_lines(point, 'in progress', "Side quests in progress", detail=True, skip_bypassed=True)
+        output += _sq_lines(point, 'not started', "Side quests not started", detail=True, skip_bypassed=True)
         output += _sq_lines(point, 'completed', "Side quests completed")
         output += "\n"
 
