@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.14] - 2026-12-02
+
 - A person who is in service, such as a ranger at a command post, can now help the party for one local task and returns to duty when it ends (#2148).
 - Casting a second concentration spell in a fight now ends the one your character was already concentrating on from before the fight (#2174).
 - Spells you choose through a class feature at level-up now appear on your character's spell list (#2171).
