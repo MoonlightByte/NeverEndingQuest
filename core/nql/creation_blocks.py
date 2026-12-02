@@ -44,7 +44,8 @@ class Merge(NamedTuple):
     aside: List[str]                  # blocks sent before what they belong to, and not kept
     dropped: Dict[str, List[Any]]     # what stood and no longer belongs, by block id
     leftovers: Dict[str, List[Any]]   # what this reply sent for a choice the build has left, not kept
-    unfolded: Optional[Dict[str, Any]] = None  # an assignment sent with the background increase in it, kept as its base
+    unfolded: Optional[Dict[str, Any]]  # an assignment sent with the background increase in it, kept as its base
+    carried_left: List[str]  # carried-only ids sent in equipped and granted by the current build
 
 
 class _Facts:
@@ -447,13 +448,22 @@ def merge(held: Dict[str, Any], standing: Dict[str, Any], reply: Dict[str, Any],
     _merge_choices(facts, held, out, sent.get("choices") or {}, gear, previous, problems, leftovers, lost)
     _merge_gear(facts, held, out, gear, problems, aside, leftovers)
     _asked_and_sent(facts, standing, out, reply, problems)
+    carried_left: List[str] = []
     if facts.ok:
         now = _values(out)
         _settle(facts, out, rolled)
         for key, values in _lost(now, _values(out)).items():
             lost[key] = lost.get(key, []) + values
+        equipped = equipment["equipped"]
+        if any(isinstance(i, str) and i in facts.d.carried for i in equipped):
+            # Wait for normal validation to finish so a refused or waiting id keeps its usual path.
+            carried = facts.d.carried.intersection(_gear(facts, out)["worn"])
+            equipment["equipped"] = [i for i in equipped if i not in carried]
+            carried_left = list(dict.fromkeys(
+                i for i in gear.get("equipped") or [] if isinstance(i, str) and i in carried
+            ))
     unwritten = _merge_creative(held, out["creative"], reply.get("creative") or {}, alignments)
-    return Merge(out, problems, unwritten, aside, lost, leftovers, unfolded[-1] if unfolded else None)
+    return Merge(out, problems, unwritten, aside, lost, leftovers, unfolded[-1] if unfolded else None, carried_left)
 
 
 def _asked_and_sent(facts, standing, out, reply, problems) -> None:

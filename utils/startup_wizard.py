@@ -1008,6 +1008,31 @@ ENGINE_BUILD_PURPOSE = "startup_engine_build"
 SHEET_PREVIEW_PURPOSE = "startup_sheet_preview"
 CREATIVE_UNWRITTEN_PURPOSE = "startup_creative_unwritten"
 SCORES_UNFOLDED_PURPOSE = "startup_scores_unfolded"
+CARRIED_EQUIPPED_PURPOSE = "startup_equipped_carried"
+CARRIED_ANSWERED = object()
+_CARRIED_ANSWER_FLAGS = {
+    "continue_interview": "carried_told",
+    "finalize_character": "carried_told_final",
+}
+
+
+def _carried_equipped_item(ids, decision):
+    from core.nql import item_catalog
+
+    names = [item_catalog.entry(item_id)["name"] for item_id in ids]
+    verb = "is" if len(names) == 1 else "are"
+    prefix = (f"The equipped you sent named {', '.join(names)}, which {verb} carried, never worn or held: "
+              "the engine left it out of equipped and keeps it carried, as the sheet shows. ")
+    if decision == "continue_interview":
+        instruction = ("Answer again with continue_interview, without it in equipped: if the player said the "
+                       "character wears or holds it, tell them once that it is carried and comes to hand whenever "
+                       "they cast, and ask nothing more about it.")
+    else:
+        instruction = ("Send the same finalize_character again, without it in equipped; its narration tells the "
+                       "player it is carried and comes to hand whenever they cast.")
+    return {"role": "system", "content": json.dumps({
+        "task_purpose": CARRIED_EQUIPPED_PURPOSE, "items": names, "instruction": prefix + instruction,
+    }, ensure_ascii=False)}
 
 
 def _unfolded_item(found, startup_id):
@@ -1360,7 +1385,8 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
 
     The valid blocks stand whatever else the response got wrong. A class, species or background that arrived or
     changed opens its scope; returns True when T092 must be asked again for the same answer (at most once per
-    response chain; a rejection starts a new chain). A pick sent with its new parent is checked against the new
+    response chain; a rejection starts a new chain). CARRIED_ANSWERED requests a re-ask without spending the
+    scope re-ask. A pick sent with its new parent is checked against the new
     scope: a valid one is kept, an invalid one is left out without a refusal on that first ask. Otherwise a refused block, a contradicted claim, or a finalize with open choice ids raises
     StartupScopeRefusal. correction_context is the turn's request base, turn_items its pending items: the saved
     history gets them only when the turn publishes (r3.1, T4). The ability roll is the exception: persist
@@ -1372,6 +1398,12 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
     merged = creation_blocks.merge(turn["held"], turn["standing"], proposal, rolled=roll["rolled"] if roll else None,
                                    previous=lambda: _earlier_choice_ids(correction_context),
                                    alignments=creation_alignments())
+    carried_flag = _CARRIED_ANSWER_FLAGS.get(proposal.get("decision"))
+    carried_answer = bool(merged.carried_left and carried_flag and not turn[carried_flag])
+    if carried_answer:
+        turn["carried_answer"] = (proposal["decision"], merged.carried_left)
+        # Also consume the attempt if the send gate has to drop it.
+        turn[carried_flag] = True
     _log_notes(proposal, merged, turn["held"], settled)
     if merged.unwritten and proposal.get("decision") == "continue_interview":
         # #2090: a finalize or pause is refused for these (_check_finalize_details); an interview turn tells the author.
@@ -1453,7 +1485,7 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
         if told is False:
             _sheet_preview([correction_context, turn_items], merged.standing, rolled)
             raise StartupSummaryRefusal()
-        return False
+        return CARRIED_ANSWERED if carried_answer else False
     if proposal["confirmation"]["whole_build_approved"]:
         # A finalize that was meant must not be published as a claim. Before the guide had the build, the turn is
         # published instead and the guide tells it.
@@ -1463,7 +1495,16 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
     if proposal["decision"] == "continue_interview" and _sheet_preview(
             [correction_context, turn_items], merged.standing, rolled):
         return True
+    if carried_answer:
+        return CARRIED_ANSWERED
+    _write_interview_blocks(proposal, turn, correction_context, turn_items)
+    return False
+
+
+def _write_interview_blocks(proposal, turn, correction_context, turn_items):
     _write_blocks(proposal, turn)
+    intent = creation_blocks.checked(turn["standing"])["intent"]
+    open_ids = creation_scope.open_choice_ids(intent)
     reported = _scope_states(correction_context, OPEN_CHOICES_PURPOSE)
     if not reported or reported[-1].get("open_choice_ids") != open_ids:
         # Amendment 2: the engine reports what is still open, as typed ids (their options are in the scope).
@@ -1478,7 +1519,6 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
                                   "none are open.")}
         for conversation in (correction_context, turn_items):
             conversation.append({"role": "system", "content": json.dumps(record, ensure_ascii=False)})
-    return False
 
 
 def _new_turn(conversation):
@@ -1486,7 +1526,8 @@ def _new_turn(conversation):
     dropped (on reading the history back, and by this turn's replies) and the places corrected as not read."""
     held, unread = _held_blocks(conversation)
     return {"held": held, "standing": copy.deepcopy(held), "unread": unread, "lost": {}, "leftovers": {},
-            "not_read": set(), "summary": _last_summary(conversation)}
+            "not_read": set(), "summary": _last_summary(conversation),
+            "carried_told": False, "carried_told_final": False, "gear_grant_failed": False}
 
 
 def _turn_drops(turn):
@@ -1690,10 +1731,11 @@ ASK_WITH_OPTIONS = (" When your words ask for an open choice or package, give it
                     "the ones you suggest and an offer of the rest.")
 
 
-def _author_request(context, module, turn, since, tail):
-    """The T092 request (#2090), read from the turn's request base; nothing is written. In order: the instructions, the
-    one current reference, the conversation in words only, and last the current note, which replaces every older one.
-    since: where the engine's answer to the reply just sent begins in context. tail: the note's facts of this turn."""
+def _author_request(context, module, turn, since, tail, *, carried_only=False):
+    """Build the T092 request (#2090) from the turn's request base without changing the history.
+    Its instructions, reference and conversation in words come before the note, which replaces every older one.
+    since: where the engine's answer to the reply just sent begins in context. tail: the note's facts of this turn.
+    When a carried answer is the sole reason to send, return None if the current facts do not support it."""
     marked = _contract_positions(context)[0]
     chosen = json.loads(json.dumps(module))
     opened = [m for m in context if (_system_record(m) or {}).get("task_purpose") == "startup_character_interview"]
@@ -1738,6 +1780,25 @@ def _author_request(context, module, turn, since, tail):
     # Their instruction is for the request right after; later ones may ask for something else.
     answers = [r if i >= since else {k: v for k, v in r.items() if k != "instruction"}
                for p in KEPT_FACTS for i, r in of(p, player)[-1:]]
+    pending = turn.pop("carried_answer", None)
+    candidate = turn.pop("carried_candidate", None)
+    carried = None
+    no_gear = any(answer.get("task_purpose") == "startup_starting_gear" for answer in answers)
+    if pending and "facts" not in tail and not (turn["gear_grant_failed"] or no_gear):
+        decision, item_ids = pending
+        if decision == "continue_interview":
+            # These ids have already passed the typed package and slot ownership check in merge.
+            carried = _carried_equipped_item(item_ids, decision)
+        elif candidate is not None:
+            inventory = {row.get("catalog_id") for row in candidate["character"]["equipment"]
+                         if row.get("equipped") is False and row["quantity"] > 0}
+            if inventory.issuperset(item_ids):
+                carried = _carried_equipped_item(item_ids, decision)
+                turn["carried_replacement"] = candidate
+    if carried is not None:
+        answers.append(_system_record(carried))
+    elif carried_only:
+        return None
     for message in context[since:]:
         record = _system_record(message)
         if record is None:
@@ -2025,7 +2086,7 @@ def _engine_built_character(proposal, rolled):
     return sheet, origin, built
 
 
-def _prepare_startup_proposal(authored_proposal, *, live_scope=None, rolled=None):
+def _prepare_startup_proposal(authored_proposal, *, live_scope=None, rolled=None, gear_fault=None):
     """Normalize a private copy; keep authorship distinct from engine output.
 
     A new character's class and background are written from its typed origin, its authored purse and
@@ -2079,6 +2140,8 @@ def _prepare_startup_proposal(authored_proposal, *, live_scope=None, rolled=None
         if not faults:
             character = granted
             break
+        if gear_fault is not None:
+            gear_fault()
         unavailable = _startup_engine_fault(faults[0], live_scope, "grant", timeouts)
         if unavailable is not None:
             break
@@ -2104,6 +2167,8 @@ def _prepare_startup_proposal(authored_proposal, *, live_scope=None, rolled=None
     if unavailable is not None and granted is not None:
         # (d) after a successful grant: the character is rebuilt from the zeroed sheet, once, with no
         # engine fault rule, so no sheet commits granted gear without engine rows.
+        if gear_fault is not None:
+            gear_fault()
         display_status("Finishing your character without starting gear.")
         character, mechanics = startup_mechanics(copy.deepcopy(zeroed), provenance=provenance, intent=intent)
     provenance["starting_packages"] = dict(unavailable or dict(grant, status="applied"), authored=authored_gear)
@@ -2272,6 +2337,15 @@ def ai_character_interview(conversation, module):
             turn_items = []  # scope, state and drop items made this turn; saved only when it publishes (T4)
             turn = _new_turn(conversation)
             since = len(correction_context)
+            next_request = None
+
+            def gear_fault():
+                turn["gear_grant_failed"] = True
+
+            def carried_followup():
+                next_tail = dict(tail, blocks=creation_blocks.state(turn["standing"]))
+                return _author_request(correction_context, module, turn, since, next_tail, carried_only=True)
+
             while True:
                 if rejected >= STARTUP_TURN_REJECTION_LIMIT:
                     # Fail forward: hand the turn back unpublished; nothing is approved or saved.
@@ -2320,8 +2394,13 @@ def ai_character_interview(conversation, module):
                 sent_by = {}  # the provider of this reply (#2090 owner ruling 2)
                 asked = len(correction_context)  # what is added from here is the engine's answer to the next reply
                 try:
-                    raw = get_ai_response(_author_request(correction_context, module, turn, since, tail),
-                                          {"type": "json_object"}, persist_response=False, live_scope=scope,
+                    request = next_request
+                    next_request = None
+                    if request is None:
+                        request = _author_request(correction_context, module, turn, since, tail)
+                    # A prepared candidate belongs solely to the response to this request, even on a cut.
+                    replacement = turn.pop("carried_replacement", None)
+                    raw = get_ai_response(request, {"type": "json_object"}, persist_response=False, live_scope=scope,
                                           on_cut="raise", local_asked=_asked_last_turn(correction_context),
                                           sent_by=sent_by)
                 except StartupReplyCut as exc:
@@ -2339,21 +2418,47 @@ def ai_character_interview(conversation, module):
                     authored_proposal = copy.deepcopy(parse_startup_response(
                         raw, latest_user_index=current_index, scoped=scoped, settled=settled))
                     stage = "scope"
+                    scope_result = False
                     if scoped:
-                        if _scoped_turn(correction_context, turn_items, authored_proposal, turn, rescoped,
-                                        persist=lambda record: _persist_system_record(conversation, record, scope),
-                                        settled=settled):
+                        scope_result = _scoped_turn(
+                            correction_context, turn_items, authored_proposal, turn, rescoped,
+                            persist=lambda record: _persist_system_record(conversation, record, scope),
+                            settled=settled,
+                        )
+                        if scope_result is True:
                             rescoped = True
                             continue
+                        if scope_result is CARRIED_ANSWERED and authored_proposal["decision"] == "continue_interview":
+                            next_request = carried_followup()
+                            if next_request is not None:
+                                continue
+                            _write_interview_blocks(authored_proposal, turn, correction_context, turn_items)
                     if (authored_proposal["decision"] == "pause_setup"
                             and current_index in _paused_player_indexes(conversation)):
                         raise StartupContractError("That request to stop was already honored; the player is "
                                                    "back, so continue the interview", "pause_repeat")
                     stage = "prepare"
                     roll = _ability_roll(correction_context)
-                    proposal, provenance = _prepare_startup_proposal(
-                        authored_proposal, live_scope=scope, rolled=roll["rolled"] if roll else None)
-                    if proposal["decision"] == "finalize_character":
+                    rolled = roll["rolled"] if roll else None
+                    final = authored_proposal["decision"] == "finalize_character"
+                    build_inputs = None
+                    if final and (replacement is not None or turn.get("carried_answer")):
+                        build_inputs = tuple(authored_proposal[k] for k in ("intent", "starting_equipment", "creative"))
+                        build_inputs += (rolled,)
+                    if replacement is not None and build_inputs == replacement["inputs"]:
+                        # Keep the exact prepared sheet, but review the latest narration and confirmation.
+                        proposal = dict(authored_proposal, character=replacement["character"],
+                                        origin=replacement["origin"])
+                        provenance = replacement["provenance"]
+                    else:
+                        proposal, provenance = _prepare_startup_proposal(
+                            authored_proposal, live_scope=scope, rolled=rolled, gear_fault=gear_fault)
+                    if final:
+                        if turn.get("carried_answer"):
+                            turn["carried_candidate"] = {
+                                "inputs": build_inputs, "character": proposal["character"],
+                                "origin": proposal["origin"], "provenance": provenance,
+                            }
                         facts.update(_starting_gear_facts(proposal, provenance))
                         mechanics = provenance["mechanics_notes"]
                         if mechanics:
@@ -2424,6 +2529,11 @@ def ai_character_interview(conversation, module):
                         "instruction": "Send the same finalize_character again; its narration tells the player this."},
                         ensure_ascii=False)})
                     continue
+                if scope_result is CARRIED_ANSWERED and final:
+                    # A supported carried answer asks for the finalize again before publishing it.
+                    next_request = carried_followup()
+                    if next_request is not None:
+                        continue
                 conversation.extend(_items_to_save(conversation, turn_items, turn))
                 conversation.append({"role": "assistant", "content": json.dumps(proposal, ensure_ascii=False)})
                 if proposal["decision"] == "finalize_character" and "engine_build" in provenance:
@@ -2448,7 +2558,10 @@ def ai_character_interview(conversation, module):
                         }, ensure_ascii=False)})
                         # The taken name is not settled; the next reply of this turn starts from what is saved.
                         turn_items = []
-                        turn = _new_turn(conversation)
+                        new_turn = _new_turn(conversation)
+                        for flag in (*_CARRIED_ANSWER_FLAGS.values(), "gear_grant_failed"):
+                            new_turn[flag] = turn[flag]
+                        turn = new_turn
                         continue
                     # #1422 F5: the reply to the player's approval, shown only once
                     # the build is saved (a name conflict above continues instead).
