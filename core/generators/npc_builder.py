@@ -285,6 +285,8 @@ EQUIPMENT REQUIREMENTS: Give the NPC a complete carried inventory, not five simu
 - Class tools (thieves' tools, holy symbol, component pouch, etc.)
 - At least 2 adventuring items (backpack, rope, rations, torches, etc.)
 
+For a shield, set "item_type" to "armor", "armor_category" to "shield", and "ac_base" to 2. Omit "ac_bonus" for an ordinary shield. When a shield grants extra AC, set "ac_bonus" to the extra amount above 2. A +2 shield uses "ac_base": 2 and "ac_bonus": 2. Set "magical" to true for a magical shield, including one that grants no extra AC.
+
 The equipped flag means currently held or worn, not merely owned. Keep spare weapons
 in inventory with equipped=false. Use one primary weapon and an optional shield;
 a two-handed primary weapon needs both hands and no shield. Keep all other weapons
