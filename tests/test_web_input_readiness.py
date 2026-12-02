@@ -101,7 +101,11 @@ def test_idle_poll_does_not_flood_status_events(runtime):
     assert r.events == [False]
 
 
-def test_startup_reclaims_callback_before_a_fast_worker_can_report_ready():
+def test_startup_reclaims_callback_before_a_fast_worker_can_report_ready(monkeypatch):
+    from contextlib import ExitStack
+    from core.managers import status_manager as sm
+
+    monkeypatch.setattr(sm, 'status_manager', sm.StatusManager())
     source = ROOT / 'web/web_interface.py'
     node = next(n for n in ast.parse(source.read_text(encoding='utf-8')).body
                 if isinstance(n, ast.FunctionDef) and n.name == 'handle_start_game')
@@ -112,21 +116,28 @@ def test_startup_reclaims_callback_before_a_fast_worker_can_report_ready():
     def start():
         # #1271: the web hears whole publications only, reclaimed before start.
         assert callbacks == [None]
-        assert details == [emit_detail]
+        assert len(details) == 2 and details[-1] is emit_detail
         events.append('ready')
     emit_detail = lambda *args: None
-    env = dict(game_thread=None, _web_gameplay_paused=lambda: False,
+    env = dict(game_thread=None, _web_gameplay_paused=lambda: False, ExitStack=ExitStack,
+               startup_handoff_active=False, startup_ready_emitted=False, startup_phase='',
+               _game_thread_running=lambda: False, _game_start_lock=threading.Lock(),
+               _ui_operation_lock=threading.Lock(), _ui_operations={'restore': None},
+               _restore_pauses_gameplay=lambda state: False,
                uninstall_debug_interceptor=lambda: None,
-               sys=SimpleNamespace(), WebOutputCapture=lambda *a, **kw: None,
+               sys=SimpleNamespace(stdout=None, stderr=None, stdin=None),
+               WebOutputCapture=lambda *a, **kw: None,
                debug_output_queue=None, original_stdout=None, original_stderr=None,
                WebInput=lambda q: None, user_input_queue=None,
-               set_player_output_sink=lambda sink: None, _queue_safe_player_output=None,
+               get_player_output_sink=lambda: None, set_player_output_sink=lambda sink: None,
+               _queue_safe_player_output=None,
                set_status_callback=callbacks.append, set_detail_callback=details.append,
                emit_status_detail=emit_detail,
-               load_message_cache=lambda **kw: None,
-               threading=SimpleNamespace(Thread=lambda **kw: SimpleNamespace(start=start)),
+               _recover_message_cache=lambda: ([], None),
+               threading=SimpleNamespace(current_thread=threading.current_thread,
+                                         Thread=lambda **kw: SimpleNamespace(start=start)),
                run_game_loop=lambda: None,
-               emit=lambda event, payload: events.append(payload['phase']))
+               emit=lambda event, payload: events.append(payload.get('phase', event)))
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), env)
     env['handle_start_game']()
     assert events == ['launching', 'ready']

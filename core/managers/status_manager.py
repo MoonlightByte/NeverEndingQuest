@@ -99,6 +99,10 @@ class StatusManager:
         manager."""
         self._detail_callback = callback
 
+    def get_callbacks(self):
+        """The callbacks to restore when a frontend fails to take ownership."""
+        return self._status_callback, self._detail_callback
+
     def _publish(self, message, is_processing, wait, detail_only=False):
         # Caller holds self._lock.
         seq = self._published[3] + 1
@@ -109,7 +113,8 @@ class StatusManager:
             self._detail_callback(self._published)
 
     def update_status(self, message: str, is_processing: bool = True,
-                      at_input_boundary: bool = False, owner_scope=None, wait=None):
+                      at_input_boundary: bool = False, owner_scope=None, wait=None,
+                      *, expected_sequence=None):
         """Update the current status message
 
         Args:
@@ -131,8 +136,11 @@ class StatusManager:
                 ordinary unowned publication, byte-identical to before (#323).
             wait: Optional typed record of the model call that owns this
                 processing status (#1271); dropped when not processing.
+            expected_sequence: Replace only this publication if it is still current.
         """
         with self._lock:
+            if expected_sequence is not None and self._published[3] != expected_sequence:
+                return False
             if owner_scope is not None and owner_scope.is_superseded():
                 return False
             if not is_processing:

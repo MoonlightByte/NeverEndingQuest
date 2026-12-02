@@ -50,10 +50,15 @@ def set_player_output_sink(sink):
         _player_output_sink = sink
 
 
+def get_player_output_sink():
+    """Return the current frontend's output sink."""
+    with _player_output_sink_lock:
+        return _player_output_sink
+
+
 def has_player_output_sink():
     """Return whether an active frontend currently owns player delivery."""
-    with _player_output_sink_lock:
-        return _player_output_sink is not None
+    return get_player_output_sink() is not None
 
 
 def emit_player_output(message, *, commit_guard=None):
