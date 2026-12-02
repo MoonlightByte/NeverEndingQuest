@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.15] - 2026-12-02
+
 - New adventures are told how a one-task helper leaves the party (#2201).
 - The companion creator is now told how to record a shield, so an ordinary shield counts once in armor class (#2188).
 - The Thornwood Watch: the DM is no longer told to remove a one-task helper the game has already released (#2201).
