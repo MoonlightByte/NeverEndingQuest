@@ -2899,6 +2899,7 @@
     {
      "kind": "other_named",
      "name": "Magical Discoveries",
+     "spell_grant": "known",
      "feature": "Magical Discoveries",
      "count": 2,
      "option_source": "spells:class=cleric+druid+wizard,min_level=0,max_level=3",
@@ -7470,6 +7471,7 @@
     {
      "kind": "other_named",
      "name": "Mystic Arcanum",
+     "spell_grant": "known",
      "feature": "Mystic Arcanum",
      "count": 1,
      "option_source": "spells:class=warlock,level=6",
@@ -7534,6 +7536,7 @@
     {
      "kind": "other_named",
      "name": "Mystic Arcanum",
+     "spell_grant": "known",
      "feature": "Mystic Arcanum",
      "count": 1,
      "option_source": "spells:class=warlock,level=7",
@@ -7584,6 +7587,7 @@
     {
      "kind": "other_named",
      "name": "Mystic Arcanum",
+     "spell_grant": "known",
      "feature": "Mystic Arcanum",
      "count": 1,
      "option_source": "spells:class=warlock,level=8",
@@ -7632,6 +7636,7 @@
     {
      "kind": "other_named",
      "name": "Mystic Arcanum",
+     "spell_grant": "known",
      "feature": "Mystic Arcanum",
      "count": 1,
      "option_source": "spells:class=warlock,level=9",
@@ -7869,6 +7874,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=1",
@@ -7937,6 +7943,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=2",
@@ -7952,6 +7959,7 @@
     {
      "kind": "other_named",
      "name": "Evocation Savant",
+     "spell_grant": "book",
      "feature": "Evocation Savant",
      "count": 2,
      "option_source": "spells:class=wizard,school=Evocation,min_level=1,max_level=2",
@@ -7999,6 +8007,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=2",
@@ -8048,6 +8057,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=3",
@@ -8063,6 +8073,7 @@
     {
      "kind": "other_named",
      "name": "Evocation Savant",
+     "spell_grant": "book",
      "feature": "Evocation Savant",
      "count": 1,
      "option_source": "spells:class=wizard,school=Evocation,min_level=1,max_level=3",
@@ -8097,6 +8108,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=3",
@@ -8130,6 +8142,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=4",
@@ -8145,6 +8158,7 @@
     {
      "kind": "other_named",
      "name": "Evocation Savant",
+     "spell_grant": "book",
      "feature": "Evocation Savant",
      "count": 1,
      "option_source": "spells:class=wizard,school=Evocation,min_level=1,max_level=4",
@@ -8192,6 +8206,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=4",
@@ -8225,6 +8240,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=5",
@@ -8240,6 +8256,7 @@
     {
      "kind": "other_named",
      "name": "Evocation Savant",
+     "spell_grant": "book",
      "feature": "Evocation Savant",
      "count": 1,
      "option_source": "spells:class=wizard,school=Evocation,min_level=1,max_level=5",
@@ -8274,6 +8291,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=5",
@@ -8323,6 +8341,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=6",
@@ -8338,6 +8357,7 @@
     {
      "kind": "other_named",
      "name": "Evocation Savant",
+     "spell_grant": "book",
      "feature": "Evocation Savant",
      "count": 1,
      "option_source": "spells:class=wizard,school=Evocation,min_level=1,max_level=6",
@@ -8385,6 +8405,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=6",
@@ -8402,6 +8423,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=7",
@@ -8417,6 +8439,7 @@
     {
      "kind": "other_named",
      "name": "Evocation Savant",
+     "spell_grant": "book",
      "feature": "Evocation Savant",
      "count": 1,
      "option_source": "spells:class=wizard,school=Evocation,min_level=1,max_level=7",
@@ -8451,6 +8474,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=7",
@@ -8484,6 +8508,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=8",
@@ -8499,6 +8524,7 @@
     {
      "kind": "other_named",
      "name": "Evocation Savant",
+     "spell_grant": "book",
      "feature": "Evocation Savant",
      "count": 1,
      "option_source": "spells:class=wizard,school=Evocation,min_level=1,max_level=8",
@@ -8546,6 +8572,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=8",
@@ -8579,6 +8606,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=9",
@@ -8594,6 +8622,7 @@
     {
      "kind": "other_named",
      "name": "Evocation Savant",
+     "spell_grant": "book",
      "feature": "Evocation Savant",
      "count": 1,
      "option_source": "spells:class=wizard,school=Evocation,min_level=1,max_level=9",
@@ -8628,6 +8657,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=9",
@@ -8701,6 +8731,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=9",
@@ -8734,6 +8765,7 @@
     {
      "kind": "other_named",
      "name": "Spellbook",
+     "spell_grant": "book",
      "feature": "Spellcasting",
      "count": 2,
      "option_source": "spells:class=wizard,min_level=1,max_level=9",
