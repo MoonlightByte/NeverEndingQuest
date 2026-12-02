@@ -2136,6 +2136,9 @@ def apply_current_transition_action(operation_id, action_index):
 
     if family == "updatePartyNPCs":
         party = safe_json_load("party_tracker.json")
+        if isinstance(party, dict) and _travel_helper_change(party, {}, receipt=receipt):
+            receipt["npc_status"] = "dropped"
+            receipt.pop("owner", None)
         if receipt.get("npc_status") != "dropped" and "outcome_kind" not in receipt:
             # A receipt staged before occupant ids: adapted through the
             # planner at the commit location and written back before the
@@ -3862,39 +3865,53 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
                        occupant_id=oid or None, display_name=name,
                        engine_lines=lines(frozen_kind, oid, name))
 
+    from core.nql import party_helpers
+
     carried = _roster_ids(roster)
     if operation == "add":
         name = str(npc.get("name") or "")
+        existing = next((entry for entry in roster if oid and _row_id(entry) == oid), None)
+        npc_path = _party_sheet_path(module, name)
+        primary = party_helpers.primary()
+        service, allowed = party_helpers.admission(
+            module, location, primary, p, oid, name, npc_path, existing,
+        )
+        legacy_noop = (existing is not None and party_helpers.FIELD not in existing
+                       and party_helpers.FIELD not in p and existing.get("name") == name)
+        if not allowed and not legacy_noop:
+            return refused(_service_refusal(service))
         if oid and oid in carried:
             # Already on the roster by this id: a silent no-op (#534).
             row = next(entry for entry in roster if _row_id(entry) == oid)
             return outcome("noop", "noop", occupant_id=oid, display_name=row.get("name"),
-                           engine_lines=lines("noop", oid, row.get("name")))
+                           engine_lines=[] if legacy_noop and service else lines("noop", oid, row.get("name")))
         module_key = str(module or "").replace(" ", "_")
         prefix = "occ:%s/" % module_key
         parts = oid[len(prefix):].split("/") if oid.startswith(prefix) else []
         if oid != "new" and not (len(parts) == 2 and all(parts)):
             return refused(_not_recruitable(oid, world, module, location))
-        npc_path = _party_sheet_path(module, name)
-        kept = _declared_not_joining(oid, npc_path, module)
-        if kept:
-            # #2127: the module declares this person never joins.
-            return refused(kept)
         for entry in roster:
             if isinstance(entry, dict) and entry.get("name") and \
                     _party_sheet_path(module, entry["name"]) == npc_path:
                 return refused(_already_with_party(name, entry, turn_roster))
-        sheet = safe_json_load(npc_path) if os.path.exists(npc_path) else None
-        display_name = (sheet.get("name") if isinstance(sheet, dict) else None) or name
+        if party_helpers.FIELD in p:
+            display_name = party_helpers.person(primary, oid)["name"]
+        else:
+            sheet = safe_json_load(npc_path) if os.path.exists(npc_path) else None
+            display_name = (sheet.get("name") if isinstance(sheet, dict) else None) or name
         role = npc.get("role", npc.get("class", "Companion"))
 
         def joined(kind, outcome_kind, ident, engine_lines):
             entry = {"name": display_name, "role": role, "occupantId": ident}
+            if party_helpers.FIELD in p:
+                entry[party_helpers.FIELD] = p[party_helpers.FIELD]
             return outcome(kind, outcome_kind, roster_after=copy.deepcopy(roster) + [entry],
                            entry=copy.deepcopy(entry), occupant_id=ident,
                            display_name=display_name, npc_path=npc_path,
                            engine_lines=engine_lines)
 
+        if party_helpers.FIELD in p:
+            return joined("join", "join", oid, lines("join", oid, display_name))
         if oid == "new":
             recorded = _recorded_for_new(npc_path, display_name, world, module, location)
             if recorded:
@@ -3950,6 +3967,8 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
         else:
             return refused("A remove names the companion by the occupantId or the rosterSlot the "
                            "party line shows.%s" % listing)
+        if party_helpers.FIELD in removed and (_row_id(removed) != oid or slot is not None and not oid):
+            return refused(_not_recruitable(oid, world, module, location))
         roster_after = copy.deepcopy(roster)
         roster_after.remove(removed)
         name = removed.get("name")
@@ -3978,19 +3997,8 @@ def party_change_companion(parameters, roster, turn_roster):
     return npc.get("name")
 
 
-def _declared_not_joining(oid, npc_path, module):
-    """#2127: the refusal for an add of a person the module's declaration
-    marks "recruitable": false, by that person's id or as "new" with a sheet
-    stem of their name or an alias; else ""."""
-    from utils.roster_conversion import declared_not_recruitable
-
-    kept = declared_not_recruitable(module)
-    if oid in kept:
-        name = kept[oid]["name"]
-    else:
-        stem = os.path.splitext(os.path.basename(str(npc_path)))[0]
-        name = next((v["name"] for v in kept.values() if oid == "new" and stem in v["stems"]), None)
-    return ("%s is not someone who joins the party; play them as they are." % name) if name else ""
+def _service_refusal(name):
+    return "%s is not someone who joins the party; play them as they are." % name
 
 
 def _recorded_for_new(npc_path, name, world, module, location):
@@ -4114,19 +4122,22 @@ def finish_party_entry(outcome, parameters, *, party):
     """The one finishing step of a join or heal, run at commit on every path
     (in place, a staged prepare, an adapted receipt), never in a projection:
     build the sheet when none exists (T035; an existing sheet is never
-    rebuilt), take the entry name from the sheet's own name, and run the
-    sheet gate again on a built sheet's path. Returns the finished outcome,
+    rebuilt), take the ordinary entry name from the sheet or keep a tagged
+    entry's occupant name, and run the sheet gate again. Returns the finished outcome,
     or a correction when the built sheet is already a companion's (it stays
     as an unbound sheet). Raises when no sheet could be built."""
     if not isinstance(outcome, dict) or outcome.get("kind") not in ("join", "heal"):
         return outcome
     finished = copy.deepcopy(outcome)
+    from core.nql import party_helpers
+
     module = finished.get("module")
+    helper = party_helpers.FIELD in finished["entry"]
     path = finished.get("npc_path") or _party_sheet_path(module, finished.get("display_name"))
     if not os.path.exists(path):
         p = parameters if isinstance(parameters, dict) else {}
         npc = p.get("npc") if isinstance(p.get("npc"), dict) else {}
-        name = str(npc.get("name") or finished.get("display_name") or "")
+        name = finished["display_name"] if helper else str(npc.get("name") or finished.get("display_name") or "")
         identity = None
         if finished.get("outcome_kind") != "join_new":
             identity = _recruit_identity(party, finished.get("occupant_id"))
@@ -4140,9 +4151,20 @@ def finish_party_entry(outcome, parameters, *, party):
                                 text=_already_with_party(built_name, entry, finished.get("turn_roster")))
                 return finished
     sheet = safe_json_load(path) if os.path.exists(path) else None
-    name = (sheet.get("name") if isinstance(sheet, dict) else None) or finished.get("display_name")
-    if name != finished.get("display_name"):
-        debug(f"STATE_CHANGE: Using character file name '{name}' for party tracker", category="character_updates")
+    name = finished.get("display_name")
+    if helper:
+        primary = party_helpers.primary()
+        service, allowed = party_helpers.admission(
+            module, finished["location"], primary, parameters, finished["occupant_id"],
+            parameters["npc"]["name"], path, None,
+        )
+        if not allowed or not isinstance(sheet, dict):
+            return dict(finished, kind="correction", outcome_kind=None, engine_lines=[],
+                        roster_after=finished["roster_before"], text=_service_refusal(service))
+    elif isinstance(sheet, dict) and sheet.get("name"):
+        name = sheet["name"]
+        if name != finished.get("display_name"):
+            debug(f"STATE_CHANGE: Using character file name '{name}' for party tracker", category="character_updates")
     finished["display_name"] = name
     finished["npc_path"] = path
     finished["sheet"] = copy.deepcopy(sheet) if isinstance(sheet, dict) else None
@@ -4157,17 +4179,50 @@ def finish_party_entry(outcome, parameters, *, party):
     return finished
 
 
-def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id, id_suffix=None):
+def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id,
+                      id_suffix=None, already_removed_helpers=()):
     """The in-place updatePartyNPCs: plan it on the world, finish a join or
     heal (its sheet) and write the roster. Returns the outcome (the caller
     fires its hooks by kind and sends its engine lines), or None only when
     an add's character sheet could not be built (nothing changed)."""
     from core.nql import occupants as _occupants
 
+    from core.nql import party_helpers
+
     module = str(party_tracker_data.get("module") or "")
     location = str((party_tracker_data.get("worldConditions") or {}).get("currentLocationId") or "")
     roster = party_tracker_data.get("partyNPCs")
-    world = _occupants.party_world(module, location)
+    latest = safe_read_json("party_tracker.json")
+    latest_roster = latest.get("partyNPCs") if isinstance(latest, dict) else None
+    if party_helpers.tagged(roster) or party_helpers.tagged(latest_roster):
+        if (not isinstance(latest_roster, list) or latest.get("module") != module
+                or (latest.get("worldConditions") or {}).get("currentLocationId") != location):
+            return {"kind": "correction", "text": _not_recruitable("", None, module, location)}
+        roster = party_tracker_data["partyNPCs"] = latest_roster
+    ident = parameters.get("occupantId")
+    ident = ident.strip() if isinstance(ident, str) else None
+    helper = next((row for row in party_helpers.tagged(roster) if ident and _row_id(row) == ident), None)
+    if parameters.get("operation") != "add" and party_helpers.FIELD in parameters:
+        return {"kind": "correction", "text": _not_recruitable(ident, party_helpers.primary(), module, location)}
+    if parameters.get("operation") == "remove":
+        exact_id = ident and parameters.get("occupantId") == ident
+        if helper is not None:
+            if not exact_id:
+                return {"kind": "correction", "text": _not_recruitable(ident, party_helpers.primary(), module, location)}
+            before = copy.deepcopy(roster)
+            context = parameters.get("lifecycleContext")
+            reason = context.get("reason") if isinstance(context, dict) else None
+            released = party_helpers.release(party_tracker_data, ident=ident, reason=reason)
+            if not released.removed:
+                return {"kind": "correction", "text": _not_recruitable(ident, party_helpers.primary(), module, location)}
+            return {"kind": "leave", "display_name": helper.get("name"),
+                    "npc_path": _party_sheet_path(module, helper.get("name")),
+                    "roster_before": before, "engine_lines": [], "skip_lifecycle": not released.departed,
+                    "removed_helpers": released.removed}
+        if (exact_id and ident not in _roster_ids(roster or [])
+                and any(_row_id(row) == ident for row in already_removed_helpers)):
+            return {"kind": "noop", "engine_lines": []}
+    world = party_helpers.primary() if party_helpers.FIELD in parameters else _occupants.party_world(module, location)
     outcome = plan_party_change(
         roster if isinstance(roster, list) else [], parameters, world,
         turn_roster=turn_roster, module=module, location=location,
@@ -4182,6 +4237,10 @@ def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id
         except Exception as e:
             error(f"FAILURE: Failed to create NPC profile for {outcome.get('display_name')}: {e}", category="character_updates")
             return None
+    if party_helpers.FIELD in parameters and outcome["kind"] in ("join", "noop"):
+        if not party_helpers.commit_join(party_tracker_data, outcome, parameters):
+            return {"kind": "correction", "text": _service_refusal(outcome.get("display_name"))}
+        return outcome
     if outcome["kind"] in ("join", "heal", "leave"):
         party_tracker_data["partyNPCs"] = copy.deepcopy(outcome["roster_after"])
         safe_json_dump(party_tracker_data, "party_tracker.json")
@@ -4211,6 +4270,31 @@ def _party_receipt(outcome, parameters, operation_id):
     }
 
 
+def _travel_helper_change(party, parameters, *, receipt=None):
+    from core.nql import party_helpers
+
+    receipt = receipt or {}
+    oid = parameters.get("occupantId") or receipt.get("occupant_id")
+    oid = oid.strip() if isinstance(oid, str) else None
+    operation = parameters.get("operation") or receipt.get("operation")
+    npc = parameters.get("npc")
+    name = npc.get("name") if isinstance(npc, dict) else receipt.get("npc_name")
+    before = receipt.get("roster_before") or []
+    after = receipt.get("roster_after") or []
+    changed = [row for row in before if row not in after] + [row for row in after if row not in before]
+    if (party_helpers.FIELD in parameters or party_helpers.tagged(changed)
+            or any(oid and _row_id(row) == oid for row in party_helpers.tagged(party.get("partyNPCs")))):
+        return True
+    if operation == "add":
+        module = party.get("module")
+        live = party_helpers.primary()
+        choices = [(oid, name)]
+        choices.extend((_row_id(row), row.get("name")) for row in changed if isinstance(row, dict))
+        return any(any(party_helpers.service_sides(module, live, ident, named,
+                      _party_sheet_path(module, named))[:2]) for ident, named in choices)
+    return False
+
+
 class PartyChangeUnplanned(ValueError):
     """A staged updatePartyNPCs that cannot be worked out (a malformed
     request or a planner correction), as opposed to a sheet that could not
@@ -4238,6 +4322,8 @@ def prepare_party_npc_update(parameters, operation_id):
     party = safe_json_load("party_tracker.json")
     if not isinstance(party, dict) or not isinstance(party.get("partyNPCs"), list):
         raise RuntimeError("party roster is unavailable")
+    if _travel_helper_change(party, parameters):
+        return {"kind": "updatePartyNPCs", "npc_status": "dropped", "operation": operation}
     roster_before = copy.deepcopy(party["partyNPCs"])
     module = str(party.get("module") or "")
     location = str((party.get("worldConditions") or {}).get("currentLocationId") or "")
@@ -6507,7 +6593,7 @@ def process_action(
                 # The engine's location record: each enemy's typed end in
                 # the fight resolves its occupant (P4-c). Never stops play.
                 from core.nql import occupants as _occupants
-                _occupants.resolve_combat(encounter_id)
+                settled = _occupants.resolve_combat(encounter_id)
                 print("[DEBUG ACTION_HANDLER] Returning with status='needs_post_combat_narration' - main loop will get follow-up from AI")
                 print("[DEBUG ACTION_HANDLER] ========== CREATE ENCOUNTER END ==========\n")
                 # SIGNAL-BASED ARCHITECTURE: This return value is crucial for maintaining chronological history.
@@ -6516,7 +6602,10 @@ def process_action(
                 # 1. NOT append the original createEncounter message (preventing duplication)
                 # 2. Request a new AI response for natural post-combat narration
                 # This ensures players get seamless transitions like Kira's dialogue after combat.
-                return {"status": "needs_post_combat_narration"}
+                return {
+                    "status": "needs_post_combat_narration",
+                    "occupants_settled": isinstance(settled, dict) and settled.get("ok"),
+                }
             else:
                 print(f"[DEBUG ACTION_HANDLER] FAILED! Encounter was not created successfully")
                 print(f"[DEBUG ACTION_HANDLER] Full stdout: {result.stdout}")
@@ -7227,6 +7316,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             turn_roster=turn_roster,
             request_id=_request_id,
             id_suffix=_party_id_suffix(invocation_claim, action_context),
+            already_removed_helpers=(action_context or {}).get("removed_helpers", ()),
         )
         if _party_outcome is None:
             # The add's sheet could not be built: nothing joined. The DM is told
@@ -7260,7 +7350,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                         "the accepted turn has no logical invocation identity",
                         category="character_updates",
                     )
-                else:
+                elif not _party_outcome.get("skip_lifecycle"):
                     _apply_party_npc_lifecycle(
                         party_tracker_data,
                         "remove" if _party_outcome["kind"] == "leave" else "add",
@@ -7285,6 +7375,10 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             _request_id,
             reason=_party_outcome.get("reason"),
         )
+        if _party_outcome.get("removed_helpers"):
+            return create_return(needs_update=needs_conversation_history_update, response_data={
+                "removed_helpers": _party_outcome["removed_helpers"],
+            })
 
     elif action_type == ACTION_UPDATE_ENCOUNTER:
         debug("STATE_CHANGE: Processing updateEncounter action", category="combat_processing")
@@ -8364,6 +8458,12 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 current_party_data = party_tracker_data.copy() if party_tracker_data else {}
             
             current_module = current_party_data.get("module", "Unknown")
+            if "partyNPCs" in parameters:
+                from main import PARTY_NPCS_REFUSAL
+
+                return create_return(status="error", needs_update=False, response_data={
+                    "error_message": PARTY_NPCS_REFUSAL,
+                })
 
             # A direct tool caller must use the same transition executor and
             # its route authorization, never a raw tracker location write.

@@ -92,6 +92,7 @@ from uuid import uuid4
 from pathlib import Path
 from core.ai import api_client
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
+from core.nql import party_helpers
 register_callsite("T013", "main.py", 1541)
 register_callsite("T063", "main.py", 1659)
 register_callsite("T064", "main.py", 1778)
@@ -4185,6 +4186,8 @@ def _resume_v2_location_transition(
     final_history = load_json_file(json_file) or []
     final_party = load_json_file("party_tracker.json") or {}
     checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
+    if not checkpoint.get("module_handoff"):
+        party_helpers.release(final_party)
     checkpoint["final_context"].update(
         {
             "status": "committed",
@@ -5992,6 +5995,9 @@ def validate_ai_response(
             ),
         }]
     review_feedback_context = validation_messages_to_send[-1]["content"] if review_feedback else None
+    validation_messages_to_send = party_helpers.model_context(
+        party_helpers.private_history(validation_messages_to_send)
+    )
     validation_messages_to_send = _assemble_validation_messages(
         validation_messages_to_send,
         user_input,
@@ -6222,9 +6228,12 @@ def remove_duplicate_npcs(party_tracker_data):
     unique_npcs = []
     duplicates_removed = []
     
+    helpers = party_helpers.tagged(original_npcs)
+    helper_names = {row.get("name") for row in helpers}
+    helper_ids = {row.get("occupantId") for row in helpers if row.get("occupantId")}
     for npc in original_npcs:
         npc_name = npc.get("name", "")
-        if npc_name not in seen_names:
+        if npc_name in helper_names or npc.get("occupantId") in helper_ids or npc_name not in seen_names:
             seen_names.add(npc_name)
             unique_npcs.append(npc)
         else:
@@ -8292,6 +8301,12 @@ def process_ai_response(
         from utils.capture.live_provider_call import mark_reply_accepted
 
         mark_reply_accepted()
+        removed_helpers = []
+        if party_helpers.tagged(party_tracker_data.get("partyNPCs")):
+            result = run_outside_response_fence(party_helpers.release, party_tracker_data)
+            removed_helpers.extend(result.removed)
+        # Keep the typed candidate through review and dispatch, then store its story.
+        response = party_helpers.without_helper_action(response)
         # Execute accepted actions once, in the order the DM and referee approved.
         for action_index, action in enumerate(actions):
             if encounter_payments and action_index in encounter_payments["staged"]:
@@ -8304,9 +8319,15 @@ def process_ai_response(
             # local templates emit an immediate empty end-of-turn).
             pre_action_len = len(conversation_history)
             try:
+                applied_action = action
+                if isinstance(action, dict) and action.get("action") == "createEncounter":
+                    carried_ids = action_handler._roster_ids(party_tracker_data.get("partyNPCs") or [])
+                    applied_action = party_helpers.encounter_after_release(action, [
+                        row for row in removed_helpers if row["occupantId"] not in carried_ids
+                    ])
                 result = run_outside_response_fence(
                     action_handler.process_action,
-                    action,
+                    applied_action,
                     party_tracker_data,
                     location_data,
                     conversation_history,
@@ -8314,6 +8335,7 @@ def process_ai_response(
                     action_context={
                         "actions": copy.deepcopy(actions),
                         "current_index": action_index,
+                        **({"removed_helpers": removed_helpers} if removed_helpers else {}),
                     },
                     level_up_context=level_up_context,
                     turn_roster=turn_roster,
@@ -8349,6 +8371,17 @@ def process_ai_response(
                     }
             if _is_restore_request(result):
                 return result
+            status = result.get("status") if isinstance(result, dict) else None
+            if isinstance(result, dict):
+                removed_helpers.extend((result.get("response_data") or {}).get("removed_helpers", ()))
+            if (party_helpers.tagged(party_tracker_data.get("partyNPCs"))
+                    and status not in {"combat_recovery_required", "exit", "restart"}
+                    and (status != "needs_post_combat_narration" or result.get("occupants_settled"))):
+                # Observe the engine's *applied* prefix, before any early
+                # return or following Save, Exit or encounter. Combat returns
+                # here only after its XP and occupant settlement.
+                release = run_outside_response_fence(party_helpers.release, party_tracker_data)
+                removed_helpers.extend(release.removed)
             actions_processed = True
             if isinstance(result, dict) and (result.get("response_data") or {}).get("post_combat_refused"):
                 # #1730: the engine refused a non-recovery change; it is
@@ -8358,7 +8391,7 @@ def process_ai_response(
                 stored_reply["actions"] = [
                     copy.deepcopy(kept) for kept in actions if not any(kept is gone for gone in post_combat_refused)
                 ]
-                response = json.dumps(stored_reply)
+                response = party_helpers.without_helper_action(json.dumps(stored_reply))
                 conversation_history.append({
                     "role": "system",
                     "content": _agentic_post_combat_drop_record([action]),
@@ -8994,6 +9027,7 @@ def save_conversation_history(
         # #290: the authoritative conversation is persisted before T020 runs,
         # so a lifecycle supersession or a failure during compression never
         # loses it.
+        history = party_helpers.private_history(history)
         safe_json_dump(history, json_file, commit_guard=commit_guard)
         # Compression is an optional optimization.  Its constructor, local
         # context lookup, or provider call must never prevent the authoritative
@@ -9052,6 +9086,7 @@ def _get_ai_response_impl(
     # provider calls run under the caller-owned cancellable scope.
     if prepare_history:
         prepare_conversation_for_ai_request(conversation_history)
+    conversation_history = party_helpers.private_history(conversation_history)
     if detached_context:
         detached_status = detached_context.get("status")
         if detached_status is not None:
@@ -9238,6 +9273,10 @@ def _get_ai_response_impl(
     messages_to_send = with_narration_delivery(_with_current_state_note(messages_to_send, current_note))
     messages_for_diagnostics = with_narration_delivery(
         _with_current_state_note(messages_for_diagnostics, current_note))
+
+    messages_to_send = party_helpers.private_history(messages_to_send)
+    if not detached_context:
+        messages_to_send = party_helpers.model_context(messages_to_send, tell_departures=True)
 
     # Suppress the fixed-path diagnostics export for the detached welcome; it
     # would race a concurrent player turn. T105 private guidance is redacted
@@ -10588,7 +10627,9 @@ def _resume_active_combat(
         save_conversation_history(conversation_history)
         # The engine's location record for the resumed fight (P4-c).
         from core.nql import occupants as _occupants
-        _occupants.resolve_combat(active_encounter_id)
+        settled = _occupants.resolve_combat(active_encounter_id)
+        if isinstance(settled, dict) and settled.get("ok"):
+            party_helpers.release(party_tracker_data)
 
     if not combat_still_active and _post_combat_world(party_tracker_data) is None:
         # The fight's record is kept above. Without the party's location
@@ -11726,6 +11767,15 @@ def _main_game_loop(startup_authority, turn_authority):
         if check_continuation:
             user_input_text = "Continue with the outcome of my submitted roll."
 
+        latest_party = load_json_file("party_tracker.json")
+        if (isinstance(latest_party, dict) and (party_helpers.tagged(latest_party.get("partyNPCs"))
+                or party_helpers.tagged(party_tracker_data.get("partyNPCs")))):
+            party_tracker_data = latest_party
+        helper_close_first = bool(party_helpers.tagged(party_tracker_data.get("partyNPCs")))
+        if helper_close_first:
+            quest_record.apply_typed_completions(party_tracker_data.get("module", "").replace(" ", "_"))
+            party_helpers.release(party_tracker_data)
+
         # Remove duplicate NPCs if any exist
         party_tracker_data, npcs_were_cleaned = remove_duplicate_npcs(party_tracker_data)
         if npcs_were_cleaned:
@@ -11764,7 +11814,8 @@ def _main_game_loop(startup_authority, turn_authority):
             current_plot_manager = ModulePathManager(current_module_for_plot)
             # #1733: a typed plot condition met since the last turn closes here,
             # so this turn's note and quest log already show it.
-            quest_record.apply_typed_completions(current_module_for_plot)
+            if not helper_close_first:
+                quest_record.apply_typed_completions(current_module_for_plot)
             plot_data_for_note = quest_record.module_plot(current_module_for_plot)
             debug(f"FILE_OP: Plot file path: {current_plot_manager.get_plot_path()}", category="module_management")
             debug(f"FILE_OP: Plot data loaded: {plot_data_for_note is not None}", category="module_management")

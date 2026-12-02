@@ -15,6 +15,14 @@
       ],
       "identity": "same_mobile_person",
       "recruitable": false
+    },
+    {
+      "name": "Ranger Marcus",
+      "home": "RO01",
+      "appearances": [
+        "RO01"
+      ],
+      "recruitable": false
     }
   ],
   "start": {

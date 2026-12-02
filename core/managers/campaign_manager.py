@@ -3781,8 +3781,14 @@ class CampaignManager:
                      if _plot_data is _SUMMARY_PLOT_UNSET else _plot_data)
         
         # Extract key information from party tracker
-        party_npcs = party_tracker_data.get('partyNPCs', [])
-        
+        from core.nql.party_helpers import FIELD, private_history
+
+        party_npcs = [
+            {key: value for key, value in row.items() if key != FIELD}
+            if isinstance(row, dict) else row
+            for row in party_tracker_data.get('partyNPCs', [])
+        ]
+
         # Build enhanced prompt for AI using plot data and conversation history
         system_prompt = """You are the ultimate bard, a master saga-weaver whose words breathe life into legend. Your mission is not merely to summarize events; your sacred task is to immortalize a campaign's history, vividly portraying the souls, struggles, and triumphs of its characters in a tale worthy of eternal song.
 
@@ -3900,7 +3906,7 @@ FORMATTING RULES: Use only standard ASCII characters -- no smart quotes, no em-d
         # Filter out system messages from conversation history and include everything else
         filtered_conversation = []
         if conversation_history:
-            for message in conversation_history:
+            for message in private_history(conversation_history):
                 if message.get('role') != 'system':
                     filtered_conversation.append(message)
         

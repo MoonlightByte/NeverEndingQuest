@@ -986,6 +986,7 @@ Membership proposals receive a party-guardian review before full validation. Gua
 ### NPC Party Management:
 - The player must always confirm a request to add an NPC to the party.
 - When an NPC joins or leaves the party, use the "updatePartyNPCs" action.
+On updatePartyNPCs add, optional helperTaskId is the active quest:<Module>/<ID> for agreed temporary help from a present person in service. Omit it for ordinary recruitment. A confirmed release is already recorded.
 - Use the following format for NPC party updates:
   {
     "actions": [
