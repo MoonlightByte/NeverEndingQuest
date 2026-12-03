@@ -38,18 +38,55 @@ _TOP_LEVEL_FILES = (
 )
 
 
-def _identity(module_folder):
-    """(module, areaId, locationId) from a folder's declaration, or None."""
+def _read_declaration(module_folder):
     try:
         with open(os.path.join(module_folder, "module_declaration.json"),
                   encoding="utf-8") as handle:
-            declaration = json.load(handle)
+            return json.load(handle)
     except (OSError, ValueError):
         return None
+
+
+def _declaration_identity(declaration):
     start = declaration.get("start") if isinstance(declaration, dict) else None
     if not isinstance(start, dict):
         return None
     return declaration.get("module"), start.get("areaId"), start.get("locationId")
+
+
+def _identity(module_folder):
+    """(module, areaId, locationId) from a folder's declaration, or None."""
+    return _declaration_identity(_read_declaration(module_folder))
+
+
+def boss_encounter_markers(module, root="."):
+    """Read the local opt-in or borrow only that field from the matching install."""
+    if not isinstance(module, str) or module in ("", ".", "..") or "/" in module or "\\" in module:
+        return None, None, None
+
+    def valid(declaration):
+        return (isinstance(declaration, dict) and declaration.get("module") == module
+                and declaration.get("format") == "neq-module-declaration"
+                and type(declaration.get("version")) is int and declaration["version"] == 1)
+
+    local = _read_declaration(os.path.join(root, "modules", module))
+    if isinstance(local, dict) and "bossEncounters" in local:
+        if not valid(local):
+            return None, "local", "invalid_declaration"
+        return local["bossEncounters"], "local", None
+
+    installed_root = install_root()
+    if os.path.realpath(root) == os.path.realpath(installed_root):
+        return None, None, None
+    installed = _read_declaration(os.path.join(installed_root, "modules", module))
+    if not isinstance(installed, dict) or "bossEncounters" not in installed:
+        return None, None, None
+    identity = _declaration_identity(local)
+    if (not valid(local) or not valid(installed) or not identity
+            or not all(isinstance(value, str) and value for value in identity)
+            or identity != _declaration_identity(installed)):
+        return None, "installed", "identity_mismatch"
+    return installed["bossEncounters"], "installed", None
 
 
 def _shipped_files(module_folder):
