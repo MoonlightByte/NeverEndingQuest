@@ -214,7 +214,7 @@ engineio.payload.Payload.max_decode_packets = SOCKET_MAX_DECODE_PACKETS = 96
 
 socketio = SocketIO(app, cors_allowed_origins=None)
 _served_port = None   # the bound port when this process binds its own socket (#1681/#1682)
-_shutdown_requested = threading.Event()
+from web.shared_state import launcher_shutdown_requested as _shutdown_requested
 # #2072: the play allowance (gateway worlds only): its page event, sent to every
 # page or to one client, and the exit flag its shown-time timer checks.
 from utils import play_allowance
