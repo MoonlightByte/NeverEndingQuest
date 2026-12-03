@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A page that joins a starting game now keeps its input closed until the first setup question is on screen, on Start and on reconnect (#2197).
 - A companion who has earned advancement now advances between turns, told in the story (#2209).
 
 ## [1.2.15] - 2026-12-02

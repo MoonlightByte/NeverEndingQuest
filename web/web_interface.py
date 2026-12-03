@@ -296,8 +296,12 @@ _server_instance_id = uuid4().hex
 _ui_protocol_capabilities = {
     "protocol_version": 1,
     "request_metadata": True,
+    "input_permission": True,
 }
 _ui_operation_lock = threading.Lock()
+# The launch owns this record under _ui_operation_lock. Replace it on each transition.
+_game_input_permission = {'launch_revision': 0, 'revision': 0, 'state': 'ended'}
+_input_permission_retry = None
 _ui_operations = {"compression": None, "module": None, "update": None, "restore": None}
 # Preserve the original managed-save root while an in-process Load needs recovery.
 # This is not a persisted recovery record and does not claim crash reconstruction.
@@ -989,10 +993,15 @@ def log_web_audit(event_name, **fields):
     debug(message, category="web_interface")
 
 # Status callback function
-def emit_status_update(status_message, is_processing, wait=None):
+def emit_status_update(status_message, is_processing, wait=None, sequence=None):
     """Emit status updates to the frontend. ``wait`` is the typed record of
     the model call that owns a processing status (#1271)."""
-    restore = _web_restore_state()
+    global _input_permission_retry
+    with _ui_operation_lock:
+        restore = dict(_ui_operations['restore'] or {})
+        retry = _input_permission_retry
+        if retry is not _game_input_permission or _restore_pauses_gameplay(restore):
+            retry = None
     recovery_required = restore.get('can_resume') is False
     if restore.get('pending') and not is_processing:
         status_message = restore.get('message', 'The lifecycle operation is finishing safely.')
@@ -1006,15 +1015,23 @@ def emit_status_update(status_message, is_processing, wait=None):
     }
     if wait is not None and is_processing:
         payload['wait'] = wait_payload(wait)
+    if sequence is not None:
+        payload['status_sequence'] = sequence
+    if retry is not None and sequence is not None and not is_processing:
+        payload['input_permission'] = retry
     socketio.emit('status_update', payload)
+    if 'input_permission' in payload:
+        with _ui_operation_lock:
+            if _input_permission_retry is retry:
+                _input_permission_retry = None
 
 def emit_status_detail(detail):
     """#1271: one status publication (message, is_processing, wait, seq), sent
     whole so a message never travels with another publication's wait. It runs
     inside the status lock, which is not reentrant: never call back into the
     status manager from here."""
-    message, is_processing, wait, _seq = detail
-    emit_status_update(message, is_processing, wait)
+    message, is_processing, wait, sequence = detail
+    emit_status_update(message, is_processing, wait, sequence)
 
 # Set the status callback: the web hears whole publications only.
 set_status_callback(None)
@@ -1413,10 +1430,63 @@ class WebOutputCapture:
             # Catch any other unexpected errors and continue
             pass
 
+def _input_permission_after(permission, state):
+    return {**permission, 'revision': permission['revision'] + 1, 'state': state}
+
+
+def _emit_input_permission(permission):
+    global _input_permission_retry
+    try:
+        socketio.emit('input_permission_changed', permission)
+    except Exception:
+        # The reader's next ready status can carry a missed open grant.
+        with _ui_operation_lock:
+            if permission is _game_input_permission and permission['state'] in ('prompt', 'play'):
+                _input_permission_retry = permission
+
+
+def _park_web_input():
+    global _game_input_permission
+    from core.managers.roll_prompt import free_read
+
+    worker = threading.current_thread()
+    ordinary = free_read()
+    with _ui_operation_lock:
+        if (worker is not game_thread or _restore_pauses_gameplay(_ui_operations['restore'])
+                or _game_input_permission['state'] == 'play'):
+            return None
+
+    # Connect shares the drain, so a joining page cannot consume the pending
+    # question for itself. The grant becomes readable only after delivery.
+    with message_cache_lock:
+        _emit_pending_game_output(socketio.emit)
+        with _ui_operation_lock:
+            if worker is not game_thread or _restore_pauses_gameplay(_ui_operations['restore']):
+                return None
+            permission = _input_permission_after(_game_input_permission, 'play' if ordinary else 'prompt')
+            _game_input_permission = permission
+        _emit_input_permission(permission)
+
+    if ordinary:
+        return None
+
+    def close():
+        global _game_input_permission
+        with _ui_operation_lock:
+            if worker is not game_thread or _game_input_permission is not permission:
+                return
+            closed = _input_permission_after(permission, 'closed')
+            _game_input_permission = closed
+        _emit_input_permission(closed)
+
+    return close
+
+
 class WebInput:
     """Handles input from the web interface"""
     def __init__(self, queue):
         self.queue = queue
+        self.park_input = None
     
     def readline(self):
         from utils.capture.live_provider_call import (
@@ -1426,6 +1496,18 @@ class WebInput:
         service_live_input_boundary()
         if _web_gameplay_paused():
             raise LiveProviderSuperseded('An accepted lifecycle control stopped gameplay')
+        close = self.park_input() if self.park_input is not None else None
+        try:
+            return self._read_queued_line(close)
+        finally:
+            if close is not None:
+                close()
+
+    def _read_queued_line(self, close):
+        from utils.capture.live_provider_call import (
+            LiveProviderSuperseded, service_live_input_boundary,
+        )
+
         # Signal that we're ready for input (with error handling)
         try:
             from core.managers.status_manager import status_ready
@@ -1483,6 +1565,8 @@ class WebInput:
                 # Unexpected failure: signal EOF for a clean exit rather than
                 # looping forever on empty input.
                 return ''
+            if close is not None:
+                close()
             service_live_input_boundary()
             if _web_gameplay_paused():
                 raise LiveProviderSuperseded('An accepted lifecycle control stopped gameplay')
@@ -3186,30 +3270,39 @@ def _startup_ui_projection(running):
     return {'status': status, 'phase': startup_phase}
 
 
-def _emit_game_resumed():
-    """Tell the currently-connecting client it is (re)attached to a live game.
+def _input_permission_projection():
+    # Caller owns _ui_operation_lock. Copy-on-write records stay valid after sampling.
+    permission = _game_input_permission
+    if permission['state'] != 'ended' and not _game_thread_running():
+        return _input_permission_after(permission, 'ended')
+    return permission
 
-    Approach A for issue #122: the server volunteers session state so a reopened
-    browser tab can restore its `gameStarted` flag and re-enable input. Uses the
-    request-context `emit` (this client only), not the all-clients broadcast.
-    """
+
+def _emit_game_resumed():
     from core.managers.status_manager import status_manager
+
     try:
-        status_message, is_processing, wait, _seq = status_manager.get_status_detail()
+        status_message, is_processing, wait, sequence = status_manager.get_status_detail()
     except Exception:
-        status_message, is_processing, wait = '', False, None
-    startup = _startup_ui_projection(True)
-    emit('startup_status', startup)
+        status_message, is_processing, wait, sequence = '', False, None, None
+    with _ui_operation_lock:
+        if not _game_thread_running() or _restore_pauses_gameplay(_ui_operations['restore']):
+            return
+        startup = _startup_ui_projection(True)
+        permission = _input_permission_projection()
+    processing = {
+        'is_processing': bool(is_processing),
+        'status_sequence': sequence,
+        'wait': wait_payload(wait) if wait is not None and is_processing else None,
+    }
+    emit('startup_status', {**startup, 'input_permission': permission})
     emit('game_resumed', {
-        'is_processing': is_processing,
+        **processing, 'status_message': status_message or '', 'input_permission': permission,
         'message': ('Reconnected to your character setup.'
                     if startup['status'] == 'in_progress'
                     else 'Reconnected to your game in progress.')
     })
-    emit('status_update', {
-        'message': status_message or '', 'is_processing': bool(is_processing),
-        **({'wait': wait_payload(wait)} if wait is not None and is_processing else {}),
-    })
+    emit('status_update', {**processing, 'message': status_message or ''})
 
 
 @socketio.on('request_ui_snapshot')
@@ -3217,12 +3310,13 @@ def handle_ui_snapshot_request(data=None):
     """Return one authoritative lifecycle/processing snapshot on reconnect."""
     from core.managers.status_manager import status_manager
     try:
-        status_message, is_processing, wait, _seq = status_manager.get_status_detail()
+        status_message, is_processing, wait, sequence = status_manager.get_status_detail()
     except Exception:
-        status_message, is_processing, wait = '', False, None
+        status_message, is_processing, wait, sequence = '', False, None, None
     with _ui_operation_lock:
         running = _game_thread_running() and not _restore_pauses_gameplay(_ui_operations['restore'])
         startup = _startup_ui_projection(running)
+        permission = _input_permission_projection()
         operations = {
             key: dict(value) if isinstance(value, dict) else None
             for key, value in _ui_operations.items()
@@ -3236,7 +3330,9 @@ def handle_ui_snapshot_request(data=None):
         'game_running': running,
         'is_processing': bool(is_processing),
         'status_message': status_message or '',
+        'status_sequence': sequence,
         'wait': wait_payload(wait) if wait is not None and is_processing else None,
+        'input_permission': permission,
         'startup': startup,
         'operations': operations,
         'roll_prompt': rules_roll_prompt.current() if running else None,
@@ -3315,12 +3411,13 @@ def handle_connect():
             if payload.get('source_message_id') in cached_ids:
                 emit(event, payload)
 
+        # A reconnect must not take shared queued output from another page.
+        # Flush before offering either the live or the sampled prompt grant.
+        _emit_pending_game_output(socketio.emit)
+
     # If a game is already running, tell THIS client to reattach (issue #122).
     if _game_thread_running() and not _web_gameplay_paused():
         _emit_game_resumed()
-
-    # Send any queued messages
-    _emit_pending_game_output(emit)
 
     # #2072: the play allowance for this page (gateway only; never waits).
     play_allowance.read_and_publish_async(to=request.sid)
@@ -4072,7 +4169,7 @@ def handle_action(data, _operation_id=None):
 @socketio.on('start_game')
 def handle_start_game():
     """Start the game in a separate thread"""
-    global game_thread, startup_handoff_active, startup_ready_emitted, startup_phase
+    global game_thread, startup_handoff_active, startup_ready_emitted, startup_phase, _game_input_permission
     with _game_start_lock:
         if _web_gameplay_paused():
             emit('error', {'message': 'Gameplay is paused. Choose Load, Reset, or Exit.'})
@@ -4083,6 +4180,10 @@ def handle_start_game():
             # erroring out (issue #122 -- this error was the literal report title).
             _emit_game_resumed()
             return
+        # Allocate before any fallible launch work and never roll this counter back.
+        launch_revision = getattr(handle_start_game, 'launch_revision', 0) + 1
+        handle_start_game.launch_revision = launch_revision
+        permission = {'launch_revision': launch_revision, 'revision': 0, 'state': 'closed'}
         # #2072 (auditor 2c): starting a game is gated like a submission; a game
         # already running was rejoined above. A game saved or loaded mid-fight
         # starts by resuming that fight (D-TURN-1), so a live fight on disk starts.
@@ -4153,20 +4254,26 @@ def handle_start_game():
 
                     previous_launch = (game_thread, startup_handoff_active, startup_ready_emitted, startup_phase)
                     thread = threading.Thread(target=run_game_loop, daemon=True)
+                    _game_input_permission = permission
                     game_thread = thread
                     startup_handoff_active = True
                     startup_ready_emitted = False
                     startup_phase = "launching"
                     try:
                         # Publish launching before a fast worker can emit its first ready prompt.
-                        emit('startup_status', {'status': 'in_progress', 'phase': 'launching'})
+                        emit('startup_status', {
+                            'status': 'in_progress', 'phase': 'launching', 'input_permission': permission,
+                        })
                         thread.start()
                     except Exception:
                         game_thread, startup_handoff_active, startup_ready_emitted, startup_phase = previous_launch
                         raise
                 rollback.pop_all()
         except Exception:
-            emit('game_loop_ended', {})
+            ended = _input_permission_after(permission, 'ended')
+            with _ui_operation_lock:
+                _game_input_permission = ended
+            emit('game_loop_ended', {'input_permission': ended})
             raise
 
 @socketio.on('request_player_data')
@@ -5825,13 +5932,14 @@ def _announce_game_loop_end(loop_thread):
     """Tell the browser the game loop has ended, once its thread really has, so
     a snapshot reads game_running false and Start comes back (#1808). A Load or
     Reset that stopped it, a pause, or a newer game already say what happens next."""
+    global _game_input_permission
     loop_thread.join()
-    if game_thread is not loop_thread or _web_gameplay_paused():
-        return
-    from core.managers.status_manager import status_ready
-
-    status_ready()
-    socketio.emit('game_loop_ended', {})
+    with _ui_operation_lock:
+        if game_thread is not loop_thread or _restore_pauses_gameplay(_ui_operations['restore']):
+            return
+        ended = _input_permission_projection()
+        _game_input_permission = ended
+    socketio.emit('game_loop_ended', {'input_permission': ended})
 
 
 def _queue_game_loop_stop_line():
@@ -5863,6 +5971,8 @@ def run_game_loop():
         
         # Run the main game
         from updates.save_game_manager import RestoreRequest
+        if isinstance(sys.stdin, WebInput):
+            sys.stdin.park_input = _park_web_input
         handoff = dm_main.main_game_loop()
         if isinstance(handoff, dm_main.WebRecoveryPause):
             _pause_web_gameplay(handoff.message)
@@ -5954,7 +6064,14 @@ def run_game_loop():
                 sys.stdout = original_stdout
             except Exception:
                 pass
-        threading.Thread(target=_announce_game_loop_end, args=(threading.current_thread(),), daemon=True).start()
+        try:
+            # Publish this worker's final status before another Start can admit a new worker.
+            if not _web_gameplay_paused():
+                from core.managers.status_manager import status_ready
+
+                status_ready()
+        finally:
+            threading.Thread(target=_announce_game_loop_end, args=(threading.current_thread(),), daemon=True).start()
 
 def send_output_to_clients():
     """Send queued output to all connected clients"""

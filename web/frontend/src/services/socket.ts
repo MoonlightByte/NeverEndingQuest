@@ -42,10 +42,10 @@ function clearReadyTitle(): void {
   readyTitleMarked = false
 }
 
-function applyProcessingTransition(nextProcessing: boolean, apply: () => void): void {
+function applyProcessingTransition(apply: () => void): void {
   const wasProcessing = useSession.getState().isProcessing
   apply()
-  if (wasProcessing && !nextProcessing && document.hidden) {
+  if (wasProcessing && !useSession.getState().isProcessing && document.hidden) {
     document.title = `Adventure ready — ${baseDocumentTitle}`
     readyTitleMarked = true
   }
@@ -187,6 +187,7 @@ on('connected', (payload) => {
   // The server sends `connected` and `cached_messages` before Socket.IO
   // delivers `connect`, so the history window must open here (#1373).
   useLog.getState().beginHistorySync()
+  useSession.getState().bindInputServer(payload.server_instance_id, payload.capabilities?.input_permission === true)
   if (!connectionLive) advertisedBeforeConnect = payload
   applyAdvertisement(payload)
   useSession.getState().setConnected(true)
@@ -194,11 +195,11 @@ on('connected', (payload) => {
 on('version_status', (v) => useSession.getState().setVersion(v))
 on('status_update', (s) => {
   const wasProcessing = useSession.getState().isProcessing
-  applyProcessingTransition(s.is_processing, () => useSession.getState().setStatus(s))
-  if (wasProcessing && !s.is_processing) refreshAuthoritativeState()
+  applyProcessingTransition(() => useSession.getState().setStatus(s))
+  if (wasProcessing && !useSession.getState().isProcessing) refreshAuthoritativeState()
 })
 on('startup_status', (s) => {
-  useSession.getState().setStartup(s.status, s.phase, s.startupAttemptId)
+  useSession.getState().setStartup(s.status, s.phase, s.startupAttemptId, s.input_permission)
   if (s.status === 'ready') refreshAuthoritativeState()
 })
 // #214 D-214-4=A: background welcome liveness - presentational only, never
@@ -212,13 +213,16 @@ on('game_started', (p) => {
   refreshAuthoritativeState()
 })
 on('game_resumed', (p) => {
-  applyProcessingTransition(p.is_processing, () => useSession.getState().gameResumed(p.is_processing))
+  applyProcessingTransition(() => useSession.getState().gameResumed(p.is_processing, p))
   if (isTransientNotice(p.message)) useConnectionNotice.getState().show(p.message)
   else useLog.getState().append({ type: 'system', content: p.message })
   refreshAuthoritativeState()
 })
 // #1808: the game thread has ended; the snapshot brings Start back and locks the input.
-on('game_loop_ended', refreshAuthoritativeState)
+on('game_loop_ended', (p) => {
+  if (useSession.getState().gameEnded(p)) refreshAuthoritativeState()
+})
+on('input_permission_changed', (p) => useSession.getState().receiveInputPermission(p))
 on('startup_recovery_response', (p) => useSession.getState().setRecovery(p))
 on('roll_prompt', (p) => useRulesRoll.getState().setPrompt(p.prompt))
 on('ui_state_snapshot', (p) => {
@@ -228,10 +232,7 @@ on('ui_state_snapshot', (p) => {
   // belongs to another server instance, its operation portion must not be
   // allowed to roll a terminal dialog back to an older running state.
   if (!shouldAcceptSnapshot(session, p)) return
-  applyProcessingTransition(
-    p.is_processing,
-    () => session.applySnapshot(p),
-  )
+  applyProcessingTransition(() => session.applySnapshot(p))
   useRulesRoll.getState().setPrompt(p.roll_prompt ?? null)
   if (p.operations) {
     if (p.operations.restore?.can_resume === false || p.operations.restore?.restart_required === false) cancelPendingRestart()
@@ -252,7 +253,10 @@ on('game_output', (m) => {
   else if (m.type === 'system' && isTransientNotice(m.content)) useConnectionNotice.getState().show(m.content)
   else useLog.getState().append(m)
 })
-on('cached_messages', (ms) => useLog.getState().replaceAll(ms))
+on('cached_messages', (ms) => {
+  useLog.getState().replaceAll(ms)
+  useSession.getState().setInputHistoryReady()
+})
 on('debug_output', (m) => useLog.getState().appendDebug(m))
 on('system_message', (p) => {
   if (isTransientNotice(p.content)) useConnectionNotice.getState().show(p.content)

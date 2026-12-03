@@ -227,6 +227,10 @@ def main() -> None:
     version_checker.check_for_updates = lambda silent=True: ("up_to_date", "0.3.5", "0.3.5", "NeverEndingQuest is up to date.")
     os.chdir(fixture)
     from web import web_interface as web
+    # This fixture simulates startup without a WebInput reader. Use the
+    # unversioned fixture protocol for those synthetic startup events.
+    web._ui_protocol_capabilities.pop("input_permission", None)
+    web._input_permission_projection = lambda: None
     parity_game_thread = type("ParityGameThread", (), {"is_alive": lambda self: True})()
     web.game_thread = parity_game_thread
 
