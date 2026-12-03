@@ -42,6 +42,7 @@ export interface ResponseMeta { request_id?: string; revision?: number; server_i
 export interface UiProtocolCapabilities {
   protocol_version?: number;
   request_metadata?: boolean;
+  input_permission?: boolean;
 }
 
 export type PlayerDataResponse =
@@ -202,6 +203,12 @@ export interface PlayAllowancePayload {
   fight_live?: boolean
 }
 
+export interface InputPermission {
+  launch_revision: number;
+  revision: number;
+  state: 'closed' | 'prompt' | 'play' | 'ended';
+}
+
 export interface ServerEvents {
   roll_prompt: { prompt: RulesRollPrompt | null };
   connected: {
@@ -211,12 +218,13 @@ export interface ServerEvents {
   };
   version_status: { update_available: boolean; local_version: string; remote_version: string; message: string };
   cached_messages: GameMessage[];
-  game_resumed: { is_processing: boolean; message: string };
-  game_loop_ended: Record<string, never>;
+  game_resumed: { is_processing: boolean; message: string; status_message?: string; status_sequence?: number | null; wait?: WaitRecord | null; input_permission?: InputPermission };
+  game_loop_ended: { input_permission?: InputPermission };
+  input_permission_changed: InputPermission;
   game_output: GameMessage;
   debug_output: { type: 'debug'; content: string; timestamp: string };
-  status_update: { message: string; is_processing: boolean; recovery_required?: boolean; wait?: WaitRecord | null };
-  startup_status: { status: 'in_progress' | 'ready' | 'failed'; phase: string; startupAttemptId?: string };
+  status_update: { message: string; is_processing: boolean; status_sequence?: number | null; recovery_required?: boolean; wait?: WaitRecord | null; input_permission?: InputPermission };
+  startup_status: { status: 'in_progress' | 'ready' | 'failed'; phase: string; startupAttemptId?: string; input_permission?: InputPermission };
   game_started: { message: string };
   startup_recovery_response: { status: string; error?: string; retryAfterSeconds?: number; expectedStartupAttemptId?: string; playerMessage?: string };
   ui_state_snapshot: {
@@ -227,6 +235,8 @@ export interface ServerEvents {
     game_running: boolean;
     is_processing: boolean;
     status_message: string;
+    status_sequence?: number | null;
+    input_permission?: InputPermission;
     wait?: WaitRecord | null;
     startup?: { status: 'idle' | 'in_progress' | 'ready' | 'failed'; phase: string; startupAttemptId?: string };
     operations?: {

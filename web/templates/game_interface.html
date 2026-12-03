@@ -4730,7 +4730,14 @@
         const socket = io();
         let connected = false;
         let gameStarted = false;
-        let startupInputEnabled = false;
+        let startupAttaching = false;
+        let inputPermissionRequired = false;
+        let inputPermission = null;
+        let inputAttached = false;
+        let inputHistoryReady = false;
+        let processingSequence = -1;
+        let legacyProcessing = false;
+        let initialInputSnapshot = true;
         let restoreRecoveryRequired = false;
         let restorePending = false;
         let serverRestartExpected = false;
@@ -5625,21 +5632,29 @@
             requestPlotData(); // <--- ADD THIS
             requestPartyData(); // Load party display on connect
             socket.emit('request_ui_snapshot');
-            if (!gameStarted && !startupInputEnabled) {
+            if (!inputPermissionRequired) showFirstRunWelcome();
+            else renderLegacyInput(true);
+        });
+
+        function showFirstRunWelcome() {
+            if (!gameStarted && !startupAttaching) {
                 addMessage('game-output', { type: 'system', content: 'Welcome to NeverEndingQuest. Press the button at the top right to begin. New here? Open Settings (gear icon) to pick your AI provider -- Legacy (GPT-4.1) is the recommended default.' });
                 if (!localStorage.getItem('neq_hasPlayed')) {
                     document.getElementById('start-button').textContent = 'New Game';
                 }
             }
-            if (!gameStarted && !startupInputEnabled && !localStorage.getItem('neq_bannerDismissed')) {
+            if (!gameStarted && !startupAttaching && !localStorage.getItem('neq_bannerDismissed')) {
                 var _frb = document.getElementById('first-run-banner');
                 if (_frb) { _frb.style.display = 'flex'; }
             }
-        });
+        }
 
         socket.on('disconnect', () => {
             connected = false;
             gameStarted = false;
+            inputAttached = false;
+            inputHistoryReady = false;
+            initialInputSnapshot = true;
             // #214 F10: clear any welcome placeholder; if the welcome is
             // still generating, its next heartbeat restores it on reconnect.
             document.getElementById('user-input').placeholder = 'Enter your command...';
@@ -5656,18 +5671,17 @@
         socket.on('game_started', (data) => {
             forgetReturnedWords();
             gameStarted = true;
-            startupInputEnabled = false;
+            startupAttaching = false;
             var _frbHide = document.getElementById('first-run-banner');
             if (_frbHide) { _frbHide.style.display = 'none'; }
             localStorage.setItem('neq_hasPlayed', 'true');
             document.getElementById('start-button').textContent = 'Game Running';
             document.getElementById('start-button').disabled = true;
-            document.getElementById('user-input').disabled = false;
-            document.getElementById('send-button').disabled = false;
+            renderLegacyInput(true);
+            if (inputPermissionRequired && !inputAttached) socket.emit('request_ui_snapshot');
             document.getElementById('save-button').disabled = false;
             document.getElementById('load-button').disabled = false;
             document.getElementById('reset-button').disabled = false;
-            document.getElementById('user-input').focus();
             addMessage('game-output', { type: 'system', content: 'Game started! You can now enter commands. Try things like: "look around", "talk to the innkeeper", "check my inventory", or "head north".' });
             loadCharacterStats();
             loadLocationData();
@@ -5698,26 +5712,69 @@
         });
         window.addEventListener('focus', clearNeqReadyTitle);
 
+        function currentInputLaunch(next) {
+            return !inputPermission || next.launch_revision > inputPermission.launch_revision
+                || (next.launch_revision === inputPermission.launch_revision
+                    && (inputPermission.state !== 'ended' || next.state === 'ended'));
+        }
+
+        function receiveInputPermission(next) {
+            if (!currentInputLaunch(next)) return false;
+            inputPermissionRequired = true;
+            if (!inputPermission || next.launch_revision > inputPermission.launch_revision
+                || next.revision >= inputPermission.revision) inputPermission = next;
+            return true;
+        }
+
+        function legacyRestoreHeld() {
+            return restoreRecoveryRequired || restorePending;
+        }
+
+        function canSendLegacyInput() {
+            return connected && !legacyProcessing && !legacyRestoreHeld()
+                && (gameStarted || startupAttaching)
+                && (!inputPermissionRequired || (inputAttached && inputHistoryReady
+                    && (inputPermission?.state === 'prompt' || inputPermission?.state === 'play')));
+        }
+
+        function renderLegacyInput(focus, oldIdle = false) {
+            const enabled = canSendLegacyInput() || (oldIdle && !inputPermissionRequired
+                && !legacyProcessing && !legacyRestoreHeld());
+            const input = document.getElementById('user-input');
+            const wasDisabled = input.disabled;
+            input.disabled = !enabled;
+            document.getElementById('send-button').disabled = !enabled;
+            if (enabled && (focus || wasDisabled)) input.focus();
+        }
+
+        function receiveProcessing(data, message) {
+            if (data.status_sequence != null && data.status_sequence < processingSequence) return false;
+            processingSequence = data.status_sequence ?? processingSequence;
+            legacyProcessing = !!data.is_processing;
+            if (typeof data.recovery_required === 'boolean') restoreRecoveryRequired = data.recovery_required;
+            if (message !== undefined) {
+                document.getElementById('user-input').placeholder = legacyProcessing || restoreRecoveryRequired || restorePending
+                    ? message : "Enter your command...";
+            }
+            applyNeqProcessingTransition(legacyProcessing);
+            return true;
+        }
+
+        socket.on('input_permission_changed', (permission) => {
+            if (receiveInputPermission(permission) && inputPermission === permission) renderLegacyInput(false);
+        });
+
         socket.on('game_resumed', (data) => {
-            // Issue #122: a reopened tab reattaching to a live game. Restore the
-            // gameStarted switch (without it, sendInput() silently drops input)
-            // and re-enable controls. Only enable typing if the engine isn't busy;
-            // otherwise the normal status_update flow enables it when it finishes.
-            // startup_status arrives first; input permission is independent of
-            // whether the character has actually entered the adventure.
+            if (data?.input_permission) {
+                if (!receiveInputPermission(data.input_permission)) return;
+                inputAttached = true;
+            }
             document.getElementById('start-button').textContent = gameStarted ? 'Game Running' : 'Starting...';
             document.getElementById('start-button').disabled = true;
             document.getElementById('save-button').disabled = false;
             document.getElementById('load-button').disabled = false;
             document.getElementById('reset-button').disabled = false;
-            const busy = !!(data && data.is_processing);
-            applyNeqProcessingTransition(busy);
-            const canAnswer = gameStarted || startupInputEnabled;
-            document.getElementById('user-input').disabled = busy || !canAnswer;
-            document.getElementById('send-button').disabled = busy || !canAnswer;
-            if (!busy && canAnswer) {
-                document.getElementById('user-input').focus();
-            }
+            renderLegacyInput(receiveProcessing(data || {}, data?.status_message));
             addMessage('game-output', {
                 type: 'system',
                 content: (data && data.message) || 'Reconnected to your game in progress.'
@@ -5728,26 +5785,34 @@
         });
 
         socket.on('startup_status', (data) => {
+            if (data.input_permission) {
+                if (!receiveInputPermission(data.input_permission)) return;
+                if (data.phase === 'launching' && data.input_permission.revision === 0) inputAttached = true;
+            }
             if (data.status === 'in_progress') {
                 gameStarted = false;
-                startupInputEnabled = true;
+                startupAttaching = true;
                 document.getElementById('start-button').textContent = 'Starting...';
                 document.getElementById('start-button').disabled = true;
-                document.getElementById('user-input').disabled = true;
-                document.getElementById('send-button').disabled = true;
+                if (inputPermissionRequired) renderLegacyInput(false);
+                else {
+                    document.getElementById('user-input').disabled = true;
+                    document.getElementById('send-button').disabled = true;
+                }
                 document.getElementById('save-button').disabled = false;
                 document.getElementById('load-button').disabled = false;
                 document.getElementById('reset-button').disabled = false;
             } else if (data.status === 'ready') {
                 gameStarted = true;
-                startupInputEnabled = false;
+                startupAttaching = false;
                 loadCharacterStats();
                 loadLocationData();
             } else if (data.status === 'failed') {
                 gameStarted = false;
-                startupInputEnabled = false;
+                startupAttaching = false;
                 addMessage('game-output', { type: 'error', content: 'Startup handoff failed. You can use recovery from settings.' });
             }
+            if (inputPermissionRequired) renderLegacyInput(false);
         });
 
         socket.on('startup_recovery_response', (data) => {
@@ -5772,12 +5837,26 @@
         const displayedGameMessageOrder = [];
         let displayedServerInstance;
         socket.on('connected', (data) => {
+            inputPermissionRequired = data?.capabilities?.input_permission === true;
             const instance = data && data.server_instance_id;
             if (instance && instance !== displayedServerInstance) {
                 document.getElementById('game-output').replaceChildren();
                 displayedGameMessageIds.clear();
                 displayedGameMessageOrder.length = 0;
                 displayedServerInstance = instance;
+                inputPermission = null;
+                inputAttached = false;
+                inputHistoryReady = false;
+                processingSequence = -1;
+                legacyProcessing = false;
+                neqWasProcessing = false;
+                clearNeqReadyTitle();
+                gameStarted = false;
+                startupAttaching = false;
+                initialInputSnapshot = true;
+                restoreRecoveryRequired = false;
+                restorePending = false;
+                serverRestartExpected = false;
             }
         });
         function addGameOutputMessage(message) {
@@ -5817,6 +5896,8 @@
                     content: '--- Current Session ---'
                 });
             }
+            inputHistoryReady = true;
+            if (inputPermissionRequired) renderLegacyInput(false);
         });
 
         // #1990: the returned-words hint shows only while the box holds exactly the
@@ -6046,30 +6127,25 @@
         });
         
         socket.on('status_update', (data) => {
-            if (typeof data.recovery_required === 'boolean') restoreRecoveryRequired = data.recovery_required;
-            const input = document.getElementById('user-input');
-            const sendButton = document.getElementById('send-button');
-            applyNeqProcessingTransition(data.is_processing);
-            if (data.is_processing || restoreRecoveryRequired || restorePending) {
-                input.placeholder = data.message;
-                input.disabled = true;
-                sendButton.disabled = true;
-            } else {
-                input.placeholder = "Enter your command...";
-                input.disabled = false;
-                sendButton.disabled = false;
-                input.focus();
-            }
+            const statusAccepted = receiveProcessing(data, data.message);
+            const permission = data.input_permission;
+            const grantAccepted = permission && receiveInputPermission(permission) && inputPermission === permission;
+            if (statusAccepted || grantAccepted) renderLegacyInput(statusAccepted && !inputPermissionRequired, statusAccepted);
+            if (!statusAccepted) return;
             // This single call now handles all highlighting logic.
             highlightCurrentTurn();
             if (restoreRecoveryRequired) applyRestoreRecovery(data);
         });
 
         // #1808: the game thread has ended. Start is the way on, and Load stays open.
-        socket.on('game_loop_ended', () => {
+        socket.on('game_loop_ended', (data) => {
+            const ended = data?.input_permission;
+            if (!ended && inputPermissionRequired) return;
+            if (ended && (!receiveInputPermission(ended) || inputPermission !== ended)) return;
+            inputAttached = false;
             if (restoreRecoveryRequired || restorePending) return;
             gameStarted = false;
-            startupInputEnabled = false;
+            startupAttaching = false;
             document.getElementById('start-button').textContent = 'Start Game';
             document.getElementById('start-button').disabled = false;
             document.getElementById('save-button').disabled = true;
@@ -6083,7 +6159,7 @@
             if (!restoreRecoveryRequired && !restorePending) return;
             serverRestartExpected = false;
             gameStarted = false;
-            startupInputEnabled = false;
+            startupAttaching = false;
             document.getElementById('start-button').disabled = true;
             document.getElementById('save-button').disabled = true;
             document.getElementById('load-button').disabled = !connected;
@@ -6094,7 +6170,30 @@
         }
 
         socket.on('ui_state_snapshot', (data) => {
+            if (data.input_permission && !receiveInputPermission(data.input_permission)) return;
             if (data.operations && data.operations.restore) applyRestoreRecovery(data.operations.restore);
+            if (!data.input_permission) return;
+            inputAttached = data.game_running;
+            if (!legacyRestoreHeld()) {
+                gameStarted = inputAttached && data.startup?.status === 'ready';
+                startupAttaching = inputAttached && data.startup?.status === 'in_progress';
+                if (initialInputSnapshot) {
+                    const start = document.getElementById('start-button');
+                    start.textContent = inputAttached ? (gameStarted ? 'Game Running' : 'Starting...') : 'Start Game';
+                    start.disabled = inputAttached;
+                    document.getElementById('save-button').disabled = !inputAttached;
+                    if (inputAttached) {
+                        document.getElementById('load-button').disabled = false;
+                        document.getElementById('reset-button').disabled = false;
+                    }
+                }
+            }
+            receiveProcessing(data, data.status_message);
+            renderLegacyInput(false);
+            if (initialInputSnapshot && connected) {
+                initialInputSnapshot = false;
+                if (!data.game_running && !legacyRestoreHeld()) showFirstRunWelcome();
+            }
         });
 
         // #214 D-214-4=A: background startup-welcome liveness. Honest motion
@@ -6172,7 +6271,11 @@
 
         function startGame() {
             if (legacyKeyGate('start')) return;
-            if (connected && !gameStarted && !restoreRecoveryRequired && !restorePending) {
+            if (connected && !gameStarted && !legacyRestoreHeld()) {
+                if (inputPermissionRequired) {
+                    inputAttached = false;
+                    renderLegacyInput(false);
+                }
                 socket.emit('start_game');
             }
         }
@@ -6180,7 +6283,7 @@
         function sendInput() {
             const input = document.getElementById('user-input');
             const value = input.value.trim();
-            if (value && connected && !restoreRecoveryRequired && !restorePending && (gameStarted || startupInputEnabled)) {
+            if (value && !input.disabled && canSendLegacyInput()) {
                 socket.emit('user_input', { input: value });
                 input.value = '';
                 forgetReturnedWords();

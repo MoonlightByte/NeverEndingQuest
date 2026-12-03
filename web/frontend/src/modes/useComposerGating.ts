@@ -9,6 +9,9 @@ export function useComposerGating() {
   const startupStatus = useSession(s => s.startupStatus)
   const startupInputReady = useSession(s => s.startupInputReady)
   const inputAuthorized = useSession(s => s.inputAuthorized)
+  const permissionRequired = useSession(s => s.inputPermissionRequired)
+  const hasPermission = useSession(s => s.inputAttached && s.inputHistoryReady
+    && (s.inputPermission?.state === 'prompt' || s.inputPermission?.state === 'play'))
   const isProcessing = useSession(s => s.isProcessing)
   const restorePending = useSession(s => s.restorePending)
   const recoveryRequired = useSession(s => s.restoreRecoveryRequired)
@@ -17,7 +20,7 @@ export function useComposerGating() {
   const allowance = useAllowance(s => s.value)
   const allowanceLock = allowanceLocked(allowance)
   const restoreRestartPending = action?.kind === 'restore' && action.can_resume !== false && action.restart_required !== false
-  const startupStillLocks = mode === 'starting' && startupStatus !== 'failed'
+  const startupStillLocks = permissionRequired ? !hasPermission : mode === 'starting' && startupStatus !== 'failed'
     && !(startupStatus === 'in_progress' && startupInputReady)
   const locked = action?.kind === 'exit' || action?.kind === 'reset' || restoreRestartPending || recoveryRequired || restorePending
     || isProcessing || !connected || mode === 'disconnected' || startupStillLocks || allowanceLock
