@@ -41,7 +41,8 @@ _MAX_AGENT_FAILURES = 3
 _SCHEDULED_SCENE_INSTRUCTION = (
     '- For a companion packet with "scene", call the growth advancement or advancing and ground it in the '
     'scene when available. Others may notice and a friend may remark. Omit level numbers and experience '
-    'unless the player asks.\n'
+    'unless the player asks. Narrate in the third person as the DM, never as the one choosing. '
+    'Keep the sentence about this companion alone.\n'
 )
 
 
