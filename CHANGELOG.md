@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A companion who has earned advancement now advances between turns, told in the story (#2209).
+
 ## [1.2.15] - 2026-12-02
 
 - New adventures are told how a one-task helper leaves the party (#2201).

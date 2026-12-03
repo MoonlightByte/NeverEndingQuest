@@ -9,7 +9,7 @@ talks to the player about the choices the level actually opens and nothing else.
 Code validates every choice against the tables and the spell repository, so
 there is no model validator and no specialist round. A player who says "you
 decide" gets fitting defaults in one turn; a player who steers gets one turn
-per exchange. Companions run the same agent once with no questions.
+per exchange. Companions run the same agent autonomously with bounded correction.
 
 Public surface is the one main.py drives: start(), handle_input(text),
 is_complete, success, summary, conversation, commit_guard.
@@ -17,6 +17,7 @@ is_complete, success, summary, conversation, commit_guard.
 import copy
 import json
 import os
+from contextlib import contextmanager, nullcontext
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.ai import api_client
@@ -37,6 +38,15 @@ _PROMPT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
                        "prompts", "leveling", "level_up_agent.txt")
 _MAX_CORRECTIONS_PER_TURN = 2
 _MAX_AGENT_FAILURES = 3
+_SCHEDULED_SCENE_INSTRUCTION = (
+    '- For a companion packet with "scene", call the growth advancement or advancing and ground it in the '
+    'scene when available. Others may notice and a friend may remark. Omit level numbers and experience '
+    'unless the player asks.\n'
+)
+
+
+class _ScheduledTargetChanged(Exception):
+    """The target is no longer the same eligible companion."""
 
 
 def _pick_names(value: Any) -> List[str]:
@@ -95,7 +105,8 @@ def _species_changes(sheet: Dict[str, Any], changes: Dict[str, Any],
 
 
 class LevelUpSession:
-    def __init__(self, character_name, current_level, new_level, *, accepted_history=None, player_input=None):
+    def __init__(self, character_name, current_level, new_level, *, accepted_history=None, player_input=None,
+                 scheduled_scene=None, scheduled_target_is_current=None):
         self.character_name = character_name
         self.current_level = current_level
         self.requested_level = new_level
@@ -118,10 +129,39 @@ class LevelUpSession:
         self._failures = 0
         self._refusal_text = None  # #442: an account refusal's line ends the session
         self._committed = False
+        self._scheduled_scene = scheduled_scene
+        self._scheduled_target_is_current = scheduled_target_is_current
+
+    @property
+    def committed_companion_id(self):
+        if self._committed and not self.is_player:
+            from core.nql.genesis import character_id
+
+            return character_id(self._loaded)
+        return None
+
+    @property
+    def provider_refused(self):
+        return self._refusal_text is not None
 
     # ---- surface -------------------------------------------------------------
+    @contextmanager
     def commit_guard(self):
-        return _level_up_commit_guard(self._scope)
+        with _level_up_commit_guard(self._scope):
+            if self._scheduled_scene is not None:
+                from utils.transient_filesystem import raise_if_save_stopped
+                from web.shared_state import raise_if_launcher_shutdown
+
+                raise_if_launcher_shutdown()
+                raise_if_save_stopped()
+            yield
+
+    @contextmanager
+    def _scheduled_sheet_guard(self):
+        with self.commit_guard():
+            if not self._scheduled_target_is_current():
+                raise _ScheduledTargetChanged()
+            yield
 
     def start(self) -> LevelUpTurn:
         return self._guarded(self._start)
@@ -140,9 +180,13 @@ class LevelUpSession:
             return step()
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
+        except _ScheduledTargetChanged:
+            return self._not_applied()
         except Exception as exc:
             error(f"LEVEL-UP: {self.character_name} step failed: {exc}", exception=exc, category="level_up")
             if self._committed:
+                if self._scheduled_scene is not None:
+                    return self._terminal("complete", "")
                 return self._terminal("complete", f"{self.character_name} is now level "
                                       f"{self._settled.new_level}; the summary could not be built.")
             return self._not_applied()
@@ -154,13 +198,22 @@ class LevelUpSession:
 
     def _start(self) -> LevelUpTurn:
         self._scope = get_live_turn_scope()
-        module_name = str((safe_read_json("party_tracker.json") or {}).get("module", "")).replace(" ", "_")
+        if self._scheduled_scene is not None:
+            with self.commit_guard():
+                pass
+        party = safe_read_json("party_tracker.json") or {}
+        module_name = str(party.get("module", "")).replace(" ", "_")
         from updates.update_character_info import normalize_character_name
 
         self._path = ModulePathManager(module_name).get_character_path(normalize_character_name(self.character_name))
         self._sheet = safe_read_json(self._path)
         if not self._sheet:
+            self.is_player = any(normalize_character_name(name) == normalize_character_name(self.character_name)
+                                 for name in party.get("partyMembers") or [])
             return self._terminal("not_applied", f"Your level-up has not been applied: no sheet for {self.character_name}.")
+        self.is_player = self._sheet.get("character_type") == "player"
+        if self._scheduled_target_is_current is not None and not self._scheduled_target_is_current():
+            return self._not_applied()
         # The sheet as loaded is what the commit expects on disk. A legacy feature
         # name the SRD tables miss is named once by T125 (typed srd_name) before
         # the level is settled; the names ride in this level-up's commit (V4).
@@ -170,12 +223,12 @@ class LevelUpSession:
                                             live_selected="advisory" if self._scope is not None else None)
         if named.error:
             # #1229: an account refusal at T125 ends on its account line, as T121's does.
+            self._refusal_text = named.refusal
             return self._terminal("not_applied", named.refusal or (
                                   "Your level-up has not been applied: the rules could not read "
                                   f"{self.character_name}'s older feature names. Nothing changed; ask to level up "
                                   "again later."))
         self._sheet = named.sheet
-        self.is_player = self._sheet.get("character_type") == "player"
         check = tables.eligibility(self._sheet, self.requested_level)
         if not check.ok:
             return self._terminal("not_applied", f"Your level-up has not been applied: {check.reason}.")
@@ -200,6 +253,8 @@ class LevelUpSession:
                 # #442: retrying cannot help an account refusal.
                 return self._terminal("not_applied", self._refusal_text)
             if answer is None:
+                if not self.is_player:
+                    continue
                 self._failures += 1
                 if self._failures >= _MAX_AGENT_FAILURES:
                     return self._terminal("not_applied", "Your level-up has not been applied: the level-up guide could "
@@ -210,31 +265,54 @@ class LevelUpSession:
                 return self._terminal("not_applied", (str(answer.get("narration") or "").strip() or
                                       "Understood, we will leave the level-up for later.") +
                                       " Your level-up has not been applied; nothing on your sheet changed.")
-            problems = self._take_choices(answer.get("choices") or {})
-            for name, text in (answer.get("features") or {}).items():
+            choices = answer.get("choices")
+            features = answer.get("features")
+            raw_narration = answer.get("narration")
+            if not self.is_player and (not isinstance(choices, (dict, type(None)))
+                                       or not isinstance(features, (dict, type(None)))):
+                continue
+            if self._scheduled_scene is not None and (
+                not isinstance(raw_narration, str) or not raw_narration.strip()
+            ):
+                continue
+            problems = self._take_choices(choices or {})
+            for name, text in (features or {}).items():
                 if isinstance(text, str) and text.strip():
                     self._features_text[str(name)] = text.strip()
-            narration = str(answer.get("narration") or "").strip()
+            narration = str(raw_narration or "").strip()
             if problems:
                 corrections = problems
                 continue
             if answer.get("done") is True and self._all_settled():
-                return self._commit(narration)
+                turn = self._commit(narration)
+                if self.is_player or turn.kind != "interview":
+                    return turn
+                continue
             missing = [c["id"] for c in self._effective_points() if c["id"] not in self._choices]
             if answer.get("done") is True and missing:
                 corrections = [f"not done: these choices are still open: {', '.join(missing)}"]
                 continue
-            return self._interview(narration or "What would you like to do?")
+            if self.is_player:
+                return self._interview(narration or "What would you like to do?")
+        if not self.is_player:
+            return self._terminal("not_applied", "")
         return self._interview("I could not settle your choices from that; tell me plainly what you pick, "
                                "or say 'you decide' and I will choose for you.")
 
     def _ask_agent(self, corrections: List[str]) -> Optional[Dict[str, Any]]:
+        from core.combat.invocation import InvocationSupersededError
         from model_config import MODEL_PROVIDER, resolve_callsite_config
+        from utils.capture.live_provider_call import LiveProviderSuperseded
+        from utils.transient_filesystem import ReadOnlySaveStop
 
         with open(_PROMPT, "r", encoding="utf-8") as handle:
             system = handle.read()
+        packet = self._packet()
+        if self._scheduled_scene is not None:
+            system += _SCHEDULED_SCENE_INSTRUCTION
+            packet["scene"] = self._scheduled_scene
         messages = [{"role": "system", "content": system},
-                    {"role": "system", "content": "LEVEL-UP PACKET\n" + json.dumps(self._packet(), ensure_ascii=True)}]
+                    {"role": "system", "content": "LEVEL-UP PACKET\n" + json.dumps(packet, ensure_ascii=True)}]
         messages.extend(self.conversation[-12:])
         if corrections:
             messages.append({"role": "system", "content": "The rules refused part of your last answer: "
@@ -247,6 +325,8 @@ class LevelUpSession:
                 response_format={"type": "json_object"},
                 **{k: v for k, v in cfg.items() if k != "model"})
             raw = response.choices[0].message.content
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+            raise
         except Exception as exc:  # transport already reissued; a completed failure ends this turn
             error(f"LEVEL-UP: agent call failed: {exc}", category="level_up")
             if isinstance(exc, LiveProviderCompletedError):
@@ -258,6 +338,8 @@ class LevelUpSession:
         except (TypeError, ValueError):
             debug(f"LEVEL-UP: agent answer was not JSON: {str(raw)[:200]}", category="level_up")
             return {"narration": "", "choices": {}, "done": False}
+        if not self.is_player and not isinstance(parsed, dict):
+            return None
         self.conversation.append({"role": "assistant", "content": json.dumps({"narration": parsed.get("narration", ""), "actions": []})})
         return parsed if isinstance(parsed, dict) else {}
 
@@ -718,14 +800,18 @@ class LevelUpSession:
         with _get_character_update_lock(os.path.basename(self._path)[:-5]), \
                 wait_for_sheet_lease(self._path, self.character_name, scope=self._scope):
             from updates.update_character_info import create_character_backup
-            create_character_backup(self._path)
-            if not commit_character_sheet(self._path, after, commit_guard=self.commit_guard,
+            with self.commit_guard() if self._scheduled_scene is not None else nullcontext():
+                create_character_backup(self._path)
+            sheet_guard = self._scheduled_sheet_guard if self._scheduled_target_is_current else self.commit_guard
+            if not commit_character_sheet(self._path, after, commit_guard=sheet_guard,
                                           expected_before=self._loaded if self._loaded is not None else sheet):
                 error(f"LEVEL-UP: {self.character_name} sheet write returned false", category="level_up")
                 return self._not_applied()
             self._committed = True
         info(f"LEVEL-UP: {self.character_name} -> level {s.new_level} ({how}); engine ops {growth.operations}",
              category="level_up")
+        if self._scheduled_scene is not None:
+            return self._terminal("complete", narration)
         owed = {cid for cid, point in by_id.items() if point.get("owed_level")}
         summary = self._summary(after, how, picked, owed)
         if species_names:

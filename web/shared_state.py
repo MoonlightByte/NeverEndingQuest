@@ -11,6 +11,15 @@ from utils.capture.live_provider_call import LiveProviderSuperseded
 # Single, shared queue for module creation progress
 module_progress_queue = queue.Queue()
 
+# The launcher and gameplay observe the same process-wide shutdown latch.
+launcher_shutdown_requested = threading.Event()
+
+
+def raise_if_launcher_shutdown():
+    if launcher_shutdown_requested.is_set():
+        raise LiveProviderSuperseded("launcher shutdown requested")
+
+
 # The browser cache and SaveGameManager use the same memory-before-file order.
 # Reentrant because captured diagnostic output may flush a pending DM message.
 message_cache_lock = threading.RLock()

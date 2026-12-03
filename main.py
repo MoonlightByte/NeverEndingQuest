@@ -88,6 +88,7 @@ import time
 import shutil
 import tempfile
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from uuid import uuid4
 from pathlib import Path
 from core.ai import api_client
@@ -10214,8 +10215,8 @@ def _travel_recovery_authority():
 @contextmanager
 def _between_turns_authority():
     """#1253, #202: the charge refresh, the effects migration and the effect
-    lifecycle run between turns and can wait for a busy sheet, so they run under a
-    scope that Load, Reset or Quit can end (#248's borrow-or-own)."""
+    lifecycle run between turns. They and companion advancement can wait for a
+    busy sheet, so they use a scope that Load, Reset or Quit can end."""
     from utils.capture.live_provider_call import (
         finish_live_turn_scope, get_live_turn_scope, open_live_turn_scope,
     )
@@ -10229,6 +10230,212 @@ def _between_turns_authority():
     finally:
         if owned:
             finish_live_turn_scope(scope)
+
+
+def _companion_advancement_party(scope):
+    from core.managers.checks_state import pending_checks, pending_rest
+    from utils.capture.live_provider_call import _check_live_authority, lifecycle_owner_ahead
+    from utils.transient_filesystem import raise_if_save_stopped
+    from web.shared_state import raise_if_launcher_shutdown
+
+    _check_live_authority(scope)
+    raise_if_launcher_shutdown()
+    raise_if_save_stopped()
+    input_control = getattr(sys.stdin, "lifecycle_control_kind", None)
+    if callable(input_control) and input_control() in ("quit", "reset"):
+        return None
+    owner = lifecycle_owner_ahead(None)
+    if owner is not None and owner.kind in ("restore", "reset"):
+        return None
+    if (_welcome_lifecycle is not None or _announcement is not None
+            or _travel_recovery_pending() or _staged_completion_pending()
+            or pending_checks() or pending_rest() is not None):
+        return None
+    party = safe_read_json("party_tracker.json")
+    if not isinstance(party, dict) or not party.get("partyMembers"):
+        return None
+    try:
+        if _active_combat_recovery(party) or _live_active_encounter(party) or not _play_allowance.allows_turn():
+            return None
+        plot = quest_record.module_plot(party.get("module"))
+        if plot and "plotPoints" in plot and quest_record.module_complete(plot)[2]:
+            return None
+    except OSError:
+        # Unreadable state cannot establish a safe boundary.
+        return None
+    return party
+
+
+@dataclass(frozen=True)
+class _CompanionAdvancement:
+    character_id: str
+    name: str
+    path: str
+    module: str
+    occupant_id: str
+    current_level: int
+    new_level: int
+
+
+def _earned_companion_advancements(party, *, only=None):
+    from core.leveling.tables import eligibility
+    from core.nql.genesis import character_id
+    from utils.module_path_manager import character_sheet_path
+
+    if not isinstance(party, dict):
+        return
+    module = str(party.get("module") or "").replace(" ", "_")
+    seen = {character_id({"name": name}) for name in party.get("partyMembers") or []}
+    for row in party.get("partyNPCs") or []:
+        if not isinstance(row, dict) or party_helpers.FIELD in row:
+            continue
+        name = row.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        cid = character_id({"name": name})
+        if cid in seen or (only is not None and cid != only):
+            continue
+        path = character_sheet_path(name)
+        sheet = safe_read_json(path)
+        if not isinstance(sheet, dict) or sheet.get("character_type") == "player" or sheet_is_down(sheet):
+            continue
+        if cid != character_id(sheet):
+            continue
+        seen.add(cid)
+        check = eligibility(sheet)
+        if check.ok:
+            yield _CompanionAdvancement(cid, name, path, module, row.get("occupantId"),
+                                        check.current_level, check.new_level)
+
+
+def _latest_advancement_scene(history):
+    # At this boundary history contains accepted replies. Summaries, control
+    # markers and unaccepted specialist drafts are outside the scene.
+    for message in reversed(history):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        marker = hm.marker_kind(message)
+        if marker not in (None, hm.MODULE_BUILD):
+            continue
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        try:
+            reply = json.loads(extract_json_from_codeblock(content))
+        except ValueError:
+            # Settled travel's plain-text narration has a publication ID.
+            # Plain legacy control entries lack one.
+            if marker is None and message.get("message_id"):
+                return content
+            continue
+        narration = reply.get("narration") if isinstance(reply, dict) else None
+        if isinstance(narration, str) and narration.strip():
+            return sanitize_text(narration).strip() if marker == hm.MODULE_BUILD else narration
+    return ""
+
+
+class _CompanionAdvancementBoundary:
+    def __init__(self):
+        self.pending = True
+        self.explicit_companion_id = None
+
+    def next_turn(self, explicit_companion_id=None):
+        self.pending = True
+        self.explicit_companion_id = explicit_companion_id
+
+    def run(self, history):
+        """Spend the settled boundary once, under the same authority as the writes."""
+        if not self.pending:
+            return False
+        from core.combat.invocation import InvocationSupersededError
+        from core.managers.level_up_session import LevelUpSession
+        from utils.capture.live_provider_call import LiveProviderSuperseded, _check_live_authority, get_live_turn_scope
+        from utils.transient_filesystem import ReadOnlySaveStop
+        from web.shared_state import raise_if_launcher_shutdown
+
+        raise_if_launcher_shutdown()
+        if get_live_turn_scope() is not None:
+            return False  # an accepted turn or a roll settlement still owns the game
+
+        started = False
+        with _between_turns_authority() as scope:
+            party = _companion_advancement_party(scope)
+            if party is None:
+                return False
+            self.pending = False
+            targets = tuple(_earned_companion_advancements(party))
+            for target in targets:
+                if target.character_id == self.explicit_companion_id:
+                    continue
+                party = _companion_advancement_party(scope)
+                if party is None:
+                    break
+                if target not in _earned_companion_advancements(party, only=target.character_id):
+                    continue
+
+                def target_is_current():
+                    return target in _earned_companion_advancements(
+                        safe_read_json("party_tracker.json"), only=target.character_id
+                    )
+
+                session = LevelUpSession(
+                    target.name, target.current_level, target.new_level,
+                    scheduled_scene=_latest_advancement_scene(history),
+                    scheduled_target_is_current=target_is_current,
+                )
+                started = True
+                status_processing_levelup()
+                turn = session.start()
+                if session.success:
+                    try:
+                        _publish_level_up_turn(session, turn, history, refresh_party=party)
+                    except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+                        raise
+                    except Exception as exc:
+                        warning(f"LEVEL-UP: scheduled narration could not be published: {exc}", category="level_up")
+            _check_live_authority(scope)
+        _check_live_authority(scope)
+        raise_if_launcher_shutdown()
+        return started
+
+
+class _AdvancementInputStop(BaseException):
+    """Carry an authoritative stop through the best-effort input poll."""
+
+    def __init__(self, cause):
+        self.cause = cause
+
+
+def _read_ordinary_game_line(read, prompt, boundary, history):
+    """Welcome can hand back the one deferred pass while input is parked."""
+    from core.combat.invocation import InvocationSupersededError
+    from core.managers.checks_runtime import read_player_line
+    from core.managers.status_manager import set_input_poll_hook
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    def poll():
+        welcome = _welcome_lifecycle
+        announcement = _announcement
+        _service_input_poll()
+        welcome_released = (welcome is not None and _welcome_lifecycle is None
+                            and welcome.disposition in ("APPLIED", "FAILED"))
+        if welcome_released or (announcement is not None and _announcement is None):
+            try:
+                if boundary.run(history):
+                    status_ready(at_input_boundary=True)
+            except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop) as stop:
+                raise _AdvancementInputStop(stop) from stop
+
+    if not hasattr(sys.stdin, "queue"):
+        return read_player_line(read, prompt)
+    set_input_poll_hook(poll)
+    try:
+        return read_player_line(read, prompt)
+    except _AdvancementInputStop as stop:
+        raise stop.cause
+    finally:
+        set_input_poll_hook(_service_input_poll)
 
 
 def _finish_pending_travel_before_input(scope):
@@ -11345,6 +11552,7 @@ def _main_game_loop(startup_authority, turn_authority):
     # a background welcome is still generating (D-214-1=B). The web layer maps
     # this marker to startup_status:ready + game_started.
     startup_ready_pending = combat_was_resumed
+    companion_advancement = _CompanionAdvancementBoundary()
     if not startup_ready_pending:
         emit_startup_marker("startup_loop_ready", source="main_loop", result="ready")
     while True:
@@ -11511,8 +11719,6 @@ def _main_game_loop(startup_authority, turn_authority):
         # line (the settle below takes it); its web panel is published only while
         # one of these reads waits. #1630: read_player_line opens the input after
         # publishing that panel, so no ready status is sent here.
-        from core.managers.checks_runtime import read_player_line
-
         # #2021 J1b-2 (and #2028): the pumps that run while the input waits
         # write to the list bound here, after every rebind above.
         _bind_input_live_history(conversation_history)
@@ -11521,6 +11727,7 @@ def _main_game_loop(startup_authority, turn_authority):
         from utils import play_allowance
 
         play_allowance.read_and_publish_async(min_age=2.0)
+        companion_advancement.run(conversation_history)
 
         if player_data_current:
             current_hp = player_data_current.get("hitPoints", "N/A")
@@ -11552,7 +11759,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     if hasattr(sys.stdin, "queue")
                     else TPK_BANNER_TERMINAL
                 )
-                user_input_text = read_player_line(input, f"{stats_display} {tpk_banner} ")
+                input_prompt = f"{stats_display} {tpk_banner} "
             elif sheet_is_down(player_data_current):
                 # The banner names the character as the sheet spells it, not
                 # the file-form name the ordinary prompt line shows.
@@ -11567,14 +11774,15 @@ def _main_game_loop(startup_authority, turn_authority):
                     channel="main",
                     color="yellow",
                 )
-                user_input_text = read_player_line(
-                    input, f"{stats_display} " + MAIN_DOWN_BANNER.format(name=down_display_name) + " "
-                )
+                input_prompt = f"{stats_display} " + MAIN_DOWN_BANNER.format(name=down_display_name) + " "
             else:
-                user_input_text = read_player_line(input, f"{stats_display} {player_name_display}: ")
+                input_prompt = f"{stats_display} {player_name_display}: "
         else:
             print("[DEBUG] About to show basic input prompt")
-            user_input_text = read_player_line(input, "User: ")
+            input_prompt = "User: "
+        user_input_text = _read_ordinary_game_line(
+            input, input_prompt, companion_advancement, conversation_history
+        )
         # #2072 a1: a web line the handler already checked and accepted.
         read_accepted = play_allowance.take_read_note()
 
@@ -11625,6 +11833,9 @@ def _main_game_loop(startup_authority, turn_authority):
         if _input_live_history is not None:
             conversation_history = _input_live_history
         service_build_due(conversation_history, turn_start=True)
+        # A queued line can settle welcome before the idle poll sees handback.
+        # Keep that accepted line for dispatch after the deferred pass.
+        companion_advancement.run(conversation_history)
 
         party_tracker_data = load_json_file("party_tracker.json")
 
@@ -11668,12 +11879,14 @@ def _main_game_loop(startup_authority, turn_authority):
                 )
             if outcome is not None:
                 return outcome
+            companion_advancement.next_turn()
             continue
 
         from utils.capture.live_provider_call import open_live_turn_scope
 
         live_turn_scope = open_live_turn_scope()
         level_up_publication_guard = None
+        explicit_companion_id = None
         _wait_for_local_build_attempt(live_turn_scope)
 
 
@@ -12253,24 +12466,17 @@ def _main_game_loop(startup_authority, turn_authority):
                 level_up_session = final_result["session"]
                 turn = level_up_session.start()
                 level_up_publication_guard = level_up_session.commit_guard
-                display_dm_narration(
-                    turn.narration, channel="levelup", commit_guard=level_up_publication_guard
-                )
+                explicit_companion_id = level_up_session.committed_companion_id
+                if level_up_session.is_player or level_up_session.success or level_up_session.provider_refused:
+                    _publish_level_up_turn(level_up_session, turn, conversation_history)
                 # The entry context already belongs to main history. Start with
                 # only the first accepted reply, then transfer each new accepted
                 # answer/reply once. Session system frames and private reviews
                 # never enter main history (#323 postapproval publication).
                 level_up_history_cursor = len(level_up_session.conversation)
-                with level_up_publication_guard():
-                    conversation_history.append({"role": "assistant", "content":
-                        json.dumps({"narration": turn.narration, "actions": []})})
-                save_conversation_history(
-                    conversation_history, allow_compression=False,
-                    commit_guard=level_up_publication_guard,
-                )
 
                 interrupted = False
-                while not level_up_session.is_complete:
+                while level_up_session.is_player and not level_up_session.is_complete:
                     player_name_display = f"{SOLID_GREEN}{player_name_actual}{RESET_COLOR}"
                     # The terminal's builtin input() has no stop hook: never
                     # ask for an answer that could not be saved (issue #654).
@@ -12441,6 +12647,13 @@ def _main_game_loop(startup_authority, turn_authority):
         # ready signal must be re-sent AFTER the scope closes or the legacy
         # UI stays locked on 'Resolving combat intents...' until a reconnect.
         # Superseded turns never publish this readiness signal.
+        if isinstance(final_result, dict) and (
+            final_result.get("role") == "assistant"
+            or final_result.get("status") in {
+                "enter_levelup_mode", "provider_error", "travel_content_unavailable", "review_exhausted",
+            }
+        ):
+            companion_advancement.next_turn(explicit_companion_id)
         if not _travel_recovery_pending():
             status_ready()
 
@@ -12643,6 +12856,23 @@ def _is_local_review_fault(exc, classification):
         pending.extend((getattr(current, "original_error", None),
                         current.__cause__, current.__context__))
     return True
+
+
+def _publish_level_up_turn(session, turn, history, *, refresh_party=None):
+    guard = session.commit_guard
+    if refresh_party is not None:
+        refreshed = update_character_data(history, refresh_party)
+        with guard():
+            history[:] = refreshed
+    if turn.narration or refresh_party is None:
+        display_dm_narration(turn.narration, channel="levelup", commit_guard=guard)
+    with guard():
+        if turn.narration or refresh_party is None:
+            history.extend(_level_up_step_messages([], 0, turn))
+    save_conversation_history(history, allow_compression=False, commit_guard=guard)
+    if refresh_party is not None:
+        with guard():
+            pass
 
 
 def _level_up_step_messages(conversation, cursor, turn):
