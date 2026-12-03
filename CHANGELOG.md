@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The place updater can no longer rewrite an adventure's plot hooks or exits, and the DM and checker follow an adventure's leads through their checks (#2210).
 - A page that joins a starting game now keeps its input closed until the first setup question is on screen, on Start and on reconnect (#2197).
 - A companion who has earned advancement now advances between turns, told in the story (#2209).
 
