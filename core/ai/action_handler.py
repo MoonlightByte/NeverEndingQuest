@@ -1546,6 +1546,17 @@ def resolve_current_transition_departure(operation_id, transition_context):
         _write_location_transition_checkpoint(checkpoint)
         raise RuntimeError("departure journal changed outside the staged operation")
 
+    # A departure staged before #2210 could still carry rewritten leads or exits.
+    staged_location = commit_record["area_owned_after"]
+    corrected_location = adv_summary.preserve_author_location_fields(
+        copy.deepcopy(staged_location),
+        target,
+        fields=adv_summary.LEAD_AND_EXIT_LOCATION_FIELDS,
+    )
+    if json.dumps(corrected_location) != json.dumps(staged_location):
+        commit_record["area_owned_after"] = corrected_location
+        _write_location_transition_checkpoint(checkpoint)
+
     area_after = copy.deepcopy(area_data)
     for index, location in enumerate(area_after["locations"]):
         if location.get("locationId") == checkpoint["origin_location_id"]:

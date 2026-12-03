@@ -264,11 +264,17 @@ def compare_and_update(original, updates):
                 changes[key] = value
     return changes
 
+LEAD_AND_EXIT_LOCATION_FIELDS = (
+    "plotHooks", "connectivity", "areaConnectivity", "areaConnectivityId",
+)
+
 # The module author's standing directions for a place (#835). A departure
 # summary records what happened in adventureSummary and the encounter log;
 # it never rewrites these, so a past status is never served later as an
 # instruction.
-AUTHOR_OWNED_LOCATION_FIELDS = ("locationId", "name", "dmInstructions", "dcChecks", "lootItems", "typedFacts")
+AUTHOR_OWNED_LOCATION_FIELDS = (
+    "locationId", "name", "dmInstructions", "dcChecks", "lootItems", "typedFacts",
+) + LEAD_AND_EXIT_LOCATION_FIELDS
 
 # #1942: what the departure keeps from the location before T015 whatever T015
 # returns: the author-owned fields above and the presence lists, which their own
@@ -290,9 +296,11 @@ def t015_reply_schema(location_schema):
     return schema
 
 
-def preserve_author_location_fields(updated_location, location_before):
+def preserve_author_location_fields(
+    updated_location, location_before, *, fields=AUTHOR_OWNED_LOCATION_FIELDS
+):
     """Restore author-owned fields from the location as it was before T015."""
-    for field in AUTHOR_OWNED_LOCATION_FIELDS:
+    for field in fields:
         if field in location_before:
             updated_location[field] = copy.deepcopy(location_before[field])
         else:
@@ -389,15 +397,15 @@ def update_location_json(adventure_summary, location_info, current_area_id_from_
     location_updater_prompt = [
         {"role": "system", "content": f"""Given an adventure summary and the current location information, update the JSON schema for the corresponding location.
         The location name is "{location_info['name']}" and should not be changed.
-        Update all relevant fields based on the events that have occurred, including but not limited to:
+        Update the mutable fields from the accepted summary:
         - Update 'adventureSummary' with a brief summary of what occurred at this location (2-3 sentences).
-        - Modify 'description' if the location has changed significantly.
+        - Update 'description', 'features' and 'accessibility' only for lasting physical changes established in play. Keep every authored clue, pointer, direction and check condition in them word for word, unless play destroyed that thing. Record an unsuccessful search in 'adventureSummary' and the encounter entry.
         - Preserve 'npcs' and 'monsters' exactly. Dedicated presence workflows reconcile those fields; this chronicle-derived update does not own creature placement.
         - Preserve 'dmInstructions' and 'dcChecks' exactly. They are the module author's standing directions; what happened belongs in 'adventureSummary' and the new encounter entry, never in them.
-        - Update 'resourcesAvailable', 'plotHooks', and other narrative location fields only when the accepted summary establishes a real change.
+        - Copy 'plotHooks', 'connectivity', 'areaConnectivity' and 'areaConnectivityId' exactly as supplied, including their absence.
         - Create a new 'encounter' entry for this update. The encounterId should be the location's locationId (e.g., 'R01', 'R02') appended with '-E' and then the next sequential number (e.g., if locationId is 'R01' and there are 2 existing encounters, the new encounterId should be 'R01-E3'). Do NOT include the area ID prefix.
         - Adjust 'dangerLevel' if applicable.
-        - Update any other fields that may have changed due to the party's actions such as items removed or added, damage to the location, traps disabled, doors smashed, or anything else impacting the area.
+        - Update other mutable fields, including 'resourcesAvailable', only for established changes such as items removed, traps disabled or doors smashed.
 
         Your output must strictly adhere to the provided JSON structure for a single location, containing no text or information before or after the JSON document.
 
