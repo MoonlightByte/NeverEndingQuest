@@ -2,6 +2,12 @@
   "format": "neq-module-declaration",
   "version": 1,
   "module": "The_Thornwood_Watch",
+  "bossEncounters": [
+    {
+      "locationId": "NC05",
+      "occupant": "malarok_the_corruptor"
+    }
+  ],
   "beings": [
     {
       "name": "Ranger Elen",

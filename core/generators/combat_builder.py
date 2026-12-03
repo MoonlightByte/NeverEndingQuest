@@ -828,6 +828,8 @@ def _roster_observers(encounter, scene_sources, place_occupants, party_tracker,
 
 
 def generate_encounter(encounter_data, occupant_response=_UNREAD):
+    from core.combat import boss_budget
+
     print(f"[COMBAT_BUILDER] Starting encounter generation with data: player={encounter_data.get('player')}, npcs={encounter_data.get('npcs', [])}, monsters={encounter_data.get('monsters', [])}")
     location = get_current_location()
     if not location:
@@ -898,6 +900,7 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
             "sourceKind": "character",
             "sourceRef": str(player_file),
             "displayName": player_data["name"],
+            "sheet": player_data,
         }
     )
 
@@ -905,6 +908,8 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
     # the name the DM wrote (#293/typed-monster-key, D-KW-12, D-TMK-1).
     from core.combat.monster_keys import bestiary, monster_key
     place_occupants = _place_occupants(location, occupant_response)
+    module = path_manager.module_name
+    markers, seeds, marker_source = boss_budget.load_markers(module, location, place_occupants)
     listed = bestiary(path_manager.module_name)  # #1997: the module's own monster files too
     used_names = set()
     new_keys = {}
@@ -936,7 +941,7 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
             "name": monster_name,
             "type": "enemy",
             "monsterType": key,
-            "initiative": _roll_initiative(monster_data, sheet_backed=False),
+            "initiative": None if markers else _roll_initiative(monster_data, sheet_backed=False),
             "status": "alive",
             "conditions": [],
             "actions": {"actionType": "", "target": ""},
@@ -966,6 +971,7 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
                 "sourceKind": "monster",
                 "sourceRef": str(path_manager.get_monster_path(key)),
                 "displayName": monster_data["name"],
+                "sheet": monster_data,
             }
         )
 
@@ -997,7 +1003,7 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
             "name": npc_full_name,
             "type": "npc",
             "npcType": formatted_npc_type,
-            "initiative": _roll_initiative(npc_data, sheet_backed=True),
+            "initiative": None if markers else _roll_initiative(npc_data, sheet_backed=True),
             "status": npc_data.get("status", "alive"),
             "conditions": npc_data.get("condition_affected", []),
             "actions": {"actionType": "", "target": ""},
@@ -1034,8 +1040,34 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
                 "sourceKind": "character",
                 "sourceRef": str(canonical_npc_file),
                 "displayName": npc_data["name"],
+                "sheet": npc_data,
             }
         )
+
+    if markers:
+        from core.combat.scene import validate_scene_proposal_shape
+
+        validate_scene_proposal_shape(encounter_data, companion_keys)
+        decision, bindings = boss_budget.decide(
+            encounter_data, scene_sources, companion_keys, markers, place_occupants, seeds,
+        )
+        if decision and decision["removedSlots"]:
+            encounter_data, scene_sources = boss_budget.project(
+                encounter_data, scene_sources, decision["removedSlots"], bindings,
+            )
+            encounter["creatures"] = [source["creature"] for source in scene_sources]
+        for source in scene_sources:
+            if "sheet" in source and source["creature"]["initiative"] is None:
+                source["creature"]["initiative"] = _roll_initiative(
+                    source["sheet"], sheet_backed=source["sourceKind"] == "character",
+                )
+        if decision:
+            boss_ids = decision.pop("bossOccupantIds")
+            boss_budget.log_record(
+                "BOSS_BUDGET",
+                module=module, locationId=location, encounterId=encounter_id,
+                bossOccupantIds=boss_ids, markerSource=marker_source, **decision,
+            )
 
     roster_sources = _roster_observers(
         encounter, scene_sources, place_occupants, party_tracker, encounter_data, path_manager
