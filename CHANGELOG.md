@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.17] - 2026-12-04
+
 - Adventures made by the module creator can now mark their final fight for the same boss balancing, and a generated boss without a rating still gives XP (#2223).
 - Loading, resetting or quitting while a new companion's sheet is being saved no longer lets that companion slip into the next game (#2227).
 - The module creator now keeps every plot hook it wrote and only adds new ones, and its old standalone shortcut points to the full creator (#2224).
