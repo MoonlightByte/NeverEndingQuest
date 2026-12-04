@@ -31,6 +31,7 @@ See LICENSE-APACHE file for full terms.
 #
 
 import copy
+from contextlib import contextmanager, nullcontext
 import json
 import sys
 import os
@@ -230,14 +231,14 @@ def _set_class_tables(npc_data):
              category="npc_creation")
     return sheet
 
-def save_json(file_name, data):
+def save_json(file_name, data, *, commit_guard=None):
     """Atomically save JSON to file via safe_write_json.
 
     Routes through utils.file_operations.safe_write_json so a crash
     mid-write cannot corrupt the target file. Preserves the legacy
     (file_name, data) call order used by existing callers.
     """
-    if safe_write_json(file_name, data):
+    if safe_write_json(file_name, data, commit_guard=commit_guard):
         info(f"SUCCESS: NPC save ({file_name}) - PASS", category="npc_creation")
         return True
     print(f"{RED}Error saving to {file_name}: atomic write failed{RESET}")
@@ -249,6 +250,19 @@ def _check_recruit_authority(scope):
     live_provider_call._check_live_authority(scope)
     raise_if_launcher_shutdown()
     raise_if_save_stopped()
+
+
+def recruit_commit_guard():
+    """Bind the recruit to this turn for each writer check and replace."""
+    scope = live_provider_call.get_live_provider_scope()
+
+    @contextmanager
+    def guard():
+        with scope.lock if scope is not None else nullcontext():
+            _check_recruit_authority(scope)
+            yield
+
+    return guard
 
 
 def _finalize_npc_draft(npc_data):
@@ -594,6 +608,8 @@ def build_npc_file_with_path(
     npc_identity=None,
     stop_check=None,
     permanent_role=None,
+    *,
+    commit_guard=None,
 ):
     """Generate and save one NPC; return (sheet, path it was loaded or saved at), or None.
     npc_identity is the NPC's authored record, given to the model (#534).
@@ -607,6 +623,8 @@ def build_npc_file_with_path(
     path_manager = path_manager or _active_module_path_manager()
     expected_name = str(npc_name or "").strip()
     logical_target = path_manager.get_character_unified_path(expected_name)
+    if permanent_role is not None and commit_guard is None:
+        commit_guard = recruit_commit_guard()
 
     with single_target_generation(logical_target) as transaction:
         candidates = [transaction.resolved_target, logical_target]
@@ -657,7 +675,7 @@ def build_npc_file_with_path(
         # Record the intended path before the atomic save. This closes the
         # post-replace/pre-marker crash window for cleaned NPC filenames.
         transaction.remember_target(actual_target)
-        if not save_json(actual_target, generated):
+        if not save_json(actual_target, generated, commit_guard=commit_guard):
             return None
         return generated, actual_target
 
@@ -672,11 +690,14 @@ def build_npc_file(
     path_manager=None,
     npc_identity=None,
     permanent_role=None,
+    *,
+    commit_guard=None,
 ):
     """Generate and save one NPC as a deduplicated target transaction."""
     built = build_npc_file_with_path(
         npc_name, schema, npc_race, npc_class, npc_level, npc_background,
         path_manager=path_manager, npc_identity=npc_identity, permanent_role=permanent_role,
+        commit_guard=commit_guard,
     )
     return built[0] if built else None
 
