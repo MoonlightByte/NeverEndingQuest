@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The module creator now fixes enemy group sizes the game cannot count and rounds unusual monster ratings to the nearest real one (#2221).
 ## [1.2.16] - 2026-12-04
 
 - When the DM asks to level up a companion who cannot level up yet, the game shows the reason again instead of going silent (#2220).
