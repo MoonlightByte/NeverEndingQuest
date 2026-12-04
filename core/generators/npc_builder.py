@@ -56,6 +56,7 @@ from utils.single_target_generation import (
 )
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
 register_callsite("T035", "core/generators/npc_builder.py", 185)
+from utils.capture import live_provider_call
 from utils.capture.live_provider_call import LiveProviderSuperseded
 from core.combat.invocation import InvocationSupersededError
 from utils.schema_feedback import (
@@ -65,6 +66,7 @@ from utils.schema_feedback import (
     schema_correction,
     validation_issues,
 )
+from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
 
 # Token tracking import
 try:
@@ -241,8 +243,32 @@ def save_json(file_name, data):
     print(f"{RED}Error saving to {file_name}: atomic write failed{RESET}")
     return False
 
+def _check_recruit_authority(scope):
+    from web.shared_state import raise_if_launcher_shutdown
+
+    live_provider_call._check_live_authority(scope)
+    raise_if_launcher_shutdown()
+    raise_if_save_stopped()
+
+
+def _finalize_npc_draft(npc_data):
+    npc_data = _set_class_tables(npc_data)
+    # Apply the existing saved-order, shield-first loadout repair before the
+    # first save. Existing targets and proposed equip actions skip this.
+    npc_data.pop(RECEIPT_FIELD, None)
+    changes = repair_initial_loadout(npc_data)
+    if changes:
+        warning(
+            f"NPC initial loadout stowed {len(changes)} excess held items",
+            category="npc_creation",
+        )
+    return npc_data
+
+
 def generate_npc(npc_name, schema, npc_race=None, npc_class=None, npc_level=None, npc_background=None,
-                 npc_identity=None):
+                 npc_identity=None, permanent_role=None):
+    permanent_recruit = permanent_role is not None
+    scope = live_provider_call.get_live_provider_scope() if permanent_recruit else None
     system_prompt_text = load_prompt("prompts/generators/npc_builder_prompt.txt") # Renamed variable
     if not system_prompt_text:
         return None
@@ -308,10 +334,23 @@ Adhere strictly to 5e rules and the provided schema."""
     identity_text = "" if not npc_identity else (
         "\n\nEstablished NPC from the adventure (keep race, class, appearance and personality consistent with "
         "it; it wins over any Race or Class above that contradicts it): " + json.dumps(npc_identity))
-    
+    user_message = f"Create an NPC named '{npc_name}' using 5e rules. Race: {npc_race or 'Any appropriate race'}, Class: {npc_class or 'Any appropriate class'}, Level: {level_guidance}, Background: {npc_background or 'Any appropriate background'}. Schema: {json.dumps(schema)}{identity_text}"
+    if permanent_recruit and not class_tables.class_key({"class": npc_class}):
+        identity_text = "" if not npc_identity else (
+            "\n\nEstablished NPC from the adventure (keep race, appearance, personality and story role "
+            "consistent with it; choose the NPC's sheet class from the SRD): " + json.dumps(npc_identity))
+        user_message = (
+            f"Create an NPC named '{npc_name}' using 5e rules. Race: {npc_race or 'Any appropriate race'}. "
+            f"Class: Choose a supported SRD class that fits the NPC. Level: {level_guidance}. "
+            f"Background: {npc_background or 'Any appropriate background'}. Story role: {permanent_role}. "
+            f"Requested class label: {npc_class or 'Unspecified'}. "
+            'Put only the chosen SRD class in the "class" field and an integer from 1 through 20 in the "level" field. '
+            f"Schema: {json.dumps(schema)}{identity_text}"
+        )
+
     prompt_messages = [ # Renamed variable
         {"role": "system", "content": system_message},
-        {"role": "user", "content": f"Create an NPC named '{npc_name}' using 5e rules. Race: {npc_race or 'Any appropriate race'}, Class: {npc_class or 'Any appropriate class'}, Level: {level_guidance}, Background: {npc_background or 'Any appropriate background'}. Schema: {json.dumps(schema)}{identity_text}"}
+        {"role": "user", "content": user_message},
     ]
 
     # Select model config per provider
@@ -352,11 +391,15 @@ Adhere strictly to 5e rules and the provided schema."""
     last_validation_err = None
     last_ai_response = None
     last_parsed_data = None
+    retained_draft = None
+    selected_draft = None
 
     # A failed attempt is retried with its own reply and the validation
     # error, rebuilt from the first request each time (#886).
     attempt_messages = prompt_messages
     for attempt in range(_max_retries + 1):
+        if permanent_recruit:
+            _check_recruit_authority(scope)
         try:
             response = capture_and_fanout("T035", api_client.create_completion,
                 _request_provider=MODEL_PROVIDER,
@@ -382,19 +425,21 @@ Adhere strictly to 5e rules and the provided schema."""
                 npc_data = without_mechanics_only(npc_data, families=CHARACTER_ROW_FAMILIES)
                 last_parsed_data = npc_data
                 validate(instance=npc_data, schema=schema)
-                npc_data = _set_class_tables(npc_data)
-                # A fresh AI draft is not an established player's loadout. Apply
-                # the existing saved-order, shield-first capacity repair before
-                # its first save so the first inventory delta can build a world.
-                # Never run this on an existing target or a proposed equip action.
-                npc_data.pop(RECEIPT_FIELD, None)
-                changes = repair_initial_loadout(npc_data)
-                if changes:
-                    warning(
-                        f"NPC initial loadout stowed {len(changes)} excess held items",
-                        category="npc_creation",
+                if not permanent_recruit:
+                    return _finalize_npc_draft(npc_data)
+                if retained_draft is not None and npc_data["name"] != retained_draft["name"]:
+                    break
+                level = npc_data.get("level")
+                if type(level) is float and 1 <= level <= 20 and level.is_integer():
+                    level = npc_data["level"] = int(level)
+                if retained_draft is None:
+                    retained_draft = npc_data
+                if not class_tables.class_key(npc_data) or type(level) is not int or not 1 <= level <= 20:
+                    raise ValidationError(
+                        "class must be a supported SRD class and level must be a JSON integer from 1 through 20"
                     )
-                return npc_data
+                selected_draft = npc_data
+                break
             except json.JSONDecodeError as e:
                 last_json_err = e
                 last_validation_err = None
@@ -424,8 +469,25 @@ Adhere strictly to 5e rules and the provided schema."""
             # handler ends the turn (#893).
             raise
         except Exception as e:
-            # Network / API failures are not retried here -- preserve the
-            # original outer-Exception contract.
+            if permanent_recruit and isinstance(e, ReadOnlySaveStop):
+                raise
+            # An ordinary provider failure ends the attempts. A usable draft
+            # from an earlier reply can still complete the recruit.
+            print(f"{RED}Error: Failed to generate NPC data. {str(e)}{RESET}")
+            if not permanent_recruit:
+                return None
+            break
+
+    if permanent_recruit:
+        _check_recruit_authority(scope)
+    if selected_draft is None:
+        selected_draft = retained_draft
+    if selected_draft is not None:
+        try:
+            return _finalize_npc_draft(selected_draft)
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+            raise
+        except Exception as e:
             print(f"{RED}Error: Failed to generate NPC data. {str(e)}{RESET}")
             return None
 
@@ -531,6 +593,7 @@ def build_npc_file_with_path(
     path_manager=None,
     npc_identity=None,
     stop_check=None,
+    permanent_role=None,
 ):
     """Generate and save one NPC; return (sheet, path it was loaded or saved at), or None.
     npc_identity is the NPC's authored record, given to the model (#534).
@@ -558,6 +621,7 @@ def build_npc_file_with_path(
                 )
                 return existing, _game_relative_character_path(candidate, npc_name)
 
+        scope = live_provider_call.get_live_provider_scope() if permanent_role is not None else None
         generated = generate_npc(
             npc_name,
             schema,
@@ -566,6 +630,7 @@ def build_npc_file_with_path(
             npc_level,
             npc_background,
             npc_identity=npc_identity,
+            permanent_role=permanent_role,
         )
         if not generated:
             return None
@@ -579,6 +644,8 @@ def build_npc_file_with_path(
         clean_name = generated.get("name", expected_name)
         actual_target = path_manager.get_character_unified_path(clean_name)
         existing = load_valid_generated_target(actual_target, schema)
+        if permanent_role is not None:
+            _check_recruit_authority(scope)
         if existing is not None:
             transaction.remember_target(actual_target)
             return existing, actual_target
@@ -604,11 +671,12 @@ def build_npc_file(
     npc_background=None,
     path_manager=None,
     npc_identity=None,
+    permanent_role=None,
 ):
     """Generate and save one NPC as a deduplicated target transaction."""
     built = build_npc_file_with_path(
         npc_name, schema, npc_race, npc_class, npc_level, npc_background,
-        path_manager=path_manager, npc_identity=npc_identity,
+        path_manager=path_manager, npc_identity=npc_identity, permanent_role=permanent_role,
     )
     return built[0] if built else None
 
