@@ -990,7 +990,7 @@ class CreatorCasting:
             marked.append(being)
         return variant, marked
 
-    def emit(self, path, module, normalization):
+    def emit(self, path, module, normalization, *, revalidate_boss=None):
         """Prove a draft while the already written base remains active."""
         from tempfile import NamedTemporaryFile
 
@@ -1016,6 +1016,8 @@ class CreatorCasting:
             if not marked:
                 self.status = "omitted"
                 return None
+            if revalidate_boss is not None:
+                revalidate_boss(variant)
             reply = creator_engine_call({"world": declaration_world(path, module, overlay=variant)})
             if not isinstance(reply, dict) or reply.get("ok") is not True:
                 reason = "engine_refused" if isinstance(reply, dict) and reply.get("ok") is False else "engine_unknown"

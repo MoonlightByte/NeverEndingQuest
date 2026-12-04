@@ -9,7 +9,7 @@ import os
 
 from core.managers.combat_state import is_hostile, sheet_is_down
 from utils.enhanced_logger import file_only
-from utils.xp import get_xp_for_cr
+from utils.xp import get_xp_for_cr, person_hint_cr
 
 
 # SRD 5.2.1, p. 202, High XP budget per character by level.
@@ -41,9 +41,13 @@ def log_record(event, **fields):
 
 def load_markers(module, location, live, *, root=".", report_ignored=True):
     """Return the marked IDs and authored seeds for this exact live place."""
+    return load_budget_terms(module, location, live, root=root, report_ignored=report_ignored)[:3]
+
+
+def load_budget_terms(module, location, live, *, root=".", report_ignored=True):
     from utils import roster_conversion, shipped_modules
 
-    entries, source, error = shipped_modules.boss_encounter_markers(module, root)
+    entries, source, error, person_hint = shipped_modules.boss_encounter_snapshot(module, root)
 
     def ignored(reason):
         if report_ignored:
@@ -52,12 +56,12 @@ def load_markers(module, location, live, *, root=".", report_ignored=True):
 
     if error:
         ignored(error)
-        return set(), {}, source
+        return set(), {}, source, None
     if source is None:
-        return set(), {}, None
+        return set(), {}, None, None
     if not isinstance(entries, list):
         ignored("invalid_entries")
-        return set(), {}, source
+        return set(), {}, source, None
 
     tails = set()
     for entry in entries:
@@ -68,14 +72,14 @@ def load_markers(module, location, live, *, root=".", report_ignored=True):
         if entry["locationId"] == location:
             tails.add(entry["occupant"])
     if not tails:
-        return set(), {}, source
+        return set(), {}, source, None
 
     try:
         game = roster_conversion.Game(root, [module], tracker={})
         seeds = {seed.id: seed for seed in roster_conversion.seeds(game, []) if seed.loc == location}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         ignored("authored_roster_unreadable")
-        return set(), {}, source
+        return set(), {}, source, None
 
     verified = {}
     for occupant_id, seed in seeds.items():
@@ -90,7 +94,14 @@ def load_markers(module, location, live, *, root=".", report_ignored=True):
             markers.add(occupant_id)
         else:
             ignored("seed_or_live_id_mismatch")
-    return markers, verified, source
+    price = None
+    if (isinstance(person_hint, dict) and set(person_hint) == {"locationId", "occupant", "challengeRating"}
+            and person_hint["locationId"] == location and isinstance(person_hint["occupant"], str)):
+        oid = f"occ:{module}/{location}/{person_hint['occupant']}"
+        rating = person_hint_cr(person_hint["challengeRating"])
+        if oid in markers and verified[oid].kind == "person" and rating is not None:
+            price = (oid, get_xp_for_cr(rating))
+    return markers, verified, source, price
 
 
 def _fighting(participant):
@@ -220,13 +231,14 @@ def _trim_roster(cap, price, counts, floors, extras):
                 removedSlots=removed, result=result, unpricedReason=reason)
 
 
-def decide(parameters, sources, companion_keys, markers, live, seeds):
+def decide(parameters, sources, companion_keys, markers, live, seeds, *, person_price=None):
     """Return the kept roster's decision and exact bindings, or no boss fight."""
     scene = parameters["scene"]
     participants = {row["participantKey"]: row for row in scene["participants"]}
     hostiles = []
     levels = []
     seen_fighters = set()
+    award_basis = None
     for source in sources:
         slot, creature = source["participantKey"], source["creature"]
         participant = participants[slot]
@@ -234,7 +246,13 @@ def decide(parameters, sources, companion_keys, markers, live, seeds):
         if (is_hostile(creature) and participant["initiativeEligible"] is True
                 and participant["participation"] != "observer"):
             oid = _binding(slot, creature, live)
-            hostiles.append((slot, oid, source, creature_xp(sheet)))
+            xp = creature_xp(sheet)
+            if (xp is None and person_price is not None and creature.get("occupantId") == person_price[0]
+                    and creature["type"] == "npc" and source.get("sourceKind") == "character"
+                    and slot not in companion_keys):
+                xp = person_price[1]
+                award_basis = (creature, xp)
+            hostiles.append((slot, oid, source, xp))
         elif _fighting(participant) and (slot == "player:0" or slot in companion_keys):
             identities = {source["sourceRef"], creature.get("occupantId")} - {None}
             if seen_fighters.isdisjoint(identities) and not sheet_is_down(sheet):
@@ -258,6 +276,8 @@ def decide(parameters, sources, companion_keys, markers, live, seeds):
     # the normal encounter declaration. The rest use the original build path.
     bindings = {slot: oid for slot, oid, source, _ in hostiles
                 if oid in trimmed_groups and slot not in removed and not source["creature"].get("occupantId")}
+    if award_basis is not None:
+        decision["personAwardBasis"] = award_basis
     return decision, bindings
 
 

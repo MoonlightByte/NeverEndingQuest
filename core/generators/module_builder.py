@@ -261,21 +261,24 @@ def _publication_step(prepare_candidate, builder_holder):
         if builder is not None and builder.emit_module_declaration():
             from core.generators.module_declaration import load_declared_world, reach_check
 
-            verdict = casting.emit(candidate_path, final_name, normalization) if casting is not None else None
+            verdict = None
+            if casting is not None:
+                kwargs = {"revalidate_boss": builder._set_boss_declaration} if boss_occurrence is not None else {}
+                verdict = casting.emit(candidate_path, final_name, normalization, **kwargs)
             if verdict is None:
                 # The optional variant never replaced the ordinary declaration.
                 # Use normal recovery if the ordinary declaration is also refused.
                 verdict = load_declared_world(candidate_path, final_name)
                 verdict.update(reach_check(candidate_path, final_name))
             else:
-                if boss_occurrence is not None:
-                    builder._check_variant_boss_marker()
                 verdict.update(reach_check(candidate_path, final_name, bounded=True))
                 from core.nql.apply import _check_stop as check_engine_stop
 
                 check_engine_stop()
                 _raise_if_build_stopped()
             builder.record_engine_verdict(verdict)
+            if boss_occurrence is not None:
+                builder._warn_published_boss_floor()
         if builder is not None:
             builder.report_undeclared_repeats(candidate_path)
         return registry_bytes
@@ -660,6 +663,7 @@ class ModuleBuilder:
         # Step 2.5 (D-MECH-30). Builder state only: never saved.
         self.antagonist_place = None
         self._boss_occurrence = None
+        self._boss_finale = None
         # The (scope, status sink) this build's advisory calls (T104, T123)
         # bind, set by the build's entry (#204); unset, the builder owns its
         # scope and logs its status (_provider_binding).
@@ -749,14 +753,15 @@ class ModuleBuilder:
             self.log(f"NPC repeats: report skipped ({exc})")
 
     def _published_boss_seed(self, declaration):
-        """Prove the exact Step 4.7 occurrence survived to the final seed."""
+        """Prove the selected occurrence survived normalization and declaration."""
+        from core.generators.combat_finale import STORY_FIRST_ROSTERS, surviving_choice
         from utils import roster_conversion
 
         occurrence = getattr(self, "_boss_occurrence", None)
         normalization = getattr(self, "_boss_normalization", ())
         if occurrence is None or normalization is None:
             return None, ()
-        area_id, location_id, index, suffix, authored_roster = occurrence
+        area_id, location_id = occurrence["areaId"], occurrence["locationId"]
         for mapping in normalization:
             area_id = mapping.get(area_id, area_id)
             location_id = mapping.get(location_id, location_id)
@@ -766,28 +771,47 @@ class ModuleBuilder:
             game = roster_conversion.Game(out, [module], paths={module: out}, tracker={},
                                           declarations={module: declaration})
             actual_area, location = game.masters[module][location_id]
-            roster = (location.get("monsters") or [], location.get("npcs") or [])
-            if actual_area != area_id or roster != authored_roster:
+            mapped = dict(occurrence, areaId=area_id, locationId=location_id)
+            if actual_area != area_id or not surviving_choice(mapped, area_id, location, STORY_FIRST_ROSTERS):
                 return None, ()
-            entry = roster[1][index]
+            entry = location[occurrence["roster"]][occurrence["index"]]
             seeds = [seed for seed in roster_conversion.seeds(game, []) if seed.loc == location_id]
         except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
             return None, ()
-        expected = f"occ:{module}/{location_id}/{suffix}"
-        boss = next((seed for seed in seeds if seed.id == expected and seed.entry is entry), None)
+        expected = f"occ:{module}/{location_id}/{occurrence['suffix']}"
+        kind = "person" if occurrence["roster"] == "npcs" else "creatures"
+        boss = next((seed for seed in seeds if seed.id == expected and seed.entry is entry and seed.kind == kind), None)
         return boss, seeds
 
-    def _check_variant_boss_marker(self):
-        from utils.file_operations import safe_read_json
-
-        declaration = safe_read_json(os.path.join(self.config.output_directory, "module_declaration.json"))
-        if not isinstance(declaration, dict) or "bossEncounters" not in declaration:
-            return
+    def _set_boss_declaration(self, declaration):
         boss, _ = self._published_boss_seed(declaration)
-        if boss is None:
-            del declaration["bossEncounters"]
-            if not self._atomic_save_json("module_declaration.json", declaration):
-                raise OSError("Could not remove an unproven boss declaration")
+        declaration.pop("bossEncounters", None)
+        declaration.pop("bossPersonCR", None)
+        if boss is not None:
+            marker = {"locationId": boss.loc, "occupant": boss.id.rsplit("/", 1)[-1]}
+            declaration["bossEncounters"] = [marker]
+            rating = self._boss_occurrence["targetCR"]
+            if boss.kind == "person" and rating is not None:
+                declaration["bossPersonCR"] = dict(marker, challengeRating=rating)
+
+    def _warn_published_boss_floor(self):
+        from core.combat.invocation import InvocationSupersededError
+        from utils.capture.live_provider_call import LiveProviderSuperseded
+        from utils.file_operations import safe_read_json
+        from utils.provider_errors import BuildCeilingReached, BuildConnectionStopped
+        from utils.transient_filesystem import ReadOnlySaveStop
+
+        try:
+            declaration = safe_read_json(os.path.join(self.config.output_directory, "module_declaration.json"))
+            if isinstance(declaration, dict) and declaration.get("bossEncounters"):
+                boss, seeds = self._published_boss_seed(declaration)
+                if boss is not None:
+                    self._warn_boss_floor(boss, seeds)
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop,
+                ModuleCreationCancelledError, BuildCeilingReached, BuildConnectionStopped):
+            raise
+        except Exception as exc:
+            self.log(f"Boss budget authoring diagnostic skipped ({type(exc).__name__})")
 
     def _warn_boss_floor(self, boss, seeds):
         from core.combat import boss_budget
@@ -973,10 +997,7 @@ class ModuleBuilder:
             stamp = current_in_game_build_id()
             if stamp:
                 declaration["buildId"] = stamp
-            boss, seeds = self._published_boss_seed(declaration)
-            if boss is not None:
-                declaration["bossEncounters"] = [{"locationId": boss.loc, "occupant": boss.id.rsplit("/", 1)[-1]}]
-                self._warn_boss_floor(boss, seeds)
+            self._set_boss_declaration(declaration)
             return self._atomic_save_json("module_declaration.json", declaration)
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             # A stop ends the build before publication (#204).
@@ -1261,6 +1282,7 @@ MODULE INDEPENDENCE RULES:
         maps = mutable_copy(result.maps)
         plot = mutable_copy(result.plot)
         monsters = mutable_copy(result.monsters)
+        self._boss_occurrence = mutable_copy(result.finale_choice)
         if len(areas) != len(maps):
             raise ValueError("story-first area/map cardinality mismatch")
 
@@ -1462,6 +1484,11 @@ MODULE INDEPENDENCE RULES:
             "attitude": "hostile"
         })
         
+        from core.generators.combat_finale import LEGACY_ROSTERS, capture_choice, surviving_choice
+
+        fallback_choice = surviving_choice(
+            getattr(self, "_boss_finale", None), climactic_area_id, climactic_location, LEGACY_ROSTERS
+        )
         climactic_location.setdefault("npcs", []).append(antagonist_npc_entry)
         
         # 5. Save the updated area file (check the atomic-write result -- issue #128:
@@ -1469,13 +1496,13 @@ MODULE INDEPENDENCE RULES:
         if not safe_write_json(area_file_path, area_data):
             self.log(f"  - ERROR: Failed to persist antagonist injection for {climactic_area_id}:{climactic_location_id}.")
             return
-        from utils.roster_conversion import occupant_ids
-
-        roster = (climactic_location.get("monsters") or [], climactic_location["npcs"])
-        self._boss_occurrence = (
-            climactic_area_id, climactic_location_id, len(roster[1]) - 1,
-            occupant_ids(climactic_location)[-1], deepcopy(roster),
-        )
+        if fallback_choice is not None and fallback_choice["roster"] == "step47":
+            self._boss_occurrence = capture_choice(
+                climactic_area_id, climactic_location,
+                {"roster": "npcs", "index": len(climactic_location["npcs"]) - 1,
+                 "targetCR": fallback_choice["targetCR"]},
+                LEGACY_ROSTERS,
+            )
         self.log(f"  - SUCCESS: Mandated placement of '{antagonist_name}' in {climactic_area_id}:{climactic_location_id}.")
 
     def generate_areas(self):
@@ -1732,6 +1759,10 @@ MODULE INDEPENDENCE RULES:
     
     def generate_locations(self):
         """Generate detailed locations for each area"""
+        from core.generators.combat_finale import LEGACY_ROSTERS
+
+        self._boss_occurrence = None
+        self._boss_finale = None
         # Get existing character names to avoid conflicts
         existing_characters = self.get_party_members()
         self.log(f"Avoiding character name conflicts with: {', '.join(existing_characters)}")
@@ -1742,15 +1773,23 @@ MODULE INDEPENDENCE RULES:
             # Get the plot data for this area
             plot_data = self.plots_data.get(area_id, {})
             
-            # Generate locations using the LocationGenerator with context
+            # Generate locations using the LocationGenerator with context.
+            finale_area, finale_id = self.antagonist_place or (None, None)
+            finale_options = ({"finale_location_id": finale_id, "finale_rosters": LEGACY_ROSTERS}
+                              if area_id == finale_area else {})
             location_data = self.location_gen.generate_locations(
                 area_data,
                 plot_data,
                 self.module_data,
                 context=self.context,
                 excluded_names=existing_characters,
-                context_header=self.context_header
+                context_header=self.context_header,
+                **finale_options,
             )
+            if area_id == finale_area:
+                self._boss_finale = location_data.pop("finale_choice", None)
+                if self._boss_finale is not None and self._boss_finale["roster"] == "npcs":
+                    self._boss_occurrence = self._boss_finale
             
             # Store locations data
             self.locations_data[area_id] = location_data

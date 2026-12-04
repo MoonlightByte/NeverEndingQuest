@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2024 MoonlightByte
 # SPDX-License-Identifier: Fair-Source-1.0
 
-"""Narrow story-first adapter around the unchanged T026 location generator."""
+"""Narrow story-first adapter around the T026 location generator."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import json
 from typing import Any, Callable, Dict, Mapping, Optional
 
 import jsonschema
+
+from core.generators.combat_finale import STORY_FIRST_ROSTERS, surviving_choice
 
 from ..contracts import (
     AcceptedAreas,
@@ -132,10 +134,14 @@ def run(
     generated_areas = []
     evidence = []
     metrics = []
+    finale_id = world.beat_locations[next(beat["id"] for beat in outline.value["beats"] if beat["isCrescendo"])]
+    finale_choice = None
     for frozen_area in world.areas:
         if get_provider() != provider:
             raise ValueError("T026 provider snapshot changed during location fill")
         area = mutable_copy(frozen_area)
+        finale_options = ({"finale_location_id": finale_id}
+                          if any(loc["locationId"] == finale_id for loc in area["locations"]) else {})
         result = generate_batch(
             area_data=area,
             plot_data=plot_value,
@@ -143,7 +149,9 @@ def run(
             location_stubs=copy.deepcopy(area["locations"]),
             excluded_names=list(seed.campaign_context.get("partyNames", ())),
             context_header=context_header(outline, frozen_area, beat_to_plot),
+            **finale_options,
         )
+        choice = result.pop("finale_choice", None)
         result, typography_replacements = normalize_ascii_typography(result)
         jsonschema.validate(result, mutable_copy(loca_schema))
         area_metrics = validate_story_first_location_result(
@@ -153,6 +161,9 @@ def run(
         wrapper["locations"] = copy.deepcopy(result["locations"])
         jsonschema.validate(wrapper, mutable_copy(locationfile_schema))
         generated_areas.append(wrapper)
+        if finale_options:
+            finale = next(loc for loc in wrapper["locations"] if loc["locationId"] == finale_id)
+            finale_choice = surviving_choice(choice, area["areaId"], finale, STORY_FIRST_ROSTERS)
         evidence.append(
             StageEvidence(
                 stage=f"location_fill:{area['areaId']}",
@@ -192,4 +203,5 @@ def run(
             **projection_metrics,
             "areas": metrics,
         },
+        finale_choice=finale_choice,
     )

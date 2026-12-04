@@ -909,7 +909,7 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
     from core.combat.monster_keys import bestiary, monster_key
     place_occupants = _place_occupants(location, occupant_response)
     module = path_manager.module_name
-    markers, seeds, marker_source = boss_budget.load_markers(module, location, place_occupants)
+    markers, seeds, marker_source, person_price = boss_budget.load_budget_terms(module, location, place_occupants)
     listed = bestiary(path_manager.module_name)  # #1997: the module's own monster files too
     used_names = set()
     new_keys = {}
@@ -1044,12 +1044,13 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
             }
         )
 
+    award_basis = None
     if markers:
         from core.combat.scene import validate_scene_proposal_shape
 
         validate_scene_proposal_shape(encounter_data, companion_keys)
         decision, bindings = boss_budget.decide(
-            encounter_data, scene_sources, companion_keys, markers, place_occupants, seeds,
+            encounter_data, scene_sources, companion_keys, markers, place_occupants, seeds, person_price=person_price,
         )
         if decision and decision["removedSlots"]:
             encounter_data, scene_sources = boss_budget.project(
@@ -1062,6 +1063,7 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
                     source["sheet"], sheet_backed=source["sourceKind"] == "character",
                 )
         if decision:
+            award_basis = decision.pop("personAwardBasis", None)
             boss_ids = decision.pop("bossOccupantIds")
             boss_budget.log_record(
                 "BOSS_BUDGET",
@@ -1127,6 +1129,11 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
         pipeline_mode="agentic",
     )
     encounter["combatState"]["controllers"] = reconciled["controllers"]
+    if award_basis is not None:
+        boss, xp = award_basis
+        encounter["combatState"]["bossPersonAwardXp"] = {
+            "combatantId": boss["combatantId"], "occupantId": boss["occupantId"], "xp": xp,
+        }
     tracker_snapshot = load_json("party_tracker.json") or {}
     expected_active = (
         tracker_snapshot.get("worldConditions", {}).get("activeCombatEncounter") or None

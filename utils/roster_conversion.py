@@ -75,16 +75,21 @@ def occupant_ids(location):
     place. The ids seeds() gives a place with no declared being, the ids
     validate_typed_facts checks and the ids T037 is shown. An entry without
     a text name has none."""
-    used, out = collections.Counter(), []
+    return [suffix for _, _, suffix in occupant_slots(location)]
+
+
+def occupant_slots(location):
+    """Yield the authored array, index and allocated suffix of each named row."""
+    used = collections.Counter()
     for field in ("monsters", "npcs"):
-        for entry in (location or {}).get(field) or []:
+        for index, entry in enumerate((location or {}).get(field) or []):
             name = entry.get("name") if isinstance(entry, dict) else None
             if not isinstance(name, str) or not name.strip():
                 continue
             s = slug(name)
             used[s] += 1
-            out.append(s + ("" if used[s] == 1 else "-%d" % used[s]))
-    return out
+            yield field, index, s + ("" if used[s] == 1 else "-%d" % used[s])
+
 
 
 def undeclared_repeats(game, module, notes=None):

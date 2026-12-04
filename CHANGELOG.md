@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Adventures made by the module creator can now mark their final fight for the same boss balancing, and a generated boss without a rating still gives XP (#2223).
 - The module creator now keeps every plot hook it wrote and only adds new ones, and its old standalone shortcut points to the full creator (#2224).
 - The module creator now fixes enemy group sizes the game cannot count and rounds unusual monster ratings to the nearest real one (#2221).
 - A companion recruited with a made-up job now gets a real class so they can level up, and keeps their job as their story role (#2222).
