@@ -2349,19 +2349,17 @@ RETURN FORMAT:
         from core.ai import api_client
         import config
         
-        # Extract existing plot hooks from all locations in the area
-        existing_hooks = []
-        for location in area_data.get("locations", []):
-            hooks = location.get("plotHooks", [])
-            if hooks:
-                existing_hooks.extend(hooks)
+        existing_hooks = [
+            {"locationId": location["locationId"], "plotHooks": location.get("plotHooks", [])}
+            for location in area_data.get("locations", [])
+        ]
         
-        prompt = f"""You are updating plot hooks for a 5th edition area to reference specific unified plot points.
+        prompt = f"""You are adding plot hooks for a 5th edition area to reference specific unified plot points.
 
 AREA: {area_data.get('areaName', area_id)} ({area_id})
 AREA DESCRIPTION: {area_data.get('areaDescription', '')}
 
-EXISTING PLOT HOOKS TO ENHANCE:
+EXISTING PLOT HOOKS BY LOCATION:
 {json.dumps(existing_hooks, indent=2)}
 
 RELEVANT PLOT POINTS FOR THIS AREA:
@@ -2370,15 +2368,15 @@ RELEVANT PLOT POINTS FOR THIS AREA:
 RELEVANT SIDE QUESTS FOR THIS AREA:
 {json.dumps(side_quests, indent=2)}
 
-TASK: Update the existing plot hooks to specifically reference the unified plot points and side quests.
+TASK: Add new plot hooks that point to the unified plot points and side quests.
 
 REQUIREMENTS:
-1. Keep the essence and style of existing plot hooks
+1. Every existing hook stays. Return only new hooks.
 2. Name the plot points and side quests a hook leads to by their titles in the hook text
-3. List the IDs of the plot points and side quests each location's hooks lead to in "referencedIds" (an empty list when none)
+3. List the IDs of the plot points and side quests each location's new hooks lead to in "referencedIds" (an empty list when none)
 4. Maintain the narrative tone and area atmosphere
 5. Make hooks actionable for DMs
-6. Only update plot hooks - do NOT change other area data
+6. Only add plot hooks - do NOT change other area data
 
 RETURN FORMAT:
 Return a JSON object with this structure:
@@ -2387,8 +2385,8 @@ Return a JSON object with this structure:
     {{
       "locationId": "R01",
       "plotHooks": [
-        "Enhanced hook that leads to a named plot point or side quest...",
-        "Another enhanced hook tied to the unified plot..."
+        "New hook that leads to a named plot point or side quest...",
+        "Another new hook tied to the unified plot..."
       ],
       "referencedIds": ["PP001", "SQ001"]
     }}
@@ -2396,7 +2394,7 @@ Return a JSON object with this structure:
 }}
 
 IMPORTANT: 
-- Only include locations that need plot hook updates
+- Include only locations that have useful new hooks. If there are none, return {{"plotHookUpdates": []}}.
 - Put plot point and side quest IDs only in "referencedIds", never in the hook text
 - Preserve the existing hook style and tone
 - Make hooks more specific and actionable"""
@@ -2450,7 +2448,7 @@ IMPORTANT:
         for location in result.get("locations", []):
             location_id = location.get("locationId")
             if location_id in location_updates:
-                location["plotHooks"] = location_updates[location_id]
+                location["plotHooks"] = location.get("plotHooks", []) + location_updates[location_id]
 
         return result
     
