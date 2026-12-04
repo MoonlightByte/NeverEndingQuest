@@ -4074,7 +4074,7 @@ def _already_with_party(name, entry, turn_roster):
     )
 
 
-def _build_party_sheet(npc, name, party, identity):
+def _build_party_sheet(npc, name, party, identity, permanent_role=None):
     """Build a companion's sheet in process (T035), as the travel path and
     combat_builder build (#534), by the npc_builder.py command's argument
     rules: a placeholder is blank, and a level other than a whole number
@@ -4122,6 +4122,7 @@ def _build_party_sheet(npc, name, party, identity):
         str(npc.get("background", "")),
         path_manager=path_manager,
         npc_identity=identity,
+        permanent_role=permanent_role,
     )
     if not isinstance(sheet, dict):
         raise RuntimeError("no sheet was accepted")
@@ -4152,7 +4153,11 @@ def finish_party_entry(outcome, parameters, *, party):
         identity = None
         if finished.get("outcome_kind") != "join_new":
             identity = _recruit_identity(party, finished.get("occupant_id"))
-        sheet = _build_party_sheet(npc, name, party, identity)
+        permanent_role = None
+        if not helper:
+            role = finished["entry"].get("role")
+            permanent_role = role if isinstance(role, str) and role.strip() else "Companion"
+        sheet = _build_party_sheet(npc, name, party, identity, permanent_role=permanent_role)
         built_name = sheet.get("name") or name
         path = _party_sheet_path(module, built_name)
         for entry in finished.get("roster_before") or []:
