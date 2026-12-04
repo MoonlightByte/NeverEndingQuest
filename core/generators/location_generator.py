@@ -19,6 +19,7 @@ from typing import Any, Dict, List
 from core.ai import api_client
 import config
 import jsonschema
+from utils.enhanced_logger import file_only
 from utils.module_path_manager import ModulePathManager
 from utils.encoding_utils import normalize_typography_deep
 from utils.status_words import NPC_STATUS_WORDS, status_word_refusal
@@ -233,9 +234,50 @@ def _canonicalize_t026_stub_owned_fields(
     return corrected
 
 
+def canonicalize_build_monster_counts(monsters, *, module_name, area_id, location_id):
+    """Normalize count pairs on a mutable new-build row list."""
+    if not isinstance(monsters, list):
+        return
+    for index, monster in enumerate(monsters):
+        quantity = monster.get("quantity") if isinstance(monster, dict) else None
+        if not isinstance(quantity, dict) or not {"min", "max"} <= quantity.keys():
+            continue
+        old = (quantity["min"], quantity["max"])
+        minimum, maximum = (
+            int(value) if type(value) is float and value.is_integer() else value
+            for value in old
+        )
+        # Leave endpoints outside the frozen schema to its existing repair path.
+        if type(minimum) is int and type(maximum) is int and minimum >= 0 and maximum >= 1:
+            minimum, maximum = sorted((max(1, minimum), maximum))
+        new = (minimum, maximum)
+        if old != new or any(type(value) is not type(updated) for value, updated in zip(old, new)):
+            quantity.update(min=minimum, max=maximum)
+            file_only(
+                f"Build monster count {module_name}/{area_id}/{location_id} "
+                f"row {index}: {old!r} -> {new!r}",
+                category="module_generation",
+            )
+
+
+def canonicalize_build_location_counts(locations, *, module_name, area_id):
+    """Apply new-build count normalization before validating or freezing rooms."""
+    if not isinstance(locations, list):
+        return
+    for location in locations:
+        if isinstance(location, dict):
+            canonicalize_build_monster_counts(
+                location.get("monsters"), module_name=module_name,
+                area_id=area_id, location_id=location.get("locationId"),
+            )
+
+
 def _canonicalize_t026_response_fields(
     parsed: Any,
     location_stubs: List[Dict[str, Any]],
+    *,
+    module_name: str,
+    area_id: str,
 ) -> Any:
     """Apply the bounded stub-owned and mechanical T026 canonicalizers."""
     with_stub_fields = _canonicalize_t026_stub_owned_fields(
@@ -243,6 +285,10 @@ def _canonicalize_t026_response_fields(
         location_stubs,
     )
     mechanical = _canonicalize_t026_mechanical_fields(with_stub_fields)
+    if isinstance(mechanical, dict):
+        canonicalize_build_location_counts(
+            mechanical.get("locations"), module_name=module_name, area_id=area_id
+        )
     # Item F: canonical lossless ASCII-typography normalization at the T026
     # generation response boundary (curly quotes -> straight, en/em dash -> -/--,
     # ellipsis -> ..., nbsp, arrows, Windows-1252/corrupted sequences). Windows
@@ -718,7 +764,7 @@ class LocationPromptGuide:
     
     Each monster entry needs:
     - name: Creature type in SINGULAR form (e.g., "goblin", "dire wolf")
-    - quantity: min/max range for group size
+    - quantity: set min and max to whole numbers with 1 <= min <= max
     
     Example:
     {
@@ -981,7 +1027,7 @@ def _t026_creative_floor(field_schema: Dict[str, Any]) -> Any:
     return ""
 
 
-def _t026_surgical_repair_location(gen, location, stub, issues, item_schema, context):
+def _t026_surgical_repair_location(gen, location, stub, issues, item_schema, context, *, area_id):
     """Repair ONLY the broken fields of one location, preserving accepted content.
 
     Returns (fixed_location, floored_fields). The caller re-validates; any field in
@@ -1003,7 +1049,13 @@ def _t026_surgical_repair_location(gen, location, stub, issues, item_schema, con
         elif _t025_asks_model(field, props):
             field_schema = props[field]
             try:
-                fixed[field] = gen.generate_field(field, field_schema, context)   # surgical agentic
+                value = gen.generate_field(field, field_schema, context)
+                if field == "monsters":
+                    canonicalize_build_monster_counts(
+                        value, module_name=context["moduleName"], area_id=area_id,
+                        location_id=location.get("locationId"),
+                    )
+                fixed[field] = value
             except Exception as exc:
                 # #2012: the build's own stop ends the repair at once, and so
                 # does a failure that just stopped it (a connection give-up).
@@ -1199,7 +1251,7 @@ CRITICAL COMPLETE LOCATION CHECKLIST -- field names and nesting must match EXACT
   "Wounded Ranger Gareth"; a condition belongs in the description.
 - "monsters" (NOT "creatures") is an array of complete objects. Every
   monster requires name (string) and quantity (object); quantity requires
-  min (integer, 0 or greater) and max (integer, 1 or greater).
+  whole numbers with 1 <= min <= max.
 - "plotHooks", "lootTable" (NOT "items"), "connectivity",
   "areaConnectivity", "areaConnectivityId", and "dcChecks" are arrays of
   strings, never arrays of objects.
@@ -1357,6 +1409,9 @@ Return no commentary or Markdown.
                 raise LocationBatchCapacityError(_T026_CAPACITY_MESSAGE)
             return response
 
+        module_name = module_data.get("moduleName", "")
+        area_id = area_data.get("areaId", area_data.get("areaName", ""))
+
         def _full_retry(first_error: ValueError) -> Dict[str, Any]:
             retry_prompt = batch_prompt + f"""
 
@@ -1377,7 +1432,7 @@ Do not return commentary or Markdown.
                     _parse_t026_response(
                         retry_response.choices[0].message.content
                     ),
-                    location_stubs,
+                    location_stubs, module_name=module_name, area_id=area_id,
                 )
                 return _validate_location_batch_contract(
                     retry_parsed,
@@ -1401,7 +1456,7 @@ Do not return commentary or Markdown.
                 _parse_t026_response(
                     first_response.choices[0].message.content
                 ),
-                location_stubs,
+                location_stubs, module_name=module_name, area_id=area_id,
             )
             first_locations = _validate_location_envelope(
                 first_parsed,
@@ -1442,7 +1497,7 @@ Do not return commentary or Markdown.
                 context["location"] = first_locations[index]
                 repaired, floored = _t026_surgical_repair_location(
                     self, first_locations[index], location_stubs[index],
-                    issues, item_schema, context,
+                    issues, item_schema, context, area_id=area_id,
                 )
                 still = _schema_issues(
                     repaired, item_schema, prefix=("locations", index)
@@ -1538,7 +1593,7 @@ Invalid locations and deterministic validation paths:
                 _parse_t026_response(
                     repair_response.choices[0].message.content
                 ),
-                repair_stubs,
+                repair_stubs, module_name=module_name, area_id=area_id,
             )
             validated_repair = _validate_location_batch_contract(
                 repair_parsed,

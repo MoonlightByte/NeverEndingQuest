@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The module creator now fixes enemy group sizes the game cannot count and rounds unusual monster ratings to the nearest real one (#2221).
 - A companion recruited with a made-up job now gets a real class so they can level up, and keeps their job as their story role (#2222).
 ## [1.2.16] - 2026-12-04
 

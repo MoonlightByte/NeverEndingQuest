@@ -4,6 +4,7 @@
 # This software is subject to the terms of the Fair Source License.
 
 import json
+import math
 import os
 from .module_path_manager import ModulePathManager
 from core.managers.combat_state import left_by_resolution
@@ -16,6 +17,20 @@ cr_to_xp = {
     21: 33000, 22: 41000, 23: 50000, 24: 62000, 25: 75000, 26: 90000, 27: 105000,
     28: 120000, 29: 135000, 30: 155000
 }
+
+def normalize_authored_cr(rating):
+    """Snap a schema-validated new draft to the nearest XP key, ties downward."""
+    if isinstance(rating, float) and not math.isfinite(rating):
+        return rating
+    if rating in cr_to_xp:
+        return rating
+    lowest, highest = min(cr_to_xp), max(cr_to_xp)
+    if rating <= lowest:
+        return lowest
+    if rating >= highest:
+        return highest
+    return min(cr_to_xp, key=lambda key: (abs(key - rating), key))
+
 
 def load_json_file(filename):
     with open(filename, 'r') as file:
