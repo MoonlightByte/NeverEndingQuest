@@ -327,9 +327,9 @@ def _approved_transition_plan(
     )
 
 
-def _write_location_transition_checkpoint(checkpoint):
+def _write_location_transition_checkpoint(checkpoint, *, commit_guard=None):
     """Durably publish the small, non-secret within-module recovery record."""
-    safe_json_dump(checkpoint, PENDING_LOCATION_TRANSITION_FILE)
+    safe_json_dump(checkpoint, PENDING_LOCATION_TRANSITION_FILE, commit_guard=commit_guard)
 
 
 def _read_journal_setting_aside(
@@ -1028,6 +1028,7 @@ def prepare_current_transition_actions(operation_id):
             _extend_sheet_chain(sheet_chain, record.get("receipt"))
             continue
         parameters = record["action"].get("parameters", {})
+        commit_guard = None
         if family in (
             "moveOccupant",
             "resolveOccupant",
@@ -1184,8 +1185,9 @@ def prepare_current_transition_actions(operation_id):
                 }
         elif family == "updatePartyNPCs":
             try:
+                commit_guard = _party_add_commit_guard(parameters)
                 receipt = prepare_party_npc_update(
-                    parameters, record["operation_id"]
+                    parameters, record["operation_id"], commit_guard=commit_guard
                 )
             except _TRAVEL_PREPARE_PASSTHROUGH:
                 raise
@@ -1265,7 +1267,7 @@ def prepare_current_transition_actions(operation_id):
             }
             checkpoint["narration"]["status"] = "deferred_to_module_handoff"
             checkpoint["phase"] = "narration_deferred"
-        _write_location_transition_checkpoint(checkpoint)
+        _write_location_transition_checkpoint(checkpoint, commit_guard=commit_guard)
     return load_current_transition_checkpoint(operation_id)
 
 
@@ -2150,6 +2152,9 @@ def apply_current_transition_action(operation_id, action_index):
         if isinstance(party, dict) and _travel_helper_change(party, {}, receipt=receipt):
             receipt["npc_status"] = "dropped"
             receipt.pop("owner", None)
+        commit_guard = None
+        if receipt.get("npc_status") != "dropped":
+            commit_guard = _party_add_commit_guard(receipt)
         if receipt.get("npc_status") != "dropped" and "outcome_kind" not in receipt:
             # A receipt staged before occupant ids: adapted through the
             # planner at the commit location and written back before the
@@ -2160,7 +2165,8 @@ def apply_current_transition_action(operation_id, action_index):
                 raise RuntimeError("party roster is unavailable")
             try:
                 adapted = _adapt_party_receipt(
-                    receipt, party, action_index, checkpoint.get("operation_id")
+                    receipt, party, action_index, checkpoint.get("operation_id"),
+                    commit_guard=commit_guard,
                 )
             except _TRAVEL_PREPARE_PASSTHROUGH:
                 raise
@@ -2181,7 +2187,7 @@ def apply_current_transition_action(operation_id, action_index):
                 )
                 if adapted is False:
                     receipt["npc_drop"] = "unplanned"
-            _write_location_transition_checkpoint(checkpoint)
+            _write_location_transition_checkpoint(checkpoint, commit_guard=commit_guard)
         if receipt.get("npc_status") == "dropped":
             # #855: dropped before movement; the roster is not touched.
             record["status"] = "committed"
@@ -2196,7 +2202,7 @@ def apply_current_transition_action(operation_id, action_index):
             )
             if deferred["cursor"] >= len(records):
                 deferred["status"] = "committed"
-            _write_location_transition_checkpoint(checkpoint)
+            _write_location_transition_checkpoint(checkpoint, commit_guard=commit_guard)
             if receipt.get("owner") and receipt.get("operation") in ("add", "remove"):
                 if receipt.get("operation") == "remove":
                     notice = _DROPPED_NPC_LEAVE_NOTICE
@@ -2217,7 +2223,7 @@ def apply_current_transition_action(operation_id, action_index):
                     outcome = "blocked_conflict"
                 else:
                     latest["partyNPCs"] = copy.deepcopy(receipt["roster_after"])
-                    safe_json_dump(latest, "party_tracker.json")
+                    safe_json_dump(latest, "party_tracker.json", commit_guard=commit_guard)
                     outcome = "committed"
         elif party["partyNPCs"] == receipt["roster_after"]:
             outcome = "committed"
@@ -2230,17 +2236,17 @@ def apply_current_transition_action(operation_id, action_index):
                     outcome = "blocked_conflict"
                 else:
                     latest["partyNPCs"] = copy.deepcopy(receipt["roster_after"])
-                    safe_json_dump(latest, "party_tracker.json")
+                    safe_json_dump(latest, "party_tracker.json", commit_guard=commit_guard)
                     outcome = "committed"
         else:
             outcome = "blocked_conflict"
         if outcome == "blocked_conflict":
             record["status"] = "blocked_conflict"
             checkpoint["phase"] = "blocked_conflict"
-            _write_location_transition_checkpoint(checkpoint)
+            _write_location_transition_checkpoint(checkpoint, commit_guard=commit_guard)
             return outcome
         receipt["phase"] = "roster_committed"
-        _write_location_transition_checkpoint(checkpoint)
+        _write_location_transition_checkpoint(checkpoint, commit_guard=commit_guard)
         kind = receipt.get("outcome_kind")
         if kind == "noop":
             receipt["lifecycle_status"] = "not_applicable"
@@ -2299,7 +2305,7 @@ def apply_current_transition_action(operation_id, action_index):
         )
         if deferred["cursor"] >= len(records):
             deferred["status"] = "committed"
-        _write_location_transition_checkpoint(checkpoint)
+        _write_location_transition_checkpoint(checkpoint, commit_guard=commit_guard)
         return "committed"
 
     if family == "updatePartyTracker":
@@ -4074,7 +4080,17 @@ def _already_with_party(name, entry, turn_roster):
     )
 
 
-def _build_party_sheet(npc, name, party, identity, permanent_role=None):
+def _party_add_commit_guard(parameters):
+    from core.nql.party_helpers import FIELD
+
+    if parameters.get("operation") == "add" and FIELD not in parameters:
+        from core.generators.npc_builder import recruit_commit_guard
+
+        return recruit_commit_guard()
+    return None
+
+
+def _build_party_sheet(npc, name, party, identity, permanent_role=None, *, commit_guard=None):
     """Build a companion's sheet in process (T035), as the travel path and
     combat_builder build (#534), by the npc_builder.py command's argument
     rules: a placeholder is blank, and a level other than a whole number
@@ -4123,6 +4139,7 @@ def _build_party_sheet(npc, name, party, identity, permanent_role=None):
         path_manager=path_manager,
         npc_identity=identity,
         permanent_role=permanent_role,
+        commit_guard=commit_guard,
     )
     if not isinstance(sheet, dict):
         raise RuntimeError("no sheet was accepted")
@@ -4130,7 +4147,7 @@ def _build_party_sheet(npc, name, party, identity, permanent_role=None):
     return sheet
 
 
-def finish_party_entry(outcome, parameters, *, party):
+def finish_party_entry(outcome, parameters, *, party, commit_guard=None):
     """The one finishing step of a join or heal, run at commit on every path
     (in place, a staged prepare, an adapted receipt), never in a projection:
     build the sheet when none exists (T035; an existing sheet is never
@@ -4157,7 +4174,9 @@ def finish_party_entry(outcome, parameters, *, party):
         if not helper:
             role = finished["entry"].get("role")
             permanent_role = role if isinstance(role, str) and role.strip() else "Companion"
-        sheet = _build_party_sheet(npc, name, party, identity, permanent_role=permanent_role)
+        sheet = _build_party_sheet(
+            npc, name, party, identity, permanent_role=permanent_role, commit_guard=commit_guard,
+        )
         built_name = sheet.get("name") or name
         path = _party_sheet_path(module, built_name)
         for entry in finished.get("roster_before") or []:
@@ -4244,9 +4263,13 @@ def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id
         turn_roster=turn_roster, module=module, location=location,
         request_id=request_id, id_suffix=id_suffix,
     )
+    commit_guard = None
     if outcome["kind"] in ("join", "heal"):
         try:
-            outcome = finish_party_entry(outcome, parameters, party=party_tracker_data)
+            commit_guard = _party_add_commit_guard(parameters)
+            outcome = finish_party_entry(
+                outcome, parameters, party=party_tracker_data, commit_guard=commit_guard,
+            )
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             # A superseded live turn ends the turn by its own handler (#893).
             raise
@@ -4258,8 +4281,15 @@ def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id
             return {"kind": "correction", "text": _service_refusal(outcome.get("display_name"))}
         return outcome
     if outcome["kind"] in ("join", "heal", "leave"):
-        party_tracker_data["partyNPCs"] = copy.deepcopy(outcome["roster_after"])
-        safe_json_dump(party_tracker_data, "party_tracker.json")
+        roster_after = copy.deepcopy(outcome["roster_after"])
+        if commit_guard is not None:
+            # Install the in-memory roster only after the fenced write succeeds.
+            safe_json_dump(dict(party_tracker_data, partyNPCs=roster_after),
+                           "party_tracker.json", commit_guard=commit_guard)
+            party_tracker_data["partyNPCs"] = roster_after
+        else:
+            party_tracker_data["partyNPCs"] = roster_after
+            safe_json_dump(party_tracker_data, "party_tracker.json")
         info(f"STATE_CHANGE: Party NPCs updated - {outcome['kind']} {outcome.get('display_name')} ({outcome.get('occupant_id')})", category="character_updates")
     return outcome
 
@@ -4317,7 +4347,7 @@ class PartyChangeUnplanned(ValueError):
     be made."""
 
 
-def prepare_party_npc_update(parameters, operation_id):
+def prepare_party_npc_update(parameters, operation_id, *, commit_guard=None):
     """Freeze one roster change, planned like the in-place one, and its
     canonical sheet before movement. The engine lines are built at apply,
     at the commit location, from the receipt's frozen fields."""
@@ -4349,13 +4379,13 @@ def prepare_party_npc_update(parameters, operation_id):
         module=module, location=location, request_id="dm:%s:party" % operation_id,
     )
     if outcome["kind"] in ("join", "heal"):
-        outcome = finish_party_entry(outcome, parameters, party=party)
+        outcome = finish_party_entry(outcome, parameters, party=party, commit_guard=commit_guard)
     if outcome["kind"] == "correction":
         raise PartyChangeUnplanned(outcome["text"])
     return _party_receipt(outcome, parameters, operation_id)
 
 
-def _adapt_party_receipt(receipt, party, record_index, checkpoint_operation_id=None):
+def _adapt_party_receipt(receipt, party, record_index, checkpoint_operation_id=None, *, commit_guard=None):
     """A receipt staged before occupant ids (no outcome_kind), adapted
     through the planner at the commit location: the added row (the
     roster_after entry absent from roster_before, by equality) as an add of
@@ -4395,7 +4425,7 @@ def _adapt_party_receipt(receipt, party, record_index, checkpoint_operation_id=N
         id_suffix="c%si%d" % (op_hex, record_index) if op_hex else None,
     )
     if outcome["kind"] in ("join", "heal"):
-        outcome = finish_party_entry(outcome, parameters, party=party)
+        outcome = finish_party_entry(outcome, parameters, party=party, commit_guard=commit_guard)
     if outcome["kind"] == "correction":
         warning("TRAVEL: a staged party change from before occupant ids could not be "
                 "adapted; dropped: %s" % outcome.get("text"), category="location_transitions")
