@@ -790,6 +790,40 @@ def present_roster(place_view: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+def boss_view_roster(present, module, location_id, tracker, *, root="."):
+    """Copy only narrowed count values when the presentation matches live state."""
+    if (not isinstance(present, list) or not all(isinstance(row, dict) for row in present)
+            or not any(isinstance(row.get("count"), str) for row in present)):
+        return present
+    live = safe_read_json(document_path(root), quiet=True)
+    if not isinstance(live, dict) or live.get("format") != "nql-live-state":
+        return present
+    place = place_id(module, location_id)
+    rows = live.get("occupants")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return present
+    here = [row for row in rows if row.get("location") == place and row.get("count") != 0]
+    if (len(here) != len(present) or not all(isinstance(row.get("id"), str) for row in here)
+            or not all(isinstance(row.get("id"), str) for row in present)):
+        return present
+    by_id = {row["id"]: row for row in here}
+    if len(by_id) != len(here) or set(by_id) != {row["id"] for row in present}:
+        return present
+    from core.combat.boss_budget import view_counts
+
+    try:
+        raw = {row["id"]: row for row in present_roster({"present": here})}
+        if any(any(row.get(key) != value for key, value in raw[row["id"]].items())
+               for row in present):
+            return present
+        counts = view_counts(module, location_id, by_id, tracker, root=root)
+    except (OSError, TypeError, ValueError, AttributeError, KeyError):
+        return present
+    if not counts:
+        return present
+    return [dict(row, count=counts[row["id"]]) if row["id"] in counts else row for row in present]
+
+
 def present_people(tracker: Dict[str, Any], *, root: str = ".") -> List[Dict[str, Any]]:
     """The person occupants present now (count above 0) at the party's current
     place, from the engine view (#1469). Empty when the engine or the

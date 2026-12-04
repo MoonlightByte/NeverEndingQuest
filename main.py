@@ -5743,6 +5743,13 @@ def validate_ai_response(
             transition_facts.get("destination_area_id"),
             transition_facts.get("destination_location_id"),
         ))
+    # The checker needs the authored range for an actual combat proposal.
+    # A distinct typed role can keep a second copy under the fight-start rules.
+    try:
+        scene_candidate = json.loads(response_to_validate)
+        budget_scouting = isinstance(scene_candidate, dict) and not detect_create_encounter(scene_candidate)
+    except (TypeError, ValueError):
+        budget_scouting = False
     scene_snapshot = module_snapshot or {}
     scene_records = []
     for role, scene_module, scene_area, scene_location in scene_targets:
@@ -5794,7 +5801,12 @@ def validate_ai_response(
             if _scene_here is not None:
                 for _authored_list in ("monsters", "npcs", "encounters"):
                     _scene_location.pop(_authored_list, None)
-                _scene_location["occupants"] = _scene_here["present"]
+                present = _scene_here["present"]
+                if budget_scouting:
+                    present = _occupants_scene.boss_view_roster(
+                        present, scene_module, scene_location, party_tracker_data,
+                    )
+                _scene_location["occupants"] = present
                 if _scene_here["rosterRecord"]:
                     _scene_location["rosterRecord"] = _scene_here["rosterRecord"]
             scene_record["location"] = _scene_location
@@ -9240,6 +9252,7 @@ def _get_ai_response_impl(
                 temp_file.unlink()
             except OSError as cleanup_error:
                 print(f"WARNING: Could not remove compression input: {cleanup_error}")
+    messages_to_send = _with_boss_location_counts(messages_to_send)
     # T105 guidance is request-local and is inserted only after compression.
     # A missing, invalid, or failed batch returns the existing messages unchanged.
     messages_for_diagnostics = messages_to_send
@@ -9473,6 +9486,48 @@ def _dm_block_label(message):
     if content.startswith(DOWN_RULES_MARKER):
         return "down_rules"
     return None
+
+
+def _with_boss_location_counts(messages, tracker=None):
+    """Refresh the count values in the outgoing, host-built location block."""
+    from core.ai.conversation_utils import compress_json_data
+    from core.nql.occupants import boss_view_roster
+
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not isinstance(message, dict) or _dm_block_label(message) != "current_location":
+            continue
+        header = "Current Location:\n"
+        content = message["content"]
+        if not content.startswith(header):
+            return messages
+        body = content[len(header):]
+        payload = body.rstrip()
+        try:
+            location = json.loads(payload)
+        except ValueError:
+            return messages
+        if not isinstance(location, dict) or compress_json_data(location) != payload:
+            return messages
+        present = location.get("occupants")
+        if not isinstance(present, list):
+            return messages
+        if tracker is None:
+            tracker = safe_read_json("party_tracker.json", quiet=True)
+        if not isinstance(tracker, dict):
+            return messages
+        world = tracker.get("worldConditions")
+        location_id = world.get("currentLocationId") if isinstance(world, dict) else None
+        module = tracker.get("module")
+        if not isinstance(module, str) or not isinstance(location_id, str) or location.get("locationId") != location_id:
+            return messages
+        projected = boss_view_roster(present, module.replace(" ", "_"), location_id, tracker)
+        if projected is present:
+            return messages
+        location["occupants"] = projected
+        updated = dict(message, content=header + compress_json_data(location) + body[len(payload):])
+        return [*messages[:index], updated, *messages[index + 1:]]
+    return messages
 
 
 def _order_dm_request(messages):
