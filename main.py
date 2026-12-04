@@ -12531,7 +12531,10 @@ def _main_game_loop(startup_authority, turn_authority):
                 turn = level_up_session.start()
                 level_up_publication_guard = level_up_session.commit_guard
                 explicit_companion_id = level_up_session.committed_companion_id
-                if level_up_session.is_player or level_up_session.success or level_up_session.provider_refused:
+                if (
+                    level_up_session.is_player or level_up_session.success or level_up_session.provider_refused
+                    or (turn.kind == "not_applied" and turn.narration)
+                ):
                     _publish_level_up_turn(level_up_session, turn, conversation_history)
                 # The entry context already belongs to main history. Start with
                 # only the first accepted reply, then transfer each new accepted
