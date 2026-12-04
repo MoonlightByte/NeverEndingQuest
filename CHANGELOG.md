@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.16] - 2026-12-04
+
 - When the DM asks to level up a companion who cannot level up yet, the game shows the reason again instead of going silent (#2220).
 - Before a marked boss fight, the DM now sees only as many optional enemies as the party's budget allows (#2218).
 - A marked boss fight now trims extra copies of optional enemies to fit the party's size and level, never below the adventure's minimum (#2215).
