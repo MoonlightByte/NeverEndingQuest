@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import json
+
+from utils.xp import normalize_authored_cr
 from typing import Any, Iterable, Mapping, Tuple
 
 from ..contracts import AcceptedOutline, StorySeed, outline_schema
@@ -87,6 +89,13 @@ def run(
     blocked_terms = tuple(blocklist)
     system_prompt, user_prompt = prompts(seed, blocked_terms)
     schema = outline_schema()
+
+    def gate(value):
+        metrics = semantic_outline_checks(value, seed.to_prompt_value())
+        for brief in value["creatureBriefs"]:
+            brief["targetCR"] = normalize_authored_cr(brief["targetCR"])
+        return metrics
+
     result = execute_structured_stage(
         stage="outline",
         task_id=TASK_ID,
@@ -99,10 +108,7 @@ def run(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         max_attempts=policy.max_attempts,
-        semantic_gate=lambda value: semantic_outline_checks(
-            value,
-            seed.to_prompt_value(),
-        ),
+        semantic_gate=gate,
         gateway=gateway,
     )
     return AcceptedOutline(

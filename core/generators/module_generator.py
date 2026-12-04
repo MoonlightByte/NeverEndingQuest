@@ -70,6 +70,16 @@ from pathlib import Path
 # generation while maintaining consistency and quality standards.
 # ============================================================================
 
+if __name__ == "__main__":
+    import sys
+
+    print(
+        "To build a playable adventure, run python -m core.generators.module_builder from the repository root.",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
 import copy
 import os
 import re
@@ -1668,46 +1678,3 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             f.write(f"{module_data.get('mainPlot', {}).get('antagonist', '')}\n\n")
         
         return areas
-
-def main():
-    generator = ModuleGenerator()
-    
-    # Example usage
-    print("Module Generator")
-    print("-" * 50)
-    
-    # Get initial concept
-    concept = input("Enter your module concept (or press Enter for example): ").strip()
-    if not concept:
-        concept = "A haunted coastal town where ancient sea gods are awakening"
-    
-    print(f"\nGenerating module based on: {concept}")
-    print("-" * 50)
-    
-    # Optional: provide custom values for specific fields
-    custom_values = {}
-    
-    # Generate module
-    module = generator.generate_module(concept, custom_values)
-    
-    # Validate
-    errors = generator.validate_module(module)
-    if errors:
-        print("\nValidation errors:")
-        for error in errors:
-            print(f"  - {error}")
-    else:
-        print("\nValidation successful!")
-        
-        # Save
-        generator.save_module(module)
-        
-        # Display summary
-        print("\nModule Summary:")
-        print(f"Name: {module['moduleName']}")
-        print(f"Description: {module['moduleDescription']}")
-        print(f"Level Range: {module['moduleMetadata']['levelRange']['min']}-{module['moduleMetadata']['levelRange']['max']}")
-        print(f"Main Villain: {module['mainPlot']['antagonist']}")
-
-if __name__ == "__main__":
-    main()

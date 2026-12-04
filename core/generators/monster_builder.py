@@ -70,6 +70,7 @@ from jsonschema import validate, ValidationError
 from core.combat.attacks import (on_hit_issue, schema_without_mechanics_only, typed_multiattack_issue,
                                  without_mechanics_only)
 import config
+from utils.xp import normalize_authored_cr
 from utils.module_path_manager import ModulePathManager
 from utils.enhanced_logger import debug, info, warning, error, set_script_name, file_only
 from utils.file_operations import safe_write_json
@@ -287,6 +288,9 @@ Schema: {json.dumps(schema_without_mechanics_only(schema))}"""
                 validate(instance=monster_data, schema=schema)
                 require_stated_abilities(monster_data)
                 require_typed_multiattack(monster_data)
+                monster_data["challengeRating"] = normalize_authored_cr(
+                    monster_data["challengeRating"]
+                )
                 return monster_data
             except json.JSONDecodeError as e:
                 last_json_err = e
