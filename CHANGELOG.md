@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The module creator now keeps every plot hook it wrote and only adds new ones, and its old standalone shortcut points to the full creator (#2224).
 ## [1.2.16] - 2026-12-04
 
 - When the DM asks to level up a companion who cannot level up yet, the game shows the reason again instead of going silent (#2220).
