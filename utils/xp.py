@@ -32,6 +32,22 @@ def normalize_authored_cr(rating):
     return min(cr_to_xp, key=lambda key: (abs(key - rating), key))
 
 
+def person_hint_cr(cr):
+    """Accept only a JSON number with an entry in the encounter XP table."""
+    return cr if type(cr) in (int, float) and cr in cr_to_xp else None
+
+
+def _boss_person_award(encounter, creature):
+    state = encounter.get("combatState")
+    basis = state.get("bossPersonAwardXp") if isinstance(state, dict) else None
+    if not isinstance(basis, dict) or set(basis) != {"combatantId", "occupantId", "xp"}:
+        return None
+    if any(not isinstance(basis[key], str) or not basis[key] or basis[key] != creature.get(key)
+           for key in ("combatantId", "occupantId")) or type(basis["xp"]) is not int:
+        return None
+    return next(((cr, xp) for cr, xp in cr_to_xp.items() if xp == basis["xp"]), None)
+
+
 def load_json_file(filename):
     with open(filename, 'r') as file:
         return json.load(file)
@@ -96,15 +112,18 @@ def calculate_xp(encounter, party_tracker):
               and (is_defeated(str(creature.get('status') or '')) or left_by_resolution(creature))):
             # #1470: a person on the hostile side pays like a monster (owner
             # ruling on #1403), a yield or flight as a defeat (#466), from
-            # the challengeRating on their own sheet; never guessed.
+            # their own sheet, with a prepared award basis for a generated boss.
             sheet = _hostile_person_sheet(creature, encounter, path_manager)
             if sheet is None:
                 continue
             cr = sheet.get('challengeRating')
+            basis = _boss_person_award(encounter, creature)
             try:
                 xp = get_xp_for_cr(cr) if cr is not None else 0
             except (TypeError, ValueError, ZeroDivisionError):
                 xp = 0
+            if basis is not None and (not xp or type(cr) not in (str, int, float)):
+                cr, xp = basis
             if not xp:
                 print(f"XP: {creature['name']} has no usable challengeRating ({cr!r}); no XP")
                 continue

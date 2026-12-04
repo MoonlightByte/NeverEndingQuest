@@ -61,8 +61,13 @@ def _identity(module_folder):
 
 def boss_encounter_markers(module, root="."):
     """Read the local opt-in or borrow only that field from the matching install."""
+    return boss_encounter_snapshot(module, root)[:3]
+
+
+def boss_encounter_snapshot(module, root="."):
+    """Read marker authority and any person hint from a single local snapshot."""
     if not isinstance(module, str) or module in ("", ".", "..") or "/" in module or "\\" in module:
-        return None, None, None
+        return None, None, None, None
 
     def valid(declaration):
         return (isinstance(declaration, dict) and declaration.get("module") == module
@@ -72,21 +77,21 @@ def boss_encounter_markers(module, root="."):
     local = _read_declaration(os.path.join(root, "modules", module))
     if isinstance(local, dict) and "bossEncounters" in local:
         if not valid(local):
-            return None, "local", "invalid_declaration"
-        return local["bossEncounters"], "local", None
+            return None, "local", "invalid_declaration", None
+        return local["bossEncounters"], "local", None, local.get("bossPersonCR")
 
     installed_root = install_root()
     if os.path.realpath(root) == os.path.realpath(installed_root):
-        return None, None, None
+        return None, None, None, None
     installed = _read_declaration(os.path.join(installed_root, "modules", module))
     if not isinstance(installed, dict) or "bossEncounters" not in installed:
-        return None, None, None
+        return None, None, None, None
     identity = _declaration_identity(local)
     if (not valid(local) or not valid(installed) or not identity
             or not all(isinstance(value, str) and value for value in identity)
             or identity != _declaration_identity(installed)):
-        return None, "installed", "identity_mismatch"
-    return installed["bossEncounters"], "installed", None
+        return None, "installed", "identity_mismatch", None
+    return installed["bossEncounters"], "installed", None, None
 
 
 def _shipped_files(module_folder):

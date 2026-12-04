@@ -58,6 +58,7 @@ from .validators import (
     validate_side_thread_location_projection,
     validate_story_first_location_result,
 )
+from core.generators.combat_finale import STORY_FIRST_ROSTERS, surviving_choice
 from utils.transient_filesystem import retry_transient_filesystem
 from utils.xp import normalize_authored_cr
 
@@ -228,16 +229,19 @@ def _accepted_value(value, evidence, metrics) -> Dict[str, Any]:
 
 
 def _accepted_areas_value(value: AcceptedAreas) -> Dict[str, Any]:
-    return {
+    payload = {
         "areas": _json_value(value.areas),
         "evidence": [_evidence_value(item) for item in value.evidence],
         "metrics": _json_value(value.metrics),
     }
+    if value.finale_choice is not None:
+        payload["finale_choice"] = _json_value(value.finale_choice)
+    return payload
 
 
 def _accepted_areas_from(value: Mapping[str, Any], module_name: str) -> AcceptedAreas:
     from core.generators.location_generator import canonicalize_build_location_counts
-    if set(value) != {"areas", "evidence", "metrics"}:
+    if set(value) - {"finale_choice"} != {"areas", "evidence", "metrics"}:
         raise ValueError("invalid accepted-areas artifact")
     if not isinstance(value["areas"], list) or not isinstance(value["evidence"], list):
         raise ValueError("invalid accepted-areas artifact shape")
@@ -250,6 +254,7 @@ def _accepted_areas_from(value: Mapping[str, Any], module_name: str) -> Accepted
         areas=tuple(value["areas"]),
         evidence=tuple(_evidence_from(item) for item in value["evidence"]),
         metrics=value["metrics"],
+        finale_choice=value.get("finale_choice"),
     )
 
 
@@ -1059,6 +1064,16 @@ class StoryFirstPipeline:
             *hardened.evidence,
             *creatures.evidence,
         )
+        finale_choice = None
+        choice = _json_value(filled.finale_choice)
+        if isinstance(choice, dict):
+            crescendo = next(beat["id"] for beat in accepted_outline.value["beats"] if beat["isCrescendo"])
+            finale_id = world.beat_locations[crescendo]
+            for area in final_areas.areas:
+                if area["areaId"] == choice.get("areaId"):
+                    finale = next((loc for loc in area["locations"] if loc["locationId"] == finale_id), None)
+                    finale_choice = surviving_choice(choice, area["areaId"], _json_value(finale), STORY_FIRST_ROSTERS)
+                    break
         result = StoryFirstBuildResult(
             outline=accepted_outline.value,
             areas=final_areas.areas,
@@ -1068,6 +1083,7 @@ class StoryFirstPipeline:
             evidence=tuple(evidence),
             entry=entry,
             advisories=tuple(candidate_integrity["advisories"]),
+            finale_choice=finale_choice,
         )
         result_value = {
             "outline": _json_value(result.outline),

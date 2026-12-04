@@ -1073,10 +1073,16 @@ def validate_combat_response(response, encounter_data, user_input, conversation_
         })
         validation_conversation.extend(compressed_context)
     
-    # Add current validation data BEFORE the response to validate
+    # Add current validation data BEFORE the response to validate.
+    model_encounter = encounter_data
+    state = encounter_data.get("combatState")
+    if isinstance(state, dict) and "bossPersonAwardXp" in state:
+        model_encounter = dict(encounter_data, combatState={
+            key: value for key, value in state.items() if key != "bossPersonAwardXp"
+        })
     validation_conversation.extend([
         {"role": "system", "content": "=== CURRENT VALIDATION DATA ==="},
-        {"role": "system", "content": f"Encounter Data:\n{json.dumps(encounter_data, indent=2)}"}
+        {"role": "system", "content": f"Encounter Data:\n{json.dumps(model_encounter, indent=2)}"}
     ])
     
     # Now add the user input and AI response to validate
