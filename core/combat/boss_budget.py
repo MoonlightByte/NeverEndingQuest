@@ -5,6 +5,7 @@
 
 from collections import Counter, defaultdict
 import json
+import os
 
 from core.managers.combat_state import is_hostile, sheet_is_down
 from utils.enhanced_logger import file_only
@@ -38,15 +39,16 @@ def log_record(event, **fields):
     file_only(f"{event} {json.dumps(fields, separators=(',', ':'))}", category="boss_budget")
 
 
-def load_markers(module, location, live, *, root="."):
+def load_markers(module, location, live, *, root=".", report_ignored=True):
     """Return the marked IDs and authored seeds for this exact live place."""
     from utils import roster_conversion, shipped_modules
 
     entries, source, error = shipped_modules.boss_encounter_markers(module, root)
 
     def ignored(reason):
-        log_record("BOSS_MARKER_IGNORED", module=module, locationId=location,
-                   source=source, reason=reason)
+        if report_ignored:
+            log_record("BOSS_MARKER_IGNORED", module=module, locationId=location,
+                       source=source, reason=reason)
 
     if error:
         ignored(error)
@@ -107,12 +109,9 @@ def _binding(slot, creature, live):
     return matches[0] if len(matches) == 1 else None
 
 
-def _fresh_floor(seed, row, creature):
-    hp = creature.get("currentHitPoints")
+def _range_floor(seed, row):
     if (seed is None or row.get("kind") != "creatures" or "count" in row or row.get("tally")
-            or seed.entry.get("person") is True or creature.get("person") is True
-            or creature.get("status") != "alive" or creature.get("conditions")
-            or type(hp) not in (int, float) or not 0 < hp == creature.get("maxHitPoints")):
+            or seed.entry.get("person") is True):
         return None
     if not seed.range:
         return None
@@ -120,6 +119,15 @@ def _fresh_floor(seed, row, creature):
     if low < high and row.get("range") == {"min": low, "max": high}:
         return low
     return None
+
+
+def _fresh_floor(seed, row, creature):
+    hp = creature.get("currentHitPoints")
+    if (creature.get("person") is True or creature.get("status") != "alive"
+            or creature.get("conditions") or type(hp) not in (int, float)
+            or not 0 < hp == creature.get("maxHitPoints")):
+        return None
+    return _range_floor(seed, row)
 
 
 def _scene_roles(scene):
@@ -155,7 +163,6 @@ def _scene_class(participant, roles):
 
 def _removable_slots(hostiles, markers, live, seeds, participants, scene):
     pinned, roles = _scene_roles(scene)
-    remaining = Counter(oid for _, oid, _, _ in hostiles if oid)
     floors = {}
     groups = defaultdict(list)
     for slot, oid, source, xp in hostiles:
@@ -165,16 +172,52 @@ def _removable_slots(hostiles, markers, live, seeds, participants, scene):
         if floor is not None:
             floors[oid] = floor
             signature = _scene_class(participants[slot], roles[slot])
-            groups[(oid, source["sourceRef"], signature)].append((slot, oid, xp))
+            groups[(oid, source["sourceRef"], signature)].append((oid, xp, slot, 1))
 
-    extras = [copy for group in groups.values() for copy in group[1:]]
-    extras.sort(key=lambda row: (-row[2], row[1], -int(row[0].split(":")[1])))
-    removable = []
-    for slot, oid, xp in extras:
-        if remaining[oid] > floors[oid]:
-            remaining[oid] -= 1
-            removable.append((slot, xp))
-    return removable
+    return floors, [copy for group in groups.values() for copy in group[1:]]
+
+
+def _trim_roster(cap, price, counts, floors, extras):
+    """Price the reachable floor and limit a proposal using proven extra copies.
+
+    An extra is (occupant id, XP per copy, real slot or None, copies).
+    A view can supply a run of identical copies without creating scene slots.
+    """
+    def order(extra):
+        oid, xp, slot, _copies = extra
+        return -xp, oid, -int(slot.split(":")[1]) if slot else 0
+
+    floor = None
+    final = price
+    final_counts = counts.copy()
+    removed = []
+    reason = None
+    if cap is None or price is None:
+        result = "unpriced"
+        reason = "fighter_level" if cap is None else "hostile_cr"
+    else:
+        floor = price
+        remaining = counts.copy()
+        for oid, xp, slot, copies in sorted(extras, key=order):
+            available = min(copies, max(0, remaining[oid] - floors[oid]))
+            remaining[oid] -= available
+            floor -= available * xp
+            if final > cap and available:
+                cut = min(available, (final - cap + xp - 1) // xp)
+                final_counts[oid] -= cut
+                final -= cut * xp
+                if slot:
+                    removed.append(slot)
+        if floor > cap:
+            result = "floor_over_budget"
+        elif final < price:
+            result = "trimmed"
+        else:
+            result = "within_budget" if floor < price else "fixed_or_concrete"
+    return dict(capXp=cap, proposedXp=price, floorXp=floor, finalXp=final,
+                floorExcessXp=max(floor - cap, 0) if floor is not None else None,
+                proposedCounts=dict(sorted(counts.items())), finalCounts=dict(sorted(final_counts.items())),
+                removedSlots=removed, result=result, unpricedReason=reason)
 
 
 def decide(parameters, sources, companion_keys, markers, live, seeds):
@@ -204,44 +247,98 @@ def decide(parameters, sources, companion_keys, markers, live, seeds):
     cap = high_budget(levels)
     price = None if any(xp is None for _, _, _, xp in hostiles) else sum(row[3] for row in hostiles)
     counts = Counter(oid or slot for slot, oid, _, _ in hostiles)
-    final_counts = counts.copy()
-    removed = []
-    trimmed_groups = set()
-    floor = None
-    reason = None
-    final = price
-    if cap is None or price is None:
-        result = "unpriced"
-        reason = "fighter_level" if cap is None else "hostile_cr"
-    else:
-        extras = _removable_slots(hostiles, markers, live, seeds, participants, scene)
-        floor = price - sum(xp for _, xp in extras)
-        identities = {slot: oid for slot, oid, _, _ in hostiles}
-        for slot, xp in extras:
-            if final <= cap:
-                break
-            removed.append(slot)
-            final -= xp
-            oid = identities[slot]
-            final_counts[oid] -= 1
-            trimmed_groups.add(oid)
-        if floor > cap:
-            result = "floor_over_budget"
-        elif removed:
-            result = "trimmed"
-        else:
-            result = "within_budget" if extras else "fixed_or_concrete"
-
-    decision = dict(bossOccupantIds=bosses, fighterLevels=levels, tier="high", capXp=cap,
-                    proposedXp=price, floorXp=floor, finalXp=final,
-                    floorExcessXp=max(floor - cap, 0) if floor is not None else None,
-                    proposedCounts=dict(sorted(counts.items())), finalCounts=dict(sorted(final_counts.items())),
-                    removedSlots=removed, result=result, unpricedReason=reason)
+    floors, extras = {}, []
+    if cap is not None and price is not None:
+        floors, extras = _removable_slots(hostiles, markers, live, seeds, participants, scene)
+    decision = dict(bossOccupantIds=bosses, fighterLevels=levels, tier="high",
+                    **_trim_roster(cap, price, counts, floors, extras))
+    removed = set(decision["removedSlots"])
+    trimmed_groups = {oid for slot, oid, _, _ in hostiles if slot in removed}
     # Only a group whose count changed needs its inferred binding fixed before
     # the normal encounter declaration. The rest use the original build path.
     bindings = {slot: oid for slot, oid, source, _ in hostiles
                 if oid in trimmed_groups and slot not in removed and not source["creature"].get("occupantId")}
     return decision, bindings
+
+
+def _read_sheet(path):
+    from utils.file_operations import safe_read_json
+
+    sheet = safe_read_json(path, quiet=True)
+    return sheet if isinstance(sheet, dict) else None
+
+
+def _view_cap(tracker, root):
+    from utils.module_path_manager import character_sheet_path
+
+    players = tracker.get("partyMembers")
+    companions = tracker.get("partyNPCs", [])
+    if not isinstance(players, list) or len(players) != 1 or not isinstance(companions, list):
+        return None
+    levels = []
+    seen = set()
+    for member in players + companions:
+        name = member.get("name") if isinstance(member, dict) else member
+        oid = member.get("occupantId") if isinstance(member, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            return None
+        path = character_sheet_path(name, root=root)
+        identities = {os.path.realpath(path)}
+        if isinstance(oid, str) and oid:
+            identities.add(oid)
+        if not seen.isdisjoint(identities):
+            continue
+        sheet = _read_sheet(path)
+        sheet_name = (sheet or {}).get("name")
+        if not isinstance(sheet_name, str) or character_sheet_path(sheet_name, root=root) != path:
+            return None
+        seen.update(identities)
+        if not sheet_is_down(sheet):
+            levels.append(sheet.get("level"))
+    return high_budget(levels)
+
+
+def view_counts(module, location, live, tracker, *, root="."):
+    """Return changed count values for the full ordinary pre-fight proposal."""
+    from utils.module_path_manager import ModulePathManager
+
+    hostiles = {oid: row for oid, row in live.items() if row.get("attitude") == "hostile"}
+    # A hostile person is priced from its bound sheet only at fight start.
+    if not hostiles or any(row.get("kind") != "creatures" for row in hostiles.values()):
+        return {}
+    markers, seeds, _source = load_markers(module, location, live, root=root, report_ignored=False)
+    if markers.isdisjoint(hostiles):
+        return {}
+    floors = {oid: floor for oid, row in hostiles.items()
+              if oid not in markers and type(floor := _range_floor(seeds.get(oid), row)) is int}
+    if not floors:
+        return {}
+    cap = _view_cap(tracker, root)
+    if cap is None:
+        return {}
+
+    counts = {}
+    price = 0
+    extras = []
+    paths = ModulePathManager(module)
+    for oid, row in hostiles.items():
+        count = row.get("count", (row.get("range") or {}).get("max"))
+        if type(count) is not int or count < 1:
+            return {}
+        key = row.get("type")
+        if not isinstance(key, str) or not key or key != paths.format_filename(key):
+            return {}
+        xp = creature_xp(_read_sheet(os.path.join(root, paths.get_monster_path(key))))
+        if xp is None:
+            return {}
+        counts[oid] = count
+        price += count * xp
+        if oid in floors:
+            extras.append((oid, xp, None, count - floors[oid]))
+
+    final = _trim_roster(cap, price, counts, floors, extras)["finalCounts"]
+    return {oid: low if final[oid] == low else f"{low} to {final[oid]}"
+            for oid, low in floors.items() if final[oid] < counts[oid]}
 
 
 def project(parameters, sources, removed, bindings):
