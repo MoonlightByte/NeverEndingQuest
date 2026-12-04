@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import json
+
+from utils.xp import normalize_authored_cr
 from typing import Any, Dict, List, Mapping, Tuple
 
 import jsonschema
@@ -264,9 +266,11 @@ def _validate_production_creature(
     jsonschema.validate(normalized, mutable_copy(production_schema))
     require_ascii(normalized, "monster")
     require_ascii(guidance, "monster DM guidance")
-    if normalized["name"] != brief["name"] or float(
-        normalized["challengeRating"]
-    ) != float(brief["targetCR"]):
+    normalized["challengeRating"] = normalize_authored_cr(normalized["challengeRating"])
+    if (
+        normalized["name"] != brief["name"]
+        or normalized["challengeRating"] != brief["targetCR"]
+    ):
         raise ValueError("trusted creature identity/CR drift")
     if (
         normalized["hitPoints"] != normalized["maxHitPoints"]

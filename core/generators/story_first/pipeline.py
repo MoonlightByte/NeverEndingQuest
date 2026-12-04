@@ -59,6 +59,7 @@ from .validators import (
     validate_story_first_location_result,
 )
 from utils.transient_filesystem import retry_transient_filesystem
+from utils.xp import normalize_authored_cr
 
 
 PIPELINE_VERSION = 1
@@ -234,11 +235,17 @@ def _accepted_areas_value(value: AcceptedAreas) -> Dict[str, Any]:
     }
 
 
-def _accepted_areas_from(value: Mapping[str, Any]) -> AcceptedAreas:
+def _accepted_areas_from(value: Mapping[str, Any], module_name: str) -> AcceptedAreas:
+    from core.generators.location_generator import canonicalize_build_location_counts
     if set(value) != {"areas", "evidence", "metrics"}:
         raise ValueError("invalid accepted-areas artifact")
     if not isinstance(value["areas"], list) or not isinstance(value["evidence"], list):
         raise ValueError("invalid accepted-areas artifact shape")
+    for area in value["areas"]:
+        if isinstance(area, dict):
+            canonicalize_build_location_counts(
+                area.get("locations"), module_name=module_name, area_id=area.get("areaId")
+            )
     return AcceptedAreas(
         areas=tuple(value["areas"]),
         evidence=tuple(_evidence_from(item) for item in value["evidence"]),
@@ -567,6 +574,11 @@ class StoryFirstPipeline:
             if set(value) != {"value", "evidence", "metrics"}:
                 raise ValueError("invalid outline artifact")
             jsonschema.validate(value["value"], outline_schema())
+            for brief in value["value"]["creatureBriefs"]:
+                rating = brief["targetCR"]
+                # The snap returns the input itself for supported and non-finite values.
+                if normalize_authored_cr(rating) is not rating:
+                    raise ValueError("restored outline CR is not canonical")
             semantic_outline_checks(
                 value["value"],
                 seed.to_prompt_value(),
@@ -713,7 +725,7 @@ class StoryFirstPipeline:
         )
 
         def restore_filled(value):
-            accepted = _accepted_areas_from(value)
+            accepted = _accepted_areas_from(value, accepted_outline.value["moduleTitle"])
             _schema_validate_areas(
                 accepted, self.schemas["location"], self.schemas["locationfile"]
             )
@@ -758,7 +770,7 @@ class StoryFirstPipeline:
         )
 
         def restore_repaired(value):
-            accepted = _accepted_areas_from(value)
+            accepted = _accepted_areas_from(value, accepted_outline.value["moduleTitle"])
             _schema_validate_areas(
                 accepted, self.schemas["location"], self.schemas["locationfile"]
             )
@@ -826,7 +838,7 @@ class StoryFirstPipeline:
         )
 
         def restore_hardened(value):
-            accepted = _accepted_areas_from(value)
+            accepted = _accepted_areas_from(value, accepted_outline.value["moduleTitle"])
             _schema_validate_areas(
                 accepted, self.schemas["location"], self.schemas["locationfile"]
             )
@@ -966,13 +978,18 @@ class StoryFirstPipeline:
             for index, monster in enumerate(accepted.monsters):
                 name = monster["name"]
                 response_value = _json_value(monster)
-                creature_compile._validate_production_creature(
+                normalized, _, _ = creature_compile._validate_production_creature(
                     response_value,
                     briefs[name.casefold()],
                     self.schemas["monster"],
                     accepted.guidance.get(name, ""),
                 )
                 metric = creature_metrics[index]
+                if (
+                    normalized["challengeRating"] != response_value["challengeRating"]
+                    or metric["challengeRating"] != normalized["challengeRating"]
+                ):
+                    raise ValueError("restored creature CR is inconsistent")
                 evidence = accepted.evidence[index]
                 expected_stage = f"creature_compile:{safe_filename(name)}"
                 if evidence.stage != expected_stage or evidence.result != "accepted":
