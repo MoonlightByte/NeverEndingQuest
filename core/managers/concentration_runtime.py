@@ -99,7 +99,7 @@ def clear_record(sheet: Dict[str, Any], group: Optional[str] = None) -> bool:
 
 
 def end_group(group: str, reason: str, *, skip_caster: Optional[str] = None,
-              except_effect_id: Optional[str] = None, nested: bool = False) -> List[str]:
+              except_effect_id: Optional[str] = None, nested: bool = False, apply_now: bool = False) -> List[str]:
     """End every effect of the group on every party sheet (via the outbox) and clear the caster's record.
 
     ``skip_caster`` names a sheet the caller holds in memory and clears itself (its
@@ -110,7 +110,7 @@ def end_group(group: str, reason: str, *, skip_caster: Optional[str] = None,
     deadline (#202 C1). Returns the "<owner>: <name>" labels queued.
     """
     from core.effects.model import effect_identity
-    from core.managers.effects_runtime import _queue_expiration_records
+    from core.managers.effects_runtime import _apply_outbox_records, _queue_expiration_records
     from updates.update_character_info import (
         _get_character_update_lock, read_sheet_waiting, wait_for_sheet_lease,
     )
@@ -141,7 +141,9 @@ def end_group(group: str, reason: str, *, skip_caster: Optional[str] = None,
                 if isinstance(current, dict) and clear_record(current, group):
                     safe_write_json(path, current)
     if plans:
-        _queue_expiration_records(plans)
+        notices = _queue_expiration_records(plans)
+        if apply_now:
+            _apply_outbox_records(paths, notices=notices)
     info(f"CONCENTRATION: group {group} ended ({reason}); effects queued to end: {labels or 'none'}",
          category="effects_tracking")
     return labels

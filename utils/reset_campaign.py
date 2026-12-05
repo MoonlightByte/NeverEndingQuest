@@ -278,6 +278,7 @@ def _reset_reconciled_boundary():
         _party_module_transition_lock,
         _recover_campaign_completion_transaction_locked,
     )
+    from core.managers.check_damage import reconcile as reconcile_check_damage
     from utils.module_refresh_lock import module_refresh_lock
     from utils.path_transaction_lock import _wait_to_retry
     from utils.transient_filesystem import is_transient_filesystem_error
@@ -296,6 +297,7 @@ def _reset_reconciled_boundary():
                     "modules/campaign.json", wait_callback=wait_reporter,
                 ):
                     try:
+                        reconcile_check_damage(settle_scored=False, lifecycle_locked=True)
                         _recover_campaign_completion_transaction_locked(
                             "modules/campaign.json", "modules/campaign_summaries",
                             "modules/campaign_archives",

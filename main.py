@@ -5369,6 +5369,10 @@ def _normalize_dm_candidate(primary_response, party_tracker_data):
         print(f"INFO: Auto-corrected NPC names - {npc_normalization_message}")
         response_to_validate = npc_normalized_response
 
+    from core.managers.check_damage import SHAPE_CORRECTION, admitted
+    if not admitted(json.loads(response_to_validate), party_tracker_data):
+        return False, SHAPE_CORRECTION
+
     # Typed encounter structure is a code-owned pre-write invariant. Do not
     # delegate it solely to T065: semantic validation can approve an old action
     # shape, while the stateful builder must never see an incomplete scene.
@@ -6031,6 +6035,8 @@ def validate_ai_response(
             ),
         }]
     review_feedback_context = validation_messages_to_send[-1]["content"] if review_feedback else None
+    from core.managers.check_damage import with_live_receipt
+    validation_messages_to_send = with_live_receipt(validation_messages_to_send, "T065", carrier=check_context)
     validation_messages_to_send = party_helpers.model_context(
         party_helpers.private_history(validation_messages_to_send)
     )
@@ -6085,11 +6091,15 @@ def validate_ai_response(
     while True:
         attempt += 1
         if attempt > _T065_ATTEMPT_LIMIT:
-            warning(
-                f"VALIDATION: T065 gave no usable verdict in {_T065_ATTEMPT_LIMIT} "
-                "attempts; the turn fails forward without change.",
-                category="ai_validation",
-            )
+            from core.managers.check_damage import live_packet
+            if live_packet():
+                warning("The draft was not applied.", category="ai_validation")
+            else:
+                warning(
+                    f"VALIDATION: T065 gave no usable verdict in {_T065_ATTEMPT_LIMIT} "
+                    "attempts; the turn fails forward without change.",
+                    category="ai_validation",
+                )
             return _T065_EXHAUSTED
         try:
             if invocation_claim is not None:
@@ -8265,6 +8275,9 @@ def process_ai_response(
         else:
             display_dm_narration(sanitized_narration)
             narration_shown = bool(str(sanitized_narration or "").strip())
+            if narration_shown:
+                from core.managers.check_damage import acknowledge_publication
+                acknowledge_publication()
 
         actions_processed = False
         
@@ -9351,6 +9364,9 @@ def _get_ai_response_impl(
     messages_to_send = party_helpers.private_history(messages_to_send)
     if not detached_context:
         messages_to_send = party_helpers.model_context(messages_to_send, tell_departures=True)
+
+    from core.managers.check_damage import with_live_receipt
+    messages_to_send = with_live_receipt(messages_to_send, "T067")
 
     # Suppress the fixed-path diagnostics export for the detached welcome; it
     # would race a concurrent player turn. T105 private guidance is redacted
@@ -12073,7 +12089,9 @@ def _main_game_loop(startup_authority, turn_authority):
         # turn's one live scope and before the party stats and the DM note are
         # built, so the note shows the sheets after the rest.
         from core.managers.checks_runtime import settle_pending_rolls
+        from core.managers import check_damage
 
+        check_damage.reconcile()
         roll_settle = settle_pending_rolls(user_input_text, conversation_history)
         if roll_settle.get("providerError") is not None:
             roll_refusal = classify_provider_error(roll_settle["providerError"])
@@ -12277,7 +12295,16 @@ def _main_game_loop(startup_authority, turn_authority):
         # a DM reply lands for this turn, so a stalled or killed turn hands them over again.
         from core.managers.checks_runtime import check_results_note
 
-        dm_note += check_results_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
+        from core.managers.checks_state import damage_for_turn
+
+        check_turn = sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant")
+        check_note = check_results_note(check_turn)
+        dm_note += check_note
+        damage_rows = damage_for_turn(check_turn)
+        if damage_rows:
+            live_turn_scope.check_damage_packet = {
+                "checkNote": check_note.lstrip("\n"), "rows": damage_rows,
+            }
         # #2151: a Stealth pass that still stands where the party is now.
         from core.managers.checks_runtime import standing_stealth_note
 
@@ -12316,6 +12343,8 @@ def _main_game_loop(startup_authority, turn_authority):
         # word-matched SRD block (D-KW-5): the DM already sees every item and
         # spell on the party sheets.
         user_input_with_note = build_enhanced_dm_note(dm_note, user_input_text)
+        if damage_rows:
+            live_turn_scope.check_damage_packet["turnContent"] = user_input_with_note
         
         pre_turn_snapshot = _snapshot_review_history(conversation_history, main_rulebook)
         pre_turn_accepted_history = pre_turn_snapshot["accepted_history"]
@@ -12436,6 +12465,11 @@ def _main_game_loop(startup_authority, turn_authority):
                     # #1981: a connection class ends on the turn's notice;
                     # #2046: so does a declined or unanswered turn.
                     review_failure_message = provider_refusal_line(review_result, "turn")
+                if damage_rows and review_failure_status == "provider_error":
+                    review_failure_message = (
+                        account_refusal_message(review_result.get("category"), review_result.get("provider"), "followup")
+                        or "What already happened in your game is kept. Just continue when you're ready."
+                    )
                 conversation_history[:] = pre_turn_accepted_history
                 main_rulebook = pre_turn_snapshot.get("main_rulebook")
                 if not persist_t067_history_if_current(conversation_history):
@@ -12687,6 +12721,8 @@ def _main_game_loop(startup_authority, turn_authority):
                 if review_failure_status == "travel_content_unavailable":
                     warning("Travel records unavailable; proposed move not applied.",
                             category="module_management")
+                elif damage_rows:
+                    warning("The draft was not applied.", category="ai_validation")
                 elif review_failure_status == "review_exhausted":
                     warning("Review rejection limit reached; no game state was changed.",
                             category="ai_validation")
@@ -12697,6 +12733,8 @@ def _main_game_loop(startup_authority, turn_authority):
                         category="ai_validation",
                     )
                 review_failure_line = review_failure_message or (
+                    "What already happened in your game is kept. Just continue when you're ready."
+                    if damage_rows else
                     "Nothing in your game was changed. The AI provider "
                     "call could not be completed. Try that action again; "
                     "if it keeps happening, Load your last save."
@@ -13529,12 +13567,16 @@ def _review_dm_candidate_body(
             # #2127: the last rejection's category picks the line (a route
             # refusal is travel; a T065 rejection gives its own category).
             last_category = {"route": "travel", "validator": last_verdict_category}.get(retry_stage, retry_stage)
-            warning(
-                "VALIDATION: %d drafts rejected and %d unusable T114 verdicts "
-                "in one review; the turn ends without change (last rejection: %s)."
-                % (rejected_drafts, unusable_guardian_verdicts, last_category),
-                category="ai_validation",
-            )
+            from core.managers.check_damage import live_packet
+            if live_packet():
+                warning("The draft was not applied.", category="ai_validation")
+            else:
+                warning(
+                    "VALIDATION: %d drafts rejected and %d unusable T114 verdicts "
+                    "in one review; the turn ends without change (last rejection: %s)."
+                    % (rejected_drafts, unusable_guardian_verdicts, last_category),
+                    category="ai_validation",
+                )
             return {
                 "status": "review_exhausted",
                 # D-COST-4: the same in-character fail-forward line as T065.

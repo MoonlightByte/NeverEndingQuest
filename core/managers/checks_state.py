@@ -7,21 +7,27 @@ and then cleared. Lives beside effects_state.json; a new game starts empty.
 """
 from copy import deepcopy
 import os
-import threading
 from functools import wraps
 from typing import Any, Dict, List
 
 from utils.encoding_utils import safe_json_load
 from utils.file_operations import safe_write_json
+from utils.state_transaction import ParticipantKind, StateTransactionCoordinator
 
 CHECKS_STATE_PATH = os.path.join("modules", "checks_state.json")
-_lock = threading.RLock()
+
+
+def damage_coordinator():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(CHECKS_STATE_PATH)))
+    return StateTransactionCoordinator(root, journal_root="modules/.check_damage_transactions")
 
 
 def _locked(fn):
     @wraps(fn)
     def run(*args, **kwargs):
-        with _lock:
+        coordinator = damage_coordinator()
+        participant = coordinator.lease_participant(CHECKS_STATE_PATH, ParticipantKind.CHECK_STATE)
+        with coordinator.ordered_leases([participant]):
             return fn(*args, **kwargs)
     return run
 
@@ -121,6 +127,84 @@ def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None) -> b
 
 
 @_locked
+def arm_damage(check_id, record):
+    state = load_checks_state()
+    if record["waits"]:
+        entry = record["entry"]
+        fields = ("characterName", "stat", "dc", "mode")
+        if any(all(waiting.get(key) == entry.get(key) for key in fields)
+               for waiting in state["pending"] if isinstance(waiting, dict)):
+            return False
+        state["pending"].append(entry)
+    state.setdefault("damageChecks", {})[check_id] = record
+    write_checks_state(state)
+    return True
+
+
+@_locked
+def begin_damage_score(check_id, scoring):
+    state = load_checks_state()
+    record = state["damageChecks"][check_id]
+    if record["stage"] == "armed":
+        state["pending"] = [entry for entry in state["pending"] if entry != record["entry"]]
+        record.update(stage="scoring", scoring=scoring)
+        write_checks_state(state)
+    return record
+
+
+@_locked
+def complete_damage_score(check_id, line, draw, stealth=None):
+    state = load_checks_state()
+    record = state["damageChecks"][check_id]
+    if record["stage"] not in ("armed", "scoring"):
+        return
+    state["pending"] = [entry for entry in state["pending"] if entry != record["entry"]]
+    _add_stealth(state, stealth)
+    recorded = {"stage": "scored" if draw else "closed"}
+    if draw:
+        recorded.update(line=line, draw=draw)
+    elif line:
+        state["results"].append(line)
+    record.update(recorded)
+    write_checks_state(state)
+
+
+@_locked
+def cancel_damage(check_id):
+    state = load_checks_state()
+    record = state["damageChecks"][check_id]
+    state["results"].append(record["line"])
+    record["stage"] = "closed"
+    write_checks_state(state)
+
+
+@_locked
+def finish_damage_cleanup(check_id):
+    state = load_checks_state()
+    state["damageChecks"][check_id].pop("cleanup", None)
+    write_checks_state(state)
+
+
+@_locked
+def acknowledge_damage(packet):
+    if not packet or not packet["rows"]:
+        return
+    state = load_checks_state()
+    for row in packet["rows"]:
+        record = state.get("damageChecks", {}).get(row["checkId"])
+        if record and record["stage"] == "applied":
+            record["delivered"] = True
+    write_checks_state(state)
+
+
+def damage_for_turn(turn_marker):
+    delivered = load_checks_state().get("delivered")
+    if not isinstance(delivered, dict) or delivered.get("turn") != turn_marker:
+        return []
+    return delivered.get("damageRows") or []
+
+
+@_locked
 def consume_results(turn_marker: Any = None) -> List[str]:
     """The result lines for the DM turn starting now; cleared once that turn is known to have landed.
 
@@ -135,15 +219,28 @@ def consume_results(turn_marker: Any = None) -> List[str]:
     again: List[str] = []
     again_stealth: List[Dict[str, Any]] = []
     if isinstance(delivered, dict) and delivered.get("turn") == turn_marker and turn_marker is not None:
-        again = [line for line in delivered.get("lines") or [] if isinstance(line, str)]
+        owned = set(delivered.get("damagePositions") or [])
+        again = [line for index, line in enumerate(delivered.get("lines") or [], 1)
+                 if isinstance(line, str) and index not in owned]
         again_stealth = [s for s in delivered.get("stealth") or [] if isinstance(s, dict)]
     lines = again + list(state["results"])
+    positions, damage_rows = [], []
+    for key, record in state.get("damageChecks", {}).items():
+        if record["stage"] not in ("scored", "applied") or record.get("delivered"):
+            continue
+        lines.append(record["line"])
+        positions.append(len(lines))
+        if record["stage"] == "applied" and not record.get("cleanup"):
+            damage_rows.append({"checkId": key, "result": len(lines), "effect": record["effect"]})
     # #2127 B8: the typed Stealth results ride with their lines for this one turn.
     stealth = again_stealth + [s for s in state.get("stealthResults") or [] if isinstance(s, dict)]
     if lines or delivered is not None or "stealthResults" in state:
         state["results"] = []
         state.pop("stealthResults", None)
         state["delivered"] = {"turn": turn_marker, "lines": lines} if lines else None
+        if positions:
+            state["delivered"]["damagePositions"] = positions
+            state["delivered"]["damageRows"] = damage_rows
         if lines and stealth:
             state["delivered"]["stealth"] = stealth
         write_checks_state(state)
@@ -363,6 +460,11 @@ def close_pending_checks() -> List[Dict[str, Any]]:
     if not closed:
         return []
     state["pending"] = []
+    records = state.get("damageChecks", {})
+    for entry in closed:
+        record = records.get(entry.get("damageCheckId")) if isinstance(entry, dict) else None
+        if record and record["stage"] == "armed":
+            record["stage"] = "closed"
     write_checks_state(state)
     return [entry for entry in closed if isinstance(entry, dict)]
 

@@ -1197,7 +1197,10 @@ class SaveGameManager:
                 # derive the save directory and metadata from the fresh party
                 # projection inside the same serialized snapshot boundary.
                 self._initialize_module_context()
+                from core.managers.check_damage import reconcile as reconcile_check_damage
                 from utils.module_refresh_lock import module_refresh_lock
+
+                reconcile_check_damage(lifecycle_locked=True)
 
                 with _active_combat_snapshot_lease(
                     timeout_seconds=None,
@@ -1583,6 +1586,8 @@ class SaveGameManager:
                             # Until preparation finishes, failure cannot certify
                             # that the original clean boundary still exists.
                             boundary_clean = False
+                            from core.managers.check_damage import reconcile as reconcile_check_damage
+                            reconcile_check_damage(settle_scored=False, lifecycle_locked=True)
                             self._restore_io(
                                 _recover_campaign_completion_transaction_locked,
                                 "modules/campaign.json", "modules/campaign_summaries",

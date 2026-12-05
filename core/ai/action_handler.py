@@ -7260,7 +7260,17 @@ Please use a valid location that exists in the current area ({current_area_id}) 
         try:
             from core.managers.checks_runtime import stage_roll_check
 
-            outcome = stage_roll_check(parameters)
+            index = action_context.get("current_index") if isinstance(action_context, dict) else None
+            accepted_id = getattr(invocation_claim, "logical_invocation_id", None)
+            check_id = (_engine_request_id(invocation_claim, action_context, "check")
+                        if accepted_id and type(index) is int else None)
+            if "failureDamage" in parameters:
+                origin = (party_tracker_data.get("worldConditions") or {}).get("currentLocationId")
+                expected_place = (party_tracker_data.get("module"), origin)
+                outcome = stage_roll_check(parameters, check_id=check_id, claim=invocation_claim,
+                                           expected_place=expected_place)
+            else:
+                outcome = stage_roll_check(parameters)
         except ReadOnlySaveStop:
             raise
         except Exception as exc:

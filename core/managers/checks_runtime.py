@@ -55,8 +55,11 @@ def current_place() -> Optional[tuple]:
     return module, location_id
 
 
-def stage_roll_check(parameters: Dict[str, Any]) -> Dict[str, Any]:
+def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, expected_place=None) -> Dict[str, Any]:
     """Validate a rollCheck action and either resolve it now or hold it for the player's answer."""
+    if "failureDamage" in parameters:
+        from core.managers import check_damage
+        return check_damage.stage(parameters, check_id, claim, expected_place)
     name = parameters.get("characterName")
     if not isinstance(name, str) or not name.strip():
         return {"error": "rollCheck requires characterName."}
@@ -173,6 +176,11 @@ def _hit_die_roll(entry: Dict[str, Any]) -> Dict[str, Any]:
             "dice": [{"count": entry.get("count"), "sides": entry.get("die")}], "eachDie": entry.get("count") != 1}
 
 
+def public_check(entry):
+    fields = ("characterName", "stat", "dc", "mode", "netMode", "sources", "faces", "reason", "dice")
+    return {key: entry[key] for key in fields if key in entry}
+
+
 def read_player_line(read: Callable[[str], str], prompt: str) -> str:
     """The free-command read (#1118 item 4). While a check heads the queue its panel is published for this
     read and cleared once the read returns or raises; the line read is the answer (the settle takes it).
@@ -183,13 +191,15 @@ def read_player_line(read: Callable[[str], str], prompt: str) -> str:
     from core.managers.status_manager import status_ready
     from web.shared_state import has_player_output_sink
 
+    from core.managers import check_damage
+    check_damage.reconcile()
     pending = checks_state.pending_checks()
     rest = None if pending else checks_state.pending_rest()
     roll_prompt.mark_free_read(True)
     try:
         try:
             if pending:
-                roll_prompt.publish({**pending[0], "label": checks.label(pending[0]["stat"])})
+                roll_prompt.publish({**public_check(pending[0]), "label": checks.label(pending[0]["stat"])})
             elif rest:
                 roll_prompt.open_line(_hit_die_roll(rest))
         finally:
@@ -254,6 +264,10 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
                 result["readerUnavailable"] = True
                 return result
             if kind == "decline":
+                if "damageCheckId" in entry:
+                    from core.managers import check_damage
+                    result["settled"] = check_damage.settle(entry, declined=True)
+                    return result
                 result["settled"] = checks_state.complete_pending(
                     entry, f"{name} {label}: not resolved (the player chose not to roll)")
                 return result
@@ -271,6 +285,10 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
                 return result
         scope = get_live_turn_scope()
         if scope is not None and scope.is_superseded():
+            return result
+        if "damageCheckId" in entry:
+            from core.managers import check_damage
+            result["settled"] = check_damage.settle(entry, faces=answer)
             return result
         try:
             _resolved, _role, _path, sheet = _resolve_character(name)

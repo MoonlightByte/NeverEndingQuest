@@ -153,13 +153,14 @@ class CheckResult:
 
 def resolve(sheet: Dict[str, Any], stat: str, *, dc: Optional[int] = None, mode: Optional[str] = None,
             faces: Optional[List[int]] = None, binary: Optional[str] = None,
-            added: Optional[List[Tuple[str, List[int]]]] = None) -> CheckResult:
+            added: Optional[List[Tuple[str, List[int]]]] = None,
+            dice_seed: Optional[Tuple[int, int]] = None) -> CheckResult:
     """One `check` action on the sheet's world. Faces are the player's; None lets the world roll.
     ``added`` gives the faces of added dice as [(Condition type, faces)]; a die
     without them is drawn by the world after the d20 (#889)."""
     from core.nql import apply, genesis
 
-    world = genesis.build_world([sheet], "check", dice_seed=fresh_seed())
+    world = genesis.build_world([sheet], "check", dice_seed=dice_seed if dice_seed is not None else fresh_seed())
     cid = genesis.character_id(sheet)
     name = str(sheet.get("name", cid))
     parts = [f"check {_q(cid)} stat {_q(stat)} die {DIE}"]

@@ -1,0 +1,346 @@
+"""Private, once-only settlement of damage on an accepted outside-combat check."""
+
+import json
+import os
+import random
+from secrets import randbits
+from contextlib import contextmanager, nullcontext
+from uuid import uuid4
+
+from core.effects.model import DAMAGE_TYPES
+from core.managers import checks_state
+from core.nql import attacks, checks, genesis
+from utils.enhanced_logger import warning
+from utils.state_transaction import JournalPhase, ParticipantKind, TransactionError
+
+SHAPE_CORRECTION = "Use supported failureDamage dice and type, or omit it when inapplicable."
+
+
+def valid_shape(parameters):
+    damage = parameters["failureDamage"]
+    stat = checks.stat_id(parameters.get("stat"))
+    dc = parameters.get("dc")
+    return (
+        isinstance(damage, dict)
+        and {"count", "sides"} <= damage.keys() <= {"count", "sides", "damageType"}
+        and type(damage["count"]) is int and 1 <= damage["count"] <= attacks.MAX_DICE
+        and type(damage["sides"]) is int and 2 <= damage["sides"] <= attacks.MAX_SIDES
+        and ("damageType" not in damage
+             or isinstance(damage["damageType"], str) and damage["damageType"] in DAMAGE_TYPES)
+        and stat not in (None, "initiative") and type(dc) is int and dc > 0
+        and parameters.get("mode") in (None, "normal", *checks.MODES)
+        and parameters.get("roller") in (None, "player", "engine")
+    )
+
+
+def target(name, party=None):
+    """Bind only a named member of the authoritative party to its exact sheet."""
+    from updates.update_character_info import fuzzy_match_character_name, get_character_path
+    from utils.encoding_utils import safe_json_load
+
+    if not isinstance(name, str) or not name.strip():
+        return None
+    if party is None:
+        party = safe_json_load("party_tracker.json")
+    if not isinstance(party, dict):
+        return None
+    member = fuzzy_match_character_name(name, party)
+    if not member:
+        return None
+    path = get_character_path(member, None)
+    try:
+        sheet = checks_state.damage_coordinator().read_snapshot(path).value
+    except (OSError, ValueError):
+        return None
+    if not isinstance(sheet, dict) or type(sheet.get("hitPoints")) is not int:
+        return None
+    char_id = genesis.character_id(sheet)
+    if char_id != genesis.character_id({"name": member}):
+        return None
+    companions = party.get("partyNPCs") or []
+    occupant_id = next((npc.get("occupantId") for npc in companions
+                        if isinstance(npc, dict) and npc.get("name") == member), None)
+    binding = {"name": member, "characterId": char_id,
+               "path": os.path.relpath(os.path.realpath(path)), "occupantId": occupant_id}
+    return binding, "player" if member in (party.get("partyMembers") or []) else "npc", sheet
+
+
+def admitted(candidate, party):
+    for action in candidate["actions"]:
+        if not isinstance(action, dict) or action.get("action") != "rollCheck":
+            continue
+        params = action.get("parameters")
+        if isinstance(params, dict) and "failureDamage" in params:
+            if not valid_shape(params) or not target(params.get("characterName"), party):
+                return False
+    return True
+
+
+def _recover_journals():
+    if not os.path.isdir(checks_state.damage_coordinator().active_root):
+        return
+    drained = checks_state.damage_coordinator().recover_all()
+    if any(result.phase is JournalPhase.RECOVERY_REQUIRED for result in drained):
+        raise OSError("Check damage has an unresolved state transaction")
+
+
+@contextmanager
+def boundary(claim=None):
+    """Share the Save/Load/Reset fence. No provider work runs inside it."""
+    from core.combat.invocation import require_current_invocation
+    from core.managers.campaign_manager import _party_module_transition_lock
+    from utils.capture.live_provider_call import _check_live_authority, get_live_turn_scope
+
+    scope = get_live_turn_scope()
+    with _party_module_transition_lock():
+        _check_live_authority(scope)
+        if claim is not None:
+            require_current_invocation(claim)
+        _recover_journals()
+        yield
+
+
+def stage(parameters, check_id, claim, expected_place=None):
+    from core.managers import checks_runtime as runtime
+
+    if not check_id or not valid_shape(parameters):
+        return {"error": SHAPE_CORRECTION}
+    with boundary(claim):
+        existing = checks_state.load_checks_state().get("damageChecks", {}).get(check_id)
+        if existing:
+            if existing["stage"] == "scoring" or (existing["stage"] == "armed" and not existing["waits"]):
+                return _score(check_id)
+            if existing["stage"] == "scored":
+                _apply(check_id)
+            return {}
+        actor = target(parameters.get("characterName"))
+        place = runtime.current_place()
+        if not actor or not place or (expected_place is not None and place != expected_place):
+            return {"error": SHAPE_CORRECTION}
+        binding, role, sheet = actor
+        dc, stat = parameters["dc"], parameters["stat"]
+        mode = parameters.get("mode")
+        mode = mode if mode in checks.MODES else None
+        net = checks.net_mode(sheet, stat, mode)
+        waits = parameters.get("roller") != "engine" and role == "player" and net.mode != "fail"
+        entry = {"characterName": binding["name"], "stat": stat, "dc": dc, "mode": mode,
+                 "netMode": net.mode, "sources": net.sources, "faces": checks.faces_needed(net.mode),
+                 "reason": str(parameters.get("reason") or "").strip(), "damageCheckId": check_id}
+        if net.dice:
+            entry["dice"] = [{key: die[key] for key in ("name", "count", "sides")} for die in net.dice]
+        record = {"stage": "armed", "waits": waits, "actor": binding, "place": list(place),
+                  "entry": entry, "stakes": parameters["failureDamage"]}
+        if not checks_state.arm_damage(check_id, record):
+            line = (f"{binding['name']} {checks.label(stat)}: not resolved "
+                    "(already waiting for the player's roll; not staged again)")
+            checks_state.add_result(line)
+            return {"resolved": line}
+        return {"pending": runtime.public_check(entry)} if waits else _score(check_id)
+
+
+def _still_here(record):
+    from core.managers.checks_runtime import current_place
+    from core.managers.combat_state import live_encounter_id
+    from utils.encoding_utils import safe_json_load
+
+    party = safe_json_load("party_tracker.json")
+    if tuple(record["place"]) != current_place() or live_encounter_id(party, strict=True):
+        return None
+    actor = target(record["actor"]["name"], party)
+    return actor if actor and actor[0] == record["actor"] else None
+
+
+def settle(entry, faces=None, *, declined=False):
+    """Recheck the queued occurrence after the roll-answer reader returned."""
+    from core.managers import checks_runtime as runtime
+
+    check_id = entry["damageCheckId"]
+    with boundary():
+        state = checks_state.load_checks_state()
+        if not state["pending"] or state["pending"][0] != entry:
+            return False
+        record = state.get("damageChecks", {}).get(check_id)
+        if not record or record["stage"] != "armed":
+            return False
+        if declined:
+            line = f"{entry['characterName']} {checks.label(entry['stat'])}: not resolved (the player chose not to roll)"
+            checks_state.complete_damage_score(check_id, line, None)
+            return True
+        outcome = _score(check_id, faces)
+        if outcome.get("card"):
+            runtime._show_check_receipt(outcome["card"])
+        return True
+
+
+def _score(check_id, faces=None):
+    from core.managers.checks_runtime import _stealth_record
+
+    record = checks_state.load_checks_state()["damageChecks"][check_id]
+    entry = record["entry"]
+    actor = _still_here(record)
+    if not actor:
+        checks_state.complete_damage_score(check_id, None, None)
+        return {}
+    binding, role, sheet = actor
+    if record["stage"] == "armed":
+        record = checks_state.begin_damage_score(check_id, {
+            "faces": faces, "checkSeed": list(checks.fresh_seed()), "damageSeed": randbits(128),
+            "concentrationSeed": list(checks.fresh_seed()),
+            "sheetDigest": checks_state.damage_coordinator().snapshot(sheet).digest,
+        })
+    inputs = record["scoring"]
+    if checks_state.damage_coordinator().snapshot(sheet).digest != inputs["sheetDigest"]:
+        checks_state.complete_damage_score(check_id, None, None)
+        return {}
+    stat = entry["stat"]
+    scored = checks.resolve(sheet, stat, dc=entry["dc"], mode=entry["mode"],
+                            faces=inputs["faces"] or None, dice_seed=tuple(inputs["checkSeed"]))
+    card = checks.describe(scored)
+    line = card + (f" [{entry['reason']}]" if entry["reason"] else "")
+    stealth = _stealth_record(binding["name"], stat, scored) if role == "player" else None
+    damage = None
+    if scored.ok and scored.success is False:
+        stakes = record["stakes"]
+        rng = random.Random(inputs["damageSeed"])
+        drawn = [rng.randint(1, stakes["sides"]) for _ in range(stakes["count"])]
+        damage = {"faces": drawn, "concentrationSeed": inputs["concentrationSeed"],
+                  "sheetDigest": inputs["sheetDigest"]}
+    checks_state.complete_damage_score(check_id, line, damage, stealth=stealth)
+    if damage:
+        _apply(check_id)
+    return {"resolved": line, "card": card if scored.ok else None}
+
+
+def _apply(check_id):
+    from core.effects.effective import effective_sheet
+    from core.managers.concentration_runtime import clear_record
+    from core.nql import resources, stats
+
+    coordinator = checks_state.damage_coordinator()
+    before = coordinator.read_snapshot(checks_state.CHECKS_STATE_PATH)
+    state = before.value
+    record = state["damageChecks"][check_id]
+    actor = _still_here(record)
+    path = record["actor"]["path"]
+    sheet_before = coordinator.read_snapshot(path)
+    if not actor or sheet_before.digest != record["draw"]["sheetDigest"]:
+        checks_state.cancel_damage(check_id)
+        return
+    sheet = sheet_before.value
+    maximum = effective_sheet(sheet).get("maxHitPoints")
+    outcome = resources.run(
+        sheet, {"hp": -sum(record["draw"]["faces"])},
+        kind=record["stakes"].get("damageType"), max_hp=maximum if type(maximum) is int else None,
+        request_id=check_id, concentration_seed=tuple(record["draw"]["concentrationSeed"]),
+    )
+    if not outcome.ok:
+        warning("CHECK: damage settlement postponed", category="character_updates")
+        return
+    updated = outcome.sheet
+    focus = stats.concentration_of(updated)
+    if focus and outcome.concentration_ended:
+        clear_record(updated, focus["group"])
+        record["cleanup"] = {"group": focus["group"], "reason": outcome.concentration_ended}
+    if updated["hitPoints"] <= 0 < sheet["hitPoints"]:
+        effect = "unconscious"
+    elif (updated["hitPoints"] < sheet["hitPoints"]
+          or (updated.get("temporaryHitPoints") or 0) < (sheet.get("temporaryHitPoints") or 0)):
+        effect = "hurt"
+    else:
+        effect = "unhurt"
+    record.update(stage="applied", effect=effect, treated=outcome.treated,
+                  hpLoss=sheet["hitPoints"] - updated["hitPoints"],
+                  tempHpLoss=(sheet.get("temporaryHitPoints") or 0) - (updated.get("temporaryHitPoints") or 0),
+                  unconscious=updated.get("status") == "unconscious")
+    state["results"].extend(outcome.concentration_lines)
+    participants = [coordinator.participant(
+        checks_state.CHECKS_STATE_PATH, ParticipantKind.CHECK_STATE, before, coordinator.snapshot(state))]
+    if updated != sheet:
+        participants.append(coordinator.participant(
+            path, ParticipantKind.CHARACTER, sheet_before, coordinator.snapshot(updated)))
+    # A prepared rollback restores the frozen scored draw. A new journal key
+    # may try it again without replaying an already-aborted transaction.
+    plan = coordinator.build_plan(transaction_key="check-" + uuid4().hex, operation="check_damage",
+                                  participants=participants)
+    try:
+        coordinator.execute(plan)
+    except (OSError, TransactionError):
+        _recover_journals()
+        warning("CHECK: damage settlement interrupted", category="character_updates")
+    _cleanup(check_id)
+
+
+def _cleanup(check_id):
+    from core.managers.concentration_runtime import end_group
+
+    record = checks_state.load_checks_state()["damageChecks"][check_id]
+    if record.get("cleanup"):
+        intent = record["cleanup"]
+        end_group(intent["group"], {"minimum": "knocked unconscious"}.get(intent["reason"], intent["reason"]),
+                  skip_caster=record["actor"]["name"], apply_now=True)
+        checks_state.finish_damage_cleanup(check_id)
+
+
+def reconcile(*, settle_scored=True, lifecycle_locked=False):
+    """Recover first, then finish any durable scoring and effects work."""
+    if not os.path.isdir(checks_state.damage_coordinator().active_root) and not (
+            checks_state.load_checks_state().get("damageChecks")):
+        return
+    if lifecycle_locked:
+        _recover_journals()
+    with (nullcontext() if lifecycle_locked else boundary()):
+        for key, record in checks_state.load_checks_state().get("damageChecks", {}).items():
+            if record["stage"] == "applied" and record.get("cleanup"):
+                _cleanup(key)
+            elif settle_scored and record["stage"] == "scored":
+                _apply(key)
+            elif settle_scored and (record["stage"] == "scoring" or
+                                    record["stage"] == "armed" and not record["waits"]):
+                _score(key)
+
+
+def live_packet():
+    from utils.capture.live_provider_call import get_live_turn_scope
+    return getattr(get_live_turn_scope(), "check_damage_packet", None)
+
+
+def with_live_receipt(messages, task, carrier=None):
+    from utils.capture.live_provider_call import get_live_turn_scope
+
+    scope = get_live_turn_scope()
+    packet = getattr(scope, "check_damage_packet", None)
+    if not packet:
+        return messages
+    if task == "T067":
+        carrier = packet.get("turnContent")
+    revised = with_receipt(messages, packet, carrier=carrier) if carrier else messages
+    packet[task] = revised is not messages
+    return revised
+
+
+def acknowledge_publication():
+    packet = live_packet()
+    if packet and packet.get("T067") and packet.get("T065"):
+        checks_state.acknowledge_damage(packet)
+
+
+def with_receipt(messages, packet, *, carrier=None):
+    """Keep this private addition paired to the canonical CHECK RESULTS text."""
+    if not packet or not packet["rows"]:
+        return messages
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        content = message.get("content")
+        if not isinstance(content, str) or packet["checkNote"] not in content:
+            continue
+        if carrier is not None and content.strip() != carrier.strip():
+            continue
+        receipt = [{"result": row["result"], "effect": row["effect"]} for row in packet["rows"]]
+        block = "CHECK DAMAGE (CHECK RESULTS index, starting at 1):\n" + json.dumps(
+            receipt, ensure_ascii=True, separators=(",", ":"))
+        revised = list(messages)
+        revised[index] = dict(message, content=content.replace(
+            packet["checkNote"], packet["checkNote"] + block + "\n", 1))
+        return revised
+    warning("CHECK: paired results unavailable in request", category="character_updates")
+    return messages
