@@ -3773,14 +3773,19 @@ def _resume_cross_module_root(operation_id, *, publish=True, publication=None):
         if not transition_history or not hm.same_message(transition_history[-1], marker):
             transition_history.append(marker)
         from core.managers.campaign_manager import CampaignManager
+        from core.managers.check_damage import RecoveryBusy
 
-        original, updated = CampaignManager().publish_party_module_transition(
-            source["module"],
-            target["module"],
-            handoff["parameters"],
-            transition_history,
-            handoff["completion_id"],
-        )
+        try:
+            original, updated = CampaignManager().publish_party_module_transition(
+                source["module"],
+                target["module"],
+                handoff["parameters"],
+                transition_history,
+                handoff["completion_id"],
+            )
+        except RecoveryBusy:
+            return {"status": "blocked"}
+
         pending["party_tracker_data"] = original
         save_conversation_history(
             transition_history, strict=True, allow_compression=False
@@ -7900,8 +7905,10 @@ def process_ai_response(
                 )
             accepted_history = list(conversation_history)
             accepted_history.append({"role": "assistant", "content": response})
-            from core.managers.check_damage import publication_receipt_ids
+            from core.managers.check_damage import publication_receipt_ids, reconcile_before_input
 
+            if not reconcile_before_input():
+                return {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}
             try:
                 checkpoint = action_handler.stage_cross_module_root_checkpoint(
                     first_action,
@@ -8456,6 +8463,12 @@ def process_ai_response(
             if _is_restore_request(result):
                 return result
             status = result.get("status") if isinstance(result, dict) else None
+            if (status == "continue" and action.get("action") == "rollCheck"
+                    and "hazardId" in (action.get("parameters") or {})):
+                from core.managers.check_damage import reconcile_before_input
+
+                if not reconcile_before_input(lifecycle_locked=True):
+                    return {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}
             if isinstance(result, dict):
                 removed_helpers.extend((result.get("response_data") or {}).get("removed_helpers", ()))
             if (party_helpers.tagged(party_tracker_data.get("partyNPCs"))
@@ -10522,7 +10535,11 @@ class _CompanionAdvancementBoundary:
             return False  # an accepted turn or a roll settlement still owns the game
 
         started = False
+        from core.managers.check_damage import reconcile_before_input
+
         with _between_turns_authority() as scope:
+            if not reconcile_before_input():
+                return False
             party = _companion_advancement_party(scope)
             if party is None:
                 return False
@@ -11416,7 +11433,9 @@ def _main_game_loop(startup_authority, turn_authority):
         # saved. Close that gap before combat resumption, return narration, or any
         # new provider request. Recovery is deterministic and never moves twice.
         try:
-            pending_transition_recovery = _finish_pending_travel_before_input(recovery_scope)
+            pending_transition_recovery = (
+                _finish_pending_travel_before_input(recovery_scope) if reconcile_before_input() else {}
+            )
             travel_arrival_published = bool(pending_transition_recovery.get("published_here"))
             travel_was_recovered = travel_arrival_published or pending_transition_recovery.get("status") in {"completed", "recovered"}
             if pending_transition_recovery.get("terminal_action") == "exit":
@@ -11745,8 +11764,8 @@ def _main_game_loop(startup_authority, turn_authority):
         if stopped_path is not None:
             _show_read_only_save_stop(stopped_path)
             return
-        reconcile_before_input()
-        if _travel_recovery_pending():
+        ready_for_progress = reconcile_before_input()
+        if ready_for_progress and _travel_recovery_pending():
             with _travel_recovery_authority() as recovery_scope:
                 recovered = _finish_pending_travel_before_input(recovery_scope)
                 if recovered.get("terminal_action") == "exit":
@@ -11970,7 +11989,7 @@ def _main_game_loop(startup_authority, turn_authority):
         )
         # #2072 a1: a web line the handler already checked and accepted.
         read_accepted = play_allowance.take_read_note()
-        reconcile_before_input()
+        ready_for_progress = reconcile_before_input()
 
         # Skip processing if input is empty or only whitespace, unless a roll
         # waits: then a blank line lets the game roll (#1118 items 3 and 4).
@@ -12021,7 +12040,8 @@ def _main_game_loop(startup_authority, turn_authority):
         service_build_due(conversation_history, turn_start=True)
         # A queued line can settle welcome before the idle poll sees handback.
         # Keep that accepted line for dispatch after the deferred pass.
-        companion_advancement.run(conversation_history)
+        if ready_for_progress:
+            companion_advancement.run(conversation_history)
 
         party_tracker_data = load_json_file("party_tracker.json")
 
@@ -12130,7 +12150,12 @@ def _main_game_loop(startup_authority, turn_authority):
         # built, so the note shows the sheets after the rest.
         from core.managers.checks_runtime import settle_pending_rolls
 
-        roll_settle = settle_pending_rolls(user_input_text, conversation_history)
+        from core.managers.check_damage import settlement_pending
+
+        roll_settle = (settle_pending_rolls(user_input_text, conversation_history)
+                       if ready_for_progress else {})
+        if ready_for_progress and (roll_settle.get("settled") or settlement_pending()):
+            ready_for_progress = reconcile_before_input()
         if roll_settle.get("providerError") is not None:
             roll_refusal = classify_provider_error(roll_settle["providerError"])
             decision = provider_failure_policy(roll_refusal, 1, False)
@@ -12162,7 +12187,7 @@ def _main_game_loop(startup_authority, turn_authority):
         if (isinstance(latest_party, dict) and (party_helpers.tagged(latest_party.get("partyNPCs"))
                 or party_helpers.tagged(party_tracker_data.get("partyNPCs")))):
             party_tracker_data = latest_party
-        helper_close_first = bool(party_helpers.tagged(party_tracker_data.get("partyNPCs")))
+        helper_close_first = ready_for_progress and bool(party_helpers.tagged(party_tracker_data.get("partyNPCs")))
         if helper_close_first:
             quest_record.apply_typed_completions(party_tracker_data.get("module", "").replace(" ", "_"))
             party_helpers.release(party_tracker_data)
@@ -12205,7 +12230,7 @@ def _main_game_loop(startup_authority, turn_authority):
             current_plot_manager = ModulePathManager(current_module_for_plot)
             # #1733: a typed plot condition met since the last turn closes here,
             # so this turn's note and quest log already show it.
-            if not helper_close_first:
+            if ready_for_progress and not helper_close_first:
                 quest_record.apply_typed_completions(current_module_for_plot)
             plot_data_for_note = quest_record.module_plot(current_module_for_plot)
             debug(f"FILE_OP: Plot file path: {current_plot_manager.get_plot_path()}", category="module_management")
@@ -12336,46 +12361,47 @@ def _main_game_loop(startup_authority, turn_authority):
         from core.managers.checks_state import damage_for_turn
 
         check_turn = sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant")
-        check_note = check_results_note(check_turn)
+        check_note = check_results_note(check_turn, outcome_only=not ready_for_progress)
         dm_note += check_note
-        damage_rows = damage_for_turn(check_turn)
+        damage_rows = damage_for_turn(check_turn) if ready_for_progress else []
         if damage_rows:
             live_turn_scope.check_damage_packet = {
                 "checkNote": check_note.lstrip("\n"), "rows": damage_rows,
             }
-        # #2151: a Stealth pass that still stands where the party is now.
-        from core.managers.checks_runtime import standing_stealth_note
+        if ready_for_progress:
+            # #2151: a Stealth pass that still stands where the party is now.
+            from core.managers.checks_runtime import standing_stealth_note
 
-        dm_note += standing_stealth_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
-        # #1472: an open Hit Die offer after a short rest, every turn while it is open; the DM decides.
-        from core.managers.checks_runtime import rest_offers_note
+            dm_note += standing_stealth_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
+            # #1472: an open Hit Die offer after a short rest, every turn while it is open; the DM decides.
+            from core.managers.checks_runtime import rest_offers_note
 
-        dm_note += rest_offers_note()
-        # #2127 L1r: the engine's advancement offer, on a quiet turn only; the DM describes it.
-        from core.managers import checks_runtime as _checks_runtime
-        from core.managers.checks_runtime import levelup_offer_note
+            dm_note += rest_offers_note()
+            # #2127 L1r: the engine's advancement offer, on a quiet turn only; the DM describes it.
+            from core.managers import checks_runtime as _checks_runtime
+            from core.managers.checks_runtime import levelup_offer_note
 
-        dm_note += levelup_offer_note(
-            party_tracker_data,
-            sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"),
-            quiet=not (
-                check_continuation
-                or roll_settle.get("settled")
-                or _checks_runtime.LAST_NOTE
-                or _checks_runtime.checks_state.pending_checks()
-                or _checks_runtime.checks_state.pending_rest() is not None
-                or should_inject_creation_prompt
-                or (party_tracker_data.get("worldConditions") or {}).get("activeCombatEncounter")
-            ),
-        )
-        # #1118 items 3 and 4: a roll still waiting, with this turn's settle note.
-        from core.managers.checks_runtime import pending_roll_note
+            dm_note += levelup_offer_note(
+                party_tracker_data,
+                sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"),
+                quiet=not (
+                    check_continuation
+                    or roll_settle.get("settled")
+                    or _checks_runtime.LAST_NOTE
+                    or _checks_runtime.checks_state.pending_checks()
+                    or _checks_runtime.checks_state.pending_rest() is not None
+                    or should_inject_creation_prompt
+                    or (party_tracker_data.get("worldConditions") or {}).get("activeCombatEncounter")
+                ),
+            )
+            # #1118 items 3 and 4: a roll still waiting, with this turn's settle note.
+            from core.managers.checks_runtime import pending_roll_note
 
-        dm_note += pending_roll_note(roll_settle)
-        # #1122: a quest update the engine refused during the last travel, once; the DM decides.
-        from core.managers.checks_runtime import quest_notes_note
+            dm_note += pending_roll_note(roll_settle)
+            # #1122: a quest update the engine refused during the last travel, once; the DM decides.
+            from core.managers.checks_runtime import quest_notes_note
 
-        dm_note += quest_notes_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
+            dm_note += quest_notes_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
 
         # The player's own words, never annotated with guessed items or a
         # word-matched SRD block (D-KW-5): the DM already sees every item and
@@ -12455,6 +12481,7 @@ def _main_game_loop(startup_authority, turn_authority):
         validation_prefix_length = len(conversation_history)
 
         valid_response_received = False
+        check_only_published = False
         invocation_superseded = not initial_history_persisted
         review_failure_message = None
         review_failure_status = None
@@ -12515,7 +12542,30 @@ def _main_game_loop(startup_authority, turn_authority):
                 break
             ai_response_content = review_result["candidate"]
             approved_transition_plan = review_result["approved_transition_plan"]
-            reviewed_actions = json.loads(ai_response_content).get("actions", [])
+            reviewed_reply = json.loads(ai_response_content)
+            reviewed_actions = reviewed_reply.get("actions", [])
+            if not ready_for_progress:
+                # A busy journal may still own the sheet and check ledger.
+                # Publish a reviewed check-only narration without dispatching
+                # actions, spending offers or acknowledging a damage receipt.
+                if reviewed_actions:
+                    review_failure_status = "review_exhausted"
+                    review_failure_message = _dm_fail_forward_line()
+                    conversation_history[:] = pre_turn_accepted_history
+                    main_rulebook = pre_turn_snapshot.get("main_rulebook")
+                    if not persist_t067_history_if_current(conversation_history):
+                        invocation_superseded = True
+                    break
+                conversation_history, ai_response_content = _finalize_main_response_validation(
+                    conversation_history, validation_prefix_length, ai_response_content,
+                )
+                if not persist_t067_history_if_current(conversation_history):
+                    invocation_superseded = True
+                    break
+                require_current_invocation(t067_claim)
+                display_dm_narration(sanitize_text(reviewed_reply.get("narration", "")))
+                check_only_published = True
+                break
             travel_candidate = approved_transition_plan is not None or (
                 bool(reviewed_actions)
                 and reviewed_actions[0].get("action") == "updatePartyTracker"
@@ -12749,6 +12799,14 @@ def _main_game_loop(startup_authority, turn_authority):
         if invocation_superseded:
             turn_authority.close()
             raise InvocationSupersededError("The player turn was superseded")
+
+        if check_only_published:
+            from utils.capture.live_provider_call import finish_live_turn_scope
+
+            finish_live_turn_scope(live_turn_scope)
+            turn_authority.close()
+            status_ready()
+            continue
 
         if not valid_response_received:
             from utils.capture.live_provider_call import finish_live_turn_scope

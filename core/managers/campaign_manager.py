@@ -2315,6 +2315,10 @@ class CampaignManager:
             from core.managers.combat_state import live_encounter_id
             if live_encounter_id(persisted):
                 raise OSError("cross-module travel while a fight is live")
+            from core.managers.check_damage import RecoveryBusy, reconcile_before_input
+
+            if not reconcile_before_input(lifecycle_locked=True):
+                raise RecoveryBusy("Check damage recovery lease is busy")
             original = copy.deepcopy(persisted)
             self.stage_module_completion_intent(
                 module_name,

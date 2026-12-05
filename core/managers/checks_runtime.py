@@ -59,7 +59,10 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
     """Validate a rollCheck action and either resolve it now or hold it for the player's answer."""
     if "hazardId" in parameters:
         from core.managers import check_damage
-        return check_damage.stage(parameters, check_id, claim, expected_place)
+        try:
+            return check_damage.stage(parameters, check_id, claim, expected_place)
+        except check_damage.RecoveryBusy:
+            return {"error": "The check could not be staged safely."}
     name = parameters.get("characterName")
     if not isinstance(name, str) or not name.strip():
         return {"error": "rollCheck requires characterName."}
@@ -192,9 +195,9 @@ def read_player_line(read: Callable[[str], str], prompt: str) -> str:
     from web.shared_state import has_player_output_sink
 
     from core.managers import check_damage
-    check_damage.reconcile_before_input()
-    pending = checks_state.pending_checks()
-    rest = None if pending else checks_state.pending_rest()
+    ready = check_damage.reconcile_before_input()
+    pending = checks_state.pending_checks() if ready else []
+    rest = checks_state.pending_rest() if ready and not pending else None
     roll_prompt.mark_free_read(True)
     try:
         try:
@@ -308,6 +311,8 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
         if scored.ok:
             _show_check_receipt(checks.describe(scored))
         info(f"CHECK: {result_line}", category="character_updates")
+        return result
+    except check_damage.RecoveryBusy:
         return result
     except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop, check_damage.RecoveryBlocked):
         raise
@@ -566,12 +571,16 @@ def standing_stealth_note(turn_marker=None) -> str:
             "createEncounter gives a monster surprised itself.")
 
 
-def check_results_note(turn_marker=None) -> str:
+def check_results_note(turn_marker=None, *, outcome_only=False) -> str:
     """turn_marker: the count of DM replies in the history (the turn this note is for); see checks_state.consume_results."""
     global LAST_NOTE
     # #2151: once per turn, a standing Stealth pass scored at a place the party has left is dropped.
-    sweep_standing_stealth()
-    lines = checks_state.consume_results(turn_marker)
+    if outcome_only:
+        _clear_check_context()
+        lines = checks_state.preview_results(turn_marker)
+    else:
+        sweep_standing_stealth()
+        lines = checks_state.consume_results(turn_marker)
     if not lines:
         LAST_NOTE = ""
         return ""
@@ -744,6 +753,15 @@ def _levelup_offer_validation() -> str:
             f"to ask, in the scene, whether {name} wants to advance now. A candidate that does so in story terms is "
             "valid on that account; it needs no game words beyond advancement. A candidate that sends levelUp in "
             "this same reply is invalid, because the player has not yet answered.")
+
+
+def _clear_check_context():
+    global LAST_REST_OFFERS, LAST_QUEST_NOTES, LAST_QUEST_CLOSES, LAST_LEVELUP_OFFER, STANDING_STEALTH
+    LAST_REST_OFFERS = []
+    LAST_QUEST_NOTES = []
+    LAST_QUEST_CLOSES = []
+    LAST_LEVELUP_OFFER = None
+    STANDING_STEALTH = ""
 
 
 def validation_context() -> str:

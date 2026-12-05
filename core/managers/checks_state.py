@@ -170,11 +170,11 @@ def complete_damage_score(check_id, line, draw, stealth=None):
 
 
 @_locked
-def cancel_damage(check_id):
+def cancel_damage(check_id, reason):
     state = load_checks_state()
     record = state["damageChecks"][check_id]
     state["results"].append(record["line"])
-    record["stage"] = "closed"
+    record.update(stage="closed", dropReason=reason)
     write_checks_state(state)
 
 
@@ -210,6 +210,27 @@ def damage_for_turn(turn_marker):
     return delivered.get("damageRows") or []
 
 
+def _undelivered_damage(state):
+    return ((key, record) for key, record in state.get("damageChecks", {}).items()
+            if record["stage"] in ("scored", "applied") and not record.get("delivered"))
+
+
+def _result_lines(state, turn_marker):
+    delivered = state.get("delivered")
+    again = []
+    if isinstance(delivered, dict) and turn_marker is not None and delivered.get("turn") == turn_marker:
+        owned = set(delivered.get("damagePositions") or [])
+        again = [line for index, line in enumerate(delivered.get("lines") or [], 1)
+                 if isinstance(line, str) and index not in owned]
+    return again + state["results"]
+
+
+def preview_results(turn_marker: Any = None) -> List[str]:
+    """Only check lines, without acknowledging or writing a journal participant."""
+    state = load_checks_state()
+    return _result_lines(state, turn_marker) + [record["line"] for _, record in _undelivered_damage(state)]
+
+
 @_locked
 def consume_results(turn_marker: Any = None) -> List[str]:
     """The result lines for the DM turn starting now; cleared once that turn is known to have landed.
@@ -222,18 +243,12 @@ def consume_results(turn_marker: Any = None) -> List[str]:
     """
     state = load_checks_state()
     delivered = state.get("delivered")
-    again: List[str] = []
     again_stealth: List[Dict[str, Any]] = []
     if isinstance(delivered, dict) and delivered.get("turn") == turn_marker and turn_marker is not None:
-        owned = set(delivered.get("damagePositions") or [])
-        again = [line for index, line in enumerate(delivered.get("lines") or [], 1)
-                 if isinstance(line, str) and index not in owned]
         again_stealth = [s for s in delivered.get("stealth") or [] if isinstance(s, dict)]
-    lines = again + list(state["results"])
+    lines = _result_lines(state, turn_marker)
     positions, damage_rows = [], []
-    for key, record in state.get("damageChecks", {}).items():
-        if record["stage"] not in ("scored", "applied") or record.get("delivered"):
-            continue
+    for key, record in _undelivered_damage(state):
         lines.append(record["line"])
         positions.append(len(lines))
         if record["stage"] == "applied" and not record.get("cleanup"):

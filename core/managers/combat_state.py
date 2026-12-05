@@ -1022,6 +1022,10 @@ def activate_encounter(expected_tracker_value, encounter_id, history_marker):
         # exact value actually compared while authority remains continuously held.
         activation["expectedTrackerEncounterId"] = current or None
         if current != encounter_id:
+            from core.managers.check_damage import reconcile_before_input
+
+            if not reconcile_before_input(lifecycle_locked=True):
+                raise CombatStateConflict("Could not conditionally activate encounter")
             if not safe_write_json(history_path, history_marker):
                 raise CombatStateConflict("Could not persist combat history before activation")
             world["activeCombatEncounter"] = encounter_id

@@ -15,6 +15,7 @@ from utils.state_transaction import (
 )
 from utils.transient_filesystem import ReadOnlySaveStop, is_transient_filesystem_error
 
+LEASE_TIMEOUT = 0.15
 SHAPE_CORRECTION = "Use a matching local hazardId, or omit it for an unrelated check."
 
 
@@ -25,7 +26,7 @@ def _hazard(parameters, place):
     return check_hazards.resolve(parameters, place)
 
 
-def target(name, party=None):
+def target(name, party=None, *, settling=False):
     """Bind only a named member of the authoritative party to its exact sheet."""
     from updates.update_character_info import fuzzy_match_character_name, get_character_path
     from utils.encoding_utils import safe_json_load
@@ -42,7 +43,11 @@ def target(name, party=None):
     path = get_character_path(member, None)
     try:
         sheet = checks_state.damage_coordinator().read_snapshot(path).value
-    except (OSError, ValueError):
+    except OSError as exc:
+        if settling and is_transient_filesystem_error(exc):
+            raise RecoveryBusy("Check damage participant is busy") from exc
+        return None
+    except ValueError:
         return None
     if not isinstance(sheet, dict) or type(sheet.get("hitPoints")) is not int:
         return None
@@ -159,7 +164,7 @@ def stage(parameters, check_id, claim, expected_place=None):
 
     if not check_id:
         return {"error": SHAPE_CORRECTION}
-    with boundary(claim):
+    with boundary(claim, recovery_timeout=LEASE_TIMEOUT):
         existing = checks_state.load_checks_state().get("damageChecks", {}).get(check_id)
         if existing:
             if existing["stage"] == "scoring" or (existing["stage"] == "armed" and not existing["waits"]):
@@ -196,14 +201,18 @@ def stage(parameters, check_id, claim, expected_place=None):
 
 
 def _still_here(record):
-    from core.managers.checks_runtime import current_place
     from core.managers.combat_state import live_encounter_id
     from utils.encoding_utils import safe_json_load
 
-    party = safe_json_load("party_tracker.json")
-    if tuple(record["place"]) != current_place() or live_encounter_id(party, strict=True):
-        return None
-    actor = target(record["actor"]["name"], party)
+    try:
+        party = safe_json_load("party_tracker.json")
+        if tuple(record["place"]) != check_hazards.place_of(party) or live_encounter_id(party, strict=True):
+            return None
+        actor = target(record["actor"]["name"], party, settling=True)
+    except OSError as exc:
+        if is_transient_filesystem_error(exc):
+            raise RecoveryBusy("Check damage participant is busy") from exc
+        raise
     return actor if actor and actor[0] == record["actor"] else None
 
 
@@ -212,7 +221,7 @@ def settle(entry, faces=None, *, declined=False):
     from core.managers import checks_runtime as runtime
 
     check_id = entry["damageCheckId"]
-    with boundary():
+    with boundary(recovery_timeout=LEASE_TIMEOUT):
         state = checks_state.load_checks_state()
         if not state["pending"] or state["pending"][0] != entry:
             return False
@@ -264,7 +273,10 @@ def _score(check_id, faces=None):
                   "sheetDigest": inputs["sheetDigest"]}
     checks_state.complete_damage_score(check_id, line, damage, stealth=stealth)
     if damage:
-        _apply(check_id)
+        try:
+            _apply(check_id)
+        except RecoveryBusy:
+            pass
     return {"resolved": line, "card": card if scored.ok else None}
 
 
@@ -279,9 +291,17 @@ def _apply(check_id):
     record = state["damageChecks"][check_id]
     actor = _still_here(record)
     path = record["actor"]["path"]
-    sheet_before = coordinator.read_snapshot(path)
-    if not actor or sheet_before.digest != record["draw"]["sheetDigest"]:
-        checks_state.cancel_damage(check_id)
+    if not actor:
+        checks_state.cancel_damage(check_id, "actor_or_place_changed")
+        return
+    try:
+        sheet_before = coordinator.read_snapshot(path)
+    except OSError as exc:
+        if is_transient_filesystem_error(exc):
+            raise RecoveryBusy("Check damage participant is busy") from exc
+        raise
+    if sheet_before.digest != record["draw"]["sheetDigest"]:
+        checks_state.cancel_damage(check_id, "sheet_preimage_changed")
         return
     sheet = sheet_before.value
     maximum = effective_sheet(sheet).get("maxHitPoints")
@@ -318,16 +338,27 @@ def _apply(check_id):
             path, ParticipantKind.CHARACTER, sheet_before, coordinator.snapshot(updated)))
     # A prepared rollback restores the frozen scored draw. A new journal key
     # may try it again without replaying an already-aborted transaction.
-    plan = coordinator.build_plan(transaction_key="check-" + uuid4().hex, operation="check_damage",
-                                  participants=participants)
-    try:
-        coordinator.execute(plan)
-    except ReadOnlySaveStop:
-        raise
-    except (OSError, TransactionError):
-        _recover_journals()
-        warning("CHECK: damage settlement interrupted", category="character_updates")
-    _cleanup(check_id)
+    for _attempt in range(2):
+        plan = coordinator.build_plan(transaction_key="check-" + uuid4().hex, operation="check_damage",
+                                      participants=participants)
+        try:
+            coordinator.execute(plan, timeout_seconds=LEASE_TIMEOUT)
+        except ReadOnlySaveStop:
+            raise
+        except TransactionBusyError:
+            # No write starts without both participant leases. The scored
+            # draw is durable and the check itself can still be reported.
+            break
+        except (OSError, TransactionError):
+            try:
+                _recover_journals(LEASE_TIMEOUT)
+            except RecoveryBusy:
+                break
+            if checks_state.load_checks_state()["damageChecks"][check_id]["stage"] == "scored":
+                continue
+        _cleanup(check_id)
+        return
+    warning("CHECK: damage settlement postponed", category="character_updates")
 
 
 def _cleanup(check_id):
@@ -358,20 +389,29 @@ def reconcile(*, settle_scored=True, lifecycle_locked=False, recovery_timeout=No
             elif settle_scored and (record["stage"] == "scoring" or
                                     record["stage"] == "armed" and not record["waits"]):
                 _score(key)
+        _recover_journals(recovery_timeout)
 
 
-def reconcile_before_input():
-    """Give a temporarily busy recovery lease time to release before pausing."""
+def settlement_pending():
+    return any(record["stage"] in ("scoring", "scored")
+               or record["stage"] == "armed" and not record["waits"]
+               for record in checks_state.load_checks_state().get("damageChecks", {}).values())
+
+
+def reconcile_before_input(*, lifecycle_locked=False):
+    """Retry briefly in session. An exhausted busy lease stays recoverable."""
     from utils.capture.live_provider_call import _interruptible_wait, get_live_turn_scope
 
     for attempt in range(3):
         try:
-            reconcile(recovery_timeout=0.15)
-            return
+            reconcile(lifecycle_locked=lifecycle_locked, recovery_timeout=LEASE_TIMEOUT)
+            if not settlement_pending():
+                return True
         except RecoveryBusy:
-            if attempt == 2:
-                raise
+            pass
+        if attempt < 2:
             _interruptible_wait(0.1, get_live_turn_scope(), "Checking the campaign record...")
+    return False
 
 
 def live_packet():
