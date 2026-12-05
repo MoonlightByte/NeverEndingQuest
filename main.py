@@ -7712,10 +7712,13 @@ def process_ai_response(
     from core.nql import event_xp
 
     event_approval = (review_context or {}).get("event_xp_approval")
-    event_refusal = event_xp.problem(actions, event_approval.origin if event_approval is not None else None)
+    event_origin = event_approval.origin if event_approval is not None else None
+    if event_origin is None and any(event_xp.derived_method(action) for action in actions):
+        event_origin = event_xp.freeze(party_tracker_data)
+    event_refusal = event_xp.problem(actions, event_origin)
     if event_refusal:
         return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
-    has_settlement = any(event_xp.is_settlement(action) for action in actions)
+    has_settlement = any(event_xp.is_settlement(action, event_origin) for action in actions)
     first_action = actions[0] if actions and isinstance(actions[0], dict) else {}
     first_parameters = first_action.get("parameters", {})
     if not isinstance(first_parameters, dict):
@@ -8287,7 +8290,7 @@ def process_ai_response(
             from utils.transient_filesystem import raise_if_save_stopped
 
             event_candidate = response
-            remaining_settlements = sum(event_xp.is_settlement(action) for action in actions)
+            remaining_settlements = sum(event_xp.is_settlement(action, event_origin) for action in actions)
 
             def settlement_authority():
                 raise_if_save_stopped()
@@ -8431,7 +8434,7 @@ def process_ai_response(
         for action_index, action in enumerate(actions):
             if encounter_payments and action_index in encounter_payments["staged"]:
                 continue
-            if event_xp.is_settlement(action):
+            if event_xp.is_settlement(action, event_origin):
                 try:
                     event_xp.commit(event_candidate, action, event_approval, current=settlement_authority)
                     settlement_authority()
@@ -12994,7 +12997,7 @@ def _review_fresh_membership_candidate(
 ):
     """Apply the shared owner to fresh internal proposals, never receipt replay."""
     from core.npc.party_guardian import membership_proposals
-    from core.nql.event_xp import problem
+    from core.nql import event_xp
     from utils.capture.live_provider_call import get_live_provider_scope
 
     if turn_roster is None:
@@ -13005,8 +13008,12 @@ def _review_fresh_membership_candidate(
         # #2065: a build request on a hosted world goes through the review,
         # which removes it before any check (never the unreviewed bypass).
         normalized, record = False, None
-    if normalized and problem(json.loads(record["candidate"]).get("actions", []), None):
-        require_full_review = True
+    if normalized and not require_full_review:
+        actions = json.loads(record["candidate"]).get("actions", [])
+        origin = event_xp.freeze(party) if any(event_xp.derived_method(action) for action in actions) else None
+        require_full_review = bool(event_xp.problem(actions, None)) or any(
+            event_xp.is_settlement(action, origin) for action in actions
+        )
     if not require_full_review and normalized and not membership_proposals(
         record["candidate"], party, turn_roster=turn_roster,
     ):
@@ -13426,7 +13433,7 @@ _SHEET_NEUTRAL_ACTIONS = frozenset((
 ))
 
 
-def _transfer_refusal(actions, party, last_attempt):
+def _transfer_refusal(actions, party, last_attempt, event_origin=None):
     """#360: the engine's reason a draft's transferItem would be refused, before
     anything is shown, or None. The sheets and the engine are consulted only
     for a transferItem no earlier action of the reply could change a sheet
@@ -13445,7 +13452,7 @@ def _transfer_refusal(actions, party, last_attempt):
             continue
         kind = action.get("action")
         if kind != action_handler.ACTION_TRANSFER_ITEM:
-            if kind not in _SHEET_NEUTRAL_ACTIONS or is_settlement(action):
+            if kind not in _SHEET_NEUTRAL_ACTIONS or is_settlement(action, event_origin):
                 sheets = False
             continue
         parameters = action.get("parameters")
@@ -13818,6 +13825,8 @@ def _review_dm_candidate_body(
                 response_data = json.loads(ai_response_content)
 
                 actions = response_data.get("actions", [])
+                if event_origin is None and any(event_xp.derived_method(action) for action in actions):
+                    event_origin = event_xp.freeze(party)
                 event_refusal = event_xp.problem(actions, event_origin)
                 if event_refusal:
                     if event_origin is None:
@@ -13898,7 +13907,7 @@ def _review_dm_candidate_body(
                 # so it is never shown and then contradicted.
                 transfer_refusal = (
                     _transfer_refusal(
-                        actions, party, rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1)
+                        actions, party, rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1, event_origin)
                     if transition_check_passed else None
                 )
                 if transfer_refusal:
@@ -14532,7 +14541,7 @@ def _review_dm_candidate_body(
                 "approved_transition_plan": approved_transition_plan,
                 "review_feedback": copy.deepcopy(review_feedback),
             }
-            if any(event_xp.is_settlement(action) for action in validated_actions):
+            if any(event_xp.is_settlement(action, event_origin) for action in validated_actions):
                 if not (isinstance(validation_result, tuple)
                         and validation_result[:2] == (True, ai_response_content)):
                     return {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}

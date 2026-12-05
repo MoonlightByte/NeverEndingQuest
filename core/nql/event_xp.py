@@ -25,6 +25,7 @@ OUTCOMES = {
     "submission": ("surrendered",),
     "takedown": ("defeated", "died"),
 }
+DERIVED_METHODS = {"surrendered": "submission", "defeated": "takedown", "died": "takedown"}
 INCOMPATIBLE = frozenset((
     "transitionLocation", "moveToLocation", "createEncounter", "createNewModule",
     "updatePartyNPCs", "moveOccupant", "returnOccupant", "setOccupantAttitude",
@@ -364,28 +365,55 @@ def freeze(tracker, root="."):
         return Origin(module, place, (), ())
 
 
-def is_settlement(action):
-    return (isinstance(action, dict) and action.get("action") == "resolveOccupant"
-            and isinstance(action.get("parameters"), dict)
-            and "resolutionMethod" in action["parameters"])
+def _resolution(params):
+    oid, outcome = params.get("occupantId"), params.get("outcome")
+    if "resolutionMethod" not in params:
+        # Match the occupant engine's normalization of the two typed fields.
+        oid = oid.strip() if isinstance(oid, str) else oid
+        outcome = outcome.strip().lower() if isinstance(outcome, str) else outcome
+    return oid, outcome
+
+
+def derived_method(action):
+    if not isinstance(action, dict) or action.get("action") != "resolveOccupant":
+        return None
+    params = action.get("parameters")
+    if not isinstance(params, dict) or "resolutionMethod" in params:
+        return None
+    _, outcome = _resolution(params)
+    return DERIVED_METHODS.get(outcome) if isinstance(outcome, str) else None
+
+
+def is_settlement(action, origin=None):
+    if not isinstance(action, dict) or action.get("action") != "resolveOccupant":
+        return False
+    params = action.get("parameters")
+    if not isinstance(params, dict):
+        return False
+    return "resolutionMethod" in params or (
+        origin is not None and derived_method(action) is not None
+        and any(oid == _resolution(params)[0] for oid, _ in origin.eligible)
+    )
 
 
 def problem(actions, origin):
     actions = [action for action in actions if isinstance(action, dict)]
     if any(action.get("action") == "awardExperience" for action in actions):
         return REFUSE_AWARD
-    selected = [action["parameters"] for action in actions if is_settlement(action)]
+    selected = [action for action in actions if is_settlement(action, origin)]
     if not selected:
         return None
     allowed = dict(origin.eligible) if origin is not None else {}
     if any(action.get("action") in INCOMPATIBLE for action in actions):
         return INVALID
     targets = set()
-    for params in selected:
-        oid, method = params.get("occupantId"), params.get("resolutionMethod")
+    for action in selected:
+        params = action["parameters"]
+        oid, outcome = _resolution(params)
+        method = params.get("resolutionMethod", derived_method(action))
         count = params.get("count")
         if (not isinstance(oid, str) or oid not in allowed or oid in targets
-                or not isinstance(method, str) or params.get("outcome") not in OUTCOMES.get(method, ())
+                or not isinstance(method, str) or outcome not in OUTCOMES.get(method, ())
                 or ("count" in params and (type(count) is not int or count != 1))):
             return INVALID
         if occupants.dm_action_line("resolveOccupant", params, origin.module)[1]:
@@ -393,10 +421,11 @@ def problem(actions, origin):
         targets.add(oid)
     for action in actions:
         params = action.get("parameters")
-        if (action.get("action") == "resolveOccupant" and not is_settlement(action)
-                and isinstance(params, dict) and isinstance(params.get("occupantId"), str)
-                and params["occupantId"] in targets):
-            return INVALID
+        if (action.get("action") == "resolveOccupant" and not is_settlement(action, origin)
+                and isinstance(params, dict)):
+            oid, _ = _resolution(params)
+            if isinstance(oid, str) and oid in targets:
+                return INVALID
     return None
 
 
@@ -443,7 +472,7 @@ def commit(candidate, action, approval, *, current, root="."):
     if approval is None or approval.candidate != candidate:
         raise SettlementChanged("Candidate has no event XP approval")
     actions = json.loads(candidate).get("actions", [])
-    if not is_settlement(action) or action not in actions or problem(actions, approval.origin):
+    if not is_settlement(action, approval.origin) or action not in actions or problem(actions, approval.origin):
         raise SettlementChanged("Action has no event XP approval")
     with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
         current()
@@ -460,7 +489,7 @@ def commit(candidate, action, approval, *, current, root="."):
                 approval.origin.module, approval.origin.place, approval.origin.members):
             raise SettlementChanged("Event origin or party changed")
         params = action["parameters"]
-        oid, outcome = params["occupantId"], params["outcome"]
+        oid, outcome = _resolution(params)
         price = dict(origin.eligible).get(oid)
         if price is None or price != dict(approval.origin.eligible)[oid]:
             raise SettlementChanged("Event target changed")
@@ -483,7 +512,11 @@ def commit(candidate, action, approval, *, current, root="."):
         if (row.get("count") != 0 or row.get("location") != origin.place or len(tally) != 1
                 or tally[0].get("outcome") != outcome or tally[0].get("count") != 1):
             raise SettlementChanged("Engine did not settle the exact target")
-        ledger["subjects"][oid] = {"source": "settlement", "xp": price}
+        ledger["subjects"][oid] = {
+            "source": "settlement", "xp": price,
+            "method": params.get("resolutionMethod", derived_method(action)),
+            "methodSource": "given" if "resolutionMethod" in params else "derived",
+        }
         parts = [
             _participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after),
             _participant(coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger),
