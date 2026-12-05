@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Companion join and leave checks now use less context on OpenAI and Local/Custom (#2208).
 ## [1.2.17] - 2026-12-04
 
 - Adventures made by the module creator can now mark their final fight for the same boss balancing, and a generated boss without a rating still gives XP (#2223).
