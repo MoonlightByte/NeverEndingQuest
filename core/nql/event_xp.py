@@ -3,6 +3,7 @@ import collections
 import glob
 import json
 import os
+from pathlib import Path
 import uuid
 from dataclasses import dataclass
 from functools import cached_property
@@ -22,6 +23,9 @@ LEDGER_PATH = "modules/event_xp.json"
 INVALID = "Use an eligible occupant ID and matching resolutionMethod."
 STALE = "The event changed. Use its current state."
 REFUSE_AWARD = "Remove awardExperience. The engine awards XP."
+PUZZLE_ID = "Use a listed local puzzle ID."
+PUZZLE_LINK = "Settle the linked occupant before recording the solve."
+PUZZLE_CR = {"minor": 0.5, "standard": 1, "major": 2, "milestone": 4}
 _EPOCH_UNAVAILABLE = object()
 OUTCOMES = {
     "parley": ("departed", "surrendered"),
@@ -82,10 +86,31 @@ class _EventTransactions(StateTransactionCoordinator):
                 raise TransactionBlockedError("XP subject has an unresolved receipt")
 
     def _write_order(self, plan):
+        if plan.operation == "puzzle-xp":
+            # The solved record is published last; an unpaid interruption leaves it open.
+            return sorted(super()._write_order(plan), key=lambda item: (
+                item[1].canonical_path == self.ledger_path, item[1].kind is ParticipantKind.ENCOUNTER,
+            ))
         # Record the claim first and the terminal outcome after the sheets.
         return sorted(super()._write_order(plan), key=lambda item: (
             item[1].canonical_path != self.ledger_path, item[1].kind is ParticipantKind.ENCOUNTER,
         ))
+
+
+@dataclass(frozen=True)
+class Puzzle:
+    puzzle_id: str
+    label: str
+    solved: bool
+    price: int
+    linked_id: str = ""
+    resolution: str = ""
+
+    def context(self):
+        result = {"puzzleId": self.puzzle_id, "label": self.label, "status": "solved" if self.solved else "open"}
+        if self.linked_id:
+            result.update(linkedOccupantId=self.linked_id, resolution=self.resolution)
+        return result
 
 
 @dataclass(frozen=True)
@@ -94,14 +119,16 @@ class Origin:
     place: str
     members: tuple
     eligible: tuple
+    puzzles: tuple = ()
+    puzzle_members: tuple = ()
 
     def context(self):
+        context = {}
         if self.eligible:
-            return "EVENT XP\n" + json.dumps(
-                {"eligibleOccupantIds": [oid for oid, _ in self.eligible]},
-                separators=(",", ":"),
-            )
-        return None
+            context["eligibleOccupantIds"] = [oid for oid, _ in self.eligible]
+        if self.puzzles:
+            context["puzzles"] = [puzzle.context() for puzzle in self.puzzles]
+        return "EVENT XP\n" + json.dumps(context, separators=(",", ":")) if context else None
 
 
 @dataclass(frozen=True)
@@ -254,6 +281,29 @@ def discard_locked(root="."):
                 category="xp_tracking")
 
 
+def preserve_legacy_puzzles_locked(source_files, root="."):
+    """A legacy Essential Save can lack the declaration snapshot entirely."""
+    from core.validation.module_hazards import read_puzzles
+
+    try:
+        coordinator = _coordinator(root)
+        tracker = coordinator.read_snapshot(os.path.join(root, "party_tracker.json")).value or {}
+        module, _ = _module_and_place(tracker)
+        relative = os.path.join("modules", module, "module_declaration.json")
+        if not module or relative in source_files:
+            return
+        rows, _ = read_puzzles(Path(root) / "modules" / module, module=module)
+        if not rows:
+            return
+        _, ledger = _ledger(coordinator, root)
+        disabled = set(ledger.get("disabledPuzzleModules", ()))
+        if module not in disabled:
+            ledger["disabledPuzzleModules"] = sorted(disabled | {module})
+            _durable_write_json(coordinator.ledger_path, ledger)
+    except Exception as exc:
+        warning("EVENT XP: legacy puzzle boundary unavailable (%s)" % type(exc).__name__, category="xp_tracking")
+
+
 def _ledger(coordinator, root):
     snapshot = coordinator.read_snapshot(os.path.join(root, LEDGER_PATH))
     data = snapshot.value if snapshot.exists else {"version": 1, "subjects": {}}
@@ -265,7 +315,9 @@ def _ledger(coordinator, root):
             raise ValueError("Invalid event XP subject")
         # Old private wildcard rows load without matching any payable subject.
         if row.get("source") == "abandoned" and row["xp"] == 0 and (
-                oid == "*" or oid.startswith(("occ:", "combat:"))):
+                oid == "*" or oid.startswith(("occ:", "combat:", "puzzle:"))):
+            continue
+        if oid.startswith("puzzle:") and row.get("source") == "puzzle" and row["xp"] >= 0:
             continue
         if not oid.startswith("occ:") or row.get("source") not in ("combat", "settlement") or row["xp"] <= 0:
             raise ValueError("Invalid event XP subject")
@@ -405,7 +457,63 @@ def _previous_combat(root, subjects, rows, place):
     return found
 
 
-def _origin(root, tracker, live, paid):
+def _puzzle_key(module, puzzle_id):
+    return f"puzzle:{module}/{puzzle_id}"
+
+
+def _puzzle_members(tracker, members):
+    from core.nql.party_helpers import tagged
+
+    helpers = {genesis.character_id({"name": row["name"]}) for row in tagged(tracker.get("partyNPCs"))}
+    return tuple((path, cid) for path, cid in members if cid not in helpers)
+
+
+def _puzzles(root, module, place, rows, paid, local_types):
+    from core.validation.module_hazards import read_puzzles
+
+    directory = Path(root) / "modules" / module
+    try:
+        declared, diagnostics = read_puzzles(directory, module=module)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        warning("EVENT XP: puzzles unavailable (%s)" % type(exc).__name__, category="xp_tracking")
+        return ()
+    for diagnostic in diagnostics:
+        warning(diagnostic, category="xp_tracking")
+    puzzle_rows = [row for row in declared if occupants.place_id(module, row["locationId"]) == place]
+    if not puzzle_rows:
+        return ()
+    try:
+        linked = _subjects(root, module) if any("rewardOccupant" in row for row in puzzle_rows) else {}
+        history = _previous_combat(root, linked, rows, place) if linked else set()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        warning("EVENT XP: puzzle links unavailable (%s)" % type(exc).__name__, category="xp_tracking")
+        linked, history = {}, set()
+    puzzles = []
+    for row in puzzle_rows:
+        puzzle_id = row["id"]
+        receipt = paid.get(_puzzle_key(module, puzzle_id), {})
+        solved = receipt.get("source") == "puzzle"
+        reward = row.get("rewardOccupant")
+        if reward is None:
+            price = get_xp_for_cr(PUZZLE_CR[row["xpTier"]]) if not receipt else 0
+            puzzles.append(Puzzle(puzzle_id, row["label"], solved, price))
+            continue
+        oid = f"occ:{module}/{row['locationId']}/{reward['id']}"
+        seed, target = linked.get(oid), rows.get(oid, {})
+        if (seed is None or target.get("location") != place or target.get("kind") != seed.kind
+                or (seed.kind == "creatures" and (target.get("type") != seed.monster_key()
+                                                 or local_types[seed.monster_key()] != 1))):
+            continue
+        price = _price(seed, root)
+        if price <= 0:
+            warning("EVENT XP: unpriced puzzle link %s" % oid, category="xp_tracking")
+            continue
+        puzzles.append(Puzzle(puzzle_id, row["label"], solved,
+                              0 if receipt or oid in paid or oid in history else price, oid, reward["resolution"]))
+    return tuple(puzzles)
+
+
+def _origin(root, tracker, live, paid, disabled_puzzles=()):
     module, place = _module_and_place(tracker)
     if (not module or not live or live.get("format") != "nql-live-state"
             or (tracker.get("worldConditions") or {}).get("activeCombatEncounter")):
@@ -414,13 +522,15 @@ def _origin(root, tracker, live, paid):
     locals_ = {oid: row for oid, row in rows.items()
                if row.get("location") == place and type(row.get("count")) is int
                and row["count"] == 1 and not row.get("tally") and oid not in paid}
-    if not locals_:
-        return Origin(module, place, (), ())
-    subjects = _subjects(root, module)
     local_types = collections.Counter(
         row.get("type") for row in rows.values()
         if row.get("location") == place and row.get("kind") == "creatures"
     )
+    puzzles = () if module in disabled_puzzles else _puzzles(root, module, place, rows, paid, local_types)
+    if not locals_:
+        members = _members(tracker, live, place, root) if puzzles else ()
+        return Origin(module, place, (), (), puzzles, _puzzle_members(tracker, members) if puzzles else ())
+    subjects = _subjects(root, module)
     eligible = {}
     for oid in locals_.keys() & subjects.keys():
         seed, row = subjects[oid], locals_[oid]
@@ -436,8 +546,9 @@ def _origin(root, tracker, live, paid):
     if eligible:
         for oid in _previous_combat(root, subjects, rows, place):
             eligible.pop(oid, None)
-    members = _members(tracker, live, place, root) if eligible else ()
-    return Origin(module, place, members, tuple(sorted(eligible.items())) if members else ())
+    members = _members(tracker, live, place, root) if eligible or puzzles else ()
+    return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
+                  _puzzle_members(tracker, members) if puzzles else ())
 
 
 def freeze(tracker, root="."):
@@ -451,7 +562,7 @@ def freeze(tracker, root="."):
             coordinator = _coordinator(root)
             live = coordinator.read_snapshot(occupants.document_path(root))
             _, ledger = _ledger(coordinator, root)
-            return _origin(root, tracker, live.value, ledger["subjects"])
+            return _origin(root, tracker, live.value, ledger["subjects"], ledger.get("disabledPuzzleModules", ()))
     except (OSError, ValueError, TypeError, KeyError, TransactionError) as exc:
         warning("EVENT XP: origin unavailable (%s)" % exc, category="xp_tracking")
         return Origin(module, place, (), ())
@@ -476,7 +587,13 @@ def derived_method(action):
     return DERIVED_METHODS.get(outcome) if isinstance(outcome, str) else None
 
 
+def is_puzzle(action):
+    return isinstance(action, dict) and action.get("action") == "resolvePuzzle"
+
+
 def is_settlement(action, origin=None):
+    if is_puzzle(action):
+        return True
     if not isinstance(action, dict) or action.get("action") != "resolveOccupant":
         return False
     params = action.get("parameters")
@@ -488,10 +605,61 @@ def is_settlement(action, origin=None):
     )
 
 
+def puzzle_plan(actions, origin):
+    """Return the action positions at which reviewed puzzle settlements run."""
+    selected = [(index, action) for index, action in enumerate(actions) if is_puzzle(action)]
+    if not selected:
+        return None, {}
+    local = {puzzle.puzzle_id: puzzle for puzzle in origin.puzzles} if origin else {}
+    if not local or any(action.get("action") in INCOMPATIBLE for action in actions if isinstance(action, dict)):
+        return PUZZLE_ID, {}
+    plan, used, paired = {}, set(), set()
+    for index, action in selected:
+        params = action.get("parameters")
+        puzzle_id = params.get("puzzleId") if isinstance(params, dict) else None
+        if (not isinstance(puzzle_id, str) or set(params) != {"puzzleId"}
+                or puzzle_id not in local or puzzle_id in used):
+            return PUZZLE_ID, {}
+        used.add(puzzle_id)
+        puzzle = local[puzzle_id]
+        terminal = None
+        if puzzle.linked_id:
+            matches = []
+            for other, proposed in enumerate(actions):
+                if not isinstance(proposed, dict) or proposed.get("action") != "resolveOccupant":
+                    continue
+                occupant_params = proposed.get("parameters")
+                if isinstance(occupant_params, dict) and _resolution(occupant_params)[0] == puzzle.linked_id:
+                    matches.append((other, occupant_params))
+            if puzzle.resolution == "standDown" and matches:
+                return PUZZLE_LINK, {}
+            if puzzle.resolution == "terminal" and (not puzzle.solved or matches):
+                if len(matches) != 1 or matches[0][0] in paired:
+                    return PUZZLE_LINK, {}
+                terminal, occupant_params = matches[0]
+                _, outcome = _resolution(occupant_params)
+                method = occupant_params.get("resolutionMethod")
+                if (outcome not in ("departed", "surrendered", "defeated", "died")
+                        or ("resolutionMethod" in occupant_params and
+                            (not isinstance(method, str) or outcome not in OUTCOMES.get(method, ())))
+                        or ("count" in occupant_params and
+                            (type(occupant_params["count"]) is not int or occupant_params["count"] != 1))
+                        or occupants.dm_action_line("resolveOccupant", occupant_params, origin.module)[1]):
+                    return PUZZLE_LINK, {}
+                paired.add(terminal)
+        plan[index if terminal is None else max(index, terminal)] = (index, terminal)
+    return None, plan
+
+
 def problem(actions, origin):
     actions = [action for action in actions if isinstance(action, dict)]
     if any(action.get("action") == "awardExperience" for action in actions):
         return REFUSE_AWARD
+    objection, puzzles = puzzle_plan(actions, origin)
+    if objection:
+        return objection
+    paired = {index for pair in puzzles.values() for index in pair}
+    actions = [action for index, action in enumerate(actions) if index not in paired]
     selected = [action for action in actions if is_settlement(action, origin)]
     if not selected:
         return None
@@ -525,8 +693,8 @@ def _participant(coordinator, path, kind, before, after):
     return coordinator.participant(path, kind, before, coordinator.snapshot(after))
 
 
-def _sheet_parts(coordinator, paths, amount, request):
-    if amount == 0:
+def _sheet_parts(coordinator, paths, amount, request, *, verify_zero=False):
+    if amount == 0 and not verify_zero:
         return []
     result = []
     for path, expected_cid in paths:
@@ -537,6 +705,8 @@ def _sheet_parts(coordinator, paths, amount, request):
         cid = genesis.character_id(sheet)
         if expected_cid is not None and cid != expected_cid:
             raise SettlementChanged("XP recipient changed")
+        if amount == 0:
+            continue
         applied = experience.award(sheet, amount, request_id=f"{request}:{cid}")
         if not applied.ok or applied.after != applied.before + amount:
             raise SettlementChanged("Engine could not price an XP recipient")
@@ -557,6 +727,29 @@ def _execute(coordinator, operation, parts, current, root):
         raise
 
 
+def _stage_terminal(root, live, origin, params, request):
+    oid, outcome = _resolution(params)
+    occupant = occupants.world_occupant(live, oid)
+    if outcome == "died" and (occupants._present_person_hp(occupant, origin.place, root) or 0) > 0:
+        raise SettlementChanged("Living person cannot be resolved as died")
+    line, objection = occupants.dm_action_line("resolveOccupant", params, origin.module)
+    if objection:
+        raise SettlementChanged("Engine settlement arguments changed")
+    world, _, _ = occupants._world(root, probe_live=live)
+    reply = occupants._call(world, live, line, request, [origin.place])
+    after = reply.get("live_state")
+    if (not reply.get("ok") or reply.get("historical") or not isinstance(after, dict)
+            or after.get("clock") != live.get("clock")
+            or occupants._party_in_document(after) != occupants._party_in_document(live)):
+        raise SettlementChanged("Engine did not produce a fresh settlement")
+    row = occupants.world_occupant(after, oid) or {}
+    tally = row.get("tally") or []
+    if (row.get("count") != 0 or row.get("location") != origin.place or len(tally) != 1
+            or tally[0].get("outcome") != outcome or tally[0].get("count") != 1):
+        raise SettlementChanged("Engine did not settle the exact target")
+    return after
+
+
 def commit(candidate, action, approval, *, current, root="."):
     """Apply one settlement at its reviewed action position before publication."""
     from core.managers.campaign_manager import _party_module_transition_lock
@@ -575,34 +768,17 @@ def commit(candidate, action, approval, *, current, root="."):
         live_path = occupants.document_path(root)
         before = coordinator.read_snapshot(live_path)
         live = before.value
-        origin = _origin(root, tracker, live, ledger["subjects"])
+        origin = _origin(root, tracker, live, ledger["subjects"], ledger.get("disabledPuzzleModules", ()))
         if (origin.module, origin.place, origin.members) != (
                 approval.origin.module, approval.origin.place, approval.origin.members):
             raise SettlementChanged("Event origin or party changed")
         params = action["parameters"]
-        oid, outcome = _resolution(params)
+        oid, _ = _resolution(params)
         price = dict(origin.eligible).get(oid)
         if price is None or price != dict(approval.origin.eligible)[oid]:
             raise SettlementChanged("Event target changed")
-        occupant = occupants.world_occupant(live, oid)
-        if outcome == "died" and (occupants._present_person_hp(occupant, origin.place, root) or 0) > 0:
-            raise SettlementChanged("Living person cannot be resolved as died")
-        line, objection = occupants.dm_action_line("resolveOccupant", params, origin.module)
-        if objection:
-            raise SettlementChanged("Engine settlement arguments changed")
-        world, _, _ = occupants._world(root, probe_live=live)
         request = "event-xp:" + uuid.uuid4().hex
-        reply = occupants._call(world, live, line, request, [origin.place])
-        after = reply.get("live_state")
-        if (not reply.get("ok") or reply.get("historical") or not isinstance(after, dict)
-                or after.get("clock") != live.get("clock")
-                or occupants._party_in_document(after) != occupants._party_in_document(live)):
-            raise SettlementChanged("Engine did not produce a fresh settlement")
-        row = occupants.world_occupant(after, oid) or {}
-        tally = row.get("tally") or []
-        if (row.get("count") != 0 or row.get("location") != origin.place or len(tally) != 1
-                or tally[0].get("outcome") != outcome or tally[0].get("count") != 1):
-            raise SettlementChanged("Engine did not settle the exact target")
+        after = _stage_terminal(root, live, origin, params, request)
         ledger["subjects"][oid] = {
             "source": "settlement", "xp": price,
             "method": params.get("resolutionMethod", derived_method(action)),
@@ -614,6 +790,67 @@ def commit(candidate, action, approval, *, current, root="."):
         ]
         parts.extend(_sheet_parts(coordinator, origin.members, price // len(origin.members), request))
         _execute(coordinator, "settlement-xp", parts, current, root)
+
+
+def commit_puzzle(candidate, index, approval, *, current, root="."):
+    """Settle one reviewed puzzle and its optional terminal result together."""
+    from utils.path_transaction_lock import path_transaction_lock
+
+    if approval is None or approval.candidate != candidate:
+        raise SettlementChanged("Candidate has no puzzle approval")
+    actions = json.loads(candidate).get("actions", [])
+    issue, plan = puzzle_plan(actions, approval.origin)
+    if issue or index not in plan:
+        raise SettlementChanged("Puzzle position changed")
+    puzzle_index, terminal_index = plan[index]
+    puzzle_id = actions[puzzle_index]["parameters"]["puzzleId"]
+    recorded = {puzzle.puzzle_id: puzzle for puzzle in approval.origin.puzzles}[puzzle_id]
+    tracker_path = os.path.join(root, "party_tracker.json")
+    with path_transaction_lock(tracker_path, suffix=".module-transition.lock", timeout_seconds=0) as acquired:
+        if acquired is None:
+            raise SettlementChanged("Puzzle origin is busy")
+        current()
+        recover_locked(root)
+        coordinator = _coordinator(root)
+        ledger_before, ledger = _ledger(coordinator, root)
+        tracker = coordinator.read_snapshot(tracker_path).value
+        live_path = occupants.document_path(root)
+        before = coordinator.read_snapshot(live_path)
+        live = before.value
+        origin = _origin(root, tracker, live, ledger["subjects"], ledger.get("disabledPuzzleModules", ()))
+        if (origin.module, origin.place, origin.puzzle_members) != (
+                approval.origin.module, approval.origin.place, approval.origin.puzzle_members):
+            raise SettlementChanged("Puzzle origin or party changed")
+        puzzle = next((row for row in origin.puzzles if row.puzzle_id == puzzle_id), None)
+        if (puzzle is None or (puzzle.label, puzzle.linked_id, puzzle.resolution) !=
+                (recorded.label, recorded.linked_id, recorded.resolution)):
+            raise SettlementChanged("Puzzle declaration changed")
+        if puzzle.solved:
+            return
+        if not origin.puzzle_members or recorded.solved or puzzle.price not in (0, recorded.price):
+            raise SettlementChanged("Puzzle eligibility changed")
+
+        request = "puzzle-xp:" + uuid.uuid4().hex
+        parts = []
+        if puzzle.linked_id:
+            target = occupants.world_occupant(live, puzzle.linked_id)
+            if target is None or target.get("count") != 1 or target.get("tally"):
+                raise SettlementChanged("Puzzle target is no longer present")
+            if terminal_index is not None:
+                after = _stage_terminal(root, live, origin, actions[terminal_index]["parameters"], request)
+                parts.append(_participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after))
+            if puzzle.price:
+                ledger["subjects"][puzzle.linked_id] = {"source": "settlement", "xp": puzzle.price, "method": "puzzle"}
+        share = puzzle.price // len(origin.puzzle_members)
+        receipt = {"source": "puzzle", "xp": puzzle.price, "location": origin.place,
+                   "recipients": [{"characterId": cid, "xp": share} for _, cid in origin.puzzle_members]}
+        if puzzle.linked_id:
+            receipt.update(linkedOccupantId=puzzle.linked_id, resolution=puzzle.resolution)
+        ledger["subjects"][_puzzle_key(origin.module, puzzle_id)] = receipt
+        parts.extend(_sheet_parts(coordinator, origin.puzzle_members, share, request, verify_zero=True))
+        parts.append(_participant(coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE,
+                                  ledger_before, ledger))
+        _execute(coordinator, "puzzle-xp", parts, current, root)
 
 
 def settle_combat(encounter_path, character_paths, *, fence=None, root="."):

@@ -360,3 +360,31 @@ def utf8_child_env():
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8:backslashreplace"
     return env
+
+
+def normalize_character_name(character_name):
+    """Convert character name to safe filename format"""
+    import re
+
+    # Convert to lowercase and replace problematic characters
+    name = character_name.strip().lower()
+
+    # Replace spaces with underscores
+    name = name.replace(" ", "_")
+
+    # Replace apostrophes with underscores (handles names like "Mac'Davier")
+    name = name.replace("'", "_")
+
+    # Replace any other non-alphanumeric characters with underscores
+    name = re.sub(r'[^a-z0-9_]', '_', name)
+
+    # Remove multiple consecutive underscores
+    name = re.sub(r'_+', '_', name)
+
+    # Remove leading/trailing underscores
+    name = name.strip('_')
+    if name:
+        return name
+    # No ASCII letter or digit (#894): the name's own letters, never the
+    # empty stem (characters/.json).
+    return unicode_name_stem(character_name)

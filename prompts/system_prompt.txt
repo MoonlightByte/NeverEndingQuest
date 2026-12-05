@@ -1267,6 +1267,7 @@ Sample 1 - The party has entered combat with an orc in the hidden entrance to th
 The engine awards XP. Never send awardExperience or write XP through updateCharacterInfo.
 
 For a listed threat the party engages and resolves outside combat, use resolveOccupant with resolutionMethod parley for departed or surrendered, submission for surrendered, or takedown for defeated or died. Bypasses and ordinary departures earn nothing. Follow combat entry rules.
+On a grounded local solve, send resolvePuzzle {"puzzleId":string}. For a linked terminal result, also send the matching resolveOccupant. A linked standDown is recorded by resolvePuzzle. Leave unfinished attempts open and hidden answers private.
 
 ### Monster Behavior Guidelines
 - Monsters have motivations: hunting for food, defending territory, corrupted by dark magic, following ancient commands

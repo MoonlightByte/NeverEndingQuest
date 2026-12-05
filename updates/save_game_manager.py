@@ -672,6 +672,7 @@ class SaveGameManager:
             module_base = f"modules/{self.current_module}"
             essential_files.extend([
                 f"{module_base}/module_plot.json",
+                f"{module_base}/module_declaration.json",
                 f"{module_base}/module_context.json", 
                 f"{module_base}/areas/",
                 f"{module_base}/characters/",
@@ -1618,6 +1619,9 @@ class SaveGameManager:
                                     )
                                     if outcome.disposition == "selected_applied":
                                         boundary_clean = False
+                                        from core.nql.event_xp import preserve_legacy_puzzles_locked
+
+                                        preserve_legacy_puzzles_locked(source_files)
                                         finish_interrupted_checks(lifecycle_locked=True)
                                     restore_outcome = outcome
                                 finally:
