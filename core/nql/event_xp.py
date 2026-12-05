@@ -86,15 +86,21 @@ class _EventTransactions(StateTransactionCoordinator):
                 raise TransactionBlockedError("XP subject has an unresolved receipt")
 
     def _write_order(self, plan):
-        if plan.operation == "puzzle-xp":
-            # The solved record is published last; an unpaid interruption leaves it open.
-            return sorted(super()._write_order(plan), key=lambda item: (
-                item[1].canonical_path == self.ledger_path, item[1].kind is ParticipantKind.ENCOUNTER,
-            ))
-        # Record the claim first and the terminal outcome after the sheets.
-        return sorted(super()._write_order(plan), key=lambda item: (
+        ordered = sorted(super()._write_order(plan), key=lambda item: (
             item[1].canonical_path != self.ledger_path, item[1].kind is ParticipantKind.ENCOUNTER,
         ))
+        if plan.operation != "puzzle-xp":
+            return ordered
+        # The ledger claim protects the sheets. Publish the solved status in the
+        # same locked ledger participant only after the outcome has landed.
+        index, ledger = ordered[0]
+        subjects = _closed_claims(self.ledger_path, (ledger,))
+        if not subjects:
+            return [*ordered[1:], (index, ledger)]
+        pending = ledger.before.value or {"version": 1, "subjects": {}}
+        pending["subjects"].update(dict.fromkeys(subjects, _provisional_puzzle_claim(plan.transaction_id)))
+        claim = self.participant(self.ledger_path, ledger.kind, ledger.before, self.snapshot(pending))
+        return [(index, claim), *ordered[1:], (index, ledger)]
 
 
 @dataclass(frozen=True)
@@ -177,21 +183,27 @@ def _sheets_still_unpaid(coordinator, participants):
     return True
 
 
-def _close_claims(coordinator, root, participants, *, unpaid):
+def _provisional_puzzle_claim(transaction_id):
+    return {"source": "abandoned", "xp": 0, "claim": transaction_id}
+
+
+def _close_claims(coordinator, root, participants, *, unpaid, puzzle_claim=None, unstamped=False):
     claims = _closed_claims(coordinator.ledger_path, participants)
-    if not claims:
+    if not claims or (unstamped and not unpaid):
         return
     _, ledger = _ledger(coordinator, root)
     subjects = ledger["subjects"]
     if unpaid:
-        provisional = [oid for oid, attempted in claims.items() if subjects.get(oid) == attempted]
+        provisional = [oid for oid, attempted in claims.items()
+                       if (puzzle_claim is not None and subjects.get(oid) == puzzle_claim)
+                       or (not unstamped and subjects.get(oid) == attempted)]
         if provisional:
             for oid in provisional:
                 del subjects[oid]
             _durable_write_json(coordinator.ledger_path, ledger)
         return
     abandoned = {claim: {"source": "abandoned", "xp": 0} for claim, attempted in claims.items()
-                 if claim not in subjects or subjects[claim] == attempted}
+                 if subjects.get(claim) in (None, attempted, puzzle_claim)}
     if abandoned:
         subjects.update(abandoned)
         _durable_write_json(coordinator.ledger_path, ledger)
@@ -204,37 +216,53 @@ def recover_locked(root="."):
         active = coordinator._active_journal_paths()
         if not active:
             return
-        epoch = coordinator.epoch()
+        try:
+            epoch = coordinator.epoch()
+        except OSError:
+            epoch = _EPOCH_UNAVAILABLE
         closed = os.path.join(coordinator.journal_root, "closed")
         for path in active:
             participants = ()
             reason = "unreadable"
             exact = False
             unpaid = False
+            puzzle_claim = None
+            unstamped = False
             try:
                 journal, participants = coordinator._load_journal(path)
-                if not _same_epoch(journal, epoch):
+                if journal["operation"] == "puzzle-xp":
+                    puzzle_claim = _provisional_puzzle_claim(journal["transaction_id"])
+                    unstamped = "campaign_epoch" not in journal
+                if not _same_epoch(journal, epoch) and not unstamped:
                     continue
                 reason = "incomplete"
                 # Acknowledgement means an earlier check already found exact postimages.
                 exact = journal["completion_acknowledged"]
                 with coordinator.ordered_leases(participants, timeout_seconds=0):
                     exact = exact or _all_postimages(coordinator, participants)
-                    if exact:
+                    if exact and unstamped:
+                        # A completed unstamped receipt has no recovery authority.
+                        reason = "exact-postimage"
+                    elif exact:
                         reason = "exact-postimage"
                         journal.update(phase=JournalPhase.COMMITTED.value, recovery_action="COMMIT",
                                        completion_acknowledged=True, pending_receipt=None)
                         coordinator._write_journal(path, journal)
                         coordinator._move_resolved(journal, path)
                         continue
-                    unpaid = _sheets_still_unpaid(coordinator, participants)
+                    if not exact:
+                        unpaid = _sheets_still_unpaid(coordinator, participants)
+                        if unstamped and unpaid:
+                            # This can only remove this receipt's exact private claim.
+                            _close_claims(coordinator, root, participants, unpaid=True,
+                                          puzzle_claim=puzzle_claim, unstamped=True)
             except Exception as exc:
                 warning("EVENT XP: closing interrupted receipt (%s)" % type(exc).__name__,
                         category="xp_tracking")
 
-            if not exact:
+            if not exact and not unstamped:
                 try:
-                    _close_claims(coordinator, root, participants, unpaid=unpaid)
+                    _close_claims(coordinator, root, participants, unpaid=unpaid, puzzle_claim=puzzle_claim)
                 except Exception as exc:
                     warning("EVENT XP: abandoned credit could not be recorded (%s)" % type(exc).__name__,
                             category="xp_tracking")
@@ -279,29 +307,6 @@ def discard_locked(root="."):
     except Exception as exc:
         warning("EVENT XP: outgoing receipts could not be retired (%s)" % type(exc).__name__,
                 category="xp_tracking")
-
-
-def preserve_legacy_puzzles_locked(source_files, root="."):
-    """A legacy Essential Save can lack the declaration snapshot entirely."""
-    from core.validation.module_hazards import read_puzzles
-
-    try:
-        coordinator = _coordinator(root)
-        tracker = coordinator.read_snapshot(os.path.join(root, "party_tracker.json")).value or {}
-        module, _ = _module_and_place(tracker)
-        relative = os.path.join("modules", module, "module_declaration.json")
-        if not module or relative in source_files:
-            return
-        rows, _ = read_puzzles(Path(root) / "modules" / module, module=module)
-        if not rows:
-            return
-        _, ledger = _ledger(coordinator, root)
-        disabled = set(ledger.get("disabledPuzzleModules", ()))
-        if module not in disabled:
-            ledger["disabledPuzzleModules"] = sorted(disabled | {module})
-            _durable_write_json(coordinator.ledger_path, ledger)
-    except Exception as exc:
-        warning("EVENT XP: legacy puzzle boundary unavailable (%s)" % type(exc).__name__, category="xp_tracking")
 
 
 def _ledger(coordinator, root):
@@ -499,6 +504,9 @@ def _puzzles(root, module, place, rows, paid, local_types):
             puzzles.append(Puzzle(puzzle_id, row["label"], solved, price))
             continue
         oid = f"occ:{module}/{row['locationId']}/{reward['id']}"
+        if solved:
+            puzzles.append(Puzzle(puzzle_id, row["label"], True, 0, oid, reward["resolution"]))
+            continue
         seed, target = linked.get(oid), rows.get(oid, {})
         if (seed is None or target.get("location") != place or target.get("kind") != seed.kind
                 or (seed.kind == "creatures" and (target.get("type") != seed.monster_key()
@@ -508,12 +516,12 @@ def _puzzles(root, module, place, rows, paid, local_types):
         if price <= 0:
             warning("EVENT XP: unpriced puzzle link %s" % oid, category="xp_tracking")
             continue
-        puzzles.append(Puzzle(puzzle_id, row["label"], solved,
+        puzzles.append(Puzzle(puzzle_id, row["label"], False,
                               0 if receipt or oid in paid or oid in history else price, oid, reward["resolution"]))
     return tuple(puzzles)
 
 
-def _origin(root, tracker, live, paid, disabled_puzzles=()):
+def _origin(root, tracker, live, paid):
     module, place = _module_and_place(tracker)
     if (not module or not live or live.get("format") != "nql-live-state"
             or (tracker.get("worldConditions") or {}).get("activeCombatEncounter")):
@@ -526,7 +534,7 @@ def _origin(root, tracker, live, paid, disabled_puzzles=()):
         row.get("type") for row in rows.values()
         if row.get("location") == place and row.get("kind") == "creatures"
     )
-    puzzles = () if module in disabled_puzzles else _puzzles(root, module, place, rows, paid, local_types)
+    puzzles = _puzzles(root, module, place, rows, paid, local_types)
     if not locals_:
         members = _members(tracker, live, place, root) if puzzles else ()
         return Origin(module, place, (), (), puzzles, _puzzle_members(tracker, members) if puzzles else ())
@@ -562,7 +570,7 @@ def freeze(tracker, root="."):
             coordinator = _coordinator(root)
             live = coordinator.read_snapshot(occupants.document_path(root))
             _, ledger = _ledger(coordinator, root)
-            return _origin(root, tracker, live.value, ledger["subjects"], ledger.get("disabledPuzzleModules", ()))
+            return _origin(root, tracker, live.value, ledger["subjects"])
     except (OSError, ValueError, TypeError, KeyError, TransactionError) as exc:
         warning("EVENT XP: origin unavailable (%s)" % exc, category="xp_tracking")
         return Origin(module, place, (), ())
@@ -611,17 +619,23 @@ def puzzle_plan(actions, origin):
     if not selected:
         return None, {}, set()
     local = {puzzle.puzzle_id: puzzle for puzzle in origin.puzzles} if origin else {}
-    if not local or any(action.get("action") in INCOMPATIBLE for action in actions if isinstance(action, dict)):
+    if not local:
         return PUZZLE_ID, {}, set()
+    incompatible = any(action.get("action") in INCOMPATIBLE for action in actions if isinstance(action, dict))
     plan, used, paired, omitted = {}, set(), set(), set()
     for index, action in selected:
         params = action.get("parameters")
         puzzle_id = params.get("puzzleId") if isinstance(params, dict) else None
         if (not isinstance(puzzle_id, str) or set(params) != {"puzzleId"}
-                or puzzle_id not in local or puzzle_id in used):
+                or puzzle_id not in local):
+            return PUZZLE_ID, {}, set()
+        puzzle = local[puzzle_id]
+        if puzzle.solved:
+            omitted.add(index)
+            continue
+        if incompatible or puzzle_id in used:
             return PUZZLE_ID, {}, set()
         used.add(puzzle_id)
-        puzzle = local[puzzle_id]
         terminal = None
         if puzzle.linked_id:
             matches = []
@@ -633,7 +647,7 @@ def puzzle_plan(actions, origin):
                     matches.append((other, occupant_params))
             if puzzle.resolution == "standDown":
                 omitted.update(other for other, _ in matches)
-            elif not matches and not puzzle.solved:
+            elif not matches:
                 # A terminal claim alone cannot settle the occupant. The DM's
                 # reviewed narration and any independent actions still run.
                 omitted.add(index)
@@ -775,7 +789,7 @@ def commit(candidate, action, approval, *, current, root="."):
         live_path = occupants.document_path(root)
         before = coordinator.read_snapshot(live_path)
         live = before.value
-        origin = _origin(root, tracker, live, ledger["subjects"], ledger.get("disabledPuzzleModules", ()))
+        origin = _origin(root, tracker, live, ledger["subjects"])
         if (origin.module, origin.place, origin.members) != (
                 approval.origin.module, approval.origin.place, approval.origin.members):
             raise SettlementChanged("Event origin or party changed")
@@ -824,7 +838,7 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
         live_path = occupants.document_path(root)
         before = coordinator.read_snapshot(live_path)
         live = before.value
-        origin = _origin(root, tracker, live, ledger["subjects"], ledger.get("disabledPuzzleModules", ()))
+        origin = _origin(root, tracker, live, ledger["subjects"])
         if (origin.module, origin.place, origin.puzzle_members) != (
                 approval.origin.module, approval.origin.place, approval.origin.puzzle_members):
             raise SettlementChanged("Puzzle origin or party changed")
@@ -832,9 +846,7 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
         if (puzzle is None or (puzzle.label, puzzle.linked_id, puzzle.resolution) !=
                 (recorded.label, recorded.linked_id, recorded.resolution)):
             raise SettlementChanged("Puzzle declaration changed")
-        if puzzle.solved:
-            return
-        if not origin.puzzle_members or recorded.solved or puzzle.price not in (0, recorded.price):
+        if puzzle.solved or not origin.puzzle_members or puzzle.price not in (0, recorded.price):
             raise SettlementChanged("Puzzle eligibility changed")
 
         request = "puzzle-xp:" + uuid.uuid4().hex

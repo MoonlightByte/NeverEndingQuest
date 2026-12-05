@@ -99,7 +99,6 @@ def ordinary_sheets_ok(tracker, files, world, *, allow_missing):
 
 def _world_input(path):
     from utils.path_encounter_analyzer import _AREA_FILE_RE
-    from utils.roster_conversion import DECLARATION
 
     parts = path.parts
     if path in (Path("party_tracker.json"), Path(occupants.DOCUMENT),
@@ -108,7 +107,8 @@ def _world_input(path):
     if not parts or parts[0] != "modules":
         return False
     if len(parts) == 3:
-        return path.name in (DECLARATION, "module_plot.json", "module_plot_BU.json") or bool(
+        # Rebuild from the selected state and areas without reading installed declarations.
+        return path.name in ("module_plot.json", "module_plot_BU.json") or bool(
             _AREA_FILE_RE.fullmatch(path.name)
         )
     return len(parts) == 4 and parts[2] == "areas" and path.suffix == ".json"

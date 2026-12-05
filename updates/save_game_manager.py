@@ -509,6 +509,9 @@ class SaveGameManager:
                     or normalized == "modules/conversation_history/pending_departure_summary.json"
                     # #1452: merged after verification, never copied over the live cache.
                     or normalized == COMPRESSION_CACHE_PATH
+                    # Module declarations belong to the installation, including for older saves.
+                    or (filename == "module_declaration.json" and normalized.startswith("modules/")
+                        and normalized.count("/") == 2)
                     # #832: the installed module content wins over the save's copy.
                     or (self._module_owned_path(relative) and os.path.isfile(relative))
                 ):
@@ -672,7 +675,6 @@ class SaveGameManager:
             module_base = f"modules/{self.current_module}"
             essential_files.extend([
                 f"{module_base}/module_plot.json",
-                f"{module_base}/module_declaration.json",
                 f"{module_base}/module_context.json", 
                 f"{module_base}/areas/",
                 f"{module_base}/characters/",
@@ -1619,9 +1621,6 @@ class SaveGameManager:
                                     )
                                     if outcome.disposition == "selected_applied":
                                         boundary_clean = False
-                                        from core.nql.event_xp import preserve_legacy_puzzles_locked
-
-                                        preserve_legacy_puzzles_locked(source_files)
                                         finish_interrupted_checks(lifecycle_locked=True)
                                     restore_outcome = outcome
                                 finally:
