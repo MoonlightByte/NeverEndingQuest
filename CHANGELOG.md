@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Turn checks now respect ordered actions, story gifts, and the stops you choose (#2237).
+- Turn checks now respect story gifts and the stops you choose (#2237).
 - A declared opening action expires after the first combat round, so it is not suggested after a later recovery (#2235).
 - Companion join and leave checks now use less context on OpenAI and Local/Custom (#2208).
 ## [1.2.17] - 2026-12-04
