@@ -397,6 +397,7 @@ class _WelcomeLifecycle:
         self.disposition = None
         self.scope = scope
         self.frozen_history = frozen_history
+        self.frozen_rulebook = None
         self.accepted_snapshot = copy.deepcopy(frozen_history)
         self.note_message = copy.deepcopy(note_message) if note_message else None
         self.party_tracker_data = copy.deepcopy(party_tracker_data)
@@ -412,6 +413,7 @@ class _WelcomeLifecycle:
         self.refusal_class = None  # #1981: the connection class, if any
         self.provider_complete = threading.Event()
         self.live_history = None  # the loop's live list; set before input parks
+        self.live_rulebook = None
         self.worker = None
         self.recovery_used = False
         self.pending_receipt = None  # mutation attempted; only a terminal receipt CAS remains
@@ -467,7 +469,7 @@ def _welcome_worker_main(lifecycle):
         )
         reviewed = _review_fresh_membership_candidate(
             content, lifecycle.party_tracker_data, welcome_history,
-            player_input=None,
+            player_input=None, main_rulebook=lifecycle.frozen_rulebook,
             detached_context={"scope": lifecycle.scope, "status": _welcome_status},
         )
         with lifecycle.lock:
@@ -614,6 +616,9 @@ def _apply_welcome(lifecycle):
         if lifecycle.live_history is not None
         else lifecycle.frozen_history
     )
+    main_rulebook = (
+        lifecycle.live_rulebook if lifecycle.live_history is not None else lifecycle.frozen_rulebook
+    )
 
     if pending_receipt is not None:
         # A terminal receipt CAS previously hit transient lock contention
@@ -735,6 +740,7 @@ def _apply_welcome(lifecycle):
                 lifecycle.party_tracker_data,
                 lifecycle.location_data,
                 recovery=True,
+                main_rulebook=main_rulebook,
             )
             return
         _remove_welcome_note(lifecycle, history)
@@ -913,8 +919,12 @@ def _apply_welcome(lifecycle):
             history,
             approved_transition_plan=reviewed["approved_transition_plan"],
             player_input=None,
-            review_context=_dm_review_context(reviewed, history, None, party_snapshot=lifecycle.party_tracker_data, campaign_end=False),
+            review_context=_dm_review_context(
+                reviewed, history, None, party_snapshot=lifecycle.party_tracker_data,
+                campaign_end=False, main_rulebook=main_rulebook,
+            ),
             detached_context=detached_context,
+            main_rulebook=main_rulebook,
         )
         if _is_restore_request(process_result):
             _finish_welcome(lifecycle, 'RESTORE_REQUESTED')
@@ -931,6 +941,7 @@ def _apply_welcome(lifecycle):
             history,
             detached_context=detached_context,
             authority_check=recovery_authority_current,
+            main_rulebook=main_rulebook,
         )
         if isinstance(process_result, dict) and process_result.get("status") == "stale_discarded":
             receipt = mark_kickoff_done(lifecycle.startup_attempt_id, lifecycle.lease_owner)
@@ -1938,7 +1949,7 @@ def shutdown_welcome_lifecycle(reason="engine_stop"):
 
 
 def _spawn_welcome_worker(conversation_history, note_message,
-                          party_tracker_data, location_data, recovery=False):
+                          party_tracker_data, location_data, recovery=False, *, main_rulebook=None):
     """Game thread: claim the kickoff lease and start the detached worker."""
     from utils.capture.live_provider_call import (
         LiveTurnScope,
@@ -1962,9 +1973,10 @@ def _spawn_welcome_worker(conversation_history, note_message,
         location_id = ""
     scope = LiveTurnScope()
     register_welcome_scope(scope)
+    snapshot = _snapshot_review_history(conversation_history, main_rulebook)
     lifecycle = _WelcomeLifecycle(
         scope=scope,
-        frozen_history=copy.deepcopy(conversation_history),
+        frozen_history=snapshot["accepted_history"],
         note_message=note_message,
         party_tracker_data=party_tracker_data,
         location_data=location_data,
@@ -1973,7 +1985,9 @@ def _spawn_welcome_worker(conversation_history, note_message,
         location_id=location_id,
     )
     lifecycle.recovery_used = recovery
+    lifecycle.frozen_rulebook = snapshot.get("main_rulebook")
     lifecycle.live_history = conversation_history
+    lifecycle.live_rulebook = main_rulebook
     from utils.narration_prompt import is_opening_scene
     lifecycle.kind = "opening_scene" if is_opening_scene(conversation_history) else "resume"
     global _welcome_lifecycle
@@ -2010,7 +2024,7 @@ def _run_startup_kickoff_once(
     location_data,
     source,
     startup_state,
-    precomputed_response=None,
+    precomputed_response=None, *, main_rulebook=None,
 ):
     global _kickoff_refusal_line, _kickoff_beat_kept
     from core.combat.invocation import InvocationSupersededError
@@ -2061,7 +2075,7 @@ def _run_startup_kickoff_once(
 
         reviewed = _review_fresh_membership_candidate(
             initial_ai_response, party_tracker_data, conversation_history,
-            player_input=None,
+            player_input=None, main_rulebook=main_rulebook,
         )
         # Fence stale/expired workers before applying side effects.
         if not is_kickoff_claim_still_active(startup_attempt_id, lease_owner):
@@ -2115,7 +2129,11 @@ def _run_startup_kickoff_once(
             conversation_history,
             approved_transition_plan=reviewed["approved_transition_plan"],
             player_input=None,
-            review_context=_dm_review_context(reviewed, conversation_history, None, party_snapshot=party_tracker_data, campaign_end=False),
+            review_context=_dm_review_context(
+                reviewed, conversation_history, None, party_snapshot=party_tracker_data,
+                campaign_end=False, main_rulebook=main_rulebook,
+            ),
+            main_rulebook=main_rulebook,
         )
         if _is_restore_request(process_result):
             return process_result
@@ -2129,6 +2147,7 @@ def _run_startup_kickoff_once(
             party_tracker_data,
             location_data,
             conversation_history,
+            main_rulebook=main_rulebook,
         )
         if _is_restore_request(process_result):
             return process_result
@@ -2213,7 +2232,7 @@ def run_startup_kickoff_with_recovery(
     conversation_history,
     party_tracker_data,
     location_data,
-    precomputed_response=None,
+    precomputed_response=None, *, main_rulebook=None,
 ):
     """Run startup kickoff with exactly-once lease and one fallback recovery attempt."""
     global _kickoff_refusal_line, _kickoff_beat_kept
@@ -2227,6 +2246,7 @@ def run_startup_kickoff_with_recovery(
         source="normal",
         startup_state=startup_state,
         precomputed_response=precomputed_response,
+        main_rulebook=main_rulebook,
     )
     if _is_restore_request(result):
         return result
@@ -2264,6 +2284,7 @@ def run_startup_kickoff_with_recovery(
         location_data,
         source="watchdog",
         startup_state=load_startup_state(),
+        main_rulebook=main_rulebook,
     )
     if _is_restore_request(retry_result):
         return retry_result
@@ -2273,7 +2294,7 @@ def run_startup_kickoff_with_recovery(
     return {"status": "failed", "reason": retry_result, "player_message": _kickoff_refusal_line}
 
 
-def _run_terminal_kickoff(conversation_history, party_tracker_data, location_data):
+def _run_terminal_kickoff(conversation_history, party_tracker_data, location_data, *, main_rulebook=None):
     """#1538: the synchronous kickoff (terminal limited-mode) runs under a live
     turn scope like a player turn, so its calls get heartbeat, reissue and the
     account refusal line. A scope a resumed fight left open is borrowed."""
@@ -2293,6 +2314,7 @@ def _run_terminal_kickoff(conversation_history, party_tracker_data, location_dat
             conversation_history,
             party_tracker_data,
             location_data,
+            main_rulebook=main_rulebook,
         )
     except (LiveProviderSuperseded, InvocationSupersededError):
         raise
@@ -6315,12 +6337,19 @@ def remove_duplicate_messages(conversation_history):
 
     return cleaned_history
 
-def normalize_persisted_dm_notes(conversation_history):
+def normalize_persisted_dm_notes(conversation_history, *, memo=None):
     from core.ai.cumulative_summary import normalize_legacy_dm_notes
 
-    normalized = normalize_legacy_dm_notes(conversation_history)
+    normalized = normalize_legacy_dm_notes(conversation_history, memo=memo)
     conversation_history[:] = normalized
     return conversation_history
+
+
+def _normalize_history_for_review(conversation_history, main_rulebook):
+    """Normalize the list in place and follow the authored mapping's copy."""
+    memo = {}
+    normalize_persisted_dm_notes(conversation_history, memo=memo)
+    return memo.get(id(main_rulebook))
 
 
 def _legacy_absent_target(path):
@@ -7587,6 +7616,7 @@ def process_ai_response(
     review_context=None,
     detached_context=None,
     turn_roster=None,
+    main_rulebook=None,
 ):
     global needs_conversation_history_update
     from contextlib import ExitStack
@@ -7612,11 +7642,13 @@ def process_ai_response(
 
     # An unreviewed child's currentness is not review approval. Preserve its
     # own input values for the existing bounded detached recovery path.
-    processor_authority_context = {
-        "accepted_history": copy.deepcopy(conversation_history),
-        "party_snapshot": copy.deepcopy(party_tracker_data),
-        "player_input": player_input,
-    } if detached_context is not None else None
+    processor_authority_context = None
+    if detached_context is not None:
+        processor_authority_context = {
+            **_snapshot_review_history(conversation_history, main_rulebook),
+            "party_snapshot": copy.deepcopy(party_tracker_data),
+            "player_input": player_input,
+        }
 
     def retryable_result(status, **details):
         result = {"status": status, "retryable": True, **details}
@@ -8104,7 +8136,7 @@ def process_ai_response(
                             party_tracker_data
                         )
                         if result_status == "needs_response":
-                            followup_history = _prepare_rebuilt_history_for_t067(
+                            followup_history, main_rulebook = _prepare_rebuilt_history_for_t067(
                                 followup_history
                             )
                         ai_response = run_outside_response_fence(
@@ -8122,6 +8154,7 @@ def process_ai_response(
                             player_input=player_input,
                             detached_context=detached_context,
                             turn_roster=turn_roster,
+                            main_rulebook=main_rulebook,
                         )
                     # Check if we need to generate a DM response (e.g., after module creation)
                     if result.get("needs_dm_response"):
@@ -8154,6 +8187,7 @@ def process_ai_response(
                             player_input=player_input,
                             detached_context=detached_context,
                             turn_roster=turn_roster,
+                            main_rulebook=main_rulebook,
                         )
                 elif isinstance(result, bool) and result:
                     needs_conversation_history_update = True
@@ -8537,7 +8571,7 @@ def process_ai_response(
                 # We must reload the history from disk to ensure we have the combat summary.
                 # This is necessary because the action_handler modified and saved the history independently.
                 post_combat_history = load_json_file(json_file) or conversation_history
-                post_combat_history = _prepare_rebuilt_history_for_t067(
+                post_combat_history, main_rulebook = _prepare_rebuilt_history_for_t067(
                     post_combat_history
                 )
                 ai_response_after_combat = run_outside_response_fence(
@@ -8560,6 +8594,7 @@ def process_ai_response(
                     player_input=player_input,
                     detached_context=detached_context,
                     turn_roster=turn_roster,
+                    main_rulebook=main_rulebook,
                 )
             # --- END SIGNAL-BASED SUB-SYSTEM CONTROL ---
             
@@ -8599,7 +8634,7 @@ def process_ai_response(
                         conversation_history, return_party=True,
                     )
                     location_data = get_location_data_from_party_tracker(party_tracker_data)
-                    conversation_history = _prepare_rebuilt_history_for_t067(
+                    conversation_history, main_rulebook = _prepare_rebuilt_history_for_t067(
                         conversation_history
                     )
                     ai_response = run_outside_response_fence(
@@ -8619,6 +8654,7 @@ def process_ai_response(
                             == "equipment_prerequisite"
                         ),
                         turn_roster=turn_roster,
+                        main_rulebook=main_rulebook,
                     )
                 if result.get("needs_update"): needs_conversation_history_update = True
             elif result == "exit": return "exit"
@@ -8649,6 +8685,7 @@ def process_ai_response(
                     player_input=player_input,
                     detached_context=detached_context,
                     turn_roster=turn_roster,
+                    main_rulebook=main_rulebook,
                 )
 
         # STANDARD TURN COMPLETION: For a normal turn (no special signals or sub-systems),
@@ -8773,6 +8810,7 @@ def resolve_retryable_ai_result(
     player_input=None,
     detached_context=None,
     authority_check=None,
+    main_rulebook=None,
 ):
     """Regenerate responses invalidated by a concurrent timeline change.
 
@@ -8838,23 +8876,32 @@ def resolve_retryable_ai_result(
                 break
             review_retries += 1
             if detached_context is None:
-                conversation_history = (
-                    load_json_file(json_file)
-                    or copy.deepcopy(review_context["accepted_history"])
-                )
+                conversation_history = load_json_file(json_file)
+                if not conversation_history:
+                    snapshot = _snapshot_review_history(
+                        review_context["accepted_history"], review_context.get("main_rulebook"),
+                    )
+                    conversation_history = snapshot["accepted_history"]
+                    main_rulebook = snapshot.get("main_rulebook")
+                else:
+                    main_rulebook = None
                 prepared = prepare_conversation_for_ai_request(conversation_history)
                 party_tracker_data = prepared["party_tracker_data"]
             else:
                 # The owner checked this exact child base. Do not rebuild or
                 # drain its frozen history using ordinary turn preparation.
-                conversation_history = copy.deepcopy(review_context["accepted_history"])
+                snapshot = _snapshot_review_history(
+                    review_context["accepted_history"], review_context.get("main_rulebook"),
+                )
+                conversation_history = snapshot["accepted_history"]
+                main_rulebook = snapshot.get("main_rulebook")
                 party_tracker_data = copy.deepcopy(review_context["party_snapshot"])
                 prepared = {"module_snapshot": None, "installed_module_references": ""}
             location_data = get_location_data_from_party_tracker(party_tracker_data)
 
             reviewed = _review_dm_candidate(
                 review_context["candidate"],
-                accepted_history=copy.deepcopy(conversation_history),
+                **_snapshot_review_history(conversation_history, main_rulebook),
                 player_input=review_context["player_input"], party=party_tracker_data,
                 validation_prompt=load_validation_prompt(),
                 npc_voice_batch=review_context["npc_voice_batch"],
@@ -8883,7 +8930,7 @@ def resolve_retryable_ai_result(
             next_context = {
                 "candidate": reviewed["candidate"],
                 "review_feedback": copy.deepcopy(reviewed["review_feedback"]),
-                "accepted_history": copy.deepcopy(conversation_history),
+                **_snapshot_review_history(conversation_history, main_rulebook),
                 "player_input": review_context["player_input"],
                 "npc_voice_batch": review_context["npc_voice_batch"],
                 "party_snapshot": copy.deepcopy(party_tracker_data),
@@ -8899,6 +8946,7 @@ def resolve_retryable_ai_result(
                 approved_transition_plan=reviewed["approved_transition_plan"],
                 review_context=next_context,
                 detached_context=detached_context,
+                main_rulebook=main_rulebook,
             )
             continue
         if final_result.get("status") == "invalid_transition_actions":
@@ -8923,13 +8971,17 @@ def resolve_retryable_ai_result(
                 if not isinstance(authority_context, dict) or not review_authority_current(authority_context):
                     final_result = {"status": "stale_discarded", "retryable": False}
                     break
-                conversation_history = copy.deepcopy(authority_context["accepted_history"])
+                snapshot = _snapshot_review_history(
+                    authority_context["accepted_history"], authority_context.get("main_rulebook"),
+                )
+                conversation_history = snapshot["accepted_history"]
+                main_rulebook = snapshot.get("main_rulebook")
                 party_tracker_data = copy.deepcopy(authority_context["party_snapshot"])
                 location_data = get_location_data_from_party_tracker(party_tracker_data)
                 turn_input = authority_context["player_input"]
             reviewed = _review_dm_candidate(
                 final_result["candidate"],
-                accepted_history=copy.deepcopy(conversation_history),
+                **_snapshot_review_history(conversation_history, main_rulebook),
                 player_input=turn_input, party=party_tracker_data,
                 validation_prompt=load_validation_prompt(),
                 npc_voice_batch=None, invocation_claim=invocation_claim,
@@ -8958,9 +9010,10 @@ def resolve_retryable_ai_result(
                 approved_transition_plan=reviewed["approved_transition_plan"],
                 review_context=_dm_review_context(
                     reviewed, conversation_history, turn_input,
-                    party_snapshot=party_tracker_data, campaign_end=False,
+                    party_snapshot=party_tracker_data, campaign_end=False, main_rulebook=main_rulebook,
                 ),
                 detached_context=detached_context,
+                main_rulebook=main_rulebook,
             )
             continue
         if final_result.get("status") not in retry_statuses or retries >= max_state_retries:
@@ -8971,7 +9024,11 @@ def resolve_retryable_ai_result(
             if not isinstance(authority_context, dict) or not review_authority_current(authority_context):
                 final_result = {"status": "stale_discarded", "retryable": False}
                 break
-            conversation_history = copy.deepcopy(authority_context["accepted_history"])
+            snapshot = _snapshot_review_history(
+                authority_context["accepted_history"], authority_context.get("main_rulebook"),
+            )
+            conversation_history = snapshot["accepted_history"]
+            main_rulebook = snapshot.get("main_rulebook")
             party_tracker_data = copy.deepcopy(authority_context["party_snapshot"])
             location_data = get_location_data_from_party_tracker(party_tracker_data)
             regenerated_response = _get_live_ai_response(
@@ -8986,6 +9043,7 @@ def resolve_retryable_ai_result(
                 player_input=authority_context["player_input"],
                 detached_context=detached_context,
                 authority_check=review_authority_current,
+                main_rulebook=main_rulebook,
             )
             continue
         conversation_history = load_json_file(json_file) or conversation_history
@@ -9019,6 +9077,7 @@ def resolve_retryable_ai_result(
             conversation_history,
             invocation_claim=invocation_claim,
             player_input=player_input,
+            main_rulebook=main_rulebook,
         )
     return (
         final_result,
@@ -9856,7 +9915,7 @@ def _party_stats_text(party_tracker_data, path_manager, party_members_stats):
 def _prepare_rebuilt_history_for_t067(
     conversation_history, main_system_prompt_text=None
 ):
-    """Return a DETACHED, TOTAL-COMPLETE rebuilt history for a T067 request.
+    """Return the detached T067 history and its newly authored rulebook entry.
 
     Runs the SAME assembly pass the normal end-of-turn build runs, so a
     rebuilt post-combat / transition-failure / resume T067 request sees the
@@ -9886,15 +9945,14 @@ def _prepare_rebuilt_history_for_t067(
     detached_history = ensure_main_system_prompt(
         detached_history, main_system_prompt_text
     )
+    main_rulebook = detached_history[0]
     # #223: the newest note in this history was built before the change that
     # led here; requests from it get the current state (never saved as text).
     for message in reversed(detached_history):
         if isinstance(message, dict) and message.get("role") == "user":
             message[hm.CURRENT_STATE_FIELD] = True
             break
-    return order_conversation_messages(
-        detached_history, main_system_prompt_text
-    )
+    return order_conversation_messages(detached_history, main_system_prompt_text), main_rulebook
 
 
 def _current_state_target(messages):
@@ -10917,7 +10975,7 @@ def _resume_active_combat(
     # ** CRITICAL FIX: Get a new AI response for post-combat narration **
     # This makes the resumed flow behave exactly like the normal flow.
     if not combat_still_active:
-        conversation_history = _prepare_rebuilt_history_for_t067(
+        conversation_history, main_rulebook = _prepare_rebuilt_history_for_t067(
             conversation_history, main_system_prompt_text
         )
     ai_response_after_combat = None
@@ -10943,6 +11001,7 @@ def _resume_active_combat(
             location_data_post_combat,
             conversation_history,
             invocation_claim=claim,
+            main_rulebook=main_rulebook,
         )
         if _is_restore_request(post_combat_result):
             return post_combat_result, party_tracker_data, conversation_history
@@ -10957,6 +11016,7 @@ def _resume_active_combat(
             location_data_post_combat,
             conversation_history,
             invocation_claim=claim,
+            main_rulebook=main_rulebook,
         )
         if _is_restore_request(post_combat_result):
             return post_combat_result, party_tracker_data, conversation_history
@@ -10994,6 +11054,7 @@ def _resume_active_combat(
 
 def _main_game_loop(startup_authority, turn_authority):
     global needs_conversation_history_update, should_inject_creation_prompt
+    main_rulebook = None
     from core.combat.invocation import InvocationSupersededError, require_current_invocation
     from utils.capture.live_provider_call import (
         LiveProviderCompletedError, LiveProviderSuperseded, get_live_turn_scope,
@@ -11523,6 +11584,7 @@ def _main_game_loop(startup_authority, turn_authority):
         location_data = get_location_data_from_party_tracker(party_tracker_data)
 
         conversation_history = ensure_main_system_prompt(conversation_history, main_system_prompt_text)
+        main_rulebook = conversation_history[0]
         debug(f"STATE_CHANGE: Before update_conversation_history - history has {len(conversation_history)} messages", category="conversation_management")
         context_state = load_startup_state()
         emit_startup_marker(
@@ -11566,7 +11628,7 @@ def _main_game_loop(startup_authority, turn_authority):
             # Run the first-iteration normalizers BEFORE freezing the fence
             # snapshot so the loop-top normalize/dedup is a no-op against it
             # (both are idempotent).
-            conversation_history = normalize_persisted_dm_notes(conversation_history)
+            main_rulebook = _normalize_history_for_review(conversation_history, main_rulebook)
             conversation_history = remove_duplicate_messages(conversation_history)
             save_conversation_history(conversation_history, allow_compression=False)
             from core.managers.status_manager import set_input_poll_hook
@@ -11576,6 +11638,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 resume_note_message,
                 party_tracker_data,
                 location_data,
+                main_rulebook=main_rulebook,
             )
         else:
             # Exactly-once synchronous kickoff (terminal limited-mode).
@@ -11583,6 +11646,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 conversation_history,
                 party_tracker_data,
                 location_data,
+                main_rulebook=main_rulebook,
             )
             if _is_restore_request(kickoff_result):
                 return kickoff_result
@@ -11639,7 +11703,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 location_data = get_location_data_from_party_tracker(party_tracker_data)
                 location_graph = LocationGraph()
                 location_graph.load_module_data()
-        conversation_history = normalize_persisted_dm_notes(conversation_history)
+        main_rulebook = _normalize_history_for_review(conversation_history, main_rulebook)
         conversation_history = remove_duplicate_messages(conversation_history)
 
         # #214: keep the pending welcome bound to the loop's LIVE history
@@ -11647,6 +11711,7 @@ def _main_game_loop(startup_authority, turn_authority):
         # adapters also pump it on every 0.5s poll while parked).
         if _welcome_lifecycle is not None:
             _welcome_lifecycle.live_history = conversation_history
+            _welcome_lifecycle.live_rulebook = main_rulebook
             service_welcome_lifecycle()
         if _welcome_lifecycle is None:
             _flush_library_notices()
@@ -11693,6 +11758,7 @@ def _main_game_loop(startup_authority, turn_authority):
                         f"Charges: the rules engine counted {owner_name}'s recharge: " + "; ".join(items) + ".")})
                 conversation_history = update_character_data(conversation_history, party_tracker_data)
                 conversation_history = ensure_main_system_prompt(conversation_history, main_system_prompt_text)
+                main_rulebook = conversation_history[0]
                 conversation_history = order_conversation_messages(conversation_history, main_system_prompt_text)
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
@@ -12251,7 +12317,8 @@ def _main_game_loop(startup_authority, turn_authority):
         # spell on the party sheets.
         user_input_with_note = build_enhanced_dm_note(dm_note, user_input_text)
         
-        pre_turn_accepted_history = copy.deepcopy(conversation_history)
+        pre_turn_snapshot = _snapshot_review_history(conversation_history, main_rulebook)
+        pre_turn_accepted_history = pre_turn_snapshot["accepted_history"]
 
         from core.combat.invocation import (
             InvocationSupersededError,
@@ -12340,7 +12407,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 if current_node is not None:
                     location_data = copy.deepcopy(current_node["location_data"])
                 review_result = _review_dm_candidate(
-                    None, accepted_history=copy.deepcopy(conversation_history),
+                    None, **_snapshot_review_history(conversation_history, main_rulebook),
                     player_input=user_input_text, party=party_tracker_data,
                     validation_prompt=validation_prompt_text,
                     npc_voice_batch=npc_voice_batch,
@@ -12357,6 +12424,7 @@ def _main_game_loop(startup_authority, turn_authority):
             except (LiveProviderSuperseded, InvocationSupersededError):
                 invocation_superseded = True
                 conversation_history[:] = pre_turn_accepted_history
+                main_rulebook = pre_turn_snapshot.get("main_rulebook")
                 break
             if review_result["status"] != "accepted":
                 review_failure_message = review_result["player_message"]
@@ -12369,6 +12437,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     # #2046: so does a declined or unanswered turn.
                     review_failure_message = provider_refusal_line(review_result, "turn")
                 conversation_history[:] = pre_turn_accepted_history
+                main_rulebook = pre_turn_snapshot.get("main_rulebook")
                 if not persist_t067_history_if_current(conversation_history):
                     invocation_superseded = True
                 break
@@ -12440,8 +12509,9 @@ def _main_game_loop(startup_authority, turn_authority):
                         review_result, conversation_history, user_input_text,
                         npc_voice_batch,
                         party_snapshot=party_tracker_data,
-                        campaign_end=bool(module_creation_prompt),
+                        campaign_end=bool(module_creation_prompt), main_rulebook=main_rulebook,
                     ),
+                    main_rulebook=main_rulebook,
                 )
                 if isinstance(final_result, dict) and final_result.get("status") == "superseded_invocation":
                     raise InvocationSupersededError("Turn processing was superseded")
@@ -12457,6 +12527,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     conversation_history,
                     invocation_claim=t067_claim,
                     player_input=user_input_text,
+                    main_rulebook=main_rulebook,
                 )
                 if isinstance(final_result, dict) and final_result.get("status") == "superseded_invocation":
                     raise InvocationSupersededError("Regenerated turn was superseded")
@@ -12697,6 +12768,7 @@ def _main_game_loop(startup_authority, turn_authority):
         debug(f"STATE_CHANGE: After AI response update_conversation_history - history has {len(conversation_history)} messages", category="conversation_management")
         conversation_history = update_character_data(conversation_history, party_tracker_data)
         conversation_history = ensure_main_system_prompt(conversation_history, main_system_prompt_text)
+        main_rulebook = conversation_history[0]
 
         # Use the new order_conversation_messages function
         conversation_history = order_conversation_messages(conversation_history, main_system_prompt_text)
@@ -12724,7 +12796,22 @@ def _main_game_loop(startup_authority, turn_authority):
         if not _travel_recovery_pending():
             status_ready()
 
-def _dm_review_context(reviewed, accepted_history, player_input, npc_voice_batch=None, *, party_snapshot, campaign_end):
+def _snapshot_review_history(history, main_rulebook):
+    """Copy accepted history and carry only the exact authored entry's provenance."""
+    if main_rulebook is None:
+        return {"accepted_history": copy.deepcopy(history)}
+    memo = {}
+    snapshot = {"accepted_history": copy.deepcopy(history, memo)}
+    copied_rulebook = memo.get(id(main_rulebook))
+    if copied_rulebook is not None:
+        snapshot["main_rulebook"] = copied_rulebook
+    return snapshot
+
+
+def _dm_review_context(
+    reviewed, accepted_history, player_input, npc_voice_batch=None, *,
+    party_snapshot, campaign_end, main_rulebook=None,
+):
     """Transient processor handoff, not a persisted approval or story message."""
     if "review_feedback" not in reviewed:
         # The unchanged nonmembership bypass did not run the shared reviewer.
@@ -12732,7 +12819,7 @@ def _dm_review_context(reviewed, accepted_history, player_input, npc_voice_batch
     return {
         "candidate": reviewed["candidate"],
         "review_feedback": copy.deepcopy(reviewed["review_feedback"]),
-        "accepted_history": copy.deepcopy(accepted_history),
+        **_snapshot_review_history(accepted_history, main_rulebook),
         "player_input": player_input,
         "npc_voice_batch": npc_voice_batch,
         "party_snapshot": copy.deepcopy(party_snapshot),
@@ -12745,7 +12832,7 @@ def _dm_review_context(reviewed, accepted_history, player_input, npc_voice_batch
 def _review_fresh_membership_candidate(
     response, party, accepted_history, *, player_input=None,
     invocation_claim=None, detached_context=None, require_full_review=False,
-    turn_roster=None,
+    turn_roster=None, main_rulebook=None,
 ):
     """Apply the shared owner to fresh internal proposals, never receipt replay."""
     from core.npc.party_guardian import membership_proposals
@@ -12769,7 +12856,7 @@ def _review_fresh_membership_candidate(
     # owner obtains a usable draft before any narration or mutation.
     # #602: an internal follow-up proposal is not the player's campaign-end turn.
     return _review_dm_candidate(
-        response, accepted_history=copy.deepcopy(accepted_history),
+        response, **_snapshot_review_history(accepted_history, main_rulebook),
         player_input=player_input, party=party,
         validation_prompt=load_validation_prompt(),
         npc_voice_batch=None, invocation_claim=invocation_claim,
@@ -12785,7 +12872,7 @@ def _review_fresh_membership_candidate(
 def _process_fresh_dm_response(
     response, party_tracker_data, location_data, conversation_history, *,
     invocation_claim=None, player_input=None, detached_context=None,
-    authority_check=None, require_full_review=False, turn_roster=None,
+    authority_check=None, require_full_review=False, turn_roster=None, main_rulebook=None,
 ):
     """Internal handoff after its producer releases the response fence.
 
@@ -12793,7 +12880,7 @@ def _process_fresh_dm_response(
     its response argument. Earlier committed beats remain caller-owned.
     """
     authority_context = {
-        "accepted_history": copy.deepcopy(conversation_history),
+        **_snapshot_review_history(conversation_history, main_rulebook),
         "party_snapshot": copy.deepcopy(party_tracker_data),
         "player_input": player_input,
     } if authority_check is not None else None
@@ -12803,6 +12890,7 @@ def _process_fresh_dm_response(
         detached_context=detached_context,
         require_full_review=require_full_review,
         turn_roster=turn_roster,
+        main_rulebook=main_rulebook,
     )
     if authority_check is not None and not authority_check(authority_context):
         return {"status": "stale_discarded", "retryable": False}
@@ -12813,9 +12901,13 @@ def _process_fresh_dm_response(
         conversation_history, invocation_claim=invocation_claim,
         player_input=player_input,
         approved_transition_plan=reviewed["approved_transition_plan"],
-        review_context=_dm_review_context(reviewed, conversation_history, player_input, party_snapshot=party_tracker_data, campaign_end=False),
+        review_context=_dm_review_context(
+            reviewed, conversation_history, player_input, party_snapshot=party_tracker_data,
+            campaign_end=False, main_rulebook=main_rulebook,
+        ),
         detached_context=detached_context,
         turn_roster=turn_roster,
+        main_rulebook=main_rulebook,
     )
 
 
@@ -13330,7 +13422,7 @@ def _review_dm_candidate_body(
     normalization=None, module_snapshot=None, installed_module_references="",
     atlas_stamps=None,
     review_feedback=None, correction_reason=None, campaign_end,
-    turn_roster=None, hosted_drops=None,
+    turn_roster=None, hosted_drops=None, main_rulebook=None,
 ):
     """One detached correction owner (#193 D-NPC-PARTY-2..4).
 
@@ -13979,7 +14071,7 @@ def _review_dm_candidate_body(
                     player_input=player_input, party=party,
                     review_feedback=guardian_feedback,
                     invocation_claim=invocation_claim, detached_context=detached_context,
-                    turn_roster=turn_roster,
+                    turn_roster=turn_roster, main_rulebook=main_rulebook,
                 )
                 require_current()
                 if guardian_result is None:

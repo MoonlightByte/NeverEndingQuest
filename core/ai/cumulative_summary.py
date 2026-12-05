@@ -246,9 +246,9 @@ def compact_with_accepted_departure_summary(
     return result, summary_entry
 
 
-def normalize_legacy_dm_notes(conversation_history):
+def normalize_legacy_dm_notes(conversation_history, *, memo=None):
     """Return the legacy request-history representation without mutating input."""
-    normalized = copy.deepcopy(conversation_history)
+    normalized = copy.deepcopy(conversation_history, memo)
     for message in normalized:
         if not isinstance(message, dict):
             continue

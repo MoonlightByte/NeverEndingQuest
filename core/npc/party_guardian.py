@@ -128,9 +128,20 @@ def _parse_verdict(raw):
     return False, reason
 
 
+def _consent_history(history, provider, main_rulebook):
+    """Drop the authored rulebook only from the guardian's request copy."""
+    if type(main_rulebook) is not dict or provider not in ("openai", "lmstudio") or not isinstance(history, list):
+        return history
+    rulebooks = [i for i, message in enumerate(history) if message is main_rulebook]
+    if len(rulebooks) != 1:
+        return history
+    index = rulebooks[0]
+    return history[:index] + history[index + 1:]
+
+
 def review_party_membership(
     candidate, *, accepted_history, player_input, party, review_feedback,
-    invocation_claim, detached_context=None, turn_roster=None,
+    invocation_claim, detached_context=None, turn_roster=None, main_rulebook=None,
 ):
     """One required review call, with no nested semantic retry or state writes."""
     import model_config
@@ -170,7 +181,7 @@ def review_party_membership(
     review_candidate, review_proposals = consent_view(candidate, proposals)
     packet = {
         "player_input": player_input,
-        "accepted_history": accepted_history,
+        "accepted_history": _consent_history(accepted_history, provider, main_rulebook),
         "canonical_party": party,
         "party_line": party_line + orphan_sentence,
         "candidate": review_candidate,
