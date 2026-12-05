@@ -526,7 +526,6 @@ def _party_sheets(party):
 
 def _queue_expiration_records(plans):
     """Persist plans before sheet mutation; repeated calls are idempotent."""
-    notices = set()
     with effects_state_transaction() as state:
         outbox = state.setdefault("outbox", [])
         known = {record.get("notificationId") for record in outbox if isinstance(record, dict)}
@@ -536,7 +535,6 @@ def _queue_expiration_records(plans):
                 plan.get("effectId") or plan.get("name"),
                 plan.get("reason"),
             )
-            notices.add(notice_id)
             if notice_id in known:
                 continue
             outbox.append(
@@ -556,18 +554,15 @@ def _queue_expiration_records(plans):
                 }
             )
             known.add(notice_id)
-    return notices
 
 
-def _apply_outbox_records(paths, *, notices=None):
+def _apply_outbox_records(paths):
     state = load_effects_state()
     for record in state.get("outbox", []) or []:
         if not isinstance(record, dict) or record.get("status") in (
             "applied",
             "delivered",
         ):
-            continue
-        if notices is not None and record.get("notificationId") not in notices:
             continue
         owner = record.get("owner")
         path = record.get("path") or paths.get(owner)

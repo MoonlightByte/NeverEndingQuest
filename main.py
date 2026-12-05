@@ -12319,50 +12319,51 @@ def _main_game_loop(startup_authority, turn_authority):
 
         # C2a: every check resolved since the DM's last turn. The lines stay on disk until
         # a DM reply lands for this turn, so a stalled or killed turn hands them over again.
-        from core.managers import checks_runtime as _checks_runtime
+        from core.managers.checks_runtime import check_results_note
+
         from core.managers.checks_state import damage_for_turn
 
         check_turn = sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant")
-        check_note = _checks_runtime.check_results_note(check_turn)
+        check_note = check_results_note(check_turn)
         dm_note += check_note
-        damage_rows = [] if _checks_runtime.CHECK_LEDGER_UNAVAILABLE else damage_for_turn(check_turn)
+        damage_rows = damage_for_turn(check_turn)
         if damage_rows:
             live_turn_scope.check_damage_packet = {
                 "checkNote": check_note.lstrip("\n"), "rows": damage_rows,
             }
-        if not _checks_runtime.CHECK_LEDGER_UNAVAILABLE:
-            # #2151: a Stealth pass that still stands where the party is now.
-            from core.managers.checks_runtime import standing_stealth_note
+        # #2151: a Stealth pass that still stands where the party is now.
+        from core.managers.checks_runtime import standing_stealth_note
 
-            dm_note += standing_stealth_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
-            # #1472: an open Hit Die offer after a short rest, every turn while it is open; the DM decides.
-            from core.managers.checks_runtime import rest_offers_note
+        dm_note += standing_stealth_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
+        # #1472: an open Hit Die offer after a short rest, every turn while it is open; the DM decides.
+        from core.managers.checks_runtime import rest_offers_note
 
-            dm_note += rest_offers_note()
-            # #2127 L1r: the engine's advancement offer, on a quiet turn only; the DM describes it.
-            from core.managers.checks_runtime import levelup_offer_note
+        dm_note += rest_offers_note()
+        # #2127 L1r: the engine's advancement offer, on a quiet turn only; the DM describes it.
+        from core.managers import checks_runtime as _checks_runtime
+        from core.managers.checks_runtime import levelup_offer_note
 
-            dm_note += levelup_offer_note(
-                party_tracker_data,
-                sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"),
-                quiet=not (
-                    check_continuation
-                    or roll_settle.get("settled")
-                    or _checks_runtime.LAST_NOTE
-                    or _checks_runtime.checks_state.pending_checks()
-                    or _checks_runtime.checks_state.pending_rest() is not None
-                    or should_inject_creation_prompt
-                    or (party_tracker_data.get("worldConditions") or {}).get("activeCombatEncounter")
-                ),
-            )
-            # #1118 items 3 and 4: a roll still waiting, with this turn's settle note.
-            from core.managers.checks_runtime import pending_roll_note
+        dm_note += levelup_offer_note(
+            party_tracker_data,
+            sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"),
+            quiet=not (
+                check_continuation
+                or roll_settle.get("settled")
+                or _checks_runtime.LAST_NOTE
+                or _checks_runtime.checks_state.pending_checks()
+                or _checks_runtime.checks_state.pending_rest() is not None
+                or should_inject_creation_prompt
+                or (party_tracker_data.get("worldConditions") or {}).get("activeCombatEncounter")
+            ),
+        )
+        # #1118 items 3 and 4: a roll still waiting, with this turn's settle note.
+        from core.managers.checks_runtime import pending_roll_note
 
-            dm_note += pending_roll_note(roll_settle)
-            # #1122: a quest update the engine refused during the last travel, once; the DM decides.
-            from core.managers.checks_runtime import quest_notes_note
+        dm_note += pending_roll_note(roll_settle)
+        # #1122: a quest update the engine refused during the last travel, once; the DM decides.
+        from core.managers.checks_runtime import quest_notes_note
 
-            dm_note += quest_notes_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
+        dm_note += quest_notes_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
 
         # The player's own words, never annotated with guessed items or a
         # word-matched SRD block (D-KW-5): the DM already sees every item and

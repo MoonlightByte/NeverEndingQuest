@@ -9,7 +9,6 @@ from copy import deepcopy
 import os
 from functools import wraps
 from contextlib import contextmanager
-from threading import Lock
 from typing import Any, Dict, List
 
 from utils.encoding_utils import safe_json_load
@@ -153,95 +152,47 @@ def arm_damage(check_id, record):
 
 
 @_locked
-def begin_damage_score(check_id, scoring):
-    state = load_checks_state()
-    record = state["damageChecks"][check_id]
-    if record["stage"] == "armed":
-        state["pending"] = [entry for entry in state["pending"] if entry != record["entry"]]
-        record.update(stage="scoring", scoring=scoring)
-        write_checks_state(state)
-    return record
-
-
-@_locked
 def complete_damage_score(check_id, line, draw, stealth=None):
+    """Persist the score and remove its queued roll in the same write."""
     state = load_checks_state()
-    record = state["damageChecks"][check_id]
-    if record["stage"] not in ("armed", "scoring"):
-        return
-    state["pending"] = [entry for entry in state["pending"] if entry != record["entry"]]
+    record = state.get("damageChecks", {}).get(check_id)
+    if not record or record["stage"] != "armed":
+        return False
+    if record["waits"]:
+        if not state["pending"] or state["pending"][0] != record["entry"]:
+            return False
+        state["pending"].pop(0)
     _add_stealth(state, stealth)
-    recorded = {"stage": "scored" if draw else "closed"}
     if draw:
-        recorded.update(line=line, draw=draw)
-    elif line:
-        state["results"].append(line)
-    record.update(recorded)
+        record.update(stage="scored", line=line, draw=draw)
+    else:
+        record["stage"] = "closed"
+        if line:
+            state["results"].append(line)
     write_checks_state(state)
+    return True
 
 
-# When the terminal write cannot get the lease, the already-scored check
-# still belongs in the ordinary DM Note. This cache owns no damage authority.
-_UNHANDED = object()
-_unwritten_drops = {}
-_drop_timeline = None
-_drop_lock = Lock()
+def _close_damage(record, reason):
+    record.update(stage="closed", dropReason=reason)
+    record.pop("draw", None)
 
 
-@contextmanager
-def _live_drops():
-    from utils.capture.live_provider_call import game_epoch
-
-    global _drop_timeline
-    timeline = os.path.abspath(CHECKS_STATE_PATH), game_epoch()
-    with _drop_lock:
-        if timeline != _drop_timeline:
-            _unwritten_drops.clear()
-            _drop_timeline = timeline
-        yield _unwritten_drops
-
-
-def has_unwritten_results(turn_marker):
-    with _live_drops() as drops:
-        return any(turn is _UNHANDED or turn == turn_marker for _, turn in drops.values())
-
-
-def unwritten_results(turn_marker):
-    lines = []
-    with _live_drops() as drops:
-        for key, (line, turn) in drops.items():
-            if turn is _UNHANDED or turn == turn_marker:
-                drops[key] = (line, turn_marker)
-                lines.append(line)
-    return lines
-
-
-def cancel_damage(check_id, reason, *, fallback_line=None):
-    """Close the damage attempt without letting a busy ledger lose its check."""
+def cancel_damage(check_id, reason):
+    """Try a bounded drop. A failed write leaves the score for ordinary consumption."""
     try:
         with _ledger_lease(0.075):
             state = load_checks_state()
             record = state["damageChecks"][check_id]
             if record["stage"] in ("applied", "closed"):
                 return
-            with _live_drops() as drops:
-                cached_line, handed_turn = drops.get(check_id, (None, _UNHANDED))
-            line = record.get("line") or cached_line or fallback_line
-            if line and handed_turn is _UNHANDED:
-                state["results"].append(line)
-            record.update(stage="closed", dropReason=reason)
-            record.pop("draw", None)
+            if record.get("line"):
+                state["results"].append(record["line"])
+            _close_damage(record, reason)
             state["pending"] = [entry for entry in state["pending"] if entry != record["entry"]]
-            # The generic JSON writer retries sharing errors indefinitely.
-            # This optional terminal write uses one atomic replacement.
+            # One replacement, without the ordinary writer's sharing retry loop.
             _durable_write_json(CHECKS_STATE_PATH, state)
-            if handed_turn is _UNHANDED:
-                with _live_drops() as drops:
-                    drops.pop(check_id, None)
     except (OSError, TransactionError, ValueError, KeyError):
-        if fallback_line:
-            with _live_drops() as drops:
-                drops.setdefault(check_id, (fallback_line, _UNHANDED))
         warning("CHECK: terminal damage record could not be written", category="character_updates")
 
 
@@ -286,13 +237,8 @@ def damage_for_turn(turn_marker):
     return delivered.get("damageRows") or []
 
 
-def consume_results(turn_marker: Any = None, *, bounded: bool = False) -> List[str]:
-    """Consume ordinary results, with a single lease attempt for a dropped wound."""
-    with _ledger_lease(0 if bounded else None):
-        return _consume_results(turn_marker, bounded=bounded)
-
-
-def _consume_results(turn_marker, *, bounded):
+@_locked
+def consume_results(turn_marker: Any = None) -> List[str]:
     """The result lines for the DM turn starting now; cleared once that turn is known to have landed.
 
     ``turn_marker`` identifies the turn the note is built for (the count of DM
@@ -313,6 +259,12 @@ def _consume_results(turn_marker, *, bounded):
     lines = again + list(state["results"])
     positions, damage_rows = [], []
     for key, record in state.get("damageChecks", {}).items():
+        if record["stage"] == "scored" and isinstance(record.get("line"), str):
+            # The originating turn already attempted settlement. Deliver the
+            # ordinary score once, closing the draw without any HP write.
+            lines.append(record["line"])
+            _close_damage(record, "unsettled")
+            continue
         if record["stage"] != "applied" or record.get("delivered"):
             continue
         lines.append(record["line"])
@@ -329,11 +281,8 @@ def _consume_results(turn_marker, *, bounded):
             state["delivered"]["damageRows"] = damage_rows
         if lines and stealth:
             state["delivered"]["stealth"] = stealth
-        if bounded:
-            _durable_write_json(CHECKS_STATE_PATH, state)
-        else:
-            write_checks_state(state)
-    return lines + unwritten_results(turn_marker)
+        write_checks_state(state)
+    return lines
 
 
 def delivered_for_turn(turn_marker: Any) -> List[str]:

@@ -15,7 +15,6 @@ from core.managers import checks_state, roll_prompt
 from core.managers.effects_runtime import _resolve_character
 from core.nql import checks
 from utils.enhanced_logger import info, warning
-from utils.state_transaction import TransactionError
 
 
 def _is_player(role: Optional[str]) -> bool:
@@ -502,7 +501,6 @@ def _last_answer_tail(settle_result: Dict[str, Any], dice: str) -> str:
 
 
 LAST_NOTE = ""  # the CHECK RESULTS delivered with the current turn's DM note (the validator reviews against it)
-CHECK_LEDGER_UNAVAILABLE = False
 
 # A read of a person or a scene: the character's own silent observation.
 _READ = re.compile(r"^(?P<who>.+?) (?P<skill>Insight|Perception) check\b(?!: not resolved)")
@@ -529,8 +527,6 @@ def sweep_standing_stealth() -> None:
     the place it was scored at (or the place cannot be read). Run at every
     DM turn's note and at the start of every processed DM response; writes
     only on a drop; never raises."""
-    if CHECK_LEDGER_UNAVAILABLE:
-        return
     try:
         place = current_place()
         checks_state.sweep_place_stealth(*(place or (None, None)))
@@ -570,19 +566,10 @@ def standing_stealth_note(turn_marker=None) -> str:
 
 def check_results_note(turn_marker=None) -> str:
     """turn_marker: the count of DM replies in the history (the turn this note is for); see checks_state.consume_results."""
-    global LAST_NOTE, CHECK_LEDGER_UNAVAILABLE
-    CHECK_LEDGER_UNAVAILABLE = False
-    if checks_state.has_unwritten_results(turn_marker):
-        try:
-            lines = checks_state.consume_results(turn_marker, bounded=True)
-        except (OSError, TransactionError, ValueError):
-            CHECK_LEDGER_UNAVAILABLE = True
-            _clear_optional_check_notes()
-            lines = checks_state.unwritten_results(turn_marker)
-    else:
-        # #2151: drop a standing Stealth pass at a place the party has left.
-        sweep_standing_stealth()
-        lines = checks_state.consume_results(turn_marker)
+    global LAST_NOTE
+    # #2151: once per turn, a standing Stealth pass scored at a place the party has left is dropped.
+    sweep_standing_stealth()
+    lines = checks_state.consume_results(turn_marker)
     if not lines:
         LAST_NOTE = ""
         return ""
@@ -659,8 +646,6 @@ def _rest_offers_validation() -> str:
 def _pending_validation() -> str:
     """#1118 items 3 and 4: the validator's part while a roll waits for the player's answer. The restated-rest
     close applies only when the held rest is the roll being asked for (no check waits)."""
-    if CHECK_LEDGER_UNAVAILABLE:
-        return ""
     check = bool(checks_state.pending_checks())
     if not check and checks_state.pending_rest() is None:
         return ""
@@ -757,15 +742,6 @@ def _levelup_offer_validation() -> str:
             f"to ask, in the scene, whether {name} wants to advance now. A candidate that does so in story terms is "
             "valid on that account; it needs no game words beyond advancement. A candidate that sends levelUp in "
             "this same reply is invalid, because the player has not yet answered.")
-
-
-def _clear_optional_check_notes():
-    global LAST_REST_OFFERS, LAST_QUEST_NOTES, LAST_QUEST_CLOSES, LAST_LEVELUP_OFFER, STANDING_STEALTH
-    LAST_REST_OFFERS = []
-    LAST_QUEST_NOTES = []
-    LAST_QUEST_CLOSES = []
-    LAST_LEVELUP_OFFER = None
-    STANDING_STEALTH = ""
 
 
 def validation_context() -> str:

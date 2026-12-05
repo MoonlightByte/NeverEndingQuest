@@ -195,12 +195,11 @@ def settle(entry, faces=None, *, declined=False):
             return False
         if declined:
             line = f"{entry['characterName']} {checks.label(entry['stat'])}: not resolved (the player chose not to roll)"
-            checks_state.complete_damage_score(check_id, line, None)
-            return True
+            return checks_state.complete_damage_score(check_id, line, None)
         outcome = _score(check_id, faces)
         if outcome.get("card"):
             runtime._show_check_receipt(outcome["card"])
-        return True
+        return bool(outcome.get("settled"))
 
 
 def _score(check_id, faces=None):
@@ -210,56 +209,52 @@ def _score(check_id, faces=None):
     entry = record["entry"]
     actor = _still_here(record)
     if not actor:
-        checks_state.complete_damage_score(check_id, None, None)
-        return {}
+        return {"settled": checks_state.complete_damage_score(check_id, None, None)}
     binding, role, sheet = actor
-    if record["stage"] == "armed":
-        record = checks_state.begin_damage_score(check_id, {
-            "faces": faces, "checkSeed": list(checks.fresh_seed()), "damageSeed": randbits(128),
-            "concentrationSeed": list(checks.fresh_seed()),
-            "sheetDigest": checks_state.damage_coordinator().snapshot(sheet).digest,
-        })
-    inputs = record["scoring"]
-    if checks_state.damage_coordinator().snapshot(sheet).digest != inputs["sheetDigest"]:
-        checks_state.complete_damage_score(check_id, None, None)
-        return {}
     stat = entry["stat"]
     scored = checks.resolve(sheet, stat, dc=entry["dc"], mode=entry["mode"],
-                            faces=inputs["faces"] or None, dice_seed=tuple(inputs["checkSeed"]))
+                            faces=faces or None, dice_seed=checks.fresh_seed())
     card = checks.describe(scored)
     line = card + (f" [{entry['reason']}]" if entry["reason"] else "")
     stealth = _stealth_record(binding["name"], stat, scored) if role == "player" else None
     damage = None
     if scored.ok and scored.success is False:
         stakes = record["stakes"]
-        rng = random.Random(inputs["damageSeed"])
+        rng = random.Random(randbits(128))
         drawn = [rng.randint(1, stakes["sides"]) for _ in range(stakes["count"])]
-        damage = {"faces": drawn, "concentrationSeed": inputs["concentrationSeed"],
-                  "sheetDigest": inputs["sheetDigest"]}
-    checks_state.complete_damage_score(check_id, line, damage, stealth=stealth)
+        damage = {"faces": drawn, "concentrationSeed": list(checks.fresh_seed()),
+                  "sheetDigest": checks_state.damage_coordinator().snapshot(sheet).digest}
+    if not checks_state.complete_damage_score(check_id, line, damage, stealth=stealth):
+        return {}
     if damage:
-        _apply(check_id, line)
-    return {"resolved": line, "card": card if scored.ok else None}
+        _apply(check_id)
+    return {"settled": True, "resolved": line, "card": card if scored.ok else None}
 
 
-def _apply(check_id, line):
+def _apply(check_id):
     from core.effects.effective import effective_sheet
     from core.managers.concentration_runtime import clear_record
     from core.nql import resources, stats
 
     coordinator = checks_state.damage_coordinator()
-    before = coordinator.read_snapshot(checks_state.CHECKS_STATE_PATH)
+    try:
+        before = coordinator.read_snapshot(checks_state.CHECKS_STATE_PATH)
+    except OSError:
+        # No transaction started. The persisted score can still be consumed.
+        return
     state = before.value
-    record = state["damageChecks"][check_id]
+    record = state.get("damageChecks", {}).get(check_id)
+    if not record or record["stage"] != "scored":
+        return
     path = record["actor"]["path"]
     try:
         actor = _still_here(record)
         sheet_before = coordinator.read_snapshot(path)
     except OSError:
-        checks_state.cancel_damage(check_id, "sheet_unavailable", fallback_line=line)
+        checks_state.cancel_damage(check_id, "sheet_unavailable")
         return
     if not actor or sheet_before.digest != record["draw"]["sheetDigest"]:
-        checks_state.cancel_damage(check_id, "sheet_or_binding_changed", fallback_line=line)
+        checks_state.cancel_damage(check_id, "sheet_or_binding_changed")
         return
     sheet = sheet_before.value
     maximum = effective_sheet(sheet).get("maxHitPoints")
@@ -269,7 +264,7 @@ def _apply(check_id, line):
         request_id=check_id, concentration_seed=tuple(record["draw"]["concentrationSeed"]),
     )
     if not outcome.ok:
-        checks_state.cancel_damage(check_id, "engine_refused", fallback_line=line)
+        checks_state.cancel_damage(check_id, "engine_refused")
         return
     updated = outcome.sheet
     focus = stats.concentration_of(updated)
@@ -320,7 +315,7 @@ def _apply(check_id, line):
         else:
             _cleanup(check_id)
             return
-    checks_state.cancel_damage(check_id, reason, fallback_line=line)
+    checks_state.cancel_damage(check_id, reason)
 
 
 def _cleanup(check_id):
@@ -330,7 +325,7 @@ def _cleanup(check_id):
     if record.get("cleanup"):
         intent = record["cleanup"]
         end_group(intent["group"], {"minimum": "knocked unconscious"}.get(intent["reason"], intent["reason"]),
-                  skip_caster=record["actor"]["name"], apply_now=True)
+                  queue_only=True)
         checks_state.finish_damage_cleanup(check_id)
 
 
