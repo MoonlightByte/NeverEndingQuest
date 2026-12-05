@@ -313,7 +313,10 @@ def _reset_reconciled_boundary():
 
 def reset_global_state():
     """Reset global files without interleaving a party module publication."""
+    from core.managers.check_damage import finish_interrupted_checks
+
     with _reset_reconciled_boundary():
+        finish_interrupted_checks(lifecycle_locked=True)
         return _reset_global_state_locked()
 
 
@@ -554,11 +557,14 @@ def perform_reset_logic(only_if=None):
         begin_invocation_supersession,
         end_invocation_supersession,
     )
+    from core.managers.check_damage import finish_interrupted_checks
+
     invocation_barrier = begin_invocation_supersession("reset")
     try:
         with _reset_reconciled_boundary():
             if only_if is not None and not only_if():
                 return None
+            finish_interrupted_checks(lifecycle_locked=True)
             # #2018: a Reset moves the game epoch, so a running in-game build
             # stops. A launch refresh of shipped modules runs here too.
             from utils.capture.live_provider_call import bump_game_epoch

@@ -3711,6 +3711,35 @@ def _append_transition_outcomes(narration, checkpoint, party):
     return "%s\n\n%s" % (narration.rstrip(), " ".join(lines))
 
 
+def _publish_transition_narration(checkpoint, scope, publish, publication):
+    """Publish the retained text under its stable message ID, then settle delivery."""
+    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.checks_state import acknowledge_damage_ids
+    from utils.capture.live_provider_call import LiveProviderSuperseded, _check_live_authority
+
+    check_ids = checkpoint["narration"].get("check_damage_receipts")
+    with _party_module_transition_lock() if check_ids else nullcontext():
+        if check_ids:
+            # Load/Reset can take the party fence while a travel provider call
+            # is out. Only the still-current checkpoint can deliver the IDs.
+            checkpoint = action_handler.load_current_transition_checkpoint(checkpoint["operation_id"])
+            if checkpoint is None:
+                raise LiveProviderSuperseded("Travel publication checkpoint is no longer current")
+        narration = checkpoint["narration"]
+        published_here = publish and narration.get("status") == "retained"
+        if published_here:
+            _check_live_authority(scope)
+            display_dm_narration(narration["text"], message_id=narration["message_id"])
+            if publication is not None:
+                publication["published_here"] = True
+            narration["status"] = "published"
+            action_handler._write_location_transition_checkpoint(checkpoint)
+        if narration.get("check_damage_receipts") and narration.get("status") == "published":
+            _check_live_authority(scope)
+            acknowledge_damage_ids(narration["check_damage_receipts"])
+        return published_here
+
+
 def _resume_cross_module_root(operation_id, *, publish=True, publication=None):
     """Resume the random-ID module handoff, clock tail, and target narration."""
     from utils.capture.live_provider_call import _check_live_authority, get_live_provider_scope
@@ -3838,17 +3867,7 @@ def _resume_cross_module_root(operation_id, *, publish=True, publication=None):
         elif history[existing] != entry:
             return {"status": "blocked", "reason": "handoff narration conflict"}
     checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
-    published_here = publish and checkpoint["narration"].get("status") == "retained"
-    if published_here:
-        _check_live_authority(scope)
-        display_dm_narration(
-            checkpoint["narration"]["text"],
-            message_id=checkpoint["narration"]["message_id"],
-        )
-        if publication is not None:
-            publication["published_here"] = True
-        checkpoint["narration"]["status"] = "published"
-        action_handler._write_location_transition_checkpoint(checkpoint)
+    published_here = _publish_transition_narration(checkpoint, scope, publish, publication)
     checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
     checkpoint["final_context"].update(
         {
@@ -4187,17 +4206,7 @@ def _resume_v2_location_transition(
             return {"status": "blocked", "reason": "handoff narration conflict"}
 
     checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
-    narration_record = checkpoint["narration"]
-    published_here = publish and narration_record.get("status") == "retained"
-    if published_here:
-        _check_live_authority(scope)
-        display_dm_narration(
-            narration_record["text"], message_id=narration_record["message_id"]
-        )
-        if publication is not None:
-            publication["published_here"] = True
-        checkpoint["narration"]["status"] = "published"
-        action_handler._write_location_transition_checkpoint(checkpoint)
+    published_here = _publish_transition_narration(checkpoint, scope, publish, publication)
 
     if arrival_first:
         checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
@@ -5369,6 +5378,10 @@ def _normalize_dm_candidate(primary_response, party_tracker_data):
         print(f"INFO: Auto-corrected NPC names - {npc_normalization_message}")
         response_to_validate = npc_normalized_response
 
+    from core.managers.check_damage import SHAPE_CORRECTION, admitted
+    if not admitted(json.loads(response_to_validate), party_tracker_data):
+        return False, SHAPE_CORRECTION
+
     # Typed encounter structure is a code-owned pre-write invariant. Do not
     # delegate it solely to T065: semantic validation can approve an old action
     # shape, while the stateful builder must never see an incomplete scene.
@@ -5870,6 +5883,10 @@ def validate_ai_response(
         ),
     }]
     location_records_context = validation_messages_to_send[-1]["content"]
+    from core.managers import check_hazards
+    hazard_block = check_hazards.projection(check_hazards.place_of(party_tracker_data), review=True)
+    if hazard_block:
+        validation_messages_to_send.append(hazard_block)
     # C2: the origin record carries the location's description and DM
     # instructions; Location Details repeats them only when that record is
     # unavailable (an unreadable area file, a mismatched module).
@@ -6031,6 +6048,8 @@ def validate_ai_response(
             ),
         }]
     review_feedback_context = validation_messages_to_send[-1]["content"] if review_feedback else None
+    from core.managers.check_damage import with_live_receipt
+    validation_messages_to_send = with_live_receipt(validation_messages_to_send, "T065", carrier=check_context)
     validation_messages_to_send = party_helpers.model_context(
         party_helpers.private_history(validation_messages_to_send)
     )
@@ -6085,11 +6104,15 @@ def validate_ai_response(
     while True:
         attempt += 1
         if attempt > _T065_ATTEMPT_LIMIT:
-            warning(
-                f"VALIDATION: T065 gave no usable verdict in {_T065_ATTEMPT_LIMIT} "
-                "attempts; the turn fails forward without change.",
-                category="ai_validation",
-            )
+            from core.managers.check_damage import live_packet
+            if live_packet():
+                warning("The draft was not applied.", category="ai_validation")
+            else:
+                warning(
+                    f"VALIDATION: T065 gave no usable verdict in {_T065_ATTEMPT_LIMIT} "
+                    "attempts; the turn fails forward without change.",
+                    category="ai_validation",
+                )
             return _T065_EXHAUSTED
         try:
             if invocation_claim is not None:
@@ -7876,6 +7899,8 @@ def process_ai_response(
                 )
             accepted_history = list(conversation_history)
             accepted_history.append({"role": "assistant", "content": response})
+            from core.managers.check_damage import publication_receipt_ids
+
             try:
                 checkpoint = action_handler.stage_cross_module_root_checkpoint(
                     first_action,
@@ -7883,6 +7908,7 @@ def process_ai_response(
                     accepted_history,
                     load_json_file("party_tracker.json") or party_tracker_data,
                     parsed_response.get("narration", ""),
+                    check_damage_receipts=publication_receipt_ids(),
                 )
             except (ValueError, OSError) as exc:
                 return precommit_stale_result("transition_plan_stale", error=str(exc))
@@ -7980,6 +8006,8 @@ def process_ai_response(
         
         # If it's a transition, handle it with the special two-step process
         if is_transition:
+            from core.managers.check_damage import publication_receipt_ids
+
             debug("STATE_CHANGE: Transition action detected. Holding departure narration.", category="location_transitions")
             location_transition_id = None
             pending_archive_info = None
@@ -8026,6 +8054,10 @@ def process_ai_response(
                         else None
                     ),
                     invocation_claim=invocation_claim,
+                    action_context={
+                        "check_damage_receipts": publication_receipt_ids(),
+                        "departure_narration": departure_narration,
+                    },
                     level_up_context=level_up_context,
                     turn_roster=turn_roster,
                 )
@@ -8265,6 +8297,9 @@ def process_ai_response(
         else:
             display_dm_narration(sanitized_narration)
             narration_shown = bool(str(sanitized_narration or "").strip())
+            if narration_shown:
+                from core.managers.check_damage import acknowledge_publication
+                acknowledge_publication()
 
         actions_processed = False
         
@@ -9351,6 +9386,12 @@ def _get_ai_response_impl(
     messages_to_send = party_helpers.private_history(messages_to_send)
     if not detached_context:
         messages_to_send = party_helpers.model_context(messages_to_send, tell_departures=True)
+
+    from core.managers.check_damage import with_live_receipt
+    messages_to_send = with_live_receipt(messages_to_send, "T067")
+    if not detached_context:
+        from core.managers.check_hazards import with_live_dm_location
+        messages_to_send = with_live_dm_location(messages_to_send)
 
     # Suppress the fixed-path diagnostics export for the detached welcome; it
     # would race a concurrent player turn. T105 private guidance is redacted
@@ -11066,6 +11107,9 @@ def _main_game_loop(startup_authority, turn_authority):
         ReadOnlySaveStop, clear_save_stop, raise_if_save_stopped, save_stop_path,
     )
     clear_save_stop()
+    from core.managers.check_damage import finish_interrupted_checks
+
+    finish_interrupted_checks()
 
     # Ensure debug directories and files exist
     import os
@@ -12277,7 +12321,16 @@ def _main_game_loop(startup_authority, turn_authority):
         # a DM reply lands for this turn, so a stalled or killed turn hands them over again.
         from core.managers.checks_runtime import check_results_note
 
-        dm_note += check_results_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
+        from core.managers.checks_state import damage_for_turn
+
+        check_turn = sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant")
+        check_note = check_results_note(check_turn)
+        dm_note += check_note
+        damage_rows = damage_for_turn(check_turn)
+        if damage_rows:
+            live_turn_scope.check_damage_packet = {
+                "checkNote": check_note.lstrip("\n"), "rows": damage_rows,
+            }
         # #2151: a Stealth pass that still stands where the party is now.
         from core.managers.checks_runtime import standing_stealth_note
 
@@ -12316,6 +12369,8 @@ def _main_game_loop(startup_authority, turn_authority):
         # word-matched SRD block (D-KW-5): the DM already sees every item and
         # spell on the party sheets.
         user_input_with_note = build_enhanced_dm_note(dm_note, user_input_text)
+        if damage_rows:
+            live_turn_scope.check_damage_packet["turnContent"] = user_input_with_note
         
         pre_turn_snapshot = _snapshot_review_history(conversation_history, main_rulebook)
         pre_turn_accepted_history = pre_turn_snapshot["accepted_history"]
@@ -12436,6 +12491,11 @@ def _main_game_loop(startup_authority, turn_authority):
                     # #1981: a connection class ends on the turn's notice;
                     # #2046: so does a declined or unanswered turn.
                     review_failure_message = provider_refusal_line(review_result, "turn")
+                if damage_rows and review_failure_status == "provider_error":
+                    review_failure_message = (
+                        account_refusal_message(review_result.get("category"), review_result.get("provider"), "followup")
+                        or "What already happened in your game is kept. Just continue when you're ready."
+                    )
                 conversation_history[:] = pre_turn_accepted_history
                 main_rulebook = pre_turn_snapshot.get("main_rulebook")
                 if not persist_t067_history_if_current(conversation_history):
@@ -12687,6 +12747,8 @@ def _main_game_loop(startup_authority, turn_authority):
                 if review_failure_status == "travel_content_unavailable":
                     warning("Travel records unavailable; proposed move not applied.",
                             category="module_management")
+                elif damage_rows:
+                    warning("The draft was not applied.", category="ai_validation")
                 elif review_failure_status == "review_exhausted":
                     warning("Review rejection limit reached; no game state was changed.",
                             category="ai_validation")
@@ -12697,6 +12759,8 @@ def _main_game_loop(startup_authority, turn_authority):
                         category="ai_validation",
                     )
                 review_failure_line = review_failure_message or (
+                    "What already happened in your game is kept. Just continue when you're ready."
+                    if damage_rows else
                     "Nothing in your game was changed. The AI provider "
                     "call could not be completed. Try that action again; "
                     "if it keeps happening, Load your last save."
@@ -13529,12 +13593,16 @@ def _review_dm_candidate_body(
             # #2127: the last rejection's category picks the line (a route
             # refusal is travel; a T065 rejection gives its own category).
             last_category = {"route": "travel", "validator": last_verdict_category}.get(retry_stage, retry_stage)
-            warning(
-                "VALIDATION: %d drafts rejected and %d unusable T114 verdicts "
-                "in one review; the turn ends without change (last rejection: %s)."
-                % (rejected_drafts, unusable_guardian_verdicts, last_category),
-                category="ai_validation",
-            )
+            from core.managers.check_damage import live_packet
+            if live_packet():
+                warning("The draft was not applied.", category="ai_validation")
+            else:
+                warning(
+                    "VALIDATION: %d drafts rejected and %d unusable T114 verdicts "
+                    "in one review; the turn ends without change (last rejection: %s)."
+                    % (rejected_drafts, unusable_guardian_verdicts, last_category),
+                    category="ai_validation",
+                )
             return {
                 "status": "review_exhausted",
                 # D-COST-4: the same in-character fail-forward line as T065.

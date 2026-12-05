@@ -95,6 +95,7 @@ class LockOrderError(TransactionError):
 class ParticipantKind(str, Enum):
     ENCOUNTER = "encounter"
     CHARACTER = "character"
+    CHECK_STATE = "check_state"
     STORAGE = "storage"
     VALIDATION_CACHE = "validation_cache"
 
@@ -109,6 +110,7 @@ class JournalPhase(str, Enum):
 _KIND_ORDER = {
     ParticipantKind.ENCOUNTER: 10,
     ParticipantKind.CHARACTER: 20,
+    ParticipantKind.CHECK_STATE: 25,
     ParticipantKind.STORAGE: 30,
     ParticipantKind.VALIDATION_CACHE: 40,
 }
@@ -116,6 +118,7 @@ _KIND_ORDER = {
 _LOCK_SUFFIX = {
     ParticipantKind.ENCOUNTER: ".combat.lock",
     ParticipantKind.CHARACTER: ".effects.lock",
+    ParticipantKind.CHECK_STATE: ".checks.lock",
     ParticipantKind.STORAGE: ".storage.lock",
     ParticipantKind.VALIDATION_CACHE: ".validation-cache.lock",
 }

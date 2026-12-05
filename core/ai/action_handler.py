@@ -783,6 +783,8 @@ def stage_cross_module_root_checkpoint(
     conversation_history,
     party_tracker_data,
     narration_source,
+    *,
+    check_damage_receipts=(),
 ):
     """Stage canonical updatePartyTracker -> updateTime module travel."""
     from core.managers.campaign_manager import _party_module_transition_lock
@@ -867,6 +869,8 @@ def stage_cross_module_root_checkpoint(
     checkpoint["chunked_chronicle"]["status"] = "not_applicable"
     checkpoint["legacy_memory"]["status"] = "not_applicable"
     checkpoint["narration"]["source_prompt"] = str(narration_source or "")
+    if check_damage_receipts and checkpoint["narration"]["source_prompt"].strip():
+        checkpoint["narration"]["check_damage_receipts"] = list(check_damage_receipts)
     checkpoint["narration"]["status"] = "deferred_to_module_handoff"
     checkpoint["phase"] = "narration_deferred"
     with _party_module_transition_lock():
@@ -6931,6 +6935,13 @@ def process_action(
                     "location_id": str(approved_transition_plan.goal_location_id),
                     "name": sanitize_text(approved_transition_plan.goal_location_name),
                 }
+            if action_context and action_context.get("check_damage_receipts"):
+                departure_text = action_context["departure_narration"].strip()
+                if departure_text:
+                    transition_checkpoint["narration"].update(
+                        departure_text=departure_text,
+                        check_damage_receipts=list(action_context["check_damage_receipts"]),
+                    )
             transition_id = transition_checkpoint["operation_id"]
             _write_location_transition_checkpoint(transition_checkpoint)
 
@@ -7257,10 +7268,20 @@ Please use a valid location that exists in the current area ({current_area_id}) 
         # C2a: the DM names the check; the engine scores it. The player's own
         # dice come from their answer on a later turn (#1118 item 4); companions
         # and engine-rolled checks resolve now. Results reach the next DM Note.
-        try:
-            from core.managers.checks_runtime import stage_roll_check
+        from core.managers.checks_runtime import stage_roll_check
 
-            outcome = stage_roll_check(parameters)
+        try:
+            index = action_context.get("current_index") if isinstance(action_context, dict) else None
+            accepted_id = getattr(invocation_claim, "logical_invocation_id", None)
+            check_id = (_engine_request_id(invocation_claim, action_context, "check")
+                        if accepted_id and type(index) is int else None)
+            if "hazardId" in parameters:
+                origin = (party_tracker_data.get("worldConditions") or {}).get("currentLocationId")
+                expected_place = (party_tracker_data.get("module"), origin)
+                outcome = stage_roll_check(parameters, check_id=check_id, claim=invocation_claim,
+                                           expected_place=expected_place)
+            else:
+                outcome = stage_roll_check(parameters)
         except ReadOnlySaveStop:
             raise
         except Exception as exc:

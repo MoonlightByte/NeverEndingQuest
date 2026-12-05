@@ -1197,7 +1197,10 @@ class SaveGameManager:
                 # derive the save directory and metadata from the fresh party
                 # projection inside the same serialized snapshot boundary.
                 self._initialize_module_context()
+                from core.managers.check_damage import finish_interrupted_checks
                 from utils.module_refresh_lock import module_refresh_lock
+
+                finish_interrupted_checks(lifecycle_locked=True)
 
                 with _active_combat_snapshot_lease(
                     timeout_seconds=None,
@@ -1583,6 +1586,8 @@ class SaveGameManager:
                             # Until preparation finishes, failure cannot certify
                             # that the original clean boundary still exists.
                             boundary_clean = False
+                            from core.managers.check_damage import finish_interrupted_checks
+                            finish_interrupted_checks(lifecycle_locked=True)
                             self._restore_io(
                                 _recover_campaign_completion_transaction_locked,
                                 "modules/campaign.json", "modules/campaign_summaries",
@@ -1600,9 +1605,13 @@ class SaveGameManager:
                                 cache_path = "modules/conversation_history/game_interface_cache.json"
                                 atomic_writer.acquire_lock(cache_path, wait_reporter=wait_reporter)
                                 try:
-                                    restore_outcome = self._restore_save_game_locked(
-                                        save_path, source_files, previous_clean=previous_clean
+                                    outcome = self._restore_save_game_locked(
+                                        save_path, source_files, previous_clean=boundary_clean
                                     )
+                                    if outcome.disposition == "selected_applied":
+                                        boundary_clean = False
+                                        finish_interrupted_checks(lifecycle_locked=True)
+                                    restore_outcome = outcome
                                 finally:
                                     atomic_writer.release_lock(cache_path)
             if restore_outcome.disposition != "selected_applied":

@@ -99,7 +99,8 @@ def clear_record(sheet: Dict[str, Any], group: Optional[str] = None) -> bool:
 
 
 def end_group(group: str, reason: str, *, skip_caster: Optional[str] = None,
-              except_effect_id: Optional[str] = None, nested: bool = False) -> List[str]:
+              except_effect_id: Optional[str] = None, nested: bool = False,
+              queue_only: bool = False) -> List[str]:
     """End every effect of the group on every party sheet (via the outbox) and clear the caster's record.
 
     ``skip_caster`` names a sheet the caller holds in memory and clears itself (its
@@ -107,7 +108,9 @@ def end_group(group: str, reason: str, *, skip_caster: Optional[str] = None,
     already removed. ``nested`` means the caller already holds another sheet's lease
     (update_character_info's prepare_character_delta): the clear then keeps its bounded
     5 s attempt and is skipped when busy, so it never waits on a second sheet with no
-    deadline (#202 C1). Returns the "<owner>: <name>" labels queued.
+    deadline (#202 C1). Use ``queue_only`` when the caster record has already
+    been cleared atomically. No character sheet lease is taken in that case.
+    Returns the "<owner>: <name>" labels queued.
     """
     from core.effects.model import effect_identity
     from core.managers.effects_runtime import _queue_expiration_records
@@ -128,7 +131,7 @@ def end_group(group: str, reason: str, *, skip_caster: Optional[str] = None,
                           "reason": f"concentration:{group}", "path": paths.get(owner),
                           "text": f"{owner}: {effect.get('name')} ended ({reason})"})
             labels.append(f"{owner}: {effect.get('name')}")
-        record = stats.concentration_of(sheet)
+        record = stats.concentration_of(sheet) if not queue_only else None
         if record and record["group"] == group and owner != skip_caster:
             path = paths.get(owner)
             # #202 A11: a busy sheet or read waits (with a status line), unless nested (C1).

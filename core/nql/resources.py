@@ -443,7 +443,7 @@ def _write_back(sheet: Dict[str, Any], status: Dict[str, Any]) -> Optional[str]:
 
 def run(sheet: Dict[str, Any], deltas: Dict[str, int], *, location: str = "sheet", max_hp: Optional[int] = None,
         request_id: Optional[str] = None, binary: Optional[str] = None,
-        kind: Optional[str] = None) -> ResourceOutcome:
+        kind: Optional[str] = None, concentration_seed: Optional[tuple] = None) -> ResourceOutcome:
     """Submit {resource id: signed amount} for one sheet; write the engine's values back.
 
     ``max_hp`` is the effective maximum when a max-HP effect is live; the world
@@ -466,7 +466,7 @@ def run(sheet: Dict[str, Any], deltas: Dict[str, int], *, location: str = "sheet
     seed = None
     if deltas.get("hp", 0) < 0 and stats.concentration_instance(world_sheet):
         from core.nql import checks
-        seed = checks.fresh_seed()
+        seed = concentration_seed if concentration_seed is not None else checks.fresh_seed()
     world = genesis.build_world([world_sheet], location, dice_seed=seed, damage_traits=bool(kind))
     cid = genesis.character_id(sheet)
     if not deltas:

@@ -7,21 +7,37 @@ and then cleared. Lives beside effects_state.json; a new game starts empty.
 """
 from copy import deepcopy
 import os
-import threading
 from functools import wraps
+from contextlib import contextmanager
 from typing import Any, Dict, List
 
 from utils.encoding_utils import safe_json_load
 from utils.file_operations import safe_write_json
+from utils.enhanced_logger import warning
+from utils.state_transaction import (
+    ParticipantKind, StateTransactionCoordinator, TransactionError, _durable_write_json,
+)
 
 CHECKS_STATE_PATH = os.path.join("modules", "checks_state.json")
-_lock = threading.RLock()
+
+
+def damage_coordinator():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(CHECKS_STATE_PATH)))
+    return StateTransactionCoordinator(root, journal_root="modules/.check_damage_transactions")
+
+
+@contextmanager
+def _ledger_lease(timeout=None):
+    coordinator = damage_coordinator()
+    participant = coordinator.lease_participant(CHECKS_STATE_PATH, ParticipantKind.CHECK_STATE)
+    with coordinator.ordered_leases([participant], timeout_seconds=timeout):
+        yield
 
 
 def _locked(fn):
     @wraps(fn)
     def run(*args, **kwargs):
-        with _lock:
+        with _ledger_lease():
             return fn(*args, **kwargs)
     return run
 
@@ -121,6 +137,107 @@ def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None) -> b
 
 
 @_locked
+def arm_damage(check_id, record):
+    state = load_checks_state()
+    if record["waits"]:
+        entry = record["entry"]
+        fields = ("characterName", "stat", "dc", "mode")
+        if any(all(waiting.get(key) == entry.get(key) for key in fields)
+               for waiting in state["pending"] if isinstance(waiting, dict)):
+            return False
+        state["pending"].append(entry)
+    state.setdefault("damageChecks", {})[check_id] = record
+    write_checks_state(state)
+    return True
+
+
+@_locked
+def complete_damage_score(check_id, line, draw, stealth=None):
+    """Persist the score and remove its queued roll in the same write."""
+    state = load_checks_state()
+    record = state.get("damageChecks", {}).get(check_id)
+    if not record or record["stage"] != "armed":
+        return False
+    if record["waits"]:
+        if not state["pending"] or state["pending"][0] != record["entry"]:
+            return False
+        state["pending"].pop(0)
+    _add_stealth(state, stealth)
+    if draw:
+        record.update(stage="scored", line=line, draw=draw)
+    else:
+        record["stage"] = "closed"
+        if line:
+            state["results"].append(line)
+    write_checks_state(state)
+    return True
+
+
+def _close_damage(record, reason):
+    record.update(stage="closed", dropReason=reason)
+    record.pop("draw", None)
+
+
+def cancel_damage(check_id, reason):
+    """Try a bounded drop. A failed write leaves the score for ordinary consumption."""
+    try:
+        with _ledger_lease(0.075):
+            state = load_checks_state()
+            record = state["damageChecks"][check_id]
+            if record["stage"] in ("applied", "closed"):
+                return
+            if record.get("line"):
+                state["results"].append(record["line"])
+            _close_damage(record, reason)
+            state["pending"] = [entry for entry in state["pending"] if entry != record["entry"]]
+            # One replacement, without the ordinary writer's sharing retry loop.
+            _durable_write_json(CHECKS_STATE_PATH, state)
+    except (OSError, TransactionError, ValueError, KeyError):
+        warning("CHECK: terminal damage record could not be written", category="character_updates")
+
+
+@_locked
+def retain_applied_damage(check_id, receipt):
+    state = load_checks_state()
+    record = state.get("damageChecks", {}).get(check_id)
+    if record and record["stage"] == "scored":
+        state["damageChecks"][check_id] = receipt
+        write_checks_state(state)
+
+
+@_locked
+def finish_damage_cleanup(check_id):
+    state = load_checks_state()
+    state["damageChecks"][check_id].pop("cleanup", None)
+    write_checks_state(state)
+
+
+def acknowledge_damage(packet):
+    if packet and packet["rows"]:
+        acknowledge_damage_ids(row["checkId"] for row in packet["rows"])
+
+
+@_locked
+def acknowledge_damage_ids(check_ids):
+    state = load_checks_state()
+    changed = False
+    for check_id in check_ids:
+        record = state.get("damageChecks", {}).get(check_id)
+        if record and record["stage"] == "applied" and not record.get("delivered"):
+            record["delivered"] = True
+            changed = True
+    if changed:
+        write_checks_state(state)
+
+
+def damage_for_turn(turn_marker):
+    delivered = load_checks_state().get("delivered")
+    if not isinstance(delivered, dict) or delivered.get("turn") != turn_marker:
+        return []
+    return delivered.get("damageRows") or []
+
+
+@_locked
 def consume_results(turn_marker: Any = None) -> List[str]:
     """The result lines for the DM turn starting now; cleared once that turn is known to have landed.
 
@@ -135,15 +252,33 @@ def consume_results(turn_marker: Any = None) -> List[str]:
     again: List[str] = []
     again_stealth: List[Dict[str, Any]] = []
     if isinstance(delivered, dict) and delivered.get("turn") == turn_marker and turn_marker is not None:
-        again = [line for line in delivered.get("lines") or [] if isinstance(line, str)]
+        owned = set(delivered.get("damagePositions") or [])
+        again = [line for index, line in enumerate(delivered.get("lines") or [], 1)
+                 if isinstance(line, str) and index not in owned]
         again_stealth = [s for s in delivered.get("stealth") or [] if isinstance(s, dict)]
     lines = again + list(state["results"])
+    positions, damage_rows = [], []
+    for key, record in state.get("damageChecks", {}).items():
+        if record["stage"] == "scored" and isinstance(record.get("line"), str):
+            # The originating turn already attempted settlement. Deliver the
+            # ordinary score once, closing the draw without any HP write.
+            lines.append(record["line"])
+            _close_damage(record, "unsettled")
+            continue
+        if record["stage"] != "applied" or record.get("delivered"):
+            continue
+        lines.append(record["line"])
+        positions.append(len(lines))
+        damage_rows.append({"checkId": key, "result": len(lines), "effect": record["effect"]})
     # #2127 B8: the typed Stealth results ride with their lines for this one turn.
     stealth = again_stealth + [s for s in state.get("stealthResults") or [] if isinstance(s, dict)]
     if lines or delivered is not None or "stealthResults" in state:
         state["results"] = []
         state.pop("stealthResults", None)
         state["delivered"] = {"turn": turn_marker, "lines": lines} if lines else None
+        if positions:
+            state["delivered"]["damagePositions"] = positions
+            state["delivered"]["damageRows"] = damage_rows
         if lines and stealth:
             state["delivered"]["stealth"] = stealth
         write_checks_state(state)
@@ -363,6 +498,11 @@ def close_pending_checks() -> List[Dict[str, Any]]:
     if not closed:
         return []
     state["pending"] = []
+    records = state.get("damageChecks", {})
+    for entry in closed:
+        record = records.get(entry.get("damageCheckId")) if isinstance(entry, dict) else None
+        if record and record["stage"] == "armed":
+            record["stage"] = "closed"
     write_checks_state(state)
     return [entry for entry in closed if isinstance(entry, dict)]
 
