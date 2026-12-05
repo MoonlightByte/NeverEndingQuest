@@ -103,7 +103,6 @@ import shutil
 import os
 import threading
 from contextlib import contextmanager
-from contextvars import ContextVar
 from datetime import datetime
 from jsonschema import validate, ValidationError
 import config
@@ -2205,7 +2204,7 @@ def _get_character_update_lock(character_name, character_role=None):
         if lock is None:
             lock = threading.RLock()
             _CHARACTER_UPDATE_LOCKS[key] = lock
-    return _try_update_lock(lock) if _OPTIONAL_SHEET_IO.get() else lock
+        return lock
 
 
 def _sheet_wait_line(path, name=None):
@@ -2213,29 +2212,6 @@ def _sheet_wait_line(path, name=None):
     if not name:
         name = os.path.splitext(os.path.basename(path))[0].replace("_", " ").title()
     return f"Waiting for {name}'s character sheet..."
-
-
-_OPTIONAL_SHEET_IO = ContextVar("optional_sheet_io", default=False)
-
-
-@contextmanager
-def _try_update_lock(lock):
-    if not lock.acquire(blocking=False):
-        raise BlockingIOError("Character sheet is busy")
-    try:
-        yield
-    finally:
-        lock.release()
-
-
-@contextmanager
-def optional_sheet_io():
-    """Only advisory housekeeping may skip a busy character sheet."""
-    token = _OPTIONAL_SHEET_IO.set(True)
-    try:
-        yield
-    finally:
-        _OPTIONAL_SHEET_IO.reset(token)
 
 
 @contextmanager
@@ -2248,14 +2224,11 @@ def wait_for_sheet_lease(path, name=None, scope=None):
     from utils.capture.live_provider_call import _interruptible_wait, get_live_provider_scope
     from utils.path_transaction_lock import path_transaction_lock
 
-    optional = _OPTIONAL_SHEET_IO.get()
     while True:
-        with path_transaction_lock(path, suffix=".effects.lock", timeout_seconds=0 if optional else 0.25) as lease:
+        with path_transaction_lock(path, suffix=".effects.lock", timeout_seconds=0.25) as lease:
             if lease is not None:
                 yield lease
                 return
-        if optional:
-            raise BlockingIOError("Character sheet is busy")
         _interruptible_wait(0.25, scope if scope is not None else get_live_provider_scope(),
                             _sheet_wait_line(path, name))
 
@@ -2274,14 +2247,11 @@ def read_sheet_waiting(path, name=None, scope=None, load=None):
         try:
             if load is not None:
                 return load(path)
-            raw = (read_bytes_preserving_errors(path) if _OPTIONAL_SHEET_IO.get()
-                   else retry_transient_filesystem(lambda: read_bytes_preserving_errors(path)))
+            raw = retry_transient_filesystem(lambda: read_bytes_preserving_errors(path))
             return json.loads(raw.decode("utf-8"))
         except ReadOnlySaveStop:
             raise
         except OSError as exc:
-            if _OPTIONAL_SHEET_IO.get() and is_transient_filesystem_error(exc):
-                raise
             if not is_transient_filesystem_error(exc):
                 if load is not None:
                     raise

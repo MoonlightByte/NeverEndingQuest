@@ -238,11 +238,11 @@ def _score(check_id, faces=None):
                   "sheetDigest": inputs["sheetDigest"]}
     checks_state.complete_damage_score(check_id, line, damage, stealth=stealth)
     if damage:
-        _apply(check_id)
+        _apply(check_id, line)
     return {"resolved": line, "card": card if scored.ok else None}
 
 
-def _apply(check_id):
+def _apply(check_id, line):
     from core.effects.effective import effective_sheet
     from core.managers.concentration_runtime import clear_record
     from core.nql import resources, stats
@@ -256,10 +256,10 @@ def _apply(check_id):
         actor = _still_here(record)
         sheet_before = coordinator.read_snapshot(path)
     except OSError:
-        checks_state.cancel_damage(check_id, "sheet_unavailable")
+        checks_state.cancel_damage(check_id, "sheet_unavailable", fallback_line=line)
         return
     if not actor or sheet_before.digest != record["draw"]["sheetDigest"]:
-        checks_state.cancel_damage(check_id, "sheet_or_binding_changed")
+        checks_state.cancel_damage(check_id, "sheet_or_binding_changed", fallback_line=line)
         return
     sheet = sheet_before.value
     maximum = effective_sheet(sheet).get("maxHitPoints")
@@ -269,7 +269,7 @@ def _apply(check_id):
         request_id=check_id, concentration_seed=tuple(record["draw"]["concentrationSeed"]),
     )
     if not outcome.ok:
-        checks_state.cancel_damage(check_id, "engine_refused")
+        checks_state.cancel_damage(check_id, "engine_refused", fallback_line=line)
         return
     updated = outcome.sheet
     focus = stats.concentration_of(updated)
@@ -320,22 +320,17 @@ def _apply(check_id):
         else:
             _cleanup(check_id)
             return
-    checks_state.cancel_damage(check_id, reason)
+    checks_state.cancel_damage(check_id, reason, fallback_line=line)
 
 
 def _cleanup(check_id):
     from core.managers.concentration_runtime import end_group
-    from updates.update_character_info import optional_sheet_io
 
     record = checks_state.load_checks_state()["damageChecks"][check_id]
     if record.get("cleanup"):
         intent = record["cleanup"]
-        try:
-            with optional_sheet_io():
-                end_group(intent["group"], {"minimum": "knocked unconscious"}.get(intent["reason"], intent["reason"]),
-                          skip_caster=record["actor"]["name"], apply_now=True)
-        except BlockingIOError:
-            return
+        end_group(intent["group"], {"minimum": "knocked unconscious"}.get(intent["reason"], intent["reason"]),
+                  skip_caster=record["actor"]["name"], apply_now=True)
         checks_state.finish_damage_cleanup(check_id)
 
 
