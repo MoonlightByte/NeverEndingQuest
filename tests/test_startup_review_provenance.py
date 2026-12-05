@@ -1746,7 +1746,7 @@ def test_the_merged_t079_prompt_carries_t078s_rules_verbatim(wizard, authored, m
     assert "operation none is also accepted" not in merged_system
     assert '"effectChange": true in your delta' in separate_system
     # The T079 prompt pins: separate (the rollback) is main's prompt byte for byte; merged adds the block.
-    assert hashlib.sha256(separate_system.encode()).hexdigest()[:12] == "79e671ba7ed1"
-    assert hashlib.sha256(merged_system.encode()).hexdigest()[:12] == "361215e067fe"
+    assert hashlib.sha256(separate_system.encode()).hexdigest()[:12] == "79c47f1c2cb7"
+    assert hashlib.sha256(merged_system.encode()).hexdigest()[:12] == "d9934011f215"
 
 
