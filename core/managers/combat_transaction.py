@@ -43,6 +43,7 @@ from core.managers.combat_state import (
     abandon_unstaged_turn,
     begin_turn,
     commit_turn,
+    encounter_round,
     ensure_combat_state,
     normalize_npc_voice_intents,
     recovery_action,
@@ -911,12 +912,12 @@ def store_agentic_preroll_cache(
 
 
 def take_opening_action(encounter_path, timeout_seconds=5.0):
-    """#882: the player's declared first action, once.
+    """Offer the player's declared first action once, during round one.
 
     It is marked offered on the encounter before it is returned, so a resume
     never offers it again. None when there is none, it was offered, the
     encounter predates the field, a DM request is waiting for the player, or
-    the encounter is busy (a later window offers it then).
+    the encounter is busy. An unoffered declaration expires after round one.
     """
     with path_transaction_lock(
         encounter_path,
@@ -933,6 +934,7 @@ def take_opening_action(encounter_path, timeout_seconds=5.0):
             not isinstance(text, str)
             or not text.strip()
             or encounter.get("openingActionOffered") is not False
+            or encounter_round(encounter) != 1
         ):
             return None
         pending = (encounter.get("combatState") or {}).get("pendingTurn")
