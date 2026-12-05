@@ -1051,13 +1051,19 @@ def _completion_state(existing=None):
     return completion
 
 
+def encounter_round(encounter):
+    """Read the normalized combat round without changing the encounter."""
+    state = encounter.get("combatState")
+    round_number = state.get("round") if isinstance(state, dict) else None
+    if type(round_number) is int and round_number >= 1:
+        return round_number
+    legacy_round = encounter.get("combat_round", encounter.get("current_round", 1))
+    return legacy_round if type(legacy_round) is int and legacy_round >= 1 else 1
+
+
 def ensure_combat_state(encounter, new_encounter=False, pipeline_mode=None):
     """Add/repair backward-compatible combat metadata in memory."""
     ensure_combatant_ids(encounter)
-    legacy_round = encounter.get("combat_round", encounter.get("current_round", 1))
-    if type(legacy_round) is not int or legacy_round < 1:
-        legacy_round = 1
-
     state = encounter.get("combatState")
     if not isinstance(state, dict):
         state = {}
@@ -1069,7 +1075,7 @@ def ensure_combat_state(encounter, new_encounter=False, pipeline_mode=None):
     )
     state.setdefault("revision", 0)
     state.setdefault("phase", "initializing" if new_encounter else "awaiting_actor")
-    state.setdefault("round", legacy_round)
+    state["round"] = encounter_round(encounter)
     state.setdefault("initiativeOrder", canonical_initiative_order(encounter))
     state.setdefault("turnCursor", 0)
     state.setdefault("actedThisRound", [])
@@ -1109,8 +1115,6 @@ def ensure_combat_state(encounter, new_encounter=False, pipeline_mode=None):
         state.setdefault("recoveryConflict", None)
     if type(state.get("revision")) is not int or state["revision"] < 0:
         state["revision"] = 0
-    if type(state.get("round")) is not int or state["round"] < 1:
-        state["round"] = legacy_round
     if type(state.get("turnCursor")) is not int:
         state["turnCursor"] = 0
     state["turnCursor"] = max(0, min(state["turnCursor"], max(len(order) - 1, 0)))
