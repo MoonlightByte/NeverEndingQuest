@@ -319,10 +319,17 @@ def with_live_receipt(messages, task, carrier=None):
     return revised
 
 
-def acknowledge_publication():
+def publication_receipt_ids():
     packet = live_packet()
     if packet and packet.get("T067") and packet.get("T065"):
-        checks_state.acknowledge_damage(packet)
+        return tuple(row["checkId"] for row in packet["rows"])
+    return ()
+
+
+def acknowledge_publication():
+    check_ids = publication_receipt_ids()
+    if check_ids:
+        checks_state.acknowledge_damage_ids(check_ids)
 
 
 def with_receipt(messages, packet, *, carrier=None):

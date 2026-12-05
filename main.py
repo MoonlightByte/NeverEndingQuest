@@ -3711,6 +3711,35 @@ def _append_transition_outcomes(narration, checkpoint, party):
     return "%s\n\n%s" % (narration.rstrip(), " ".join(lines))
 
 
+def _publish_transition_narration(checkpoint, scope, publish, publication):
+    """Publish the retained text under its stable message ID, then settle delivery."""
+    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.checks_state import acknowledge_damage_ids
+    from utils.capture.live_provider_call import LiveProviderSuperseded, _check_live_authority
+
+    check_ids = checkpoint["narration"].get("check_damage_receipts")
+    with _party_module_transition_lock() if check_ids else nullcontext():
+        if check_ids:
+            # Load/Reset can take the party fence while a travel provider call
+            # is out. Only the still-current checkpoint can deliver the IDs.
+            checkpoint = action_handler.load_current_transition_checkpoint(checkpoint["operation_id"])
+            if checkpoint is None:
+                raise LiveProviderSuperseded("Travel publication checkpoint is no longer current")
+        narration = checkpoint["narration"]
+        published_here = publish and narration.get("status") == "retained"
+        if published_here:
+            _check_live_authority(scope)
+            display_dm_narration(narration["text"], message_id=narration["message_id"])
+            if publication is not None:
+                publication["published_here"] = True
+            narration["status"] = "published"
+            action_handler._write_location_transition_checkpoint(checkpoint)
+        if narration.get("check_damage_receipts") and narration.get("status") == "published":
+            _check_live_authority(scope)
+            acknowledge_damage_ids(narration["check_damage_receipts"])
+        return published_here
+
+
 def _resume_cross_module_root(operation_id, *, publish=True, publication=None):
     """Resume the random-ID module handoff, clock tail, and target narration."""
     from utils.capture.live_provider_call import _check_live_authority, get_live_provider_scope
@@ -3838,17 +3867,7 @@ def _resume_cross_module_root(operation_id, *, publish=True, publication=None):
         elif history[existing] != entry:
             return {"status": "blocked", "reason": "handoff narration conflict"}
     checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
-    published_here = publish and checkpoint["narration"].get("status") == "retained"
-    if published_here:
-        _check_live_authority(scope)
-        display_dm_narration(
-            checkpoint["narration"]["text"],
-            message_id=checkpoint["narration"]["message_id"],
-        )
-        if publication is not None:
-            publication["published_here"] = True
-        checkpoint["narration"]["status"] = "published"
-        action_handler._write_location_transition_checkpoint(checkpoint)
+    published_here = _publish_transition_narration(checkpoint, scope, publish, publication)
     checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
     checkpoint["final_context"].update(
         {
@@ -4187,17 +4206,7 @@ def _resume_v2_location_transition(
             return {"status": "blocked", "reason": "handoff narration conflict"}
 
     checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
-    narration_record = checkpoint["narration"]
-    published_here = publish and narration_record.get("status") == "retained"
-    if published_here:
-        _check_live_authority(scope)
-        display_dm_narration(
-            narration_record["text"], message_id=narration_record["message_id"]
-        )
-        if publication is not None:
-            publication["published_here"] = True
-        checkpoint["narration"]["status"] = "published"
-        action_handler._write_location_transition_checkpoint(checkpoint)
+    published_here = _publish_transition_narration(checkpoint, scope, publish, publication)
 
     if arrival_first:
         checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
@@ -7886,6 +7895,8 @@ def process_ai_response(
                 )
             accepted_history = list(conversation_history)
             accepted_history.append({"role": "assistant", "content": response})
+            from core.managers.check_damage import publication_receipt_ids
+
             try:
                 checkpoint = action_handler.stage_cross_module_root_checkpoint(
                     first_action,
@@ -7893,6 +7904,7 @@ def process_ai_response(
                     accepted_history,
                     load_json_file("party_tracker.json") or party_tracker_data,
                     parsed_response.get("narration", ""),
+                    check_damage_receipts=publication_receipt_ids(),
                 )
             except (ValueError, OSError) as exc:
                 return precommit_stale_result("transition_plan_stale", error=str(exc))
@@ -7990,6 +8002,8 @@ def process_ai_response(
         
         # If it's a transition, handle it with the special two-step process
         if is_transition:
+            from core.managers.check_damage import publication_receipt_ids
+
             debug("STATE_CHANGE: Transition action detected. Holding departure narration.", category="location_transitions")
             location_transition_id = None
             pending_archive_info = None
@@ -8036,6 +8050,10 @@ def process_ai_response(
                         else None
                     ),
                     invocation_claim=invocation_claim,
+                    action_context={
+                        "check_damage_receipts": publication_receipt_ids(),
+                        "departure_narration": departure_narration,
+                    },
                     level_up_context=level_up_context,
                     turn_roster=turn_roster,
                 )

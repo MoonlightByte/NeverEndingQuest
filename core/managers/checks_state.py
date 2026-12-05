@@ -185,16 +185,22 @@ def finish_damage_cleanup(check_id):
     write_checks_state(state)
 
 
-@_locked
 def acknowledge_damage(packet):
-    if not packet or not packet["rows"]:
-        return
+    if packet and packet["rows"]:
+        acknowledge_damage_ids(row["checkId"] for row in packet["rows"])
+
+
+@_locked
+def acknowledge_damage_ids(check_ids):
     state = load_checks_state()
-    for row in packet["rows"]:
-        record = state.get("damageChecks", {}).get(row["checkId"])
-        if record and record["stage"] == "applied":
+    changed = False
+    for check_id in check_ids:
+        record = state.get("damageChecks", {}).get(check_id)
+        if record and record["stage"] == "applied" and not record.get("delivered"):
             record["delivered"] = True
-    write_checks_state(state)
+            changed = True
+    if changed:
+        write_checks_state(state)
 
 
 def damage_for_turn(turn_marker):

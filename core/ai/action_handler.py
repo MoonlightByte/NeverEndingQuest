@@ -783,6 +783,8 @@ def stage_cross_module_root_checkpoint(
     conversation_history,
     party_tracker_data,
     narration_source,
+    *,
+    check_damage_receipts=(),
 ):
     """Stage canonical updatePartyTracker -> updateTime module travel."""
     from core.managers.campaign_manager import _party_module_transition_lock
@@ -867,6 +869,8 @@ def stage_cross_module_root_checkpoint(
     checkpoint["chunked_chronicle"]["status"] = "not_applicable"
     checkpoint["legacy_memory"]["status"] = "not_applicable"
     checkpoint["narration"]["source_prompt"] = str(narration_source or "")
+    if check_damage_receipts and checkpoint["narration"]["source_prompt"].strip():
+        checkpoint["narration"]["check_damage_receipts"] = list(check_damage_receipts)
     checkpoint["narration"]["status"] = "deferred_to_module_handoff"
     checkpoint["phase"] = "narration_deferred"
     with _party_module_transition_lock():
@@ -6931,6 +6935,13 @@ def process_action(
                     "location_id": str(approved_transition_plan.goal_location_id),
                     "name": sanitize_text(approved_transition_plan.goal_location_name),
                 }
+            if action_context and action_context.get("check_damage_receipts"):
+                departure_text = action_context["departure_narration"].strip()
+                if departure_text:
+                    transition_checkpoint["narration"].update(
+                        departure_text=departure_text,
+                        check_damage_receipts=list(action_context["check_damage_receipts"]),
+                    )
             transition_id = transition_checkpoint["operation_id"]
             _write_location_transition_checkpoint(transition_checkpoint)
 
