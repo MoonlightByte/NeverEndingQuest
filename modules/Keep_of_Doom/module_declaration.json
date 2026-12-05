@@ -2,6 +2,22 @@
   "format": "neq-module-declaration",
   "version": 1,
   "module": "Keep_of_Doom",
+  "hazards": [
+    {
+      "id": "unstable-stair-climb",
+      "locationId": "C06",
+      "label": "Climb the unstable spiral stairs",
+      "check": {"stats": ["skill:athletics", "skill:acrobatics"], "dc": 13},
+      "failureDamage": {"count": 1, "sides": 6}
+    },
+    {
+      "id": "collapsing-stairs-save",
+      "locationId": "C06",
+      "label": "Save when the spiral stairs collapse",
+      "check": {"stats": ["save:dexterity"], "dc": 14},
+      "failureDamage": {"count": 2, "sides": 6, "damageType": "bludgeoning"}
+    }
+  ],
   "beings": [
     {
       "name": "Keeper Morvath",

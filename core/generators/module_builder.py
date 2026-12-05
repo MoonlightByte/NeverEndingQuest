@@ -281,6 +281,13 @@ def _publication_step(prepare_candidate, builder_holder):
                 builder._warn_published_boss_floor()
         if builder is not None:
             builder.report_undeclared_repeats(candidate_path)
+
+        from core.validation.module_hazards import read_hazards
+
+        _, hazard_diagnostics = read_hazards(Path(candidate_path))
+        for diagnostic in hazard_diagnostics:
+            warning(f"MODULE_DECLARATION: {final_name}: {diagnostic}; hazard unavailable",
+                    category="module_creation")
         return registry_bytes
 
     return step

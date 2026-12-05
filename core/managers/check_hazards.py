@@ -1,11 +1,13 @@
 """Typed, local check stakes from the module declaration sidecar."""
 
+from functools import lru_cache
 import json
 from pathlib import Path
 
-from core.effects.model import DAMAGE_TYPES
-from core.nql import attacks, checks
+from core.nql import checks
+from core.validation.module_hazards import read_hazards
 from utils.encoding_utils import safe_json_load
+from utils.enhanced_logger import warning
 from utils.module_path_manager import ModulePathManager
 
 HEADER = "CHECK HAZARDS (current location):"
@@ -17,28 +19,8 @@ def _token(value):
     return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
 
-def _valid_row(row):
-    if not isinstance(row, dict) or row.keys() != {"id", "locationId", "label", "check", "failureDamage"}:
-        return False
-    if not all(_token(row[key]) for key in ("id", "locationId", "label")):
-        return False
-    check = row["check"]
-    if not isinstance(check, dict) or check.keys() != {"stats", "dc"}:
-        return False
-    stats, dc = check["stats"], check["dc"]
-    if not (isinstance(stats, list) and stats and type(dc) is int and dc > 0
-            and all(checks.stat_id(stat) not in (None, "initiative") for stat in stats)
-            and len(set(stats)) == len(stats)):
-        return False
-    pool = row["failureDamage"]
-    return (
-        isinstance(pool, dict)
-        and {"count", "sides"} <= pool.keys() <= {"count", "sides", "damageType"}
-        and type(pool["count"]) is int and 1 <= pool["count"] <= attacks.MAX_DICE
-        and type(pool["sides"]) is int and 2 <= pool["sides"] <= attacks.MAX_SIDES
-        and ("damageType" not in pool
-             or isinstance(pool["damageType"], str) and pool["damageType"] in DAMAGE_TYPES)
-    )
+def _valid_module(module):
+    return _token(module) and module not in (".", "..") and "/" not in module and "\\" not in module
 
 
 def place_of(party):
@@ -47,29 +29,27 @@ def place_of(party):
     world = party.get("worldConditions")
     location = world.get("currentLocationId") if isinstance(world, dict) else None
     module = party.get("module")
-    if (_token(module) and module not in (".", "..") and "/" not in module
-            and "\\" not in module and _token(location)):
+    if _valid_module(module) and _token(location):
         return module, location
     return None
+
+
+@lru_cache(maxsize=128)
+def _report_invalid(directory, diagnostics):
+    for diagnostic in diagnostics:
+        warning(f"CHECK: {directory}: {diagnostic}; hazard unavailable", category="character_updates")
 
 
 def local_hazards(place):
     if not place:
         return ()
     module, location = place
+    if not _valid_module(module):
+        return ()
     directory = ModulePathManager(module.replace(" ", "_")).module_dir
-    try:
-        with (Path(directory) / "module_declaration.json").open(encoding="utf-8") as file:
-            declaration = json.load(file)
-    except (OSError, ValueError):
-        return ()
-    if (not isinstance(declaration, dict) or declaration.get("format") != "neq-module-declaration"
-            or type(declaration.get("version")) is not int or declaration["version"] != 1):
-        return ()
-    rows = declaration.get("hazards", [])
-    if (not isinstance(rows, list) or not all(_valid_row(row) for row in rows)
-            or len({row["id"] for row in rows}) != len(rows)):
-        return ()
+    rows, diagnostics = read_hazards(Path(directory))
+    if diagnostics:
+        _report_invalid(directory, diagnostics)
     return tuple(row for row in rows if row["locationId"] == location)
 
 

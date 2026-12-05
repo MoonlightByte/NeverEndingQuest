@@ -44,6 +44,7 @@ class ModuleValidator:
         self.schemas = {}
         self.encounter_creatures_checked = 0
         self.declaration_mark_advisories = []
+        self.declaration_hazard_advisories = ()
         
     def load_schemas(self, strict: bool = False):
         """Load all available schemas.
@@ -122,10 +123,10 @@ class ModuleValidator:
             return False, f"Error: {str(e)}"
             
     def validate_module_files(self):
-        """Validate the main module file - DISABLED: *_module.json files not used in current architecture"""
-        # *_module.json files are not used in the current architecture
-        # The system uses individual JSON files (areas, plots, etc.) instead
-        pass
+        """Report invalid optional hazards independently of the module pass rate."""
+        from core.validation.module_hazards import read_hazards
+
+        _, self.declaration_hazard_advisories = read_hazards(self.module_path)
                 
     def validate_area_files(self):
         """Validate area/location files"""
@@ -1146,6 +1147,8 @@ class ModuleValidator:
         print(f"Module: {self.module_path.name}")
         for advisory in self.declaration_mark_advisories:
             print(f"  Recruitment declaration advisory: {advisory}")
+        for advisory in self.declaration_hazard_advisories:
+            print(f"  Hazard declaration advisory: {advisory}")
         print(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         print("\n")
         
@@ -1336,6 +1339,7 @@ class ModuleValidator:
             },
             "results": dict(self.results),
             "declarationMarkAdvisories": self.declaration_mark_advisories,
+            "declarationHazardAdvisories": self.declaration_hazard_advisories,
         }
         
         with open(output_file, 'w') as f:

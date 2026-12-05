@@ -19,7 +19,7 @@ SHAPE_CORRECTION = "Use a matching local hazardId, or omit it for an unrelated c
 
 
 def _hazard(parameters, place):
-    if ("failureDamage" in parameters or parameters.get("mode") not in (None, "normal", *checks.MODES)
+    if (parameters.get("mode") not in (None, "normal", *checks.MODES)
             or parameters.get("roller") not in (None, "player", "engine")):
         return None
     return check_hazards.resolve(parameters, place)
@@ -64,8 +64,6 @@ def admitted(candidate, party):
         params = action.get("parameters")
         if not isinstance(params, dict):
             continue
-        if "failureDamage" in params:
-            return False
         if "hazardId" in params and (not _hazard(params, check_hazards.place_of(party))
                                      or not target(params.get("characterName"), party)):
             return False
