@@ -252,7 +252,8 @@ def _apply(check_id):
                   hpLoss=sheet["hitPoints"] - updated["hitPoints"],
                   tempHpLoss=(sheet.get("temporaryHitPoints") or 0) - (updated.get("temporaryHitPoints") or 0),
                   unconscious=updated.get("status") == "unconscious")
-    state["results"].extend(outcome.concentration_lines)
+    # The legacy concentration line exposes the hidden damage and save dice.
+    # The sheet and the usual effects cleanup carry the outcome for this path.
     participants = [coordinator.participant(
         checks_state.CHECKS_STATE_PATH, ParticipantKind.CHECK_STATE, before, coordinator.snapshot(state))]
     if updated != sheet:
