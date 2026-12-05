@@ -599,6 +599,7 @@ class SaveGameManager:
                      'modules/checks_state.json',
                      'journal.json',
                      'live_state.json',
+                     'modules/event_xp.json',
                      'live_state.json.bak',
                      'player_storage.json',
                      'modules/conversation_history/combat_conversation_history.json',
@@ -639,6 +640,7 @@ class SaveGameManager:
             "journal.json",
             "player_storage.json",
             "live_state.json",
+            "modules/event_xp.json",
             "data/companion_memories/",
 
             # Installed SRD reference data is application-owned, not campaign
@@ -1192,6 +1194,9 @@ class SaveGameManager:
             # combat before module refresh, so this preserves that ordering.
             wait_reporter = _lifecycle_wait_reporter("Save")
             with _party_module_transition_lock(wait_callback=wait_reporter):
+                from core.nql.event_xp import recover_locked
+
+                recover_locked()
                 # The manager may have been constructed before waiting for
                 # this lock. A transition can commit in that interval, so
                 # derive the save directory and metadata from the fresh party
@@ -1581,6 +1586,9 @@ class SaveGameManager:
                                 )
                             # Only an accepted selection retires the outgoing
                             # build's durable record (#2052 J3c).
+                            from core.nql.event_xp import discard_locked
+
+                            discard_locked()
                             remove_record_for_lifecycle("load")
                             # Reconciliation can apply multiple canonical writes.
                             # Until preparation finishes, failure cannot certify
@@ -1743,6 +1751,7 @@ class SaveGameManager:
                 # A save from before the engine's location record: the record
                 # is re-created from that save's files on the next roster call.
                 "live_state.json",
+                "modules/event_xp.json",
                 # Never saved (*.bak). Left behind, the refusal ladder could
                 # take a document with a later clock than the restored tracker.
                 "live_state.json.bak",

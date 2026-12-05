@@ -120,7 +120,6 @@ import random
 import subprocess
 from model_config import USE_COMPRESSED_COMBAT
 from datetime import datetime
-from utils.xp import main as calculate_xp
 from core.ai import api_client
 import config
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
@@ -265,7 +264,6 @@ def _save_combat_history_under_invocation(invocation_claim, history):
     )
 from core.managers.combat_transaction import (
     acknowledge_delivery,
-    apply_combat_rewards,
     CombatTransactionError,
     completion_lease,
     mark_encounter_awaiting_actor,
@@ -2977,13 +2975,10 @@ def _complete_agentic_combat(
     except Exception as exc:
         warning("AM: ammunition recovery skipped (%s)" % exc, category="combat_events")
 
-    xp_narrative, xp_awarded = calculate_xp()
-    encounter_data = apply_combat_rewards(
-        encounter_path,
-        _xp_paths(encounter_data, character_paths),
-        xp_awarded,
-        timeout_seconds=None,
-        fence=completion_fence,
+    from core.nql.event_xp import settle_combat
+
+    xp_narrative, encounter_data, _ = settle_combat(
+        encounter_path, _xp_paths(encounter_data, character_paths), fence=completion_fence,
     )
 
     # Step S: publish one permanent area summary and receipt it. The area
@@ -6841,7 +6836,12 @@ Rules:
            elif action_type == "exit" and is_combat_ending:
                # If combat is ending, add the authoritative HP and XP to our dictionary.
                info("CONSOLIDATING: 'exit' action detected. Calculating final HP and XP.", category="combat_events")
-               xp_narrative, xp_awarded = calculate_xp()
+               from core.nql.event_xp import settle_combat
+
+               reward_paths, _ = _agentic_combat_context(encounter_data, path_manager, monster_templates)
+               xp_narrative, encounter_data, xp_awarded = settle_combat(
+                   json_file_path, _xp_paths(encounter_data, reward_paths),
+               )
                info(f"XP_AWARD: Calculated {xp_awarded} XP per participant.", category="xp_tracking")
                conversation_history.append({"role": "user", "content": f"XP Awarded: {xp_narrative}"})
                save_json_file(conversation_history_file, conversation_history)

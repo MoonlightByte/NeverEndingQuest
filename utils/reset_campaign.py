@@ -116,7 +116,7 @@ def create_backup():
         "party_tracker.json", "campaign.json", "world_registry.json", "player_storage.json",
         "modules/conversation_history/conversation_history.json", "modules/conversation_history/chat_history.json", "modules/conversation_history/combat_conversation_history.json",
         "modules/conversation_history/conversation_history.json", "current_location.json", "journal.json",
-        "live_state.json", "live_state.json.bak",
+        "live_state.json", "live_state.json.bak", "modules/event_xp.json",
         "summary_dump.json", "trimmed_summary_dump.json", "modules/conversation_history/second_model_history.json",
         "modules/conversation_history/third_model_history.json", "debug_encounter_update.json", "debug_initial_response.json",
         "debug_npc_update.json", "debug_player_update.json", "debug_second_model.json",
@@ -314,8 +314,10 @@ def _reset_reconciled_boundary():
 def reset_global_state():
     """Reset global files without interleaving a party module publication."""
     from core.managers.check_damage import finish_interrupted_checks
+    from core.nql.event_xp import discard_locked
 
     with _reset_reconciled_boundary():
+        discard_locked()
         finish_interrupted_checks(lifecycle_locked=True)
         return _reset_global_state_locked()
 
@@ -356,7 +358,7 @@ def _reset_global_state_locked(*, reset_prepared=False, keep_tracker=False):
         print("  [OK] Removed player_storage.json (will be created fresh)")
 
     # The engine's location record: a fresh game starts from the seeds
-    for live_state_file in ("live_state.json", "live_state.json.bak"):
+    for live_state_file in ("live_state.json", "live_state.json.bak", "modules/event_xp.json"):
         if os.path.exists(live_state_file):
             os.remove(live_state_file)
             print(f"  [OK] Removed {live_state_file} (will be created fresh)")
@@ -558,12 +560,14 @@ def perform_reset_logic(only_if=None):
         end_invocation_supersession,
     )
     from core.managers.check_damage import finish_interrupted_checks
+    from core.nql.event_xp import discard_locked
 
     invocation_barrier = begin_invocation_supersession("reset")
     try:
         with _reset_reconciled_boundary():
             if only_if is not None and not only_if():
                 return None
+            discard_locked()
             finish_interrupted_checks(lifecycle_locked=True)
             # #2018: a Reset moves the game epoch, so a running in-game build
             # stops. A launch refresh of shipped modules runs here too.

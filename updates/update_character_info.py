@@ -2881,7 +2881,7 @@ CRITICAL INSTRUCTIONS:
     - A NEW kind of ammunition (no such row on the sheet) is created with quantity = how many were acquired, plus a description
     - Never write recoverable: the rules engine keeps that count
 18. EXPERIENCE POINTS ARE THE ENGINE'S - CRITICAL:
-    - NEVER write experience_points, exp_required_for_next_level or levelUpsPending: XP is awarded through the awardExperience action and the rules engine adds it; any value you write for these fields is dropped
+    - Never write experience_points, exp_required_for_next_level or levelUpsPending. The engine owns XP.
     - A change text that mentions XP ("Awarded 50 experience points") changes nothing here: return the other requested fields only (or {{}} when there are none)
     - Level up changes level, maxHitPoints, hitPoints, classFeatures, etc. and never XP
 19. DERIVED TOTALS ARE THE ENGINE'S: proficiencyBonus, initiative, senses.passivePerception, every skill bonus, spellSaveDC and spellAttackBonus are computed by the rules engine from level, ability scores, proficiencies, expertise and feats. Never write them; a value you write is dropped. State the fact instead: a new skill proficiency is the skill added to 'skills' (any number), a new saving throw proficiency is the ability added to 'savingThrows', expertise is the skill added to 'expertise', a feat is added to 'feats', an ability score change is the new score in 'abilities'.
@@ -2943,7 +2943,7 @@ Update: {{"ammunition": [{{"name": "Arrows", "quantity": 30, "description": "Sta
 EXPERIENCE POINTS EXAMPLE (engine-owned, never written here):
 Changes: "Awarded 50 experience points for the ambush"
 Update: {{}}
-(XP reaches the sheet through the awardExperience action and the rules engine; this field is dropped if written.)
+(The engine owns XP. This update changes nothing.)
 
 Character Role: {character_role}
 """

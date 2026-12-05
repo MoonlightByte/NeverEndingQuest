@@ -57,7 +57,7 @@ NARRATIVE ELABORATION: Location descriptions and NPC sketches are starting seeds
   npc_entry: levelUp naming a party NPC -> that companion is the one advancing; narration that treats the player as the one advancing, congratulates the player on the companion's level, or asks the player to choose for the companion -> valid=false; correction: keep the levelUp, reword the scene as the companion's own reaction (the companion may speak to the player)
   down_scene: a party member, or a person listed under PRESENT PERSONS AT 0 HP, at 0 HP is unconscious (NO death saves in this game); a rescue on a real turn (updateCharacterInfo heal on that character's own sheet, potion administered by an ally, out of combat an ally tending them up to 1 HP with no check, rest when the scene allows) for a character at 0 -> valid; narration that has the unconscious character act, speak, or answer, or that claims a heal or waking without the matching action -> valid=false; correction: keep the party's actions, reword so the unconscious character does nothing and the restore lands as an action; levelUp naming a character at 0 HP -> valid=false (level-up waits until they are conscious)
   reject_bypass: ordinary updateCharacterInfo/updatePlayerInfo/updateNPCInfo applying any portion of advancement -> reject with concrete conflict and correct via existing levelUp, retaining real input, never choosing for player.
-  preserve: ordinary damage/healing, inventory/currency, earned XP awards and temporary max-HP effects remain valid under existing rules; judge purpose, not field. Appropriate non-mutating discussion is valid.
+  preserve: ordinary damage/healing, inventory/currency and temporary max-HP effects remain valid under existing rules; judge purpose, not field. Appropriate non-mutating discussion is valid.
   truthful: no saved-advancement claim before specialist completion.
   ordering: levelUp is standalone; reject mixed handoff, retain pending independent work for normal actions before later handoff, never claim discarded siblings executed.
 }
@@ -178,9 +178,8 @@ NARRATIVE ELABORATION: Location descriptions and NPC sketches are starting seeds
 }
 
 @XP_VALIDATION={
-  post_combat: PROHIBITED after "Combat Summary"
-  narrative_takedown: REQUIRED in same response if enemy defeated outside combat, as awardExperience per involved member
-  shape: XP changes ONLY via awardExperience {characterName,amount,reason}; experience_points in updateCharacterInfo = INVALID (engine-owned)
+  owner: Reject awardExperience and XP writes through updateCharacterInfo.
+  occupant: Require a matching resolutionMethod for a listed threat newly engaged and resolved outside combat. Reject methods for bypasses, ordinary departures, later disposition or a combat outcome. Require evidence of the party's interaction and completed result.
 }
 
 @LOCAL_PARTY_BOUNDARY_VALIDATION={
@@ -251,7 +250,7 @@ NARRATIVE ELABORATION: Location descriptions and NPC sketches are starting seeds
   updateTime: {"timeEstimate":int} #integer only, not string
   updatePlot: {"plotPointId":str,"newStatus":"in progress"|"completed"|"failed"|"reopened","plotImpact":str,"aheadReason":str optional}
   updatePartyNPCs: {"operation":str,"occupantId":str,"rosterSlot":int optional,"npc":obj,"lifecycleContext":obj optional} #add: npc {"name"} required, occupantId = a listed person's id or "new" (code checks it); "level" and "class"/"role" optional (engine uses the party level when level is omitted) - NEVER reject an add for a missing, chosen or differently labelled level/class/role. remove: the occupantId the party line shows, or rosterSlot for a [slot n] companion (with a listed joined person's id when that is the companion); npc optional - NEVER demand a name, level or class on a remove. lifecycleContext {"reason","departureKind","destination"} is optional on remove and its absence is NEVER a rejection
-  resolveOccupant: {"occupantId":str,"outcome":str,"count":int optional,"reason":str} #outcome departed/fled/surrendered/defeated/died/joined; reason REQUIRED only for departed
+  resolveOccupant: {"occupantId":str,"outcome":str,"count":int optional,"reason":str,"resolutionMethod":"parley"|"submission"|"takedown" optional} #outcome departed/fled/surrendered/defeated/died/joined; reason REQUIRED only for departed
   setOccupantAttitude: {"occupantId":str,"attitude":str} #friendly/indifferent/hostile
   moveOccupant: {"occupantId":str,"locationId":str}
   returnOccupant: {"occupantId":str,"outcome":str,"reason":str optional,"count":int optional}

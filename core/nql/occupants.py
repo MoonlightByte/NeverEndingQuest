@@ -298,6 +298,21 @@ def request(actions: Optional[str] = None, request_id: Optional[str] = None, *,
     these characters (C10b). `joins` are cross-module routes declared for
     this call only (C12: a module switch's view and trip). `journal_view`
     is a journal view filter (J2, core/nql/journal.py)."""
+    from core.nql.event_xp import recover_locked
+
+    # The adapter can write even on a view. Hold the same boundary as the
+    # clock, travel, and event XP through the document read and projection.
+    with game_clock._lock(root):
+        recover_locked(root)
+        return _request_locked(
+            actions, request_id, view=view, quests=quests, root=root,
+            create=create, actor=actor, align=align, map_view=map_view,
+            joins=joins, journal_view=journal_view,
+        )
+
+
+def _request_locked(actions, request_id, *, view, quests, root, create,
+                    actor, align, map_view, joins, journal_view):
     try:
         world, places, game = _world(root, tuple(joins))
         live = _load(root)
@@ -1238,6 +1253,10 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
     `companion_ids` are the occupant ids the party roster carries (read by
     the caller): a move or return of one of them is refused, since a
     companion leaves the party only through updatePartyNPCs."""
+    if action_type == "resolveOccupant" and isinstance(parameters, dict) and "resolutionMethod" in parameters:
+        from core.nql.event_xp import INVALID
+
+        return {"ok": False, "correction": INVALID}
     place = place_id(module, location_id)
     try:
         line, problem = dm_action_line(action_type, parameters, module)
