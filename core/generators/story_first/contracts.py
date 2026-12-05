@@ -133,12 +133,14 @@ class AcceptedAreas:
     evidence: tuple[StageEvidence, ...]
     metrics: Mapping[str, Any]
     finale_choice: Optional[Mapping[str, Any]] = None
+    location_declarations: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "areas", freeze_value(self.areas))
         object.__setattr__(self, "evidence", tuple(self.evidence))
         object.__setattr__(self, "metrics", freeze_value(self.metrics))
         object.__setattr__(self, "finale_choice", freeze_value(self.finale_choice))
+        object.__setattr__(self, "location_declarations", freeze_value(self.location_declarations))
 
 
 @dataclass(frozen=True)
@@ -166,6 +168,7 @@ class StoryFirstBuildResult:
     entry: Mapping[str, str] = field(default_factory=dict)
     advisories: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
     finale_choice: Optional[Mapping[str, Any]] = None
+    location_declarations: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "outline", freeze_value(self.outline))
@@ -177,6 +180,7 @@ class StoryFirstBuildResult:
         object.__setattr__(self, "entry", freeze_value(self.entry))
         object.__setattr__(self, "advisories", freeze_value(self.advisories))
         object.__setattr__(self, "finale_choice", freeze_value(self.finale_choice))
+        object.__setattr__(self, "location_declarations", freeze_value(self.location_declarations))
 
 
 def _obj(properties: Dict[str, Any], required=None) -> Dict[str, Any]:

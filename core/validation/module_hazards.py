@@ -62,7 +62,7 @@ def _read_entries(directory, extension):
     if extension not in declaration:
         return (), ()
     try:
-        declaration_validator, row_validator = _validators(extension)
+        declaration_validator, _ = _validators(extension)
     except (OSError, ValueError):
         return (), (f"{extension.capitalize()} schema unavailable",)
 
@@ -73,9 +73,14 @@ def _read_entries(directory, extension):
         return (), (f"{DECLARATION}: {extension} require a version 1 declaration and an array",)
     if not entries:
         return (), ()
+    return validate_entries(entries, extension, _location_ids(directory))
+
+
+def validate_entries(entries, extension, known):
+    """Apply the published row contract to rows in memory or from disk."""
+    _, row_validator = _validators(extension)
     counts = Counter(row["id"] for row in entries
                      if isinstance(row, dict) and isinstance(row.get("id"), str))
-    known = _location_ids(directory)
     rows, diagnostics = [], []
     for index, row in enumerate(entries):
         error = next(row_validator.iter_errors(row), None)
@@ -102,9 +107,6 @@ def read_hazards(directory):
 def read_puzzles(directory, *, module=None, subjects=None):
     """Return published puzzle rows with exact canonical links, and diagnostics."""
     from utils.roster_conversion import Game, seeds
-    from utils.module_path_manager import character_sheet_path
-    from utils.xp import get_xp_for_cr
-
     directory = Path(directory)
     module = module or directory.name
     rows, diagnostics = _read_entries(directory, "puzzles")
@@ -116,8 +118,22 @@ def read_puzzles(directory, *, module=None, subjects=None):
             subjects = {seed.id: seed for seed in seeds(game, [])}
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             subjects = {}
+    valid, reported = validate_puzzle_rewards(directory, module, rows, subjects)
+    return valid, diagnostics + reported
+
+
+def validate_puzzle_rewards(directory, module, rows, subjects):
+    """Check canonical linked subjects and their price against the final world."""
+    from utils.module_path_manager import character_sheet_path
+    from utils.module_publish import _BUILD_WORKSPACE_PREFIX
+    from utils.xp import get_xp_for_cr
+
+    # A reserved candidate is one directory deeper than its installed path.
+    modules = directory.parent
+    if modules.name.startswith(_BUILD_WORKSPACE_PREFIX):
+        modules = modules.parent
     groups = Counter((seed.loc, seed.monster_key()) for seed in subjects.values() if seed.kind == "creatures")
-    valid, reported = [], list(diagnostics)
+    valid, reported = [], []
     for row in rows:
         reward = row.get("rewardOccupant")
         if not reward:
@@ -131,7 +147,7 @@ def read_puzzles(directory, *, module=None, subjects=None):
             reported.append(f"{DECLARATION}: puzzle {row['id']!r} must link one local threat")
             continue
         sheet = (directory / "monsters" / f"{seed.monster_key()}.json" if seed.kind == "creatures"
-                 else Path(character_sheet_path(seed.name, root=directory.parent.parent)))
+                 else Path(character_sheet_path(seed.name, root=modules.parent)))
         try:
             rating = _read_json(sheet).get("challengeRating")
             if type(rating) not in (int, float, str) or not get_xp_for_cr(rating):

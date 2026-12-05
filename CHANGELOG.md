@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Newly created adventures can award experience for puzzles and let the game roll damage from hazards (#2239).
 - Solving a listed puzzle now awards experience to the party once (#2239).
 - Settling a listed threat through negotiation, surrender, or a takedown now awards experience once (#2239).
 - When a character fails a check for a declared hazard, the game rolls and applies the damage once and the Dungeon Master describes what happened (#2238).

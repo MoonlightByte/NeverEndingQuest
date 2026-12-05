@@ -481,9 +481,17 @@ def _t026_request_options(
     schema: Dict[str, Any],
     expected_count: int,
     finale_rosters=None,
+    *,
+    include_declarations=False,
 ):
     """Build provider-native output controls for one T026 semantic call."""
     constrained = _schema_with_exact_location_count(schema, expected_count)
+    if include_declarations:
+        from core.generators.module_generator import location_declaration_schema
+
+        declarations = location_declaration_schema()
+        constrained["properties"].update(declarations)
+        constrained["required"].extend(declarations)
     if finale_rosters:
         constrained["properties"]["combatFinale"] = {
             "type": "array", "maxItems": 1,
@@ -519,6 +527,16 @@ def _t026_request_options(
             preserve_required=True,
             preserve_constraints=True,
         )
+        if include_declarations:
+            properties = extra_params["response_schema"]["properties"]
+            puzzle = properties["puzzles"]["items"]["properties"]
+            damage = properties["hazards"]["items"]["properties"]["failureDamage"]["properties"]
+            for optional in (puzzle["rewardSlot"], puzzle["xpTier"], damage["damageType"]):
+                optional["nullable"] = True
+                if "enum" in optional:
+                    optional["enum"].remove(None)
+            properties["puzzles"]["items"]["required"] = sorted(puzzle)
+            properties["hazards"]["items"]["properties"]["failureDamage"]["required"] = sorted(damage)
         response_format = {"type": "json_object"}
     elif provider == "lmstudio":
         # Local OpenAI-compatible servers disagree on schema-format support.
@@ -1409,11 +1427,27 @@ Context:
 
 For each location stub provided, generate complete location data following the schema.
 """
-        original_batch_prompt = batch_prefix + f"""Return one JSON object with a "locations" array containing exactly
-{len(location_stubs)} complete location object(s), in the provided stub order.
+        declarations_prompt = (
+            "Declare one puzzle per complete authored challenge. Give it an id, its completion "
+            "locationId and a spoiler-free label. Use xpTier minor, standard, major or milestone "
+            "for an independent puzzle. For another way to resolve a local enemy, use rewardSlot "
+            "with kind monster or npc, its zero-based index and resolution standDown or terminal. "
+            "Keep clues and solutions in the location content. Return an empty puzzles array when "
+            "there are no puzzles.\n\n"
+            "Declare one hazard per real danger only when its location text says a failed check "
+            "deals damage. Give it a unique id, its locationId and a spoiler-free label. Use the "
+            "stated stats and DC in check and copy the location's dice and any stated type into "
+            "failureDamage. When authoring those stakes, use SRD-typical damage for the module's "
+            "level band, guided by the area's recommendedLevel, and never invent lethal damage. "
+            "Return an empty hazards array when no check qualifies."
+        )
+        original_batch_prompt = batch_prefix + f"""Return one JSON object with "locations", "puzzles" and "hazards".
+The "locations" array must contain exactly {len(location_stubs)} complete location object(s) in the provided stub order.
 Return no commentary or Markdown.
 
 {location_contract_prompt}
+
+{declarations_prompt}
 """
 
         from model_config import resolve_callsite_config
@@ -1429,12 +1463,13 @@ Return no commentary or Markdown.
         batch_prompt = original_batch_prompt
         if has_finale:
             finale_instructions = _finale_instructions(finale_location_id, finale_rosters)
-            batch_prompt = batch_prefix + f"""Return one JSON object with both root fields, "locations" and "combatFinale".
-The "locations" array must contain exactly {len(location_stubs)} complete
-location object(s), in the provided stub order.
+            batch_prompt = batch_prefix + f"""Return one JSON object with "locations", "puzzles", "hazards" and "combatFinale".
+The "locations" array must contain exactly {len(location_stubs)} complete location object(s) in the provided stub order.
 Return no commentary or Markdown.
 
 {location_contract_prompt}
+
+{declarations_prompt}
 
 {finale_instructions}
 """
@@ -1442,9 +1477,12 @@ Return no commentary or Markdown.
         module_name = module_data.get("moduleName", "")
         area_id = area_data.get("areaId", area_data.get("areaName", ""))
 
-        def _decode(response, stubs, accept_finale):
+        def _decode(response, stubs, accept_finale, *, include_declarations=True):
             parsed = _parse_t026_response(response.choices[0].message.content)
             selection = parsed.pop("combatFinale", None)
+            declarations = {}
+            if include_declarations:
+                declarations = {kind: parsed.pop(kind) for kind in ("puzzles", "hazards") if kind in parsed}
             # Run the trusted field canonicalizers before capturing identity,
             # including any quantity-only fixes that preserve roster positions.
             parsed = _canonicalize_t026_response_fields(
@@ -1455,15 +1493,21 @@ Return no commentary or Markdown.
                 locations = _validate_location_envelope(parsed, stubs)
                 index = _location_stub_ids(stubs).index(finale_location_id)
                 choice = capture_choice(area_data.get("areaId"), locations[index], selection[0], finale_rosters)
-            return parsed, choice
+            return parsed, choice, declarations
 
-        def _accepted(parsed, stubs, choice):
+        def _accepted(parsed, stubs, choice, declarations, replaced=()):
             result = _validate_location_batch_contract(parsed, stubs, self.schema)
             if choice is not None:
                 result["finale_choice"] = choice
+            if declarations:
+                from core.generators.module_generator import capture_location_declarations
+
+                accepted = capture_location_declarations(area_id, result["locations"], declarations, replaced)
+                if accepted:
+                    result["location_declarations"] = accepted
             return result
 
-        def _semantic_call(prompt: str, expected_count: int, with_finale: bool):
+        def _semantic_call(prompt: str, expected_count: int, with_finale: bool, *, include_declarations=True):
             # Constrain the model-facing request with the GENERATION schema
             # (no encounter/date-time template). The accepted result is still
             # validated against the runtime self.schema below.
@@ -1473,6 +1517,7 @@ Return no commentary or Markdown.
                 self.generation_schema,
                 expected_count,
                 finale_rosters if with_finale else None,
+                include_declarations=include_declarations,
             )
             try:
                 response = capture_and_fanout(
@@ -1521,7 +1566,6 @@ Return no commentary or Markdown.
 
         def _full_retry(first_error: ValueError) -> Dict[str, Any]:
             retry_base = batch_prompt.rstrip("\n") if has_finale else batch_prompt
-            root_fields = 'Return both root fields, "locations" and "combatFinale".\n' if has_finale else ""
             retry_prompt = retry_base + f"""
 
 FULL-BATCH CORRECTION REQUIRED (semantic call 2 of 2):
@@ -1530,15 +1574,15 @@ Deterministic validation error: {first_error}
 Regenerate the COMPLETE batch. Return exactly {len(location_stubs)} complete
 location objects in the original stub order with the exact original locationId
 at every index. Reapply the complete field and nested-object checklist above.
-{root_fields}Do not return commentary or Markdown.
+Do not return commentary or Markdown.
 """
             return _complete_retry(retry_prompt, has_finale)
 
         def _complete_retry(prompt, with_finale):
             try:
                 response = _semantic_call(prompt, len(location_stubs), with_finale)
-                parsed, choice = _decode(response, location_stubs, with_finale)
-                return _accepted(parsed, location_stubs, choice)
+                parsed, choice, declarations = _decode(response, location_stubs, with_finale)
+                return _accepted(parsed, location_stubs, choice, declarations)
             except ValueError as retry_error:
                 raise ValueError(
                     f"{_T026_INVALID_RESPONSE_MESSAGE} The full retry "
@@ -1549,7 +1593,7 @@ at every index. Reapply the complete field and nested-object checklist above.
         # until the final full schema/count/exact-ID/order gate succeeds.
         try:
             first_response = _semantic_call(batch_prompt, len(location_stubs), has_finale)
-            first_parsed, first_choice = _decode(first_response, location_stubs, has_finale)
+            first_parsed, first_choice, first_declarations = _decode(first_response, location_stubs, has_finale)
             first_locations = _validate_location_envelope(
                 first_parsed,
                 location_stubs,
@@ -1565,6 +1609,7 @@ at every index. Reapply the complete field and nested-object checklist above.
             )
             return _full_retry(first_error)
 
+        replaced = set()
         invalid_by_index = _invalid_location_issues(
             first_locations,
             self.schema,
@@ -1601,6 +1646,11 @@ at every index. Reapply the complete field and nested-object checklist above.
                 if still:
                     remaining_invalid[index] = still
                 else:
+                    safe_fields = set(_T026_STRUCTURAL_STUB_FIELDS) | _T026_RUNTIME_FIELD_DEFAULTS.keys()
+                    old = first_locations[index]
+                    if floored or any(old.get(key) != repaired.get(key)
+                                      for key in (old.keys() | repaired.keys()) - safe_fields):
+                        replaced.add(location_stubs[index]["locationId"])
                     first_locations[index] = repaired
                     if first_choice is not None and location_stubs[index]["locationId"] == finale_location_id:
                         first_choice = surviving_choice(first_choice, area_data.get("areaId"), repaired, finale_rosters)
@@ -1614,7 +1664,7 @@ at every index. Reapply the complete field and nested-object checklist above.
 
         if not invalid_by_index:
             try:
-                return _accepted(first_parsed, location_stubs, first_choice)
+                return _accepted(first_parsed, location_stubs, first_choice, first_declarations, replaced)
             except ValueError as first_error:
                 # This covers root-level schema constraints not attributable to
                 # a complete location. Positional replacement cannot fix it.
@@ -1694,8 +1744,12 @@ Invalid locations and deterministic validation paths:
 """
 
         try:
-            repair_response = _semantic_call(repair_prompt, len(repair_stubs), replace_finale)
-            repair_parsed, repair_choice = _decode(repair_response, repair_stubs, replace_finale)
+            repair_response = _semantic_call(
+                repair_prompt, len(repair_stubs), replace_finale, include_declarations=False,
+            )
+            repair_parsed, repair_choice, _ = _decode(
+                repair_response, repair_stubs, replace_finale, include_declarations=False,
+            )
             validated_repair = _validate_location_batch_contract(
                 repair_parsed,
                 repair_stubs,
@@ -1728,8 +1782,10 @@ Invalid locations and deterministic validation paths:
                     f"{index} changed"
                 )
 
+        replaced.update(_location_stub_ids(repair_stubs))
         try:
-            return _accepted(merged, location_stubs, repair_choice if replace_finale else first_choice)
+            return _accepted(merged, location_stubs, repair_choice if replace_finale else first_choice,
+                             first_declarations, replaced)
         except ValueError as merged_error:
             raise ValueError(
                 f"{_T026_INVALID_RESPONSE_MESSAGE} The targeted replacement "
@@ -1940,9 +1996,9 @@ Invalid locations and deterministic validation paths:
             
             print(f"DEBUG: [Location Generator] Updated area file with locations: {filename}")
         else:
-            # If area file doesn't exist, just save locations
+            # The standalone writer only owns location data.
             with open(filename, "w") as f:
-                json.dump(location_data, f, indent=2)
+                json.dump({"locations": location_data["locations"]}, f, indent=2)
             
             print(f"DEBUG: [Location Generator] Saved locations to: {filename}")
 

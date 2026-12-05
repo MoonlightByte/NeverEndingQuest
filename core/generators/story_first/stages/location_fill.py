@@ -132,6 +132,7 @@ def run(
         },
     }
     generated_areas = []
+    location_declarations = {}
     evidence = []
     metrics = []
     finale_id = world.beat_locations[next(beat["id"] for beat in outline.value["beats"] if beat["isCrescendo"])]
@@ -152,6 +153,9 @@ def run(
             **finale_options,
         )
         choice = result.pop("finale_choice", None)
+        packets = result.pop("location_declarations", None)
+        if packets:
+            location_declarations[area["areaId"]], _ = normalize_ascii_typography(packets)
         result, typography_replacements = normalize_ascii_typography(result)
         jsonschema.validate(result, mutable_copy(loca_schema))
         area_metrics = validate_story_first_location_result(
@@ -204,4 +208,5 @@ def run(
             "areas": metrics,
         },
         finale_choice=finale_choice,
+        location_declarations=location_declarations,
     )
