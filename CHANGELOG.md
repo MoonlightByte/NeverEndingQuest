@@ -7,9 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Turn checks now respect the stops you choose when traveling (#2237).
-- When a failed check has stated damage, the game rolls and applies it once and the Dungeon Master describes what happened (#2238).
 - When a character fails a check for a declared hazard, the game rolls and applies the damage once and the Dungeon Master describes what happened (#2238).
+- Turn checks now respect the stops you choose when traveling (#2237).
 - A declared opening action expires after the first combat round, so it is not suggested after a later recovery (#2235).
 - Companion join and leave checks now use less context on OpenAI and Local/Custom (#2208).
 ## [1.2.17] - 2026-12-04
