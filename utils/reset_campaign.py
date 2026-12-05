@@ -116,7 +116,7 @@ def create_backup():
         "party_tracker.json", "campaign.json", "world_registry.json", "player_storage.json",
         "modules/conversation_history/conversation_history.json", "modules/conversation_history/chat_history.json", "modules/conversation_history/combat_conversation_history.json",
         "modules/conversation_history/conversation_history.json", "current_location.json", "journal.json",
-        "live_state.json", "live_state.json.bak",
+        "live_state.json", "live_state.json.bak", "modules/event_xp.json",
         "summary_dump.json", "trimmed_summary_dump.json", "modules/conversation_history/second_model_history.json",
         "modules/conversation_history/third_model_history.json", "debug_encounter_update.json", "debug_initial_response.json",
         "debug_npc_update.json", "debug_player_update.json", "debug_second_model.json",
@@ -287,6 +287,9 @@ def _reset_reconciled_boundary():
     while True:
         # Preserve the global party -> module -> campaign lock order.
         with _party_module_transition_lock(wait_callback=wait_reporter):
+            from core.nql.event_xp import recover_locked
+
+            recover_locked()
             with module_refresh_lock(
                 max_wait_seconds=None, wait_callback=wait_reporter,
             ) as refresh_acquired:
@@ -356,7 +359,7 @@ def _reset_global_state_locked(*, reset_prepared=False, keep_tracker=False):
         print("  [OK] Removed player_storage.json (will be created fresh)")
 
     # The engine's location record: a fresh game starts from the seeds
-    for live_state_file in ("live_state.json", "live_state.json.bak"):
+    for live_state_file in ("live_state.json", "live_state.json.bak", "modules/event_xp.json"):
         if os.path.exists(live_state_file):
             os.remove(live_state_file)
             print(f"  [OK] Removed {live_state_file} (will be created fresh)")

@@ -27,6 +27,7 @@ from enum import Enum
 from pathlib import Path
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterable,
     Iterator,
@@ -807,6 +808,7 @@ class StateTransactionCoordinator:
         plan: TransactionPlan,
         *,
         timeout_seconds: Optional[float] = None,
+        check_authority: Optional[Callable[[], None]] = None,
     ) -> TransactionResult:
         """Commit one prepared plan, or leave a deterministic recovery record."""
         if not isinstance(plan, TransactionPlan):
@@ -838,6 +840,8 @@ class StateTransactionCoordinator:
                 participant_entered = True
                 try:
                     self._verify_preconditions(plan.participants)
+                    if check_authority is not None:
+                        check_authority()
                     journal = self._journal_for_plan(plan)
                     try:
                         self._write_journal(active_path, journal)

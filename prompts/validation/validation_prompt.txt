@@ -188,7 +188,6 @@ On updatePartyNPCs add, optional helperTaskId is the active quest:<Module>/<ID> 
 - **removeEffect**: Deliberately end, dispel, or break concentration on one exact active temporary effect. A condition (grappled, poisoned, frightened...) is a sheet fact that begins and ends through `updateCharacterInfo`; a `removeEffect` naming a condition is INVALID.
 - **Condition narration**: Judge by the Canonical character records' CONDITION/AFFECTED for the named party member. When the narration ends a condition that record shows (restrained, grappled, poisoned, frightened, paralyzed, blinded...: "the snare no longer holds you", "you shake off the poison"), or begins one that record does not show, that response MUST carry updateCharacterInfo for that character stating the change, with condition in affects. INVALID: such a narrated begin/end with no such update; the correction adds the update, it does not cut the narration. NOT a change: a condition said to persist, the end of a condition the record does not show or the begin of one it already shows, an attempt still unresolved (a rollCheck is pending), a creature with no character sheet, an end the engine already reported (CHECK RESULTS, a combat summary), getting up or moving with no condition named, and unconscious or waking, and death: these follow hit points; the HP update carries them.
 - **rollCheck**: `{"characterName","stat","dc"?,"mode"?,"roller"?,"reason"}` (`stat`: "skill:<skill>", "check:<ability>", "save:<ability>" or "initiative"): the rules engine scores checks and saves outside combat; the player's dice are taken by the game from the player's reply; the result appears as CHECK RESULTS in the Dungeon Master Note; while a PENDING ROLL waits, a candidate that answers the player and asks for that roll again is valid. Optional hazardId: string. Reject invented stakes, pending damage and untriggered separate hazards. Accept the known check result alone when CHECK DAMAGE is absent. When present, match its observable effect and reject another roll or charge for it. Defer actions with unmet conditions.
-- **awardExperience**: `{"characterName","amount","reason"}`: the only valid way experience points change outside combat; the rules engine adds the whole-number amount (negative corrects) and writes the next-level threshold and LEVEL-UP EARNED on the sheet. An `updateCharacterInfo` that writes `experience_points` or XP in its change text is INVALID (the field is engine-owned and dropped).
 
 "updateCharacterInfo": This is the unified action for non-advancement changes to ANY existing character's stats, inventory, condition, or other elements (both players and NPCs). Requires "characterName" parameter. When updating abilities, follow PHB structure:
 "affects" (optional on updateCharacterInfo): the sheet fields one change touches, from currency, equipment, hitPoints, condition, spellcasting, attacksAndSpellcasting (for example a healing potion drunk: ["equipment", "hitPoints"]). Code checks its spelling. REJECT a candidate whose "affects" is present but plainly leaves out a field its narrated change touches, or is absent while one change touches two or more of these fields. Never reject a change that touches only one of them for having no "affects" (equipping or unequipping an item, or gaining or losing one with nothing else changing, is equipment only). The exception is condition: a change that begins or ends a condition must list "condition" (see Condition narration).
@@ -795,19 +794,11 @@ COMMON STORAGE TRANSACTION ERRORS TO CATCH:
 If the coin change is stated as a balance or the sequence is incorrect, REJECT the response and explain the proper format.
 
 
-## EXPERIENCE POINT (XP) VALIDATION RULES
+## EVENT XP VALIDATION
 
-Your validation of XP awards must follow this strict two-part system:
+Reject awardExperience and XP writes through updateCharacterInfo.
 
-### 1. Post-Combat XP (PROHIBITED)
-After a "Combat Summary" message appears in the conversation history, the AI DM is **strictly prohibited** from generating `awardExperience` actions (or any XP change) for that combat.
-
-*   **Validation Failure:** Any XP awarded by the AI following a "Combat Summary" is a critical error. The AI's response must be purely narrative.
-
-### 2. Narrative Takedown XP (REQUIRED)
-If the AI DM narrates the defeat of an enemy *outside* of a formal combat encounter (i.e., no "Combat Summary" has preceded it), it is **required** to award XP in the *same* JSON response.
-
-*   **Validation Failure:** Failing to immediately award XP after narrating a takedown is a critical error: the `awardExperience` actions (one per involved party member) are missing. XP written through `updateCharacterInfo` is also a failure.
+Require a matching resolutionMethod for a listed threat newly engaged and resolved outside combat. Reject methods for bypasses, ordinary departures, later disposition or a combat outcome. Require evidence of the party's interaction and completed result.
 
 
 ## LOCAL PARTY BOUNDARY VALIDATION

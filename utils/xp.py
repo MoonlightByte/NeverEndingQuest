@@ -81,7 +81,7 @@ def _hostile_person_sheet(creature, encounter, path_manager):
             return load_json_file(path)
     return None
 
-def calculate_xp(encounter, party_tracker):
+def calculate_xp(encounter, party_tracker, *, excluded=(), priced=None):
     total_xp = 0
     defeated_count = 0
     monster_cache = {}
@@ -90,7 +90,9 @@ def calculate_xp(encounter, party_tracker):
     current_module = party_tracker.get("module", "").replace(" ", "_") if party_tracker else None
     path_manager = ModulePathManager(current_module)
 
-    for creature in encounter['creatures']:
+    for index, creature in enumerate(encounter['creatures']):
+        if index in excluded:
+            continue
         if creature['type'] == 'enemy' and is_defeated(creature['status']):
             defeated_count += 1
             monster_type = creature['monsterType'].lower()
@@ -108,6 +110,8 @@ def calculate_xp(encounter, party_tracker):
             xp = get_xp_for_cr(cr)
             total_xp += xp
             xp_breakdown.append((monster['name'], cr, xp))
+            if priced is not None and xp > 0:
+                priced[index] = xp
         elif (creature['type'] == 'npc' and creature.get('faction') == 'hostile'
               and (is_defeated(str(creature.get('status') or '')) or left_by_resolution(creature))):
             # #1470: a person on the hostile side pays like a monster (owner
@@ -130,6 +134,8 @@ def calculate_xp(encounter, party_tracker):
             defeated_count += 1
             total_xp += xp
             xp_breakdown.append((sheet.get('name') or creature['name'], cr, xp))
+            if priced is not None:
+                priced[index] = xp
 
     # Count player characters and party NPCs
     num_players = len(party_tracker['partyMembers'])
@@ -155,8 +161,13 @@ def main():
 
     encounter = load_json_file(encounter_filename)
 
-    # Calculate XP
-    total_xp, defeated_count, xp_breakdown, total_participants = calculate_xp(encounter, party_tracker)
+    return combat_award(encounter, party_tracker)
+
+
+def combat_award(encounter, party_tracker, *, excluded=(), priced=None):
+    total_xp, defeated_count, xp_breakdown, total_participants = calculate_xp(
+        encounter, party_tracker, excluded=excluded, priced=priced,
+    )
 
     if total_participants == 0:
         return "No players or party NPCs found.", 0

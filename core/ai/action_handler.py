@@ -7292,23 +7292,9 @@ Please use a valid location that exists in the current area ({current_area_id}) 
         return create_return()
 
     elif action_type == ACTION_AWARD_EXPERIENCE:
-        # X1b: the DM names the amount; the engine adds it to the character's XP and
-        # writes the next-level threshold and any earned level-up back to the sheet.
-        status_updating_character()
-        try:
-            from core.managers.experience_runtime import award_experience
+        from core.nql.event_xp import REFUSE_AWARD
 
-            outcome = award_experience(parameters)
-        except ReadOnlySaveStop:
-            raise
-        except Exception as exc:
-            error("FAILURE: awardExperience failed safely", exception=exc, category="character_updates")
-            return create_return(status="error", response_data={"error_message": "The XP award could not be applied safely."})
-        if outcome.get("error"):
-            # Fail forward: the response goes on; the refusal is in the log and the sheet is unchanged.
-            warning(f"XP: {outcome['error']}", category="character_updates")
-            return create_return()
-        return create_return()
+        return create_return(status="error", response_data={"error_message": REFUSE_AWARD})
 
     elif action_type == ACTION_REMOVE_EFFECT:
         status_updating_character()

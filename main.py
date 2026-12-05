@@ -5421,6 +5421,7 @@ def validate_ai_response(
     normalization,
     campaign_end,
     turn_roster=None,
+    event_origin=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -5443,6 +5444,11 @@ def validate_ai_response(
         status_validating()
 
     response_to_validate = normalization["candidate"]
+    from core.nql.event_xp import problem
+
+    event_refusal = problem(json.loads(response_to_validate).get("actions", []), event_origin)
+    if event_refusal:
+        return (False, event_refusal)
     primary_response = normalization["original_response"]
     fixed_response = normalization["fixed_response"]
     structure_message = normalization["structure_message"]
@@ -5887,6 +5893,9 @@ def validate_ai_response(
     hazard_block = check_hazards.projection(check_hazards.place_of(party_tracker_data), review=True)
     if hazard_block:
         validation_messages_to_send.append(hazard_block)
+    event_context = event_origin.context() if event_origin is not None else None
+    if event_context:
+        validation_messages_to_send.append({"role": "system", "content": event_context})
     # C2: the origin record carries the location's description and DM
     # instructions; Location Details repeats them only when that record is
     # unavailable (an unreadable area file, a mismatched module).
@@ -7700,6 +7709,13 @@ def process_ai_response(
     actions = parsed_response.get("actions", [])
     if not isinstance(actions, list):
         actions = []
+    from core.nql import event_xp
+
+    event_approval = (review_context or {}).get("event_xp_approval")
+    event_refusal = event_xp.problem(actions, event_approval.origin if event_approval is not None else None)
+    if event_refusal:
+        return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
+    has_settlement = any(event_xp.is_settlement(action) for action in actions)
     first_action = actions[0] if actions and isinstance(actions[0], dict) else {}
     first_parameters = first_action.get("parameters", {})
     if not isinstance(first_parameters, dict):
@@ -8265,6 +8281,30 @@ def process_ai_response(
         
         # --- END NEW TRANSITION LOGIC ---
 
+        if has_settlement:
+            from utils.capture.live_provider_call import get_live_provider_scope
+            from utils.state_transaction import TransactionError, TransactionRecoveryRequiredError
+            from utils.transient_filesystem import raise_if_save_stopped
+
+            def settlement_authority():
+                raise_if_save_stopped()
+                if invocation_claim is not None:
+                    require_current_invocation(invocation_claim)
+                scope = (detached_context or {}).get("scope") or get_live_provider_scope()
+                if scope is not None and scope.is_superseded():
+                    raise LiveProviderSuperseded("event XP settlement superseded")
+
+            try:
+                event_xp.commit(response, actions, event_approval, current=settlement_authority)
+                settlement_authority()
+            except TransactionRecoveryRequiredError as exc:
+                warning("EVENT XP: settlement recovery required (%s)" % exc, category="xp_tracking")
+                return {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}
+            except (event_xp.SettlementChanged, TransactionError, OSError, ValueError) as exc:
+                warning("EVENT XP: private draft held (%s)" % exc, category="xp_tracking")
+                return retryable_result("invalid_transition_actions", error=event_xp.STALE, candidate=response)
+            needs_conversation_history_update = True
+
         # If not a transition or levelup, proceed with normal processing
         narration = parsed_response.get("narration", "")
         sanitized_narration = sanitize_text(narration)
@@ -8393,6 +8433,9 @@ def process_ai_response(
         # Execute accepted actions once, in the order the DM and referee approved.
         for action_index, action in enumerate(actions):
             if encounter_payments and action_index in encounter_payments["staged"]:
+                continue
+            if event_xp.is_settlement(action):
+                actions_processed = True
                 continue
             # Snapshot the history length BEFORE the handler runs: needs_response
             # producers append their user-role note to this same list, and the
@@ -8970,6 +9013,7 @@ def resolve_retryable_ai_result(
                 "npc_voice_batch": review_context["npc_voice_batch"],
                 "party_snapshot": copy.deepcopy(party_tracker_data),
                 "campaign_end": review_context["campaign_end"],
+                "event_xp_approval": reviewed.get("event_xp_approval"),
             }
             if not review_authority_current(next_context):
                 final_result = {"status": "stale_discarded", "retryable": False}
@@ -8994,9 +9038,12 @@ def resolve_retryable_ai_result(
                     f"DM draft shape still rejected after a correction: {final_result.get('error')}",
                     category="ai_validation",
                 )
-                final_result = {
-                    "status": "error", "error": final_result.get("error"), "retryable": False,
-                }
+                if final_result.get("error") in _event_xp_repair_reasons():
+                    final_result = {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}
+                else:
+                    final_result = {
+                        "status": "error", "error": final_result.get("error"), "retryable": False,
+                    }
                 break
             shape_corrected = True
             authority_context = None
@@ -9026,7 +9073,8 @@ def resolve_retryable_ai_result(
                 ),
                 location_graph=location_graph, detached_context=detached_context,
                 correction_reason=(
-                    "The previous structured response was rejected: "
+                    final_result["error"] if final_result.get("error") in _event_xp_repair_reasons()
+                    else "The previous structured response was rejected: "
                     + str(final_result.get("error") or "").rstrip(".")
                     + ". Return the complete corrected JSON."
                 ),
@@ -9180,6 +9228,7 @@ def _get_ai_response_impl(
     prepare_history=True,
     live_selected=False,
     detached_context=None,
+    event_origin=None,
 ):
     global should_inject_creation_prompt
     # This is the centralized terminal/web provider boundary. A transition
@@ -9465,6 +9514,12 @@ def _get_ai_response_impl(
             "_detached_scope": detached_context.get("scope"),
             "_detached_status": detached_context.get("status"),
         }
+    event_context = event_origin.context() if event_origin is not None else None
+    if event_context:
+        messages_to_send = list(messages_to_send)
+        insertion = next((i for i in range(len(messages_to_send) - 1, -1, -1)
+                          if messages_to_send[i].get("role") == "user"), len(messages_to_send))
+        messages_to_send.insert(insertion, {"role": "system", "content": event_context})
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
@@ -9766,6 +9821,7 @@ def _get_live_ai_response(
     *,
     npc_voice_batch=None,
     detached_context=None,
+    event_origin=None,
 ):
     """Send an already-prepared, detached outer-turn T067 request."""
     return _get_ai_response_impl(
@@ -9775,6 +9831,7 @@ def _get_live_ai_response(
         prepare_history=False,
         live_selected=True,
         detached_context=detached_context,
+        **({"event_origin": event_origin} if event_origin is not None else {}),
     )
 
 def ensure_main_system_prompt(conversation_history, main_system_prompt_text):
@@ -11107,6 +11164,12 @@ def _main_game_loop(startup_authority, turn_authority):
         ReadOnlySaveStop, clear_save_stop, raise_if_save_stopped, save_stop_path,
     )
     clear_save_stop()
+    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.nql.event_xp import recover_locked
+
+    with _party_module_transition_lock():
+        recover_locked()
+
     from core.managers.check_damage import finish_interrupted_checks
 
     finish_interrupted_checks()
@@ -12531,7 +12594,8 @@ def _main_game_loop(startup_authority, turn_authority):
 
             # Commit T105 sidecar effects only after this exact T067
             # response and its durable history are accepted.
-            if npc_voice_batch is not None and not travel_candidate:
+            held_event = bool(review_result.get("event_xp_approval"))
+            if npc_voice_batch is not None and not travel_candidate and not held_event:
                 try:
                     from core.npc.voice_context import (
                         commit_accepted_ooc_voice_batch,
@@ -12593,7 +12657,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     raise InvocationSupersededError("Regenerated turn was superseded")
                 require_current_invocation(t067_claim)
                 if (
-                    travel_candidate and npc_voice_batch is not None
+                    (travel_candidate or held_event) and npc_voice_batch is not None
                     and isinstance(final_result, dict)
                     and final_result.get("role") == "assistant"
                 ):
@@ -12872,6 +12936,12 @@ def _snapshot_review_history(history, main_rulebook):
     return snapshot
 
 
+def _event_xp_repair_reasons():
+    from core.nql.event_xp import INVALID, STALE, REFUSE_AWARD
+
+    return (INVALID, STALE, REFUSE_AWARD)
+
+
 def _dm_review_context(
     reviewed, accepted_history, player_input, npc_voice_batch=None, *,
     party_snapshot, campaign_end, main_rulebook=None,
@@ -12883,6 +12953,7 @@ def _dm_review_context(
     return {
         "candidate": reviewed["candidate"],
         "review_feedback": copy.deepcopy(reviewed["review_feedback"]),
+        "event_xp_approval": reviewed.get("event_xp_approval"),
         **_snapshot_review_history(accepted_history, main_rulebook),
         "player_input": player_input,
         "npc_voice_batch": npc_voice_batch,
@@ -12900,6 +12971,7 @@ def _review_fresh_membership_candidate(
 ):
     """Apply the shared owner to fresh internal proposals, never receipt replay."""
     from core.npc.party_guardian import membership_proposals
+    from core.nql.event_xp import problem
     from utils.capture.live_provider_call import get_live_provider_scope
 
     if turn_roster is None:
@@ -12910,6 +12982,8 @@ def _review_fresh_membership_candidate(
         # #2065: a build request on a hosted world goes through the review,
         # which removes it before any check (never the unreviewed bypass).
         normalized, record = False, None
+    if normalized and problem(json.loads(record["candidate"]).get("actions", []), None):
+        require_full_review = True
     if not require_full_review and normalized and not membership_proposals(
         record["candidate"], party, turn_roster=turn_roster,
     ):
@@ -13338,6 +13412,7 @@ def _transfer_refusal(actions, party, last_attempt):
     unavailable engine leaves the outcome to the commit, as #1329 does."""
     from core.managers.item_acquisition import _stops
     from core.managers.item_transfer import transfer_check
+    from core.nql.event_xp import is_settlement
 
     if last_attempt:
         return None
@@ -13347,7 +13422,7 @@ def _transfer_refusal(actions, party, last_attempt):
             continue
         kind = action.get("action")
         if kind != action_handler.ACTION_TRANSFER_ITEM:
-            if kind not in _SHEET_NEUTRAL_ACTIONS:
+            if kind not in _SHEET_NEUTRAL_ACTIONS or is_settlement(action):
                 sheets = False
             continue
         parameters = action.get("parameters")
@@ -13497,6 +13572,7 @@ def _review_dm_candidate_body(
         InvocationSupersededError, require_current_invocation,
     )
     from core.npc.party_guardian import review_party_membership
+    from core.nql import event_xp
     from utils.capture.live_provider_call import LiveProviderSuperseded
     from utils.transient_filesystem import ReadOnlySaveStop
 
@@ -13540,6 +13616,9 @@ def _review_dm_candidate_body(
             ),
         }
 
+    require_current()
+    # An externally generated draft had no pre-generation event authority.
+    event_origin = event_xp.freeze(party) if initial_candidate is None or correction_reason else None
     ai_response_content = initial_candidate
     needs_generation = initial_candidate is None
     rejected_candidate = initial_candidate if correction_reason else None
@@ -13658,6 +13737,7 @@ def _review_dm_candidate_body(
                     request_history, validation_retry_count=retry_count,
                     npc_voice_batch=npc_voice_batch,
                     detached_context=detached_context,
+                    **({"event_origin": event_origin} if event_origin and event_origin.eligible else {}),
                 )
                 needs_generation = False
                 guardian_redraft_reason = None
@@ -13715,6 +13795,15 @@ def _review_dm_candidate_body(
                 response_data = json.loads(ai_response_content)
 
                 actions = response_data.get("actions", [])
+                event_refusal = event_xp.problem(actions, event_origin)
+                if event_refusal:
+                    if event_origin is None:
+                        event_origin = event_xp.freeze(party)
+                    rejected_candidate = ai_response_content
+                    retry_correction = event_refusal
+                    retry_count += 1
+                    review_retry_status(retry_count)
+                    continue
                 roster_actions = [
                     action for action in actions
                     if isinstance(action, dict) and action.get("action") == "updatePartyNPCs"
@@ -14316,6 +14405,7 @@ def _review_dm_candidate_body(
                 installed_module_references=installed_module_references,
                 campaign_end=campaign_end,
                 turn_roster=turn_roster,
+                **({"event_origin": event_origin} if event_origin and event_origin.eligible else {}),
             )
             require_current()
             if validation_result is _T065_EXHAUSTED:
@@ -14414,11 +14504,17 @@ def _review_dm_candidate_body(
                 None,
             )
             require_current()
-            return {
+            result = {
                 "status": "accepted", "candidate": ai_response_content,
                 "approved_transition_plan": approved_transition_plan,
                 "review_feedback": copy.deepcopy(review_feedback),
             }
+            if any(event_xp.is_settlement(action) for action in validated_actions):
+                if not (isinstance(validation_result, tuple)
+                        and validation_result[:2] == (True, ai_response_content)):
+                    return {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}
+                result["event_xp_approval"] = event_xp.Approval(ai_response_content, event_origin)
+            return result
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception as response_error:
