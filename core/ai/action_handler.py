@@ -6239,10 +6239,6 @@ def process_action(
     parameters = action.get("parameters", {})
 
     if action_type == ACTION_CREATE_ENCOUNTER:
-        from core.managers.check_damage import reconcile_before_input
-
-        if not reconcile_before_input():
-            return create_return(status="error")
         print("\n[DEBUG ACTION_HANDLER] ========== CREATE ENCOUNTER START ==========")
         print(f"[DEBUG ACTION_HANDLER] Action received: {action}")
         debug("INITIALIZATION: Creating combat encounter", category="combat_processing")
@@ -6743,10 +6739,6 @@ def process_action(
         return create_return(status="exit")
 
     elif action_type == ACTION_TRANSITION_LOCATION:
-        from core.managers.check_damage import reconcile_before_input
-
-        if not reconcile_before_input():
-            return create_return(status="error")
         status_transitioning_location()
         new_location_name_or_id = parameters["newLocation"] # This should be a location ID now
         
@@ -7027,9 +7019,6 @@ def process_action(
                         )
                     # Never retry movement here: only the pre-commit reads
                     # above may wait and reacquire this lock.
-                    if not reconcile_before_input(lifecycle_locked=True):
-                        _retire_unmoved_transition_checkpoint(transition_id)
-                        return create_return(status="error")
                     transition_result = run_location_transition()
                     break
             _interruptible_wait(
@@ -7279,7 +7268,6 @@ Please use a valid location that exists in the current area ({current_area_id}) 
         # C2a: the DM names the check; the engine scores it. The player's own
         # dice come from their answer on a later turn (#1118 item 4); companions
         # and engine-rolled checks resolve now. Results reach the next DM Note.
-        from core.managers.check_damage import RecoveryBlocked
         from core.managers.checks_runtime import stage_roll_check
 
         try:
@@ -7294,7 +7282,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                                            expected_place=expected_place)
             else:
                 outcome = stage_roll_check(parameters)
-        except (ReadOnlySaveStop, RecoveryBlocked):
+        except ReadOnlySaveStop:
             raise
         except Exception as exc:
             error("FAILURE: rollCheck failed safely", exception=exc, category="character_updates")

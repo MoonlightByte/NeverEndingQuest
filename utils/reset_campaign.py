@@ -313,13 +313,11 @@ def _reset_reconciled_boundary():
 
 def reset_global_state():
     """Reset global files without interleaving a party module publication."""
-    from core.managers.check_damage import finish_world_replacement, prepare_world_replacement
+    from core.managers.check_damage import finish_interrupted_checks
 
     with _reset_reconciled_boundary():
-        prepare_world_replacement()
-        result = _reset_global_state_locked()
-        finish_world_replacement()
-        return result
+        finish_interrupted_checks(lifecycle_locked=True)
+        return _reset_global_state_locked()
 
 
 def _write_party_tracker(value):
@@ -559,14 +557,14 @@ def perform_reset_logic(only_if=None):
         begin_invocation_supersession,
         end_invocation_supersession,
     )
-    from core.managers.check_damage import finish_world_replacement, prepare_world_replacement
+    from core.managers.check_damage import finish_interrupted_checks
 
     invocation_barrier = begin_invocation_supersession("reset")
     try:
         with _reset_reconciled_boundary():
             if only_if is not None and not only_if():
                 return None
-            prepare_world_replacement()
+            finish_interrupted_checks(lifecycle_locked=True)
             # #2018: a Reset moves the game epoch, so a running in-game build
             # stops. A launch refresh of shipped modules runs here too.
             from utils.capture.live_provider_call import bump_game_epoch
@@ -576,9 +574,7 @@ def perform_reset_logic(only_if=None):
             from utils.build_record import remove_record_for_lifecycle
 
             remove_record_for_lifecycle("reset")
-            result = _perform_reset_logic_locked()
-            finish_world_replacement()
-            return result
+            return _perform_reset_logic_locked()
     finally:
         # The reset roster numbers its own [slot] rows; the old turn's pair
         # is never answered again.
