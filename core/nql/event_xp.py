@@ -38,6 +38,28 @@ class SettlementChanged(RuntimeError):
     """The reviewed draft has no current settlement authority."""
 
 
+class _LedgerWriteFailed(OSError):
+    """The current award could not record its shared XP claim."""
+
+
+class _EventTransactions(StateTransactionCoordinator):
+    def __init__(self, root):
+        super().__init__(root, journal_root="modules/event-xp-transactions")
+        self.ledger_path = os.path.realpath(os.path.join(root, LEDGER_PATH))
+
+    def _write_order(self, plan):
+        # Claim before changing outcome or sheets. Lease and journal order stay canonical.
+        return sorted(super()._write_order(plan), key=lambda item: item[1].canonical_path != self.ledger_path)
+
+    def _apply_snapshot(self, path, snapshot):
+        try:
+            super()._apply_snapshot(path, snapshot)
+        except OSError as exc:
+            if path == self.ledger_path:
+                raise _LedgerWriteFailed() from exc
+            raise
+
+
 @dataclass(frozen=True)
 class Origin:
     module: str
@@ -61,7 +83,7 @@ class Approval:
 
 
 def _coordinator(root):
-    return StateTransactionCoordinator(root, journal_root="modules/event-xp-transactions")
+    return _EventTransactions(root)
 
 
 def _all_postimages(coordinator, participants):
@@ -77,19 +99,30 @@ def _retire(source, destination):
 
 
 def _closed_claims(ledger_path, participants):
-    claims = set()
+    claims = {}
     for part in participants:
         if part.canonical_path == ledger_path:
             before = (part.before.value or {}).get("subjects", {})
             after = part.after.value["subjects"]
-            claims.update(after.keys() - before.keys())
+            claims.update({oid: after[oid] for oid in after.keys() - before.keys()})
         elif part.kind is ParticipantKind.ENCOUNTER:
             encounter_id = part.after.value.get("encounterId")
             if isinstance(encounter_id, str) and encounter_id:
-                claims.add("combat:" + encounter_id)
-    # A corrupt receipt has no trustworthy identity. Withhold XP in this
-    # timeline rather than paying a possibly credited subject a second time.
-    return claims or {"*"}
+                claims["combat:" + encounter_id] = None
+    return claims
+
+
+def _mark_abandoned(coordinator, root, participants):
+    claims = _closed_claims(coordinator.ledger_path, participants)
+    if not claims:
+        return
+    _, ledger = _ledger(coordinator, root)
+    subjects = ledger["subjects"]
+    abandoned = {claim: {"source": "abandoned", "xp": 0} for claim, attempted in claims.items()
+                 if claim not in subjects or subjects[claim] == attempted}
+    if abandoned:
+        subjects.update(abandoned)
+        _durable_write_json(coordinator.ledger_path, ledger)
 
 
 def recover_locked(root="."):
@@ -100,11 +133,14 @@ def recover_locked(root="."):
         for path in coordinator._active_journal_paths():
             participants = ()
             reason = "unreadable"
+            exact = False
             try:
                 journal, participants = coordinator._load_journal(path)
                 reason = "incomplete"
                 with coordinator.ordered_leases(participants, timeout_seconds=0):
-                    if _all_postimages(coordinator, participants):
+                    exact = _all_postimages(coordinator, participants)
+                    if exact:
+                        reason = "exact-postimage"
                         journal.update(phase=JournalPhase.COMMITTED.value, recovery_action="COMMIT",
                                        completion_acknowledged=True, pending_receipt=None)
                         coordinator._write_journal(path, journal)
@@ -114,24 +150,25 @@ def recover_locked(root="."):
                 warning("EVENT XP: closing interrupted receipt (%s)" % type(exc).__name__,
                         category="xp_tracking")
 
-            try:
-                ledger_path = os.path.realpath(os.path.join(root, LEDGER_PATH))
-                _, ledger = _ledger(coordinator, root)
-                for claim in _closed_claims(ledger_path, participants):
-                    ledger["subjects"].setdefault(claim, {"source": "abandoned", "xp": 0})
-                _durable_write_json(ledger_path, ledger)
-            except Exception as exc:
-                # A private marker keeps the credit closed even if the
-                # ledger itself could not record the tombstones.
-                warning("EVENT XP: abandoned credit could not be recorded (%s)" % type(exc).__name__,
-                        category="xp_tracking")
-                reason = "unrecorded-" + reason
+            if not exact:
+                try:
+                    _mark_abandoned(coordinator, root, participants)
+                except Exception as exc:
+                    warning("EVENT XP: abandoned credit could not be recorded (%s)" % type(exc).__name__,
+                            category="xp_tracking")
+                    reason = "unrecorded-" + reason
             filename = reason + "-" + os.path.basename(path)
-            _retire(path, os.path.join(closed, filename))
-        return not glob.glob(os.path.join(closed, "unrecorded-*"))
+            try:
+                _retire(path, os.path.join(closed, filename))
+            except OSError:
+                # A blocked archive directory should not leave a bad journal active.
+                try:
+                    _retire(path, os.path.join(os.path.dirname(path), filename + ".closed"))
+                except OSError as exc:
+                    warning("EVENT XP: interrupted receipt could not be retired (%s)" % type(exc).__name__,
+                            category="xp_tracking")
     except Exception as exc:
-        warning("EVENT XP: rewards unavailable (%s)" % type(exc).__name__, category="xp_tracking")
-        return False
+        warning("EVENT XP: receipt check skipped (%s)" % type(exc).__name__, category="xp_tracking")
 
 
 def recover_at_start(root="."):
@@ -171,6 +208,7 @@ def _ledger(coordinator, root):
     for oid, row in data["subjects"].items():
         if not isinstance(row, dict) or type(row.get("xp")) is not int:
             raise ValueError("Invalid event XP subject")
+        # Old private wildcard rows load without matching any payable subject.
         if row.get("source") == "abandoned" and row["xp"] == 0 and (
                 oid == "*" or oid.startswith(("occ:", "combat:"))):
             continue
@@ -314,7 +352,7 @@ def _previous_combat(root, subjects, rows, place):
 
 def _origin(root, tracker, live, paid):
     module, place = _module_and_place(tracker)
-    if ("*" in paid or not module or not live or live.get("format") != "nql-live-state"
+    if (not module or not live or live.get("format") != "nql-live-state"
             or (tracker.get("worldConditions") or {}).get("activeCombatEncounter")):
         return Origin(module, place, (), ())
     rows = _exact_rows(live)
@@ -354,8 +392,7 @@ def freeze(tracker, root="."):
     module, place = _module_and_place(tracker)
     try:
         with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
-            if not recover_locked(root):
-                return Origin(module, place, (), ())
+            recover_locked(root)
             coordinator = _coordinator(root)
             live = coordinator.read_snapshot(occupants.document_path(root))
             _, ledger = _ledger(coordinator, root)
@@ -462,6 +499,12 @@ def _execute(coordinator, operation, parts, current, root):
         if isinstance(exc, TransactionRecoveryRequiredError) and _all_postimages(coordinator, plan.participants):
             return
         current()
+        if isinstance(exc.__cause__, _LedgerWriteFailed):
+            try:
+                _mark_abandoned(coordinator, root, plan.participants)
+            except (OSError, ValueError, TransactionError) as mark_error:
+                warning("EVENT XP: abandoned credit could not be recorded (%s)" % type(mark_error).__name__,
+                        category="xp_tracking")
         raise
 
 
@@ -476,8 +519,7 @@ def commit(candidate, action, approval, *, current, root="."):
         raise SettlementChanged("Action has no event XP approval")
     with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
         current()
-        if not recover_locked(root):
-            raise SettlementChanged("Event XP receipts are unavailable")
+        recover_locked(root)
         coordinator = _coordinator(root)
         ledger_before, ledger = _ledger(coordinator, root)
         tracker = coordinator.read_snapshot(os.path.join(root, "party_tracker.json")).value
@@ -540,7 +582,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
 
     with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
         current()
-        available = recover_locked(root)
+        recover_locked(root)
         coordinator = _coordinator(root)
         before = coordinator.read_snapshot(encounter_path)
         encounter = before.value
@@ -555,8 +597,8 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
             bound = _combat_ids(encounter, _subjects(root, module), _exact_rows(live or {}), place) if live else {}
         except (OSError, ValueError, TransactionError) as exc:
             warning("EVENT XP: combat rewards withheld (%s)" % type(exc).__name__, category="xp_tracking")
-            available, ledger, bound = False, {"subjects": {}}, {}
-        if not available or "*" in ledger["subjects"] or "combat:" + encounter["encounterId"] in ledger["subjects"]:
+            return _combat_without_rewards(encounter_path, character_paths, encounter, tracker, fence)
+        if "combat:" + encounter["encounterId"] in ledger["subjects"]:
             return _combat_without_rewards(encounter_path, character_paths, encounter, tracker, fence)
         previously_credited = set(ledger["subjects"]) - set(completion.get("eventXpSubjects") or [])
         excluded = {index for index, oid in bound.items() if oid in previously_credited}
