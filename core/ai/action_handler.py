@@ -7276,7 +7276,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             accepted_id = getattr(invocation_claim, "logical_invocation_id", None)
             check_id = (_engine_request_id(invocation_claim, action_context, "check")
                         if accepted_id and type(index) is int else None)
-            if "failureDamage" in parameters:
+            if "hazardId" in parameters:
                 origin = (party_tracker_data.get("worldConditions") or {}).get("currentLocationId")
                 expected_place = (party_tracker_data.get("module"), origin)
                 outcome = stage_roll_check(parameters, check_id=check_id, claim=invocation_claim,

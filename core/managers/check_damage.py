@@ -7,33 +7,22 @@ from secrets import randbits
 from contextlib import contextmanager, nullcontext
 from uuid import uuid4
 
-from core.effects.model import DAMAGE_TYPES
-from core.managers import checks_state
-from core.nql import attacks, checks, genesis
+from core.managers import check_hazards, checks_state
+from core.nql import checks, genesis
 from utils.enhanced_logger import warning
 from utils.state_transaction import (
     JournalPhase, ParticipantKind, TransactionBusyError, TransactionError, _durable_sync_directory,
 )
 from utils.transient_filesystem import ReadOnlySaveStop, is_transient_filesystem_error
 
-SHAPE_CORRECTION = "Use supported failureDamage dice and type, or omit it when inapplicable."
+SHAPE_CORRECTION = "Use a matching local hazardId, or omit it for an unrelated check."
 
 
-def valid_shape(parameters):
-    damage = parameters["failureDamage"]
-    stat = checks.stat_id(parameters.get("stat"))
-    dc = parameters.get("dc")
-    return (
-        isinstance(damage, dict)
-        and {"count", "sides"} <= damage.keys() <= {"count", "sides", "damageType"}
-        and type(damage["count"]) is int and 1 <= damage["count"] <= attacks.MAX_DICE
-        and type(damage["sides"]) is int and 2 <= damage["sides"] <= attacks.MAX_SIDES
-        and ("damageType" not in damage
-             or isinstance(damage["damageType"], str) and damage["damageType"] in DAMAGE_TYPES)
-        and stat not in (None, "initiative") and type(dc) is int and dc > 0
-        and parameters.get("mode") in (None, "normal", *checks.MODES)
-        and parameters.get("roller") in (None, "player", "engine")
-    )
+def _hazard(parameters, place):
+    if ("failureDamage" in parameters or parameters.get("mode") not in (None, "normal", *checks.MODES)
+            or parameters.get("roller") not in (None, "player", "engine")):
+        return None
+    return check_hazards.resolve(parameters, place)
 
 
 def target(name, party=None):
@@ -73,9 +62,13 @@ def admitted(candidate, party):
         if not isinstance(action, dict) or action.get("action") != "rollCheck":
             continue
         params = action.get("parameters")
-        if isinstance(params, dict) and "failureDamage" in params:
-            if not valid_shape(params) or not target(params.get("characterName"), party):
-                return False
+        if not isinstance(params, dict):
+            continue
+        if "failureDamage" in params:
+            return False
+        if "hazardId" in params and (not _hazard(params, check_hazards.place_of(party))
+                                     or not target(params.get("characterName"), party)):
+            return False
     return True
 
 
@@ -166,7 +159,7 @@ def boundary(claim=None, *, recovery_timeout=None):
 def stage(parameters, check_id, claim, expected_place=None):
     from core.managers import checks_runtime as runtime
 
-    if not check_id or not valid_shape(parameters):
+    if not check_id:
         return {"error": SHAPE_CORRECTION}
     with boundary(claim):
         existing = checks_state.load_checks_state().get("damageChecks", {}).get(check_id)
@@ -180,6 +173,9 @@ def stage(parameters, check_id, claim, expected_place=None):
         place = runtime.current_place()
         if not actor or not place or (expected_place is not None and place != expected_place):
             return {"error": SHAPE_CORRECTION}
+        hazard = _hazard(parameters, place)
+        if hazard is None:
+            return {"error": SHAPE_CORRECTION}
         binding, role, sheet = actor
         dc, stat = parameters["dc"], parameters["stat"]
         mode = parameters.get("mode")
@@ -192,7 +188,7 @@ def stage(parameters, check_id, claim, expected_place=None):
         if net.dice:
             entry["dice"] = [{key: die[key] for key in ("name", "count", "sides")} for die in net.dice]
         record = {"stage": "armed", "waits": waits, "actor": binding, "place": list(place),
-                  "entry": entry, "stakes": parameters["failureDamage"]}
+                  "entry": entry, "stakes": hazard["failureDamage"], "hazardId": hazard["id"]}
         if not checks_state.arm_damage(check_id, record):
             line = (f"{binding['name']} {checks.label(stat)}: not resolved "
                     "(already waiting for the player's roll; not staged again)")

@@ -57,8 +57,10 @@ def current_place() -> Optional[tuple]:
 
 def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, expected_place=None) -> Dict[str, Any]:
     """Validate a rollCheck action and either resolve it now or hold it for the player's answer."""
-    if "failureDamage" in parameters:
+    if "hazardId" in parameters or "failureDamage" in parameters:
         from core.managers import check_damage
+        if "failureDamage" in parameters:
+            return {"error": check_damage.SHAPE_CORRECTION}
         return check_damage.stage(parameters, check_id, claim, expected_place)
     name = parameters.get("characterName")
     if not isinstance(name, str) or not name.strip():

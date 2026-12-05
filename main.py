@@ -5883,6 +5883,10 @@ def validate_ai_response(
         ),
     }]
     location_records_context = validation_messages_to_send[-1]["content"]
+    from core.managers import check_hazards
+    hazard_block = check_hazards.projection(check_hazards.place_of(party_tracker_data), review=True)
+    if hazard_block:
+        validation_messages_to_send.append(hazard_block)
     # C2: the origin record carries the location's description and DM
     # instructions; Location Details repeats them only when that record is
     # unavailable (an unreadable area file, a mismatched module).
@@ -9386,6 +9390,9 @@ def _get_ai_response_impl(
 
     from core.managers.check_damage import with_live_receipt
     messages_to_send = with_live_receipt(messages_to_send, "T067")
+    if not detached_context:
+        from core.managers.check_hazards import with_live_dm_location
+        messages_to_send = with_live_dm_location(messages_to_send)
 
     # Suppress the fixed-path diagnostics export for the detached welcome; it
     # would race a concurrent player turn. T105 private guidance is redacted
