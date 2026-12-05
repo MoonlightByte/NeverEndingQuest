@@ -192,7 +192,7 @@ def read_player_line(read: Callable[[str], str], prompt: str) -> str:
     from web.shared_state import has_player_output_sink
 
     from core.managers import check_damage
-    check_damage.reconcile()
+    check_damage.reconcile_before_input()
     pending = checks_state.pending_checks()
     rest = None if pending else checks_state.pending_rest()
     roll_prompt.mark_free_read(True)
@@ -233,6 +233,7 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
     """A fitting answer or a request to roll scores the check, a decline closes it, and any other line
     leaves it waiting: the DM answers the line and asks again (#1118 item 4)."""
     from core.combat.invocation import InvocationSupersededError
+    from core.managers import check_damage
     from utils.capture.live_provider_call import (
         LiveProviderCompletedError, LiveProviderSuperseded, get_live_turn_scope)
     from utils.transient_filesystem import ReadOnlySaveStop
@@ -265,7 +266,6 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
                 return result
             if kind == "decline":
                 if "damageCheckId" in entry:
-                    from core.managers import check_damage
                     result["settled"] = check_damage.settle(entry, declined=True)
                     return result
                 result["settled"] = checks_state.complete_pending(
@@ -287,7 +287,6 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
         if scope is not None and scope.is_superseded():
             return result
         if "damageCheckId" in entry:
-            from core.managers import check_damage
             result["settled"] = check_damage.settle(entry, faces=answer)
             return result
         try:
@@ -310,7 +309,7 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
             _show_check_receipt(checks.describe(scored))
         info(f"CHECK: {result_line}", category="character_updates")
         return result
-    except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+    except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop, check_damage.RecoveryBlocked):
         raise
     except Exception as exc:
         warning(f"CHECK: settle_failed for {name}: {type(exc).__name__}: {exc}", category="character_updates")

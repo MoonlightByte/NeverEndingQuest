@@ -7650,6 +7650,7 @@ def process_ai_response(
     # #2151: every processed DM response (a follow-up of the same turn
     # included) starts with the standing Stealth record swept to where the
     # party is now.
+    from core.managers.check_damage import RecoveryBlocked
     from core.managers.checks_runtime import sweep_standing_stealth
 
     sweep_standing_stealth()
@@ -8432,7 +8433,7 @@ def process_ai_response(
                     "status": "superseded_invocation",
                     "retryable": False,
                 }
-            except ReadOnlySaveStop:
+            except (ReadOnlySaveStop, RecoveryBlocked):
                 raise
             except Exception as action_error:
                 error(
@@ -10716,6 +10717,7 @@ def _main_game_loop_outer():
     """Keep startup/turn cleanup outside the single game-loop implementation."""
     from contextlib import ExitStack
     from core.combat.invocation import InvocationSupersededError
+    from core.managers.check_damage import RecoveryBlocked
     from utils.capture.live_provider_call import (
         LiveProviderSuperseded,
         abort_live_turn_scope,
@@ -10750,6 +10752,14 @@ def _main_game_loop_outer():
         return result
     except _TravelRecoveryControl as choice:
         return choice
+    except RecoveryBlocked as exc:
+        abort_live_turn_scope()
+        warning(f"CHECK: gameplay paused: {exc}", category="session_management")
+        if hasattr(sys.stdin, "queue"):
+            return WebRecoveryPause("")
+        from updates.save_game_manager import SaveGameManager
+
+        return _terminal_recovery_menu(SaveGameManager())
     except ReadOnlySaveStop as stop:
         # A save met a read-only file: the locks are already released, and
         # nothing more is written. End the session the way a read-only start
@@ -11100,6 +11110,9 @@ def _main_game_loop(startup_authority, turn_authority):
         ReadOnlySaveStop, clear_save_stop, raise_if_save_stopped, save_stop_path,
     )
     clear_save_stop()
+    from core.managers.check_damage import reconcile_before_input
+
+    reconcile_before_input()
 
     # Ensure debug directories and files exist
     import os
@@ -11725,6 +11738,7 @@ def _main_game_loop(startup_authority, turn_authority):
         if stopped_path is not None:
             _show_read_only_save_stop(stopped_path)
             return
+        reconcile_before_input()
         if _travel_recovery_pending():
             with _travel_recovery_authority() as recovery_scope:
                 recovered = _finish_pending_travel_before_input(recovery_scope)
@@ -11949,6 +11963,7 @@ def _main_game_loop(startup_authority, turn_authority):
         )
         # #2072 a1: a web line the handler already checked and accepted.
         read_accepted = play_allowance.take_read_note()
+        reconcile_before_input()
 
         # Skip processing if input is empty or only whitespace, unless a roll
         # waits: then a blank line lets the game roll (#1118 items 3 and 4).
@@ -12107,9 +12122,7 @@ def _main_game_loop(startup_authority, turn_authority):
         # turn's one live scope and before the party stats and the DM note are
         # built, so the note shows the sheets after the rest.
         from core.managers.checks_runtime import settle_pending_rolls
-        from core.managers import check_damage
 
-        check_damage.reconcile()
         roll_settle = settle_pending_rolls(user_input_text, conversation_history)
         if roll_settle.get("providerError") is not None:
             roll_refusal = classify_provider_error(roll_settle["providerError"])

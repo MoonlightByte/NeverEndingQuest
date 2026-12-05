@@ -1586,8 +1586,8 @@ class SaveGameManager:
                             # Until preparation finishes, failure cannot certify
                             # that the original clean boundary still exists.
                             boundary_clean = False
-                            from core.managers.check_damage import reconcile as reconcile_check_damage
-                            reconcile_check_damage(settle_scored=False, lifecycle_locked=True)
+                            from core.managers.check_damage import finish_world_replacement, prepare_world_replacement
+                            damage_parked = prepare_world_replacement()
                             self._restore_io(
                                 _recover_campaign_completion_transaction_locked,
                                 "modules/campaign.json", "modules/campaign_summaries",
@@ -1600,14 +1600,18 @@ class SaveGameManager:
                             # old work under the newly fenced timeline.
                             self._restore_io(self._clear_campaign_completion_metadata,
                                              generation_only=True)
-                            boundary_clean = previous_clean
+                            boundary_clean = previous_clean and not damage_parked
                             with message_cache_lock:
                                 cache_path = "modules/conversation_history/game_interface_cache.json"
                                 atomic_writer.acquire_lock(cache_path, wait_reporter=wait_reporter)
                                 try:
-                                    restore_outcome = self._restore_save_game_locked(
-                                        save_path, source_files, previous_clean=previous_clean
+                                    outcome = self._restore_save_game_locked(
+                                        save_path, source_files, previous_clean=boundary_clean
                                     )
+                                    if outcome.disposition == "selected_applied":
+                                        boundary_clean = False
+                                        finish_world_replacement()
+                                    restore_outcome = outcome
                                 finally:
                                     atomic_writer.release_lock(cache_path)
             if restore_outcome.disposition != "selected_applied":

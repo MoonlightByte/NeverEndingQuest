@@ -11,7 +11,10 @@ from core.effects.model import DAMAGE_TYPES
 from core.managers import checks_state
 from core.nql import attacks, checks, genesis
 from utils.enhanced_logger import warning
-from utils.state_transaction import JournalPhase, ParticipantKind, TransactionError
+from utils.state_transaction import (
+    JournalPhase, ParticipantKind, TransactionBusyError, TransactionError, _durable_sync_directory,
+)
+from utils.transient_filesystem import ReadOnlySaveStop, is_transient_filesystem_error
 
 SHAPE_CORRECTION = "Use supported failureDamage dice and type, or omit it when inapplicable."
 
@@ -76,16 +79,76 @@ def admitted(candidate, party):
     return True
 
 
-def _recover_journals():
-    if not os.path.isdir(checks_state.damage_coordinator().active_root):
+class RecoveryBlocked(RuntimeError):
+    """An uncertain check-damage transaction fences further gameplay writes."""
+
+
+class RecoveryBusy(RecoveryBlocked):
+    """A recovery lease was unavailable for this attempt."""
+
+
+def _replacement_pending(coordinator):
+    return os.path.join(coordinator.journal_root, "replacement_pending")
+
+
+def _recover_journals(timeout_seconds=None):
+    coordinator = checks_state.damage_coordinator()
+    if os.path.lexists(_replacement_pending(coordinator)):
+        raise RecoveryBlocked("Check damage is fenced pending world replacement")
+    if not os.path.isdir(coordinator.active_root):
         return
-    drained = checks_state.damage_coordinator().recover_all()
-    if any(result.phase is JournalPhase.RECOVERY_REQUIRED for result in drained):
-        raise OSError("Check damage has an unresolved state transaction")
+    try:
+        drained = coordinator.recover_all(timeout_seconds=timeout_seconds)
+    except TransactionBusyError as exc:
+        raise RecoveryBusy("Check damage recovery lease is busy") from exc
+    except ReadOnlySaveStop:
+        raise
+    except OSError as exc:
+        if is_transient_filesystem_error(exc):
+            raise RecoveryBusy("Check damage recovery files are busy") from exc
+        raise RecoveryBlocked("Check damage journal could not be recovered") from exc
+    pending = [result for result in drained if result.phase is JournalPhase.RECOVERY_REQUIRED]
+    if any(result.failure_code == "transaction_recovery_busy" for result in pending):
+        raise RecoveryBusy("Check damage participant lease is busy")
+    if pending:
+        raise RecoveryBlocked("Check damage has an unresolved state transaction")
+
+
+def prepare_world_replacement():
+    """Preserve an irrecoverable outgoing journal behind a persistent fence.
+
+    The caller already holds the party lifecycle lock and has chosen a Load
+    or Reset. The parked directory stays fenced if replacement is interrupted.
+    """
+    coordinator = checks_state.damage_coordinator()
+    pending = _replacement_pending(coordinator)
+    if os.path.lexists(pending):
+        if os.path.lexists(coordinator.active_root):
+            raise RecoveryBlocked("A new check damage journal overlaps a pending replacement")
+        return True
+    try:
+        reconcile(settle_scored=False, lifecycle_locked=True)
+    except RecoveryBusy:
+        raise
+    except RecoveryBlocked:
+        os.replace(coordinator.active_root, pending)
+        _durable_sync_directory(coordinator.journal_root)
+        return True
+    return False
+
+
+def finish_world_replacement():
+    """Retire the parked outgoing journal only once the selection is applied."""
+    coordinator = checks_state.damage_coordinator()
+    pending = _replacement_pending(coordinator)
+    if os.path.lexists(pending):
+        retired = os.path.join(coordinator.journal_root, "retired-" + uuid4().hex)
+        os.replace(pending, retired)
+        _durable_sync_directory(coordinator.journal_root)
 
 
 @contextmanager
-def boundary(claim=None):
+def boundary(claim=None, *, recovery_timeout=None):
     """Share the Save/Load/Reset fence. No provider work runs inside it."""
     from core.combat.invocation import require_current_invocation
     from core.managers.campaign_manager import _party_module_transition_lock
@@ -96,7 +159,7 @@ def boundary(claim=None):
         _check_live_authority(scope)
         if claim is not None:
             require_current_invocation(claim)
-        _recover_journals()
+        _recover_journals(recovery_timeout)
         yield
 
 
@@ -265,6 +328,8 @@ def _apply(check_id):
                                   participants=participants)
     try:
         coordinator.execute(plan)
+    except ReadOnlySaveStop:
+        raise
     except (OSError, TransactionError):
         _recover_journals()
         warning("CHECK: damage settlement interrupted", category="character_updates")
@@ -282,14 +347,15 @@ def _cleanup(check_id):
         checks_state.finish_damage_cleanup(check_id)
 
 
-def reconcile(*, settle_scored=True, lifecycle_locked=False):
+def reconcile(*, settle_scored=True, lifecycle_locked=False, recovery_timeout=None):
     """Recover first, then finish any durable scoring and effects work."""
-    if not os.path.isdir(checks_state.damage_coordinator().active_root) and not (
-            checks_state.load_checks_state().get("damageChecks")):
+    coordinator = checks_state.damage_coordinator()
+    if not (os.path.lexists(_replacement_pending(coordinator)) or os.path.isdir(coordinator.active_root)
+            or checks_state.load_checks_state().get("damageChecks")):
         return
     if lifecycle_locked:
-        _recover_journals()
-    with (nullcontext() if lifecycle_locked else boundary()):
+        _recover_journals(recovery_timeout)
+    with (nullcontext() if lifecycle_locked else boundary(recovery_timeout=recovery_timeout)):
         for key, record in checks_state.load_checks_state().get("damageChecks", {}).items():
             if record["stage"] == "applied" and record.get("cleanup"):
                 _cleanup(key)
@@ -298,6 +364,20 @@ def reconcile(*, settle_scored=True, lifecycle_locked=False):
             elif settle_scored and (record["stage"] == "scoring" or
                                     record["stage"] == "armed" and not record["waits"]):
                 _score(key)
+
+
+def reconcile_before_input():
+    """Give a temporarily busy recovery lease time to release before pausing."""
+    from utils.capture.live_provider_call import _interruptible_wait, get_live_turn_scope
+
+    for attempt in range(3):
+        try:
+            reconcile(recovery_timeout=0.15)
+            return
+        except RecoveryBusy:
+            if attempt == 2:
+                raise
+            _interruptible_wait(0.1, get_live_turn_scope(), "Checking the campaign record...")
 
 
 def live_packet():

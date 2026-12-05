@@ -7268,9 +7268,10 @@ Please use a valid location that exists in the current area ({current_area_id}) 
         # C2a: the DM names the check; the engine scores it. The player's own
         # dice come from their answer on a later turn (#1118 item 4); companions
         # and engine-rolled checks resolve now. Results reach the next DM Note.
-        try:
-            from core.managers.checks_runtime import stage_roll_check
+        from core.managers.check_damage import RecoveryBlocked
+        from core.managers.checks_runtime import stage_roll_check
 
+        try:
             index = action_context.get("current_index") if isinstance(action_context, dict) else None
             accepted_id = getattr(invocation_claim, "logical_invocation_id", None)
             check_id = (_engine_request_id(invocation_claim, action_context, "check")
@@ -7282,7 +7283,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                                            expected_place=expected_place)
             else:
                 outcome = stage_roll_check(parameters)
-        except ReadOnlySaveStop:
+        except (ReadOnlySaveStop, RecoveryBlocked):
             raise
         except Exception as exc:
             error("FAILURE: rollCheck failed safely", exception=exc, category="character_updates")

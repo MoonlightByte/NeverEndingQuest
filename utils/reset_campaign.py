@@ -278,7 +278,6 @@ def _reset_reconciled_boundary():
         _party_module_transition_lock,
         _recover_campaign_completion_transaction_locked,
     )
-    from core.managers.check_damage import reconcile as reconcile_check_damage
     from utils.module_refresh_lock import module_refresh_lock
     from utils.path_transaction_lock import _wait_to_retry
     from utils.transient_filesystem import is_transient_filesystem_error
@@ -297,7 +296,6 @@ def _reset_reconciled_boundary():
                     "modules/campaign.json", wait_callback=wait_reporter,
                 ):
                     try:
-                        reconcile_check_damage(settle_scored=False, lifecycle_locked=True)
                         _recover_campaign_completion_transaction_locked(
                             "modules/campaign.json", "modules/campaign_summaries",
                             "modules/campaign_archives",
@@ -315,8 +313,13 @@ def _reset_reconciled_boundary():
 
 def reset_global_state():
     """Reset global files without interleaving a party module publication."""
+    from core.managers.check_damage import finish_world_replacement, prepare_world_replacement
+
     with _reset_reconciled_boundary():
-        return _reset_global_state_locked()
+        prepare_world_replacement()
+        result = _reset_global_state_locked()
+        finish_world_replacement()
+        return result
 
 
 def _write_party_tracker(value):
@@ -556,11 +559,14 @@ def perform_reset_logic(only_if=None):
         begin_invocation_supersession,
         end_invocation_supersession,
     )
+    from core.managers.check_damage import finish_world_replacement, prepare_world_replacement
+
     invocation_barrier = begin_invocation_supersession("reset")
     try:
         with _reset_reconciled_boundary():
             if only_if is not None and not only_if():
                 return None
+            prepare_world_replacement()
             # #2018: a Reset moves the game epoch, so a running in-game build
             # stops. A launch refresh of shipped modules runs here too.
             from utils.capture.live_provider_call import bump_game_epoch
@@ -570,7 +576,9 @@ def perform_reset_logic(only_if=None):
             from utils.build_record import remove_record_for_lifecycle
 
             remove_record_for_lifecycle("reset")
-            return _perform_reset_logic_locked()
+            result = _perform_reset_logic_locked()
+            finish_world_replacement()
+            return result
     finally:
         # The reset roster numbers its own [slot] rows; the old turn's pair
         # is never answered again.
