@@ -5,6 +5,7 @@ import json
 import os
 import uuid
 from dataclasses import dataclass
+from functools import cached_property
 
 from core.nql import experience, genesis, occupants
 from utils.enhanced_logger import warning
@@ -14,12 +15,14 @@ from utils.state_transaction import (
     JournalPhase, ParticipantKind, StateTransactionCoordinator, TransactionError,
     TransactionBlockedError, TransactionRecoveryRequiredError, _durable_sync_directory, _durable_write_json,
 )
+from utils.transient_filesystem import retry_transient_filesystem
 from utils.xp import combat_award, get_xp_for_cr, load_json_file
 
 LEDGER_PATH = "modules/event_xp.json"
 INVALID = "Use an eligible occupant ID and matching resolutionMethod."
 STALE = "The event changed. Use its current state."
 REFUSE_AWARD = "Remove awardExperience. The engine awards XP."
+_EPOCH_UNAVAILABLE = object()
 OUTCOMES = {
     "parley": ("departed", "surrendered"),
     "submission": ("surrendered",),
@@ -38,10 +41,6 @@ class SettlementChanged(RuntimeError):
     """The reviewed draft has no current settlement authority."""
 
 
-class _LedgerWriteFailed(OSError):
-    """The current award could not record its shared XP claim."""
-
-
 class _EventTransactions(StateTransactionCoordinator):
     def __init__(self, root):
         super().__init__(root, journal_root="modules/event-xp-transactions")
@@ -53,14 +52,24 @@ class _EventTransactions(StateTransactionCoordinator):
 
         return _load_campaign_lifecycle_epoch(self.campaign_path)
 
+    @cached_property
+    def receipt_epoch(self):
+        try:
+            return retry_transient_filesystem(self.epoch, attempts=3, backoff_seconds=0.025)
+        except OSError:
+            return _EPOCH_UNAVAILABLE
+
     def _journal_for_plan(self, plan):
         journal = super()._journal_for_plan(plan)
-        journal["campaign_epoch"] = self.epoch()
+        if self.receipt_epoch is not _EPOCH_UNAVAILABLE:
+            journal["campaign_epoch"] = self.receipt_epoch
         return journal
 
     def _assert_no_unresolved_overlap(self, participants):
+        epoch = self.receipt_epoch
+        if epoch is _EPOCH_UNAVAILABLE:
+            return
         wanted = _closed_claims(self.ledger_path, participants)
-        epoch = self.epoch()
         for path in self._active_journal_paths():
             try:
                 journal, active = self._load_journal(path)
@@ -73,16 +82,10 @@ class _EventTransactions(StateTransactionCoordinator):
                 raise TransactionBlockedError("XP subject has an unresolved receipt")
 
     def _write_order(self, plan):
-        # Claim before changing outcome or sheets. Lease and journal order stay canonical.
-        return sorted(super()._write_order(plan), key=lambda item: item[1].canonical_path != self.ledger_path)
-
-    def _apply_snapshot(self, path, snapshot):
-        try:
-            super()._apply_snapshot(path, snapshot)
-        except OSError as exc:
-            if path == self.ledger_path:
-                raise _LedgerWriteFailed() from exc
-            raise
+        # Record the claim first and the terminal outcome after the sheets.
+        return sorted(super()._write_order(plan), key=lambda item: (
+            item[1].canonical_path != self.ledger_path, item[1].kind is ParticipantKind.ENCOUNTER,
+        ))
 
 
 @dataclass(frozen=True)
@@ -138,12 +141,28 @@ def _closed_claims(ledger_path, participants):
     return claims
 
 
-def _mark_abandoned(coordinator, root, participants):
+def _sheets_still_unpaid(coordinator, participants):
+    for part in participants:
+        if part.kind is ParticipantKind.CHARACTER:
+            sheet = coordinator.read_snapshot(part.canonical_path).value
+            if not isinstance(sheet, dict) or sheet.get("experience_points", 0) != part.before.value.get("experience_points", 0):
+                return False
+    return True
+
+
+def _close_claims(coordinator, root, participants, *, unpaid):
     claims = _closed_claims(coordinator.ledger_path, participants)
     if not claims:
         return
     _, ledger = _ledger(coordinator, root)
     subjects = ledger["subjects"]
+    if unpaid:
+        provisional = [oid for oid, attempted in claims.items() if subjects.get(oid) == attempted]
+        if provisional:
+            for oid in provisional:
+                del subjects[oid]
+            _durable_write_json(coordinator.ledger_path, ledger)
+        return
     abandoned = {claim: {"source": "abandoned", "xp": 0} for claim, attempted in claims.items()
                  if claim not in subjects or subjects[claim] == attempted}
     if abandoned:
@@ -155,12 +174,16 @@ def recover_locked(root="."):
     """Close interrupted XP receipts without replaying any gameplay write."""
     try:
         coordinator = _coordinator(root)
+        active = coordinator._active_journal_paths()
+        if not active:
+            return
         epoch = coordinator.epoch()
         closed = os.path.join(coordinator.journal_root, "closed")
-        for path in coordinator._active_journal_paths():
+        for path in active:
             participants = ()
             reason = "unreadable"
             exact = False
+            unpaid = False
             try:
                 journal, participants = coordinator._load_journal(path)
                 if not _same_epoch(journal, epoch):
@@ -177,13 +200,14 @@ def recover_locked(root="."):
                         coordinator._write_journal(path, journal)
                         coordinator._move_resolved(journal, path)
                         continue
+                    unpaid = _sheets_still_unpaid(coordinator, participants)
             except Exception as exc:
                 warning("EVENT XP: closing interrupted receipt (%s)" % type(exc).__name__,
                         category="xp_tracking")
 
             if not exact:
                 try:
-                    _mark_abandoned(coordinator, root, participants)
+                    _close_claims(coordinator, root, participants, unpaid=unpaid)
                 except Exception as exc:
                     warning("EVENT XP: abandoned credit could not be recorded (%s)" % type(exc).__name__,
                             category="xp_tracking")
@@ -530,12 +554,6 @@ def _execute(coordinator, operation, parts, current, root):
         if isinstance(exc, TransactionRecoveryRequiredError) and _all_postimages(coordinator, plan.participants):
             return
         current()
-        if isinstance(exc.__cause__, _LedgerWriteFailed):
-            try:
-                _mark_abandoned(coordinator, root, plan.participants)
-            except (OSError, ValueError, TransactionError) as mark_error:
-                warning("EVENT XP: abandoned credit could not be recorded (%s)" % type(mark_error).__name__,
-                        category="xp_tracking")
         raise
 
 
