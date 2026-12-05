@@ -12,7 +12,7 @@ from utils.module_path_manager import ModulePathManager, character_sheet_path
 from utils.roster_conversion import Game, seeds
 from utils.state_transaction import (
     JournalPhase, ParticipantKind, StateTransactionCoordinator, TransactionError,
-    TransactionRecoveryRequiredError,
+    TransactionRecoveryRequiredError, _durable_sync_directory, _durable_write_json,
 )
 from utils.xp import combat_award, get_xp_for_cr
 
@@ -63,13 +63,102 @@ def _coordinator(root):
     return StateTransactionCoordinator(root, journal_root="modules/event-xp-transactions")
 
 
+def _all_postimages(coordinator, participants):
+    return all(coordinator.read_snapshot(part.canonical_path).digest == part.post_hash
+               for part in participants)
+
+
+def _retire(source, destination):
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    os.replace(source, destination)
+    _durable_sync_directory(os.path.dirname(destination))
+    _durable_sync_directory(os.path.dirname(source))
+
+
+def _closed_claims(ledger_path, participants):
+    claims = set()
+    for part in participants:
+        if part.canonical_path == ledger_path:
+            before = (part.before.value or {}).get("subjects", {})
+            after = part.after.value["subjects"]
+            claims.update(after.keys() - before.keys())
+        elif part.kind is ParticipantKind.ENCOUNTER:
+            encounter_id = part.after.value.get("encounterId")
+            if isinstance(encounter_id, str) and encounter_id:
+                claims.add("combat:" + encounter_id)
+    # A corrupt receipt has no trustworthy identity. Withhold XP in this
+    # timeline rather than paying a possibly credited subject a second time.
+    return claims or {"*"}
+
+
 def recover_locked(root="."):
-    """Call with the party lifecycle fence held."""
-    coordinator = _coordinator(root)
-    if coordinator.has_unresolved():
-        coordinator.recover_all()
-        if coordinator.has_unresolved():
-            raise TransactionRecoveryRequiredError("event-xp", "settlement_recovery_required")
+    """Close interrupted XP receipts without replaying any gameplay write."""
+    try:
+        coordinator = _coordinator(root)
+        closed = os.path.join(coordinator.journal_root, "closed")
+        for path in coordinator._active_journal_paths():
+            participants = ()
+            reason = "unreadable"
+            try:
+                journal, participants = coordinator._load_journal(path)
+                reason = "incomplete"
+                with coordinator.ordered_leases(participants, timeout_seconds=0):
+                    if _all_postimages(coordinator, participants):
+                        journal.update(phase=JournalPhase.COMMITTED.value, recovery_action="COMMIT",
+                                       completion_acknowledged=True, pending_receipt=None)
+                        coordinator._write_journal(path, journal)
+                        coordinator._move_resolved(journal, path)
+                        continue
+            except Exception as exc:
+                warning("EVENT XP: closing interrupted receipt (%s)" % type(exc).__name__,
+                        category="xp_tracking")
+
+            try:
+                ledger_path = os.path.realpath(os.path.join(root, LEDGER_PATH))
+                _, ledger = _ledger(coordinator, root)
+                for claim in _closed_claims(ledger_path, participants):
+                    ledger["subjects"].setdefault(claim, {"source": "abandoned", "xp": 0})
+                _durable_write_json(ledger_path, ledger)
+            except Exception as exc:
+                # A private marker keeps the credit closed even if the
+                # ledger itself could not record the tombstones.
+                warning("EVENT XP: abandoned credit could not be recorded (%s)" % type(exc).__name__,
+                        category="xp_tracking")
+                reason = "unrecorded-" + reason
+            filename = reason + "-" + os.path.basename(path)
+            _retire(path, os.path.join(closed, filename))
+        return not glob.glob(os.path.join(closed, "unrecorded-*"))
+    except Exception as exc:
+        warning("EVENT XP: rewards unavailable (%s)" % type(exc).__name__, category="xp_tracking")
+        return False
+
+
+def recover_at_start(root="."):
+    """Best-effort closure before startup starts reading or changing sheets."""
+    from utils.path_transaction_lock import path_transaction_lock
+
+    try:
+        with path_transaction_lock(os.path.join(root, "party_tracker.json"),
+                                   suffix=".module-transition.lock", timeout_seconds=0) as acquired:
+            if acquired is not None:
+                recover_locked(root)
+    except Exception as exc:
+        warning("EVENT XP: startup receipt check skipped (%s)" % type(exc).__name__,
+                category="xp_tracking")
+
+
+def discard_locked(root="."):
+    """Retire the outgoing world's private receipts at Load or Reset."""
+    try:
+        # A failed replacement can still leave the outgoing world in play.
+        recover_locked(root)
+        journal_root = _coordinator(root).journal_root
+        if os.path.isdir(journal_root):
+            destination = os.path.join(journal_root + ".retired", "world-replaced-" + uuid.uuid4().hex)
+            _retire(journal_root, destination)
+    except Exception as exc:
+        warning("EVENT XP: outgoing receipts could not be retired (%s)" % type(exc).__name__,
+                category="xp_tracking")
 
 
 def _ledger(coordinator, root):
@@ -79,9 +168,12 @@ def _ledger(coordinator, root):
             or data["version"] != 1 or not isinstance(data.get("subjects"), dict)):
         raise ValueError("Invalid event XP ledger")
     for oid, row in data["subjects"].items():
-        if (not isinstance(oid, str) or not oid.startswith("occ:")
-                or not isinstance(row, dict) or row.get("source") not in ("combat", "settlement")
-                or type(row.get("xp")) is not int or row["xp"] <= 0):
+        if not isinstance(row, dict) or type(row.get("xp")) is not int:
+            raise ValueError("Invalid event XP subject")
+        if row.get("source") == "abandoned" and row["xp"] == 0 and (
+                oid == "*" or oid.startswith(("occ:", "combat:"))):
+            continue
+        if not oid.startswith("occ:") or row.get("source") not in ("combat", "settlement") or row["xp"] <= 0:
             raise ValueError("Invalid event XP subject")
     return snapshot, data
 
@@ -221,7 +313,7 @@ def _previous_combat(root, subjects, rows, place):
 
 def _origin(root, tracker, live, paid):
     module, place = _module_and_place(tracker)
-    if (not module or not live or live.get("format") != "nql-live-state"
+    if ("*" in paid or not module or not live or live.get("format") != "nql-live-state"
             or (tracker.get("worldConditions") or {}).get("activeCombatEncounter")):
         return Origin(module, place, (), ())
     rows = _exact_rows(live)
@@ -261,13 +353,12 @@ def freeze(tracker, root="."):
     module, place = _module_and_place(tracker)
     try:
         with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
-            recover_locked(root)
+            if not recover_locked(root):
+                return Origin(module, place, (), ())
             coordinator = _coordinator(root)
             live = coordinator.read_snapshot(occupants.document_path(root))
             _, ledger = _ledger(coordinator, root)
             return _origin(root, tracker, live.value, ledger["subjects"])
-    except TransactionRecoveryRequiredError:
-        raise
     except (OSError, ValueError, TypeError, KeyError, TransactionError) as exc:
         warning("EVENT XP: origin unavailable (%s)" % exc, category="xp_tracking")
         return Origin(module, place, (), ())
@@ -332,32 +423,32 @@ def _sheet_parts(coordinator, paths, amount, request):
     return result
 
 
-def _execute(coordinator, operation, parts, current):
+def _execute(coordinator, operation, parts, current, root):
     plan = coordinator.build_plan(transaction_key="event-" + uuid.uuid4().hex, operation=operation, participants=parts)
     current()
     try:
         coordinator.execute(plan, check_authority=current)
     except TransactionError as exc:
-        recovered = coordinator.recover_all()
-        if not coordinator.has_unresolved():
-            if any(row.transaction_id == plan.transaction_id and row.phase is JournalPhase.COMMITTED
-                   for row in recovered):
-                return
-            if isinstance(exc, TransactionRecoveryRequiredError) and coordinator._resolved_replay(plan):
-                return
+        recover_locked(root)
+        if isinstance(exc, TransactionRecoveryRequiredError) and _all_postimages(coordinator, plan.participants):
+            return
         current()
         raise
 
 
-def commit(candidate, actions, approval, *, current, root="."):
-    """Apply the exact reviewed settlement and its XP before publication."""
+def commit(candidate, action, approval, *, current, root="."):
+    """Apply one settlement at its reviewed action position before publication."""
     from core.managers.campaign_manager import _party_module_transition_lock
 
-    if approval is None or approval.candidate != candidate or problem(actions, approval.origin):
+    if approval is None or approval.candidate != candidate:
         raise SettlementChanged("Candidate has no event XP approval")
+    actions = json.loads(candidate).get("actions", [])
+    if not is_settlement(action) or action not in actions or problem(actions, approval.origin):
+        raise SettlementChanged("Action has no event XP approval")
     with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
         current()
-        recover_locked(root)
+        if not recover_locked(root):
+            raise SettlementChanged("Event XP receipts are unavailable")
         coordinator = _coordinator(root)
         ledger_before, ledger = _ledger(coordinator, root)
         tracker = coordinator.read_snapshot(os.path.join(root, "party_tracker.json")).value
@@ -368,50 +459,37 @@ def commit(candidate, actions, approval, *, current, root="."):
         if (origin.module, origin.place, origin.members) != (
                 approval.origin.module, approval.origin.place, approval.origin.members):
             raise SettlementChanged("Event origin or party changed")
-        enabled, frozen = dict(origin.eligible), dict(approval.origin.eligible)
+        params = action["parameters"]
+        oid, outcome = params["occupantId"], params["outcome"]
+        price = dict(origin.eligible).get(oid)
+        if price is None or price != dict(approval.origin.eligible)[oid]:
+            raise SettlementChanged("Event target changed")
+        occupant = occupants.world_occupant(live, oid)
+        if outcome == "died" and (occupants._present_person_hp(occupant, origin.place, root) or 0) > 0:
+            raise SettlementChanged("Living person cannot be resolved as died")
+        line, objection = occupants.dm_action_line("resolveOccupant", params, origin.module)
+        if objection:
+            raise SettlementChanged("Engine settlement arguments changed")
         world, _, _ = occupants._world(root, probe_live=live)
         request = "event-xp:" + uuid.uuid4().hex
-        lines, credits = [], {}
-        for action in actions:
-            if not is_settlement(action):
-                continue
-            params = action["parameters"]
-            oid, outcome = params["occupantId"], params["outcome"]
-            if enabled.get(oid) != frozen[oid]:
-                raise SettlementChanged("Event target changed")
-            occupant = occupants.world_occupant(live, oid)
-            if outcome == "died" and (occupants._present_person_hp(occupant, origin.place, root) or 0) > 0:
-                raise SettlementChanged("Living person cannot be resolved as died")
-            line, objection = occupants.dm_action_line("resolveOccupant", params, origin.module)
-            if objection:
-                raise SettlementChanged("Engine settlement arguments changed")
-            lines.append(line)
-            credits[oid] = {"source": "settlement", "xp": enabled[oid]}
-        if not credits:
-            raise SettlementChanged("No approved event XP target")
-        reply = occupants._call(world, live, "\n".join(lines), request, [origin.place])
+        reply = occupants._call(world, live, line, request, [origin.place])
         after = reply.get("live_state")
         if (not reply.get("ok") or reply.get("historical") or not isinstance(after, dict)
                 or after.get("clock") != live.get("clock")
                 or occupants._party_in_document(after) != occupants._party_in_document(live)):
             raise SettlementChanged("Engine did not produce a fresh settlement")
-        for action in actions:
-            if not is_settlement(action):
-                continue
-            params = action["parameters"]
-            row = occupants.world_occupant(after, params["occupantId"]) or {}
-            tally = row.get("tally") or []
-            if (row.get("count") != 0 or row.get("location") != origin.place or len(tally) != 1
-                    or tally[0].get("outcome") != params["outcome"] or tally[0].get("count") != 1):
-                raise SettlementChanged("Engine did not settle the exact target")
-        ledger["subjects"].update(credits)
+        row = occupants.world_occupant(after, oid) or {}
+        tally = row.get("tally") or []
+        if (row.get("count") != 0 or row.get("location") != origin.place or len(tally) != 1
+                or tally[0].get("outcome") != outcome or tally[0].get("count") != 1):
+            raise SettlementChanged("Engine did not settle the exact target")
+        ledger["subjects"][oid] = {"source": "settlement", "xp": price}
         parts = [
             _participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after),
             _participant(coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger),
         ]
-        amount = sum(row["xp"] for row in credits.values()) // len(origin.members)
-        parts.extend(_sheet_parts(coordinator, origin.members, amount, request))
-        _execute(coordinator, "settlement-xp", parts, current)
+        parts.extend(_sheet_parts(coordinator, origin.members, price // len(origin.members), request))
+        _execute(coordinator, "settlement-xp", parts, current, root)
 
 
 def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
@@ -429,7 +507,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
 
     with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
         current()
-        recover_locked(root)
+        available = recover_locked(root)
         coordinator = _coordinator(root)
         before = coordinator.read_snapshot(encounter_path)
         encounter = before.value
@@ -437,10 +515,16 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
         tracker = coordinator.read_snapshot(os.path.join(root, "party_tracker.json")).value
         if (tracker.get("worldConditions") or {}).get("activeCombatEncounter") != encounter.get("encounterId"):
             raise SettlementChanged("Combat XP encounter is no longer active")
-        live = coordinator.read_snapshot(occupants.document_path(root)).value
-        ledger_before, ledger = _ledger(coordinator, root)
-        module, place = _module_and_place(tracker)
-        bound = _combat_ids(encounter, _subjects(root, module), _exact_rows(live or {}), place) if live else {}
+        try:
+            live = coordinator.read_snapshot(occupants.document_path(root)).value
+            ledger_before, ledger = _ledger(coordinator, root)
+            module, place = _module_and_place(tracker)
+            bound = _combat_ids(encounter, _subjects(root, module), _exact_rows(live or {}), place) if live else {}
+        except (OSError, ValueError, TransactionError) as exc:
+            warning("EVENT XP: combat rewards withheld (%s)" % type(exc).__name__, category="xp_tracking")
+            available, ledger, bound = False, {"subjects": {}}, {}
+        if not available or "*" in ledger["subjects"] or "combat:" + encounter["encounterId"] in ledger["subjects"]:
+            return _combat_without_rewards(encounter_path, character_paths, encounter, tracker, fence)
         previously_credited = set(ledger["subjects"]) - set(completion.get("eventXpSubjects") or [])
         excluded = {index for index, oid in bound.items() if oid in previously_credited}
         priced = {}
@@ -457,10 +541,14 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
             )
             return narrative, encounter, amount
         paths = {os.path.realpath(path) for path in character_paths.values()}
-        if amount and (not paths or len(paths) != len(character_paths)):
-            raise SettlementChanged("Combat XP recipients changed")
         request = "combat-xp:" + uuid.uuid4().hex
-        parts = _sheet_parts(coordinator, [(path, None) for path in sorted(paths)], amount, request)
+        try:
+            if amount and (not paths or len(paths) != len(character_paths)):
+                raise SettlementChanged("Combat XP recipients changed")
+            parts = _sheet_parts(coordinator, [(path, None) for path in sorted(paths)], amount, request)
+        except (SettlementChanged, OSError, ValueError) as exc:
+            warning("EVENT XP: combat rewards withheld (%s)" % type(exc).__name__, category="xp_tracking")
+            return _combat_without_rewards(encounter_path, character_paths, before.value, tracker, fence)
         completion["rewardsApplied"] = True
         completion["appliedRewards"] = {name: amount for name in character_paths}
         completion["pendingRewards"] = None
@@ -471,5 +559,29 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
                 coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger,
             ))
         parts.append(_participant(coordinator, encounter_path, ParticipantKind.ENCOUNTER, before, encounter))
-        _execute(coordinator, "combat-xp", parts, current)
+        try:
+            _execute(coordinator, "combat-xp", parts, current, root)
+        except (SettlementChanged, TransactionError, OSError, ValueError) as exc:
+            warning("EVENT XP: combat rewards withheld (%s)" % type(exc).__name__, category="xp_tracking")
+            return _combat_without_rewards(encounter_path, character_paths, before.value, tracker, fence)
         return narrative, encounter, amount
+
+
+def _combat_without_rewards(encounter_path, character_paths, encounter, tracker, fence):
+    from core.combat.invocation import InvocationSupersededError
+    from core.managers.combat_transaction import completion_lease
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    try:
+        with completion_lease(encounter_path, timeout_seconds=0, fence=fence) as current:
+            completion = current["combatState"]["completion"]
+            if not completion.get("rewardsApplied"):
+                completion.update(rewardsApplied=True, pendingRewards=None,
+                                  appliedRewards={name: 0 for name in character_paths})
+            encounter = current
+    except (InvocationSupersededError, ReadOnlySaveStop):
+        raise
+    except Exception as exc:
+        warning("EVENT XP: combat receipt unavailable (%s)" % type(exc).__name__, category="xp_tracking")
+    narrative, amount = combat_award(encounter, tracker, excluded=range(len(encounter["creatures"])))
+    return narrative, encounter, amount

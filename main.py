@@ -8283,8 +8283,11 @@ def process_ai_response(
 
         if has_settlement:
             from utils.capture.live_provider_call import get_live_provider_scope
-            from utils.state_transaction import TransactionError, TransactionRecoveryRequiredError
+            from utils.state_transaction import TransactionError
             from utils.transient_filesystem import raise_if_save_stopped
+
+            event_candidate = response
+            remaining_settlements = sum(event_xp.is_settlement(action) for action in actions)
 
             def settlement_authority():
                 raise_if_save_stopped()
@@ -8294,16 +8297,8 @@ def process_ai_response(
                 if scope is not None and scope.is_superseded():
                     raise LiveProviderSuperseded("event XP settlement superseded")
 
-            try:
-                event_xp.commit(response, actions, event_approval, current=settlement_authority)
-                settlement_authority()
-            except TransactionRecoveryRequiredError as exc:
-                warning("EVENT XP: settlement recovery required (%s)" % exc, category="xp_tracking")
-                return {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}
-            except (event_xp.SettlementChanged, TransactionError, OSError, ValueError) as exc:
-                warning("EVENT XP: private draft held (%s)" % exc, category="xp_tracking")
-                return retryable_result("invalid_transition_actions", error=event_xp.STALE, candidate=response)
-            needs_conversation_history_update = True
+            def held_event_reply(applied):
+                return json.dumps({**parsed_response, "narration": "", "actions": applied})
 
         # If not a transition or levelup, proceed with normal processing
         narration = parsed_response.get("narration", "")
@@ -8326,7 +8321,9 @@ def process_ai_response(
             and isinstance(actions[0], dict)
             and actions[0].get("action") == action_handler.ACTION_CREATE_NEW_MODULE
         )
-        if module_held or any(
+        if has_settlement:
+            response = held_event_reply([])
+        elif module_held or any(
             isinstance(action, dict)
             and action.get("action") == action_handler.ACTION_CREATE_ENCOUNTER
             for action in actions
@@ -8435,7 +8432,33 @@ def process_ai_response(
             if encounter_payments and action_index in encounter_payments["staged"]:
                 continue
             if event_xp.is_settlement(action):
+                try:
+                    event_xp.commit(event_candidate, action, event_approval, current=settlement_authority)
+                    settlement_authority()
+                except (LiveProviderSuperseded, InvocationSupersededError):
+                    return {"status": "superseded_invocation", "retryable": False}
+                except ReadOnlySaveStop:
+                    raise
+                except (event_xp.SettlementChanged, TransactionError, OSError, ValueError) as exc:
+                    warning("EVENT XP: private draft held (%s)" % type(exc).__name__, category="xp_tracking")
+                    if action_index == 0 and isinstance(exc, event_xp.SettlementChanged):
+                        return retryable_result("invalid_transition_actions", error=event_xp.STALE,
+                                                candidate=event_candidate)
+                    return _handle_ordinary_action_failure(
+                        {"status": "error", "success": False}, response, action, conversation_history,
+                    )
+                needs_conversation_history_update = True
                 actions_processed = True
+                remaining_settlements -= 1
+                if remaining_settlements:
+                    response = held_event_reply(actions[:action_index + 1])
+                else:
+                    response = party_helpers.without_helper_action(unheld_response)
+                    display_dm_narration(sanitized_narration)
+                    narration_shown = bool(str(sanitized_narration or "").strip())
+                    if narration_shown:
+                        from core.managers.check_damage import acknowledge_publication
+                        acknowledge_publication()
                 continue
             # Snapshot the history length BEFORE the handler runs: needs_response
             # producers append their user-role note to this same list, and the
@@ -8737,6 +8760,8 @@ def process_ai_response(
                 if result.get("needs_update"): needs_conversation_history_update = True
             elif result == "exit": return "exit"
             elif isinstance(result, bool) and result: needs_conversation_history_update = True
+            if has_settlement and remaining_settlements:
+                response = held_event_reply(actions[:action_index + 1])
 
         if actions_processed:
             party_tracker_data = load_json_file("party_tracker.json")
@@ -11164,11 +11189,9 @@ def _main_game_loop(startup_authority, turn_authority):
         ReadOnlySaveStop, clear_save_stop, raise_if_save_stopped, save_stop_path,
     )
     clear_save_stop()
-    from core.managers.campaign_manager import _party_module_transition_lock
-    from core.nql.event_xp import recover_locked
+    from core.nql.event_xp import recover_at_start
 
-    with _party_module_transition_lock():
-        recover_locked()
+    recover_at_start()
 
     from core.managers.check_damage import finish_interrupted_checks
 

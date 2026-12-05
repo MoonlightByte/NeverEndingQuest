@@ -91,8 +91,6 @@ def calculate_xp(encounter, party_tracker, *, excluded=(), priced=None):
     path_manager = ModulePathManager(current_module)
 
     for index, creature in enumerate(encounter['creatures']):
-        if index in excluded:
-            continue
         if creature['type'] == 'enemy' and is_defeated(creature['status']):
             defeated_count += 1
             monster_type = creature['monsterType'].lower()
@@ -107,7 +105,7 @@ def calculate_xp(encounter, party_tracker, *, excluded=(), priced=None):
             
             monster = monster_cache[monster_type]
             cr = monster['challengeRating']
-            xp = get_xp_for_cr(cr)
+            xp = 0 if index in excluded else get_xp_for_cr(cr)
             total_xp += xp
             xp_breakdown.append((monster['name'], cr, xp))
             if priced is not None and xp > 0:
@@ -132,9 +130,11 @@ def calculate_xp(encounter, party_tracker, *, excluded=(), priced=None):
                 print(f"XP: {creature['name']} has no usable challengeRating ({cr!r}); no XP")
                 continue
             defeated_count += 1
+            if index in excluded:
+                xp = 0
             total_xp += xp
             xp_breakdown.append((sheet.get('name') or creature['name'], cr, xp))
-            if priced is not None:
+            if priced is not None and xp > 0:
                 priced[index] = xp
 
     # Count player characters and party NPCs

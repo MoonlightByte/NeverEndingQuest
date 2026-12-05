@@ -1551,9 +1551,6 @@ class SaveGameManager:
 
             wait_reporter = _lifecycle_wait_reporter("Load")
             with _party_module_transition_lock(wait_callback=wait_reporter):
-                from core.nql.event_xp import recover_locked
-
-                recover_locked()
                 with _active_combat_snapshot_lease(
                     timeout_seconds=None,
                     wait_callback=wait_reporter,
@@ -1589,6 +1586,9 @@ class SaveGameManager:
                                 )
                             # Only an accepted selection retires the outgoing
                             # build's durable record (#2052 J3c).
+                            from core.nql.event_xp import discard_locked
+
+                            discard_locked()
                             remove_record_for_lifecycle("load")
                             # Reconciliation can apply multiple canonical writes.
                             # Until preparation finishes, failure cannot certify

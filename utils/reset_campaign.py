@@ -287,9 +287,6 @@ def _reset_reconciled_boundary():
     while True:
         # Preserve the global party -> module -> campaign lock order.
         with _party_module_transition_lock(wait_callback=wait_reporter):
-            from core.nql.event_xp import recover_locked
-
-            recover_locked()
             with module_refresh_lock(
                 max_wait_seconds=None, wait_callback=wait_reporter,
             ) as refresh_acquired:
@@ -317,8 +314,10 @@ def _reset_reconciled_boundary():
 def reset_global_state():
     """Reset global files without interleaving a party module publication."""
     from core.managers.check_damage import finish_interrupted_checks
+    from core.nql.event_xp import discard_locked
 
     with _reset_reconciled_boundary():
+        discard_locked()
         finish_interrupted_checks(lifecycle_locked=True)
         return _reset_global_state_locked()
 
@@ -561,12 +560,14 @@ def perform_reset_logic(only_if=None):
         end_invocation_supersession,
     )
     from core.managers.check_damage import finish_interrupted_checks
+    from core.nql.event_xp import discard_locked
 
     invocation_barrier = begin_invocation_supersession("reset")
     try:
         with _reset_reconciled_boundary():
             if only_if is not None and not only_if():
                 return None
+            discard_locked()
             finish_interrupted_checks(lifecycle_locked=True)
             # #2018: a Reset moves the game epoch, so a running in-game build
             # stops. A launch refresh of shipped modules runs here too.
