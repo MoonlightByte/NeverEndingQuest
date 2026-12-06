@@ -245,11 +245,12 @@ def _publication_step(prepare_candidate, builder_holder):
         builder = builder_holder.get("builder")
         casting = getattr(builder, "creator_casting", None)
         boss_occurrence = getattr(builder, "_boss_occurrence", None)
+        location_declarations = getattr(builder, "_location_declarations", {})
         normalization = []
         if prepare_candidate is not None:
             from core.generators.module_stitcher import ModuleStitcher
 
-            if ((casting is not None or boss_occurrence is not None) and getattr(prepare_candidate, "__func__", None)
+            if ((casting is not None or boss_occurrence is not None or location_declarations) and getattr(prepare_candidate, "__func__", None)
                     is ModuleStitcher.build_publication_registry_bytes):
                 registry_bytes = prepare_candidate(candidate_path, final_name, normalization=normalization)
             else:
@@ -258,12 +259,16 @@ def _publication_step(prepare_candidate, builder_holder):
         _raise_if_build_stopped()
         if boss_occurrence is not None:
             builder._boss_normalization = normalization
+        if location_declarations:
+            builder._location_declaration_normalization = normalization
         if builder is not None and builder.emit_module_declaration():
             from core.generators.module_declaration import load_declared_world, reach_check
 
             verdict = None
             if casting is not None:
                 kwargs = {"revalidate_boss": builder._set_boss_declaration} if boss_occurrence is not None else {}
+                if location_declarations:
+                    kwargs["revalidate_locations"] = builder._set_location_declarations
                 verdict = casting.emit(candidate_path, final_name, normalization, **kwargs)
             if verdict is None:
                 # The optional variant never replaced the ordinary declaration.
@@ -671,6 +676,8 @@ class ModuleBuilder:
         self.antagonist_place = None
         self._boss_occurrence = None
         self._boss_finale = None
+        self._location_declarations = {}
+        self._location_declaration_normalization = ()
         # The (scope, status sink) this build's advisory calls (T104, T123)
         # bind, set by the build's entry (#204); unset, the builder owns its
         # scope and logs its status (_provider_binding).
@@ -878,6 +885,14 @@ class ModuleBuilder:
                 reason=reason,
             )
 
+    def _set_location_declarations(self, declaration):
+        from core.generators.module_generator import publish_location_declarations
+
+        publish_location_declarations(
+            self.config.output_directory, self.config.module_name, declaration,
+            self._location_declarations, self._location_declaration_normalization,
+        )
+
     def emit_module_declaration(self) -> bool:
         """Write module_declaration.json: the typed facts the build already holds
         and the roster world would otherwise rebuild from the area files.
@@ -1005,6 +1020,7 @@ class ModuleBuilder:
             if stamp:
                 declaration["buildId"] = stamp
             self._set_boss_declaration(declaration)
+            self._set_location_declarations(declaration)
             return self._atomic_save_json("module_declaration.json", declaration)
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             # A stop ends the build before publication (#204).
@@ -1290,6 +1306,7 @@ MODULE INDEPENDENCE RULES:
         plot = mutable_copy(result.plot)
         monsters = mutable_copy(result.monsters)
         self._boss_occurrence = mutable_copy(result.finale_choice)
+        self._location_declarations = mutable_copy(result.location_declarations)
         if len(areas) != len(maps):
             raise ValueError("story-first area/map cardinality mismatch")
 
@@ -1770,6 +1787,7 @@ MODULE INDEPENDENCE RULES:
 
         self._boss_occurrence = None
         self._boss_finale = None
+        self._location_declarations = {}
         # Get existing character names to avoid conflicts
         existing_characters = self.get_party_members()
         self.log(f"Avoiding character name conflicts with: {', '.join(existing_characters)}")
@@ -1798,6 +1816,9 @@ MODULE INDEPENDENCE RULES:
                 if self._boss_finale is not None and self._boss_finale["roster"] == "npcs":
                     self._boss_occurrence = self._boss_finale
             
+            packets = location_data.pop("location_declarations", None)
+            if packets:
+                self._location_declarations[area_id] = packets
             # Store locations data
             self.locations_data[area_id] = location_data
 

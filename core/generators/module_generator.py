@@ -648,6 +648,338 @@ def validate_module_structure(module_name):
     
     return issues
 
+def location_declaration_schema():
+    """Build generation-only wire shapes from the published row schemas."""
+    from core.validation.module_hazards import SCHEMA
+
+    published = json.loads(SCHEMA.read_bytes())["properties"]
+    hazards, puzzles = published["hazards"], published["puzzles"]
+    hazards["description"] = (
+        "One row per local hazard whose authored check deals damage on failure. "
+        "Use an empty array when none qualifies."
+    )
+    hazard = hazards["items"]["properties"]
+    hazard["check"]["properties"]["stats"]["items"]["type"] = "string"
+    damage = hazard["failureDamage"]["properties"]["damageType"]
+    damage["type"] = ["string", "null"]
+    damage["enum"].append(None)
+    puzzle = puzzles["items"]
+    puzzle.pop("oneOf")
+    reward = puzzle["properties"].pop("rewardOccupant")
+    tier = puzzle["properties"]["xpTier"]
+    tier["type"] = ["string", "null"]
+    tier["enum"].append(None)
+    puzzle["properties"]["rewardSlot"] = {
+        "type": ["object", "null"],
+        "properties": {
+            "kind": {"type": "string", "enum": ["monster", "npc"]},
+            "index": {"type": "integer", "minimum": 0},
+            "resolution": dict(reward["properties"]["resolution"], type="string"),
+        },
+        "required": ["kind", "index", "resolution"],
+        "additionalProperties": False,
+    }
+    # Match the constraint subset already used by T026. The shared published
+    # row validator still enforces these limits on the accepted reply.
+    for properties in (hazard, puzzle["properties"]):
+        for key in ("id", "locationId", "label"):
+            properties[key].pop("minLength", None)
+            properties[key].pop("maxLength", None)
+    hazard["check"]["properties"]["stats"].pop("uniqueItems")
+    for key in ("count", "sides"):
+        hazard["failureDamage"]["properties"][key].pop("maximum")
+    return {"puzzles": puzzles, "hazards": hazards}
+
+
+def _declaration_warning(area_id, diagnostic, *, dropped=True):
+    suffix = "; entry left out" if dropped else ""
+    warning(f"MODULE_DECLARATION: {area_id}: {diagnostic}{suffix}",
+            category="module_creation")
+
+
+def _capture_puzzle_reward(slot, location):
+    fields = {"monster": "monsters", "npc": "npcs"}
+    if (not isinstance(slot, dict) or set(slot) != {"kind", "index", "resolution"}
+            or not isinstance(slot["kind"], str) or type(slot["index"]) is not int):
+        return None
+    field = fields.get(slot["kind"])
+    if field is None:
+        return None
+    roster = location.get(field) or []
+    index = slot["index"]
+    if not 0 <= index < len(roster):
+        return None
+    entry = roster[index]
+    if (not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
+            or not entry["name"].strip() or roster.count(entry) != 1):
+        return None
+    return {"field": field, "entry": copy.deepcopy(entry), "resolution": slot["resolution"]}
+
+
+def _fallback_puzzle_reward(packet, row, area_id, reason):
+    from core.validation.module_hazards import validate_entries
+
+    tier = packet.get("fallbackXpTier")
+    puzzle_id = row.get("id")
+    if tier is not None:
+        independent = dict(row, xpTier=tier)
+        independent.pop("rewardOccupant", None)
+        valid, _ = validate_entries([independent], "puzzles", {row.get("locationId")})
+        if valid:
+            _declaration_warning(area_id, f"{puzzle_id!r}: {reason}; kept independent xpTier",
+                                 dropped=False)
+            return independent
+    _declaration_warning(area_id, f"{puzzle_id!r}: {reason}")
+    return None
+
+
+_LOCATION_TEXT_FIELDS = ("description", "dmInstructions")
+
+
+def _location_text(location):
+    return {key: location.get(key) for key in _LOCATION_TEXT_FIELDS}
+
+
+def capture_location_declarations(area_id, locations, declarations, replaced=()):
+    """Validate the T026 sidecar against the accepted stubs and roster slots."""
+    from core.validation.module_hazards import validate_entries
+
+    indexed = {loc["locationId"]: (index, loc) for index, loc in enumerate(locations)}
+    captured = []
+    for kind in ("hazards", "puzzles"):
+        rows = declarations.get(kind, [])
+        if not isinstance(rows, list):
+            _declaration_warning(area_id, f"{kind} must be an array")
+            continue
+        ids = Counter(row["id"] for row in rows
+                      if isinstance(row, dict) and isinstance(row.get("id"), str))
+        for index, original in enumerate(rows):
+            defect = f"{kind}[{index}]"
+            if (not isinstance(original, dict)
+                    or not isinstance(original.get("id"), str)):
+                _declaration_warning(area_id, f"{defect}: invalid row")
+                continue
+            if ids[original["id"]] > 1:
+                _declaration_warning(area_id, f"{defect}: duplicate id {original['id']!r}")
+                continue
+            if any(not isinstance(original.get(key), str) or not original[key].isascii()
+                   for key in ("id", "locationId", "label")):
+                _declaration_warning(area_id, f"{defect}: id, locationId and label must be ASCII text")
+                continue
+            row = copy.deepcopy(original)
+            location_id = row.get("locationId")
+            if not isinstance(location_id, str) or location_id not in indexed:
+                _declaration_warning(area_id, f"{defect}: unknown batch location")
+                continue
+            if location_id in replaced:
+                _declaration_warning(area_id, f"{defect}: location content was repaired")
+                continue
+            loc_index, location = indexed[location_id]
+            packet = {"kind": kind, "row": row, "locationIndex": loc_index,
+                      "authoredText": _location_text(location)}
+            advisory = None
+            if kind == "hazards":
+                pool = row.get("failureDamage")
+                if isinstance(pool, dict) and pool.get("damageType") is None:
+                    pool.pop("damageType", None)
+            else:
+                slot = row.pop("rewardSlot", None)
+                tier = row.pop("xpTier", None)
+                if "rewardOccupant" in row or (tier is None and slot is None):
+                    _declaration_warning(area_id, f"{defect}: missing or invalid generation reward form")
+                    continue
+                if slot is not None:
+                    reward = _capture_puzzle_reward(slot, location)
+                    if reward is not None:
+                        candidate = dict(row, rewardOccupant={"id": "slot", "resolution": reward["resolution"]})
+                        linked, _ = validate_entries([candidate], kind, indexed)
+                        if linked:
+                            packet["reward"] = reward
+                            if tier is not None:
+                                independent, _ = validate_entries([dict(row, xpTier=tier)], kind, indexed)
+                                # Pricing and canonical identity are available only
+                                # after the roster and its sheets have been written.
+                                packet["fallbackXpTier"] = tier if independent else None
+                            captured.append(packet)
+                            continue
+                    if tier is None:
+                        _declaration_warning(area_id, f"{defect}: invalid reward slot")
+                        continue
+                    advisory = f"{defect}: invalid reward slot; kept independent xpTier"
+                row["xpTier"] = tier
+            valid, diagnostics = validate_entries([row], kind, indexed)
+            if valid:
+                if advisory:
+                    _declaration_warning(area_id, advisory, dropped=False)
+                captured.append(packet)
+            else:
+                _declaration_warning(area_id, f"{defect}: {diagnostics[0]}")
+    return captured
+
+
+def _contains_whitespace_delimited_text(original, final):
+    if not isinstance(original, str) or not isinstance(final, str):
+        return False
+    original = original.strip()
+    if not original:
+        return False
+    start = final.find(original)
+    while start != -1:
+        end = start + len(original)
+        if (start == 0 or final[start - 1].isspace()) and (end == len(final) or final[end].isspace()):
+            return True
+        start = final.find(original, start + 1)
+    return False
+
+
+def _location_text_survives(authored, final):
+    return isinstance(authored, dict) and all(
+        _contains_whitespace_delimited_text(authored.get(key), final.get(key))
+        for key in _LOCATION_TEXT_FIELDS
+    )
+
+
+def _location_declaration_rows(sidecar, areas):
+    """Yield only packets that still address the same accepted location."""
+    if not isinstance(sidecar, dict):
+        _declaration_warning("checkpoint", "invalid declaration sidecar")
+        return
+    for area_id, packets in sidecar.items():
+        if not isinstance(packets, list):
+            _declaration_warning(area_id, "invalid declaration packet list")
+            continue
+        locations = areas.get(area_id) or []
+        for packet in packets:
+            row = packet.get("row") if isinstance(packet, dict) else None
+            index = packet.get("locationIndex") if isinstance(packet, dict) else None
+            if (not isinstance(row, dict) or packet.get("kind") not in ("hazards", "puzzles")
+                    or type(index) is not int or not 0 <= index < len(locations)
+                    or locations[index]["locationId"] != row.get("locationId")):
+                _declaration_warning(area_id, "declaration has no surviving location")
+                continue
+            location = locations[index]
+            if "authoredText" not in packet:
+                # Older fill checkpoints still have the original accepted room.
+                packet = dict(packet, authoredText=_location_text(location))
+            reward = packet.get("reward")
+            if reward is not None and _declaration_roster_entry(reward, location) is None:
+                independent = _fallback_puzzle_reward(packet, row, area_id, "reward occurrence changed")
+                if independent is None:
+                    continue
+                packet = {"kind": "puzzles", "row": independent, "locationIndex": index,
+                          "authoredText": packet["authoredText"]}
+            yield area_id, packet
+
+
+def _declaration_roster_entry(reward, location):
+    if not isinstance(reward, dict) or reward.get("field") not in ("monsters", "npcs"):
+        return None
+    matches = [entry for entry in location.get(reward["field"]) or []
+               if entry == reward.get("entry")]
+    return matches[0] if len(matches) == 1 else None
+
+
+def retain_location_declarations(sidecar, areas):
+    """Recheck area and roster identities after restoration or NPC repair."""
+    by_area = {area["areaId"]: area["locations"] for area in areas}
+    result = {}
+    for area_id, packet in _location_declaration_rows(sidecar, by_area):
+        result.setdefault(area_id, []).append(packet)
+    return result
+
+
+def publish_location_declarations(path, module, declaration, sidecar, normalization):
+    """Resolve generated rows against the final version of the authored world."""
+    from core.validation.module_hazards import validate_entries, validate_puzzle_rewards
+    from utils.roster_conversion import Game, seeds
+
+    if not sidecar:
+        return
+    # A casting variant must recompute the suffixes from its own final beings.
+    for kind in ("puzzles", "hazards"):
+        declaration.pop(kind, None)
+    if normalization is None:
+        _declaration_warning(module, "publication location remap unavailable")
+        return
+    path = Path(path)
+    try:
+        final = _creator_roster(path)
+    except (OSError, ValueError, TypeError, KeyError):
+        _declaration_warning(module, "publication roster unavailable")
+        return
+    final_ids = {location["locationId"] for locations in final.values() for location in locations}
+    subjects = {}
+    masters = {}
+    if any("reward" in packet for packets in sidecar.values() for packet in packets):
+        try:
+            game = Game(path, [module], paths={module: path}, tracker={}, declarations={module: declaration})
+            subjects = {seed.id: seed for seed in seeds(game, [])}
+            masters = game.masters[module]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            _declaration_warning(module, "publication occupant roster unavailable")
+    rows = {"puzzles": [], "hazards": []}
+    dual_rewards = {}
+    for area_id, packets in sidecar.items():
+        for packet in packets:
+            row = dict(packet["row"])
+            final_area, loc_id = area_id, row["locationId"]
+            for remap in normalization:
+                final_area = remap.get(final_area, final_area)
+                loc_id = remap.get(loc_id, loc_id)
+            locations = final.get(final_area) or []
+            index = packet["locationIndex"]
+            if index >= len(locations) or locations[index]["locationId"] != loc_id:
+                _declaration_warning(area_id, f"{row['id']!r}: publication location did not resolve")
+                continue
+            # Later stages can add guidance. Only the original T026 fields
+            # matter here, and both must survive whole in the published room.
+            if not _location_text_survives(packet.get("authoredText"), locations[index]):
+                _declaration_warning(area_id, f"{row['id']!r}: location content was repaired")
+                continue
+            row["locationId"] = loc_id
+            reward = packet.get("reward")
+            if reward is not None:
+                master = masters.get(loc_id)
+                entry = _declaration_roster_entry(reward, master[1]) if master else None
+                seeds_at_slot = [seed for seed in subjects.values()
+                                 if seed.loc == loc_id and seed.entry is entry]
+                if len(seeds_at_slot) != 1:
+                    row = _fallback_puzzle_reward(packet, row, area_id, "publication reward did not resolve")
+                    if row is None:
+                        continue
+                else:
+                    row["rewardOccupant"] = {
+                        "id": seeds_at_slot[0].id.rsplit("/", 1)[1], "resolution": reward["resolution"],
+                    }
+                    if "fallbackXpTier" in packet:
+                        dual_rewards[row["id"]] = packet
+            rows[packet["kind"]].append(row)
+    for kind, entries in rows.items():
+        entries, diagnostics = validate_entries(entries, kind, final_ids)
+        for diagnostic in diagnostics:
+            _declaration_warning(module, diagnostic)
+        if kind == "puzzles":
+            eligible, reward_diagnostics = validate_puzzle_rewards(path, module, entries, subjects)
+            for diagnostic in reward_diagnostics:
+                _declaration_warning(module, diagnostic, dropped=False)
+            eligible_ids = {row["id"] for row in eligible}
+            reconciled = []
+            for row in entries:
+                packet = dual_rewards.get(row["id"]) if "rewardOccupant" in row else None
+                if row["id"] in eligible_ids:
+                    if packet is not None:
+                        _declaration_warning(module, f"{row['id']!r}: both reward forms supplied; kept linked reward",
+                                             dropped=False)
+                    reconciled.append(row)
+                elif packet is not None:
+                    independent = _fallback_puzzle_reward(packet, row, module, "linked reward is ineligible")
+                    if independent is not None:
+                        reconciled.append(independent)
+            entries = reconciled
+        if entries:
+            declaration[kind] = list(entries)
+
+
 def _creator_roster(path):
     """Index authored masters only, after checking the IDs cannot collapse."""
     roster = {}
@@ -990,7 +1322,7 @@ class CreatorCasting:
             marked.append(being)
         return variant, marked
 
-    def emit(self, path, module, normalization, *, revalidate_boss=None):
+    def emit(self, path, module, normalization, *, revalidate_boss=None, revalidate_locations=None):
         """Prove a draft while the already written base remains active."""
         from tempfile import NamedTemporaryFile
 
@@ -1018,6 +1350,8 @@ class CreatorCasting:
                 return None
             if revalidate_boss is not None:
                 revalidate_boss(variant)
+            if revalidate_locations is not None:
+                revalidate_locations(variant)
             reply = creator_engine_call({"world": declaration_world(path, module, overlay=variant)})
             if not isinstance(reply, dict) or reply.get("ok") is not True:
                 reason = "engine_refused" if isinstance(reply, dict) and reply.get("ok") is False else "engine_unknown"

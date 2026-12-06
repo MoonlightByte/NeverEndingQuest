@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -236,12 +237,16 @@ def _accepted_areas_value(value: AcceptedAreas) -> Dict[str, Any]:
     }
     if value.finale_choice is not None:
         payload["finale_choice"] = _json_value(value.finale_choice)
+    if value.location_declarations:
+        payload["location_declarations"] = _json_value(value.location_declarations)
     return payload
 
 
 def _accepted_areas_from(value: Mapping[str, Any], module_name: str) -> AcceptedAreas:
     from core.generators.location_generator import canonicalize_build_location_counts
-    if set(value) - {"finale_choice"} != {"areas", "evidence", "metrics"}:
+    from core.generators.module_generator import retain_location_declarations
+
+    if set(value) - {"finale_choice", "location_declarations"} != {"areas", "evidence", "metrics"}:
         raise ValueError("invalid accepted-areas artifact")
     if not isinstance(value["areas"], list) or not isinstance(value["evidence"], list):
         raise ValueError("invalid accepted-areas artifact shape")
@@ -255,6 +260,9 @@ def _accepted_areas_from(value: Mapping[str, Any], module_name: str) -> Accepted
         evidence=tuple(_evidence_from(item) for item in value["evidence"]),
         metrics=value["metrics"],
         finale_choice=value.get("finale_choice"),
+        location_declarations=retain_location_declarations(
+            value.get("location_declarations", {}), value["areas"],
+        ),
     )
 
 
@@ -321,7 +329,8 @@ def _place_creature_guidance(
                 location["dmInstructions"].rstrip() + "\n\n" + block
             )
     accepted = AcceptedAreas(
-        areas=tuple(result), evidence=areas.evidence, metrics=areas.metrics
+        areas=tuple(result), evidence=areas.evidence, metrics=areas.metrics,
+        location_declarations=areas.location_declarations,
     )
     _schema_validate_areas(accepted, location_schema, locationfile_schema)
     _non_allowed_location_fields_equal(areas, accepted, {"dmInstructions"})
@@ -842,6 +851,14 @@ class StoryFirstPipeline:
             restore_repaired,
         )
 
+        from core.generators.module_generator import retain_location_declarations
+
+        # The filled checkpoint owns the sidecar. Replay the same carry on
+        # fresh and restored repair artifacts without changing their inputs.
+        repaired = replace(repaired, location_declarations=retain_location_declarations(
+            _json_value(filled.location_declarations), _json_value(repaired.areas),
+        ))
+
         def restore_hardened(value):
             accepted = _accepted_areas_from(value, accepted_outline.value["moduleTitle"])
             _schema_validate_areas(
@@ -931,6 +948,10 @@ class StoryFirstPipeline:
             _accepted_areas_value,
             restore_hardened,
         )
+
+        hardened = replace(hardened, location_declarations=retain_location_declarations(
+            _json_value(repaired.location_declarations), _json_value(hardened.areas),
+        ))
 
         def serialize_creatures(value):
             return {
@@ -1084,6 +1105,7 @@ class StoryFirstPipeline:
             entry=entry,
             advisories=tuple(candidate_integrity["advisories"]),
             finale_choice=finale_choice,
+            location_declarations=final_areas.location_declarations,
         )
         result_value = {
             "outline": _json_value(result.outline),
@@ -1095,6 +1117,8 @@ class StoryFirstPipeline:
             "entry": _json_value(result.entry),
             "advisories": _json_value(result.advisories),
         }
+        if result.location_declarations:
+            result_value["location_declarations"] = _json_value(result.location_declarations)
         _atomic_write_json(self.result_path, result_value)
         self.state["resultArtifactHash"] = _file_hash(self.result_path)
         self._write_state()
