@@ -16,7 +16,7 @@ A specter and a will-o'-wisp haunt the circle, so expect a fight before the ritu
 
 - **Item-Based Interaction**: The ritual needs a ward stone and runestones. The party finds a ward stone fragment and a pouch of five runestones at the circle itself.
 - **Personal Cost**: The ritual also needs either blood or powerful magic, offered at the central dais.
-- **Skill Check**: Completing the rite takes a successful Arcana check (DC 15). Failure leaves the circle broken until the rite is tried again with fresh components.
+- **Skill Check**: Completing the rite takes a successful Arcana check (DC 12). If it fails, the party can spend five minutes resetting the stones and try again with the same components.
 
 **Developer Insight**: This encounter is designed to reward players who engage with NPCs and explore. It shows that solutions can involve roleplaying, resource management, and interacting with the environment, not just combat. Successfully restoring the ward weakens the forest's undead for 24 hours (they have disadvantage on attacks) and reveals a clearer path to the keep.
 

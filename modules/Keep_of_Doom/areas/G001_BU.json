@@ -845,7 +845,7 @@
         "Evidence suggests Scout Elen attempted a ritual here but fled when something went wrong.",
         "Whatever Scout Elen learned here may be the key to the creeping darkness and the spirits haunting Harrow's Hollow."
       ],
-      "dmInstructions": "This location offers a significant side quest opportunity. Players can attempt to restore the ward circle with a successful Arcana check (DC 15) and appropriate components (ward stone, runestones, and either blood or powerful magic). Success temporarily weakens undead in the forest (they have disadvantage on attacks for 24 hours) and reveals a clearer path to the keep. Failure leaves the circle broken until the rite is tried again with fresh components. The will-o'-wisp initially appears as a helpful spirit guide but turns hostile if followed away from the group.",
+      "dmInstructions": "This location offers a significant side quest opportunity. The ritual book gives the steps. At the central dais, the party can restore the ward circle with a ward stone, runestones, either blood or powerful magic, and a successful Arcana check (DC 12). Success temporarily weakens undead in the forest (they have disadvantage on attacks for 24 hours) and reveals a clearer path to the keep. On a failed check, the ward stays broken. The party can spend five minutes resetting the stones and try again with the same components. The will-o'-wisp initially appears as a helpful spirit guide but turns hostile if followed away from the group.",
       "doors": [],
       "traps": [],
       "dcChecks": [
