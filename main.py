@@ -7724,8 +7724,12 @@ def process_ai_response(
         return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
     _, puzzle_dispatch = event_xp.puzzle_plan(actions, event_origin)
     puzzle_positions = {index for index, _ in puzzle_dispatch.values()}
-    deferred_puzzle_actions = {min(puzzle, occupant) for puzzle, occupant in puzzle_dispatch.values()
-                               if occupant is not None}
+    # The second half is recorded with the pair and never dispatched again.
+    deferred_puzzle_actions = {
+        max(puzzle, occupant): index
+        for index, (puzzle, occupant) in puzzle_dispatch.items()
+        if occupant is not None
+    }
 
     def playable(i, action):
         return not event_xp.is_puzzle(action) or i in puzzle_positions
@@ -8317,9 +8321,9 @@ def process_ai_response(
                 if scope is not None and scope.is_superseded():
                     raise LiveProviderSuperseded("event XP settlement superseded")
 
-            def held_event_reply(applied):
-                applied = [action for i, action in enumerate(applied)
-                           if i not in deferred_puzzle_actions and playable(i, action)]
+            def held_event_reply(applied_count):
+                applied = [action for i, action in enumerate(actions)
+                           if deferred_puzzle_actions.get(i, i) < applied_count and playable(i, action)]
                 return json.dumps({**parsed_response, "narration": "", "actions": applied})
 
         # If not a transition or levelup, proceed with normal processing
@@ -8347,7 +8351,7 @@ def process_ai_response(
             and actions[0].get("action") == action_handler.ACTION_CREATE_NEW_MODULE
         )
         if has_settlement:
-            response = held_event_reply([])
+            response = held_event_reply(0)
         elif module_held or any(
             isinstance(action, dict)
             and action.get("action") == action_handler.ACTION_CREATE_ENCOUNTER
@@ -8463,8 +8467,6 @@ def process_ai_response(
                     if action_index in puzzle_dispatch:
                         event_xp.commit_puzzle(event_candidate, action_index, event_approval,
                                                current=settlement_authority)
-                        pair = puzzle_dispatch[action_index]
-                        deferred_puzzle_actions.difference_update(pair)
                     else:
                         event_xp.commit(event_candidate, action, event_approval, current=settlement_authority)
                     settlement_authority()
@@ -8485,7 +8487,7 @@ def process_ai_response(
                 actions_processed = True
                 remaining_settlements -= 1
                 if remaining_settlements:
-                    response = held_event_reply(actions[:action_index + 1])
+                    response = held_event_reply(action_index + 1)
                 else:
                     response = party_helpers.without_helper_action(unheld_response)
                     display_dm_narration(sanitized_narration)
@@ -8795,7 +8797,7 @@ def process_ai_response(
             elif result == "exit": return "exit"
             elif isinstance(result, bool) and result: needs_conversation_history_update = True
             if has_settlement and remaining_settlements:
-                response = held_event_reply(actions[:action_index + 1])
+                response = held_event_reply(action_index + 1)
 
         if actions_processed:
             party_tracker_data = load_json_file("party_tracker.json")

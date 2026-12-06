@@ -676,8 +676,8 @@ def puzzle_plan(actions, origin):
                         or occupants.dm_action_line("resolveOccupant", occupant_params, origin.module)[1]):
                     return error, {}
                 paired.add(occupant_index)
-        # The linked pair lands together at the later action's position.
-        dispatch = index if occupant_index is None else max(index, occupant_index)
+        # The linked pair lands together at the earlier action's position.
+        dispatch = index if occupant_index is None else min(index, occupant_index)
         plan[dispatch] = (index, occupant_index)
     return None, plan
 
