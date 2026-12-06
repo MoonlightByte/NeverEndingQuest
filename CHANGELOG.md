@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The module creator can link a puzzle to the item it rewards (#2247).
 - The module creator can mark quest items, keys and puzzle rewards as tracked items (#2247).
 - The module creator can publish typed item packs and typed loot rows when a build supplies them (#2247).
 - The storyteller is reminded to record a puzzle as solved when the party takes its reward (#2247).

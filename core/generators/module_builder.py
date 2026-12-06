@@ -885,12 +885,18 @@ class ModuleBuilder:
                 reason=reason,
             )
 
-    def _set_location_declarations(self, declaration):
+    def _set_location_declarations(self, declaration, *, write_declaration=False):
         from core.generators.module_generator import publish_location_declarations
 
-        publish_location_declarations(
+        if write_declaration:
+            # A rollback ends typed publication for this candidate, including a later
+            # call to emit the base declaration after its plain fallback.
+            write_declaration = not getattr(self, "_typed_loot_publication_attempted", False)
+            self._typed_loot_publication_attempted = True
+        return publish_location_declarations(
             self.config.output_directory, self.config.module_name, declaration,
             self._location_declarations, self._location_declaration_normalization,
+            write_declaration=write_declaration,
         )
 
     def emit_module_declaration(self) -> bool:
@@ -1020,7 +1026,8 @@ class ModuleBuilder:
             if stamp:
                 declaration["buildId"] = stamp
             self._set_boss_declaration(declaration)
-            self._set_location_declarations(declaration)
+            if self._set_location_declarations(declaration, write_declaration=True):
+                return True
             return self._atomic_save_json("module_declaration.json", declaration)
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             # A stop ends the build before publication (#204).

@@ -498,6 +498,12 @@ _T026_LOOT_WORDS = (
 )
 
 
+_T026_LINK_WORDS = (
+    "For an independent puzzle with one item the party can take as its reward in that room, "
+    "set rewardItemKey to that item's itemKey. Use null for other puzzles."
+)
+
+
 def _t026_request_options(
     provider: str,
     main_cfg: Dict[str, Any],
@@ -513,7 +519,7 @@ def _t026_request_options(
     if include_declarations:
         from core.generators.module_generator import location_declaration_schema
 
-        declarations = location_declaration_schema()
+        declarations = location_declaration_schema(include_item_links=include_loot)
         constrained["properties"].update(declarations)
         constrained["required"].extend(declarations)
     if include_loot:
@@ -565,6 +571,8 @@ def _t026_request_options(
                 optional["nullable"] = True
                 if "enum" in optional:
                     optional["enum"].remove(None)
+            if include_loot:
+                puzzle["rewardItemKey"]["nullable"] = True
             properties["puzzles"]["items"]["required"] = sorted(puzzle)
             properties["hazards"]["items"]["properties"]["failureDamage"]["required"] = sorted(damage)
         if include_loot:
@@ -1531,7 +1539,7 @@ Return no commentary or Markdown.
 """
 
         candidate_prompt = batch_prompt.replace(
-            declarations_prompt, declarations_prompt + "\n\n" + _T026_LOOT_WORDS, 1,
+            declarations_prompt, declarations_prompt + "\n\n" + _T026_LOOT_WORDS + "\n\n" + _T026_LINK_WORDS, 1,
         )
         module_name = module_data.get("moduleName", "")
         area_id = area_data.get("areaId", area_data.get("areaName", ""))
@@ -1542,6 +1550,10 @@ Return no commentary or Markdown.
             declarations = {}
             if include_declarations:
                 declarations = {kind: parsed.pop(kind) for kind in ("puzzles", "hazards") if kind in parsed}
+            if not include_loot and isinstance(declarations.get("puzzles"), list):
+                for puzzle in declarations["puzzles"]:
+                    if isinstance(puzzle, dict):
+                        puzzle.pop("rewardItemKey", None)
             for kind in ("itemDefinitions", "lootPlacements"):
                 if kind in parsed:
                     rows = parsed.pop(kind)
@@ -1673,6 +1685,7 @@ Do not return commentary or Markdown.
                 # also fail on a bad key, rate limit, or outage, extending the
                 # wait in an outage. A restarted area keeps prose loot even
                 # after a passing fault so the extension cannot cost the build.
+                # A link-only refusal also drops typed items for this area.
                 first_includes_loot = False
             if not first_includes_loot:
                 first_response = _semantic_call(batch_prompt, len(location_stubs), has_finale)
