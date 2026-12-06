@@ -11,6 +11,15 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "knights_heart_amulet",
+      "name": "Knight's heart amulet",
+      "description": "artifact connected to Sir Garran's past",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
     }
   ]
 }

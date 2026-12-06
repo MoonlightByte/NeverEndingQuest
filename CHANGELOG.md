@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Keep of Doom chapel amulet can be taken in the same action that opens its compartment without losing the turn (#2247).
 - Newly created adventures let a party try a puzzle again after a failed finishing roll (#2246).
 - The Keep of Doom ward circle can be tried again after a failed rite, and its finishing roll is easier (#2246).
 - A one-of-a-kind item a room lists can no longer be picked up twice after it changes hands (#2251).

@@ -441,8 +441,13 @@
         "Holy symbol (silver, grants advantage on saves against the shadow relic's influence once)",
         "Potion of Healing (a vial of blessed water from the chapel; restores 2d4 + 2 hit points)",
         "Chaplain's journal describing the shadow relic's arrival and early influence",
-        "Small silver key (opens a secret compartment beneath the altar)",
-        "Knight's heart amulet (artifact connected to Sir Garran's past)"
+        "Small silver key (opens a secret compartment beneath the altar)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "knights_heart_amulet",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Father Aldren tries to convey that 'the heart is hidden where light once shone brightest' (beneath the altar).",
