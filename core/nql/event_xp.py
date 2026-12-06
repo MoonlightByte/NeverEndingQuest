@@ -633,7 +633,8 @@ def puzzle_plan(actions, origin):
     local = {puzzle.puzzle_id: puzzle for puzzle in origin.puzzles} if origin else {}
     if not local:
         return PUZZLE_ID, {}
-    incompatible = any(action.get("action") in INCOMPATIBLE for action in actions if isinstance(action, dict))
+    action_names = (action.get("action") for action in actions if isinstance(action, dict))
+    incompatible = any(isinstance(name, str) and name in INCOMPATIBLE for name in action_names)
     plan, used, paired = {}, set(), set()
     for index, action in selected:
         params = action.get("parameters")
@@ -695,7 +696,8 @@ def problem(actions, origin):
     if not selected:
         return None
     allowed = dict(origin.eligible) if origin is not None else {}
-    if any(action.get("action") in INCOMPATIBLE for action in actions):
+    action_names = (action.get("action") for action in actions)
+    if any(isinstance(name, str) and name in INCOMPATIBLE for name in action_names):
         return INVALID
     targets = set()
     for action in selected:

@@ -4911,10 +4911,11 @@ def validate_json_structure(response_text, *, party_tracker_data=None):
                 continue
                 
             # Check if action has correct structure
-            if "action" in action and "parameters" in action:
+            valid_name = isinstance(action.get("action", ""), str)
+            if valid_name and "action" in action and "parameters" in action:
                 # Correct structure
                 fixed_actions.append(action)
-            elif len(action) == 1:
+            elif valid_name and len(action) == 1:
                 # Likely wrong format like {"updatePlot": {...}}
                 action_name = list(action.keys())[0]
                 action_params = action[action_name]
@@ -13166,6 +13167,7 @@ def _travel_unsupported_siblings(actions, check_outcomes):
         item.get("action") if isinstance(item, dict) else type(item).__name__
         for item in actions[1:]
         if not isinstance(item, dict)
+        or not isinstance(item.get("action"), str)
         or (
             item.get("action") not in supported_siblings
             and not _escort_sibling(item)
@@ -13490,7 +13492,7 @@ def _transfer_refusal(actions, party, last_attempt, event_origin=None):
             continue
         kind = action.get("action")
         if kind != action_handler.ACTION_TRANSFER_ITEM:
-            if kind not in _SHEET_NEUTRAL_ACTIONS or is_settlement(action, event_origin):
+            if not isinstance(kind, str) or kind not in _SHEET_NEUTRAL_ACTIONS or is_settlement(action, event_origin):
                 sheets = False
             continue
         parameters = action.get("parameters")
@@ -13539,7 +13541,7 @@ def _party_change_refusal(actions, party, turn_roster, last_attempt):
         return None
     for action in actions:
         kind = action.get("action") if isinstance(action, dict) else None
-        if kind in _ROSTER_NEUTRAL_ACTIONS:
+        if isinstance(kind, str) and kind in _ROSTER_NEUTRAL_ACTIONS:
             continue
         if kind != action_handler.ACTION_UPDATE_PARTY_NPCS:
             return None
