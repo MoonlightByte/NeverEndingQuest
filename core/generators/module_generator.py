@@ -648,7 +648,7 @@ def validate_module_structure(module_name):
     
     return issues
 
-def location_declaration_schema():
+def location_declaration_schema(*, include_item_links=False):
     """Build generation-only wire shapes from the published row schemas."""
     from core.validation.module_hazards import SCHEMA
 
@@ -679,6 +679,8 @@ def location_declaration_schema():
         "required": ["kind", "index", "resolution"],
         "additionalProperties": False,
     }
+    if include_item_links:
+        puzzle["properties"]["rewardItemKey"] = {"type": ["string", "null"]}
     # Match the constraint subset already used by T026. The shared published
     # row validator still enforces these limits on the accepted reply.
     for properties in (hazard, puzzle["properties"]):
@@ -791,7 +793,9 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                    for key in ("id", "locationId", "label")):
                 _declaration_warning(area_id, f"{defect}: id, locationId and label must be ASCII text")
                 continue
-            row = copy.deepcopy(original)
+            row = dict(original)
+            item_key = row.pop("rewardItemKey", None) if kind == "puzzles" else None
+            row = copy.deepcopy(row)
             location_id = row.get("locationId")
             if not isinstance(location_id, str) or location_id not in indexed:
                 _declaration_warning(area_id, f"{defect}: unknown batch location")
@@ -802,6 +806,13 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
             loc_index, location = indexed[location_id]
             packet = {"kind": kind, "row": row, "locationIndex": loc_index,
                       "authoredText": _location_text(location)}
+            if item_key is not None:
+                from core.validation.module_items import valid_item_key
+
+                if valid_item_key(item_key):
+                    packet["rewardItemKey"] = item_key
+                else:
+                    _puzzle_item_advisory(area_id, row["id"], "invalid item key")
             advisory = None
             if kind == "hazards":
                 pool = row.get("failureDamage")
@@ -980,8 +991,9 @@ def _location_declaration_rows(sidecar, areas):
                 independent = _fallback_puzzle_reward(packet, row, area_id, "reward occurrence changed")
                 if independent is None:
                     continue
-                packet = {"kind": "puzzles", "row": independent, "locationIndex": index,
-                          "authoredText": packet["authoredText"]}
+                packet = dict(packet, row=independent)
+                packet.pop("reward")
+                packet.pop("fallbackXpTier", None)
             yield area_id, packet
 
 
@@ -1002,7 +1014,7 @@ def retain_location_declarations(sidecar, areas):
     return result
 
 
-def publish_location_declarations(path, module, declaration, sidecar, normalization):
+def publish_location_declarations(path, module, declaration, sidecar, normalization, *, write_declaration=False):
     """Resolve generated rows against the final version of the authored world."""
     from core.validation.module_hazards import validate_entries, validate_puzzle_rewards
     from utils.roster_conversion import Game, seeds
@@ -1010,7 +1022,7 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
     if not sidecar:
         return
     # A casting variant must recompute the suffixes from its own final beings.
-    for kind in ("puzzles", "hazards"):
+    for kind in ("puzzles", "hazards", "puzzleRewardItems"):
         declaration.pop(kind, None)
     if normalization is None:
         _declaration_warning(module, "publication location remap unavailable")
@@ -1033,6 +1045,7 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
             _declaration_warning(module, "publication occupant roster unavailable")
     rows = {"puzzles": [], "hazards": []}
     dual_rewards = {}
+    item_links = []
     for area_id, packets in sidecar.items():
         for packet in packets:
             if packet["kind"] not in rows:
@@ -1070,6 +1083,8 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
                     if "fallbackXpTier" in packet:
                         dual_rewards[row["id"]] = packet
             rows[packet["kind"]].append(row)
+            if "rewardItemKey" in packet:
+                item_links.append((area_id, loc_id, row["id"], packet["rewardItemKey"]))
     for kind, entries in rows.items():
         entries, diagnostics = validate_entries(entries, kind, final_ids)
         for diagnostic in diagnostics:
@@ -1094,7 +1109,44 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
             entries = reconciled
         if entries:
             declaration[kind] = list(entries)
-    _publish_typed_loot(path, module, sidecar, normalization)
+    return _publish_typed_loot(path, module, sidecar, normalization, declaration, item_links, write_declaration)
+
+
+def _puzzle_item_advisory(area_id, puzzle_id, reason):
+    _declaration_warning(area_id, f"puzzle item link for {puzzle_id!r}: {reason}", dropped=False)
+
+
+def _select_puzzle_item_links(declaration, requests, has_item):
+    from core.validation.module_items import valid_item_key
+
+    local = {(row["id"], row["locationId"]) for row in declaration.get("puzzles", [])
+             if "rewardOccupant" not in row}
+    eligible = []
+    for area_id, location, puzzle_id, key in requests:
+        if (puzzle_id, location) not in local:
+            _puzzle_item_advisory(area_id, puzzle_id, "local standalone puzzle did not survive")
+        elif not valid_item_key(key) or not has_item(area_id, location, puzzle_id, key):
+            _puzzle_item_advisory(area_id, puzzle_id, "no single typed reward in the puzzle room from this batch")
+        else:
+            eligible.append((area_id, puzzle_id, key))
+    counts = Counter(key for _, _, key in eligible)
+    links = {}
+    for area_id, puzzle_id, key in eligible:
+        if counts[key] > 1:
+            _puzzle_item_advisory(area_id, puzzle_id, "multiple puzzles name this reward")
+        else:
+            links[puzzle_id] = key
+    return links
+
+
+def _puzzle_item_links(module, declaration, requests, has_item):
+    if not requests:
+        return {}
+    try:
+        return _select_puzzle_item_links(declaration, requests, has_item)
+    except Exception as exc:
+        _declaration_warning(module, f"puzzle item links left out: {type(exc).__name__}", dropped=False)
+        return {}
 
 
 def _loot_room_matches(packet, rooms, loc_id):
@@ -1130,35 +1182,40 @@ def _typed_loot_changes(master, data, area_id, placements, normalization):
             if room.get("lootItems"):
                 raise ValueError("existing_typed_loot", loc_id)
         grouped.setdefault(packet["locationIndex"], []).append(row)
-    used = set()
+    used, typed_rooms = set(), {}
     for index, rows in grouped.items():
         slots = {row["lootTableIndex"] for row in rows}
         items = [{"itemKey": row["itemKey"], "quantity": row["quantity"]} for row in rows]
         used.update(item["itemKey"] for item in items)
+        typed_rooms[data["locations"][index]["locationId"]] = items
         for document in changes.values():
             room = document["locations"][index]
             room["lootItems"] = items
             # The model's index selects the prose line, even if it names the wrong one.
             # Checking that the text describes the item would require interpreting prose.
             room["lootTable"] = [entry for slot, entry in enumerate(room["lootTable"]) if slot not in slots]
-    return changes, used
+    return changes, used, typed_rooms
 
 
-def _write_typed_loot(changes, pack_path, pack):
+def _write_typed_loot(changes, directory, declaration_path):
     """Apply the optional slice in a private build candidate, or restore its bytes."""
     from tempfile import TemporaryDirectory
 
     from utils.transient_filesystem import ReadOnlySaveStop
 
-    with TemporaryDirectory(dir=pack_path.parent, prefix=".typed-loot-") as directory:
-        staging = Path(directory)
+    with TemporaryDirectory(dir=directory, prefix=".typed-loot-") as folder:
+        staging = Path(folder)
         staged = []
-        for index, (target, document) in enumerate((*changes.items(), (pack_path, pack))):
+        for index, (target, document) in enumerate(changes.items()):
             before, after = staging / f"{index}.old", staging / f"{index}.new"
-            if target != pack_path:
-                before.write_bytes(target.read_bytes())
+            try:
+                original = target.read_bytes()
+            except FileNotFoundError:
+                before = None
+            else:
+                before.write_bytes(original)
             with after.open("x", encoding="utf-8", newline="\n") as stream:
-                json.dump(document, stream, indent=2, ensure_ascii=True)
+                json.dump(document, stream, indent=2, ensure_ascii=target != declaration_path)
                 stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -1171,18 +1228,29 @@ def _write_typed_loot(changes, pack_path, pack):
         except Exception:
             for target, before in reversed(applied):
                 try:
-                    os.replace(before, target)
+                    if before is None:
+                        target.unlink()
+                    else:
+                        os.replace(before, target)
                 except Exception as exc:
                     # An unavailable filesystem cannot safely promote this candidate.
                     raise ReadOnlySaveStop(target) from exc
             raise
 
 
-def _publish_typed_loot(path, module, sidecar, normalization):
+def _publish_typed_loot(path, module, sidecar, normalization, declaration, requests, write_declaration):
+    from core.validation.module_items import PACK_FILE
     from utils.transient_filesystem import ReadOnlySaveStop
 
     try:
-        _stage_typed_loot(path, module, sidecar, normalization)
+        pack_path = path / PACK_FILE
+        if not write_declaration or pack_path.exists():
+            # Revalidation can change only the in-memory declaration. The caller
+            # owns its verdict and any subsequent declaration write.
+            if requests and pack_path.is_file():
+                _retain_committed_puzzle_item_links(path, module, declaration, requests)
+            return False
+        return _stage_typed_loot(path, module, sidecar, normalization, declaration, requests, pack_path)
     except ReadOnlySaveStop:
         # A failed filesystem rollback must prevent promotion of a partial candidate.
         raise
@@ -1192,22 +1260,39 @@ def _publish_typed_loot(path, module, sidecar, normalization):
         _loot_advisory(module, "invalid_typed_loot_data", type(exc).__name__)
 
 
-def _stage_typed_loot(path, module, sidecar, normalization):
+def _retain_committed_puzzle_item_links(path, module, declaration, requests):
+    from core.validation.module_hazards import DECLARATION
+
+    base = json.loads((path / DECLARATION).read_bytes())
+    base_links = base.get("puzzleRewardItems", {})
+    current = {row["id"]: row for row in declaration.get("puzzles", [])}
+    committed = {(row["id"], row["locationId"], base_links[row["id"]])
+                 for row in base.get("puzzles", [])
+                 if row["id"] in base_links and current.get(row["id"]) == row}
+    links = _puzzle_item_links(module, declaration, requests,
+                               lambda _, location, puzzle_id, key: (puzzle_id, location, key) in committed)
+    if links:
+        declaration["puzzleRewardItems"] = links
+
+
+def _stage_typed_loot(path, module, sidecar, normalization, declaration, requests, pack_path):
     from hashlib import sha256
 
-    from core.validation.module_items import PACK_FILE, accepted_items, item_keys, pack_namespaces
+    from core.validation.module_hazards import DECLARATION
+    from core.validation.module_items import accepted_items, item_keys, pack_namespaces
 
     batches = [(area_id, packet) for area_id, packets in sidecar.items()
                for packet in packets if packet["kind"] == "typedLoot"]
-    pack_path = path / PACK_FILE
-    if not batches or pack_path.exists():
-        return
+    if not batches:
+        _puzzle_item_links(module, declaration, requests, lambda *_: False)
+        return False
     namespace = "creator_" + sha256(module.casefold().encode("utf-8")).hexdigest()[:24]
     pack = {"format": "neq-module-items", "version": 1, "namespace": namespace, "items": []}
     if namespace in pack_namespaces(Path("modules"), except_directory=path):
         for area_id, _ in batches:
             _loot_advisory(area_id, "namespace_collision", namespace)
-        return
+        _puzzle_item_links(module, declaration, requests, lambda *_: False)
+        return False
     masters = {}
     for master in sorted((path / "areas").glob("*_BU.json")):
         data = json.loads(master.read_bytes())
@@ -1224,20 +1309,20 @@ def _stage_typed_loot(path, module, sidecar, normalization):
             _, issues = accepted_items(dict(pack, items=definitions), pack_path)
             if issues:
                 raise ValueError(*issues[0])
-            files, used = {}, set()
+            files, used, rooms = {}, set(), {}
             if batch["placements"]:
                 master, data = masters[final_area]
-                files, used = _typed_loot_changes(master, data, final_area, batch["placements"], normalization)
-            accepted.append((area_id, definitions, files, used))
+                files, used, rooms = _typed_loot_changes(master, data, final_area, batch["placements"], normalization)
+            accepted.append((area_id, definitions, files, used, rooms))
         except Exception as exc:
             _reject_typed_loot(area_id, exc, "invalid_typed_loot_data")
 
-    file_counts = Counter(file for _, _, files, _ in accepted for file in files)
-    overlap = {area_id for area_id, _, files, _ in accepted if any(file_counts[file] > 1 for file in files)}
-    key_counts = item_keys(row for area_id, definitions, _, _ in accepted if area_id not in overlap
+    file_counts = Counter(file for _, _, files, _, _ in accepted for file in files)
+    overlap = {area_id for area_id, _, files, _, _ in accepted if any(file_counts[file] > 1 for file in files)}
+    key_counts = item_keys(row for area_id, definitions, _, _, _ in accepted if area_id not in overlap
                            for row in definitions)
-    changes = {}
-    for area_id, definitions, files, used in accepted:
+    changes, typed_rooms = {}, {}
+    for area_id, definitions, files, used, rooms in accepted:
         if area_id in overlap:
             _loot_advisory(area_id, "duplicate_loot_area", area_id)
             continue
@@ -1247,8 +1332,22 @@ def _stage_typed_loot(path, module, sidecar, normalization):
         else:
             changes.update(files)
             pack["items"].extend(row for row in definitions if row["itemKey"] in used)
-    if changes:
-        _write_typed_loot(changes, pack_path, pack)
+            typed_rooms.update(((area_id, location), items) for location, items in rooms.items())
+
+    def local_reward(area_id, location, _puzzle_id, key):
+        rows = [row for row in typed_rooms.get((area_id, location), []) if row["itemKey"] == key]
+        return len(rows) == 1 and type(rows[0]["quantity"]) is int and rows[0]["quantity"] == 1
+
+    links = _puzzle_item_links(module, declaration, requests, local_reward)
+    if not changes:
+        return False
+    declaration_path = path / DECLARATION
+    changes[pack_path] = pack
+    changes[declaration_path] = dict(declaration, puzzleRewardItems=links) if links else declaration
+    _write_typed_loot(changes, path, declaration_path)
+    if links:
+        declaration["puzzleRewardItems"] = links
+    return True
 
 
 def _creator_roster(path):
