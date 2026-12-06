@@ -90,7 +90,7 @@ def _holder_sheet(path: str, wait) -> Any:
                 item_catalog._loot_warn((path, stamp, "holder"),
                                         f"{path} could not be read for the loot count ({error}); counted as 0")
                 return None
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             stamp = item_catalog._stamp(path)
             item_catalog._loot_warn((path, stamp, "holder"),
                                     f"{path} could not be read for the loot count ({error}); counted as 0")
@@ -98,25 +98,32 @@ def _holder_sheet(path: str, wait) -> Any:
         wait()
 
 
-def _loot_remaining(listing: List[Dict[str, Any]], location_id: str, party_tracker: Dict[str, Any], *,
-                    target=None, wait=None) -> List[Dict[str, Any]]:
+def _loot_remaining(listing: List[Dict[str, Any]], location_id: str, *, target=None, wait=None) -> List[Dict[str, Any]]:
     """Each listed entry with ``remaining``: authored minus the quantity of every
-    held member's receipt from this location for that catalogId (P3a). The
-    commit passes ``target=(path, sheet)``, the sheet it read under its lock."""
+    campaign sheet's receipt from this location for that catalogId (P3a).
+    The original taker's receipt survives transfers and roster changes."""
     if not listing:
         return []
-    taken: Dict[str, int] = {}
+    from updates.update_character_info import _sheet_candidates
+
+    taken = dict.fromkeys((entry["catalogId"] for entry in listing), 0)
     target_key = _path_key(target[0]) if target else None
-    for key in _held_member_paths(party_tracker, wait=wait):
+    for path in _sheet_candidates(wait):
+        # Match the root sheet naming rule, including the legacy characters/.json.
+        stem = os.path.basename(path)[:-len(".json")]
+        if "." in stem or stem.endswith("_BU"):
+            continue
+        key = _path_key(path)
         sheet = target[1] if key == target_key else _holder_sheet(key, wait)
         receipts = sheet.get("acquisitions") if isinstance(sheet, dict) else None
         for receipt in receipts if isinstance(receipts, list) else []:
             if not isinstance(receipt, dict) or not isinstance(receipt.get("source"), dict):
                 continue
-            if receipt["source"].get("locationId") != location_id or type(receipt.get("quantity")) is not int:
-                continue
-            taken[receipt.get("catalogId")] = taken.get(receipt.get("catalogId"), 0) + receipt["quantity"]
-    return [dict(e, remaining=max(0, e["authored"] - taken.get(e["catalogId"], 0))) for e in listing]
+            catalog_id, quantity = receipt.get("catalogId"), receipt.get("quantity")
+            if (receipt["source"].get("locationId") == location_id and isinstance(catalog_id, str)
+                    and catalog_id in taken and type(quantity) is int and quantity > 0):
+                taken[catalog_id] += quantity
+    return [dict(e, remaining=max(0, e["authored"] - taken[e["catalogId"]])) for e in listing]
 
 
 def _turn_location_id(party: Dict[str, Any]) -> str:
@@ -132,7 +139,7 @@ def loot_view(location: Any, module: Any, party_tracker: Dict[str, Any], *, wait
             return []
         party = party_tracker if isinstance(party_tracker, dict) else {}
         return [{"catalogId": e["catalogId"], "name": e["name"], "remaining": e["remaining"]}
-                for e in _loot_remaining(listing, _turn_location_id(party), party)]
+                for e in _loot_remaining(listing, _turn_location_id(party))]
     except _stops():
         raise
     except Exception as error:  # noqa: BLE001 - loot never stops a turn
@@ -398,7 +405,7 @@ def _acquire(character_name, item_name, quantity, price, request_id, party_track
 
             if catalog_id is not None:
                 # The commit's count, inside the target's lock (G9).
-                counted = _loot_remaining(loot["listing"], location, party, target=(path, sheet), wait=count_wait)
+                counted = _loot_remaining(loot["listing"], location, target=(path, sheet), wait=count_wait)
                 left = next(e["remaining"] for e in counted if e["catalogId"] == entry["id"])
                 if quantity > left:
                     loot["listing"] = counted
