@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Keep of Doom chapel amulet can be taken in the same action that opens its compartment without losing the turn (#2247).
 - A badly formed storyteller reply no longer loses the turn while a reply is being published (#2248).
 - Newly created adventures can award experience for puzzles and let the game roll damage from hazards (#2239).
 - Solving a listed puzzle now awards experience to the party once (#2239).
