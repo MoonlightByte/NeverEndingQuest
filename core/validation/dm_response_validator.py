@@ -187,7 +187,7 @@ class DMResponseValidator:
         elif not isinstance(action["parameters"], dict):
             self.log_validation(f"{action_desc} 'parameters' type", False, "Not a dictionary")
             errors.append(f"{action_desc}: 'parameters' must be an object")
-        else:
+        elif "action" in action:
             # Validate specific action parameters
             param_errors = self.validate_action_parameters(action["action"], action["parameters"], index)
             errors.extend(param_errors)
@@ -220,7 +220,7 @@ class DMResponseValidator:
             "exitGame": []  # No parameters required
         }
         
-        if action_type in required_params:
+        if isinstance(action_type, str) and action_type in required_params:
             for param in required_params[action_type]:
                 if param not in params:
                     self.log_validation(f"Action {index} param '{param}'", False, "Missing")
@@ -363,7 +363,7 @@ class DMResponseValidator:
         
         # Check required actions
         if "required_actions" in expected:
-            actual_actions = [a["action"] for a in data.get("actions", [])]
+            actual_actions = [a["action"] for a in data.get("actions", []) if "action" in a]
             for required in expected["required_actions"]:
                 if required not in actual_actions:
                     self.log_validation(f"Required action '{required}'", False, "Not found")
@@ -375,7 +375,7 @@ class DMResponseValidator:
         if "expected_parameters" in expected:
             # This is a simplified check - could be made more sophisticated
             for action in data.get("actions", []):
-                if action["action"] in expected.get("required_actions", []):
+                if "action" in action and action["action"] in expected.get("required_actions", []):
                     # Found the action, check its parameters
                     for param, value in expected["expected_parameters"].items():
                         if param not in action["parameters"]:
@@ -388,6 +388,8 @@ class DMResponseValidator:
         errors = []
         
         for i, action in enumerate(data.get("actions", [])):
+            if "action" not in action:
+                continue
             if action["action"] == "updateCharacterInfo" and "changes" in action["parameters"]:
                 # Parse changes and validate game rules
                 changes_str = action["parameters"]["changes"]
