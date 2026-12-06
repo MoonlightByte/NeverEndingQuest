@@ -817,10 +817,24 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
     return captured
 
 
+def _contains_whitespace_delimited_text(original, final):
+    if not isinstance(original, str) or not isinstance(final, str):
+        return False
+    original = original.strip()
+    if not original:
+        return False
+    start = final.find(original)
+    while start != -1:
+        end = start + len(original)
+        if (start == 0 or final[start - 1].isspace()) and (end == len(final) or final[end].isspace()):
+            return True
+        start = final.find(original, start + 1)
+    return False
+
+
 def _location_text_survives(authored, final):
     return isinstance(authored, dict) and all(
-        isinstance(authored.get(key), str) and isinstance(final.get(key), str)
-        and authored[key] in final[key]
+        _contains_whitespace_delimited_text(authored.get(key), final.get(key))
         for key in _LOCATION_TEXT_FIELDS
     )
 
