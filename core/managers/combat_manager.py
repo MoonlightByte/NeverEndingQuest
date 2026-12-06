@@ -657,7 +657,7 @@ def save_json_file(file_path, data):
     except Exception as e:
         error(f"FILE_OP: Failed to save {file_path}: {str(e)}", category="file_operations")
 
-def is_valid_json(json_string):
+def is_valid_json(json_string, *, check_action_names=True):
     try:
         json_object = json.loads(json_string)
         if not isinstance(json_object, dict):
@@ -665,6 +665,11 @@ def is_valid_json(json_string):
         if "narration" not in json_object or not isinstance(json_object["narration"], str):
             return False
         if "actions" not in json_object or not isinstance(json_object["actions"], list):
+            return False
+        if check_action_names and any(
+            isinstance(action, dict) and not isinstance(action.get("action", ""), str)
+            for action in json_object["actions"]
+        ):
             return False
         # Optional plan field - if present, must be a string
         if "plan" in json_object and not isinstance(json_object["plan"], str):
@@ -779,7 +784,8 @@ def check_multiple_update_encounter(actions):
     
     update_encounter_count = 0
     for action in actions:
-        if isinstance(action, dict) and action.get("action", "").lower() == "updateencounter":
+        name = action.get("action") if isinstance(action, dict) else None
+        if isinstance(name, str) and name.lower() == "updateencounter":
             update_encounter_count += 1
     
     return update_encounter_count > 1
@@ -5064,7 +5070,9 @@ This is narration only. Do not advance the round or apply any combat action."""
                initial_response = response.choices[0].message.content.strip()
                conversation_history.append({"role": "assistant", "content": initial_response})
                
-               if not is_valid_json(initial_response):
+               if not is_valid_json(
+                   initial_response, check_action_names=combat_provenance(encounter_data) == "legacy"
+               ):
                    json_correction = "Invalid JSON format. Please try again."
                    conversation_history.append({"role": "user", "content": json_correction})
                    _end_repeated_t044_failure(
