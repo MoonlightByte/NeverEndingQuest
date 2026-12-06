@@ -15,7 +15,7 @@ from utils.encoding_utils import safe_json_load
 from utils.file_operations import safe_write_json
 from utils.enhanced_logger import warning
 from utils.state_transaction import (
-    ParticipantKind, StateTransactionCoordinator, TransactionError, _durable_write_json,
+    ParticipantKind, StateTransactionCoordinator, TransactionError, _durable_write_json, _load_json_strict,
 )
 
 CHECKS_STATE_PATH = os.path.join("modules", "checks_state.json")
@@ -380,6 +380,50 @@ def consume_quest_notes(turn_marker: Any = None, with_kind: bool = False) -> Lis
     if with_kind:
         return [(str(n.get("text") or ""), n.get("kind")) for n in handed]
     return [str(n.get("text") or "") for n in handed]
+
+
+def _puzzle_reward_stamps(state):
+    delivered = state.get("puzzleRewardNotices", {})
+    return delivered if isinstance(delivered, dict) else None
+
+
+def _read_puzzle_reward_ledger():
+    """A missing ledger can start empty. An invalid existing ledger is left alone."""
+    try:
+        state = _load_json_strict(CHECKS_STATE_PATH)
+    except FileNotFoundError:
+        return _empty()
+    return state if isinstance(state, dict) else None
+
+
+def puzzle_reward_notes_for_turn(keys: List[str], invocation_id: str):
+    """Return the notes for this turn and the ones awaiting acknowledgment."""
+    state = _read_puzzle_reward_ledger()
+    if state is None:
+        return [], []
+    delivered = _puzzle_reward_stamps(state)
+    if delivered is None:
+        return [], []
+    return [key for key in keys if delivered.get(key, invocation_id) == invocation_id], [
+        key for key in keys if key not in delivered
+    ]
+
+
+@_locked
+def stamp_puzzle_reward_notes(keys: List[str], invocation_id: str) -> bool:
+    """Acknowledge delivery after the storyteller request returns a reply."""
+    state = _read_puzzle_reward_ledger()
+    if state is None:
+        return False
+    delivered = _puzzle_reward_stamps(state)
+    if delivered is None:
+        return False
+    unseen = [key for key in keys if key not in delivered]
+    if unseen:
+        delivered.update(dict.fromkeys(unseen, invocation_id))
+        state["puzzleRewardNotices"] = delivered
+        write_checks_state(state)
+    return True
 
 
 # #1472: the Hit Die offer after a short rest. One open offer per character

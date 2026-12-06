@@ -98,15 +98,10 @@ def _holder_sheet(path: str, wait) -> Any:
         wait()
 
 
-def _loot_remaining(listing: List[Dict[str, Any]], location_id: str, *, target=None, wait=None) -> List[Dict[str, Any]]:
-    """Each listed entry with ``remaining``: authored minus the quantity of every
-    campaign sheet's receipt from this location for that catalogId (P3a).
-    The original taker's receipt survives transfers and roster changes."""
-    if not listing:
-        return []
+def _campaign_receipts(*, target=None, wait=None):
+    """Typed location receipts on the campaign's root sheets, including departed holders."""
     from updates.update_character_info import _sheet_candidates
 
-    taken = dict.fromkeys((entry["catalogId"] for entry in listing), 0)
     target_key = _path_key(target[0]) if target else None
     for path in _sheet_candidates(wait):
         # Match the root sheet naming rule, including the legacy characters/.json.
@@ -117,12 +112,21 @@ def _loot_remaining(listing: List[Dict[str, Any]], location_id: str, *, target=N
         sheet = target[1] if key == target_key else _holder_sheet(key, wait)
         receipts = sheet.get("acquisitions") if isinstance(sheet, dict) else None
         for receipt in receipts if isinstance(receipts, list) else []:
-            if not isinstance(receipt, dict) or not isinstance(receipt.get("source"), dict):
-                continue
-            catalog_id, quantity = receipt.get("catalogId"), receipt.get("quantity")
-            if (receipt["source"].get("locationId") == location_id and isinstance(catalog_id, str)
-                    and catalog_id in taken and type(quantity) is int and quantity > 0):
-                taken[catalog_id] += quantity
+            if isinstance(receipt, dict) and isinstance(receipt.get("source"), dict):
+                yield receipt
+
+
+def _loot_remaining(listing: List[Dict[str, Any]], location_id: str, *, target=None, wait=None) -> List[Dict[str, Any]]:
+    """Authored stock minus every campaign sheet's receipts from this location.
+    The original taker's receipt survives transfers and roster changes."""
+    if not listing:
+        return []
+    taken = dict.fromkeys((entry["catalogId"] for entry in listing), 0)
+    for receipt in _campaign_receipts(target=target, wait=wait):
+        catalog_id, quantity = receipt.get("catalogId"), receipt.get("quantity")
+        if (receipt["source"].get("locationId") == location_id and isinstance(catalog_id, str)
+                and catalog_id in taken and type(quantity) is int and quantity > 0):
+            taken[catalog_id] += quantity
     return [dict(e, remaining=max(0, e["authored"] - taken[e["catalogId"]])) for e in listing]
 
 
@@ -336,7 +340,7 @@ def catalog_check(item_name: Any, quantity: Any, price: Any = None, kind: Any = 
 def execute_acquisition(character_name: str, item_name: str, quantity: Any, price: Any = None,
                         request_id: Optional[str] = None,
                         party_tracker: Optional[Dict[str, Any]] = None, kind: Any = None, *,
-                        catalog_id: Any = None) -> Dict[str, Any]:
+                        catalog_id: Any = None, remind_puzzle: bool = False) -> Dict[str, Any]:
     """Run one acquisition. Returns {"success": bool, "message": str} or {"success": False, "error": str}.
 
     With a ``catalog_id`` (P3a) the item is a listed module loot item, taken at
@@ -344,14 +348,15 @@ def execute_acquisition(character_name: str, item_name: str, quantity: Any, pric
     if not _present(catalog_id):
         return _acquire(character_name, item_name, quantity, price, request_id, party_tracker, kind, None, {})
     loot: Dict[str, Any] = {}
-    result = _acquire(character_name, item_name, quantity, price, request_id, party_tracker, kind, catalog_id, loot)
+    result = _acquire(character_name, item_name, quantity, price, request_id, party_tracker,
+                      kind, catalog_id, loot, remind_puzzle=remind_puzzle)
     if not result.get("success"):
         result.setdefault("listing", loot.get("listing") or [])
     return result
 
 
 def _acquire(character_name, item_name, quantity, price, request_id, party_tracker, kind, catalog_id,
-             loot) -> Dict[str, Any]:
+             loot, *, remind_puzzle=False) -> Dict[str, Any]:
     from updates.update_character_info import (
         _get_character_update_lock, read_sheet_waiting, wait_for_sheet_lease,
     )
@@ -524,6 +529,17 @@ def _acquire(character_name, item_name, quantity, price, request_id, party_track
                 receipt["dice"] = list(dice)
             if catalog_id is not None:
                 receipt["source"] = {"locationId": location}
+                if remind_puzzle:
+                    try:
+                        from core.nql.puzzle_rewards import acquisition_keys
+
+                        puzzle_keys = acquisition_keys(party, location, entry.get("itemKey"))
+                        if puzzle_keys:
+                            receipt["source"]["puzzleRewardKeys"] = puzzle_keys
+                    except _stops():
+                        raise
+                    except Exception:  # noqa: BLE001 - the advisory is optional
+                        pass
             receipts.append(receipt)
             # #1253: every receipt is kept; the validator sees the whole history.
             working["acquisitions"] = receipts
