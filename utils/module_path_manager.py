@@ -66,7 +66,7 @@ def character_sheet_path(character_name, *, root="", files=None):
 
     The one sheet-path rule; it needs no active module, so the relationship store
     can resolve a legacy memory file to a companion's identity seed (#1346)."""
-    from updates.update_character_info import normalize_character_name
+    from utils.encoding_utils import normalize_character_name
     exists = files.exists if files is not None else os.path.exists
     open_file = files.open if files is not None else open
     stem = normalize_character_name(character_name)

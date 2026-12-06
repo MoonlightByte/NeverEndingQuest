@@ -509,6 +509,9 @@ class SaveGameManager:
                     or normalized == "modules/conversation_history/pending_departure_summary.json"
                     # #1452: merged after verification, never copied over the live cache.
                     or normalized == COMPRESSION_CACHE_PATH
+                    # Module declarations belong to the installation, including for older saves.
+                    or (filename == "module_declaration.json" and normalized.startswith("modules/")
+                        and normalized.count("/") == 2)
                     # #832: the installed module content wins over the save's copy.
                     or (self._module_owned_path(relative) and os.path.isfile(relative))
                 ):

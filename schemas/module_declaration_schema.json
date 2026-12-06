@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Module declaration hazard extension",
-  "description": "Optional typed hazards in a version 1 module declaration. Other declaration fields are read by their own consumers.",
+  "title": "Module declaration extensions",
+  "description": "Optional typed hazards and puzzles in a version 1 module declaration. Other declaration fields are read by their own consumers.",
   "type": "object",
   "required": [
     "format",
@@ -14,6 +14,30 @@
     "version": {
       "type": "integer",
       "const": 1
+    },
+    "puzzles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"},
+          "locationId": {"type": "string", "minLength": 1},
+          "label": {"type": "string", "minLength": 1, "maxLength": 100},
+          "xpTier": {"enum": ["minor", "standard", "major", "milestone"]},
+          "rewardOccupant": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string", "pattern": "^[^/\\\\\\s]+$"},
+              "resolution": {"enum": ["standDown", "terminal"]}
+            },
+            "required": ["id", "resolution"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "locationId", "label"],
+        "oneOf": [{"required": ["xpTier"]}, {"required": ["rewardOccupant"]}],
+        "additionalProperties": false
+      }
     },
     "hazards": {
       "type": "array",

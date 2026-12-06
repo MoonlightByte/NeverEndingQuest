@@ -65,7 +65,7 @@ NOT_MODULES = ("conversation_history", "encounters", "campaign_archives", "campa
 def slug(name):
     """The monster file slug combat_builder uses (normalize_character_name),
     and the last part of an occupant ID."""
-    from updates.update_character_info import normalize_character_name
+    from utils.encoding_utils import normalize_character_name
     return normalize_character_name(name or "") or "unnamed"
 
 

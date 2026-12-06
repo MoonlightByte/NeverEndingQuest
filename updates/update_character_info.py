@@ -106,6 +106,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from jsonschema import validate, ValidationError
 import config
+from utils.encoding_utils import normalize_character_name
 from core.ai import api_client
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
 from utils.capture.live_provider_call import (
@@ -160,34 +161,6 @@ def load_schema():
 def load_conversation_history():
     data = safe_read_json("modules/conversation_history/conversation_history.json")
     return data if data else []
-
-def normalize_character_name(character_name):
-    """Convert character name to safe filename format"""
-    import re
-    
-    # Convert to lowercase and replace problematic characters
-    name = character_name.strip().lower()
-    
-    # Replace spaces with underscores
-    name = name.replace(" ", "_")
-    
-    # Replace apostrophes with underscores (handles names like "Mac'Davier")
-    name = name.replace("'", "_")
-    
-    # Replace any other non-alphanumeric characters with underscores
-    name = re.sub(r'[^a-z0-9_]', '_', name)
-    
-    # Remove multiple consecutive underscores
-    name = re.sub(r'_+', '_', name)
-    
-    # Remove leading/trailing underscores
-    name = name.strip('_')
-    if name:
-        return name
-    # No ASCII letter or digit (#894): the name's own letters, never the
-    # empty stem (characters/.json).
-    from utils.encoding_utils import unicode_name_stem
-    return unicode_name_stem(character_name)
 
 def reserved_character_ids():
     """The engine character ids the game's own worlds use (#949): no character

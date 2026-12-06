@@ -5859,6 +5859,10 @@ def validate_ai_response(
                 scene_record["playerStorageReason"] = type(exc).__name__
         scene_records.append(scene_record)
     location_records_context = None
+    if event_origin is not None and event_origin.puzzles:
+        from utils.prompt_blocks import with_puzzle_rule
+
+        validation_messages_to_send = with_puzzle_rule(validation_messages_to_send)
     validation_messages_to_send = list(validation_messages_to_send) + [{
         "role": "system",
         "content": (
@@ -7713,12 +7717,29 @@ def process_ai_response(
 
     event_approval = (review_context or {}).get("event_xp_approval")
     event_origin = event_approval.origin if event_approval is not None else None
-    if event_origin is None and any(event_xp.derived_method(action) for action in actions):
+    if event_origin is None and any(event_xp.is_puzzle(action) or event_xp.derived_method(action) for action in actions):
         event_origin = event_xp.freeze(party_tracker_data)
     event_refusal = event_xp.problem(actions, event_origin)
     if event_refusal:
         return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
-    has_settlement = any(event_xp.is_settlement(action, event_origin) for action in actions)
+    _, puzzle_dispatch = event_xp.puzzle_plan(actions, event_origin)
+    puzzle_positions = {index for index, _ in puzzle_dispatch.values()}
+    # The second half is recorded with the pair and never dispatched again.
+    deferred_puzzle_actions = {
+        max(puzzle, occupant): index
+        for index, (puzzle, occupant) in puzzle_dispatch.items()
+        if occupant is not None
+    }
+
+    def playable(i, action):
+        return not event_xp.is_puzzle(action) or i in puzzle_positions
+
+    settlement_indexes = puzzle_dispatch.keys() | {
+        i for i, action in enumerate(actions)
+        if i not in deferred_puzzle_actions and not event_xp.is_puzzle(action)
+        and event_xp.is_settlement(action, event_origin)
+    }
+    has_settlement = bool(settlement_indexes)
     first_action = actions[0] if actions and isinstance(actions[0], dict) else {}
     first_parameters = first_action.get("parameters", {})
     if not isinstance(first_parameters, dict):
@@ -8290,7 +8311,7 @@ def process_ai_response(
             from utils.transient_filesystem import raise_if_save_stopped
 
             event_candidate = response
-            remaining_settlements = sum(event_xp.is_settlement(action, event_origin) for action in actions)
+            remaining_settlements = len(settlement_indexes)
 
             def settlement_authority():
                 raise_if_save_stopped()
@@ -8300,7 +8321,9 @@ def process_ai_response(
                 if scope is not None and scope.is_superseded():
                     raise LiveProviderSuperseded("event XP settlement superseded")
 
-            def held_event_reply(applied):
+            def held_event_reply(applied_count):
+                applied = [action for i, action in enumerate(actions)
+                           if deferred_puzzle_actions.get(i, i) < applied_count and playable(i, action)]
                 return json.dumps({**parsed_response, "narration": "", "actions": applied})
 
         # If not a transition or levelup, proceed with normal processing
@@ -8318,6 +8341,9 @@ def process_ai_response(
         # opening narrates the fight from its encounterSummary (#1345,
         # D-1345-1 A). The stored reply leaves out the narration that was not
         # shown.
+        playable_actions = [action for i, action in enumerate(actions) if playable(i, action)]
+        if len(playable_actions) != len(actions):
+            response = json.dumps({**parsed_response, "actions": playable_actions})
         unheld_response = response
         module_held = (
             len(actions) == 1
@@ -8325,7 +8351,7 @@ def process_ai_response(
             and actions[0].get("action") == action_handler.ACTION_CREATE_NEW_MODULE
         )
         if has_settlement:
-            response = held_event_reply([])
+            response = held_event_reply(0)
         elif module_held or any(
             isinstance(action, dict)
             and action.get("action") == action_handler.ACTION_CREATE_ENCOUNTER
@@ -8397,8 +8423,8 @@ def process_ai_response(
                     dropped_update_count
                 )
         
-        # If there are no actions at all, signal that processing is complete
-        if len(actions) == 0:
+        # If there are no actions to apply, signal that processing is complete.
+        if not playable_actions:
             try:
                 from core.managers.status_manager import status_manager
                 status_manager.update_status("Ready for input", is_processing=False)
@@ -8434,9 +8460,15 @@ def process_ai_response(
         for action_index, action in enumerate(actions):
             if encounter_payments and action_index in encounter_payments["staged"]:
                 continue
-            if event_xp.is_settlement(action, event_origin):
+            if action_index in deferred_puzzle_actions or not playable(action_index, action):
+                continue
+            if action_index in settlement_indexes:
                 try:
-                    event_xp.commit(event_candidate, action, event_approval, current=settlement_authority)
+                    if action_index in puzzle_dispatch:
+                        event_xp.commit_puzzle(event_candidate, action_index, event_approval,
+                                               current=settlement_authority)
+                    else:
+                        event_xp.commit(event_candidate, action, event_approval, current=settlement_authority)
                     settlement_authority()
                 except (LiveProviderSuperseded, InvocationSupersededError):
                     return {"status": "superseded_invocation", "retryable": False}
@@ -8444,7 +8476,8 @@ def process_ai_response(
                     raise
                 except (event_xp.SettlementChanged, TransactionError, OSError, ValueError) as exc:
                     warning("EVENT XP: private draft held (%s)" % type(exc).__name__, category="xp_tracking")
-                    if action_index == 0 and isinstance(exc, event_xp.SettlementChanged):
+                    if (action_index == 0 and isinstance(exc, event_xp.SettlementChanged)
+                            or action_index in puzzle_dispatch and not actions_processed):
                         return retryable_result("invalid_transition_actions", error=event_xp.STALE,
                                                 candidate=event_candidate)
                     return _handle_ordinary_action_failure(
@@ -8454,7 +8487,7 @@ def process_ai_response(
                 actions_processed = True
                 remaining_settlements -= 1
                 if remaining_settlements:
-                    response = held_event_reply(actions[:action_index + 1])
+                    response = held_event_reply(action_index + 1)
                 else:
                     response = party_helpers.without_helper_action(unheld_response)
                     display_dm_narration(sanitized_narration)
@@ -8764,7 +8797,7 @@ def process_ai_response(
             elif result == "exit": return "exit"
             elif isinstance(result, bool) and result: needs_conversation_history_update = True
             if has_settlement and remaining_settlements:
-                response = held_event_reply(actions[:action_index + 1])
+                response = held_event_reply(action_index + 1)
 
         if actions_processed:
             party_tracker_data = load_json_file("party_tracker.json")
@@ -9544,6 +9577,10 @@ def _get_ai_response_impl(
         }
     event_context = event_origin.context() if event_origin is not None else None
     if event_context:
+        if event_origin.puzzles:
+            from utils.prompt_blocks import with_puzzle_rule
+
+            messages_to_send = with_puzzle_rule(messages_to_send)
         messages_to_send = list(messages_to_send)
         insertion = next((i for i in range(len(messages_to_send) - 1, -1, -1)
                           if messages_to_send[i].get("role") == "user"), len(messages_to_send))
@@ -12963,9 +13000,9 @@ def _snapshot_review_history(history, main_rulebook):
 
 
 def _event_xp_repair_reasons():
-    from core.nql.event_xp import INVALID, STALE, REFUSE_AWARD
+    from core.nql.event_xp import INVALID, STALE, REFUSE_AWARD, PUZZLE_ID, PUZZLE_LINK
 
-    return (INVALID, STALE, REFUSE_AWARD)
+    return (INVALID, STALE, REFUSE_AWARD, PUZZLE_ID, PUZZLE_LINK)
 
 
 def _dm_review_context(
@@ -13010,7 +13047,8 @@ def _review_fresh_membership_candidate(
         normalized, record = False, None
     if normalized and not require_full_review:
         actions = json.loads(record["candidate"]).get("actions", [])
-        origin = event_xp.freeze(party) if any(event_xp.derived_method(action) for action in actions) else None
+        requires_origin = any(event_xp.is_puzzle(action) or event_xp.derived_method(action) for action in actions)
+        origin = event_xp.freeze(party) if requires_origin else None
         require_full_review = bool(event_xp.problem(actions, None)) or any(
             event_xp.is_settlement(action, origin) for action in actions
         )
@@ -13767,7 +13805,7 @@ def _review_dm_candidate_body(
                     request_history, validation_retry_count=retry_count,
                     npc_voice_batch=npc_voice_batch,
                     detached_context=detached_context,
-                    **({"event_origin": event_origin} if event_origin and event_origin.eligible else {}),
+                    **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
                 )
                 needs_generation = False
                 guardian_redraft_reason = None
@@ -13825,7 +13863,7 @@ def _review_dm_candidate_body(
                 response_data = json.loads(ai_response_content)
 
                 actions = response_data.get("actions", [])
-                if event_origin is None and any(event_xp.derived_method(action) for action in actions):
+                if event_origin is None and any(event_xp.is_puzzle(action) or event_xp.derived_method(action) for action in actions):
                     event_origin = event_xp.freeze(party)
                 event_refusal = event_xp.problem(actions, event_origin)
                 if event_refusal:
@@ -14437,7 +14475,7 @@ def _review_dm_candidate_body(
                 installed_module_references=installed_module_references,
                 campaign_end=campaign_end,
                 turn_roster=turn_roster,
-                **({"event_origin": event_origin} if event_origin and event_origin.eligible else {}),
+                **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
             )
             require_current()
             if validation_result is _T065_EXHAUSTED:

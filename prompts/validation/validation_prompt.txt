@@ -799,6 +799,7 @@ If the coin change is stated as a balance or the sequence is incorrect, REJECT t
 Reject awardExperience and XP writes through updateCharacterInfo.
 
 Require a matching resolutionMethod for a listed threat newly engaged and resolved outside combat. Reject methods for bypasses, ordinary departures, later disposition or a combat outcome. Require evidence of the party's interaction and completed result.
+Require resolvePuzzle with only puzzleId for a new listed local solve grounded in the party's actual attempt. Accept fitting alternate solutions, unfinished attempts and revisits. Require a matching resolveOccupant for a linked terminal solve. Accept a linked standDown through resolvePuzzle alone.
 
 
 ## LOCAL PARTY BOUNDARY VALIDATION

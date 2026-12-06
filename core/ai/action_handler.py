@@ -7291,6 +7291,11 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             return create_return(status="error", response_data={"error_message": outcome["error"]})
         return create_return()
 
+    elif action_type == "resolvePuzzle":
+        from core.nql.event_xp import PUZZLE_ID
+
+        return create_return(status="error", response_data={"error_message": PUZZLE_ID})
+
     elif action_type == ACTION_AWARD_EXPERIENCE:
         from core.nql.event_xp import REFUSE_AWARD
 

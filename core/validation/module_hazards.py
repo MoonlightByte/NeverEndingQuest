@@ -1,4 +1,4 @@
-"""Read and validate the optional typed hazards in a module's declaration."""
+"""Read and validate the optional typed hazards and puzzles in a module declaration."""
 
 from collections import Counter
 from functools import lru_cache
@@ -11,13 +11,13 @@ DECLARATION = "module_declaration.json"
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "module_declaration_schema.json"
 
 
-@lru_cache(maxsize=1)
-def _validators():
+@lru_cache(maxsize=2)
+def _validators(extension):
     schema = _read_json(SCHEMA)
     strict_types = Draft7Validator.TYPE_CHECKER.redefine(
         "integer", lambda checker, value: type(value) is int)
     validator = validators.extend(Draft7Validator, type_checker=strict_types)
-    return (validator(schema), validator(schema["properties"]["hazards"]["items"]))
+    return validator(schema), validator(schema["properties"][extension]["items"])
 
 
 def _read_json(path):
@@ -49,8 +49,7 @@ def _location_ids(directory):
             if isinstance(location, dict) and isinstance(location.get("locationId"), str)}
 
 
-def read_hazards(directory):
-    """Return usable rows and diagnostics. Bad rows never arm a check."""
+def _read_entries(directory, extension):
     path = directory / DECLARATION
     try:
         declaration = _read_json(path)
@@ -60,27 +59,27 @@ def read_hazards(directory):
         return (), (f"{DECLARATION}: unreadable ({type(exc).__name__})",)
     if not isinstance(declaration, dict):
         return (), (f"{DECLARATION}: expected an object",)
-    if "hazards" not in declaration:
+    if extension not in declaration:
         return (), ()
     try:
-        declaration_validator, row_validator = _validators()
+        declaration_validator, row_validator = _validators(extension)
     except (OSError, ValueError):
-        return (), ("Hazard schema unavailable",)
+        return (), (f"{extension.capitalize()} schema unavailable",)
 
-    hazards = declaration["hazards"]
+    entries = declaration[extension]
     # Validate the envelope separately so an invalid row cannot hide good rows.
-    envelope = dict(declaration, hazards=[])
-    if not declaration_validator.is_valid(envelope) or not isinstance(hazards, list):
-        return (), (f"{DECLARATION}: hazards require a version 1 declaration and an array",)
-    if not hazards:
+    envelope = {key: declaration.get(key) for key in ("format", "version")}
+    if not declaration_validator.is_valid(envelope) or not isinstance(entries, list):
+        return (), (f"{DECLARATION}: {extension} require a version 1 declaration and an array",)
+    if not entries:
         return (), ()
-    counts = Counter(row["id"] for row in hazards
+    counts = Counter(row["id"] for row in entries
                      if isinstance(row, dict) and isinstance(row.get("id"), str))
     known = _location_ids(directory)
     rows, diagnostics = [], []
-    for index, row in enumerate(hazards):
+    for index, row in enumerate(entries):
         error = next(row_validator.iter_errors(row), None)
-        label = f"{DECLARATION}: hazards[{index}]"
+        label = f"{DECLARATION}: {extension}[{index}]"
         if error is not None:
             field = ".".join(map(str, error.path))
             diagnostics.append(f"{label}: invalid {field or 'row'} ({error.validator})")
@@ -93,3 +92,52 @@ def read_hazards(directory):
         else:
             rows.append(row)
     return tuple(rows), tuple(diagnostics)
+
+
+def read_hazards(directory):
+    """Return usable rows and diagnostics. Bad rows never arm a check."""
+    return _read_entries(Path(directory), "hazards")
+
+
+def read_puzzles(directory, *, module=None, subjects=None):
+    """Return published puzzle rows with exact canonical links, and diagnostics."""
+    from utils.roster_conversion import Game, seeds
+    from utils.module_path_manager import character_sheet_path
+    from utils.xp import get_xp_for_cr
+
+    directory = Path(directory)
+    module = module or directory.name
+    rows, diagnostics = _read_entries(directory, "puzzles")
+    if not any("rewardOccupant" in row for row in rows):
+        return rows, diagnostics
+    if subjects is None:
+        try:
+            game = Game(directory, [module], paths={module: directory}, tracker={})
+            subjects = {seed.id: seed for seed in seeds(game, [])}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            subjects = {}
+    groups = Counter((seed.loc, seed.monster_key()) for seed in subjects.values() if seed.kind == "creatures")
+    valid, reported = [], list(diagnostics)
+    for row in rows:
+        reward = row.get("rewardOccupant")
+        if not reward:
+            valid.append(row)
+            continue
+        oid = f"occ:{module}/{row['locationId']}/{reward['id']}"
+        seed = subjects.get(oid)
+        if seed is None or not (seed.kind == "person" and seed.attitude == "hostile"
+                or seed.kind == "creatures" and seed.range == (1, 1) and seed.entry.get("disposition")
+                not in ("friendly", "indifferent") and groups[(seed.loc, seed.monster_key())] == 1):
+            reported.append(f"{DECLARATION}: puzzle {row['id']!r} must link one local threat")
+            continue
+        sheet = (directory / "monsters" / f"{seed.monster_key()}.json" if seed.kind == "creatures"
+                 else Path(character_sheet_path(seed.name, root=directory.parent.parent)))
+        try:
+            rating = _read_json(sheet).get("challengeRating")
+            if type(rating) not in (int, float, str) or not get_xp_for_cr(rating):
+                raise ValueError("unpriced link")
+        except (OSError, ValueError, TypeError, ZeroDivisionError, AttributeError):
+            reported.append(f"{DECLARATION}: puzzle {row['id']!r} must link a priced threat")
+        else:
+            valid.append(row)
+    return tuple(valid), tuple(reported)

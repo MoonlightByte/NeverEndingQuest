@@ -20,6 +20,40 @@ CLOSE = "<</IN-PLAY-BUILD>>"
 SPAN_OPEN = "<<IN-PLAY-BUILD:>>"
 SPAN_CLOSE = "<</IN-PLAY-BUILD:>>"
 _SPAN = re.compile(re.escape(SPAN_OPEN) + "(.*?)" + re.escape(SPAN_CLOSE))
+_PUZZLE_PREFIXES = ("On a grounded local solve, send resolvePuzzle ", "Require resolvePuzzle with only puzzleId ")
+_PUZZLE_PROMPTS = {
+    "@XP={": "prompts/system_prompt_compressed.txt",
+    "### EVENT XP\n": "prompts/system_prompt.txt",
+    "@XP_VALIDATION={": "prompts/validation/validation_prompt_compressed.txt",
+    "## EVENT XP VALIDATION\n": "prompts/validation/validation_prompt.txt",
+}
+
+
+def _puzzle_line(line):
+    return line.removeprefix("  puzzle: ").startswith(_PUZZLE_PREFIXES)
+
+
+def with_puzzle_rule(messages):
+    """Insert the local puzzle rule into the request's existing XP section."""
+    for index, message in enumerate(messages):
+        if message.get("role") != "system":
+            continue
+        prompt = message["content"]
+        for heading, path in _PUZZLE_PROMPTS.items():
+            if heading not in prompt:
+                continue
+            try:
+                with open(path, encoding="utf-8") as file:
+                    lines = file.read().splitlines()
+                position = next(i for i, line in enumerate(lines) if _puzzle_line(line))
+            except (OSError, UnicodeError, StopIteration):
+                return messages
+            anchor = lines[position - 1] + "\n"
+            if anchor not in prompt:
+                continue
+            content = prompt.replace(anchor, anchor + lines[position] + "\n", 1)
+            return [*messages[:index], dict(message, content=content), *messages[index + 1:]]
+    return messages
 
 
 class PromptBlockError(ValueError):
@@ -75,4 +109,7 @@ def load_prompt(path):
         at = text.find(marker)
         if 0 <= at < 50:
             raise PromptBlockError("a build marker in the first 50 characters")
+    # Keep the durable conversation prompt at baseline. The owning request
+    # re-inserts the puzzle line only when it has a frozen local declaration.
+    text = "".join(line for line in text.splitlines(keepends=True) if not _puzzle_line(line))
     return apply_blocks(text, in_play_builds_allowed())
