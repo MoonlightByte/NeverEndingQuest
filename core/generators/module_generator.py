@@ -733,6 +733,13 @@ def _fallback_puzzle_reward(packet, row, area_id, reason):
     return None
 
 
+_LOCATION_TEXT_FIELDS = ("description", "dmInstructions")
+
+
+def _location_text(location):
+    return {key: location.get(key) for key in _LOCATION_TEXT_FIELDS}
+
+
 def capture_location_declarations(area_id, locations, declarations, replaced=()):
     """Validate the T026 sidecar against the accepted stubs and roster slots."""
     from core.validation.module_hazards import validate_entries
@@ -768,7 +775,8 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                 _declaration_warning(area_id, f"{defect}: location content was repaired")
                 continue
             loc_index, location = indexed[location_id]
-            packet = {"kind": kind, "row": row, "locationIndex": loc_index}
+            packet = {"kind": kind, "row": row, "locationIndex": loc_index,
+                      "authoredText": _location_text(location)}
             advisory = None
             if kind == "hazards":
                 pool = row.get("failureDamage")
@@ -809,11 +817,15 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
     return captured
 
 
-def _location_content_changed(before, after):
-    return any(before.get(key) != after.get(key) for key in ("description", "dmInstructions"))
+def _location_text_survives(authored, final):
+    return isinstance(authored, dict) and all(
+        isinstance(authored.get(key), str) and isinstance(final.get(key), str)
+        and authored[key] in final[key]
+        for key in _LOCATION_TEXT_FIELDS
+    )
 
 
-def _location_declaration_rows(sidecar, areas, *, prior=None):
+def _location_declaration_rows(sidecar, areas):
     """Yield only packets that still address the same accepted location."""
     if not isinstance(sidecar, dict):
         _declaration_warning("checkpoint", "invalid declaration sidecar")
@@ -832,18 +844,16 @@ def _location_declaration_rows(sidecar, areas, *, prior=None):
                 _declaration_warning(area_id, "declaration has no surviving location")
                 continue
             location = locations[index]
-            if prior is not None:
-                before = prior.get(area_id) or []
-                if (index >= len(before) or before[index].get("locationId") != row.get("locationId")
-                        or _location_content_changed(before[index], location)):
-                    _declaration_warning(area_id, f"{row.get('id')!r}: location content was repaired")
-                    continue
+            if "authoredText" not in packet:
+                # Older fill checkpoints still have the original accepted room.
+                packet = dict(packet, authoredText=_location_text(location))
             reward = packet.get("reward")
             if reward is not None and _declaration_roster_entry(reward, location) is None:
                 independent = _fallback_puzzle_reward(packet, row, area_id, "reward occurrence changed")
                 if independent is None:
                     continue
-                packet = {"kind": "puzzles", "row": independent, "locationIndex": index}
+                packet = {"kind": "puzzles", "row": independent, "locationIndex": index,
+                          "authoredText": packet["authoredText"]}
             yield area_id, packet
 
 
@@ -855,17 +865,16 @@ def _declaration_roster_entry(reward, location):
     return matches[0] if len(matches) == 1 else None
 
 
-def retain_location_declarations(sidecar, areas, *, prior=None):
+def retain_location_declarations(sidecar, areas):
     """Recheck area and roster identities after restoration or NPC repair."""
     by_area = {area["areaId"]: area["locations"] for area in areas}
-    previous = None if prior is None else {area["areaId"]: area["locations"] for area in prior}
     result = {}
-    for area_id, packet in _location_declaration_rows(sidecar, by_area, prior=previous):
+    for area_id, packet in _location_declaration_rows(sidecar, by_area):
         result.setdefault(area_id, []).append(packet)
     return result
 
 
-def publish_location_declarations(path, module, declaration, sidecar, normalization, *, prior=None):
+def publish_location_declarations(path, module, declaration, sidecar, normalization):
     """Resolve generated rows against the final version of the authored world."""
     from core.validation.module_hazards import validate_entries, validate_puzzle_rewards
     from utils.roster_conversion import Game, seeds
@@ -908,12 +917,11 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
             if index >= len(locations) or locations[index]["locationId"] != loc_id:
                 _declaration_warning(area_id, f"{row['id']!r}: publication location did not resolve")
                 continue
-            if prior is not None:
-                originals = (prior.get(area_id) or {}).get("locations") or []
-                if (index >= len(originals) or originals[index]["locationId"] != row["locationId"]
-                        or _location_content_changed(originals[index], locations[index])):
-                    _declaration_warning(area_id, f"{row['id']!r}: location content was repaired")
-                    continue
+            # Later stages can add guidance. Only the original T026 fields
+            # matter here, and both must survive whole in the published room.
+            if not _location_text_survives(packet.get("authoredText"), locations[index]):
+                _declaration_warning(area_id, f"{row['id']!r}: location content was repaired")
+                continue
             row["locationId"] = loc_id
             reward = packet.get("reward")
             if reward is not None:
