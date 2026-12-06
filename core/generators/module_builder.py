@@ -133,7 +133,7 @@ def build_attempt_bound(arm, num_areas, locations_per_area, creatures=0):
     from utils import npc_reconciler
     from utils.capture.live_provider_call import _REQUIRED_RESERVE
 
-    locations = location_generator.T026_ATTEMPTS + (
+    locations = location_generator.T026_ATTEMPTS + location_generator.T026_SCHEMA_FALLBACK_ATTEMPTS + (
         locations_per_area
         * len(location_generator.t025_repair_fields())
         * location_generator.T025_ATTEMPTS

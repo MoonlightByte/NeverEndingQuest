@@ -691,6 +691,31 @@ def location_declaration_schema():
     return {"puzzles": puzzles, "hazards": hazards}
 
 
+def location_loot_schema():
+    """Optional typed loot fields in the T026 envelope only."""
+    schema_path = Path(__file__).resolve().parents[2] / "schemas" / "module_items_schema.json"
+    definitions = json.loads(schema_path.read_bytes())["properties"]["items"]
+    properties = definitions["items"]["properties"]
+    properties["name"].pop("minLength", None)
+    properties["equipment"]["type"] = ["string", "null"]
+    definitions["items"]["required"] = sorted(properties)
+    placements = {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "locationId": {"type": "string"},
+                "itemKey": dict(properties["itemKey"]),
+                "quantity": {"type": "integer", "minimum": 1},
+                "lootTableIndex": {"type": "integer", "minimum": 0},
+            },
+            "required": ["locationId", "itemKey", "quantity", "lootTableIndex"],
+            "additionalProperties": False,
+        },
+    }
+    return {"itemDefinitions": definitions, "lootPlacements": placements}
+
+
 def _declaration_warning(area_id, diagnostic, *, dropped=True):
     suffix = "; entry left out" if dropped else ""
     warning(f"MODULE_DECLARATION: {area_id}: {diagnostic}{suffix}",

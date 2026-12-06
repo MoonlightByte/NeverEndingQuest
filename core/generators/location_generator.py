@@ -13,10 +13,13 @@ import copy
 import json
 import os
 import re
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from core.ai import api_client
+from core.ai.module_creation_contract import ModuleCreationCancelledError
+from core.combat.invocation import InvocationSupersededError
 from core.generators.combat_finale import LEGACY_ROSTERS, STORY_FIRST_ROSTERS, capture_choice, surviving_choice
 import config
 import jsonschema
@@ -30,10 +33,18 @@ from utils.schema_feedback import (
     format_schema_issues as _format_schema_issues,
     schema_issues as _schema_issues,
 )
+from utils.capture.live_provider_call import (
+    LiveProviderCompletedError,
+    LiveProviderSuperseded,
+    LiveProviderUnavailable,
+)
 from utils.capture.multi_model_capture import (
     capture_and_fanout,
+    is_build_stop,
     register_callsite,
 )
+from utils.openai_usage_tracker import provisional_module_request
+from utils.provider_errors import gateway_play_refusal
 from model_config import convert_to_gemini_schema
 
 register_callsite("T025", "core/generators/location_generator.py", 693)
@@ -44,6 +55,9 @@ register_callsite("T026", "core/generators/location_generator.py", 884)
 # targeted replacement). T025: the surgical repair, once per creative field
 # of a location (t025_repair_fields).
 T026_ATTEMPTS = 2
+# One initial claim and up to two quiet-retry claims (#2046, #2164).
+# Mirrors utils/capture/multi_model_capture.py:574-580 and :902-939.
+T026_SCHEMA_FALLBACK_ATTEMPTS = 3
 T025_ATTEMPTS = 1
 
 
@@ -475,6 +489,15 @@ For a creature use "monsters" for "roster", the zero-based index in the finale l
 A planned fight remains avoidable."""
 
 
+_T026_LOOT_WORDS = (
+    "Use itemDefinitions for items the party must take and keep track of, such as quest items, "
+    "keys that open the way, and puzzle rewards. For each such pickup, add a lootPlacements row "
+    "with its locationId, itemKey, quantity, and the zero-based lootTableIndex of its own fallback "
+    "entry. Put access conditions in dmInstructions. Leave ordinary finds and flavor in lootTable, "
+    "and use empty arrays when no item needs tracking."
+)
+
+
 def _t026_request_options(
     provider: str,
     main_cfg: Dict[str, Any],
@@ -483,6 +506,7 @@ def _t026_request_options(
     finale_rosters=None,
     *,
     include_declarations=False,
+    include_loot=False,
 ):
     """Build provider-native output controls for one T026 semantic call."""
     constrained = _schema_with_exact_location_count(schema, expected_count)
@@ -492,6 +516,12 @@ def _t026_request_options(
         declarations = location_declaration_schema()
         constrained["properties"].update(declarations)
         constrained["required"].extend(declarations)
+    if include_loot:
+        from core.generators.module_generator import location_loot_schema
+
+        loot = location_loot_schema()
+        constrained["properties"].update(loot)
+        constrained["required"].extend(loot)
     if finale_rosters:
         constrained["properties"]["combatFinale"] = {
             "type": "array", "maxItems": 1,
@@ -537,6 +567,12 @@ def _t026_request_options(
                     optional["enum"].remove(None)
             properties["puzzles"]["items"]["required"] = sorted(puzzle)
             properties["hazards"]["items"]["properties"]["failureDamage"]["required"] = sorted(damage)
+        if include_loot:
+            definitions = extra_params["response_schema"]["properties"]["itemDefinitions"]
+            equipment = definitions["items"]["properties"]["equipment"]
+            equipment["nullable"] = True
+            if None in equipment.get("enum", ()):
+                equipment["enum"].remove(None)
         response_format = {"type": "json_object"}
     elif provider == "lmstudio":
         # Local OpenAI-compatible servers disagree on schema-format support.
@@ -678,6 +714,23 @@ def _is_finale_schema_rejection(error):
                 invalid_argument and any(part in ("responseSchema", "response_schema") for part in segments))):
             return True
     return False
+
+
+_T026_LOCAL_LIMITS = {"turn_call_ceiling", "reissue_limit", "repeated_failure"}
+
+
+def _is_t026_own_stop(error):
+    cause = error.original_error
+    return (
+        isinstance(cause, (CancelledError, ModuleCreationCancelledError,
+                           LiveProviderSuperseded, InvocationSupersededError))
+        or is_build_stop(cause)
+        or (isinstance(cause, (LiveProviderCompletedError, LiveProviderUnavailable))
+            and cause.envelope.get("error_class") in _T026_LOCAL_LIMITS)
+        # Gateway allowance is an upstream HTTP contract. Obey it from any
+        # upstream and never retry against it, even on the extended request.
+        or gateway_play_refusal(error) is not None
+    )
 
 
 def _validate_location_batch_contract(
@@ -1477,15 +1530,23 @@ Return no commentary or Markdown.
 {finale_instructions}
 """
 
+        candidate_prompt = batch_prompt.replace(
+            declarations_prompt, declarations_prompt + "\n\n" + _T026_LOOT_WORDS, 1,
+        )
         module_name = module_data.get("moduleName", "")
         area_id = area_data.get("areaId", area_data.get("areaName", ""))
 
-        def _decode(response, stubs, accept_finale, *, include_declarations=True):
+        def _decode(response, stubs, accept_finale, *, include_declarations=True, include_loot=True):
             parsed = _parse_t026_response(response.choices[0].message.content)
             selection = parsed.pop("combatFinale", None)
             declarations = {}
             if include_declarations:
                 declarations = {kind: parsed.pop(kind) for kind in ("puzzles", "hazards") if kind in parsed}
+            for kind in ("itemDefinitions", "lootPlacements"):
+                if kind in parsed:
+                    rows = parsed.pop(kind)
+                    if include_declarations and include_loot:
+                        declarations[kind] = rows
             # Run the trusted field canonicalizers before capturing identity,
             # including any quantity-only fixes that preserve roster positions.
             parsed = _canonicalize_t026_response_fields(
@@ -1510,7 +1571,8 @@ Return no commentary or Markdown.
                     result["location_declarations"] = accepted
             return result
 
-        def _semantic_call(prompt: str, expected_count: int, with_finale: bool, *, include_declarations=True):
+        def _semantic_call(prompt: str, expected_count: int, with_finale: bool, *,
+                           include_declarations=True, include_loot=False):
             # Constrain the model-facing request with the GENERATION schema
             # (no encounter/date-time template). The accepted result is still
             # validated against the runtime self.schema below.
@@ -1521,6 +1583,7 @@ Return no commentary or Markdown.
                 expected_count,
                 finale_rosters if with_finale else None,
                 include_declarations=include_declarations,
+                include_loot=include_loot,
             )
             try:
                 response = capture_and_fanout(
@@ -1551,6 +1614,8 @@ Return no commentary or Markdown.
                     raise LocationBatchCapacityError(
                         _T026_CAPACITY_MESSAGE
                     ) from exc
+                if include_loot:
+                    raise
                 # An unexplained empty response is a content failure. Converting
                 # it to ValueError deliberately routes it through T026's one
                 # existing semantic retry rather than adding another retry loop.
@@ -1584,7 +1649,7 @@ Do not return commentary or Markdown.
         def _complete_retry(prompt, with_finale):
             try:
                 response = _semantic_call(prompt, len(location_stubs), with_finale)
-                parsed, choice, declarations = _decode(response, location_stubs, with_finale)
+                parsed, choice, declarations = _decode(response, location_stubs, with_finale, include_loot=False)
                 return _accepted(parsed, location_stubs, choice, declarations)
             except ValueError as retry_error:
                 raise ValueError(
@@ -1594,9 +1659,26 @@ Do not return commentary or Markdown.
 
         # Call 1 always requests the complete batch. No generated state escapes
         # until the final full schema/count/exact-ID/order gate succeeds.
+        first_includes_loot = True
         try:
-            first_response = _semantic_call(batch_prompt, len(location_stubs), has_finale)
-            first_parsed, first_choice, first_declarations = _decode(first_response, location_stubs, has_finale)
+            try:
+                with provisional_module_request():
+                    first_response = _semantic_call(
+                        candidate_prompt, len(location_stubs), has_finale, include_loot=True,
+                    )
+            except (api_client.ProviderCallError, LocationBatchCapacityError) as exc:
+                if isinstance(exc, api_client.ProviderCallError) and _is_t026_own_stop(exc):
+                    raise
+                # Only our own stops bypass this restart. The extra request can
+                # also fail on a bad key, rate limit, or outage, extending the
+                # wait in an outage. A restarted area keeps prose loot even
+                # after a passing fault so the extension cannot cost the build.
+                first_includes_loot = False
+            if not first_includes_loot:
+                first_response = _semantic_call(batch_prompt, len(location_stubs), has_finale)
+            first_parsed, first_choice, first_declarations = _decode(
+                first_response, location_stubs, has_finale, include_loot=first_includes_loot,
+            )
             first_locations = _validate_location_envelope(
                 first_parsed,
                 location_stubs,
