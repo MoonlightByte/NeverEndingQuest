@@ -94,13 +94,25 @@ class _EventTransactions(StateTransactionCoordinator):
         # The ledger claim protects the sheets. Publish the solved status in the
         # same locked ledger participant only after the outcome has landed.
         index, ledger = ordered[0]
+        claim = self._puzzle_claim_image(plan.transaction_id, ledger)
+        if claim is None:
+            return [*ordered[1:], (index, ledger)]
+        provisional = self.participant(self.ledger_path, ledger.kind, ledger.before, claim)
+        return [(index, provisional), *ordered[1:], (index, ledger)]
+
+    def _puzzle_claim_image(self, transaction_id, ledger):
         subjects = _closed_claims(self.ledger_path, (ledger,))
         if not subjects:
-            return [*ordered[1:], (index, ledger)]
+            return None
         pending = ledger.before.value or {"version": 1, "subjects": {}}
-        pending["subjects"].update(dict.fromkeys(subjects, _provisional_puzzle_claim(plan.transaction_id)))
-        claim = self.participant(self.ledger_path, ledger.kind, ledger.before, self.snapshot(pending))
-        return [(index, claim), *ordered[1:], (index, ledger)]
+        pending["subjects"].update(dict.fromkeys(subjects, _provisional_puzzle_claim(transaction_id)))
+        return self.snapshot(pending)
+
+    def _matches_rollback_intermediate(self, journal, participant, digest):
+        if journal["operation"] != "puzzle-xp" or participant.canonical_path != self.ledger_path:
+            return False
+        claim = self._puzzle_claim_image(journal["transaction_id"], participant)
+        return claim is not None and claim.digest == digest
 
 
 @dataclass(frozen=True)
@@ -585,13 +597,16 @@ def _resolution(params):
     return oid, outcome
 
 
-def derived_method(action):
+def derived_method(action, stand_down=()):
     if not isinstance(action, dict) or action.get("action") != "resolveOccupant":
         return None
     params = action.get("parameters")
     if not isinstance(params, dict) or "resolutionMethod" in params:
         return None
-    _, outcome = _resolution(params)
+    oid, outcome = _resolution(params)
+    # An accepted local stand-down supplies engagement for this paired departure.
+    if outcome == "departed" and isinstance(oid, str) and oid in stand_down:
+        return "parley"
     return DERIVED_METHODS.get(outcome) if isinstance(outcome, str) else None
 
 
@@ -599,7 +614,7 @@ def is_puzzle(action):
     return isinstance(action, dict) and action.get("action") == "resolvePuzzle"
 
 
-def is_settlement(action, origin=None):
+def is_settlement(action, origin=None, stand_down=()):
     if is_puzzle(action):
         return True
     if not isinstance(action, dict) or action.get("action") != "resolveOccupant":
@@ -607,37 +622,45 @@ def is_settlement(action, origin=None):
     params = action.get("parameters")
     if not isinstance(params, dict):
         return False
-    return "resolutionMethod" in params or (
-        origin is not None and derived_method(action) is not None
-        and any(oid == _resolution(params)[0] for oid, _ in origin.eligible)
+    oid, _ = _resolution(params)
+    return "resolutionMethod" in params or isinstance(oid, str) and (
+        oid in stand_down or origin is not None and derived_method(action) is not None
+        and any(eligible_id == oid for eligible_id, _ in origin.eligible)
     )
 
 
+def stand_down_targets(actions, origin, plan):
+    if not plan:
+        return set()
+    ids = {actions[index]["parameters"]["puzzleId"] for index, _ in plan.values()}
+    return {puzzle.linked_id for puzzle in origin.puzzles
+            if puzzle.resolution == "standDown" and puzzle.puzzle_id in ids}
+
+
 def puzzle_plan(actions, origin):
-    """Return settlement positions and actions omitted from the applied reply."""
+    """Return the action positions for open puzzle settlements."""
     selected = [(index, action) for index, action in enumerate(actions) if is_puzzle(action)]
     if not selected:
-        return None, {}, set()
+        return None, {}
     local = {puzzle.puzzle_id: puzzle for puzzle in origin.puzzles} if origin else {}
     if not local:
-        return PUZZLE_ID, {}, set()
+        return PUZZLE_ID, {}
     incompatible = any(action.get("action") in INCOMPATIBLE for action in actions if isinstance(action, dict))
-    plan, used, paired, omitted = {}, set(), set(), set()
+    plan, used, paired = {}, set(), set()
     for index, action in selected:
         params = action.get("parameters")
         puzzle_id = params.get("puzzleId") if isinstance(params, dict) else None
         if (not isinstance(puzzle_id, str) or set(params) != {"puzzleId"}
                 or puzzle_id not in local):
-            return PUZZLE_ID, {}, set()
+            return PUZZLE_ID, {}
         puzzle = local[puzzle_id]
         if puzzle.solved:
-            omitted.add(index)
             continue
         if incompatible or puzzle_id in used:
-            return PUZZLE_ID, {}, set()
+            return PUZZLE_ID, {}
         used.add(puzzle_id)
         terminal = None
-        if puzzle.linked_id:
+        if puzzle.resolution == "terminal":
             matches = []
             for other, proposed in enumerate(actions):
                 if not isinstance(proposed, dict) or proposed.get("action") != "resolveOccupant":
@@ -645,43 +668,37 @@ def puzzle_plan(actions, origin):
                 occupant_params = proposed.get("parameters")
                 if isinstance(occupant_params, dict) and _resolution(occupant_params)[0] == puzzle.linked_id:
                     matches.append((other, occupant_params))
-            if puzzle.resolution == "standDown":
-                omitted.update(other for other, _ in matches)
-            elif not matches:
-                # A terminal claim alone cannot settle the occupant. The DM's
-                # reviewed narration and any independent actions still run.
-                omitted.add(index)
+            if not matches:
+                # A terminal claim alone leaves the puzzle open.
                 continue
-            elif matches:
-                if len(matches) != 1 or matches[0][0] in paired:
-                    return PUZZLE_LINK, {}, set()
-                terminal, occupant_params = matches[0]
-                _, outcome = _resolution(occupant_params)
-                method = occupant_params.get("resolutionMethod")
-                if (outcome not in ("departed", "surrendered", "defeated", "died")
-                        or ("resolutionMethod" in occupant_params and
-                            (not isinstance(method, str) or outcome not in OUTCOMES.get(method, ())))
-                        or ("count" in occupant_params and
-                            (type(occupant_params["count"]) is not int or occupant_params["count"] != 1))
-                        or occupants.dm_action_line("resolveOccupant", occupant_params, origin.module)[1]):
-                    return PUZZLE_LINK, {}, set()
-                paired.add(terminal)
+            if len(matches) != 1 or matches[0][0] in paired:
+                return PUZZLE_LINK, {}
+            terminal, occupant_params = matches[0]
+            _, outcome = _resolution(occupant_params)
+            method = occupant_params.get("resolutionMethod")
+            if (outcome not in ("departed", "surrendered", "defeated", "died")
+                    or ("resolutionMethod" in occupant_params and
+                        (not isinstance(method, str) or outcome not in OUTCOMES.get(method, ())))
+                    or ("count" in occupant_params and
+                        (type(occupant_params["count"]) is not int or occupant_params["count"] != 1))
+                    or occupants.dm_action_line("resolveOccupant", occupant_params, origin.module)[1]):
+                return PUZZLE_LINK, {}
+            paired.add(terminal)
         plan[index if terminal is None else max(index, terminal)] = (index, terminal)
-    if paired & omitted:
-        return PUZZLE_LINK, {}, set()
-    return None, plan, omitted
+    return None, plan
 
 
 def problem(actions, origin):
     actions = [action for action in actions if isinstance(action, dict)]
     if any(action.get("action") == "awardExperience" for action in actions):
         return REFUSE_AWARD
-    objection, puzzles, omitted = puzzle_plan(actions, origin)
+    objection, puzzles = puzzle_plan(actions, origin)
     if objection:
         return objection
-    paired = {index for pair in puzzles.values() for index in pair}
-    actions = [action for index, action in enumerate(actions) if index not in paired and index not in omitted]
-    selected = [action for action in actions if is_settlement(action, origin)]
+    stand_down = stand_down_targets(actions, origin, puzzles)
+    paired = {index for _, index in puzzles.values() if index is not None}
+    actions = [action for index, action in enumerate(actions) if index not in paired and not is_puzzle(action)]
+    selected = [action for action in actions if is_settlement(action, origin, stand_down)]
     if not selected:
         return None
     allowed = dict(origin.eligible) if origin is not None else {}
@@ -691,10 +708,11 @@ def problem(actions, origin):
     for action in selected:
         params = action["parameters"]
         oid, outcome = _resolution(params)
-        method = params.get("resolutionMethod", derived_method(action))
+        method = params.get("resolutionMethod", derived_method(action, stand_down))
         count = params.get("count")
-        if (not isinstance(oid, str) or oid not in allowed or oid in targets
-                or not isinstance(method, str) or outcome not in OUTCOMES.get(method, ())
+        if (not isinstance(oid, str) or (oid not in allowed and oid not in stand_down) or oid in targets
+                or (method is None and "resolutionMethod" in params)
+                or (method is not None and (not isinstance(method, str) or outcome not in OUTCOMES.get(method, ())))
                 or ("count" in params and (type(count) is not int or count != 1))):
             return INVALID
         if occupants.dm_action_line("resolveOccupant", params, origin.module)[1]:
@@ -702,7 +720,7 @@ def problem(actions, origin):
         targets.add(oid)
     for action in actions:
         params = action.get("parameters")
-        if (action.get("action") == "resolveOccupant" and not is_settlement(action, origin)
+        if (action.get("action") == "resolveOccupant" and not is_settlement(action, origin, stand_down)
                 and isinstance(params, dict)):
             oid, _ = _resolution(params)
             if isinstance(oid, str) and oid in targets:
@@ -778,7 +796,9 @@ def commit(candidate, action, approval, *, current, root="."):
     if approval is None or approval.candidate != candidate:
         raise SettlementChanged("Candidate has no event XP approval")
     actions = json.loads(candidate).get("actions", [])
-    if not is_settlement(action, approval.origin) or action not in actions or problem(actions, approval.origin):
+    _, puzzles = puzzle_plan(actions, approval.origin)
+    stand_down = stand_down_targets(actions, approval.origin, puzzles)
+    if not is_settlement(action, approval.origin, stand_down) or action not in actions or problem(actions, approval.origin):
         raise SettlementChanged("Action has no event XP approval")
     with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
         current()
@@ -790,26 +810,28 @@ def commit(candidate, action, approval, *, current, root="."):
         before = coordinator.read_snapshot(live_path)
         live = before.value
         origin = _origin(root, tracker, live, ledger["subjects"])
-        if (origin.module, origin.place, origin.members) != (
-                approval.origin.module, approval.origin.place, approval.origin.members):
+        if (origin.module, origin.place) != (approval.origin.module, approval.origin.place):
             raise SettlementChanged("Event origin or party changed")
         params = action["parameters"]
         oid, _ = _resolution(params)
+        method = params.get("resolutionMethod", derived_method(action, stand_down))
         price = dict(origin.eligible).get(oid)
-        if price is None or price != dict(approval.origin.eligible)[oid]:
-            raise SettlementChanged("Event target changed")
+        if oid in stand_down and (price is None or method is None):
+            price = 0
+        elif (price is None or price != dict(approval.origin.eligible).get(oid)
+              or origin.members != approval.origin.members):
+            raise SettlementChanged("Event target or party changed")
         request = "event-xp:" + uuid.uuid4().hex
         after = _stage_terminal(root, live, origin, params, request)
-        ledger["subjects"][oid] = {
-            "source": "settlement", "xp": price,
-            "method": params.get("resolutionMethod", derived_method(action)),
-            "methodSource": "given" if "resolutionMethod" in params else "derived",
-        }
-        parts = [
-            _participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after),
-            _participant(coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger),
-        ]
-        parts.extend(_sheet_parts(coordinator, origin.members, price // len(origin.members), request))
+        parts = [_participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after)]
+        if price:
+            ledger["subjects"][oid] = {
+                "source": "settlement", "xp": price, "method": method,
+                "methodSource": "given" if "resolutionMethod" in params else "derived",
+            }
+            parts.append(_participant(coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE,
+                                      ledger_before, ledger))
+            parts.extend(_sheet_parts(coordinator, origin.members, price // len(origin.members), request))
         _execute(coordinator, "settlement-xp", parts, current, root)
 
 
@@ -820,7 +842,7 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
     if approval is None or approval.candidate != candidate:
         raise SettlementChanged("Candidate has no puzzle approval")
     actions = json.loads(candidate).get("actions", [])
-    issue, plan, omitted = puzzle_plan(actions, approval.origin)
+    issue, plan = puzzle_plan(actions, approval.origin)
     if issue or index not in plan:
         raise SettlementChanged("Puzzle position changed")
     puzzle_index, terminal_index = plan[index]
@@ -853,8 +875,16 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
         parts = []
         if puzzle.linked_id:
             target = occupants.world_occupant(live, puzzle.linked_id)
-            if target is None or target.get("count") != 1 or target.get("tally"):
+            if target is None:
                 raise SettlementChanged("Puzzle target is no longer present")
+            if target.get("count") != 1 or target.get("tally"):
+                tally = target.get("tally") or []
+                if (puzzle.resolution != "standDown" or target.get("count") != 0 or len(tally) != 1
+                        or not any(action.get("action") == "resolveOccupant"
+                                   and isinstance(action.get("parameters"), dict)
+                                   and _resolution(action["parameters"]) == (puzzle.linked_id, tally[0]["outcome"])
+                                   for action in actions[:puzzle_index])):
+                    raise SettlementChanged("Puzzle target is no longer present")
             if terminal_index is not None:
                 after = _stage_terminal(root, live, origin, actions[terminal_index]["parameters"], request)
                 parts.append(_participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after))
@@ -865,11 +895,6 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
                    "recipients": [{"characterId": cid, "xp": share} for _, cid in origin.puzzle_members]}
         if puzzle.linked_id:
             receipt.update(linkedOccupantId=puzzle.linked_id, resolution=puzzle.resolution)
-            if puzzle.resolution == "standDown":
-                absorbed = sum(1 for i in omitted if actions[i]["action"] == "resolveOccupant"
-                               and _resolution(actions[i]["parameters"])[0] == puzzle.linked_id)
-                if absorbed:
-                    receipt["absorbedResolveOccupant"] = absorbed
         ledger["subjects"][_puzzle_key(origin.module, puzzle_id)] = receipt
         parts.extend(_sheet_parts(coordinator, origin.puzzle_members, share, request, verify_zero=True))
         parts.append(_participant(coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE,

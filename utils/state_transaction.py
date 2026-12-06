@@ -769,6 +769,10 @@ class StateTransactionCoordinator:
         """Choose the write order after the canonical participant leases are held."""
         return enumerate(plan.participants)
 
+    def _matches_rollback_intermediate(self, journal, participant, digest):
+        """Recognize an exact in-process write under the existing participant lease."""
+        return False
+
     def _boundary(
         self, name: str, journal: Mapping[str, Any], index: Optional[int] = None
     ) -> None:
@@ -956,7 +960,10 @@ class StateTransactionCoordinator:
         target_is_pre = action == "ROLLBACK"
         for participant in participants:
             current = self._current_digest(participant)
-            if current not in {participant.pre_hash, participant.post_hash}:
+            if current not in {participant.pre_hash, participant.post_hash} and not (
+                target_is_pre and not recovered_after_crash
+                and self._matches_rollback_intermediate(journal, participant, current)
+            ):
                 journal["phase"] = JournalPhase.RECOVERY_REQUIRED.value
                 journal["recovery_action"] = action
                 journal["pending_receipt"] = "transaction_state_diverged"

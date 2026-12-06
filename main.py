@@ -7722,11 +7722,20 @@ def process_ai_response(
     event_refusal = event_xp.problem(actions, event_origin)
     if event_refusal:
         return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
-    _, puzzle_dispatch, omitted_puzzle_actions = event_xp.puzzle_plan(actions, event_origin)
+    _, puzzle_dispatch = event_xp.puzzle_plan(actions, event_origin)
+    stand_down = event_xp.stand_down_targets(actions, event_origin, puzzle_dispatch)
+    puzzle_positions = {index for index, _ in puzzle_dispatch.values()}
     deferred_puzzle_actions = {min(puzzle, terminal) for puzzle, terminal in puzzle_dispatch.values()
                                if terminal is not None}
-    settlement_indexes = ({i for i, action in enumerate(actions) if event_xp.is_settlement(action, event_origin)}
-                          - deferred_puzzle_actions - omitted_puzzle_actions) | puzzle_dispatch.keys()
+
+    def playable(i, action):
+        return not event_xp.is_puzzle(action) or i in puzzle_positions
+
+    settlement_indexes = puzzle_dispatch.keys() | {
+        i for i, action in enumerate(actions)
+        if i not in deferred_puzzle_actions and not event_xp.is_puzzle(action)
+        and event_xp.is_settlement(action, event_origin, stand_down)
+    }
     has_settlement = bool(settlement_indexes)
     first_action = actions[0] if actions and isinstance(actions[0], dict) else {}
     first_parameters = first_action.get("parameters", {})
@@ -8311,7 +8320,7 @@ def process_ai_response(
 
             def held_event_reply(applied):
                 applied = [action for i, action in enumerate(applied)
-                           if i not in deferred_puzzle_actions and i not in omitted_puzzle_actions]
+                           if i not in deferred_puzzle_actions and playable(i, action)]
                 return json.dumps({**parsed_response, "narration": "", "actions": applied})
 
         # If not a transition or levelup, proceed with normal processing
@@ -8329,11 +8338,9 @@ def process_ai_response(
         # opening narrates the fight from its encounterSummary (#1345,
         # D-1345-1 A). The stored reply leaves out the narration that was not
         # shown.
-        if omitted_puzzle_actions:
-            response = json.dumps({
-                **parsed_response,
-                "actions": [action for i, action in enumerate(actions) if i not in omitted_puzzle_actions],
-            })
+        playable_actions = [action for i, action in enumerate(actions) if playable(i, action)]
+        if len(playable_actions) != len(actions):
+            response = json.dumps({**parsed_response, "actions": playable_actions})
         unheld_response = response
         module_held = (
             len(actions) == 1
@@ -8414,7 +8421,7 @@ def process_ai_response(
                 )
         
         # If there are no actions to apply, signal that processing is complete.
-        if len(actions) == len(omitted_puzzle_actions):
+        if not playable_actions:
             try:
                 from core.managers.status_manager import status_manager
                 status_manager.update_status("Ready for input", is_processing=False)
@@ -8450,7 +8457,7 @@ def process_ai_response(
         for action_index, action in enumerate(actions):
             if encounter_payments and action_index in encounter_payments["staged"]:
                 continue
-            if action_index in deferred_puzzle_actions or action_index in omitted_puzzle_actions:
+            if action_index in deferred_puzzle_actions or not playable(action_index, action):
                 continue
             if action_index in settlement_indexes:
                 try:
