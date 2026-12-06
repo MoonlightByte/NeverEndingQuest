@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Keep of Doom ward circle can be tried again after a failed rite, and its finishing roll is easier (#2246).
 - Newly created adventures can award experience for puzzles and let the game roll damage from hazards (#2239).
 - Solving a listed puzzle now awards experience to the party once (#2239).
 - Settling a listed threat through negotiation, surrender, or a takedown now awards experience once (#2239).
