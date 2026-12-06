@@ -8340,7 +8340,9 @@ Please use a valid location that exists in the current area ({current_area_id}) 
         status_updating_character()
         try:
             from core.managers.item_acquisition import execute_acquisition
+            from core.nql.event_xp import is_puzzle
 
+            reply_actions = action_context.get("actions") if isinstance(action_context, dict) else None
             result = execute_acquisition(
                 parameters.get("characterName", ""),
                 parameters.get("itemName", ""),
@@ -8350,6 +8352,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 party_tracker_data,
                 kind=parameters.get("kind"),
                 catalog_id=parameters.get("catalogId"),
+                remind_puzzle=isinstance(reply_actions, list) and not any(map(is_puzzle, reply_actions)),
             )
             if result.get("success"):
                 info(f"SUCCESS: {result.get('message')}", category="storage_operations")

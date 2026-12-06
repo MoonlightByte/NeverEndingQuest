@@ -9,6 +9,7 @@
     {"id":"ward-circle","locationId":"B04","label":"Ward circle","xpTier":"major"},
     {"id":"relic-ritual","locationId":"E07","label":"Relic ritual","rewardOccupant":{"id":"sir_garran_vael","resolution":"terminal"}}
   ],
+  "puzzleRewardItems": {"chapel-altar":"knights_heart_amulet"},
   "hazards": [
     {
       "id": "unstable-stair-climb",

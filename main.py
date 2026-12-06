@@ -88,7 +88,7 @@ import time
 import shutil
 import tempfile
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import uuid4
 from pathlib import Path
 from core.ai import api_client
@@ -5901,6 +5901,8 @@ def validate_ai_response(
     event_context = event_origin.context() if event_origin is not None else None
     if event_context:
         validation_messages_to_send.append({"role": "system", "content": event_context})
+        if event_origin.reward_note:
+            validation_messages_to_send.append({"role": "system", "content": event_origin.reward_note})
     # C2: the origin record carries the location's description and DM
     # instructions; Location Details repeats them only when that record is
     # unavailable (an unreadable area file, a mismatched module).
@@ -9586,6 +9588,8 @@ def _get_ai_response_impl(
         insertion = next((i for i in range(len(messages_to_send) - 1, -1, -1)
                           if messages_to_send[i].get("role") == "user"), len(messages_to_send))
         messages_to_send.insert(insertion, {"role": "system", "content": event_context})
+        if event_origin.reward_note:
+            messages_to_send.insert(insertion + 1, {"role": "system", "content": event_origin.reward_note})
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
@@ -13689,6 +13693,21 @@ def _review_dm_candidate_body(
     require_current()
     # An externally generated draft had no pre-generation event authority.
     event_origin = event_xp.freeze(party) if initial_candidate is None or correction_reason else None
+    origin_without_reward_note = event_origin
+    reward_note_keys = []
+    if event_origin is not None and event_origin.puzzles:
+        try:
+            from core.nql import puzzle_rewards
+
+            reward_note_turn = getattr(invocation_claim, "logical_invocation_id", None)
+            note, pending_keys = puzzle_rewards.turn_note(event_origin, reward_note_turn)
+            if note:
+                event_origin = replace(event_origin, reward_note=note)
+                reward_note_keys = pending_keys
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+            raise
+        except Exception:  # noqa: BLE001 - the advisory is optional
+            pass
     ai_response_content = initial_candidate
     needs_generation = initial_candidate is None
     rejected_candidate = initial_candidate if correction_reason else None
@@ -13809,6 +13828,18 @@ def _review_dm_candidate_body(
                     detached_context=detached_context,
                     **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
                 )
+                if reward_note_keys:
+                    try:
+                        acknowledged = bool(puzzle_rewards.acknowledge_delivery(
+                            reward_note_keys, reward_note_turn, current=require_current))
+                    except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+                        raise
+                    except Exception:  # noqa: BLE001 - the advisory is optional
+                        acknowledged = False
+                    reward_note_keys = []
+                    if not acknowledged:
+                        # T067 has already returned. Omit the note from the rest of this review.
+                        event_origin = origin_without_reward_note
                 needs_generation = False
                 guardian_redraft_reason = None
                 normalization = None

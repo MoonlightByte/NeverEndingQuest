@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 
 from core.nql import experience, genesis, occupants
@@ -139,6 +139,7 @@ class Origin:
     eligible: tuple
     puzzles: tuple = ()
     puzzle_members: tuple = ()
+    reward_note: str = field(default="", compare=False)
 
     def context(self):
         context = {}
