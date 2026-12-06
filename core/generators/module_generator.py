@@ -809,6 +809,10 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
     return captured
 
 
+def _location_content_changed(before, after):
+    return any(before.get(key) != after.get(key) for key in ("description", "dmInstructions"))
+
+
 def _location_declaration_rows(sidecar, areas, *, prior=None):
     """Yield only packets that still address the same accepted location."""
     if not isinstance(sidecar, dict):
@@ -830,9 +834,8 @@ def _location_declaration_rows(sidecar, areas, *, prior=None):
             location = locations[index]
             if prior is not None:
                 before = prior.get(area_id) or []
-                if (index >= len(before)
-                        or any(location.get(key) != before[index].get(key)
-                               for key in ("locationId", "description", "dmInstructions"))):
+                if (index >= len(before) or before[index].get("locationId") != row.get("locationId")
+                        or _location_content_changed(before[index], location)):
                     _declaration_warning(area_id, f"{row.get('id')!r}: location content was repaired")
                     continue
             reward = packet.get("reward")
@@ -862,7 +865,7 @@ def retain_location_declarations(sidecar, areas, *, prior=None):
     return result
 
 
-def publish_location_declarations(path, module, declaration, sidecar, normalization):
+def publish_location_declarations(path, module, declaration, sidecar, normalization, *, prior=None):
     """Resolve generated rows against the final version of the authored world."""
     from core.validation.module_hazards import validate_entries, validate_puzzle_rewards
     from utils.roster_conversion import Game, seeds
@@ -905,6 +908,12 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
             if index >= len(locations) or locations[index]["locationId"] != loc_id:
                 _declaration_warning(area_id, f"{row['id']!r}: publication location did not resolve")
                 continue
+            if prior is not None:
+                originals = (prior.get(area_id) or {}).get("locations") or []
+                if (index >= len(originals) or originals[index]["locationId"] != row["locationId"]
+                        or _location_content_changed(originals[index], locations[index])):
+                    _declaration_warning(area_id, f"{row['id']!r}: location content was repaired")
+                    continue
             row["locationId"] = loc_id
             reward = packet.get("reward")
             if reward is not None:

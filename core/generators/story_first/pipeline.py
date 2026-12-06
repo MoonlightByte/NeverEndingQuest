@@ -309,6 +309,8 @@ def _place_creature_guidance(
     location_schema: Mapping[str, Any],
     locationfile_schema: Mapping[str, Any],
 ) -> AcceptedAreas:
+    from core.generators.module_generator import retain_location_declarations
+
     guidance = {
         name.casefold(): (name, text) for name, text in creatures.guidance.items()
     }
@@ -330,7 +332,9 @@ def _place_creature_guidance(
             )
     accepted = AcceptedAreas(
         areas=tuple(result), evidence=areas.evidence, metrics=areas.metrics,
-        location_declarations=areas.location_declarations,
+        location_declarations=retain_location_declarations(
+            _json_value(areas.location_declarations), result, prior=areas.areas,
+        ),
     )
     _schema_validate_areas(accepted, location_schema, locationfile_schema)
     _non_allowed_location_fields_equal(areas, accepted, {"dmInstructions"})
@@ -950,10 +954,9 @@ class StoryFirstPipeline:
             restore_hardened,
         )
 
-        # Hardening has a guidance-only contract with frozen roster and
-        # location identities. Keep the declarations with those identities.
         hardened = replace(hardened, location_declarations=retain_location_declarations(
             _json_value(repaired.location_declarations), _json_value(hardened.areas),
+            prior=repaired.areas,
         ))
 
         def serialize_creatures(value):

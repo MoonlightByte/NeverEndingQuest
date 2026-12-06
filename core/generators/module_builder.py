@@ -891,6 +891,7 @@ class ModuleBuilder:
         publish_location_declarations(
             self.config.output_directory, self.config.module_name, declaration,
             self._location_declarations, self._location_declaration_normalization,
+            prior=self.locations_data,
         )
 
     def emit_module_declaration(self) -> bool:

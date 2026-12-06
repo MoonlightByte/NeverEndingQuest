@@ -3428,7 +3428,10 @@ Create atmospheric travel narration that leads into this adventure."""
                 value = safe_json_load(path)
                 if value is None:
                     raise ValueError(f"Could not read JSON during ID rewrite: {path}")
-                updated = self._recursively_update_ids_in_json(value, id_mapping)
+                updated = self._recursively_update_ids_in_json(
+                    value, id_mapping,
+                    declaration=(root == os.fspath(module_path) and filename == "module_declaration.json"),
+                )
                 if updated != value and safe_write_json(path, updated) is not True:
                     raise OSError(f"Could not persist ID rewrite: {path}")
 
@@ -3860,7 +3863,9 @@ Create atmospheric travel narration that leads into this adventure."""
 
         return conflicts_resolved
     
-    def _recursively_update_ids_in_json(self, data: Any, id_mapping: Dict[str, str], exclude_keys: List[str] = None) -> Any:
+    def _recursively_update_ids_in_json(
+        self, data: Any, id_mapping: Dict[str, str], exclude_keys: List[str] = None, *, declaration: bool = False,
+    ) -> Any:
         """
         Safely traverse JSON and apply exact ID mappings to object keys and
         string values while skipping values beneath ``exclude_keys``.
@@ -3882,6 +3887,13 @@ Create atmospheric travel narration that leads into this adventure."""
                     )
                 if key in exclude_keys:
                     new_dict[new_key] = value  # Keep original value without recursion
+                elif declaration and key in ("hazards", "puzzles") and isinstance(value, list):
+                    # Only locationId is a location reference in these rows.
+                    new_dict[new_key] = [
+                        dict(row, locationId=id_mapping.get(row["locationId"], row["locationId"]))
+                        if isinstance(row, dict) and isinstance(row.get("locationId"), str) else row
+                        for row in value
+                    ]
                 else:
                     new_dict[new_key] = self._recursively_update_ids_in_json(
                         value, id_mapping, exclude_keys
@@ -3962,7 +3974,10 @@ Create atmospheric travel narration that leads into this adventure."""
                         continue
 
                     # Apply the recursive update (id_mapping only contains current module IDs, so external links are safe)
-                    updated_data = self._recursively_update_ids_in_json(data, id_mapping)
+                    updated_data = self._recursively_update_ids_in_json(
+                        data, id_mapping,
+                        declaration=(root == os.fspath(module_path) and filename == "module_declaration.json"),
+                    )
 
                     # Check if any changes were made before writing
                     if data != updated_data:
