@@ -7723,10 +7723,9 @@ def process_ai_response(
     if event_refusal:
         return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
     _, puzzle_dispatch = event_xp.puzzle_plan(actions, event_origin)
-    stand_down = event_xp.stand_down_targets(actions, event_origin, puzzle_dispatch)
     puzzle_positions = {index for index, _ in puzzle_dispatch.values()}
-    deferred_puzzle_actions = {min(puzzle, terminal) for puzzle, terminal in puzzle_dispatch.values()
-                               if terminal is not None}
+    deferred_puzzle_actions = {min(puzzle, occupant) for puzzle, occupant in puzzle_dispatch.values()
+                               if occupant is not None}
 
     def playable(i, action):
         return not event_xp.is_puzzle(action) or i in puzzle_positions
@@ -7734,7 +7733,7 @@ def process_ai_response(
     settlement_indexes = puzzle_dispatch.keys() | {
         i for i, action in enumerate(actions)
         if i not in deferred_puzzle_actions and not event_xp.is_puzzle(action)
-        and event_xp.is_settlement(action, event_origin, stand_down)
+        and event_xp.is_settlement(action, event_origin)
     }
     has_settlement = bool(settlement_indexes)
     first_action = actions[0] if actions and isinstance(actions[0], dict) else {}
