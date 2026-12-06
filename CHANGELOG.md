@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - The Keep of Doom chapel amulet can be taken in the same action that opens its compartment without losing the turn (#2247).
+- Newly created adventures let a party try a puzzle again after a failed finishing roll (#2246).
+- The Keep of Doom ward circle can be tried again after a failed rite, and its finishing roll is easier (#2246).
+- A one-of-a-kind item a room lists can no longer be picked up twice after it changes hands (#2251).
+- A badly formed storyteller reply no longer stops a combat turn or the reply checking tool (#2250).
 - A badly formed storyteller reply no longer loses the turn while a reply is being published (#2248).
 - Newly created adventures can award experience for puzzles and let the game roll damage from hazards (#2239).
 - Solving a listed puzzle now awards experience to the party once (#2239).
