@@ -237,7 +237,7 @@ class BuildConnectionState:
         on a call without the reissue stops it only at the second such
         failure in the build, so one brief 503 keeps today's fallback.
         """
-        if not connection_class:
+        if not connection_class or _provisional_module_connection.get() is self:
             return
         with self.lock:
             if not self.armed or self.stopped_class is not None:
@@ -276,6 +276,7 @@ class ModuleBuildUsageContext:
 # a build adds MUST submit through it, or its calls escape the build's
 # connection stop (#1981 PR C).
 _module_build_context = ContextVar("module_build_usage_context", default=None)
+_provisional_module_connection = ContextVar("provisional_module_connection", default=None)
 
 
 def submit_in_build(executor, fn, *args):
@@ -291,6 +292,21 @@ def build_connection_state():
     context = _module_build_context.get()
     state = getattr(context, "connection", None)
     return state if state is not None and state.armed else None
+
+
+@contextmanager
+def provisional_module_request():
+    """Let an optional request charge usage without stopping the build on its failure.
+
+    Existing stops still apply. The ordinary request that replaces the optional
+    one retains normal connection-stop accounting.
+    """
+    token = _provisional_module_connection.set(build_connection_state())
+    try:
+        yield
+    finally:
+        _provisional_module_connection.reset(token)
+
 
 class OpenAIUsageTracker:
     """Tracks OpenAI's built-in usage statistics with enhanced telemetry"""
