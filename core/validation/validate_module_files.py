@@ -46,6 +46,7 @@ class ModuleValidator:
         self.declaration_mark_advisories = []
         self.declaration_hazard_advisories = ()
         self.declaration_puzzle_advisories = ()
+        self.module_item_advisories = ()
         
     def load_schemas(self, strict: bool = False):
         """Load all available schemas.
@@ -126,9 +127,11 @@ class ModuleValidator:
     def validate_module_files(self):
         """Report invalid optional declaration rows independently of the pass rate."""
         from core.validation.module_hazards import read_hazards, read_puzzles
+        from core.validation.module_items import module_item_advisories
 
         _, self.declaration_hazard_advisories = read_hazards(self.module_path)
         _, self.declaration_puzzle_advisories = read_puzzles(self.module_path)
+        self.module_item_advisories = module_item_advisories(self.module_path)
                 
     def validate_area_files(self):
         """Validate area/location files"""
@@ -1153,6 +1156,8 @@ class ModuleValidator:
             print(f"  Hazard declaration advisory: {advisory}")
         for advisory in self.declaration_puzzle_advisories:
             print(f"  Puzzle declaration advisory: {advisory}")
+        for code, reference in self.module_item_advisories:
+            print(f"  Module item advisory: {code}: {reference}")
         print(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         print("\n")
         
@@ -1346,6 +1351,8 @@ class ModuleValidator:
             "declarationHazardAdvisories": self.declaration_hazard_advisories,
             "declarationPuzzleAdvisories": self.declaration_puzzle_advisories,
         }
+        if self.module_item_advisories:
+            report["moduleItemAdvisories"] = self.module_item_advisories
         
         with open(output_file, 'w') as f:
             json.dump(report, f, indent=2)

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The module creator can publish typed item packs and typed loot rows when a build supplies them (#2247).
 - The storyteller is reminded to record a puzzle as solved when the party takes its reward (#2247).
 - The Keep of Doom chapel amulet can be taken in the same action that opens its compartment without losing the turn (#2247).
 - Newly created adventures let a party try a puzzle again after a failed finishing roll (#2246).

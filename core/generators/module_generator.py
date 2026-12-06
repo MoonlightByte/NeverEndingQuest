@@ -814,7 +814,74 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                 captured.append(packet)
             else:
                 _declaration_warning(area_id, f"{defect}: {diagnostics[0]}")
+    try:
+        batch = _capture_typed_loot(indexed, declarations, replaced)
+        if batch is not None:
+            captured.append(batch)
+    except Exception as exc:
+        _reject_typed_loot(area_id, exc, "typed_loot_capture_failed")
     return captured
+
+
+def _loot_advisory(scope, code, reference):
+    _declaration_warning(scope, f"typed loot {code}: {reference}")
+
+
+def _reject_typed_loot(area_id, exc, default):
+    issue = exc.args if type(exc) is ValueError and len(exc.args) == 2 else (default, type(exc).__name__)
+    _loot_advisory(area_id, *issue)
+
+
+def _loot_slot(location, slot):
+    table = location.get("lootTable")
+    return (isinstance(table, list) and type(slot) is int and 0 <= slot < len(table)
+            and isinstance(table[slot], str) and bool(table[slot].strip()))
+
+
+def _capture_typed_loot(indexed, declarations, replaced):
+    from core.generators.location_generator import _location_stub_ids
+    from core.validation.module_items import flat_item_definition, loot_row_issue, valid_item_key
+
+    definitions = declarations.get("itemDefinitions", [])
+    placements = declarations.get("lootPlacements", [])
+    if not isinstance(definitions, list) or not all(map(flat_item_definition, definitions)):
+        raise ValueError("invalid_item_definition", "itemDefinitions")
+    if not isinstance(placements, list):
+        raise ValueError("invalid_placement_list", "lootPlacements")
+    if not definitions and not placements:
+        return None
+    definition_keys = [row.get("itemKey") for row in definitions]
+    if not all(map(valid_item_key, definition_keys)):
+        raise ValueError("invalid_item_definition", "itemDefinitions")
+    defined = set(definition_keys)
+    if len(defined) != len(definition_keys):
+        raise ValueError("duplicate_item_key", "itemDefinitions")
+    packets, slots, room_keys = [], set(), {}
+    for row in placements:
+        if not isinstance(row, dict) or set(row) != {"locationId", "itemKey", "quantity", "lootTableIndex"}:
+            raise ValueError("invalid_placement", "lootPlacements")
+        try:
+            loc_id, = _location_stub_ids([row])
+        except ValueError as exc:
+            raise ValueError("invalid_location_id", "lootPlacements") from exc
+        if loc_id not in indexed or loc_id in replaced:
+            raise ValueError("stale_location", loc_id)
+        index, location = indexed[loc_id]
+        slot = row["lootTableIndex"]
+        if not _loot_slot(location, slot):
+            raise ValueError("invalid_fallback_slot", loc_id)
+        item = {"itemKey": row["itemKey"], "quantity": row["quantity"]}
+        counts = room_keys.setdefault(loc_id, Counter())
+        issue = loot_row_issue(item, defined, counts)
+        if issue or counts[item["itemKey"]]:
+            raise ValueError(issue or "duplicate_loot_key", loc_id)
+        if (loc_id, slot) in slots:
+            raise ValueError("duplicate_fallback_slot", loc_id)
+        slots.add((loc_id, slot))
+        counts[item["itemKey"]] += 1
+        packets.append({"row": dict(row), "locationIndex": index,
+                        "fallback": location["lootTable"][slot], "authoredText": _location_text(location)})
+    return {"kind": "typedLoot", "definitions": [dict(row) for row in definitions], "placements": packets}
 
 
 def _contains_whitespace_delimited_text(original, final):
@@ -839,6 +906,18 @@ def _location_text_survives(authored, final):
     )
 
 
+def _loot_slot_survives(packet, location):
+    slot = packet["row"].get("lootTableIndex")
+    authored = packet.get("authoredText")
+    return (_loot_slot(location, slot) and location["lootTable"][slot] == packet["fallback"]
+            and isinstance(authored, dict) and all(
+                isinstance(authored.get(key), str) and (
+                    authored[key] == location.get(key)
+                    or _contains_whitespace_delimited_text(authored[key], location.get(key))
+                ) for key in _LOCATION_TEXT_FIELDS
+            ))
+
+
 def _location_declaration_rows(sidecar, areas):
     """Yield only packets that still address the same accepted location."""
     if not isinstance(sidecar, dict):
@@ -850,6 +929,16 @@ def _location_declaration_rows(sidecar, areas):
             continue
         locations = areas.get(area_id) or []
         for packet in packets:
+            if isinstance(packet, dict) and packet.get("kind") == "typedLoot":
+                try:
+                    if any(not _loot_room_matches(row, locations, row["row"]["locationId"])
+                           for row in packet["placements"]):
+                        raise ValueError("stale_fallback", area_id)
+                except Exception as exc:
+                    _reject_typed_loot(area_id, exc, "typed_loot_capture_failed")
+                else:
+                    yield area_id, packet
+                continue
             row = packet.get("row") if isinstance(packet, dict) else None
             index = packet.get("locationIndex") if isinstance(packet, dict) else None
             if (not isinstance(row, dict) or packet.get("kind") not in ("hazards", "puzzles")
@@ -921,6 +1010,8 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
     dual_rewards = {}
     for area_id, packets in sidecar.items():
         for packet in packets:
+            if packet["kind"] not in rows:
+                continue
             row = dict(packet["row"])
             final_area, loc_id = area_id, row["locationId"]
             for remap in normalization:
@@ -978,6 +1069,161 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
             entries = reconciled
         if entries:
             declaration[kind] = list(entries)
+    _publish_typed_loot(path, module, sidecar, normalization)
+
+
+def _loot_room_matches(packet, rooms, loc_id):
+    from core.generators.location_generator import _location_stub_ids
+
+    try:
+        _location_stub_ids([{"locationId": loc_id}])
+    except ValueError:
+        return False
+    index = packet["locationIndex"]
+    return (0 <= index < len(rooms) and rooms[index].get("locationId") == loc_id
+            and _loot_slot_survives(packet, rooms[index]))
+
+
+def _typed_loot_changes(master, data, area_id, placements, normalization):
+    live = master.with_name(master.name[:-len("_BU.json")] + ".json")
+    changes = {master: copy.deepcopy(data)}
+    try:
+        changes[live] = json.loads(live.read_bytes())
+    except FileNotFoundError:
+        pass
+    grouped = {}
+    for packet in placements:
+        row = packet["row"]
+        loc_id = row["locationId"]
+        for remap in normalization:
+            loc_id = remap.get(loc_id, loc_id)
+        for document in changes.values():
+            if (document["areaId"] != area_id
+                    or not _loot_room_matches(packet, document["locations"], loc_id)):
+                raise ValueError("stale_fallback", loc_id)
+            room = document["locations"][packet["locationIndex"]]
+            if room.get("lootItems"):
+                raise ValueError("existing_typed_loot", loc_id)
+        grouped.setdefault(packet["locationIndex"], []).append(row)
+    used = set()
+    for index, rows in grouped.items():
+        slots = {row["lootTableIndex"] for row in rows}
+        items = [{"itemKey": row["itemKey"], "quantity": row["quantity"]} for row in rows]
+        used.update(item["itemKey"] for item in items)
+        for document in changes.values():
+            room = document["locations"][index]
+            room["lootItems"] = items
+            # The model's index selects the prose line, even if it names the wrong one.
+            # Checking that the text describes the item would require interpreting prose.
+            room["lootTable"] = [entry for slot, entry in enumerate(room["lootTable"]) if slot not in slots]
+    return changes, used
+
+
+def _write_typed_loot(changes, pack_path, pack):
+    """Apply the optional slice in a private build candidate, or restore its bytes."""
+    from tempfile import TemporaryDirectory
+
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    with TemporaryDirectory(dir=pack_path.parent, prefix=".typed-loot-") as directory:
+        staging = Path(directory)
+        staged = []
+        for index, (target, document) in enumerate((*changes.items(), (pack_path, pack))):
+            before, after = staging / f"{index}.old", staging / f"{index}.new"
+            if target != pack_path:
+                before.write_bytes(target.read_bytes())
+            with after.open("x", encoding="utf-8", newline="\n") as stream:
+                json.dump(document, stream, indent=2, ensure_ascii=True)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            staged.append((target, before, after))
+        applied = []
+        try:
+            for target, before, after in staged:
+                os.replace(after, target)
+                applied.append((target, before))
+        except Exception:
+            for target, before in reversed(applied):
+                try:
+                    os.replace(before, target)
+                except Exception as exc:
+                    # An unavailable filesystem cannot safely promote this candidate.
+                    raise ReadOnlySaveStop(target) from exc
+            raise
+
+
+def _publish_typed_loot(path, module, sidecar, normalization):
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    try:
+        _stage_typed_loot(path, module, sidecar, normalization)
+    except ReadOnlySaveStop:
+        # A failed filesystem rollback must prevent promotion of a partial candidate.
+        raise
+    except OSError as exc:
+        _loot_advisory(module, "typed_loot_write_failed", type(exc).__name__)
+    except Exception as exc:
+        _loot_advisory(module, "invalid_typed_loot_data", type(exc).__name__)
+
+
+def _stage_typed_loot(path, module, sidecar, normalization):
+    from hashlib import sha256
+
+    from core.validation.module_items import PACK_FILE, accepted_items, item_keys, pack_namespaces
+
+    batches = [(area_id, packet) for area_id, packets in sidecar.items()
+               for packet in packets if packet["kind"] == "typedLoot"]
+    pack_path = path / PACK_FILE
+    if not batches or pack_path.exists():
+        return
+    namespace = "creator_" + sha256(module.casefold().encode("utf-8")).hexdigest()[:24]
+    pack = {"format": "neq-module-items", "version": 1, "namespace": namespace, "items": []}
+    if namespace in pack_namespaces(Path("modules"), except_directory=path):
+        for area_id, _ in batches:
+            _loot_advisory(area_id, "namespace_collision", namespace)
+        return
+    masters = {}
+    for master in sorted((path / "areas").glob("*_BU.json")):
+        data = json.loads(master.read_bytes())
+        masters[data["areaId"]] = (master, data)
+    accepted = []
+    for area_id, batch in batches:
+        try:
+            final_area = area_id
+            for remap in normalization:
+                final_area = remap.get(final_area, final_area)
+            if final_area not in masters:
+                raise ValueError("unknown_final_location", final_area)
+            definitions = batch["definitions"]
+            _, issues = accepted_items(dict(pack, items=definitions), pack_path)
+            if issues:
+                raise ValueError(*issues[0])
+            files, used = {}, set()
+            if batch["placements"]:
+                master, data = masters[final_area]
+                files, used = _typed_loot_changes(master, data, final_area, batch["placements"], normalization)
+            accepted.append((area_id, definitions, files, used))
+        except Exception as exc:
+            _reject_typed_loot(area_id, exc, "invalid_typed_loot_data")
+
+    file_counts = Counter(file for _, _, files, _ in accepted for file in files)
+    overlap = {area_id for area_id, _, files, _ in accepted if any(file_counts[file] > 1 for file in files)}
+    key_counts = item_keys(row for area_id, definitions, _, _ in accepted if area_id not in overlap
+                           for row in definitions)
+    changes = {}
+    for area_id, definitions, files, used in accepted:
+        if area_id in overlap:
+            _loot_advisory(area_id, "duplicate_loot_area", area_id)
+            continue
+        duplicate = next((row["itemKey"] for row in definitions if key_counts[row["itemKey"]] > 1), None)
+        if duplicate is not None:
+            _loot_advisory(area_id, "duplicate_item_key", duplicate)
+        else:
+            changes.update(files)
+            pack["items"].extend(row for row in definitions if row["itemKey"] in used)
+    if changes:
+        _write_typed_loot(changes, pack_path, pack)
 
 
 def _creator_roster(path):
