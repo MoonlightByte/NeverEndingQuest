@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Character creation asks for another review when the reviewer sends an unreadable, deeply nested response (#2281).
 - A companion's plain attack on an enemy defeated earlier in the same exchange no longer forces a new ruling (#1797).
 - The character-creation retry warning shows only the error category and HTTP status, never text from the provider (#2058).
 - Two headless launches no longer collide on a shared temporary file during static refresh (#1820).

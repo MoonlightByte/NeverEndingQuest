@@ -1879,7 +1879,10 @@ def _review_startup_response(conversation, proposal, committed_facts, *,
             raw = get_ai_response(review_messages, {"type": "json_object"},
                                   persist_response=False, live_scope=live_scope,
                                   startup_phase="startup_review", task_id="T124", on_cut="raise")
-            return parse_startup_review(raw, decision=proposal.get("decision"))
+            try:
+                return parse_startup_review(raw, decision=proposal.get("decision"))
+            except RecursionError as exc:
+                raise StartupContractError("Startup response must contain one JSON object", "no_json") from exc
         except ValueError as exc:
             invalid += 1
             if attempts is not None and invalid >= attempts:
