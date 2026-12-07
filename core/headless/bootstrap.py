@@ -24,6 +24,8 @@ before engine modules load, so engine imports happen inside functions.
 import os
 import re
 import shutil
+import stat
+import tempfile
 
 _STATIC_DIRS = ("schemas", "prompts", "data")
 
@@ -133,9 +135,37 @@ def _refresh_static_dir(src, dst, name):
             if os.path.isfile(target) and _same_bytes(source, target):
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            partial = target + ".refresh-tmp"
-            shutil.copy2(source, partial)
-            os.replace(partial, target)
+            fd, partial = tempfile.mkstemp(
+                prefix=".", suffix=".tmp", dir=os.path.dirname(target)
+            )
+            try:
+                try:
+                    if os.name == "posix":
+                        # An owner-write-masking umask can block copy2's reopen.
+                        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+                        if not mode & stat.S_IWUSR:
+                            os.fchmod(fd, mode | stat.S_IWUSR)
+                except BaseException:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass  # Preserve the staging error.
+                    raise
+                else:
+                    os.close(fd)
+                shutil.copy2(source, partial)
+                os.replace(partial, target)
+            except BaseException:
+                try:
+                    try:
+                        os.unlink(partial)
+                    except PermissionError:
+                        # copy2 can carry the source's read-only bit to the temp.
+                        os.chmod(partial, stat.S_IWRITE)
+                        os.unlink(partial)
+                except Exception:
+                    pass  # Preserve the error that aborted the refresh.
+                raise
             refreshed.append(rel_path)
     return refreshed
 
