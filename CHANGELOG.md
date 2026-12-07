@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The DM reply check now asks for a corrected list when a fight setup gives people or monsters as a number or a boolean (#1988).
 - The top-down module creator no longer mistakes a deliberate stop for a build failure (#2245).
 - One effect with an invalid expiry no longer stops other effects from ending (#2174).
 - An enemy's ranged attack now has disadvantage against a prone target (#1898).
