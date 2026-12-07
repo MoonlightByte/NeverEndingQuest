@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Later swings of a Multiattack account for conditions applied by earlier swings (#1893).
 - The top-down module creator keeps a room's DM instructions when it repairs or hardens the room (#2245).
 - Finished fights show seated sleepers awake when the fight ends their sleep (#1958).
 - The DM reply check now asks for a corrected list when a fight setup gives people or monsters as a number or a boolean (#1988).
