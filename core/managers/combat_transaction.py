@@ -34,7 +34,13 @@ from core.combat import (
     resolution_from_event,
 )
 from core.combat.resolver import settle_effect_zero_status
-from core.combat.sleeper import is_wake_effect, restore_woken_after
+from core.combat.sleeper import (
+    effect_states_unconscious,
+    is_wake_effect,
+    restore_woken_after,
+    states_unconscious,
+    wake_effect_id,
+)
 from core.effects.lifecycle import apply_effect_ops, enter_combat_effect, exit_combat_effect
 from core.effects.effective import effective_sheet
 from core.managers import fight_effect_release as release
@@ -1831,17 +1837,30 @@ def enter_effect_clock(
         _write_object(encounter_path, encounter, "combat effect-clock receipt")
 
 
-def _project_released_holder(encounter, entry, sheet):
-    """Use the proven seat and final sheet, including after an interrupted write."""
+def _project_effect_exit_holder(row, sheet):
+    """Use the final sheet to refresh its proven encounter row."""
     from core.combat.sleeper import held_effect_holds
 
-    row = combatant_by_id(encounter, entry["combatantId"])
     row["conditions"] = deepcopy(sheet.get("condition_affected") or [])
     if "condition" in row:
         row["condition"] = sheet.get("condition", "none")
     row["effectIncapacitated"] = any(held_effect_holds(e, sheet) for e in sheet.get("temporaryEffects") or [])
     if not left_by_resolution(row) and normalize_status(row.get("status")) != "dead":
         row["status"] = sheet.get("status", row.get("status"))
+
+
+def _seated_sleeper_row(encounter, name, sheet):
+    wake_ids = {
+        effect["effectId"] for effect in sheet.get("temporaryEffects") or []
+        if is_wake_effect(effect) and effect["sourceEncounterId"] == encounter.get("encounterId")
+    }
+    if not wake_ids:
+        return None
+    return next((
+        row for row in encounter.get("creatures") or []
+        if isinstance(row, dict) and row.get("type") in ("player", "npc")
+        and row.get("name") == name and wake_effect_id(row.get("combatantId")) in wake_ids
+    ), None)
 
 
 def _stage_effect_exit(encounter_path, encounter, character_paths, now_scalar, hostile_ids):
@@ -1926,6 +1945,7 @@ def exit_effect_clock(
             character = known.get(name)
             if character is None:
                 character = _load_object(path, "character %s" % name)
+            sleeper_row = _seated_sleeper_row(encounter, name, character)
             # An effect that ended in combat (no rounds left, or an encounter
             # effect) leaves through the lifecycle operation so its onRemove
             # change applies and the engine takes its numbers off the sheet.
@@ -1954,7 +1974,8 @@ def exit_effect_clock(
                     if any(updated.get(k) != character.get(k) for k in ("hitPoints", "maxHitPoints")):
                         raise CombatTransactionError("Extra effect release would alter hit points")
                     character = updated
-                _project_released_holder(encounter, plan[0], character)
+                row = combatant_by_id(encounter, plan[0]["combatantId"])
+                _project_effect_exit_holder(row, character)
             surviving = []
             for effect in character.get("temporaryEffects", []) or []:
                 converted = (
@@ -1965,6 +1986,15 @@ def exit_effect_clock(
                 if converted is not None:
                     surviving.append(converted)
             character["temporaryEffects"] = surviving
+            hp = character.get("hitPoints")
+            if (sleeper_row is not None and type(hp) is int and hp > 0
+                    and normalize_status(character.get("status")) == "alive"
+                    and not states_unconscious(character)
+                    and not effect_states_unconscious(character)):
+                _project_effect_exit_holder(sleeper_row, character)
+                # Save the row while the wake effect still proves the seat on disk.
+                # A retry can repeat this projection until the sheet is written.
+                _write_object(encounter_path, encounter, "sleeper condition projection")
             _write_object(path, character, "world effect clock for %s" % name)
             _project_character_effect_stats(encounter, name, character)
         state["effectsClockExited"] = True

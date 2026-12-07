@@ -499,19 +499,14 @@ def validate_typed_encounter_actions(response, party_tracker=None, down_companio
             f"createEncounter action {index} parameters",
         ))
         expected_keys = ["player:0"]
-        expected_keys.extend(
-            f"npc:{position}"
-            for position, _ in enumerate(parameters.get("npcs", []))
-        )
-        expected_keys.extend(
-            f"monster:{position}"
-            for position, _ in enumerate(parameters.get("monsters", []))
-        )
+        for kind, roster in (("npc", parameters["npcs"]), ("monster", parameters["monsters"])):
+            if isinstance(roster, list):
+                expected_keys.extend(f"{kind}:{position}" for position in range(len(roster)))
         try:
-            validate_scene_proposal_shape(
-                parameters,
-                companion_participant_keys(parameters, party_tracker, roster_changes),
-            )
+            companion_keys = frozenset()
+            if isinstance(parameters["npcs"], list):
+                companion_keys = companion_participant_keys(parameters, party_tracker, roster_changes)
+            validate_scene_proposal_shape(parameters, companion_keys)
         except SceneReconciliationError as exc:
             keys = ", ".join(expected_keys)
             gaps = _listed_key_gaps(parameters)

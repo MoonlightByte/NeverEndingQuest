@@ -491,15 +491,95 @@ def migrate_initial_encounters_to_dm_guidance(
     return migrated, moved_count
 
 
-def preserve_potential_scene_guidance(base: str, repaired: str) -> str:
-    """Keep accepted hypothetical-scene prose exact across focused repair."""
+def merge_room_instructions(previous: str, reply: str) -> str:
+    """Preserve both instruction blocks and converge when a reply is reapplied."""
+    from core.generators.module_generator import _contains_whitespace_delimited_text
+
+    if not reply.strip():
+        return previous
+    if not previous or (
+        previous in reply and _contains_whitespace_delimited_text(previous, reply)
+    ):
+        return reply
+    if reply in previous and _contains_whitespace_delimited_text(reply, previous):
+        return previous
+    return previous + "\n\n" + reply
+
+
+def preserve_potential_scene_guidance(
+    base: str,
+    repaired: str,
+    generated: str,
+    *,
+    authored: str | None = None,
+    scaling: bool = False,
+) -> str:
+    """Merge guidance once, taking the scene boundary from stored text only."""
     marker = "POTENTIAL SCENE GUIDANCE (not completed history):"
-    if marker not in base:
-        return repaired
-    return repaired.split(marker, 1)[0].rstrip() + "\n\n" + base[base.index(marker) :]
+    body, separator, tail = base.partition(marker)
+    reply_body = repaired.rstrip()
+    rendered = reply_body + generated
+    if not separator:
+        # Main keeps the whole rendered reply when there is no stored tail.
+        contribution = add_level_scaling_precedence(rendered) if scaling else rendered
+        if base and not reply_body:
+            contribution = contribution.removeprefix("\n\n")
+        return merge_room_instructions(base, contribution)
+
+    # Migration can trim whitespace inside an authored tail. Restore pins
+    # those bytes, so keep the legacy result when the original cannot fit.
+    legacy_body = rendered.partition(marker)[0].rstrip()
+    legacy = legacy_body + "\n\n" + marker + tail
+    if scaling:
+        legacy = add_level_scaling_precedence(legacy)
+    if (authored is None and base == legacy) or (
+        authored is not None and marker in authored and authored not in base
+    ):
+        return legacy
+
+    revised, echo, echoed_tail = repaired.partition(marker)
+    if echo:
+        repaired = revised.rstrip()
+        # An exact echo of the stored tail may be followed by a separate note.
+        # With a stored tail, cut an untrusted echo at its first heading as before.
+        suffix = echoed_tail.removeprefix(tail)
+        if echoed_tail.startswith(tail) and (
+            not suffix or suffix[0].isspace()
+        ):
+            repaired = merge_room_instructions(
+                repaired, suffix.partition(marker)[0].removeprefix("\n\n")
+            )
+        else:
+            generated = ""
+    # A heading in a guard or level row cannot start another scene tail.
+    generated, cutoff, _ = generated.partition(marker)
+    if cutoff:
+        generated = generated.rstrip()
+
+    if authored is None or marker in authored:
+        # With a heading inside authored text, insert before the whole stored
+        # block. Inserting at its heading would split the authored instructions.
+        additions = ""
+        for contribution in (repaired, generated.removeprefix("\n\n")):
+            if merge_room_instructions(base, contribution) != base:
+                additions = merge_room_instructions(additions, contribution)
+        prefix = additions + "\n\n" if additions else ""
+        guidance = prefix + base
+        return add_level_scaling_precedence(guidance, boundary=len(prefix)) if scaling else guidance
+
+    body = body.removesuffix("\n\n")
+    if body == authored.rstrip():
+        body = authored
+    guidance = merge_room_instructions(body, repaired)
+    if guidance:
+        guidance = merge_room_instructions(guidance, generated.removeprefix("\n\n"))
+    else:
+        guidance = generated
+    guidance += "\n\n" + marker + tail
+    return add_level_scaling_precedence(guidance) if scaling else guidance
 
 
-def add_level_scaling_precedence(guidance: str) -> str:
+def add_level_scaling_precedence(guidance: str, *, boundary: int | None = None) -> str:
     """Make computed level caps authoritative over preserved prose quantities."""
     marker = "POTENTIAL SCENE GUIDANCE (not completed history):"
     rule = (
@@ -508,7 +588,9 @@ def add_level_scaling_precedence(guidance: str) -> str:
     )
     if marker not in guidance or rule in guidance:
         return guidance
-    return guidance.replace(marker, rule + "\n\n" + marker, 1)
+    if boundary is None:
+        boundary = guidance.index(marker)
+    return guidance[:boundary] + rule + "\n\n" + guidance[boundary:]
 
 
 def safe_filename(value: str) -> str:
