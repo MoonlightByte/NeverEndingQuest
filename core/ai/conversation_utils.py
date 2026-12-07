@@ -471,6 +471,7 @@ def _build_canonical_companion_context_message(
     path_manager,
     json_loader,
     prepared_recall_by_npc=None,
+    retry_matching_fallback=True,
 ):
     from core.npc.voice_context import build_ooc_packets_for_turn
 
@@ -492,6 +493,7 @@ def _build_canonical_companion_context_message(
         path_manager=path_manager,
         json_loader=json_loader,
         relationship_store=relationship_store,
+        retry_matching_fallback=retry_matching_fallback,
     )
     episode_store = None
     try:
@@ -545,6 +547,7 @@ def build_companion_memory_message(
     path_manager=None,
     json_loader=safe_json_load,
     prepared_recall_by_npc=None,
+    retry_matching_fallback=True,
 ):
     """Select active context from the sole canonical relationship store."""
     try:
@@ -567,6 +570,7 @@ def build_companion_memory_message(
             path_manager=manager,
             json_loader=json_loader,
             prepared_recall_by_npc=prepared_recall_by_npc,
+            retry_matching_fallback=retry_matching_fallback,
         )
     except Exception as exc:
         warning(
@@ -598,6 +602,7 @@ def update_conversation_history(
     module_data,
     *,
     prepared_recall_by_npc=None,
+    retry_matching_fallback=True,
 ):
     # Read the actual system prompt to get the proper identifier
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "prompts", "system_prompt.txt"), "r", encoding="utf-8") as file:
@@ -703,6 +708,7 @@ def update_conversation_history(
             party_tracker_data,
             conversation_history,
             prepared_recall_by_npc=prepared_recall_by_npc,
+            retry_matching_fallback=retry_matching_fallback,
         )
         if memory_message is not None:
             new_history.append(memory_message)

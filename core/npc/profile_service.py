@@ -278,7 +278,9 @@ class NpcProfileService:
         source: Mapping[str, Any],
         *,
         source_canonical_override: str = "",
-    ) -> ProfileSeedResult:
+        cache_only: bool = False,
+    ) -> Optional[ProfileSeedResult]:
+        """Return a model profile, or None on a cache-only miss."""
         if not isinstance(source, Mapping):
             raise ProfileContractError("profile source must be an object")
         required = {"npcId", "npcName", "sheet", "lifecycle"}
@@ -299,6 +301,8 @@ class NpcProfileService:
                 model=cached.model,
                 cached=True,
             )
+        if cache_only:
+            return None
         provider = model_config.get_provider()
         last_error: Optional[BaseException] = None
         retry_reason = ""
@@ -357,6 +361,7 @@ def seed_profile_best_effort(
     sheet: Mapping[str, Any],
     lifecycle: Optional[Mapping[str, Any]] = None,
     service: Optional[NpcProfileService] = None,
+    retry_matching_fallback: bool = True,
 ) -> Dict[str, Any]:
     """Persist fallback first; T107 failure can never undo recruitment."""
     lifecycle_value = dict(lifecycle) if isinstance(lifecycle, Mapping) else {}
@@ -428,9 +433,19 @@ def seed_profile_best_effort(
         )
         # Bind the compact request to the full authoritative source fingerprint
         # so mechanical sheet changes still invalidate a prior seed.
-        result = (service or _default_service()).seed(
-            source, source_canonical_override=source_fingerprint
-        )
+        profile_service = service or _default_service()
+        if (
+            not retry_matching_fallback
+            and source_matches
+            and existing.get("profileProvenance") == "fallback"
+        ):
+            result = profile_service.seed(
+                source, source_canonical_override=source_fingerprint, cache_only=True
+            )
+        else:
+            result = profile_service.seed(source, source_canonical_override=source_fingerprint)
+        if result is None:
+            return store.get_profile(npc_id) or persisted_fallback
         seeded = {
             "profileVersion": PROFILE_VERSION,
             "sourceCanonical": source_fingerprint,
@@ -455,8 +470,9 @@ def profile_for_packet_best_effort(
     npc_id: str,
     npc_name: str,
     sheet: Mapping[str, Any],
+    retry_matching_fallback: bool = True,
 ) -> Dict[str, Any]:
-    """Return a playable profile and retry a persisted fallback on this beat."""
+    """Return a playable profile, with retries for matching fallbacks by default."""
     snapshot = store.snapshot()
     lifecycle = snapshot.get("lifecycle", {}).get(npc_id, {})
     events = lifecycle.get("events", []) if isinstance(lifecycle, Mapping) else []
@@ -483,4 +499,5 @@ def profile_for_packet_best_effort(
         npc_name=npc_name,
         sheet=sheet,
         lifecycle=source,
+        retry_matching_fallback=retry_matching_fallback,
     )
