@@ -3437,8 +3437,8 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
     startedAt}) lets the web show the retry wait (#1271)."""
     from utils.capture.live_provider_call import _interruptible_wait
     from utils.provider_errors import (
-        PROVIDER_MAX_FAILURES, classify_provider_error, outage_line, provider_failure_policy,
-        provider_retry_delay,
+        PROVIDER_MAX_FAILURES, _provider_error_chain, _provider_error_status,
+        classify_provider_error, outage_line, provider_failure_policy, provider_retry_delay,
     )
 
     # #2090: the remembered line is for this failure only; every kind forgets it.
@@ -3464,8 +3464,16 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
         decision["player_message"] = line or decision["player_message"]
     elif classification["category"] == "reissue_limit" and envelope.get("connection_class") == "no_answer":
         decision["player_message"] = outage_line("no_answer", envelope.get("provider")) or decision["player_message"]
-    warning(f"Startup provider attempt {failures}/{PROVIDER_MAX_FAILURES} failed: {exc}",
-            category="startup")
+    # Reading diagnostic fields must not change the retry or pause.
+    try:
+        kind = classification["category"]
+        statuses = (_provider_error_status(error) for error in _provider_error_chain(exc))
+        status = next((value for value in statuses if type(value) is int and 100 <= value <= 599), None)
+    except Exception:
+        kind = "unknown"
+        status = None
+    warning(f"Startup provider attempt {failures}/{PROVIDER_MAX_FAILURES} failed: "
+            f"kind={kind} status={status}", category="startup")
     if failures >= PROVIDER_MAX_FAILURES or (
             decision["stop"] and classification["category"] != "bad_request"):
         _startup_provider_pause(decision["player_message"], scope)
