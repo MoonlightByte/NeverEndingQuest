@@ -56,7 +56,9 @@ from core.managers.combat_state import (
     join_as_hostile,
     incapacitated,
     is_combatant_targetable,
+    is_party_member,
     is_turn_eligible,
+    left_by_resolution,
     resolve_creature_controller,
     round_ends,
     stated_incapacitation,
@@ -112,7 +114,7 @@ def _intent_for_actor(intents, index, actor_id):
     return deepcopy(intent)
 
 
-def _recover_stale_known_target(original_encounter, current_encounter, actor, intent):
+def _recover_stale_known_target(original_encounter, current_encounter, characters, actor, intent):
     """Repair only a target invalidated by an earlier event in this batch.
 
     The provider made its whole ordered proposal from the original snapshot.
@@ -122,8 +124,6 @@ def _recover_stale_known_target(original_encounter, current_encounter, actor, in
     the conservative no-call fallback. Pre-existing bad targets and player
     actions still reject normally.
     """
-    if combat_provenance(original_encounter) == "typed":
-        return intent, None
     if (
         actor.get("type") == "player"
         or intent.get("mode", "known") != "known"
@@ -141,12 +141,34 @@ def _recover_stale_known_target(original_encounter, current_encounter, actor, in
     ):
         return intent, None
 
-    legal_targets = [
-        creature.get("combatantId")
-        for creature in current_encounter.get("creatures", [])
-        if is_combatant_targetable(creature)
-        and creature.get("faction") != actor.get("faction")
-    ]
+    if combat_provenance(original_encounter) == "typed":
+        # Keep #1379 in charge of flight and leave compound intents to correction.
+        original_hp = original_target.get("currentHitPoints")
+        if (
+            not is_party_member(actor)
+            or resolve_creature_controller(actor, original_encounter.get("combatState")) == "human"
+            or intent.get("requiresPlayerInput")
+            or intent.get("bonusAction") is not None
+            or intent.get("handOver") is not None
+            or type(original_hp) is not int
+            or original_hp <= 0
+            or not current_target
+            or left_by_resolution(current_target)
+            or type(current_target.get("currentHitPoints")) is not int
+            or current_target["currentHitPoints"] != 0
+        ):
+            return intent, None
+        original_intent = {**intent, "stateVersion": (original_encounter.get("combatState") or {}).get("revision")}
+        if not validate_intent(original_encounter, characters, original_intent, strict=True)[0]:
+            return intent, None
+        legal_targets = _living_opponent_ids(current_encounter, actor)
+    else:
+        legal_targets = [
+            creature.get("combatantId")
+            for creature in current_encounter.get("creatures", [])
+            if is_combatant_targetable(creature)
+            and creature.get("faction") != actor.get("faction")
+        ]
     normalization = {
         "kind": "staleBatchTargetFallback",
         "actorId": actor.get("combatantId"),
@@ -785,6 +807,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
         intent, stale_target_normalization = _recover_stale_known_target(
             encounter,
             next_encounter,
+            characters,
             actor,
             intent,
         )
