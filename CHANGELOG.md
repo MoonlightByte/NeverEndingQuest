@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A companion listed twice in the party or in a fight no longer stalls the turn (#2295).
 ## [1.2.18] - 2026-12-07
 
 - Character creation can continue when a saved menu reply carries malformed choice or pause details (#2284).
