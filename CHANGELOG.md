@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - A companion's plain attack on an enemy defeated earlier in the same exchange no longer forces a new ruling (#1797).
+- The character-creation retry warning shows only the error category and HTTP status, never text from the provider (#2058).
+- Two headless launches no longer collide on a shared temporary file during static refresh (#1820).
+- Attacking a party companion who is watching a fight no longer makes them join as a hostile (#1908).
+- Character creation asks for another reply when the guide sends an unreadable, deeply nested response (#2115).
+- Later swings of a Multiattack account for conditions applied by earlier swings (#1893).
 - The top-down module creator keeps a room's DM instructions when it repairs or hardens the room (#2245).
 - Finished fights show seated sleepers awake when the fight ends their sleep (#1958).
 - The DM reply check now asks for a corrected list when a fight setup gives people or monsters as a number or a boolean (#1988).

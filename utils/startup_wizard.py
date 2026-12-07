@@ -2273,7 +2273,7 @@ def _handback_words(request, scope, sent_by=None):
         if text[:1] in ("{", "["):
             try:  # the first value only: data after it does not defeat it
                 value = json.JSONDecoder().raw_decode(text)[0]
-            except ValueError:
+            except (ValueError, RecursionError):
                 value = None
             words = value.get("narration") if isinstance(value, dict) else None
             if isinstance(words, str) and words.strip():
@@ -2282,6 +2282,9 @@ def _handback_words(request, scope, sent_by=None):
             continue
         try:
             value = json.loads(extract_json_object(text) or text)
+        except RecursionError:
+            unusable += 1
+            continue
         except ValueError:
             value = {"narration": text}
         words = value.get("narration") if isinstance(value, dict) else None
@@ -2415,8 +2418,12 @@ def ai_character_interview(conversation, module):
                 stage = "parse"
                 settled = Settled(turn["not_read"])
                 try:
-                    authored_proposal = copy.deepcopy(parse_startup_response(
-                        raw, latest_user_index=current_index, scoped=scoped, settled=settled))
+                    try:
+                        authored_proposal = copy.deepcopy(parse_startup_response(
+                            raw, latest_user_index=current_index, scoped=scoped, settled=settled))
+                    except RecursionError as exc:
+                        raise StartupContractError(
+                            "Startup response must contain one JSON object", "no_json") from exc
                     stage = "scope"
                     scope_result = False
                     if scoped:
@@ -3430,8 +3437,8 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
     startedAt}) lets the web show the retry wait (#1271)."""
     from utils.capture.live_provider_call import _interruptible_wait
     from utils.provider_errors import (
-        PROVIDER_MAX_FAILURES, classify_provider_error, outage_line, provider_failure_policy,
-        provider_retry_delay,
+        PROVIDER_MAX_FAILURES, _provider_error_chain, _provider_error_status,
+        classify_provider_error, outage_line, provider_failure_policy, provider_retry_delay,
     )
 
     # #2090: the remembered line is for this failure only; every kind forgets it.
@@ -3457,8 +3464,16 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
         decision["player_message"] = line or decision["player_message"]
     elif classification["category"] == "reissue_limit" and envelope.get("connection_class") == "no_answer":
         decision["player_message"] = outage_line("no_answer", envelope.get("provider")) or decision["player_message"]
-    warning(f"Startup provider attempt {failures}/{PROVIDER_MAX_FAILURES} failed: {exc}",
-            category="startup")
+    # Reading diagnostic fields must not change the retry or pause.
+    try:
+        kind = classification["category"]
+        statuses = (_provider_error_status(error) for error in _provider_error_chain(exc))
+        status = next((value for value in statuses if type(value) is int and 100 <= value <= 599), None)
+    except Exception:
+        kind = "unknown"
+        status = None
+    warning(f"Startup provider attempt {failures}/{PROVIDER_MAX_FAILURES} failed: "
+            f"kind={kind} status={status}", category="startup")
     if failures >= PROVIDER_MAX_FAILURES or (
             decision["stop"] and classification["category"] != "bad_request"):
         _startup_provider_pause(decision["player_message"], scope)

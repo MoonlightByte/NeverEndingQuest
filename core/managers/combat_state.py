@@ -803,15 +803,32 @@ def bystanders_attacked(encounter, event):
     return result
 
 
-def join_as_hostile(encounter, combatant_id, by=None):
+def roster_companion_ids(tracker):
+    """Read the occupant IDs supplied by the typed party roster."""
+    roster = tracker.get("partyNPCs") if isinstance(tracker, dict) else None
+    if not isinstance(roster, list):
+        return frozenset()
+    ids = (entry.get("occupantId") for entry in roster if isinstance(entry, dict))
+    return frozenset(oid for oid in ids if isinstance(oid, str) and re.fullmatch(r"occ:[^/]+/[^/]+/[^/]+", oid))
+
+
+def roster_protects_join(creature, companion_ids):
+    """Protect only an NPC whose occupant ID matches the roster."""
+    if not creature or creature.get("type") != "npc":
+        return False
+    occupant_id = creature.get("occupantId")
+    return isinstance(occupant_id, str) and occupant_id in companion_ids
+
+
+def join_as_hostile(encounter, combatant_id, by=None, *, companion_ids=frozenset()):
     """#1415 (D-2026-10-24-BYSTANDER): an observer the player attacked joins
     the fight as a hostile participant. Its participant row becomes active and
     initiative-eligible, its faction hostile; it is inserted into the
     initiative order at its initiative and counted as having acted this
     round, so it first acts next round. The row keeps ``joinedHostile``
     ({by, round}): the fight's end reads it, the turn record does not last.
-    Idempotent: a creature already eligible is left as it is. Returns
-    whether anything changed."""
+    Idempotent: a creature already eligible is left as it is. Roster
+    companions stay out of the hostile side. Returns whether anything changed."""
     if combat_provenance(encounter) != "typed":
         return False
     creature = combatant_by_id(encounter, combatant_id)
@@ -826,6 +843,8 @@ def join_as_hostile(encounter, combatant_id, by=None):
         None,
     )
     if creature is None or row is None or row.get("initiativeEligible") is True:
+        return False
+    if roster_protects_join(creature, companion_ids):
         return False
     row["participation"] = "active"
     row["initiativeEligible"] = True
