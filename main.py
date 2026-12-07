@@ -12960,6 +12960,7 @@ def _main_game_loop(startup_authority, turn_authority):
             plot_data,
             module_data,
             prepared_recall_by_npc=prepared_recall_by_npc,
+            retry_matching_fallback=False,
         )
         debug(f"STATE_CHANGE: After AI response update_conversation_history - history has {len(conversation_history)} messages", category="conversation_management")
         conversation_history = update_character_data(conversation_history, party_tracker_data)

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Refreshing companion context after the storyteller replies no longer retries unchanged fallback profiles (#2295).
 - A companion listed twice in the party or in a fight no longer stalls the turn (#2295).
 ## [1.2.18] - 2026-12-07
 

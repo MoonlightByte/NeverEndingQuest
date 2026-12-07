@@ -944,6 +944,7 @@ def build_ooc_packet_for_turn(
     path_manager: Any,
     json_loader: Callable[[str], Optional[Dict[str, Any]]] = _load_json,
     relationship_store: Optional[RelationshipStore] = None,
+    retry_matching_fallback: bool = True,
     _selected_candidate: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compose one eligible packet; raw player text is never prose-gated."""
@@ -1050,6 +1051,7 @@ def build_ooc_packet_for_turn(
         npc_id=npc_id,
         npc_name=npc_name,
         sheet=selected_sheet,
+        retry_matching_fallback=retry_matching_fallback,
     )
     profile = _canonical_packet_profile(selected_sheet, stored_profile)
     structured_goals = (
@@ -1139,6 +1141,7 @@ def build_ooc_packets_for_turn(
     json_loader: Callable[[str], Optional[Dict[str, Any]]] = _load_json,
     relationship_store: Optional[RelationshipStore] = None,
     packet_invalid_handler: Optional[Callable[[str, str], None]] = None,
+    retry_matching_fallback: bool = True,
 ) -> tuple[Dict[str, Any], ...]:
     """Compose every eligible OOC packet, in roster order."""
     player_name = _canonical_player_display_name(
@@ -1166,6 +1169,7 @@ def build_ooc_packets_for_turn(
                 path_manager=path_manager,
                 json_loader=json_loader,
                 relationship_store=store,
+                retry_matching_fallback=retry_matching_fallback,
                 _selected_candidate=candidate,
             )
         except ThoughtContractError as exc:
