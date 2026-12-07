@@ -344,9 +344,8 @@ def sleeper_rows(encounter, participants, npc_sheets, place_occupants):
     return found
 
 
-def _effect_states_unconscious(sheet):
-    """Whether a live effect on the sheet states unconscious (it holds the
-    sheet itself; no stated-only sleep to seat)."""
+def effect_states_unconscious(sheet):
+    """Whether a live effect on the sheet states unconscious."""
     for effect in (sheet or {}).get("temporaryEffects") or []:
         if isinstance(effect, dict) and any(
             name.strip().casefold() == UNCONSCIOUS for name in _names(effect.get("conditions"))
@@ -381,7 +380,7 @@ def party_sleeper_rows(encounter, participants, sheets):
             continue
         if row.get("combatantId") not in eligible or row.get("effectIncapacitated") is True:
             continue
-        if not is_sleeper_sheet(sheet) or not states_unconscious(sheet) or _effect_states_unconscious(sheet):
+        if not is_sleeper_sheet(sheet) or not states_unconscious(sheet) or effect_states_unconscious(sheet):
             continue
         found.append((row, sheet))
     return found
