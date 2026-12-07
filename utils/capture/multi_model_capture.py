@@ -637,6 +637,36 @@ def is_build_stop(exc):
     )
 
 
+_MODULE_BUILD_LOCAL_LIMITS = {"turn_call_ceiling", "reissue_limit", "repeated_failure"}
+
+
+def is_module_build_stop(error):
+    """Recognize the creator's own stops before provider failure handling."""
+    from concurrent.futures import CancelledError
+
+    from core.ai.api_client import ProviderCallError
+    from core.ai.module_creation_contract import ModuleCreationCancelledError
+    from core.combat.invocation import InvocationSupersededError
+    from utils.capture.live_provider_call import (
+        LiveProviderCompletedError,
+        LiveProviderSuperseded,
+        LiveProviderUnavailable,
+    )
+    from utils.provider_errors import gateway_play_refusal
+
+    cause = error.original_error if isinstance(error, ProviderCallError) else error
+    return (
+        isinstance(cause, (CancelledError, ModuleCreationCancelledError,
+                           LiveProviderSuperseded, InvocationSupersededError))
+        or is_build_stop(cause)
+        or (isinstance(cause, (LiveProviderCompletedError, LiveProviderUnavailable))
+            and cause.envelope.get("error_class") in _MODULE_BUILD_LOCAL_LIMITS)
+        # The gateway allowance is an upstream HTTP contract. Raw Python
+        # control signals keep their existing handling at each call site.
+        or (isinstance(error, Exception) and gateway_play_refusal(error) is not None)
+    )
+
+
 _ACCOUNT_CLASSES = frozenset({"bad_key", "out_of_quota"})
 
 
