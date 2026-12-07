@@ -136,7 +136,7 @@ test('touch-enabled desktop opens and closes actual item inspection without game
     // Observe real outgoing Socket.IO events, including hydration, so this is
     // not a vacuous assertion against an unattached transport observer.
     expect(outboundEvents).toContain('request_player_data')
-    const readOnlyEvents = new Set(['request_player_data', 'request_location_data', 'request_party_data', 'request_initiative_data', 'request_plot_data', 'request_storage_data', 'request_ui_snapshot', 'request_map_data', 'request_npc_saves', 'request_npc_skills', 'request_npc_spells', 'request_npc_inventory', 'request_module_list', 'get_model_provider', 'get_local_endpoint', 'get_openai_key', 'get_gemini_key'])
+    const readOnlyEvents = new Set(['request_player_data', 'request_location_data', 'request_party_data', 'request_initiative_data', 'request_plot_data', 'request_storage_data', 'request_ui_snapshot', 'request_map_data', 'request_npc_saves', 'request_npc_skills', 'request_npc_spells', 'request_npc_inventory', 'request_module_list', 'get_companion_voices', 'get_model_provider', 'get_local_endpoint', 'get_openai_key', 'get_gemini_key'])
     expect(outboundEvents.filter(event => !readOnlyEvents.has(event))).toEqual([])
   } finally { await context.close() }
 })

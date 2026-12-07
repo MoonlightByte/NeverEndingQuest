@@ -1205,6 +1205,70 @@ def persist_provider(provider_name):
     _save_user_settings(settings)
 
 
+def _companion_voices_path():
+    return os.path.join(os.path.dirname(_USER_SETTINGS_FILE), "companion_voices.json")
+
+
+def get_companion_voices_enabled() -> bool:
+    """Only an explicit false opts out of companion voice work."""
+    try:
+        import stat
+
+        max_bytes = 4096
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        descriptor = os.open(_companion_voices_path(), flags)
+        try:
+            file_stat = os.fstat(descriptor)
+            if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size > max_bytes:
+                return True
+            raw = bytearray()
+            while len(raw) <= max_bytes:
+                chunk = os.read(descriptor, max_bytes + 1 - len(raw))
+                if not chunk:
+                    break
+                raw.extend(chunk)
+        finally:
+            os.close(descriptor)
+        if len(raw) > max_bytes:
+            return True
+        settings = json.loads(raw.decode("utf-8"))
+        return not isinstance(settings, dict) or settings.get("companion_voices_enabled") is not False
+    except (OSError, ValueError, RecursionError, MemoryError):
+        return True
+
+
+def persist_companion_voices_enabled(enabled: bool) -> None:
+    """Save the installation's companion voice preference."""
+    if not isinstance(enabled, bool):
+        raise ValueError("companion voice preference must be a bool")
+
+    from tempfile import NamedTemporaryFile
+
+    path = _companion_voices_path()
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=directory,
+            prefix="companion_voices.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary_path = handle.name
+            json.dump({"companion_voices_enabled": enabled}, handle)
+        os.replace(temporary_path, path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
+
+
 def load_persisted_provider():
     """Load provider from disk and apply it. Call at startup.
 
