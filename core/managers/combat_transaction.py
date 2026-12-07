@@ -34,7 +34,13 @@ from core.combat import (
     resolution_from_event,
 )
 from core.combat.resolver import settle_effect_zero_status
-from core.combat.sleeper import is_wake_effect, restore_woken_after
+from core.combat.sleeper import (
+    effect_states_unconscious,
+    is_wake_effect,
+    restore_woken_after,
+    states_unconscious,
+    wake_effect_id,
+)
 from core.effects.lifecycle import apply_effect_ops, enter_combat_effect, exit_combat_effect
 from core.effects.effective import effective_sheet
 from core.managers import fight_effect_release as release
@@ -55,7 +61,10 @@ from core.managers.combat_state import (
     join_as_hostile,
     left_by_resolution,
     normalize_status,
+    participation_of,
     resolve_creature_controller,
+    roster_companion_ids,
+    roster_protects_join,
 )
 from utils.encoding_utils import safe_json_load, sanitize_dict, sanitize_text
 from utils.file_operations import safe_write_json
@@ -1831,17 +1840,30 @@ def enter_effect_clock(
         _write_object(encounter_path, encounter, "combat effect-clock receipt")
 
 
-def _project_released_holder(encounter, entry, sheet):
-    """Use the proven seat and final sheet, including after an interrupted write."""
+def _project_effect_exit_holder(row, sheet):
+    """Use the final sheet to refresh its proven encounter row."""
     from core.combat.sleeper import held_effect_holds
 
-    row = combatant_by_id(encounter, entry["combatantId"])
     row["conditions"] = deepcopy(sheet.get("condition_affected") or [])
     if "condition" in row:
         row["condition"] = sheet.get("condition", "none")
     row["effectIncapacitated"] = any(held_effect_holds(e, sheet) for e in sheet.get("temporaryEffects") or [])
     if not left_by_resolution(row) and normalize_status(row.get("status")) != "dead":
         row["status"] = sheet.get("status", row.get("status"))
+
+
+def _seated_sleeper_row(encounter, name, sheet):
+    wake_ids = {
+        effect["effectId"] for effect in sheet.get("temporaryEffects") or []
+        if is_wake_effect(effect) and effect["sourceEncounterId"] == encounter.get("encounterId")
+    }
+    if not wake_ids:
+        return None
+    return next((
+        row for row in encounter.get("creatures") or []
+        if isinstance(row, dict) and row.get("type") in ("player", "npc")
+        and row.get("name") == name and wake_effect_id(row.get("combatantId")) in wake_ids
+    ), None)
 
 
 def _stage_effect_exit(encounter_path, encounter, character_paths, now_scalar, hostile_ids):
@@ -1926,6 +1948,7 @@ def exit_effect_clock(
             character = known.get(name)
             if character is None:
                 character = _load_object(path, "character %s" % name)
+            sleeper_row = _seated_sleeper_row(encounter, name, character)
             # An effect that ended in combat (no rounds left, or an encounter
             # effect) leaves through the lifecycle operation so its onRemove
             # change applies and the engine takes its numbers off the sheet.
@@ -1954,7 +1977,8 @@ def exit_effect_clock(
                     if any(updated.get(k) != character.get(k) for k in ("hitPoints", "maxHitPoints")):
                         raise CombatTransactionError("Extra effect release would alter hit points")
                     character = updated
-                _project_released_holder(encounter, plan[0], character)
+                row = combatant_by_id(encounter, plan[0]["combatantId"])
+                _project_effect_exit_holder(row, character)
             surviving = []
             for effect in character.get("temporaryEffects", []) or []:
                 converted = (
@@ -1965,6 +1989,15 @@ def exit_effect_clock(
                 if converted is not None:
                     surviving.append(converted)
             character["temporaryEffects"] = surviving
+            hp = character.get("hitPoints")
+            if (sleeper_row is not None and type(hp) is int and hp > 0
+                    and normalize_status(character.get("status")) == "alive"
+                    and not states_unconscious(character)
+                    and not effect_states_unconscious(character)):
+                _project_effect_exit_holder(sleeper_row, character)
+                # Save the row while the wake effect still proves the seat on disk.
+                # A retry can repeat this projection until the sheet is written.
+                _write_object(encounter_path, encounter, "sleeper condition projection")
             _write_object(path, character, "world effect clock for %s" % name)
             _project_character_effect_stats(encounter, name, character)
         state["effectsClockExited"] = True
@@ -1979,6 +2012,53 @@ def _turn_write_paths(encounter_path, character_paths):
     if focus is None:
         return character_paths
     return {name: path for name, path in focus["paths"].items() if release._sheet_ref(path) == path}
+
+
+def read_combat_companion_ids():
+    try:
+        return roster_companion_ids(safe_json_load("party_tracker.json", quiet=True))
+    except (OSError, ValueError):
+        return frozenset()
+
+
+def _discard_protected_joins(encounter, events, companion_ids):
+    """Discard only uncommitted joins now blocked by the authoritative roster."""
+    blocked = set()
+    for event in events:
+        records = event.get("normalizations") or []
+        kept = []
+        for record in records:
+            if not isinstance(record, dict):
+                kept.append(record)
+                continue
+            combatant_id = record.get("combatantId")
+            if (record.get("kind") == "bystanderJoinedHostile"
+                    and participation_of(encounter, combatant_id) == "observer"
+                    and roster_protects_join(combatant_by_id(encounter, combatant_id), companion_ids)):
+                blocked.add(combatant_id)
+            else:
+                kept.append(record)
+        if len(kept) != len(records):
+            if kept:
+                event["normalizations"] = kept
+            else:
+                event.pop("normalizations", None)
+    return blocked
+
+
+def _without_protected_joins(encounter, focus, blocked):
+    """Keep frozen HP/effects and restore the observer seats of blocked joins."""
+    projection = deepcopy(focus["encounter"])
+    order = {field: [cid for cid in ids if cid not in blocked] for field, ids in focus["turnOrder"].items()}
+    participants = {row["combatantId"]: row for row in encounter["sceneFacts"]["participants"]}
+    updated = projection["sceneFacts"]["participants"]
+    for index, row in enumerate(updated):
+        if row["combatantId"] in blocked:
+            updated[index] = deepcopy(participants[row["combatantId"]])
+    for row in projection["creatures"]:
+        if row["combatantId"] in blocked:
+            row["faction"] = combatant_by_id(encounter, row["combatantId"])["faction"]
+    return projection, order
 
 
 def _commit_world_focus(encounter_path, encounter, pending, character_paths, leased_paths):
@@ -2024,8 +2104,13 @@ def _commit_world_focus(encounter_path, encounter, pending, character_paths, lea
             sheet[field] = deepcopy(record["afterValue"])
         else:
             sheet.pop(field, None)
-    encounter.update(deepcopy(focus["encounter"]))
-    encounter["combatState"].update(deepcopy(focus["turnOrder"]))
+    blocked = _discard_protected_joins(encounter, pending["events"], roster_companion_ids(party))
+    if blocked:
+        projection, order = _without_protected_joins(encounter, focus, blocked)
+    else:
+        projection, order = deepcopy(focus["encounter"]), deepcopy(focus["turnOrder"])
+    encounter.update(projection)
+    encounter["combatState"].update(order)
     violations = check_invariants(encounter, sheets)
     if violations or any(_json_fingerprint(sheet) != focus["sheets"][name]["after"] for name, sheet in sheets.items()):
         raise CombatTransactionError("Frozen combat resolution could not be applied safely")
@@ -2103,6 +2188,8 @@ def apply_staged_turn(
                 "Character state changed before the staged combat turn committed"
             )
 
+        companion_ids = read_combat_companion_ids()
+        _discard_protected_joins(encounter, pending.get("events", []), companion_ids)
         next_encounter = deepcopy(encounter)
         next_characters = deepcopy(characters)
         event_ids = []
@@ -2131,7 +2218,9 @@ def apply_staged_turn(
         for event in pending.get("events", []):
             for record in event.get("normalizations") or []:
                 if isinstance(record, dict) and record.get("kind") == "bystanderJoinedHostile":
-                    join_as_hostile(next_encounter, record.get("combatantId"), by=record.get("by"))
+                    join_as_hostile(
+                        next_encounter, record.get("combatantId"), by=record.get("by"), companion_ids=companion_ids,
+                    )
 
         violations = check_invariants(next_encounter, next_characters)
         if violations:

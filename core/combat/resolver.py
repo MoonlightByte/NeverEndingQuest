@@ -2191,6 +2191,33 @@ def _on_hit_log(text):
         pass
 
 
+def _project_swing_target(target, sheet, preview, operations, wake_id):
+    """Read the conditions the ordered operations will leave on this target."""
+    from core.combat.sleeper import held_effect_holds
+
+    if preview is None:
+        if sheet is None:
+            preview = {"condition_affected": target.get("conditions", []),
+                       "temporaryEffects": target.get("activeEffects", [])}
+        else:
+            preview = {key: sheet[key] for key in ("condition", "condition_affected", "temporaryEffects")
+                       if key in sheet}
+    # Commit applies these operations one at a time. Use its replacement and
+    # condition rules without reconciling the preview with the rules engine.
+    for op in operations:
+        preview = apply_effect_ops(preview, [op], engine=False)
+    visible = (apply_effect_ops(preview, [{"op": "remove", "effectId": wake_id}], engine=False)
+               if wake_id is not None else preview)
+    effects = visible.get("temporaryEffects") or []
+    if sheet is None:
+        held = any(effect_incapacitates(effect) for effect in effects)
+    else:
+        held = any(held_effect_holds(effect, visible) for effect in effects)
+    projected = dict(target, conditions=visible.get("condition_affected", []), effectIncapacitated=held)
+    conditions = _stated_conditions({target.get("name"): visible}, None, projected)
+    return preview, projected, conditions
+
+
 def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override=None, great_weapon=None, bonus_dice=None,
                    riders=None, critical_override=None):
     """Resolve a validated attack intent into an event + deltas.
@@ -2269,26 +2296,27 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         working = deepcopy(target_sheet)
         working["hitPoints"] = hp_before
         temp_before = _temp_hp(working)
-    # #527/#528: the target's typed damage traits and the stated conditions
-    # on both sides are read once; every swing of the sequence uses them.
+    # #527/#528: the target's damage traits and both sides' starting conditions.
     trait_sheet = _raw_combatant_sheet(encounter, characters, target) if target is not None else {}
     attacker_conditions = _stated_conditions(characters, encounter, actor)
     target_conditions = _stated_conditions(characters, encounter, target)
+    swing_target, swing_conditions = target, target_conditions
     target_dodging = _target_dodging(target, target_conditions)
+    condition_preview = None
     # #1889: the conditions this intent's onHit rows have staged (a second
     # swing of the same Multiattack stages none twice).
     on_hit_staged = set()
     # #1901 (F3): a sleeper whose wake effect (#1900) still holds wakes on the
     # first damage of this sequence; the later swings no longer see it
     # unconscious (no Advantage, no automatic critical from it).
-    from core.combat.sleeper import UNCONSCIOUS, wake_holds
+    from core.combat.sleeper import UNCONSCIOUS, wake_effect_id, wake_holds
     sleeper_held = target is not None and wake_holds(
         _raw_combatant_sheet(encounter, characters, target), target, encounter)
     woken = False
     for swing_number, entry in enumerate(attack_entries, start=1):
         if target is None or hp_after <= 0:
             break
-        swing_conditions = target_conditions - {UNCONSCIOUS} if woken else target_conditions
+        effect_count = len(resolution.get("effectOps") or ())
         damage_before_swing = total_damage
         if _spends_ammunition(entry) and ranged_swings >= _ammunition_left(sheet, ranged_entry or entry):
             continue
@@ -2307,8 +2335,11 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
             # roll was asked for, so the faces typed always match it.
             attack_mode, mode_sources = mode_override
         else:
+            row_type = entry.get("type")
+            if actor.get("type") == "enemy":
+                row_type = attack_kind(entry) or row_type
             attack_mode, mode_sources = _attack_mode(
-                attacker_conditions, swing_conditions, entry.get("type"), target_dodging
+                attacker_conditions, swing_conditions, row_type, target_dodging
             )
         attack_faces = [
             _take_roll(
@@ -2338,7 +2369,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         if critical_override is not None:
             forced = bool(critical_override)
         else:
-            forced = auto_critical(swing_conditions, attack_kind(entry), not is_turn_eligible(target))
+            forced = auto_critical(swing_conditions, attack_kind(entry), not is_turn_eligible(swing_target))
         forced = forced and attack_die != 20
         # Option 3: the rules engine scores the swing and its damage; today's
         # arithmetic stays the fallback (engine false on the swing).
@@ -2660,8 +2691,18 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         if swing_on_hit:
             swing["onHit"] = swing_on_hit
         swings.append(swing)
-        if sleeper_held and total_damage > damage_before_swing:
-            woken = True
+        woke_this_swing = sleeper_held and not woken and total_damage > damage_before_swing
+        woken = woken or woke_this_swing
+        if swing_number < len(attack_entries) and hp_after > 0:
+            new_effects = (resolution.get("effectOps") or ())[effect_count:]
+            if new_effects or (woke_this_swing and condition_preview is not None):
+                wake_id = wake_effect_id(target["combatantId"]) if woken else None
+                condition_preview, swing_target, swing_conditions = _project_swing_target(
+                    target, target_sheet, condition_preview, new_effects, wake_id,
+                )
+                target_dodging = _target_dodging(swing_target, swing_conditions)
+            elif woke_this_swing:
+                swing_conditions = target_conditions - {UNCONSCIOUS}
         if _spends_ammunition(entry):
             ranged_swings += 1
             ranged_entry = ranged_entry or entry

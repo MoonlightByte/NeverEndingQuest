@@ -2273,7 +2273,7 @@ def combat_end_state(encounter, sheets=None):
     One entry per encounter row in roster order (name, hitPoints,
     maxHitPoints, status, conditions), by the scene dossier's authority
     rule: a player or npc row with a loaded sheet reads the sheet (the
-    completion's effect exit writes the sheets; rows keep only HP and AC),
+    completion's effect exit writes the sheets and refreshes woken sleepers),
     any other row reads the row. A row whose stored participation is hidden
     or unaware is left out (D-1946-3). An observer or departed row that is
     alive reads its participation's display. No id or mechanics-only key.
@@ -2282,8 +2282,7 @@ def combat_end_state(encounter, sheets=None):
     seated asleep and its wake effect expired at a round's end, in the round
     events the encounter still keeps. Only on an entry whose status is alive
     and where neither the row's nor the sheet's conditions name unconscious
-    or asleep. A sleeper still asleep when the fight ends gets none: the
-    effect exit wakes the sheet but leaves the row's seated "unconscious"."""
+    or asleep. Waking at fight close does not produce a round-end event."""
     from core.combat import sleeper
     from core.effects.effective import effective_sheet
     from core.managers import fight_effect_release
