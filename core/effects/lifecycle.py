@@ -353,12 +353,8 @@ def plan_expirations(sheets, now_scalar):
                 continue
             try:
                 deadline = scalar_from_display_iso(expiration)
-            except ValueError as exc:
-                if effect.get("authoredBy") in ("engine", "classifier"):
-                    raise ValueError(
-                        "managed effect %s for %s has an invalid expiration"
-                        % (effect.get("name"), owner)
-                    ) from exc
+            except ValueError:
+                # Leave this effect in place and continue checking the other deadlines.
                 continue
             if now_scalar >= deadline:
                 planned.append(
