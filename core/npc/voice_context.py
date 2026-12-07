@@ -1180,6 +1180,8 @@ def build_ooc_packets_for_turn(
         except Exception:
             continue
         npc_id = packet["npc"]["id"]
+        if npc_id in packets_by_id:
+            continue
         packets_by_id[npc_id] = packet
         ranked_inputs.append(
             {
@@ -1302,6 +1304,7 @@ def build_combat_packets_for_window(
             threat["intent"] = "oppose the party"
 
     packets = []
+    seen_npc_ids = set()
     for actor_id in actor_window:
         creature = creatures_by_id.get(actor_id)
         if (
@@ -1470,6 +1473,10 @@ def build_combat_packets_for_window(
                 except Exception:
                     pass
             continue
+        packet_npc_id = packet["npc"]["id"]
+        if packet_npc_id in seen_npc_ids:
+            continue
+        seen_npc_ids.add(packet_npc_id)
         packets.append((actor_id, packet))
     return tuple(packets)
 

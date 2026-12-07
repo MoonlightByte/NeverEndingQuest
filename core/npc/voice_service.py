@@ -1012,7 +1012,7 @@ class VoiceBatchHandle:
     ) -> None:
         self._service = service
         self.batch_id = batch_id
-        self._npc_ids = npc_ids
+        self._npc_ids = tuple(dict.fromkeys(npc_ids))
         self._collected = list(immediate)
         self._done_ids = {result.npc_id for result in immediate}
         self._terminal_ids = set(self._done_ids)
