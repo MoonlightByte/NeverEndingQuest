@@ -97,6 +97,8 @@ export interface ClientEvents {
   generate_image: { prompt: string; request_id?: string; source_message_id?: string };
   request_module_list: undefined;
   // --- local-edition operator settings (hidden when VITE_EDITION=hosted) ---
+  get_companion_voices: undefined;
+  set_companion_voices: { enabled: boolean };
   get_model_provider: undefined;
   set_model_provider: { provider: 'legacy' | 'openai' | 'gemini' | 'lmstudio' };
   get_local_endpoint: undefined;
@@ -140,6 +142,8 @@ export const CLIENT_EVENT_ARITY = {
   request_npc_inventory: 1,
   generate_image: 1,
   request_module_list: 0,
+  get_companion_voices: 0,
+  set_companion_voices: 1,
   get_model_provider: 0,
   set_model_provider: 1,
   get_local_endpoint: 0,
@@ -263,6 +267,7 @@ export interface ServerEvents {
   storage_data_response: { data: Record<string, unknown>; error?: string; request_id?: string; revision?: number; server_instance_id?: string };
   map_data_response: { data: MapDataPayload | null; error?: string; request_id?: string; revision?: number; server_instance_id?: string };
   exit_acknowledged: { message: string };
+  companion_voices_changed: { enabled: boolean };
   provider_changed: { provider: string };
   local_endpoint_changed: { base_url: string; model: string; has_key: boolean };
   /** keychain=false: a saved key lives in user_settings.json (#1399 G3). */

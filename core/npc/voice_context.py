@@ -1555,6 +1555,9 @@ def dispatch_combat_voice_stage(
     """Dispatch one exact actor-window T105 batch for the current combat beat."""
     if recovery_action_name not in {"continue", "regenerate_intent"}:
         return CombatVoiceHandle()
+    from model_config import get_companion_voices_enabled
+
+    companion_voices_enabled = get_companion_voices_enabled()
     voice_service = service or _default_service()
     try:
         def record_packet_invalid(npc_id: str, npc_name: str, reason: str) -> None:
@@ -1578,7 +1581,7 @@ def dispatch_combat_voice_stage(
             relationship_store=relationship_store,
             packet_invalid_handler=record_packet_invalid,
         )
-        if not packet_rows:
+        if not packet_rows or not companion_voices_enabled:
             return CombatVoiceHandle()
         from utils.capture.live_provider_call import get_live_turn_scope
 
@@ -1681,6 +1684,7 @@ def run_ooc_voice_stage(
     service: Optional[NpcVoiceService] = None,
     relationship_store: Optional[RelationshipStore] = None,
     recall: bool = True,
+    companion_voices_enabled: bool = True,
 ) -> NpcVoiceBatch:
     """Run one Phase 3 T105 batch and contain every failure. ``recall`` False
     (a turn whose line is the engine's) runs no T112 episode recall."""
@@ -1707,7 +1711,7 @@ def run_ooc_voice_stage(
             relationship_store=relationship_store,
             packet_invalid_handler=record_packet_invalid,
         )
-        if not packets:
+        if not packets or not companion_voices_enabled:
             return NpcVoiceBatch(batch_id="", results=())
         from utils.capture.live_provider_call import get_live_turn_scope
 

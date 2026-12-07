@@ -59,6 +59,7 @@ export interface ModuleOperationState {
 
 /** Local-edition operator settings payloads (VITE_EDITION=local). */
 export interface ProviderSettings {
+  companionVoicesEnabled: boolean | null
   provider: string | null
   localEndpoint: ServerEvents['local_endpoint_changed'] | null
   openaiHasKey: boolean | null
@@ -100,6 +101,7 @@ export interface DialogsState {
   memoryUpgradeStart: (payload: ServerEvents['episodic_upgrade_start']) => void
   memoryUpgradeProgress: (payload: ServerEvents['episodic_upgrade_progress']) => void
   memoryUpgradeComplete: (payload: ServerEvents['episodic_upgrade_complete']) => void
+  setCompanionVoices: (payload: ServerEvents['companion_voices_changed']) => void
   setProvider: (payload: ServerEvents['provider_changed']) => void
   setLocalEndpoint: (payload: ServerEvents['local_endpoint_changed']) => void
   setOpenaiKeyStatus: (payload: ServerEvents['openai_key_status']) => void
@@ -136,6 +138,7 @@ export const useDialogs = create<DialogsState>((set) => ({
   actionResult: null,
   compression: idleCompression,
   settings: {
+    companionVoicesEnabled: null,
     provider: null,
     localEndpoint: null,
     openaiHasKey: null,
@@ -223,6 +226,8 @@ export const useDialogs = create<DialogsState>((set) => ({
         error: payload.stage === 'error' ? payload.message || 'Companion memory recovery failed' : null,
       },
     })),
+  setCompanionVoices: ({ enabled }) =>
+    set((s) => ({ settings: { ...s.settings, companionVoicesEnabled: enabled } })),
   setProvider: (payload) =>
     set((s) => ({ settings: { ...s.settings, provider: payload.provider } })),
   setLocalEndpoint: (payload) =>

@@ -51,6 +51,7 @@ export function HeaderBar() {
   const location = useWorld((s) => s.location)
   const locationError = useWorld((s) => s.locationError)
   const resetPending = useDialogs((s) => s.actionResult?.kind === 'reset')
+  const companionVoicesEnabled = useDialogs((s) => s.settings.companionVoicesEnabled)
   const isLocalEdition = (import.meta.env.VITE_EDITION ?? 'local') === 'local'
 
   // #1399 G2: New game and Load need the provider and key status before
@@ -59,6 +60,7 @@ export function HeaderBar() {
     if (!connected || !isLocalEdition) return
     emitC('get_model_provider', undefined)
     emitC('get_openai_key', undefined)
+    emitC('get_companion_voices', undefined)
   }, [connected, isLocalEdition])
   // #1399 G2: with no OpenAI key, New game and Load open Settings on the
   // guided key panel instead of starting; the panel resumes the action.
@@ -154,6 +156,20 @@ export function HeaderBar() {
           style={{ backgroundColor: recoveryControlsAvailable ? '#f44336' : '#555', color: 'white' }}>
           Reset
         </button>
+        {isLocalEdition && companionVoicesEnabled !== null && (
+          <label className="flex items-center gap-2 whitespace-nowrap font-chrome text-xs text-secondary">
+            Companion voices
+            <select
+              className="rounded border border-card bg-panel px-1 py-1 text-primary"
+              disabled={!connected}
+              value={companionVoicesEnabled ? 'on' : 'off'}
+              onChange={(event) => emitC('set_companion_voices', { enabled: event.currentTarget.value === 'on' })}
+            >
+              <option value="on">On</option>
+              <option value="off">Off</option>
+            </select>
+          </label>
+        )}
         {isLocalEdition && <SettingsMenu />}
         {isLocalEdition && <button type="button" className={`${buttonClass} neq-toolkit-button`} onClick={handleToolkit} title="Open Module Toolkit">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M22,2V8H20V4H17V2H22M2,8V2H7V4H4V8H2M20,13.09A2.5,2.5 0 0,0 22.5,15.59C22.5,16.9 21.4,18 20,18H4C2.6,18 1.5,16.9 1.5,15.59C1.5,14.09 2.59,12.83 4,12.5V10H20V13.09M20,16H4A1,1 0 0,1 3,15A1,1 0 0,1 4,14H20A1,1 0 0,1 21,15A1,1 0 0,1 20,16Z" /></svg>

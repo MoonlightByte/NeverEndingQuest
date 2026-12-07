@@ -5152,6 +5152,37 @@ def handle_get_provider():
 
 
 _provider_selection_lock = threading.Lock()
+_companion_voices_selection_lock = threading.Lock()
+
+
+@socketio.on('get_companion_voices')
+def handle_get_companion_voices():
+    from model_config import get_companion_voices_enabled
+    from utils.provider_gateway import gateway
+
+    if gateway() is not None:
+        return
+    with _companion_voices_selection_lock:
+        emit('companion_voices_changed', {'enabled': get_companion_voices_enabled()})
+
+
+@socketio.on('set_companion_voices')
+def handle_set_companion_voices(data=None):
+    from model_config import get_companion_voices_enabled, persist_companion_voices_enabled
+    from utils.provider_gateway import gateway
+
+    if gateway() is not None or not isinstance(data, dict):
+        return
+    enabled = data.get('enabled')
+    if not isinstance(enabled, bool):
+        return
+    with _companion_voices_selection_lock:
+        try:
+            persist_companion_voices_enabled(enabled)
+        except OSError:
+            emit('companion_voices_changed', {'enabled': get_companion_voices_enabled()})
+            return
+        emit('companion_voices_changed', {'enabled': enabled}, broadcast=True)
 
 
 @socketio.on('set_model_provider')

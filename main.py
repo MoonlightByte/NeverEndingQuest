@@ -12187,9 +12187,11 @@ def _main_game_loop(startup_authority, turn_authority):
             companion_advancement.next_turn()
             continue
 
+        from model_config import get_companion_voices_enabled
         from utils.capture.live_provider_call import open_live_turn_scope
 
         live_turn_scope = open_live_turn_scope()
+        companion_voices_enabled = get_companion_voices_enabled()
         level_up_publication_guard = None
         explicit_companion_id = None
         _wait_for_local_build_attempt(live_turn_scope)
@@ -12565,6 +12567,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     conversation_prefix=conversation_history[:-1],
                     path_manager=path_manager,
                     recall=not check_continuation,
+                    companion_voices_enabled=companion_voices_enabled,
                 )
             except Exception as voice_error:
                 debug(

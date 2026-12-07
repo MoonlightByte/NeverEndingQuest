@@ -99,7 +99,7 @@ export function emitC<K extends keyof ClientEvents>(ev: K, payload: ClientEvents
   if (isHydrationEvent(String(ev))) {
     return hydration.request(ev as HydrationEvent, payload as HydrationPayload)
   }
-  if (ev === 'submit_check_roll' && !socket.connected) return
+  if (!socket.connected && (ev === 'submit_check_roll' || ev === 'set_companion_voices')) return
   if (ev === 'user_input') {
     sendPlayerLine(payload as ClientEvents['user_input'])
     return
@@ -342,6 +342,7 @@ on('update_complete', (p) => useDialogs.getState().updateComplete(p))
 on('module_creation_progress', (p) => useDialogs.getState().moduleProgress(p))
 
 // ---------- local-edition operator settings (VITE_EDITION=local) ----------
+on('companion_voices_changed', (p) => useDialogs.getState().setCompanionVoices(p))
 on('provider_changed', (p) => useDialogs.getState().setProvider(p))
 on('local_endpoint_changed', (p) => useDialogs.getState().setLocalEndpoint(p))
 on('openai_key_status', (p) => useDialogs.getState().setOpenaiKeyStatus(p))
