@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The top-down module creator keeps a room's DM instructions when it repairs or hardens the room (#2245).
 - The module creator keeps a room's DM instructions when it adds NPC guidance (#2265).
 - The module creator can link a puzzle to the item it rewards (#2247).
 - The module creator can mark quest items, keys and puzzle rewards as tracked items (#2247).

@@ -12,7 +12,6 @@ from typing import Any, Dict, Mapping
 import jsonschema
 
 from ..compilers import (
-    add_level_scaling_precedence,
     migrate_initial_encounters_to_dm_guidance,
     preserve_potential_scene_guidance,
 )
@@ -41,7 +40,7 @@ SCHEMA_NAME = "story_first_candidate_hardening"
 
 def _render_hardening(repair):
     """Write the typed guards and level guidance into the DM text the runtime reads."""
-    text = repair["dmInstructions"].rstrip()
+    text = ""
     for guard in repair["sameEntityGuards"]:
         text += (
             f"\n\nSAME ENTITY: {guard['name']} has both an NPC record and a creature "
@@ -66,8 +65,10 @@ def _apply_hardening(
     level_max,
     loca_schema,
     wrapper_schema,
+    authored_instructions=None,
 ):
     result = copy.deepcopy(migrated)
+    authored_instructions = authored_instructions or {}
     by_id = {item["locationId"]: item for item in repairs}
     if set(by_id) != set(target_ids):
         raise ValueError("hardening IDs differ from targets")
@@ -93,17 +94,13 @@ def _apply_hardening(
                     )
                 location["dmInstructions"] = preserve_potential_scene_guidance(
                     location["dmInstructions"],
+                    repair["dmInstructions"],
                     _render_hardening(repair),
+                    authored=authored_instructions.get(location_id),
+                    scaling=location_id == climax_id,
                 )
             if location.get("encounters") != []:
                 raise ValueError("new module contains encounter history")
-    climax = next(
-        location
-        for area in result
-        for location in area["locations"]
-        if location["locationId"] == climax_id
-    )
-    climax["dmInstructions"] = add_level_scaling_precedence(climax["dmInstructions"])
     require_ascii(result, "hardened candidate")
     for area in result:
         jsonschema.validate({"locations": area["locations"]}, mutable_copy(loca_schema))
@@ -128,6 +125,14 @@ def run(
     """Harden bounded DM guidance without changing any other location field."""
     areas = mutable_copy(filled.areas)
     migrated, moved = migrate_initial_encounters_to_dm_guidance(areas)
+    # Keep authored whitespace even when the existing wire projection trims it
+    # while migrating encounters to the protected scene tail.
+    authored_instructions = {
+        location["locationId"]: location["dmInstructions"]
+        for area in areas
+        for location in area["locations"]
+        if location.get("encounters")
+    }
     overlaps = social_monster_overlaps(migrated)
     crescendo = next(
         beat["id"] for beat in outline.value["beats"] if beat["isCrescendo"]
@@ -186,6 +191,7 @@ occurred, change any other field, or require combat to solve noncombat paths. Re
             level_max,
             loca_schema,
             locationfile_schema,
+            authored_instructions,
         )
         return {
             "overlaps": overlaps,
@@ -218,6 +224,7 @@ occurred, change any other field, or require combat to solve noncombat paths. Re
         level_max,
         loca_schema,
         locationfile_schema,
+        authored_instructions,
     )
     return AcceptedAreas(
         areas=tuple(hardened),

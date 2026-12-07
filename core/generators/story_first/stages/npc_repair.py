@@ -11,6 +11,8 @@ from typing import Any, Dict, Mapping
 
 import jsonschema
 
+from ..compilers import merge_room_instructions
+
 from ..contracts import (
     AcceptedAreas,
     AcceptedOutline,
@@ -41,10 +43,12 @@ def _apply_repairs(
     for area in result:
         for location in area["locations"]:
             if location["locationId"] in by_id:
-                for field in ("description", "dmInstructions", "npcs"):
-                    location[field] = copy.deepcopy(
-                        by_id[location["locationId"]][field]
-                    )
+                repair = by_id[location["locationId"]]
+                location["description"] = repair["description"]
+                location["dmInstructions"] = merge_room_instructions(
+                    location["dmInstructions"], repair["dmInstructions"]
+                )
+                location["npcs"] = copy.deepcopy(repair["npcs"])
     if duplicate_npc_placements(result):
         raise ValueError("duplicate NPC placement remains")
     names = {
