@@ -886,7 +886,12 @@ def _paused_player_indexes(conversation):
         except (TypeError, json.JSONDecodeError, RecursionError):
             continue
         if isinstance(proposal, dict) and proposal.get("decision") == "pause_setup":
-            indexes.add((proposal.get("confirmation") or {}).get("player_message_index"))
+            confirmation = proposal.get("confirmation") or {}
+            if not isinstance(confirmation, dict):
+                continue
+            index = confirmation.get("player_message_index")
+            if not isinstance(index, (list, dict)):
+                indexes.add(index)
     return indexes
 
 
@@ -1702,7 +1707,8 @@ def _asked_last_turn(context):
         reply = json.loads(context[replies[-1]].get("content", ""))
     except (TypeError, ValueError, RecursionError):
         return []
-    asks = ((reply.get("choice_turn") if isinstance(reply, dict) else None) or {}).get("asks")
+    choice_turn = reply.get("choice_turn") if isinstance(reply, dict) else None
+    asks = choice_turn.get("asks") if isinstance(choice_turn, dict) else None
     return [a for a in asks if isinstance(a, str)] if isinstance(asks, list) else []
 
 
