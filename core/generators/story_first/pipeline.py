@@ -60,6 +60,7 @@ from .validators import (
     validate_story_first_location_result,
 )
 from core.generators.combat_finale import STORY_FIRST_ROSTERS, surviving_choice
+from utils.capture.multi_model_capture import is_module_build_stop
 from utils.transient_filesystem import retry_transient_filesystem
 from utils.xp import normalize_authored_cr
 
@@ -522,8 +523,9 @@ class StoryFirstPipeline:
                 KeyError,
                 TypeError,
                 jsonschema.ValidationError,
-            ):
-                pass
+            ) as exc:
+                if is_module_build_stop(exc):
+                    raise
         self._invalidate_from(name)
         self.state["stages"][name] = {
             "status": "running",
@@ -539,6 +541,9 @@ class StoryFirstPipeline:
             accepted_hash = _file_hash(path)
             restored = restore(_read_json(path))
         except BaseException as exc:
+            # A stop keeps its original exception and skips the failure write.
+            if is_module_build_stop(exc):
+                raise
             failure_class = self._failure_class(exc)
             self.state["stages"][name] = {
                 "status": "failed",

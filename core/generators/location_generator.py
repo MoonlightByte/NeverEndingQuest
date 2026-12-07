@@ -13,13 +13,10 @@ import copy
 import json
 import os
 import re
-from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from core.ai import api_client
-from core.ai.module_creation_contract import ModuleCreationCancelledError
-from core.combat.invocation import InvocationSupersededError
 from core.generators.combat_finale import LEGACY_ROSTERS, STORY_FIRST_ROSTERS, capture_choice, surviving_choice
 import config
 import jsonschema
@@ -33,18 +30,12 @@ from utils.schema_feedback import (
     format_schema_issues as _format_schema_issues,
     schema_issues as _schema_issues,
 )
-from utils.capture.live_provider_call import (
-    LiveProviderCompletedError,
-    LiveProviderSuperseded,
-    LiveProviderUnavailable,
-)
 from utils.capture.multi_model_capture import (
     capture_and_fanout,
-    is_build_stop,
+    is_module_build_stop,
     register_callsite,
 )
 from utils.openai_usage_tracker import provisional_module_request
-from utils.provider_errors import gateway_play_refusal
 from model_config import convert_to_gemini_schema
 
 register_callsite("T025", "core/generators/location_generator.py", 693)
@@ -722,23 +713,6 @@ def _is_finale_schema_rejection(error):
                 invalid_argument and any(part in ("responseSchema", "response_schema") for part in segments))):
             return True
     return False
-
-
-_T026_LOCAL_LIMITS = {"turn_call_ceiling", "reissue_limit", "repeated_failure"}
-
-
-def _is_t026_own_stop(error):
-    cause = error.original_error
-    return (
-        isinstance(cause, (CancelledError, ModuleCreationCancelledError,
-                           LiveProviderSuperseded, InvocationSupersededError))
-        or is_build_stop(cause)
-        or (isinstance(cause, (LiveProviderCompletedError, LiveProviderUnavailable))
-            and cause.envelope.get("error_class") in _T026_LOCAL_LIMITS)
-        # Gateway allowance is an upstream HTTP contract. Obey it from any
-        # upstream and never retry against it, even on the extended request.
-        or gateway_play_refusal(error) is not None
-    )
 
 
 def _validate_location_batch_contract(
@@ -1679,7 +1653,7 @@ Do not return commentary or Markdown.
                         candidate_prompt, len(location_stubs), has_finale, include_loot=True,
                     )
             except (api_client.ProviderCallError, LocationBatchCapacityError) as exc:
-                if isinstance(exc, api_client.ProviderCallError) and _is_t026_own_stop(exc):
+                if isinstance(exc, api_client.ProviderCallError) and is_module_build_stop(exc):
                     raise
                 # Only our own stops bypass this restart. The extra request can
                 # also fail on a bad key, rate limit, or outage, extending the

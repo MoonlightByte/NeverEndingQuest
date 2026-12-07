@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The top-down module creator no longer mistakes a deliberate stop for a build failure (#2245).
 - One effect with an invalid expiry no longer stops other effects from ending (#2174).
 - An enemy's ranged attack now has disadvantage against a prone target (#1898).
 - The module creator keeps a room's DM instructions when it adds NPC guidance (#2265).
