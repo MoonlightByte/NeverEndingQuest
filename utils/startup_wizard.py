@@ -2273,7 +2273,7 @@ def _handback_words(request, scope, sent_by=None):
         if text[:1] in ("{", "["):
             try:  # the first value only: data after it does not defeat it
                 value = json.JSONDecoder().raw_decode(text)[0]
-            except ValueError:
+            except (ValueError, RecursionError):
                 value = None
             words = value.get("narration") if isinstance(value, dict) else None
             if isinstance(words, str) and words.strip():
@@ -2282,6 +2282,9 @@ def _handback_words(request, scope, sent_by=None):
             continue
         try:
             value = json.loads(extract_json_object(text) or text)
+        except RecursionError:
+            unusable += 1
+            continue
         except ValueError:
             value = {"narration": text}
         words = value.get("narration") if isinstance(value, dict) else None
@@ -2415,8 +2418,12 @@ def ai_character_interview(conversation, module):
                 stage = "parse"
                 settled = Settled(turn["not_read"])
                 try:
-                    authored_proposal = copy.deepcopy(parse_startup_response(
-                        raw, latest_user_index=current_index, scoped=scoped, settled=settled))
+                    try:
+                        authored_proposal = copy.deepcopy(parse_startup_response(
+                            raw, latest_user_index=current_index, scoped=scoped, settled=settled))
+                    except RecursionError as exc:
+                        raise StartupContractError(
+                            "Startup response must contain one JSON object", "no_json") from exc
                     stage = "scope"
                     scope_result = False
                     if scoped:
