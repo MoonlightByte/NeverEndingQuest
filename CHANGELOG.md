@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.18] - 2026-12-07
+
 - Character creation can continue when a saved menu reply carries malformed choice or pause details (#2284).
 - Character creation can continue when a saved menu reply is too deeply nested to read (#2282).
 - The DM gets the usual fight setup correction when a participant position has too many digits (#2271).
