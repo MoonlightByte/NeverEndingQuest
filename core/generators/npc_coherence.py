@@ -8,8 +8,8 @@ on deep-copied STAGED area payloads inside the T088 durable transaction.
 
 Doctrine: the MODEL owns the semantic decision (is this recurrence a mobile person,
 a projection, an intentional attitude arc, an accidental duplicate, or distinct
-people). CODE validates targets/fields/identity/cardinality/atomicity and applies
-the patch verbatim -- it NEVER inspects prose to decide anything. The canonical
+people). CODE validates targets/fields/identity/cardinality/atomicity and keeps
+existing room instructions when adding guidance. The canonical
 NPC name is FROZEN (code-set); the model may only touch description/attitude,
 location dmInstructions, and (for accidental_duplicate) roster presence.
 """
@@ -311,6 +311,8 @@ def apply_coherence_patch(
     roster presence change. On any structural violation returns the errors and does
     NOT mutate (caller aborts). Advisory classifications produce zero diff.
     """
+    from core.generators.module_generator import _contains_whitespace_delimited_text
+
     errors: List[str] = []
     party = {(_canonical_key(p)) for p in (party_names or []) if isinstance(p, str)}
     index = packet.get("_occurrence_index", {})
@@ -362,6 +364,14 @@ def apply_coherence_patch(
                 npc["attitude"] = new_att
             new_dm = r.get("dmInstructions")
             if isinstance(new_dm, str) and new_dm.strip():
+                previous = loc.get("dmInstructions")
+                if (isinstance(previous, str) and previous
+                        and (previous not in new_dm
+                             or not _contains_whitespace_delimited_text(previous, new_dm))):
+                    # Repeated replies converge after the first application. All text survives.
+                    if new_dm in previous and _contains_whitespace_delimited_text(new_dm, previous):
+                        continue
+                    new_dm = f"{previous}\n\n{new_dm}"
                 loc["dmInstructions"] = new_dm
 
     # invariant: no party member introduced as an NPC anywhere
