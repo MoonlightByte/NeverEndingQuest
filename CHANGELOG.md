@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Character creation can continue when a saved menu reply is too deeply nested to read (#2282).
 - The DM gets the usual fight setup correction when a participant position has too many digits (#2271).
 - Character creation asks for another review when the reviewer sends an unreadable, deeply nested response (#2281).
 - A companion's plain attack on an enemy defeated earlier in the same exchange no longer forces a new ruling (#1797).

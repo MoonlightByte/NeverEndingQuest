@@ -883,7 +883,7 @@ def _paused_player_indexes(conversation):
             continue
         try:
             proposal = json.loads(message.get("content", ""))
-        except (TypeError, json.JSONDecodeError):
+        except (TypeError, json.JSONDecodeError, RecursionError):
             continue
         if isinstance(proposal, dict) and proposal.get("decision") == "pause_setup":
             indexes.add((proposal.get("confirmation") or {}).get("player_message_index"))
@@ -1091,6 +1091,10 @@ def _held_blocks(conversation):
         try:
             item = json.loads(message.get("content", ""))
         except (TypeError, ValueError):
+            continue
+        except RecursionError:
+            if role != "assistant":
+                raise
             continue
         if not isinstance(item, dict):
             continue
@@ -1696,7 +1700,7 @@ def _asked_last_turn(context):
         return []
     try:
         reply = json.loads(context[replies[-1]].get("content", ""))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return []
     asks = ((reply.get("choice_turn") if isinstance(reply, dict) else None) or {}).get("asks")
     return [a for a in asks if isinstance(a, str)] if isinstance(asks, list) else []
@@ -1716,7 +1720,7 @@ def _said(message):
     if message.get("role") == "assistant":
         try:
             reply = json.loads(message.get("content", ""))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return message
         if isinstance(reply, dict) and reply.get("decision") == "finalize_character":
             return None  # not saved (a taken name, an interrupted commit), so the player never heard it
