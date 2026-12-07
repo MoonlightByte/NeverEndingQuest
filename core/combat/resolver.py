@@ -2307,8 +2307,11 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
             # roll was asked for, so the faces typed always match it.
             attack_mode, mode_sources = mode_override
         else:
+            row_type = entry.get("type")
+            if actor.get("type") == "enemy":
+                row_type = attack_kind(entry) or row_type
             attack_mode, mode_sources = _attack_mode(
-                attacker_conditions, swing_conditions, entry.get("type"), target_dodging
+                attacker_conditions, swing_conditions, row_type, target_dodging
             )
         attack_faces = [
             _take_roll(
