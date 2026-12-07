@@ -622,7 +622,8 @@ def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonu
 
 
 def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_source, clamp_feature_heals=False,
-                           drop_removals_for=(), durable_owners=frozenset(), world_focus=None):
+                           drop_removals_for=(), durable_owners=frozenset(), world_focus=None,
+                           *, companion_ids=frozenset()):
     """Resolve a provider batch sequentially and return staged events.
 
     The batch must contain one ordered intent per claimed actor. Actors
@@ -1153,10 +1154,10 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             # #1415: an observer the player attacked joins the fight as a
             # hostile; the record is replayed at commit (apply_staged_turn).
             for joined_id in bystanders_attacked(next_encounter, resolution["event"]):
-                resolution["event"].setdefault("normalizations", []).append(
-                    {"kind": "bystanderJoinedHostile", "combatantId": joined_id, "by": actor_id}
-                )
-                join_as_hostile(next_encounter, joined_id, by=actor_id)
+                if join_as_hostile(next_encounter, joined_id, by=actor_id, companion_ids=companion_ids):
+                    resolution["event"].setdefault("normalizations", []).append(
+                        {"kind": "bystanderJoinedHostile", "combatantId": joined_id, "by": actor_id}
+                    )
         # #1914: the actor's turn ends after its whole resolution; an effect its
         # own event made has not yet lasted to the end of its next turn.
         ride_event(resolution["event"], actor_id, event_id, next_characters)

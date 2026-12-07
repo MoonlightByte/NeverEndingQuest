@@ -61,7 +61,10 @@ from core.managers.combat_state import (
     join_as_hostile,
     left_by_resolution,
     normalize_status,
+    participation_of,
     resolve_creature_controller,
+    roster_companion_ids,
+    roster_protects_join,
 )
 from utils.encoding_utils import safe_json_load, sanitize_dict, sanitize_text
 from utils.file_operations import safe_write_json
@@ -2011,6 +2014,53 @@ def _turn_write_paths(encounter_path, character_paths):
     return {name: path for name, path in focus["paths"].items() if release._sheet_ref(path) == path}
 
 
+def read_combat_companion_ids():
+    try:
+        return roster_companion_ids(safe_json_load("party_tracker.json", quiet=True))
+    except (OSError, ValueError):
+        return frozenset()
+
+
+def _discard_protected_joins(encounter, events, companion_ids):
+    """Discard only uncommitted joins now blocked by the authoritative roster."""
+    blocked = set()
+    for event in events:
+        records = event.get("normalizations") or []
+        kept = []
+        for record in records:
+            if not isinstance(record, dict):
+                kept.append(record)
+                continue
+            combatant_id = record.get("combatantId")
+            if (record.get("kind") == "bystanderJoinedHostile"
+                    and participation_of(encounter, combatant_id) == "observer"
+                    and roster_protects_join(combatant_by_id(encounter, combatant_id), companion_ids)):
+                blocked.add(combatant_id)
+            else:
+                kept.append(record)
+        if len(kept) != len(records):
+            if kept:
+                event["normalizations"] = kept
+            else:
+                event.pop("normalizations", None)
+    return blocked
+
+
+def _without_protected_joins(encounter, focus, blocked):
+    """Keep frozen HP/effects and restore the observer seats of blocked joins."""
+    projection = deepcopy(focus["encounter"])
+    order = {field: [cid for cid in ids if cid not in blocked] for field, ids in focus["turnOrder"].items()}
+    participants = {row["combatantId"]: row for row in encounter["sceneFacts"]["participants"]}
+    updated = projection["sceneFacts"]["participants"]
+    for index, row in enumerate(updated):
+        if row["combatantId"] in blocked:
+            updated[index] = deepcopy(participants[row["combatantId"]])
+    for row in projection["creatures"]:
+        if row["combatantId"] in blocked:
+            row["faction"] = combatant_by_id(encounter, row["combatantId"])["faction"]
+    return projection, order
+
+
 def _commit_world_focus(encounter_path, encounter, pending, character_paths, leased_paths):
     """Recognize each whole before/after sheet, then publish the frozen values."""
     focus = pending["worldFocus"]
@@ -2054,8 +2104,13 @@ def _commit_world_focus(encounter_path, encounter, pending, character_paths, lea
             sheet[field] = deepcopy(record["afterValue"])
         else:
             sheet.pop(field, None)
-    encounter.update(deepcopy(focus["encounter"]))
-    encounter["combatState"].update(deepcopy(focus["turnOrder"]))
+    blocked = _discard_protected_joins(encounter, pending["events"], roster_companion_ids(party))
+    if blocked:
+        projection, order = _without_protected_joins(encounter, focus, blocked)
+    else:
+        projection, order = deepcopy(focus["encounter"]), deepcopy(focus["turnOrder"])
+    encounter.update(projection)
+    encounter["combatState"].update(order)
     violations = check_invariants(encounter, sheets)
     if violations or any(_json_fingerprint(sheet) != focus["sheets"][name]["after"] for name, sheet in sheets.items()):
         raise CombatTransactionError("Frozen combat resolution could not be applied safely")
@@ -2133,6 +2188,8 @@ def apply_staged_turn(
                 "Character state changed before the staged combat turn committed"
             )
 
+        companion_ids = read_combat_companion_ids()
+        _discard_protected_joins(encounter, pending.get("events", []), companion_ids)
         next_encounter = deepcopy(encounter)
         next_characters = deepcopy(characters)
         event_ids = []
@@ -2161,7 +2218,9 @@ def apply_staged_turn(
         for event in pending.get("events", []):
             for record in event.get("normalizations") or []:
                 if isinstance(record, dict) and record.get("kind") == "bystanderJoinedHostile":
-                    join_as_hostile(next_encounter, record.get("combatantId"), by=record.get("by"))
+                    join_as_hostile(
+                        next_encounter, record.get("combatantId"), by=record.get("by"), companion_ids=companion_ids,
+                    )
 
         violations = check_invariants(next_encounter, next_characters)
         if violations:

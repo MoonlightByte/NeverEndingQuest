@@ -80,6 +80,7 @@ from core.managers.combat_transaction import (
     claim_turn,
     enter_effect_clock,
     inspect_recovery,
+    read_combat_companion_ids,
     record_delivery_narration,
     record_narration_attempt,
     record_pending_player_request,
@@ -2793,6 +2794,7 @@ def _resolve_ready_phase(encounter_path, encounter, characters, pending, charact
             deepcopy(ready_attack.get("batch")),
             rolls,
             durable_owners=frozenset(character_paths or ()),
+            companion_ids=read_combat_companion_ids(),
         )
         roll_consumption = rolls.consumption()
         record_combat_diagnostic(
@@ -3238,7 +3240,6 @@ def _deterministic_narration(events):
 def _deliver_committed_turn(
     encounter_path,
     encounter,
-    events,
     narrator,
     fallback_player_input,
     deterministic_narration=None,
@@ -3259,6 +3260,7 @@ def _deliver_committed_turn(
     delivery = state.get("pendingDelivery")
     if not valid_pending_delivery(delivery):
         raise CombatTurnPaused("Committed combat events have no delivery receipt")
+    events = deepcopy(delivery["events"])
     history_input = str(
         delivery.get("historyInput") or fallback_player_input or ""
     )
@@ -3680,13 +3682,10 @@ def execute_agentic_turn(
             )
         )
     if recovery["action"] == "deliver_committed_events":
-        delivery = recovery["pendingDelivery"]
-        events = deepcopy(delivery.get("events") or [])
         recovered_characters = _load_characters(character_paths, context_sheets)
         delivered = _deliver_committed_turn(
             encounter_path,
             encounter,
-            events,
             narrator,
             player_input,
             narration_diagnostics=narration_diagnostics,
@@ -3704,18 +3703,18 @@ def execute_agentic_turn(
         return delivered
     if recovery["action"] == "apply_staged_events":
         pending = recovery["pendingTurn"]
-        persisted_events = deepcopy(pending.get("events", []))
         committed, characters = apply_staged_turn(
             encounter_path,
             character_paths,
             pending.get("turnId"),
             invocation_claim=invocation_claim,
         )
-        _show_scored_damage(persisted_events, committed, characters)
+        _show_scored_damage(
+            committed["combatState"]["pendingDelivery"]["events"], committed, characters,
+        )
         delivered = _deliver_committed_turn(
             encounter_path,
             committed,
-            persisted_events,
             narrator,
             player_input,
             narration_diagnostics=narration_diagnostics,
@@ -3827,13 +3826,13 @@ def execute_agentic_turn(
         delivered = _deliver_committed_turn(
             encounter_path,
             committed,
-            events,
             narrator,
             player_input,
             deterministic_narration=(
                 # #1894 K-b: the standoff's own line; the clock text otherwise.
                 "Nobody on either side can act, so the fight ends in a standoff."
-                if any((event.get("intent") or {}).get("action") == "endStandoff" for event in events)
+                if any((event.get("intent") or {}).get("action") == "endStandoff"
+                       for event in committed["combatState"]["pendingDelivery"]["events"])
                 else
                 "Every combatant is momentarily unable to act. Ongoing "
                 "effects run their course as the next round begins."
@@ -4246,6 +4245,7 @@ def execute_agentic_turn(
                 "drop_removals_for": frozenset(removal_refused_actors),
                 # #145: a hand-over moves only between sheets the commit writes.
                 "durable_owners": frozenset(character_paths or ()),
+                "companion_ids": read_combat_companion_ids(),
             }
             world_focus = ({"paths": character_paths, "casts": [], "outside": {}}
                            if invocation_claim is not None and character_paths
@@ -4523,11 +4523,12 @@ def execute_agentic_turn(
         pending["turnId"],
         invocation_claim=invocation_claim,
     )
-    _show_scored_damage(events, committed, committed_characters)
+    _show_scored_damage(
+        committed["combatState"]["pendingDelivery"]["events"], committed, committed_characters,
+    )
     delivered = _deliver_committed_turn(
         encounter_path,
         committed,
-        events,
         narrator,
         player_input,
         narration_diagnostics=narration_diagnostics,
