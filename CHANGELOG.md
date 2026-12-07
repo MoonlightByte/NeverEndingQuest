@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The DM gets the usual fight setup correction when a participant position has too many digits (#2271).
 - Attacking a party companion who is watching a fight no longer makes them join as a hostile (#1908).
 - Character creation asks for another reply when the guide sends an unreadable, deeply nested response (#2115).
 - Later swings of a Multiattack account for conditions applied by earlier swings (#1893).

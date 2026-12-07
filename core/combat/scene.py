@@ -466,9 +466,13 @@ def _listed_key_gaps(parameters):
     for item in participants if isinstance(participants, list) else []:
         key = item.get("participantKey") if isinstance(item, dict) else None
         kind, _, position = key.partition(":") if isinstance(key, str) else ("", "", "")
-        if kind not in lengths or not (position.isascii() and position.isdigit()) or position != str(int(position)):
+        if kind not in lengths or not (position.isascii() and position.isdigit()):
             continue
-        if int(position) >= lengths[kind] and key not in gaps:
+        try:
+            slot = int(position)
+        except ValueError:
+            continue
+        if position == str(slot) and slot >= lengths[kind] and key not in gaps:
             gaps.append(key)
     return gaps
 
