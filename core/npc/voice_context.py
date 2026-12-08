@@ -124,7 +124,10 @@ class CombatVoiceHandle:
 class PreparedOocVoiceHandle:
     """Request-local T112 -> T105 advisory chain with exact turn authority."""
 
-    def __init__(self, packets, service, parent_scope, raw_input, relationship_store, recall=True):
+    def __init__(
+        self, packets, service, parent_scope, raw_input, relationship_store, recall=True,
+        *, current_module=None,
+    ):
         self.batch_id = packets[0]["beat"]["id"] if packets else ""
         self._lock = threading.RLock()
         self._sealed = False
@@ -162,7 +165,7 @@ class PreparedOocVoiceHandle:
         self._recall_scope = recall_scope
         recall_thread = threading.Thread(
             target=self._run_recall,
-            args=(raw_input, self._packets, *recall_input, recall_scope),
+            args=(raw_input, self._packets, *recall_input, current_module, recall_scope),
             name="npc-recall-%s" % self.batch_id,
             daemon=True,
         )
@@ -211,7 +214,8 @@ class PreparedOocVoiceHandle:
             return None
 
     def _run_recall(
-        self, raw_input, packets, episodes_by_npc, current_location_id, scope
+        self, raw_input, packets, episodes_by_npc, current_location_id,
+        current_module, scope
     ):
         try:
             from core.npc.episode_recall import select_recalled_episodes
@@ -220,6 +224,7 @@ class PreparedOocVoiceHandle:
                 raw_input,
                 episodes_by_npc,
                 current_location_id,
+                current_module=current_module,
                 advisory_scope=scope,
             )
             if selected is None:
@@ -1722,6 +1727,7 @@ def run_ooc_voice_stage(
             raw_input,
             relationship_store or RelationshipStore(),
             recall=recall,
+            current_module=party_tracker_data.get("module"),
         )
         return handle
     except Exception as exc:

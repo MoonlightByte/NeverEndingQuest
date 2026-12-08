@@ -81,6 +81,7 @@ from core.ai import history_markers as hm
 import os
 import re
 from utils.module_path_manager import ModulePathManager
+from utils.return_points import module_key
 from utils.encoding_utils import safe_json_load, sanitize_dict
 from core.managers.current_location import current_location_data
 from utils.character_sheet_contract import normalize_for_runtime
@@ -346,7 +347,7 @@ def _latest_player_input(conversation_history):
 
 
 def _companion_memory_rows(npc_id, episode_store, relationship_store,
-                           current_location_id=None):
+                           current_location_id=None, current_module=None):
     """Top pinned/salient episodic memories for one NPC, rendered against the shared
     canonical episode (headline is the factual authority; personalLine is the NPC's
     own colouring). Cheap reads only, fail-open. This is Phase 3 default injection --
@@ -355,7 +356,9 @@ def _companion_memory_rows(npc_id, episode_store, relationship_store,
     When `current_location_id` is set, memories at the party's CURRENT location are
     boosted above other (equally pinned) memories -- returning to a place surfaces
     what happened there -- while pinned peaks from elsewhere still surface (a boost,
-    not a filter). Ties break toward the finer-grained episode."""
+    not a filter). Ties break toward the finer-grained episode. A memory is at the
+    current location only when its module key and location id match the current
+    ones; an empty current module or location id matches nothing."""
     if not npc_id or episode_store is None or relationship_store is None:
         return []
     try:
@@ -367,12 +370,18 @@ def _companion_memory_rows(npc_id, episode_store, relationship_store,
         episodes_index = episode_store.snapshot().get("episodes", {})
     except Exception:
         return []
+    current_module_key = module_key(current_module)
     enriched = []
     for row in pov:
         canonical = episodes_index.get(row.get("episodeId"))
         if not canonical:
             continue
-        here = bool(current_location_id) and canonical.get("locationId") == current_location_id
+        here = (
+            bool(current_module_key)
+            and bool(current_location_id)
+            and module_key(canonical.get("module")) == current_module_key
+            and canonical.get("locationId") == current_location_id
+        )
         enriched.append((row, canonical, here, episode_grain_rank(canonical)))
     enriched.sort(
         key=lambda t: (
@@ -424,7 +433,8 @@ def _recalled_rows_for_npc(npc_id, episodes):
 
 
 def _canonical_context_row(packet, episode_store=None, relationship_store=None,
-                           recalled_episodes=None, current_location_id=None):
+                           recalled_episodes=None, current_location_id=None,
+                           current_module=None):
     """Project one canonical packet without vectors or private working memory."""
     npc = packet["npc"]
     context = packet["context"]
@@ -453,6 +463,7 @@ def _canonical_context_row(packet, episode_store=None, relationship_store=None,
     memories = _companion_memory_rows(
         npc["id"], episode_store, relationship_store,
         current_location_id=current_location_id,
+        current_module=current_module,
     )
     if memories:
         row["memories"] = memories
@@ -509,6 +520,7 @@ def _build_canonical_companion_context_message(
         ) or None
     except Exception:
         current_location_id = None
+    current_module = party_tracker_data.get("module")
     if prepared_recall_by_npc is None:
         recalled_by_npc = {}
     else:
@@ -522,6 +534,7 @@ def _build_canonical_companion_context_message(
                 relationship_store=relationship_store,
                 recalled_episodes=recalled_by_npc.get(packet.get("npc", {}).get("id")),
                 current_location_id=current_location_id,
+                current_module=current_module,
             )
         ]
         rows = candidate_rows
