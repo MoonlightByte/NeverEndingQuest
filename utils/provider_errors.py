@@ -85,6 +85,14 @@ def gateway_request_too_large(exc):
     if not _through_gateway(_provider_of(exc)):
         return False
     for item in _provider_error_chain(exc):
+        envelope = getattr(item, "envelope", None)
+        if isinstance(envelope, dict) and "hosted_gateway_request_too_large" in envelope:
+            # The child checked status, provenance and type on the same SDK error.
+            return (
+                envelope["hosted_gateway_request_too_large"] is True
+                and envelope.get("http_status") == 413
+                and _hosted_response(item)
+            )
         if _provider_error_status(item) == 413 and _hosted_response(item) and any(
             isinstance(kind, str) and kind.lower() == GATEWAY_PLAY_ERROR_TYPE
             for kind, _ in _gateway_play_pairs(item)
