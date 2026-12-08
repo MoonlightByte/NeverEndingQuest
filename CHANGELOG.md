@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The desktop startup dialog identifies known rules engine failures without displaying the engine path (#1929).
 - Ordinary story drafts omit the startup welcome instruction from their context (#2085).
 - Saving through chat now shows the game's actual save result (#2328).
 - When a travel destination is unclear, the game asks where you want to go (#2327).
