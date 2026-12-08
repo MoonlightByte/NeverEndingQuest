@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Hosted games label AI requests to the gateway with their task ID so support can trace delays (#2060).
 - Moving to another adventure now sets that adventure's own opening weather and political climate, or leaves them unknown when it declares none, instead of keeping the last adventure's (#2074).
 - In character creation with point buy, ability scores sent back exactly as the summary shows them no longer count the background increase twice; the scores stay as they were (#2112).
 - A companion's memory from another adventure no longer counts as a memory of the current place when both places have the same location id (#2304).
