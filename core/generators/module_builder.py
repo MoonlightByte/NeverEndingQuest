@@ -4030,24 +4030,16 @@ def _ai_driven_module_creation_impl(
     ):
         raise
     except Exception as e:
-        print(
-            f"DEBUG: [Module Generator] ERROR: AI-driven module creation failed: {str(e)}"
-        )
-        import traceback
+        from utils.provider_errors import BuildCeilingReached
 
-        traceback.print_exc()
-        error(
-            f"Module creation failed for '{module_name}': {e}",
-            exception=e,
-            category="module_creation",
-        )
         # The atomic publisher retires only its exact UUID-owned workspace.
         # No path-derived recursive cleanup is permitted here.
-        #
-        # Carry the reason out instead of returning (False, None): callers used
-        # to receive a bare failure and could only report "Module generation
-        # failed" (issue #130).
-        raise ModuleCreationFailedError(_toolkit_stop_line() or str(e)) from _build_end_cause(e)
+        cause = _build_end_cause(e)
+        known = isinstance(e, (ModuleCreationContractError, ModuleCreationFailedError))
+        message = _toolkit_stop_line() or (str(e) if known else "Module creation failed")
+        raise ModuleCreationFailedError(message) from (
+            cause if isinstance(cause, BuildCeilingReached) else None
+        )
 
 
 def _toolkit_stop_line():
