@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Adventure summaries receive conversation text without internal message fields (#2051).
 - Module build diagnostics omit raw exception text and tracebacks (#2064).
 - Bestiary promotion gives a generic response when the provider fails (#2064).
 - Module overview debug output omits raw provider failure details (#2064).
