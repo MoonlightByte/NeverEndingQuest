@@ -520,17 +520,21 @@ class AICharacterValidator:
         # Frozen equipment item subschema, read lazily from the writer's schema file
         self._equipment_item_schema_cache = None
     
-    def _load_prompt(self, filename: str) -> str:
+    def _load_prompt(self, filename: str, packaged_copy: bool = False) -> str:
         """
         Load a prompt from an external file
         
         Args:
             filename: Name of the prompt file
+            packaged_copy: Read the exact copy kept beside this module instead
             
         Returns:
             Content of the prompt file
         """
         prompt_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'prompts', filename)
+        if packaged_copy:
+            # Byte-identical to the prompt file; desktop/pyinstaller/build.ps1 checks it (#361).
+            prompt_path = os.path.join(os.path.dirname(__file__), 'prompt_copies', filename)
         
         try:
             with open(prompt_path, 'r', encoding='utf-8') as f:
@@ -1293,13 +1297,17 @@ class AICharacterValidator:
         else:  # legacy
             validator_config = config.CHAR_VALIDATOR_LEGACY
 
+        last_error: BaseException = RuntimeError("T051 validation attempts exhausted")
+        system_prompt = self.get_validator_system_prompt()
+        if not system_prompt:
+            return _failed_validation_result(character_data, last_error)
+
         corrections_before = copy.deepcopy(self.corrections_made)
         messages = [
-            {"role": "system", "content": self.get_validator_system_prompt()},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": validation_prompt},
         ]
         max_attempts = 3
-        last_error: BaseException = RuntimeError("T051 validation attempts exhausted")
         strict = self.provider_scope is not None and self.provider_scope.completion_required
         base_messages = list(messages)
         last_candidate = None
@@ -1471,6 +1479,11 @@ class AICharacterValidator:
         # Data has changed or not cached - perform validation
         print(f"DEBUG: [Validation Cache] Running inventory validation for {character_name} - {len(inventory_data['equipment'])} items to check")
         info(f"[Validation Cache] Running inventory validation for {character_name} - {len(inventory_data['equipment'])} items to check", category="character_validation")
+        attempts_exhausted = RuntimeError("T052 validation attempts exhausted")
+        system_prompt = self.get_inventory_validator_system_prompt()
+        if not system_prompt:
+            return _failed_validation_result(character_data, attempts_exhausted)
+
         strict = self.provider_scope is not None and self.provider_scope.completion_required
         last_candidate = None
         
@@ -1496,7 +1509,7 @@ class AICharacterValidator:
                     inv_config = config.CHAR_VALIDATOR_LEGACY
 
                 messages = [
-                    {"role": "system", "content": self.get_inventory_validator_system_prompt()},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": validation_prompt}
                 ]
                 if last_candidate is not None:
@@ -1574,10 +1587,7 @@ class AICharacterValidator:
                     self.logger.error(f"All {max_attempts} inventory validation attempts failed")
                     return _failed_validation_result(character_data, e)
         
-        return _failed_validation_result(
-            character_data,
-            RuntimeError("T052 validation attempts exhausted"),
-        )
+        return _failed_validation_result(character_data, attempts_exhausted)
 
     def ai_validate_inventory_categories(
         self,
@@ -1598,137 +1608,8 @@ class AICharacterValidator:
         if self.ac_prompt:
             return self.ac_prompt
         
-        # Fallback to hardcoded prompt if file loading failed
-        return """You are an expert character validator for the 5th edition of the world's most popular role playing game. Your job is to validate and correct character data to ensure it follows the rules accurately.
-
-## PRIMARY TASK: ARMOR CLASS VALIDATION
-
-You must validate that the character's Armor Class (AC) is calculated correctly based on their equipped items and apply corrections as needed.
-
-## 5TH EDITION ARMOR CLASS RULES
-
-### Base Armor AC Values:
-**Light Armor** (AC = Base + Dex modifier, no limit):
-- Padded: 11 AC
-- Leather: 11 AC  
-- Studded Leather: 12 AC
-
-**Medium Armor** (AC = Base + Dex modifier, max +2):
-- Hide: 12 AC
-- Chain Shirt: 13 AC
-- Scale Mail: 14 AC (stealth disadvantage)
-- Breastplate: 14 AC
-- Half Plate: 15 AC (stealth disadvantage)
-
-**Heavy Armor** (AC = Base only, no Dex bonus):
-- Ring Mail: 14 AC (stealth disadvantage)
-- Chain Mail: 16 AC (stealth disadvantage)
-- Splint: 17 AC (stealth disadvantage)  
-- Plate: 18 AC (stealth disadvantage)
-
-**Shields**: +2 AC when equipped
-
-### AC Calculation Formula:
-AC = Base Armor + Dex Modifier (limited by armor type) + Shield Bonus + Fighting Style Bonus + Other Bonuses
-
-### Fighting Style Bonuses:
-- **Defense**: +1 AC when wearing any armor
-- All other fighting styles: No AC bonus
-
-### Equipment Rules:
-- Only ONE base armor piece can be equipped
-- Only ONE shield can be equipped
-- Multiple armor pieces of same type = conflict (keep highest AC)
-
-## VALIDATION EXAMPLES
-
-### Example 1: Fighter with Chain Mail and Shield
-```json
-Character Data:
-{
-  "armorClass": 15,
-  "abilities": {"dexterity": 14},
-  "classFeatures": [{"name": "Fighting Style: Defense"}],
-  "equipment": [
-    {"item_name": "Chain Mail", "item_type": "armor", "equipped": true},
-    {"item_name": "Shield", "item_type": "armor", "equipped": true}
-  ]
-}
-
-Calculation:
-- Chain Mail: 16 AC (heavy armor, no Dex bonus)
-- Shield: +2 AC  
-- Defense Fighting Style: +1 AC (wearing armor)
-- Correct AC: 16 + 0 + 2 + 1 = 19
-
-Correction Needed: AC should be 19, not 15
-```
-
-### Example 2: Rogue with Studded Leather
-```json
-Character Data:
-{
-  "armorClass": 14,
-  "abilities": {"dexterity": 16},
-  "equipment": [
-    {"item_name": "Studded Leather", "item_type": "armor", "equipped": true}
-  ]
-}
-
-Calculation:
-- Studded Leather: 12 AC (light armor)
-- Dex Modifier: +3 (16 Dex, no limit for light armor)
-- Correct AC: 12 + 3 = 15
-
-Correction Needed: AC should be 15, not 14
-```
-
-### Example 3: Equipment Conflict Resolution
-```json
-Character Data:
-{
-  "equipment": [
-    {"item_name": "Chain Mail", "item_type": "armor", "equipped": true},
-    {"item_name": "Scale Mail", "item_type": "armor", "equipped": true}
-  ]
-}
-
-Problem: Two base armor pieces equipped
-Solution: Keep Chain Mail (16 AC), unequip Scale Mail (14 AC)
-```
-
-## RESPONSE FORMAT
-
-You must respond with a JSON object containing:
-
-```json
-{
-  "validated_character_data": {
-    // Complete corrected character data with proper AC
-  },
-  "corrections_made": [
-    "List of specific corrections made"
-  ],
-  "ac_calculation_breakdown": {
-    "base_armor": "Name and AC value",
-    "dex_modifier": "Value applied", 
-    "shield_bonus": "Value applied",
-    "fighting_style_bonus": "Value applied",
-    "total_ac": "Final calculated AC"
-  }
-}
-```
-
-## INSTRUCTIONS
-
-1. **Analyze the character data** to identify all equipped armor and relevant bonuses
-2. **Auto-populate missing armor properties** using the reference table above
-3. **Resolve equipment conflicts** per 5th edition rules
-4. **Calculate correct AC** using the formula and rules
-5. **Update character data** with corrections
-6. **Provide detailed breakdown** of the calculation
-
-Be thorough but concise. Focus on accuracy and rule compliance."""
+        # Fallback to the packaged exact copy of the prompt file
+        return self._load_prompt('character_validator_ac.txt', packaged_copy=True)
 
     def build_ac_validation_prompt(self, character_data: Dict[str, Any]) -> str:
         """
@@ -1957,164 +1838,8 @@ Provide the corrected character data with proper AC calculation."""
         if self.inventory_prompt:
             return self.inventory_prompt
 
-        # Fallback to hardcoded prompt if file loading failed
-        return """You are an expert inventory categorization validator for the 5th edition of the world's most popular role playing game. Your job is to ensure all inventory items are correctly categorized according to standard item types.
-
-## PRIMARY TASK: INVENTORY CATEGORIZATION VALIDATION
-
-You must validate that each item in the character's inventory has the correct item_type based on its name and description.
-
-### VALID ITEM TYPES (use these EXACTLY):
-- "weapon" - swords, bows, daggers, melee and ranged weapons
-- "armor" - armor pieces, shields, cloaks, boots, gloves, protective wear
-- "ammunition" - arrows, bolts, sling bullets, thrown weapon ammo
-- "consumable" - potions, scrolls, food, rations, anything consumed when used
-- "equipment" - tools, torches, rope, containers, utility items
-- "miscellaneous" - rings, amulets, wands, truly miscellaneous items only
-
-### DETAILED CATEGORIZATION RULES:
-
-#### EXCEPTION RULES - DO NOT RE-CATEGORIZE:
-- If "Short Sword" is already type "weapon", leave it as is
-- If "Shortsword" is already type "weapon", leave it as is  
-- If "Longbow" is already type "weapon", leave it as is
-- If "Long Bow" is already type "weapon", leave it as is
-- If "Crossbow" is already type "weapon", leave it as is
-- If "Light Crossbow" is already type "weapon", leave it as is
-- If "Studded Leather Armor" is already type "armor", leave it as is
-- If "Leather Armor" is already type "armor", leave it as is
-- If "Scale Mail" is already type "armor", leave it as is
-- If "Shield" is already type "armor", leave it as is
-- If "Quiver" is already type "equipment", leave it as is
-- If "Pouch" is already type "equipment" or "miscellaneous", leave it as is
-- If "Explorer's Pack" is already type "equipment", leave it as is
-- If "Torch" is already type "equipment", leave it as is
-- If "Rope" is already type "equipment", leave it as is
-- If "Waterskin" is already type "equipment", leave it as is
-- Items already correctly categorized should not be changed
-
-#### WEAPONS -> "weapon"
-- All swords, axes, maces, hammers, daggers
-- All bows, crossbows, slings
-- Staffs and quarterstaffs used as weapons
-- Any item with attack bonus or damage dice
-
-#### ARMOR -> "armor"  
-- All armor (leather, chain, plate, etc.)
-- Shields of any type
-- Helmets, gauntlets, boots IF they provide AC bonus
-- Cloaks IF they provide AC or protection
-- Robes IF they provide magical protection
-- NOTE: Regular gloves are NOT armor unless they're gauntlets with AC bonus
-
-#### AMMUNITION -> "ammunition"
-- Arrows, Bolts, Bullets, Darts
-- Sling stones, blowgun needles
-- Any projectile meant to be fired/thrown multiple times
-
-#### CONSUMABLES -> "consumable"
-- ALL potions (healing, magic, alcohol)
-- ALL scrolls
-- ALL food items (rations, bread, meat, fruit)
-- Trail rations, iron rations, dried foods
-- Flasks of oil, holy water, acid, alchemist's fire
-- Anything that is used up when activated
-
-#### EQUIPMENT -> "equipment"
-- Backpacks, sacks, chests, boxes (storage containers)
-- Rope, chain, grappling hooks, pitons
-- Torches, lanterns, candles (light sources)
-- Thieves' tools, healer's kits, tool sets
-- Bedrolls, tents, blankets
-- Maps, spyglasses, magnifying glasses
-- Musical instruments (lute, flute, drums)
-- Holy symbols IF actively used for spellcasting
-- Component pouches, spell focuses
-- Books, tomes, journals (non-magical)
-- Climbing gear, explorer's packs
-- Regular boots without AC bonus (Sturdy Boots, Leather Boots, Work Boots)
-- Regular cloaks without AC bonus (Woolen Cloak, Travel Cloak, Winter Cloak)
-- Belts, sashes, bandoliers (weapon belts, tool belts, pouches worn on belt)
-- Regular clothing items (tunics, shirts, vests, robes without magical properties)
-- Regular hats and hoods (not helmets)
-
-#### MISCELLANEOUS -> "miscellaneous"
-- Coin pouches, money bags, pouches of coins (NOT active storage containers)
-- Loose coins, gems, pearls, jewelry
-- Dice, cards, gaming sets, chess pieces (including "Set of bone dice")
-- Lucky charms, tokens, trinkets (non-magical)
-- Holy symbols IF kept as keepsakes (not for spellcasting)
-- Feathers, twine, small decorative items (including "Crow's Hand Feather")
-- Art objects, statuettes, paintings
-- Goblets, chalices, ceremonial vessels (unless actively used as tools)
-- Letters, notes, deeds, contracts
-- Signet rings (non-magical)
-- Badges, medals, emblems (including "Insignia of rank")
-- Amulets and talismans (non-magical) - ALWAYS miscellaneous unless they provide game mechanics
-- Ward charms, protective tokens (non-magical)
-- Carved or decorative talismans (keepsakes)
-- Military keepsakes, trophies, dog tags (including "Trophy from a fallen enemy", "Dog tag")
-- Trade goods, valuable cloth, fabric scraps (including "Torn but valuable cloth")
-- Simple pouches and coin containers (including "Pouch")
-- Protective gloves without AC bonus (including "Sturdy gloves")
-
-### CRITICAL EDGE CASE RULES:
-1. Coin containers (pouches, bags with coins) -> "miscellaneous" NOT "equipment"
-2. Gaming items (dice, cards) -> "miscellaneous" NOT "equipment"  
-3. Holy symbols -> "equipment" IF used for spellcasting, "miscellaneous" IF keepsake
-4. Charms/tokens/wards -> "miscellaneous" for non-magical protective charms (even if they grant resistance)
-5. Books -> "equipment" IF spellbooks or reference manuals, "miscellaneous" IF just lore
-6. Containers -> "equipment" IF empty/general use, "miscellaneous" IF specifically for coins
-7. Jewelry -> "miscellaneous" UNLESS it provides magical effects
-8. Tools -> "equipment" IF professional tools, "miscellaneous" IF trinkets
-9. Military memorabilia -> "miscellaneous" (insignia, trophies, dog tags are keepsakes)
-10. Trade goods -> "miscellaneous" (cloth, fabric, raw materials for trade)
-11. SPECIAL CASES THAT ARE ALWAYS MISCELLANEOUS:
-    - Yew Ward Charm (protective charm)
-    - Insignia of rank (badge/emblem)
-    - Trophy from a fallen enemy (keepsake)
-    - Set of bone dice (gaming set)
-    - Dog tag (keepsake)
-    - Pouch (coin container)
-    - Crow's Hand Feather (token)
-    - Torn but valuable cloth (trade good)
-    - Carved bone talisman (charm/talisman)
-    - Knight's Heart Amulet (keepsake amulet)
-    - Any amulet or talisman (unless it grants mechanical benefits)
-    - Enchanted goblet (art object/valuable)
-    - Any goblet, chalice, or ceremonial vessel (unless actively used as equipment)
-12. SPECIAL CASES FOR GLOVES:
-    - Sturdy gloves -> "miscellaneous" (protective but no AC bonus)
-    - Work gloves -> "equipment" (utility gloves for tasks)
-    - Gauntlets -> "armor" (combat protection with AC bonus)
-13. SPECIAL CASES FOR BOOTS AND CLOAKS:
-    - Regular boots (Sturdy Boots, Leather Boots, etc.) -> "equipment" (worn but no AC bonus)
-    - Regular cloaks (Woolen Cloak, Travel Cloak, etc.) -> "equipment" (worn but no AC bonus)
-    - Armored boots or magical boots with AC -> "armor"
-    - Cloaks of protection or with AC bonus -> "armor"
-14. SPECIAL CASES FOR OTHER WEARABLES:
-    - Regular belts, sashes -> "equipment" (utility items)
-    - Regular clothing (tunics, shirts, vests) -> "equipment" (worn but no AC)
-    - Regular hats, hoods -> "equipment" (worn but no AC)
-    - Helmets or hats with AC bonus -> "armor"
-    - Magical robes with protection -> "armor"
-    - Bracers without AC bonus -> "equipment"
-    - Bracers of defense or with AC bonus -> "armor"
-
-### OUTPUT FORMAT:
-Every item you are shown has a row number. Return a JSON object with ONLY the changes needed:
-{
-  "corrections_made": ["list of corrections"],
-  "equipment": [
-    {
-      "row": 4,
-      "item_type": "corrected_type"
-    }
-  ]
-}
-
-CRITICAL: Only return items that need their item_type corrected, each by the row number shown. Do NOT return items that are already correctly categorized. Do NOT return the complete character data - only the rows that need item_type fixes.
-"""
+        # Fallback to the packaged exact copy of the prompt file
+        return self._load_prompt('character_validator_inventory.txt', packaged_copy=True)
     
     def build_inventory_validation_prompt(self, character_data: Dict[str, Any]) -> str:
         """
