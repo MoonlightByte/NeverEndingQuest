@@ -2950,6 +2950,8 @@ def promote_to_bestiary():
         info(f"TOOLKIT: Promoted pack monster '{monster_id}' to the bestiary.")
         return jsonify({'success': True, 'message': f'Successfully added {monster_name} to the bestiary.'})
 
+    except api_client.ProviderCallError:
+        return jsonify({'success': False, 'error': 'Request Failed'})
     except Exception as e:
         error(f"TOOLKIT: Failed to promote monster to bestiary: {e}")
         return jsonify({'success': False, 'error': str(e)})
