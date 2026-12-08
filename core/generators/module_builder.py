@@ -2502,8 +2502,7 @@ IMPORTANT:
                 result, area_data, valid_plot_ids
             )
             
-        except Exception as e:
-            self.log(f"Error in AI plot hook generation: {e}")
+        except Exception:
             return []
     
     def _deep_merge_area_updates(self, original_data, hook_updates):
