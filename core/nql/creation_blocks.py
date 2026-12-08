@@ -418,7 +418,7 @@ def settle(blocks: Dict[str, Any], *, rolled: Optional[List[int]] = None) -> tup
 # --- one reply ---
 
 def merge(held: Dict[str, Any], standing: Dict[str, Any], reply: Dict[str, Any], *, rolled: Optional[List[int]] = None,
-          previous=frozenset, alignments: Optional[List[str]] = None) -> Merge:
+          previous=frozenset, alignments: Optional[List[str]] = None, held_preview_matches=None) -> Merge:
     """The blocks after this reply. previous(): the choice ids earlier scopes of this interview issued; a pick
     under one the new scope does not issue is a switch's leftover, dropped and never refused."""
     facts = _Facts()
@@ -443,7 +443,7 @@ def merge(held: Dict[str, Any], standing: Dict[str, Any], reply: Dict[str, Any],
         intent["considering"] = dict(intent["considering"], **copy.deepcopy(sent["considering"]))
     unfolded: List[Dict[str, Any]] = []
     _merge_scores(facts, held, intent, sent, rolled, problems, aside, unfolded,
-                  final=reply.get("decision") == "finalize_character")
+                  final=reply.get("decision") == "finalize_character", held_preview_matches=held_preview_matches)
     gear = reply.get("starting_equipment") or {}
     _merge_choices(facts, held, out, sent.get("choices") or {}, gear, previous, problems, leftovers, lost)
     _merge_gear(facts, held, out, gear, problems, aside, leftovers)
@@ -493,7 +493,7 @@ def _asked_and_sent(facts, standing, out, reply, problems) -> None:
         _tie_class_package(facts, out)
 
 
-def _merge_scores(facts, held, intent, sent, rolled, problems, aside, unfolded, final=False) -> None:
+def _merge_scores(facts, held, intent, sent, rolled, problems, aside, unfolded, final=False, held_preview_matches=None) -> None:
     if "ability_scores" not in sent:
         return
     if sent["ability_scores"] is None:
@@ -512,8 +512,10 @@ def _merge_scores(facts, held, intent, sent, rolled, problems, aside, unfolded, 
         else:
             trial = {"method": now["method"], "assignment": new["assignment"]}
             refused = creation_build.base_scores(facts.d, trial, rolled)[1] if facts.ok else None
-            if refused and _summary_echo(facts, held["intent"], now, new["assignment"]):
-                aside.append("ability_scores.summary_echo")  # the shown totals sent back: nothing changed
+            if (facts.ok and _summary_echo(facts, held["intent"], now, new["assignment"])
+                    and (refused or (now["method"] == "point_buy" and held_preview_matches and held_preview_matches()))):
+                # the shown totals sent back: nothing changed, also when point buy would take them as a base (#2112)
+                aside.append("ability_scores.summary_echo")
             elif refused:
                 found = _unfold(facts, intent, sent, now["method"], new["assignment"], rolled) if facts.ok else None
                 old = held["intent"]["ability_scores"] or {}
@@ -569,8 +571,9 @@ def _unfold(facts, intent, sent, method, assignment, rolled) -> Optional[Dict[st
 
 
 def _summary_echo(facts, held, now, sent) -> bool:
-    """Whether a refused assignment is the held base scores with the held background increase added, score for score:
-    what the summary shows. Only while the held scores still stand."""
+    """Whether a sent assignment is the held base scores with the held background increase added, score for score:
+    what the summary shows. Only while the held scores still stand. Refused or legal for the method, it is no change
+    (#2112, D-2112-1)."""
     if not now.get("assignment") or now != held["ability_scores"] or held["background_key"] is None:
         return False
     background = facts.d.backgrounds().get(held["background_key"]) or {}
