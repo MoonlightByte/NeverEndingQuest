@@ -302,6 +302,40 @@ def _sanitize_pov_episode(value: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def _merge_pov(document, npc_id, sanitized):
+    episodes = document.setdefault("episodes", {})
+    previous = episodes.get(npc_id, [])
+    by_id = {row["episodeId"]: row for row in previous
+             if isinstance(row, dict) and isinstance(row.get("episodeId"), str)}
+    by_id.update((row["episodeId"], row) for row in sanitized)
+    merged = sorted(by_id.values(), key=lambda row: (not row.get("pinned"), -row.get("salienceScore", 0), row["episodeId"]))
+    if merged == previous:
+        return False
+    episodes[npc_id] = merged
+    return True
+
+
+def salvage_pov(raw, episodes):
+    """Rederive available overlays while retaining the selected personal state."""
+    from core.npc.pov_overlay import derive_pov_episodes
+
+    validator = Draft202012Validator(json.loads(DEFAULT_SCHEMA_PATH.read_bytes()))
+    try:
+        original = json.loads(raw.decode("utf-8")) if raw else None
+    except (ValueError, RecursionError):
+        original = None
+    document = _migrate_document(original) if isinstance(original, dict) else None
+    document = document if validator.is_valid(document) else new_state_document()
+    changed = False
+    for episode in episodes.values():
+        for npc, rows in derive_pov_episodes(episode).items():
+            changed |= _merge_pov(document, npc, filter(None, map(_sanitize_pov_episode, rows)))
+    if changed:
+        document["revision"] += 1
+        return json.dumps(document, ensure_ascii=True, indent=2).encode("ascii")
+    return None
+
+
 class RelationshipStore:
     """One path-scoped sidecar with fail-closed writes and fail-open reads."""
 
@@ -1467,31 +1501,7 @@ class RelationshipStore:
             return False
 
         def update(document: Dict[str, Any]) -> Tuple[bool, None]:
-            episodes = document.setdefault("episodes", {})
-            by_id: Dict[str, Dict[str, Any]] = {}
-            for row in episodes.get(npc_id, []):
-                if isinstance(row, dict) and isinstance(row.get("episodeId"), str):
-                    by_id[row["episodeId"]] = row
-            for row in sanitized:
-                by_id[row["episodeId"]] = row
-            rows = list(by_id.values())
-            pinned = [r for r in rows if r.get("pinned")]
-            non_pinned = sorted(
-                (r for r in rows if not r.get("pinned")),
-                key=lambda r: (r.get("salienceScore", 0.0), r["episodeId"]),
-                reverse=True,
-            )
-            merged = sorted(
-                pinned + non_pinned,
-                key=lambda r: (not r.get("pinned"), -r.get("salienceScore", 0.0), r["episodeId"]),
-            )
-            if merged == episodes.get(npc_id, []):
-                return False, None
-            if merged:
-                episodes[npc_id] = merged
-            else:
-                episodes.pop(npc_id, None)
-            return True, None
+            return _merge_pov(document, npc_id, sanitized), None
 
         changed, _ = self._mutate(update)
         return changed
