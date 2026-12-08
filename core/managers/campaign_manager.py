@@ -2246,6 +2246,27 @@ class CampaignManager:
                 updated[key] = copy.deepcopy(value)
         return updated
 
+    @staticmethod
+    def _apply_opening_conditions(party: Dict[str, Any], to_module: str) -> None:
+        """#2074 (D-2074-1): entering a module sets its declared opening
+        weather and political climate (party_tracker_BU.json, read as the
+        new-game start reads it); unknown ("") when it declares none. Never
+        the values of the module just left. Called only where the party's
+        module is switched, so a resumed switch settles the same way."""
+        try:
+            built = safe_json_load(os.path.join(
+                ModulePathManager(to_module).module_dir, "party_tracker_BU.json"
+            ), quiet=True)
+        except (OSError, ValueError, RecursionError):
+            built = None
+        built = built.get("worldConditions") if isinstance(built, dict) else None
+        built = built if isinstance(built, dict) else {}
+        keys = ("weather", "politicalClimate")
+        declared = all(isinstance(built.get(key), str) and built[key].strip() for key in keys)
+        world = party.get("worldConditions")
+        if isinstance(world, dict):
+            world.update({key: built[key] if declared else "" for key in keys})
+
     def publish_party_module_transition(
         self,
         module_name: str,
@@ -2326,6 +2347,7 @@ class CampaignManager:
             updated = self._apply_party_tracker_updates(persisted, updates)
             if updated.get("module") != to_module:
                 raise OSError("Party transition update has wrong destination")
+            self._apply_opening_conditions(updated, to_module)
             safe_json_dump(updated, "party_tracker.json")
             self.mark_module_completion_intent_ready(
                 module_name,
@@ -2429,6 +2451,7 @@ class CampaignManager:
                     "Location transition did not persist a destination-module location"
                 )
             updated["module"] = to_module
+            self._apply_opening_conditions(updated, to_module)
             safe_json_dump(updated, "party_tracker.json")
             self.mark_module_completion_intent_ready(
                 module_name,
@@ -2792,6 +2815,7 @@ class CampaignManager:
                         )
                     repaired_party = copy.deepcopy(persisted_party)
                     repaired_party["module"] = intent["to_module"]
+                    self._apply_opening_conditions(repaired_party, intent["to_module"])
                     safe_json_dump(repaired_party, "party_tracker.json")
                     _update_npc_module_lifecycle_best_effort(
                         repaired_party, intent.get("completion_id", "")

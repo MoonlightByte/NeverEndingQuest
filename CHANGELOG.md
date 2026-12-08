@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Moving to another adventure now sets that adventure's own opening weather and political climate, or leaves them unknown when it declares none, instead of keeping the last adventure's (#2074).
 - A storage container created with an empty name now gets the usual default name on every creation path (#373).
 - Headless starts require all six ability scores to be whole numbers from 3 to 20 (#2108).
 - Companion voices can be turned off from the top bar, which sends fewer requests each turn (#2294).
