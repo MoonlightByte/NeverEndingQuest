@@ -3934,7 +3934,11 @@ FORMATTING RULES: Use only standard ASCII characters -- no smart quotes, no em-d
                 if message.get('role') != 'system':
                     filtered_conversation.append(message)
         
-        conversation_data = f"Complete Conversation History: {json.dumps(filtered_conversation, indent=2)}"
+        summary_conversation = [
+            {key: value for key, value in message.items() if key in ("role", "content")}
+            for message in filtered_conversation
+        ]
+        conversation_data = f"Complete Conversation History: {json.dumps(summary_conversation, indent=2)}"
         
         user_prompt = f"""Please write the chronicle of what the party actually played in this adventure arc, from the conversation and the plot statuses provided below:
 
