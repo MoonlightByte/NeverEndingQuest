@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Module specification provider failures use the existing module creation error (#2064).
 - A hosted request size refusal stops billed reissues even when the response requests a retry (#2064).
 - Verbose module builds omit raw exception details when plot hook generation falls back (#2064).
 - Verbose module builds omit raw exception details when plot unification falls back (#2064).
