@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Web updates share a five-minute command timeout for the React install and build (#316).
+- A monster slot bound to the occupant ID of a companion on an older roster is refused (#2027).
+- Module build diagnostics omit raw exception text and tracebacks (#2064).
+- Bestiary promotion gives a generic response when the provider fails (#2064).
+- Module overview debug output omits raw provider failure details (#2064).
+- Required adventure generation failures use the existing toolkit error (#2064).
+- Module specification provider failures use the existing module creation error (#2064).
 - Loading a save with damaged companion memory keeps the memories that can still be read (#2302).
 - A hosted request size refusal stops billed reissues even when the response requests a retry (#2064).
 - Verbose module builds omit raw exception details when plot hook generation falls back (#2064).

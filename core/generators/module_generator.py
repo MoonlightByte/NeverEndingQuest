@@ -1894,6 +1894,8 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             raise ValueError(
                 f"T031 {field_path} failed validation after 2 attempts: {last_error}"
             )
+        except api_client.ProviderCallError:
+            raise
         except Exception as e:
             print(f"ERROR: [ModuleGenerator] API call failed: {e}")
             import traceback
