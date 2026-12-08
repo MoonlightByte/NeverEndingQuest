@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Ordinary story drafts omit the startup welcome instruction from their context (#2085).
 - Saving through chat now shows the game's actual save result (#2328).
 - When a travel destination is unclear, the game asks where you want to go (#2327).
 - The short-rest summary shows Hit Dice that can still be spent to heal (#2320).

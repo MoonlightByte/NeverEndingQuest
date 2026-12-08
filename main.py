@@ -458,10 +458,12 @@ def _welcome_worker_main(lifecycle):
     try:
         _welcome_status(_RECALLING_STATUS)
         welcome_history = _welcome_history(lifecycle.frozen_history)
+        resume_request = lifecycle.kind == "resume"
         content = _get_ai_response_impl(
             welcome_history,
             prepare_history=False,
             live_selected=True,
+            resume_request=resume_request,
             detached_context={
                 "scope": lifecycle.scope,
                 "status": _welcome_status,
@@ -471,6 +473,7 @@ def _welcome_worker_main(lifecycle):
             content, lifecycle.party_tracker_data, welcome_history,
             player_input=None, main_rulebook=lifecycle.frozen_rulebook,
             detached_context={"scope": lifecycle.scope, "status": _welcome_status},
+            resume_request=resume_request,
         )
         with lifecycle.lock:
             if reviewed["status"] == "accepted":
@@ -942,6 +945,7 @@ def _apply_welcome(lifecycle):
             detached_context=detached_context,
             authority_check=recovery_authority_current,
             main_rulebook=main_rulebook,
+            resume_request=lifecycle.kind == "resume",
         )
         if isinstance(process_result, dict) and process_result.get("status") == "stale_discarded":
             receipt = mark_kickoff_done(lifecycle.startup_attempt_id, lifecycle.lease_owner)
@@ -2064,6 +2068,9 @@ def _run_startup_kickoff_once(
         attempt_count=state.get("attempt_count"),
     )
 
+    from utils.narration_prompt import is_opening_scene
+
+    resume_request = claim_status == "claimed" and not is_opening_scene(conversation_history)
     try:
         if precomputed_response is not None:
             initial_ai_response = precomputed_response
@@ -2071,11 +2078,11 @@ def _run_startup_kickoff_once(
             # #214: no deadline. The synchronous kickoff (terminal
             # limited-mode) runs the model to completion; web/headless use
             # the off-thread welcome worker instead of this path.
-            initial_ai_response = get_ai_response(conversation_history)
+            initial_ai_response = get_ai_response(conversation_history, resume_request=resume_request)
 
         reviewed = _review_fresh_membership_candidate(
             initial_ai_response, party_tracker_data, conversation_history,
-            player_input=None, main_rulebook=main_rulebook,
+            player_input=None, main_rulebook=main_rulebook, resume_request=resume_request,
         )
         # Fence stale/expired workers before applying side effects.
         if not is_kickoff_claim_still_active(startup_attempt_id, lease_owner):
@@ -2148,6 +2155,7 @@ def _run_startup_kickoff_once(
             location_data,
             conversation_history,
             main_rulebook=main_rulebook,
+            resume_request=resume_request,
         )
         if _is_restore_request(process_result):
             return process_result
@@ -8962,6 +8970,7 @@ def resolve_retryable_ai_result(
     detached_context=None,
     authority_check=None,
     main_rulebook=None,
+    resume_request: bool = False,
 ):
     """Regenerate responses invalidated by a concurrent timeline change.
 
@@ -8982,6 +8991,15 @@ def resolve_retryable_ai_result(
         if detached_context is not None and authority_check is None:
             return False
         return authority_check(context) if authority_check is not None else True
+
+    def retrying_welcome():
+        # Only the leased welcome can retry its still-unanswered return note.
+        return resume_request and next(
+            (message.get(hm.MARKER_FIELD) == hm.RETURN_NOTE
+             for message in reversed(conversation_history)
+             if isinstance(message, dict) and message.get("role") in ("user", "assistant")),
+            False,
+        )
 
     retry_statuses = {
         "stale_response_context",
@@ -9072,6 +9090,7 @@ def resolve_retryable_ai_result(
                     + str(final_result.get("error") or "")
                 ),
                 campaign_end=review_context["campaign_end"],
+                resume_request=retrying_welcome(),
             )
             if reviewed["status"] != "accepted":
                 final_result = reviewed if review_authority_current(review_context) else {
@@ -9152,6 +9171,7 @@ def resolve_retryable_ai_result(
                     + ". Return the complete corrected JSON."
                 ),
                 campaign_end=False,
+                resume_request=retrying_welcome(),
             )
             if authority_context is not None and not review_authority_current(authority_context):
                 final_result = {"status": "stale_discarded", "retryable": False}
@@ -9189,6 +9209,7 @@ def resolve_retryable_ai_result(
             location_data = get_location_data_from_party_tracker(party_tracker_data)
             regenerated_response = _get_live_ai_response(
                 conversation_history, detached_context=detached_context,
+                resume_request=retrying_welcome(),
             )
             if not review_authority_current(authority_context):
                 final_result = {"status": "stale_discarded", "retryable": False}
@@ -9200,6 +9221,7 @@ def resolve_retryable_ai_result(
                 detached_context=detached_context,
                 authority_check=review_authority_current,
                 main_rulebook=main_rulebook,
+                resume_request=retrying_welcome(),
             )
             continue
         conversation_history = load_json_file(json_file) or conversation_history
@@ -9222,7 +9244,7 @@ def resolve_retryable_ai_result(
             party_tracker_data
         )
         try:
-            regenerated_response = get_ai_response(conversation_history)
+            regenerated_response = get_ai_response(conversation_history, resume_request=retrying_welcome())
         except LiveProviderCompletedError as refused:
             final_result = _provider_refusal_followup(refused)  # #442
             break
@@ -9234,6 +9256,7 @@ def resolve_retryable_ai_result(
             invocation_claim=invocation_claim,
             player_input=player_input,
             main_rulebook=main_rulebook,
+            resume_request=retrying_welcome(),
         )
     return (
         final_result,
@@ -9299,6 +9322,14 @@ def save_conversation_history(
             raise
         return False
 
+
+def _without_return_notes(messages):
+    return [
+        message for message in messages
+        if not isinstance(message, dict) or message.get(hm.MARKER_FIELD) != hm.RETURN_NOTE
+    ]
+
+
 def _get_ai_response_impl(
     conversation_history,
     validation_retry_count=0,
@@ -9308,6 +9339,7 @@ def _get_ai_response_impl(
     live_selected=False,
     detached_context=None,
     event_origin=None,
+    resume_request: bool = False,
 ):
     global should_inject_creation_prompt
     # This is the centralized terminal/web provider boundary. A transition
@@ -9524,6 +9556,8 @@ def _get_ai_response_impl(
     # Suppress the fixed-path diagnostics export for the detached welcome; it
     # would race a concurrent player turn. T105 private guidance is redacted
     # from the ordinary export, while the API master log retains the request.
+    if not resume_request:
+        messages_for_diagnostics = _without_return_notes(messages_for_diagnostics)
     if not detached_context:
         with open("main_conversation_messages_to_api.json", "w", encoding="utf-8") as f:
             json.dump(messages_for_diagnostics, f, indent=2, ensure_ascii=False)
@@ -9605,6 +9639,8 @@ def _get_ai_response_impl(
         messages_to_send.insert(insertion, {"role": "system", "content": event_context})
         if event_origin.reward_note:
             messages_to_send.insert(insertion + 1, {"role": "system", "content": event_origin.reward_note})
+    if not resume_request:
+        messages_to_send = _without_return_notes(messages_to_send)
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
@@ -9692,6 +9728,7 @@ def get_ai_response(
     npc_voice_batch=None,
     live_selected=None,
     detached_context=None,
+    resume_request: bool = False,
 ):
     """Prepare T067 using current authority unless explicitly opted out."""
     return _get_ai_response_impl(
@@ -9701,6 +9738,7 @@ def get_ai_response(
         prepare_history=detached_context is None,
         live_selected=live_selected,
         detached_context=detached_context,
+        resume_request=resume_request,
     )
 
 
@@ -9907,6 +9945,7 @@ def _get_live_ai_response(
     npc_voice_batch=None,
     detached_context=None,
     event_origin=None,
+    resume_request: bool = False,
 ):
     """Send an already-prepared, detached outer-turn T067 request."""
     return _get_ai_response_impl(
@@ -9916,6 +9955,7 @@ def _get_live_ai_response(
         prepare_history=False,
         live_selected=True,
         detached_context=detached_context,
+        resume_request=resume_request,
         **({"event_origin": event_origin} if event_origin is not None else {}),
     )
 
@@ -13069,7 +13109,7 @@ def _dm_review_context(
 def _review_fresh_membership_candidate(
     response, party, accepted_history, *, player_input=None,
     invocation_claim=None, detached_context=None, require_full_review=False,
-    turn_roster=None, main_rulebook=None,
+    turn_roster=None, main_rulebook=None, resume_request: bool = False,
 ):
     """Apply the shared owner to fresh internal proposals, never receipt replay."""
     from core.npc.party_guardian import membership_proposals
@@ -13111,6 +13151,7 @@ def _review_fresh_membership_candidate(
         normalization=record if normalized else None,
         campaign_end=False,
         turn_roster=turn_roster,
+        resume_request=resume_request,
     )
 
 
@@ -13118,6 +13159,7 @@ def _process_fresh_dm_response(
     response, party_tracker_data, location_data, conversation_history, *,
     invocation_claim=None, player_input=None, detached_context=None,
     authority_check=None, require_full_review=False, turn_roster=None, main_rulebook=None,
+    resume_request: bool = False,
 ):
     """Internal handoff after its producer releases the response fence.
 
@@ -13136,6 +13178,7 @@ def _process_fresh_dm_response(
         require_full_review=require_full_review,
         turn_roster=turn_roster,
         main_rulebook=main_rulebook,
+        resume_request=resume_request,
     )
     if authority_check is not None and not authority_check(authority_context):
         return {"status": "stale_discarded", "retryable": False}
@@ -13669,7 +13712,7 @@ def _review_dm_candidate_body(
     normalization=None, module_snapshot=None, installed_module_references="",
     atlas_stamps=None,
     review_feedback=None, correction_reason=None, campaign_end,
-    turn_roster=None, hosted_drops=None, main_rulebook=None,
+    turn_roster=None, hosted_drops=None, main_rulebook=None, resume_request: bool = False,
 ):
     """One detached correction owner (#193 D-NPC-PARTY-2..4).
 
@@ -13869,6 +13912,7 @@ def _review_dm_candidate_body(
                     request_history, validation_retry_count=retry_count,
                     npc_voice_batch=npc_voice_batch,
                     detached_context=detached_context,
+                    resume_request=resume_request,
                     **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
                 )
                 if reward_note_keys:
