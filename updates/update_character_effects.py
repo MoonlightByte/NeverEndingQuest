@@ -38,8 +38,10 @@ except:
 from utils.enhanced_logger import set_script_name
 set_script_name(os.path.basename(__file__))
 
+from utils.capture.live_provider_call import LiveProviderSuperseded
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
-register_callsite("T078", "updates/update_character_effects.py", 335)
+from utils.transient_filesystem import ReadOnlySaveStop
+register_callsite("T078", "updates/update_character_effects.py", 337)
 
 EFFECTS_TRACKER_FILE = "modules/effects_tracker.json"
 _EFFECTS_TRANSACTION_LOCK = threading.RLock()
@@ -361,6 +363,8 @@ Set affects_max to true for effects like Aid that modify both current and maximu
         debug(f"EFFECTS: AI effect analysis: {result}", category="effects_tracking")
         return result
         
+    except (LiveProviderSuperseded, ReadOnlySaveStop):
+        raise
     except Exception as e:
         error(f"Failed to analyze effect with AI: {str(e)}")
         return None
