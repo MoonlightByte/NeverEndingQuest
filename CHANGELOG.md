@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Character sheets show the reduced speed of a character wearing heavy armor without the Strength it requires (#2110).
 - Turns and adventure specifications stop retrying oversized hosted gateway requests under the ordinary retry policy, and the toolkit omits the error traceback (#2064).
 - Replacing a combat concentration effect now retires the displaced target from the original caster's concentration (#2174).
 - Outside combat, companion voices receive their own recent dialogue and gestures to reduce repetition (#2321).
