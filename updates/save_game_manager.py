@@ -493,14 +493,19 @@ class SaveGameManager:
         return inventory, frozenset(roots)
 
     def _freeze_selected_files(self, save_path):
+        from core.ai.rolling_turn_ids import SIDECAR_PATH
+
         source_files = {}
 
         def walk_error(exc):
             raise exc
 
         for root, directories, files in os.walk(save_path, onerror=walk_error):
-            for directory in directories:
+            for directory in tuple(directories):
                 source = os.path.join(root, directory)
+                if Path(os.path.relpath(source, save_path)) == SIDECAR_PATH:
+                    directories.remove(directory)
+                    continue
                 if os.path.islink(source) or (hasattr(os.path, "isjunction") and os.path.isjunction(source)):
                     raise ValueError("A saved directory is a link, not campaign data")
             for filename in files:
@@ -508,6 +513,7 @@ class SaveGameManager:
                 normalized = relative.replace("\\", "/")
                 if (
                     filename == "save_metadata.json"
+                    or Path(relative) == SIDECAR_PATH
                     or filename.endswith(".lock")
                     or normalized in APPLICATION_OWNED_REFERENCE_FILES
                     or normalized == "modules/.campaign.json.completion-epoch.json"
@@ -1148,6 +1154,7 @@ class SaveGameManager:
 
         # After a read-only save stop, a Save writes nothing (issue #654).
         raise_if_save_stopped()
+        offered_capture_wait = False
         try:
             while True:
                 try:
@@ -1160,6 +1167,12 @@ class SaveGameManager:
                         "modules/campaign.json", wait_callback=wait_reporter,
                     )
                     if settled and not outcome["blocked"]:
+                        if not offered_capture_wait:
+                            from core.npc.episode_capture import retry_owed_rolling_capture, wait_for_rolling_save
+
+                            offered_capture_wait = True
+                            retry_owed_rolling_capture()
+                            wait_for_rolling_save()
                         return self._create_save_at_boundary(
                             description, save_mode, save_folder=save_folder,
                             auto_checkpoint=auto_checkpoint, auto_backup=auto_backup,
@@ -1238,6 +1251,9 @@ class SaveGameManager:
                             _assert_no_active_campaign_completion(
                                 "modules/campaign.json"
                             )
+                            from core.npc.episodic_upgrade import retry_owed_episode_projection
+
+                            retry_owed_episode_projection()
                             # Match browser writers' order, including stdout
                             # callbacks that re-enter cache persistence (#116).
                             with message_cache_lock:
@@ -1342,6 +1358,11 @@ class SaveGameManager:
                 self._discard_unfinished_save(save_path)
                 return False, "Failed to write save metadata"
             
+            from core.ai.rolling_turn_ids import SIDECAR_PATH, copy_for_save
+            from core.npc.episode_capture import record_rolling_save_gaps, rolling_save_candidates
+
+            capture_candidates = rolling_save_candidates()
+
             # Copy files based on save mode
             copied_files = []
             skipped_files = []
@@ -1373,6 +1394,8 @@ class SaveGameManager:
                     if file_path.startswith("./"):
                         file_path = file_path[2:]
                     
+                    if file_path == SIDECAR_PATH.as_posix():
+                        continue
                     if self.should_include_file(file_path, save_mode):
                         # Copy this file
                         source_path = file_path
@@ -1443,6 +1466,11 @@ class SaveGameManager:
                     else:
                         skipped_files.append(file_path)
             
+            save_id = str(uuid4())
+            raw_turns = copy_for_save(save_path, save_id, metadata)
+            if (Path(save_path) / SIDECAR_PATH).is_file():
+                copied_files.append(SIDECAR_PATH.as_posix())
+
             # Update metadata with file statistics
             metadata["file_statistics"] = {
                 "files_copied": len(copied_files),
@@ -1462,7 +1490,12 @@ class SaveGameManager:
                 self._discard_unfinished_save(save_path)
                 return False, "Failed to finalize save metadata"
             unfinished = None
-            
+            try:
+                record_rolling_save_gaps(save_path, save_id, raw_turns, capture_candidates)
+            except Exception:
+                # The optional diagnostic cannot change the committed Save result.
+                pass
+
             # #2067: the player's line names no path, count or mode; those go to the log.
             mode_text = "essential files only" if save_mode == "essential" else "full save"
             info(
@@ -1488,6 +1521,8 @@ class SaveGameManager:
     
     def list_save_games(self) -> List[Dict[str, Any]]:
         """List all available save games with metadata"""
+        from core.ai.rolling_turn_ids import SAVE_BINDING_KEY
+
         save_games = []
         # #1715: with no module context, the root folder and every installed
         # module's folder, each save typed with the module it was found in.
@@ -1508,6 +1543,7 @@ class SaveGameManager:
                             metadata = safe_read_json(metadata_path)
                             # A save that did not finish is never offered (#1003).
                             if metadata and metadata.get("save_incomplete") is not True:
+                                metadata.pop(SAVE_BINDING_KEY, None)
                                 metadata["save_folder"] = item
                                 metadata["save_path"] = item_path
                                 if module is not _CURRENT_MODULE:
@@ -1550,6 +1586,7 @@ class SaveGameManager:
         restore_outcome = None
         boundary_clean = previous_clean
         try:
+            from core.npc.episode_capture import detach_rolling_captures
             from core.managers.campaign_manager import (
                 _bump_campaign_lifecycle_epoch,
                 _campaign_transaction_lock,
@@ -1574,7 +1611,7 @@ class SaveGameManager:
                         # #2021: moved again under module refresh, the lock a
                         # build's publish holds: a build that started after
                         # the entry bump never publishes into this Load.
-                        bump_game_epoch("restore")
+                        selected_epoch = bump_game_epoch("restore")
                         with _campaign_transaction_lock(
                             "modules/campaign.json", wait_callback=wait_reporter
                         ):
@@ -1621,6 +1658,7 @@ class SaveGameManager:
                                 "modules/campaign_archives",
                             )
                             _bump_campaign_lifecycle_epoch("modules/campaign.json")
+                            detach_rolling_captures(selected_epoch)
                             # Generation records are retired authority, not
                             # clean gameplay state. Clear them before freezing
                             # the rollback preimage so failure cannot reinstall
@@ -1861,6 +1899,9 @@ class SaveGameManager:
                 category="save_game",
             )
             party_helpers.forget_notes()
+            from core.ai.rolling_turn_ids import restore_for_load
+
+            restore_for_load(save_path)
             return RestoreOutcome("selected_applied", RESTORE_PLAYER_LINES["selected_applied"])
             
         except Exception as e:

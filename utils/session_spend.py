@@ -85,7 +85,7 @@ def _enter_turn(turn_key):
         _state["turn_usd"] = 0.0
 
 
-def record_generation(request_model, usage, *, provider="openai", turn_key=None, build=False):
+def record_generation(request_model, usage, *, provider="openai", turn_key=None, build=False, current_turn_only=False):
     """Count one successful provider generation.
 
     ``request_model`` is the model id the request named; ``usage`` is the
@@ -107,9 +107,10 @@ def record_generation(request_model, usage, *, provider="openai", turn_key=None,
         if provider == "openai" and usage_known:
             usd, priced_at = _price(request_model, prompt, cached, completion)
         with _LOCK:
+            count_turn = not build and (not current_turn_only or turn_key == _turn_key)
             if build:
                 _state["build_calls"] += 1
-            else:
+            elif count_turn:
                 _enter_turn(turn_key)
                 _state["turn_calls"] += 1
             _state["calls"] += 1
@@ -123,21 +124,21 @@ def record_generation(request_model, usage, *, provider="openai", turn_key=None,
                 _state["usd"] += usd
                 if build:
                     _state["build_usd"] += usd
-                else:
+                elif count_turn:
                     _state["turn_usd"] += usd
                 _priced_at = max(_priced_at, priced_at)
     except Exception:
         _failed = True
 
 
-def record_possibly_billed(*, turn_key=None, build=False):
+def record_possibly_billed(*, turn_key=None, build=False, current_turn_only=False):
     """Count one failed generation that may have been billed (#1342's billed
     phases). Its usage is unknown, so it adds no dollars. A build's (#2033)
     does not enter or reset the turn. Never raises."""
     global _failed
     try:
         with _LOCK:
-            if not build:
+            if not build and not current_turn_only:
                 _enter_turn(turn_key)
             _state["possibly_billed"] += 1
     except Exception:

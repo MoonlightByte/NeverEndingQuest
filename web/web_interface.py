@@ -5102,6 +5102,7 @@ def _quit_stop(notify):
         answer_lifecycle_followers,
         get_active_welcome_scope,
         get_live_turn_scope,
+        reap_episode_captures,
         request_build_stop,
         request_live_turn_supersession,
     )
@@ -5118,6 +5119,8 @@ def _quit_stop(notify):
             'content': 'Exit accepted. The current turn is stopping safely.',
             'operation_id': operation['operation_id'],
         })
+    reap_episode_captures(stop=True)
+    if live_scope is not None:
         live_scope.quiescent.wait()
     # #2021 J1b-2: a due announcement is dropped; a running one stops and is
     # discarded by the game thread (no line: the Exit's own line follows).

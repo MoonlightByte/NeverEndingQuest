@@ -787,6 +787,7 @@ def stage_cross_module_root_checkpoint(
     check_damage_receipts=(),
 ):
     """Stage canonical updatePartyTracker -> updateTime module travel."""
+    from core.ai.rolling_turn_ids import checkpoint_turn_ids
     from core.managers.campaign_manager import _party_module_transition_lock
 
     if not isinstance(action, dict) or action.get("action") != "updatePartyTracker":
@@ -860,6 +861,7 @@ def stage_cross_module_root_checkpoint(
         "target_projection": target_projection,
         "parameters": parameters,
         "transition_history": json.loads(json.dumps(conversation_history)),
+        "transition_turn_ids": checkpoint_turn_ids(conversation_history),
     }
     checkpoint["location_reconciliation"]["status"] = "not_applicable"
     checkpoint["departure_summary"]["status"] = "not_applicable"
