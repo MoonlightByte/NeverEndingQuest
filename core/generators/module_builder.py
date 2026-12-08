@@ -1068,6 +1068,8 @@ MODULE INDEPENDENCE RULES:
     
     def build_module(self, initial_concept: str):
         """Build a complete module from an initial concept"""
+        from core.ai.api_client import ProviderCallError
+
         self.log("Starting module build process...")
         self.log(f"Initial concept: {initial_concept}")
         
@@ -1101,6 +1103,8 @@ MODULE INDEPENDENCE RULES:
             contextualized_concept += f"\n\nIMPORTANT: Generate exactly {self.config.num_areas} regions in the worldMap array."
             
             self.module_data = self.module_gen.generate_module(contextualized_concept, context=self.context)
+        except ProviderCallError:
+            raise ModuleCreationFailedError("Module creation failed") from None
         except Exception as e:
             self.log(f"ERROR in build_module: {e}")
             import traceback
