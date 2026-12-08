@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Stop the session when an encounter update hits a read-only save (#207).
 - The desktop startup dialog identifies known rules engine failures without displaying the engine path (#1929).
 - Reset dialogs omit the internal backup path from their note (#2272).
 - Ordinary story drafts omit the startup welcome instruction from their context (#2085).
