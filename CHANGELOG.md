@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Independently granted stat-block conditions with the same effect name now keep their own lifetimes (#1898).
 - Module build diagnostics omit raw exception text and tracebacks (#2064).
 - Bestiary promotion gives a generic response when the provider fails (#2064).
 - Module overview debug output omits raw provider failure details (#2064).

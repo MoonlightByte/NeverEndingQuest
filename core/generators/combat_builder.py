@@ -21,6 +21,7 @@ import subprocess
 from termcolor import colored
 import logging
 import shutil
+from core.effects.model import without_stat_block_grant_proof
 from utils.module_path_manager import ModulePathManager
 from utils.enhanced_logger import debug, info, warning, error, set_script_name
 from utils.file_operations import safe_write_json
@@ -879,7 +880,8 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
         else:
             return None
 
-    logging.debug(f"Loaded player data: {json.dumps(player_data, indent=2)}")
+    public_player_data = without_stat_block_grant_proof(player_data)
+    logging.debug(f"Loaded player data: {json.dumps(public_player_data, indent=2)}")
 
     player = {
         "name": player_data["name"],

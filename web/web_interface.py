@@ -1736,12 +1736,14 @@ def _effective_character_for_ui(character_data):
     """Project declarative modifiers without changing the saved sheet."""
     if not isinstance(character_data, dict):
         return character_data
+    from core.effects.model import without_stat_block_grant_proof
+
     try:
         from core.effects.effective import effective_sheet
-        return effective_sheet(character_data)
+        character_data = effective_sheet(character_data)
     except Exception:
         pass
-    return character_data
+    return without_stat_block_grant_proof(character_data)
 
 from web.portrait_security import bounded_portrait_upload, decode_portrait
 from werkzeug.exceptions import HTTPException
