@@ -37,13 +37,15 @@ from core.combat.handover import apply_hand_over
 from core.effects.effective import effective_sheet, live_damage_riders, modifier_dice, modifier_total
 from core.effects.lifecycle import (
     INCAPACITATING_CONDITIONS,
+    _same_live_name,
     apply_effect_ops,
     effect_incapacitates,
     sync_condition_states,
 )
-from core.effects.model import normalize_effect, validate_effect
+from core.effects.model import effect_identity, normalize_effect, validate_effect
 from core.effects.riders import rider_for
 from core.managers.combat_state import (
+    combat_provenance,
     combatant_by_id,
     falls_unconscious,
     has_left_fight,
@@ -5459,6 +5461,83 @@ def _effect_containers(encounter, characters):
         }, creature.setdefault("activeEffects", [])
 
 
+def _retire_displaced_concentration(encounter, characters, owners, event, op, holder, before, after):
+    """Record a proven replacement in preview and replay just that decision."""
+    from core.managers.concentration_runtime import clear_record
+
+    replacement = (op.get("effect") or {}).get("effectId")
+    if op.get("op") != "add" or not isinstance(replacement, str) or not replacement or combat_provenance(encounter) != "typed":
+        return
+    if owners is not None:
+        decision = _displaced_target(encounter, characters, owners, holder, op["effect"], before, after)
+        if decision:
+            event.setdefault("normalizations", []).append(
+                dict(decision, kind="displacedConcentration", holder=holder, replacementId=replacement))
+    for proof in event.get("normalizations") or []:
+        if not isinstance(proof, dict) or (proof.get("kind"), proof.get("holder"), proof.get("replacementId")) != (
+            "displacedConcentration", holder, replacement
+        ):
+            continue
+        sheet = characters.get(proof.get("caster"))
+        current = _concentration_record(sheet)
+        targets = current.get("targets") if current else None
+        if isinstance(targets, list) and current["group"] == proof.get("group") and proof.get("target") in targets:
+            if proof.get("clear") is True:
+                clear_record(sheet, current["group"])
+            else:
+                current["targets"] = [token for token in targets if token != proof["target"]]
+
+
+def _displaced_target(encounter, characters, owners, holder, effect, before, after):
+    roster = encounter.get("creatures", [])
+    replacement_identity = effect_identity(effect)
+    old = next((row for row in before if effect_identity(row) == replacement_identity), None)
+    if old is None:
+        old = next((row for row in before if _same_live_name(row, effect)), None)
+    if not old or old.get("concentration") is not True or not isinstance(old.get("effectId"), str) or not old["effectId"]:
+        return None
+    source, group = old.get("sourceCombatantId"), old.get("concentrationId")
+    caster = combatant_by_id(encounter, source) if source else None
+    name = (caster or {}).get("name")
+    if not isinstance(group, str) or not group or name not in owners or caster.get("type") not in ("player", "npc"):
+        return None
+    current = _concentration_record(characters.get(name))
+    if not current or current["group"] != group or not isinstance(current.get("targets"), list):
+        return None
+
+    def identify(token):
+        if not isinstance(token, str) or not token:
+            return None
+        matches = [row for row in roster if token in (row.get("name"), row.get("combatantId"))]
+        if len(matches) > 1:
+            return None
+        row = matches[0] if matches else {}
+        if token in owners:
+            if not row or (row.get("type") in ("player", "npc") and token == row.get("name")):
+                return {"owner": token}
+        elif row and row.get("type") not in ("player", "npc"):
+            return {"combatantId": row["combatantId"]}
+        return None
+
+    def live(effects):
+        return not isinstance(effects, list) or any(
+            not isinstance(row, dict) or row.get("concentrationId") == group
+            or (row.get("concentration") is True and not isinstance(row.get("concentrationId") or None, str)
+                and row.get("sourceCombatantId") in (None, "", source))
+            for row in effects
+        )
+
+    targets = current["targets"]
+    mapped = [identify(token) for token in targets]
+    if (identify(name) != {"owner": name} or mapped.count(holder) != 1 or live(after)
+            or not any(row.get("effectId") == effect["effectId"] for row in after)):
+        return None
+    holders = [(characters.get(owner) or {}).get("temporaryEffects", []) for owner in owners]
+    holders.extend(row.get("activeEffects", []) for row in roster if row.get("type") not in ("player", "npc"))
+    clear = all(mapped) and not any(live(effects) for effects in holders)
+    return {"caster": name, "group": group, "target": targets[mapped.index(holder)], "clear": clear}
+
+
 def _effect_destination(encounter, characters, op):
     if op.get("combatantId"):
         creature = combatant_by_id(encounter, op.get("combatantId"))
@@ -5822,7 +5901,7 @@ def _apply_resource(new_characters, resource):
                     break
 
 
-def apply_resolution(encounter, characters, resolution):
+def apply_resolution(encounter, characters, resolution, *, concentration_owners=None):
     """Copy-on-write application with hard bounds. Returns (enc, chars).
 
     Refuses events already recorded in combatState.appliedEventIds
@@ -5936,13 +6015,20 @@ def apply_resolution(encounter, characters, resolution):
             sheet = new_characters.get(op.get("owner"))
             if not isinstance(sheet, dict):
                 raise ValueError("Effect owner is not durably addressable")
-            new_characters[op.get("owner")] = apply_effect_ops(sheet, [op])
+            updated = apply_effect_ops(sheet, [op])
+            new_characters[op["owner"]] = updated
+            _retire_displaced_concentration(new_encounter, new_characters, concentration_owners, event, op,
+                                            {"owner": op["owner"]}, sheet.get("temporaryEffects", []),
+                                            updated["temporaryEffects"])
             continue
         if op.get("combatantId"):
             creature = combatant_by_id(new_encounter, op.get("combatantId"))
             if creature is None or creature.get("type") in ("player", "npc"):
                 raise ValueError("Effect combatant is not durably addressable")
+            before = creature.get("activeEffects", [])
             _apply_encounter_effect_operation(creature, op)
+            _retire_displaced_concentration(new_encounter, new_characters, concentration_owners, event, op,
+                                            {"combatantId": op["combatantId"]}, before, creature["activeEffects"])
             continue
         effects = _effect_destination(new_encounter, new_characters, op)
         if effects is None:

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Replacing a combat concentration effect now retires the displaced target from the original caster's concentration (#2174).
 - Outside combat, companion voices receive their own recent dialogue and gestures to reduce repetition (#2321).
 - People recorded as dead and the player character can no longer be added to a fight as monsters (#2022).
 - Hosted games label AI requests to the gateway with their task ID so support can trace delays (#2060).

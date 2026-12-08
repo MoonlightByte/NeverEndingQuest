@@ -1135,6 +1135,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             next_encounter,
             next_characters,
             resolution,
+            concentration_owners=durable_owners,
         )
         _record_draw_applied(resolution["event"], next_characters)
         if replacement is not None:
