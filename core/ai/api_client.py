@@ -400,10 +400,15 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
     # --- Enforce hard API constraints ---
     _enforce_provider_constraints(request_provider, model, temperature, kwargs)
 
+    from utils.provider_gateway import call_site_headers
+
+    headers = call_site_headers(task_id) if request_provider != "lmstudio" else {}
     # --- Route to provider, then expose one response/error contract ---
     repaired = None
     try:
         if request_provider in ("legacy", "openai", "lmstudio"):
+            if headers:
+                kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), **headers}
             local_options = (
                 {"local_endpoint": local_endpoint}
                 if request_provider == "lmstudio" and local_endpoint is not None
@@ -468,6 +473,7 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                 temperature,
                 response_format=_response_format,
                 **({"single_attempt": True} if creator_check else {}),
+                **({"call_site_headers": headers} if headers else {}),
                 **kwargs,
             )
     except ProviderCallError:
@@ -1260,7 +1266,7 @@ def _openai_completion(messages, model, temperature, provider, response_format=_
 # ---------------------------------------------------------------------------
 
 def _gemini_completion(messages, model, temperature, response_format=_UNSET, *,
-                       single_attempt=False, **kwargs):
+                       single_attempt=False, call_site_headers=None, **kwargs):
     """Execute a completion via the Gemini API and return a normalized response.
 
     Reuses conversion and detection helpers from utils.capture.gemini_caller
@@ -1328,11 +1334,13 @@ def _gemini_completion(messages, model, temperature, response_format=_UNSET, *,
     if max_tokens is not None:
         config_kwargs["max_output_tokens"] = max_tokens
 
+    http_options = {"headers": call_site_headers} if call_site_headers else {}
     if isinstance(request_timeout, (int, float)) and request_timeout > 0:
-        http_options = {"timeout": int(float(request_timeout) * 1000)}
+        http_options["timeout"] = int(float(request_timeout) * 1000)
         if single_attempt:
             http_options["timeout"] = max(1, http_options["timeout"])
             http_options["retry_options"] = types.HttpRetryOptions(attempts=1)
+    if http_options:
         config_kwargs["http_options"] = types.HttpOptions(**http_options)
 
     gen_config = types.GenerateContentConfig(**config_kwargs)

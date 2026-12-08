@@ -98,7 +98,23 @@ def _get_client(*, single_attempt=False):
                 else:
                     # #1682: the operator's --provider-gateway (argv only).
                     from google.genai import types
-                    _gemini_client = genai.Client(http_options=types.HttpOptions(base_url=gateway()))
+                    import httpx
+                    origin = httpx.URL(gateway())
+
+                    def scope_label(request):
+                        url = request.url
+                        if (url.scheme, url.host, url.port) != (origin.scheme, origin.host, origin.port):
+                            request.headers.pop("X-NEQ-Call-Site", None)
+
+                    def drop_redirect_label(response):
+                        # HTTPX copies these headers into the next hop after response hooks.
+                        if response.has_redirect_location:
+                            response.request.headers.pop("X-NEQ-Call-Site", None)
+
+                    _gemini_client = genai.Client(http_options=types.HttpOptions(
+                        base_url=gateway(),
+                        client_args={"event_hooks": {"request": [scope_label], "response": [drop_redirect_label]}},
+                    ))
     return _gemini_client
 
 
@@ -272,6 +288,11 @@ def call_gemini_variant(variant, messages, caller_temperature=None, caller_kwarg
     if system_instruction:
         config_kwargs["system_instruction"] = system_instruction
 
+    from utils.provider_gateway import call_site_headers
+
+    headers = call_site_headers((caller_kwargs or {}).get("task_id"))
+    if headers:
+        config_kwargs["http_options"] = types.HttpOptions(headers=headers)
     gen_config = types.GenerateContentConfig(**config_kwargs)
 
     # Convert contents to types.Content objects

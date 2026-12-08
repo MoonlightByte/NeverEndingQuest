@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Hosted games label AI requests to the gateway with their task ID so support can trace delays (#2060).
 - When a character sheet checker prompt file is missing, the checker now reads an exact copy of that file instead of older built-in text (#361).
 - The game records failed character backups during combat in its diagnostic log (#2277).
 - The Companion voices switch explains when to turn voices off for local models (#2294).

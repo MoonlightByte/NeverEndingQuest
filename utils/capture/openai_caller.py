@@ -65,6 +65,11 @@ def call_openai_variant(
     params = build_openai_params(
         variant, messages, caller_temperature, caller_kwargs
     )
+    from utils.provider_gateway import call_site_headers
+
+    headers = call_site_headers((caller_kwargs or {}).get("task_id"))
+    if headers:
+        params["extra_headers"] = headers
     start = time.time()
     response = _get_client().chat.completions.create(**params)
     latency_s = round(time.time() - start, 3)
