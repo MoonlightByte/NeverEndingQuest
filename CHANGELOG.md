@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Local model pauses during character setup now show setup retry guidance (#2105).
+- Web updates share a five-minute command timeout for the React install and build (#316).
+- A monster slot bound to the occupant ID of a companion on an older roster is refused (#2027).
 - Module build diagnostics omit raw exception text and tracebacks (#2064).
 - Bestiary promotion gives a generic response when the provider fails (#2064).
 - Module overview debug output omits raw provider failure details (#2064).
