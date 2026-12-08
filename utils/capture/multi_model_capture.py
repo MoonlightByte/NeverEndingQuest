@@ -438,8 +438,10 @@ def _route_p_reissue_delay(exc, reissue):
             # Not resent even when the server says x-should-retry: true (the
             # library would): no resend pays the bill (#1963, R18c).
             return None
-        from utils.provider_errors import gateway_play_refusal
+        from utils.provider_errors import gateway_play_refusal, gateway_request_too_large
 
+        if gateway_request_too_large(exc):
+            return None
         if gateway_play_refusal(original) is not None:
             # #2072: the host's play-allowance backstop is never resent,
             # whatever x-should-retry says.
