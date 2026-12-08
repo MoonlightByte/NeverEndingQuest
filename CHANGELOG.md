@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Verbose module builds omit raw exception details when plot hook generation falls back (#2064).
 - Verbose module builds omit raw exception details when plot unification falls back (#2064).
 - Hosted Gemini turns stop retrying a typed gateway size refusal returned by the provider child (#2326).
 - A weapon hit with Hunter's Mark or Hex now uses one concentration save for its combined damage (#1890).
