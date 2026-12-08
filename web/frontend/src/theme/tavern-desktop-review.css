@@ -149,6 +149,10 @@
   .ember-desktop .ember-people .ember-chip-portrait { width:70px; height:70px; }
   .ember-desktop .neq-dice-strip { flex-wrap:wrap; gap:7px; }
 }
+@media (max-width:1150px) {
+  .ember-desktop:has(#companion-voices-note) { grid-template-rows:auto minmax(0,1fr); }
+  .ember-desktop .neq-header:has(#companion-voices-note) { height:auto; }
+}
 @media (max-width:1000px) {
   .ember-desktop { grid-template-columns:208px minmax(0,1fr) 212px; grid-template-rows:auto minmax(0,1fr); }
   .ember-desktop .neq-header { height:auto; min-height:64px; flex-wrap:wrap; padding-block:10px; }

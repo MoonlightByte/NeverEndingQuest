@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Companion voices switch explains when to turn voices off for local models (#2294).
 - A storage container created with an empty name now gets the usual default name on every creation path (#373).
 - Headless starts require all six ability scores to be whole numbers from 3 to 20 (#2108).
 - Companion voices can be turned off from the top bar, which sends fewer requests each turn (#2294).
