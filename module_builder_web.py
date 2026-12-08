@@ -189,7 +189,6 @@ def build_module_thread(module_name, narrative, num_areas, locations_per_area, s
         
         socketio.emit('module_error', {
             'error': error_message,
-            'traceback': traceback.format_exc() if not current_build['cancelled'] else None
         }, room=socket_id)
     
     finally:
