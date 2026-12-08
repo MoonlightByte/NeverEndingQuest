@@ -34,6 +34,7 @@ export interface ActionResult {
 }
 
 export interface UpdateState {
+  busy?: boolean
   running: boolean
   log: string[]
   error: string | null
@@ -246,8 +247,8 @@ export const useDialogs = create<DialogsState>((set) => ({
     set((s) => ({ settings: { ...s.settings, endpointTest: payload } })),
   updateStarted: () => set({ update: { running: true, log: ['Starting update...'], error: null, complete: null } }),
   updateLog: (payload) => set((s) => ({ update: { ...s.update, log: [...s.update.log, payload.message] } })),
-  updateError: (payload) => set((s) => ({ update: { ...s.update, running: false, error: payload.error } })),
-  updateComplete: (payload) => set((s) => ({ update: { ...s.update, running: false, complete: payload.message } })),
+  updateError: (payload) => set((s) => ({ update: { ...s.update, running: false, error: payload.error, complete: payload.busy === true ? null : s.update.complete, busy: payload.busy === true } })),
+  updateComplete: (payload) => set((s) => ({ update: { ...s.update, running: false, complete: payload.message, busy: false } })),
   moduleProgress: (payload) => set((s) => {
     const buildId = payload.build_id
     if (!buildId || !Number.isFinite(payload.stage) || !Number.isFinite(payload.total_stages) || !Number.isFinite(payload.percentage)) return {}
@@ -336,8 +337,10 @@ export const useDialogs = create<DialogsState>((set) => ({
       }
     }
     const update = operations.update
-    if (update === null) next.update = { running: false, log: [], error: null, complete: null }
-    else if (update) next.update = { running: update.status === 'running', log: update.log ?? [], error: update.error ?? null, complete: update.complete ?? null }
+    if (!s.update.busy) {
+      if (update === null) next.update = { running: false, log: [], error: null, complete: null }
+      else if (update) next.update = { running: update.status === 'running', log: update.log ?? [], error: update.error ?? null, complete: update.complete ?? null }
+    }
     if (operations.module === null) next.moduleOperation = null
     return next
   }),
