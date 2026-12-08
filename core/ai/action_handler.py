@@ -5561,6 +5561,10 @@ def _dead_lines(rows, location_id):
     for row in rows:
         if not isinstance(row, dict):
             return ""
+        # The detailed correction applies to NPC slots. Monster slots use
+        # the existing generic recorded-death refusal.
+        if str(row.get("slot") or "").startswith("monster:"):
+            return ""
         name = str(row.get("name") or "").strip()
         occupant_id = str(row.get("occupantId") or "").strip()
         record = str(row.get("record") or "").strip()
