@@ -9,6 +9,7 @@ import re
 
 
 EFFECTS_PIPELINE_VERSION = 2
+STAT_BLOCK_GRANT_KEY = "_statBlockGrant"
 AUTHORS = frozenset(("engine", "classifier", "legacy"))
 DURATION_KINDS = frozenset(
     ("rounds", "minutes", "hours", "days", "until_rest", "encounter", "permanent", "special")
@@ -83,6 +84,36 @@ def effect_identity(effect):
     if not name:
         return None
     return ("legacy", re.sub(r"\s+", " ", name), re.sub(r"\s+", " ", source))
+
+
+def stat_block_grant_identity(effect):
+    """Read the engine's typed source row and trigger from saved creation data."""
+    if not isinstance(effect, dict) or effect.get("authoredBy") != "engine":
+        return None
+    created = effect.get("created")
+    encounter = effect.get("sourceEncounterId")
+    source = effect.get("sourceCombatantId")
+    if (not isinstance(created, dict) or not isinstance(encounter, str) or not encounter
+            or created.get("encounterId") != encounter or not isinstance(source, str) or not source):
+        return None
+    proof = created.get(STAT_BLOCK_GRANT_KEY)
+    if not isinstance(proof, dict):
+        return None
+    family, index, trigger = (proof.get(key) for key in ("family", "index", "trigger"))
+    if (family not in ("attacksAndSpellcasting", "actions", "specialAbilities")
+            or type(index) is not int or index < 0 or trigger not in ("always", "failedSave")):
+        return None
+    return encounter, source, family, index, trigger
+
+
+def without_stat_block_grant_proof(value):
+    """Copy a public projection, omitting the reserved host effect metadata."""
+    if isinstance(value, dict):
+        return {key: without_stat_block_grant_proof(item)
+                for key, item in value.items() if key != STAT_BLOCK_GRANT_KEY}
+    if isinstance(value, (list, tuple)):
+        return [without_stat_block_grant_proof(item) for item in value]
+    return value
 
 
 def preserve_engine_effects(current_effects, proposed_effects):

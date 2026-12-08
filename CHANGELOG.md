@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Independently granted stat-block conditions with the same effect name now keep their own lifetimes (#1898).
 - Combat history omits synthetic player input for effect-clock windows (#1961).
 - Adventure summaries receive conversation text without internal message fields (#2051).
 - Local model pauses during character setup now show setup retry guidance (#2105).

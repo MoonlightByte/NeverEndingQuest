@@ -121,6 +121,7 @@ import subprocess
 from model_config import USE_COMPRESSED_COMBAT
 from datetime import datetime
 from core.ai import api_client
+from core.effects.model import without_stat_block_grant_proof
 from core.nql.stats import movement
 import config
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
@@ -1085,6 +1086,7 @@ def validate_combat_response(response, encounter_data, user_input, conversation_
         model_encounter = dict(encounter_data, combatState={
             key: value for key, value in state.items() if key != "bossPersonAwardXp"
         })
+    model_encounter = without_stat_block_grant_proof(model_encounter)
     validation_conversation.extend([
         {"role": "system", "content": "=== CURRENT VALIDATION DATA ==="},
         {"role": "system", "content": f"Encounter Data:\n{json.dumps(model_encounter, indent=2)}"}
