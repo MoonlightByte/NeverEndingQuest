@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A companion's memory from another adventure no longer counts as a memory of the current place when both places have the same location id (#2304).
 - Keep Start ready if the background welcome retries after play is available (#1833).
 - When a character sheet checker prompt file is missing, the checker now reads an exact copy of that file instead of older built-in text (#361).
 - The game records failed character backups during combat in its diagnostic log (#2277).
