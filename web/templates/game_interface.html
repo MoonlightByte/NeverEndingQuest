@@ -9072,7 +9072,7 @@
 
         socket.on('update_error', function(data) {
             console.error('[UPDATE] Update error:', data.error);
-            alert('Update failed: ' + data.error);
+            alert(data.busy === true ? data.error : 'Update failed: ' + data.error);
             closeUpdateDialog();
         });
 
