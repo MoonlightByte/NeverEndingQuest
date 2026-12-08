@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Adventure summaries receive conversation text without internal message fields (#2051).
 - Local model pauses during character setup now show setup retry guidance (#2105).
 - Web updates share a five-minute command timeout for the React install and build (#316).
 - A monster slot bound to the occupant ID of a companion on an older roster is refused (#2027).
