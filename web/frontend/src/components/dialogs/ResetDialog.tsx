@@ -105,9 +105,7 @@ function ResetDialogBody() {
           </div>
 
           <div className="neq-reset-note-box-parity">
-            <strong>{!ember && '💡 '}Note:</strong> Your current progress will be backed up to{' '}
-            <code>modules/backups/campaign_backup_[timestamp]</code>{' '}
-            before reset. Module restore points (BU files) are protected and remain intact.
+            <strong>{!ember && '💡 '}Note:</strong> Module restore points (BU files) are protected and remain intact.
           </div>
         </div>
 
