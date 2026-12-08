@@ -273,7 +273,8 @@ class StorageManager:
             new_storage = {
                 "id": storage_id,
                 "deviceType": operation["storage_type"],
-                "deviceName": operation.get("storage_name", f"{operation['storage_type'].title()} at {location_name}"),
+                # #373: an empty name is unnamed, as on the staged path below.
+                "deviceName": operation.get("storage_name") or f"{operation['storage_type'].title()} at {location_name}",
                 "locationId": location_id,
                 "locationName": location_name,
                 "areaId": area_id,
