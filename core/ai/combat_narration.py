@@ -134,7 +134,7 @@ def _effective_scene_sheet(creature, sheet):
     try:
         from core.effects.effective import effective_sheet
 
-        return effective_sheet(raw)
+        return effective_sheet(raw, sheet_backed=(creature or {}).get("type") != "enemy")
     except Exception:
         return raw
 

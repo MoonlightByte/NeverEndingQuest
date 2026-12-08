@@ -89,6 +89,7 @@ from utils.plot_formatting import format_plot_for_ai
 from utils.enhanced_logger import debug, info, warning, error, set_script_name
 from utils.transient_filesystem import raise_if_save_stopped
 from core.ai.atlas_builder import cached_atlas_for_module, format_atlas_for_conversation
+from core.nql.stats import movement as read_movement
 from core.combat.down_scene import (
     DOWN_RULES_MARKER,
     PRESENT_MARKERS,
@@ -97,10 +98,10 @@ from core.combat.down_scene import (
 )
 
 
-def _effects_runtime_view(character_data):
+def _effects_runtime_view(character_data, *, movement=None):
     try:
         from core.effects.effective import effective_sheet
-        return effective_sheet(character_data)
+        return effective_sheet(character_data, movement=movement)
     except Exception:
         pass
     return character_data
@@ -183,13 +184,12 @@ def _exhaustion_text(sheet):
     return ''
 
 
-def _speed_text(sheet):
-    """The speed the engine holds now: the base fact, less 5 ft per exhaustion level (its rule)."""
-    level = sheet.get('exhaustion')
-    base = sheet.get('speed')
-    if type(level) is int and level > 0 and type(base) is int:
-        return f"{max(0, base - 5 * level)} ft NOW (base {base}, exhaustion level {level} costs {5 * level})"
-    return str(base)
+def _speed_text(movement):
+    if movement.exhaustion:
+        return (f"{movement.speed} ft NOW (base {movement.base}, exhaustion level {movement.exhaustion} "
+                f"costs {movement.exhaustion_cost})")
+    return str(movement.speed)
+
 
 def _charges_tag(item):
     """"[charges C of M]" for an equipment row with an integer charges object,
@@ -1092,7 +1092,8 @@ def update_character_data(conversation_history, party_tracker_data):
                         continue
 
                     member_data, repaired_fields = normalize_for_runtime(member_data, character_type="player")
-                    member_data = _effects_runtime_view(member_data)
+                    movement = read_movement(member_data)
+                    member_data = _effects_runtime_view(member_data, movement=movement)
                     if repaired_fields:
                         debug(
                             f"REPAIR: Normalized player sheet for {member_data.get('name', member)}: {', '.join(repaired_fields)}",
@@ -1136,7 +1137,7 @@ def update_character_data(conversation_history, party_tracker_data):
                     formatted_data = f"""
 CHAR: {member_data['name']}
 TYPE: {member_data['character_type'].capitalize()} | LVL: {member_data['level']} | RACE: {member_data['race']} | CLASS: {member_data['class']} | ALIGN: {str(member_data['alignment']).upper()} | BG: {member_data['background']}
-AC: {member_data['armorClass']}{_effect_note(member_data, 'armorClass')} | SPD: {_speed_text(member_data)}{_effect_note(member_data, 'speed')}
+AC: {member_data['armorClass']}{_effect_note(member_data, 'armorClass')} | SPD: {_speed_text(movement)}{_effect_note(member_data, 'speed')}
 STATUS: {member_data['status']} | CONDITION: {member_data['condition']} | AFFECTED: {', '.join(member_data['condition_affected'])}
 STATS: STR {member_data['abilities']['strength']}, DEX {member_data['abilities']['dexterity']}, CON {member_data['abilities']['constitution']}, INT {member_data['abilities']['intelligence']}, WIS {member_data['abilities']['wisdom']}, CHA {member_data['abilities']['charisma']}
 SAVES: {_saves_text(member_data)}
@@ -1193,7 +1194,8 @@ FLAWS: {member_data['flaws']}
                         continue
 
                     npc_data, repaired_fields = normalize_for_runtime(npc_data, character_type="npc")
-                    npc_data = _effects_runtime_view(npc_data)
+                    movement = read_movement(npc_data)
+                    npc_data = _effects_runtime_view(npc_data, movement=movement)
                     if repaired_fields:
                         debug(
                             f"REPAIR: Normalized NPC sheet for {npc_data.get('name', npc_name)}: {', '.join(repaired_fields)}",
@@ -1233,7 +1235,7 @@ FLAWS: {member_data['flaws']}
                     formatted_data = f"""
 NPC: {npc_data['name']}
 ROLE: {npc['role']} | TYPE: {npc_data['character_type'].capitalize()} | LVL: {npc_data['level']} | RACE: {npc_data['race']} | CLASS: {npc_data['class']} | ALIGN: {str(npc_data['alignment']).upper()} | BG: {npc_data['background']}
-AC: {npc_data['armorClass']}{_effect_note(npc_data, 'armorClass')} | SPD: {_speed_text(npc_data)}{_effect_note(npc_data, 'speed')}
+AC: {npc_data['armorClass']}{_effect_note(npc_data, 'armorClass')} | SPD: {_speed_text(movement)}{_effect_note(npc_data, 'speed')}
 STATUS: {npc_data['status']} | CONDITION: {npc_data['condition']} | AFFECTED: {', '.join(npc_data['condition_affected'])}
 STATS: STR {npc_data['abilities']['strength']}, DEX {npc_data['abilities']['dexterity']}, CON {npc_data['abilities']['constitution']}, INT {npc_data['abilities']['intelligence']}, WIS {npc_data['abilities']['wisdom']}, CHA {npc_data['abilities']['charisma']}
 SAVES: {_saves_text(npc_data)}
