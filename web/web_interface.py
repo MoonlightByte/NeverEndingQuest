@@ -1222,6 +1222,13 @@ class WebOutputCapture:
                             "startup_party_commit",
                             "startup_checkpoint_commit",
                         }:
+                            if (
+                                phase == "startup_kickoff_attempted"
+                                and marker_data.get("source") == "welcome_worker"
+                                and startup_ready_emitted
+                            ):
+                                # A detached welcome can retry while this launch is playable.
+                                continue
                             startup_handoff_active = True
                             startup_phase = phase
                             socketio.emit("startup_status", {"status": "in_progress", "phase": phase})

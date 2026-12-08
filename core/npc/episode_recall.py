@@ -23,11 +23,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 import model_config
 from core.ai import api_client
 from utils.capture.multi_model_capture import register_callsite
+from utils.return_points import module_key
 
 _LOGGER = logging.getLogger(__name__)
 TASK_ID = "T112"
 PROMPT_VERSION = "npc-recall-select/v2"
-register_callsite(TASK_ID, "core/npc/episode_recall.py", 125)
+register_callsite(TASK_ID, "core/npc/episode_recall.py", 138)
 
 # At most this many recalled episodes per companion reach the voice packet.
 MAX_RECALLED_PER_NPC = 2
@@ -61,7 +62,12 @@ Return ONLY JSON: {"selections":[{"npcId":"...","episodeIds":["..."]}]}
 - If the line refers to something none of a companion's memories contains, or makes no concrete reference to a shared past (present or future intent, small talk), return an empty episodeIds list for that companion. An empty list is a correct answer."""
 
 
-def _recall_row(episode: Mapping[str, Any], current_location_id: Optional[str]) -> Dict[str, Any]:
+def _recall_row(
+    episode: Mapping[str, Any],
+    current_location_id: Optional[str],
+    current_module: Optional[str] = None,
+) -> Dict[str, Any]:
+    current_module_key = module_key(current_module)
     facts = []
     for fact in episode.get("salientFacts", []) or []:
         if isinstance(fact, Mapping):
@@ -71,7 +77,10 @@ def _recall_row(episode: Mapping[str, Any], current_location_id: Optional[str]) 
         "headline": episode.get("headline"),
         "locationName": episode.get("locationName"),
         "atCurrentLocation": bool(
-            current_location_id and episode.get("locationId") == current_location_id
+            current_module_key
+            and current_location_id
+            and module_key(episode.get("module")) == current_module_key
+            and episode.get("locationId") == current_location_id
         ),
         "salientFacts": facts,
     }
@@ -94,6 +103,7 @@ def select_recalled_episodes(
     episodes_by_npc: Mapping[str, Sequence[Mapping[str, Any]]],
     current_location_id: Optional[str] = None,
     *,
+    current_module: Optional[str] = None,
     provider: Optional[str] = None,
     completion_fn: Callable[..., Any] = api_client.create_completion,
     capture_fn: Callable[..., Any] = None,
@@ -116,7 +126,10 @@ def select_recalled_episodes(
         "companions": [
             {
                 "npcId": npc_id,
-                "memories": [_recall_row(episode, current_location_id) for episode in episodes],
+                "memories": [
+                    _recall_row(episode, current_location_id, current_module)
+                    for episode in episodes
+                ],
             }
             for npc_id, episodes in episodes_by_npc.items()
         ],
