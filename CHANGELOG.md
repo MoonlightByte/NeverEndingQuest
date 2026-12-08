@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Reset dialogs omit the internal backup path from their note (#2272).
 - Ordinary story drafts omit the startup welcome instruction from their context (#2085).
 - Saving through chat now shows the game's actual save result (#2328).
 - When a travel destination is unclear, the game asks where you want to go (#2327).
