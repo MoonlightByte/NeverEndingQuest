@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- In character creation with point buy, ability scores sent back exactly as the summary shows them no longer count the background increase twice; the scores stay as they were (#2112).
 - The game records failed character backups during combat in its diagnostic log (#2277).
 - The Companion voices switch explains when to turn voices off for local models (#2294).
 - A storage container created with an empty name now gets the usual default name on every creation path (#373).

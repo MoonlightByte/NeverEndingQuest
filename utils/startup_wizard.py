@@ -1406,7 +1406,9 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
         turn.update(held=creation_blocks.empty(), lost={}, unread={}, start_over=True)
     merged = creation_blocks.merge(turn["held"], turn["standing"], proposal, rolled=roll["rolled"] if roll else None,
                                    previous=lambda: _earlier_choice_ids(correction_context),
-                                   alignments=creation_alignments())
+                                   alignments=creation_alignments(),
+                                   held_preview_matches=lambda: bool(turn.get("summary")) and _summary_shown(
+                                       turn["summary"], turn["held"], roll["rolled"] if roll else None))
     carried_flag = _CARRIED_ANSWER_FLAGS.get(proposal.get("decision"))
     carried_answer = bool(merged.carried_left and carried_flag and not turn[carried_flag])
     if carried_answer:
