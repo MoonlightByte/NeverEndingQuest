@@ -331,7 +331,7 @@ export interface ServerEvents {
   unified_generation_progress: { percent: number; message: string; asset_id?: string; asset_name?: string; status?: string };
   unified_generation_complete: { success: boolean; message?: string; generated_count?: number; error?: string };
   update_log: { message: string };
-  update_error: { error: string };
+  update_error: { error: string; busy?: true };
   update_complete: { message: string };
   bestiary_update_progress: { status: 'started'; requested: number; message: string; job_id: string };
   bestiary_update_complete: { requested: number; added: number; skipped: number; failed: number; error: string | null; success: boolean; status: string; message: string; job_id: string };
