@@ -81,7 +81,9 @@ from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
 from web.shared_state import message_cache_lock
 from utils.module_path_manager import ModulePathManager
 from utils.encoding_utils import safe_json_load
-from utils.enhanced_logger import debug, info, warning, error, set_script_name
+from core.npc.episode_store import DEFAULT_LEDGER_PATH, salvage_ledger
+from core.npc.relationship_store import DEFAULT_STATE_PATH, salvage_pov
+from utils.enhanced_logger import debug, info, warning, error, file_only, set_script_name
 
 # Set script name for logging
 set_script_name(__name__)
@@ -346,7 +348,7 @@ class SaveGameManager:
             pass
 
     @staticmethod
-    def _restore_path_value(path):
+    def _restore_path_value(path, *, selected_ledger=False):
         """Read a restore-owned node without following links out of the game."""
         if os.path.islink(path) or (hasattr(os.path, "isjunction") and os.path.isjunction(path)):
             raise ValueError("A restore path is a link, not owned campaign data")
@@ -359,8 +361,13 @@ class SaveGameManager:
         if stat.S_ISDIR(mode):
             return ("directory", None)
         if stat.S_ISREG(mode):
-            from utils.transient_filesystem import read_bytes_preserving_errors
+            from utils.transient_filesystem import read_bytes_preserving_errors, retry_transient_filesystem
 
+            if selected_ledger:
+                try:
+                    return ("file", retry_transient_filesystem(lambda: read_bytes_preserving_errors(path), attempts=5))
+                except OSError:
+                    return ("unreadable", None)
             return ("file", read_bytes_preserving_errors(path))
         raise ValueError("A restore path is not a regular campaign file")
 
@@ -517,9 +524,9 @@ class SaveGameManager:
                 ):
                     continue
                 source_files[relative] = self._restore_path_value(
-                    os.path.join(save_path, relative)
+                    os.path.join(save_path, relative), selected_ledger=relative == os.fspath(DEFAULT_LEDGER_PATH)
                 )
-                if source_files[relative][0] != "file":
+                if source_files[relative][0] not in ("file", "unreadable"):
                     raise OSError("A selected save file changed during validation")
         return source_files
 
@@ -1028,7 +1035,7 @@ class SaveGameManager:
                 return False, "listed state file hash differs"
             try:
                 parsed = json.loads(raw.decode("utf-8"))
-            except (UnicodeError, ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 return False, "listed state file is not JSON"
             # DEFECT-2 fix (T8f): the writer records -1 for files WITHOUT a
             # schemaVersion key (e.g. the episodic_upgrade marker), but
@@ -1587,6 +1594,15 @@ class SaveGameManager:
                                     "unchanged" if previous_clean else "recovery_required",
                                     _restore_failure_text(FileNotFoundError()),
                                 )
+                            ledger, personal = map(os.fspath, (DEFAULT_LEDGER_PATH, DEFAULT_STATE_PATH))
+                            replacements = {}
+                            salvage = salvage_ledger(source_files[ledger][1]) if ledger in source_files else None
+                            if salvage:
+                                payload, episodes, dropped, kind = salvage
+                                replacements[ledger] = payload
+                                projected = salvage_pov(source_files.get(personal, (None, None))[1], episodes)
+                                if projected is not None:
+                                    replacements[personal] = projected
                             # Only an accepted selection retires the outgoing
                             # build's durable record (#2052 J3c).
                             from core.nql.event_xp import discard_locked
@@ -1617,7 +1633,7 @@ class SaveGameManager:
                                 atomic_writer.acquire_lock(cache_path, wait_reporter=wait_reporter)
                                 try:
                                     outcome = self._restore_save_game_locked(
-                                        save_path, source_files, previous_clean=boundary_clean
+                                        save_path, source_files, previous_clean=boundary_clean, replacements=replacements
                                     )
                                     if outcome.disposition == "selected_applied":
                                         boundary_clean = False
@@ -1627,6 +1643,10 @@ class SaveGameManager:
                                     atomic_writer.release_lock(cache_path)
             if restore_outcome.disposition != "selected_applied":
                 return restore_outcome
+
+            if salvage:
+                file_only(json.dumps(dict(event="ledger_salvaged", rows_kept=len(episodes),
+                                          rows_dropped=dropped, failure_kind=kind)), category="save_game")
 
             from core.npc.episodic_upgrade import (
                 default_progress,
@@ -1714,11 +1734,13 @@ class SaveGameManager:
             return True
 
     def _restore_save_game_locked(
-        self, save_path, source_files, *, previous_clean: bool = True
+        self, save_path, source_files, *, previous_clean: bool = True, replacements=None
     ) -> RestoreOutcome:
         """Back up and apply the selection already checked by the Load boundary."""
         from core.nql import party_helpers
 
+        replacements = replacements or {}
+        source_files = source_files | {path: ("file", raw) for path, raw in replacements.items()}
         backup_complete = False
         restore_mutation_started = False
         try:
@@ -1808,7 +1830,12 @@ class SaveGameManager:
                 parent = os.path.dirname(relative)
                 if parent:
                     self._restore_io(os.makedirs, parent, exist_ok=True)
-                self._restore_io(shutil.copy2, source_file, relative)
+                if relative in replacements or relative == os.fspath(DEFAULT_LEDGER_PATH):
+                    self._restore_io(Path(relative).write_bytes, expected[1])
+                    if relative not in replacements:
+                        self._restore_io(shutil.copystat, source_file, relative)
+                else:
+                    self._restore_io(shutil.copy2, source_file, relative)
                 if self._restore_io(self._restore_path_value, relative) != expected:
                     raise OSError("A restored file differs from the selected save")
 
