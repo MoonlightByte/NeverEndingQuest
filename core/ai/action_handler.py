@@ -8782,24 +8782,26 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             manager = SaveGameManager()
             success, message = manager.create_save_game(description, save_mode)
             
-            if success:
-                _activity.save_completed()
-                info(f"SUCCESS: Save game created: {message}", category="save_game")
-                # Add success message to conversation
-                save_message = f"Game saved successfully! {message}"
-                conversation_history.append({"role": "system", "content": save_message})
-                needs_conversation_history_update = True
-            else:
-                print(f"ERROR: Failed to save game: {message}")
-                # Add error message to conversation  
-                error_message = f"Failed to save game: {message}"
-                conversation_history.append({"role": "system", "content": error_message})
-                needs_conversation_history_update = True
-                
-        except Exception as e:
-            print(f"ERROR: Exception while processing saveGame: {str(e)}")
-            import traceback
-            traceback.print_exc()
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+            raise
+        except Exception as exc:
+            file_only(
+                f"Exception while processing saveGame: {type(exc).__name__}",
+                category="save_game",
+                warning=True,
+            )
+            success, message = False, None
+
+        if success:
+            _activity.save_completed()
+            notice = "Game saved."
+            history_notice = "Game saved successfully! " + notice
+        else:
+            if message is not None:
+                file_only(f"Failed to save game: {message}", category="save_game", warning=True)
+            notice = history_notice = "Failed to save game"
+        conversation_history.append({"role": "system", "content": history_notice})
+        return create_return(needs_update=True, response_data={"save_notice": notice})
 
     elif action_type == ACTION_RESTORE_GAME:
         debug("STATE_CHANGE: Processing restore game action", category="save_game")
