@@ -7,8 +7,8 @@ The validator used to receive every party sheet as raw JSON (25-42 KB per
 call, the largest block of the turn). This module renders the same stored
 sheets as KEY=value lines, one fact per line, at about half the bytes:
 
-- Stored values, never effective ones. The validator is told these are the
-  committed pre-action sheets, and effects are listed beside them.
+- Committed pre-action facts. Walking speed comes from the engine; the other
+  numbers are stored values, and effects are listed beside them.
 - Every fact the validator's instruction names survives: abilities,
   proficiencies, resources (current and max), equipment (name, quantity,
   equipped), effects (name and how each ends) and spell slots; so do
@@ -174,17 +174,20 @@ def feature_line(key, feature):
     return "%s=%s%s" % (key, head, ": " + desc if desc else "")
 
 
-def _stored_note(sheet, stat, prefix=""):
-    """#1520 item 1: a stored value's note: the effects inside it, and those on top."""
+def _effect_note(sheet, stat, prefix="", *, stored=True):
+    """#1520 item 1: identify which effects the shown number includes."""
     try:
         from core.effects.effective import effect_note
-        return effect_note(sheet, stat, stored=True, prefix=prefix)
+        return effect_note(sheet, stat, stored=stored, prefix=prefix)
     except Exception:
         return ""
 
 
 def compact_sheet(sheet):
+    from core.nql.stats import movement
+
     s = sheet
+    speed = movement(s).speed if "speed" in s else None
     out = []
     out.append("CHAR=%s; ROLE=%s; TYPE=%s/%s; SIZE=%s; RACE=%s; CLASS=%s%s; LVL=%s; BG=%s; ALIGN=%s" % (
         val(s.get("name")), val(s.get("character_role")), val(s.get("character_type")), val(s.get("type")),
@@ -195,9 +198,9 @@ def compact_sheet(sheet):
         val(s.get("status")), val(s.get("condition")), joined(s.get("condition_affected")),
         val(s.get("exhaustion", 0)), keyed(s.get("deathSaves")) or "none", joined(s.get("injuries"))))
     out.append("HP=%s/%s%s; TEMP_HP=%s; AC=%s%s; SPD=%s%s; INIT=%s; PROF=%s; XP=%s/%s; LEVELUPS=%s; CR=%s" % (
-        val(s.get("hitPoints")), val(s.get("maxHitPoints")), _stored_note(s, "maxHitPoints", "max "),
+        val(s.get("hitPoints")), val(s.get("maxHitPoints")), _effect_note(s, "maxHitPoints", "max "),
         val(s.get("temporaryHitPoints", 0)),
-        val(s.get("armorClass")), _stored_note(s, "armorClass"), val(s.get("speed")), _stored_note(s, "speed"),
+        val(s.get("armorClass")), _effect_note(s, "armorClass"), val(speed), _effect_note(s, "speed", stored=False),
         signed(s.get("initiative")), signed(s.get("proficiencyBonus")),
         val(s.get("experience_points")), val(s.get("exp_required_for_next_level")),
         val(s.get("levelUpsPending", 0)), val(s.get("challengeRating"))))

@@ -2257,8 +2257,7 @@ RETURN FORMAT:
 
             self.log(f"Created unified module plot with {len(unified_plot.get('plotPoints', []))} plot points")
 
-        except Exception as e:
-            self.log(f"Error during plot unification: {e}")
+        except Exception:
             # Fallback: the numbered plot with T037's text. Any cross-area gap
             # is healed deterministically at finalization (extract_plot_route),
             # so a module is always produced.
@@ -2502,8 +2501,7 @@ IMPORTANT:
                 result, area_data, valid_plot_ids
             )
             
-        except Exception as e:
-            self.log(f"Error in AI plot hook generation: {e}")
+        except Exception:
             return []
     
     def _deep_merge_area_updates(self, original_data, hook_updates):
