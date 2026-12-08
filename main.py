@@ -13721,6 +13721,15 @@ def _review_dm_candidate_body(
             ),
         }
 
+    def destination_question():
+        require_current()
+        return {
+            "status": "accepted",
+            "candidate": _clarify_destination_candidate(party_tracker_data, module_snapshot),
+            "approved_transition_plan": None,
+            "review_feedback": copy.deepcopy(review_feedback),
+        }
+
     require_current()
     # An externally generated draft had no pre-generation event authority.
     event_origin = event_xp.freeze(party) if initial_candidate is None or correction_reason else None
@@ -14407,6 +14416,11 @@ def _review_dm_candidate_body(
                 if not route_outcome.approved:
                     if route_outcome.reason_code == "travel_content_unavailable":
                         return content_unavailable()
+                    if route_outcome.reason_code in ("destination_absent", "destination_invalid") or (
+                        route_outcome.reason_code == "not_toward_goal"
+                        and not (route_outcome.facts or {}).get("goal_name")
+                    ):
+                        return destination_question()
                     retry_stage = "route"
                     rejected_candidate = ai_response_content
                     planner_projection = {
@@ -14492,16 +14506,6 @@ def _review_dm_candidate_body(
                             "Give one honest in-fiction explanation and leave "
                             "the next choice to the player."
                         )
-                    elif route_outcome.reason_code in {
-                        "destination_absent",
-                        "destination_invalid",
-                    }:
-                        retry_correction = (
-                            "The proposed destination is not a usable canonical "
-                            "destination. Do not move the party or describe it "
-                            "as an impassable known route. Ask the player one "
-                            "focused clarification in the complete JSON response."
-                        )
                     else:
                         retry_correction = (
                             "Travel planning did not produce an accepted route. "
@@ -14550,18 +14554,7 @@ def _review_dm_candidate_body(
             if isinstance(validation_result, tuple):
                 is_valid, validated_content = validation_result[:2]
                 if not is_valid and validation_result[2:] == ("ungrounded_destination",):
-                    # #1357: the requested place matches no location record;
-                    # a redraft does not converge, so code asks one question
-                    # naming only places the party has reached, and nothing
-                    # commits.
-                    require_current()
-                    return {
-                        "status": "accepted",
-                        "candidate": _clarify_destination_candidate(
-                            party_tracker_data, module_snapshot),
-                        "approved_transition_plan": None,
-                        "review_feedback": copy.deepcopy(review_feedback),
-                    }
+                    return destination_question()
                 validation_reason = "" if is_valid else validated_content
                 if is_valid:
                     if validated_content != ai_response_content:

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When a travel destination is unclear, the game asks where you want to go (#2327).
 - The short-rest summary shows Hit Dice that can still be spent to heal (#2320).
 - Ordinary automatic attacks now require a living opponent in both combat ruling modes (#146).
 - Companions remember conversations during long stays without repeating memories after loading (#2300).
