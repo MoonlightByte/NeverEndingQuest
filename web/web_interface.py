@@ -8050,7 +8050,7 @@ def _run_web_update():
         if app.config['PLAYER_UI'] == 'react' and not app.config['TOOLKIT_ONLY']:
             from run_web import ensure_react_frontend
             emit_update('update_log', {'message': 'Checking React player build...'})
-            if not ensure_react_frontend(repo_root=repo_path):
+            if not ensure_react_frontend(repo_root=repo_path, npm_timeout=300):
                 return fail_update('React player build failed; server was not restarted.')
 
         # Step 3: Restart server

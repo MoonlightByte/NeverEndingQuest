@@ -3465,7 +3465,7 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
     from utils.capture.live_provider_call import _interruptible_wait
     from utils.provider_errors import (
         PROVIDER_MAX_FAILURES, _provider_error_chain, _provider_error_status,
-        classify_provider_error, outage_line, provider_failure_policy, provider_retry_delay,
+        classify_provider_error, connection_give_up_line, outage_line, provider_failure_policy, provider_retry_delay,
     )
 
     # #2090: the remembered line is for this failure only; every kind forgets it.
@@ -3503,7 +3503,21 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
             f"kind={kind} status={status}", category="startup")
     if failures >= PROVIDER_MAX_FAILURES or (
             decision["stop"] and classification["category"] != "bad_request"):
-        _startup_provider_pause(decision["player_message"], scope)
+        message = decision["player_message"]
+        provider = classification.get("provider") or (wait or {}).get("provider")
+        if str(provider or "").lower() == "lmstudio":
+            category = classification["category"]
+            if category == "bad_request":
+                message = "Your local model server refused that request as malformed."
+            elif category in ("reissue_limit", "turn_call_ceiling"):
+                if category == "turn_call_ceiling":
+                    reason = envelope.get("tries_met")
+                else:
+                    reason = classification.get("connection_class")
+                message = pending
+                if reason in ("no_answer", "no_connection"):
+                    message = connection_give_up_line(reason, provider)
+        _startup_provider_pause(message, scope)
         return 0
     # Every retry waits provider_retry_delay, not decision["delay"]: the play turn
     # waits 0 for an unclassified error, and #1267 is a repeating one.

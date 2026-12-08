@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Independently granted stat-block conditions with the same effect name now keep their own lifetimes (#1898).
+- Combat history omits synthetic player input for effect-clock windows (#1961).
+- Adventure summaries receive conversation text without internal message fields (#2051).
+- Local model pauses during character setup now show setup retry guidance (#2105).
+- Web updates share a five-minute command timeout for the React install and build (#316).
+- A monster slot bound to the occupant ID of a companion on an older roster is refused (#2027).
 - Module build diagnostics omit raw exception text and tracebacks (#2064).
 - Bestiary promotion gives a generic response when the provider fails (#2064).
 - Module overview debug output omits raw provider failure details (#2064).
