@@ -27,6 +27,7 @@ condition, and ``status`` unconscious/alive. ``dead`` stays the DM's word.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.nql import srd_stats
@@ -47,6 +48,8 @@ INCAPACITATING_STATES = ("incapacitated", "paralyzed", "petrified", "stunned", "
 EXHAUSTION_MAX = 6
 STATE_PREFIX = "state:"
 DEFAULT_SPEED = 30
+SPEED_FLOOR = "move-floor"
+ARMOR_STRENGTH_GATE_PREFIX = "low-str:"
 
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
@@ -306,9 +309,7 @@ def stat_lines(sheet: Dict[str, Any], gaps: List[str]) -> List[str]:
     if level is None or level < 1:
         gaps.append(f"{cid}: level is not a positive integer; 1 declared")
         level = 1
-    speed = _int(sheet.get("speed"))
-    if speed is None:
-        speed = DEFAULT_SPEED
+    speed = int(base_speed(sheet))
     lines.append(f' stat "level" = {level}; stat "speed" = {speed};')
     lines.append(' stat "bonus:saves" = 0; stat "bonus:checks" = 0; stat "bonus:d20" = 0;')
     lines.append(' stat "proficiency" = 0;')
@@ -327,6 +328,79 @@ def stat_lines(sheet: Dict[str, Any], gaps: List[str]) -> List[str]:
     if ability:
         lines.append(f' stat "spell-dc:{ability}" = 8; stat "spell-attack:{ability}" = 0;')
     return lines
+
+
+def base_speed(sheet):
+    value = sheet.get("speed")
+    if type(value) is int or (type(value) is float and value.is_integer()):
+        return value
+    return DEFAULT_SPEED
+
+
+@dataclass(frozen=True)
+class Movement:
+    base: int | float
+    speed: int | float
+    exhaustion: int = 0
+    exhaustion_cost: int = 0
+
+
+def movement(sheet, *, status=None):
+    """Read current walking speed for this snapshot without changing saved facts."""
+    base = base_speed(sheet)
+    if status is None:
+        from core.nql import apply, genesis
+
+        # Module item types supply no armor rules. A display read should not
+        # wait on the module item catalog for unrelated carried inventory.
+        equipment = [entry for entry in sheet.get("equipment") or []
+                     if isinstance(entry, dict) and not genesis._module_row_id(entry)]
+        try:
+            world = genesis.build_world([dict(sheet, equipment=equipment)], "sheet")
+            response = apply.genesis(world.source, status=[genesis.character_id(sheet)],
+                                     on_timeout="raise", timeout=2)
+        except apply.EngineUnavailable:
+            return Movement(base, base)
+        status = next(iter(response.get("status") or ()), {}) if response.get("ok") else {}
+    exhaustion_ids = {row["instance"] for row in status.get("conditions", ())
+                      if row["type"] == "state:exhaustion"}
+    for row in status.get("stats", ()):
+        if row["stat"] == "speed":
+            # Preserve a legacy integral float when displaying an unchanged value.
+            speed = base if row["effective"] == base else row["effective"]
+            cost = -sum(term["amount"] for term in row.get("contributions", ())
+                        if term.get("condition_origin", {}).get("instance") in exhaustion_ids)
+            return Movement(base, speed, len(exhaustion_ids), cost)
+    return Movement(base, base)
+
+
+def with_movement(sheet, *, status=None):
+    """Copy the speed field for a view which otherwise uses the stored sheet."""
+    if "speed" not in sheet:
+        return sheet
+    return dict(sheet, speed=movement(sheet, status=status).speed)
+
+
+def review_status(status):
+    """Keep the existing review fields without the movement engine's internal gates."""
+    records = []
+    for row in status.get("stats", ()):
+        if row["stat"] == "speed":
+            row = dict(row)
+            bounds = [term for term in row.get("bounds", ()) if term["type"] != SPEED_FLOOR]
+            if bounds:
+                row["bounds"] = bounds
+            else:
+                row.pop("bounds", None)
+            row["contributions"] = [term for term in row.get("contributions", ())
+                                    if term.get("equipment_origin", {}).get("member") != "armor-strength"]
+        records.append(row)
+    result = dict(status, stats=records)
+    result["conditions"] = [row for row in status.get("conditions", ())
+                            if row["type"] != SPEED_FLOOR and not row["type"].startswith(ARMOR_STRENGTH_GATE_PREFIX)]
+    result["active_effects"] = [row for row in status.get("active_effects", ())
+                                if row.get("equipment_origin", {}).get("member") != "armor-strength"]
+    return result
 
 
 def totals(status: Dict[str, Any]) -> Dict[str, int]:

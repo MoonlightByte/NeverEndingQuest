@@ -5,6 +5,7 @@
   "document": "System Reference Document 5.2.1 (SRD_CC_v5.2.1.pdf)",
   "pdf_sha256": "8974902d109d6e63672d7c490bde9ccf052410503d9cfa768237154fbc5e3d87",
   "attribution": "This work includes material from the System Reference Document 5.2.1 (\"SRD 5.2.1\") by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.",
+  "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
   "licence": "CC BY 4.0",
   "licence_url": "https://creativecommons.org/licenses/by/4.0/legalcode"
  },
@@ -16,6 +17,7 @@
   "Prices: CP copper, SP silver, GP gold, per units_per_lot items (ammunition is sold in lots).",
   "equipment names the equipment definition NEQ's genesis declares: gear:held for weapons, gear:worn for other gear, gear:srd/<slug> for each armor (built from neq_armor), none for ammunition.",
   "neq_armor holds NEQ's typed armor fields. A shield is ac_base 2, ac_bonus 0 (genesis adds ac_bonus to ac_base).",
+  "Armor Strength requirements and the 10-foot worn speed reduction come from SRD 5.2.1, Equipment > Armor, Strength and Armor table (p. 92).",
   "v3 adds 74 SRD magic items with charge rules (NQL docs/ITEM_CHARGES.md): 50 with charges and 24 with uses per dawn (charges N, regain all at dawn). They come from drafts/build_charged_draft.py, checked by drafts/check_charged_draft.py and reviewed by the NEQ session.",
   "Magic items are unpriced (the SRD gives rarity, not price) and carry rarity, attunement, category, charges, charge_source, evidence and gaps. kind is weapon, armor or miscellaneous with a subtype, as NEQ types magic items.",
   "A magic armor names its own gear:srd/<slug> definition, built from neq_armor copied from the armor named in armor_base. A magic weapon copies the weapon block of the pack weapon named in weapon_base.",
@@ -2837,6 +2839,7 @@
    },
    "armor": {
     "category": "Heavy",
+    "strength_requirement": 13,
     "ac": {
      "base": 16,
      "bonus": null,
@@ -2873,6 +2876,7 @@
    },
    "armor": {
     "category": "Heavy",
+    "strength_requirement": 15,
     "ac": {
      "base": 17,
      "bonus": null,
@@ -2909,6 +2913,7 @@
    },
    "armor": {
     "category": "Heavy",
+    "strength_requirement": 15,
     "ac": {
      "base": 18,
      "bonus": null,
