@@ -203,6 +203,16 @@ def unicode_name_stem(name):
     return stem if any(ch.isalnum() for ch in stem) else ""
 
 
+def _live_history_identity_store(filepath):
+    if (isinstance(filepath, (str, os.PathLike))
+            and os.path.normcase(os.path.basename(filepath)) == "conversation_history.json"):
+        from core.ai import rolling_turn_ids
+
+        if rolling_turn_ids.is_live_history_path(filepath):
+            return rolling_turn_ids
+    return None
+
+
 def safe_json_load(filepath: str, *, open_file=None, quiet=False) -> Any:
     """
     Load JSON file with proper encoding and error handling.
@@ -213,22 +223,39 @@ def safe_json_load(filepath: str, *, open_file=None, quiet=False) -> Any:
         with open_file(filepath, 'r', encoding='utf-8') as f:
             data = json.load(f)
             # Sanitize the loaded data
-            return sanitize_dict(data)
+            cleaned = sanitize_dict(data)
+            turns = _live_history_identity_store(filepath)
+            return turns.bind_loaded_history(cleaned) if turns is not None else cleaned
     except FileNotFoundError:
         return None
     except UnicodeDecodeError:
         # Try with different encoding if UTF-8 fails
         with open_file(filepath, 'r', encoding='utf-8', errors='replace') as f:
-            data = json.load(f)
-            return sanitize_dict(data)
+            data = sanitize_dict(json.load(f))
+            turns = _live_history_identity_store(filepath)
+            return turns.bind_loaded_history(data) if turns is not None else data
     except Exception as e:
         if not quiet:
             print(f"Error loading JSON from {filepath}: {e}")
         raise
 
 
+def preserve_file_metadata(source, target) -> None:
+    """Prepare a replacement without widening permissions or changing its owner."""
+    import stat
+
+    source_info = os.stat(source)
+    target_info = os.stat(target)
+    if hasattr(os, "chown") and (source_info.st_uid, source_info.st_gid) != (
+        target_info.st_uid, target_info.st_gid
+    ):
+        os.chown(target, source_info.st_uid, source_info.st_gid)
+    os.chmod(target, stat.S_IMODE(source_info.st_mode))
+
+
 def safe_json_dump(data: Any, filepath: str, *, commit_guard=None,
-                   on_read_only: str = ON_READ_ONLY_STOP, **kwargs) -> None:
+                   on_read_only: str = ON_READ_ONLY_STOP, retry_replace=True,
+                   preserve_metadata=False, **kwargs) -> None:
     """
     Save JSON with sanitization and an atomic same-directory replacement.
 
@@ -248,6 +275,9 @@ def safe_json_dump(data: Any, filepath: str, *, commit_guard=None,
     if on_read_only != ON_READ_ONLY_FAIL:
         # No game state is written after a read-only save stopped the session.
         raise_if_save_stopped()
+    turns = _live_history_identity_store(filepath)
+    if turns is not None:
+        turns.recover_unbound_turns(data)
     # Sanitize data before saving
     clean_data = sanitize_dict(data) if isinstance(data, (dict, list)) else data
     
@@ -274,11 +304,16 @@ def safe_json_dump(data: Any, filepath: str, *, commit_guard=None,
     contention = ReplaceContention(
         filepath, check_save_stop=on_read_only != ON_READ_ONLY_FAIL
     )
+    staged_turns = None
     try:
         with open(temporary_path, 'w', encoding='utf-8') as f:
             json.dump(clean_data, f, **default_kwargs)
             f.flush()
+            if preserve_metadata and os.path.exists(filepath):
+                preserve_file_metadata(filepath, temporary_path)
             os.fsync(f.fileno())
+        if turns is not None:
+            staged_turns = turns.stage_history_snapshot(data, clean_data)
         # Windows can transiently refuse the rename (WinError 5/32)
         # while an antivirus scan, indexer, or reader briefly holds
         # the destination. One blip must not fail the write (a live
@@ -292,10 +327,12 @@ def safe_json_dump(data: Any, filepath: str, *, commit_guard=None,
             try:
                 with commit_guard() if commit_guard is not None else nullcontext():
                     os.replace(temporary_path, filepath)
+                    if staged_turns is not None:
+                        turns.publish(staged_turns)
                 break
             except (PermissionError, OSError) as replace_error:
                 winerror = getattr(replace_error, 'winerror', None)
-                if winerror not in (5, 32):
+                if not retry_replace or winerror not in (5, 32):
                     raise
                 if winerror == 5 and replace_target_is_read_only(filepath):
                     if stop_on_read_only:
@@ -314,6 +351,8 @@ def safe_json_dump(data: Any, filepath: str, *, commit_guard=None,
                 os.close(directory_fd)
     finally:
         contention.finish()
+        if staged_turns is not None:
+            turns.discard(staged_turns)
         if os.path.exists(temporary_path):
             os.remove(temporary_path)
 
