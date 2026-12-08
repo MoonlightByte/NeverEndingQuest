@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Honor session stops during legacy character effect classification (#300).
 - Allow up to 20 resource or effect records in an adjudicated combat action (#276).
 - Stop the session when an encounter update hits a read-only save (#207).
 - The desktop startup dialog identifies known rules engine failures without displaying the engine path (#1929).
