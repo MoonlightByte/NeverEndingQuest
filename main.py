@@ -8561,7 +8561,10 @@ def process_ai_response(
                 return result
             status = result.get("status") if isinstance(result, dict) else None
             if isinstance(result, dict):
-                removed_helpers.extend((result.get("response_data") or {}).get("removed_helpers", ()))
+                response_data = result.get("response_data") or {}
+                removed_helpers.extend(response_data.get("removed_helpers", ()))
+                if "save_notice" in response_data:
+                    show_player_notice(response_data["save_notice"])
             if (party_helpers.tagged(party_tracker_data.get("partyNPCs"))
                     and status not in {"combat_recovery_required", "exit", "restart"}
                     and (status != "needs_post_combat_narration" or result.get("occupants_settled"))):

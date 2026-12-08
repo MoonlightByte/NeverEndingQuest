@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Saving through chat now shows the game's actual save result (#2328).
 - When a travel destination is unclear, the game asks where you want to go (#2327).
 - Web updates share a five-minute command timeout for the React install and build (#316).
 - A monster slot bound to the occupant ID of a companion on an older roster is refused (#2027).
