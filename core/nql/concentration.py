@@ -24,6 +24,7 @@ from core.nql import checks, stats
 class ConcentrationOutcome:
     lines: List[str] = field(default_factory=list)   # one per save the engine made, DM wording
     ended_reason: Optional[str] = None               # set when the engine ended the concentration
+    check: Optional[Dict[str, Any]] = None
 
 
 def _signed(value: Any) -> str:
@@ -63,6 +64,9 @@ def read(sheet: Dict[str, Any], response: Dict[str, Any]) -> ConcentrationOutcom
     for record in response.get("checks") or []:
         if isinstance(record, dict) and record.get("condition") == instance:
             out.lines.append(save_line(sheet, record))
+            rolled = type(record.get("kept")) is int and type(record.get("total")) is int
+            if rolled or (record.get("success") is False and not record.get("faces") and record.get("kept") is None):
+                out.check = record
     for record in response.get("ended_conditions") or []:
         if isinstance(record, dict) and record.get("instance") == instance:
             reason = str(record.get("reason") or "ended")

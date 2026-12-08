@@ -1655,7 +1655,7 @@ def _error_disposition(exc, original, status, error_code=None):
 
 
 def _primitive_error(exc, request_kwargs):
-    from utils.provider_errors import hosted_gateway_error
+    from utils.provider_errors import gateway_request_too_large, hosted_gateway_error
 
     original = getattr(exc, "original_error", None)
     status = _http_status_of(original)
@@ -1699,6 +1699,7 @@ def _primitive_error(exc, request_kwargs):
         "error_code": error_code,
         "error_type": fields.get("type"),
         "hosted_gateway_response": hosted_gateway_error(exc),
+        "hosted_gateway_request_too_large": gateway_request_too_large(exc),
         "error_fields": fields,
         "disposition": disposition,
         "provider": str(getattr(exc, "provider", "") or request_kwargs.get("_request_provider", "")),

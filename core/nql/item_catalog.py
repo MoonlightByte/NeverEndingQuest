@@ -451,6 +451,16 @@ def armor_definition_id(item: Dict[str, Any]) -> str:
     return str(item.get("equipment") or "")
 
 
+def armor_strength(item: Optional[Dict[str, Any]]) -> Optional[int]:
+    """The typed Strength column of the SRD 5.2.1 Armor table (p. 92)."""
+    if not item or item.get("kind") != "armor":
+        return None
+    base = entry(item["armor_base"]) if item.get("armor_base") else item
+    armor = (base or {}).get("armor")
+    score = armor.get("strength_requirement") if isinstance(armor, dict) else None
+    return score if type(score) is int and 1 <= score <= 30 else None
+
+
 def _weapon_definition_ref(item: Dict[str, Any]) -> bool:
     ref = item.get("equipment")
     return (item.get("kind") == "weapon" and isinstance(ref, str) and ref.startswith("gear:srd/")
