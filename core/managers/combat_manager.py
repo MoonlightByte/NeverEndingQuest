@@ -6862,6 +6862,8 @@ Rules:
                            f"FAILURE: Encounter update rejected for {encounter_id_for_update}",
                            category="encounter_management"
                        )
+               except ReadOnlySaveStop:
+                   raise
                except Exception as e:
                    error(f"FAILURE: Failed to update encounter", exception=e, category="encounter_management")
            
