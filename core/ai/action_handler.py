@@ -787,6 +787,7 @@ def stage_cross_module_root_checkpoint(
     check_damage_receipts=(),
 ):
     """Stage canonical updatePartyTracker -> updateTime module travel."""
+    from core.ai.rolling_turn_ids import checkpoint_turn_ids
     from core.managers.campaign_manager import _party_module_transition_lock
 
     if not isinstance(action, dict) or action.get("action") != "updatePartyTracker":
@@ -860,6 +861,7 @@ def stage_cross_module_root_checkpoint(
         "target_projection": target_projection,
         "parameters": parameters,
         "transition_history": json.loads(json.dumps(conversation_history)),
+        "transition_turn_ids": checkpoint_turn_ids(conversation_history),
     }
     checkpoint["location_reconciliation"]["status"] = "not_applicable"
     checkpoint["departure_summary"]["status"] = "not_applicable"
@@ -8504,11 +8506,13 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             if result.get("success"):
                 info(f"SUCCESS: {result.get('message')}", category="character_updates")
                 conversation_history.append({"role": "user", "content": outcome["line"]})
-                if outcome["receipt"]:
-                    # #840: the engine rolled the hit dice; the player sees the roll.
+                if outcome["summary"] or outcome["receipt"]:
                     from core.managers.checks_runtime import _show_check_receipt
 
-                    _show_check_receipt(outcome["receipt"])
+                    if outcome["summary"]:
+                        _show_check_receipt(outcome["summary"])
+                    if outcome["receipt"]:
+                        _show_check_receipt(outcome["receipt"])
                 if result.get("effects_note"):
                     # process_effect_lifecycle returns a complete message
                     # ({"role": "system", "content": ...}); append it as is.

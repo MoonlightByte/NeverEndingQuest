@@ -109,6 +109,7 @@ from jsonschema import validate, ValidationError
 import config
 from utils.encoding_utils import normalize_character_name
 from core.ai import api_client
+from core.effects.model import without_stat_block_grant_proof
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
 from utils.capture.live_provider_call import (
     LiveProviderCompletedError,
@@ -998,7 +999,17 @@ def validate_character_data(data, schema, character_name):
         validate(instance=data, schema=schema)
         return True, None
     except ValidationError as e:
-        error_msg = f"Validation error for {character_name}: {e.message}"
+        message = e.message
+        if without_stat_block_grant_proof(e.instance) != e.instance:
+            # The original validation still decides whether the sheet is valid.
+            # Rebuild the diagnostic from public data before logging or retry.
+            message = e.validator
+            try:
+                validate(instance=without_stat_block_grant_proof(data), schema=schema)
+            except ValidationError as public_error:
+                e = public_error
+                message = e.message
+        error_msg = f"Validation error for {character_name}: {message}"
         if e.path:
             error_msg += f" at path: {'.'.join(map(str, e.path))}"
         return False, error_msg
@@ -2527,7 +2538,8 @@ def _update_character_info_unlocked(
         # Validate that character_data is a dictionary
         if not isinstance(character_data, dict):
             error(f"FAILURE: Character data for {character_name} is corrupted (not a dictionary)", category="file_operations")
-            error(f"FAILURE: Loaded data type: {type(character_data)}, value: {character_data}", category="file_operations")
+            public_data = without_stat_block_grant_proof(character_data)
+            error(f"FAILURE: Loaded data type: {type(character_data)}, value: {public_data}", category="file_operations")
             return False
         
         persisted_character_data = copy.deepcopy(character_data)
@@ -2969,9 +2981,10 @@ Character Role: {character_role}
     debug(f"CURRENCY_CHECK: {character_name} current currency: {character_data.get('currency', {})}", category="character_updates")
     debug(f"AMMUNITION_CHECK: {character_name} current ammunition: {character_data.get('ammunition', [])}", category="character_updates")
     
+    public_character_data = without_stat_block_grant_proof(prompt_character_data)
     messages = [
         {"role": "system", "content": system_message},
-        {"role": "user", "content": f"Current character data:\n{json.dumps(prompt_character_data, indent=2)}"},
+        {"role": "user", "content": f"Current character data:\n{json.dumps(public_character_data, indent=2)}"},
         {"role": "user", "content": f"Changes to make: {changes}"}
     ]
     
@@ -3300,7 +3313,7 @@ Character Role: {character_role}
             # DEBUG: Check if XP update is in the updates
             if 'experience' in changes.lower() and 'experience_points' not in updates:
                 print(f"DEBUG: [XP Warning] XP change requested but experience_points not in updates!")
-                print(f"DEBUG: [XP Warning] AI returned: {updates}")
+                print(f"DEBUG: [XP Warning] AI returned: {without_stat_block_grant_proof(updates)}")
             
             
             # Apply updates to character data using deep merge
@@ -3368,7 +3381,7 @@ Character Role: {character_role}
                     "ai_response": raw_response
                 }
                 os.makedirs("debug", exist_ok=True)
-                safe_write_json("debug/debug_critical_field_loss.json", debug_info)
+                safe_write_json("debug/debug_critical_field_loss.json", without_stat_block_grant_proof(debug_info))
                 debug("FILE_OP: Debug info saved to debug/debug_critical_field_loss.json", category="file_operations")
                 
                 bounded_failure_count += 1
@@ -3490,7 +3503,7 @@ Character Role: {character_role}
                     # Keep only last 20 entries to prevent file from growing too large
                     if len(debug_log["updates"]) > 20:
                         debug_log["updates"] = debug_log["updates"][-20:]
-                    safe_write_json(debug_log_file, debug_log)
+                    safe_write_json(debug_log_file, without_stat_block_grant_proof(debug_log))
                     debug(f"Debug log updated: {debug_log_file}", category="character_updates")
 
                     # DEBUG: Verify XP was saved correctly
@@ -3677,7 +3690,7 @@ Character Role: {character_role}
                 debug_log["updates"].append(debug_data)
                 if len(debug_log["updates"]) > 100:
                     debug_log["updates"] = debug_log["updates"][-100:]
-                safe_write_json(debug_log_file, debug_log)
+                safe_write_json(debug_log_file, without_stat_block_grant_proof(debug_log))
                 debug(f"Debug log updated: {debug_log_file}", category="character_updates")
             
             # Special handling for format string errors
@@ -3694,7 +3707,8 @@ Character Role: {character_role}
                     if 'raw_response' in locals():
                         f.write(f"Raw AI Response:\n{raw_response}\n\n")
                     if 'updates' in locals():
-                        f.write(f"Parsed updates:\n{json.dumps(updates, indent=2)}\n\n")
+                        public_updates = without_stat_block_grant_proof(updates)
+                        f.write(f"Parsed updates:\n{json.dumps(public_updates, indent=2)}\n\n")
                 debug(f"Format string error details saved to: {error_file}", category="character_updates")
             
             # print(f"\n[DEBUG ERROR] Exception during character update for {character_name}")
@@ -3719,7 +3733,7 @@ Character Role: {character_role}
         debug_log["updates"].append(debug_data)
         if len(debug_log["updates"]) > 100:
             debug_log["updates"] = debug_log["updates"][-100:]
-        safe_write_json(debug_log_file, debug_log)
+        safe_write_json(debug_log_file, without_stat_block_grant_proof(debug_log))
         debug(f"Debug log updated: {debug_log_file}", category="character_updates")
     
     error(

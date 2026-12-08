@@ -6,9 +6,11 @@ Filters validation errors and preserves recent valid context.
 
 import json
 from core.ai import history_markers as hm
+from core.ai.rolling_turn_ids import turn_ids
 import os
 import sys
 from datetime import datetime
+from threading import Lock
 from typing import List, Dict, Optional, Tuple
 from core.ai import api_client
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
@@ -26,6 +28,7 @@ from utils.capture.live_provider_call import (
     LiveProviderCompletedError,
     LiveProviderSuperseded,
     LiveProviderUnavailable,
+    game_epoch,
     get_live_provider_scope,
 )
 
@@ -37,6 +40,10 @@ def _uncompressed_system_messages(window: List[Dict]) -> List[Dict]:
     return [message for message in window if message.get("role") == "system"]
 
 
+_last_rolling_cut = None
+_rolling_lock = Lock()
+
+
 class IncrementalLocationCompressor:
     """Handles incremental compression of messages at current location."""
     
@@ -45,6 +52,22 @@ class IncrementalLocationCompressor:
         self.COMPRESSION_TEMP = 0.3
         self.TRIGGER_THRESHOLD = 15  # Compress when reaching 15 pairs
         self.PRESERVE_RECENT = 5     # Always keep last 5 VALID pairs uncompressed
+        self._rolling_capture = None
+
+    def record_rolling_history_saved(self):
+        """Release the exact source only after its replacement history lands."""
+        if self._rolling_capture is not None:
+            self._rolling_capture.mark_capture_source_saved()
+            from core.npc.episode_capture import retry_unscheduled_rolling_capture
+
+            retry_unscheduled_rolling_capture(self._rolling_capture)
+
+    def record_uncompressed_history_saved(self):
+        """Ordinary persistence has adopted a window below the squeeze threshold."""
+        global _last_rolling_cut
+        if _last_rolling_cut is not None:
+            with _rolling_lock:
+                _last_rolling_cut = None
         
     def is_validation_error(self, msg: Dict) -> bool:
         """Check if a message is a validation error."""
@@ -293,6 +316,7 @@ Format as a flowing narrative in 2-3 paragraphs. Focus on what happened, not met
         # Find compression range
         compress_result = self.find_compression_range(current_segment)
         if not compress_result:
+            self.record_uncompressed_history_saved()
             debug("Could not find enough valid pairs to compress")
             return None
         
@@ -302,8 +326,9 @@ Format as a flowing narrative in 2-3 paragraphs. Focus on what happened, not met
         # W3: capture a companion episode from THIS raw window before it is
         # compressed away (long locations lose their early beats here, before the
         # location ever closes). Offloaded, gated, fail-open, non-mutating.
-        _capture_rolling_episode_best_effort(
-            messages, current_segment, filtered_to_compress, location_info, party_data
+        coordinate = _rolling_boundary_turn_id(messages, current_segment)
+        self._rolling_capture = _claim_rolling_cut(
+            filtered_to_compress, location_info, party_data, coordinate,
         )
 
         # Perform compression
@@ -462,11 +487,8 @@ def _rolling_boundary_turn_id(messages, current_segment):
     the eventual location-close never overwrite each other.
 
     N = Location-transition count in the whole history (which location VISIT this is).
-    k = number of rolling summaries ALREADY in the current segment. This is derived
-    from durable structure, NOT a shifting window index: a failed compression adds no
-    summary marker, so a retry re-derives the SAME k -> same episodeId -> an idempotent
-    in-place update (never a duplicate), even though the raw window may have grown by a
-    turn meanwhile. A successful compression adds one marker, so the next roll gets k+1.
+    k = the number of rolling summaries still in the current segment, a lower
+    bound once an older summary has been folded into a replacement.
     """
     n = sum(
         1 for m in messages
@@ -479,8 +501,54 @@ def _rolling_boundary_turn_id(messages, current_segment):
     return "roll-%d.%d" % (n, k)
 
 
+def _claim_rolling_cut(messages, location_info, party_data, coordinate):
+    """One capture for the cut, even when several saves squeeze the same turns."""
+    from core.npc.episode_capture import retry_owed_rolling_capture
+
+    global _last_rolling_cut
+    scope = get_live_provider_scope()
+    if scope is None:
+        return None
+    prefix, _ = coordinate.rsplit(".", 1)
+    visit = (game_epoch(), str(party_data.get("module") or ""), str(location_info["id"] or ""), prefix)
+    turns = turn_ids(messages)
+    if not turns:
+        return None
+    with _rolling_lock:
+        if _last_rolling_cut is not None and _last_rolling_cut[:2] == (visit, turns):
+            child, last_scope = _last_rolling_cut[2:]
+            if child is None or not child.sealed.is_set() or last_scope is scope:
+                if last_scope is not scope:
+                    retry_owed_rolling_capture()
+                    _last_rolling_cut = (visit, turns, child, scope)
+                return child if child is not None and child.parent is scope else None
+        retry_owed_rolling_capture()
+        child = _capture_rolling_episode_best_effort(messages, location_info, party_data, coordinate)
+        _last_rolling_cut = (visit, turns, child, scope)
+        return child
+
+
+def _available_rolling_slot(visit, slot, turns):
+    """Find a new slot, or skip a window already covered by this visit's ledger."""
+    from core.npc.episode_store import DEFAULT_LEDGER_PATH, read_rolling_projection, rolling_receipt
+
+    _, module, location_id, prefix = visit
+    episodes = read_rolling_projection(DEFAULT_LEDGER_PATH)
+    if episodes is None:
+        raise OSError("Could not read the rolling episode ledger")
+    for item in episodes:
+        if item["module"] != module or item["locationId"] != location_id:
+            continue
+        base, _, value = item["boundaryTurnId"].rpartition(".")
+        if base == prefix:
+            if turns and set(turns).issubset(rolling_receipt(item).get("turnIds", ())):
+                return None
+            slot = max(slot, int(value) + 1)
+    return slot
+
+
 def _capture_rolling_episode_best_effort(
-    messages, current_segment, filtered_to_compress, location_info, party_data
+    filtered_to_compress, location_info, party_data, boundary
 ):
     """Offload a companion episode from the raw window about to be compressed.
     Fail-open, never mutates or blocks the save path."""
@@ -499,7 +567,8 @@ def _capture_rolling_episode_best_effort(
             str(first.get("name") or "").strip() if isinstance(first, dict)
             else str(first or "").strip()
         )
-        capture_location_episode_async(
+        return capture_location_episode_async(
+            source_saved=False,
             leaving_location_name=str(location_info.get("name") or "Unknown Location"),
             leaving_location_id=str(location_info.get("id") or ""),
             segment_messages=_copy.deepcopy(list(filtered_to_compress)),
@@ -507,7 +576,7 @@ def _capture_rolling_episode_best_effort(
             # luna call while the main loop mutates the live dict on the next action.
             party_tracker_data=_copy.deepcopy(party_data),
             path_manager=path_manager,
-            boundary_turn_id=_rolling_boundary_turn_id(messages, current_segment),
+            boundary_turn_id=boundary,
             player_name=player_name,
             derived_from="location_summary",
         )

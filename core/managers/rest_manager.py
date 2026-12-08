@@ -177,13 +177,15 @@ def player_hit_dice(party: Dict[str, Any], hit_dice: Any) -> Optional[Tuple[str,
 
 def rest_outcome_lines(result: Dict[str, Any]) -> Dict[str, Any]:
     """What a rest result gives its two callers (the rest action and a settled hit-die answer, #1118 item 3):
-    the DM's ``line`` (Rest: or Rest Error:), the ``receipt`` the player is shown (None when no hit die was
-    rolled) and whether some hit dice were ``refused`` (#1239). Each caller adds its own tail."""
+    The DM's line includes any roll or refusal detail. The player sees a newly applied short rest's
+    summary and any roll receipt as separate outputs."""
     if result.get("success"):
         receipts = result.get("hit_dice_receipts") or []
-        return {"line": f"Rest: {result.get('message')}", "receipt": " ".join(receipts) or None,
-                "refused": bool(result.get("hit_dice_refused"))}
-    return {"line": f"Rest Error: {result.get('error') or 'the rest was refused'}", "receipt": None, "refused": False}
+        summary = result.get("short_rest_summary")
+        return {"line": f"Rest: {result.get('message')}", "summary": f"Rest: {summary}" if summary else None,
+                "receipt": " ".join(receipts) or None, "refused": bool(result.get("hit_dice_refused"))}
+    return {"line": f"Rest Error: {result.get('error') or 'the rest was refused'}", "summary": None,
+            "receipt": None, "refused": False}
 
 
 def open_offer(party: Dict[str, Any], rest_id: Any, operation: Any = None) -> Optional[Dict[str, Any]]:
@@ -200,10 +202,12 @@ def open_offer(party: Dict[str, Any], rest_id: Any, operation: Any = None) -> Op
     return offer
 
 
-def _offer_after_rest(party: Dict[str, Any], hit_dice: Any, grace_seconds: int, operation: Any) -> None:
+def _offer_after_rest(party: Dict[str, Any], hit_dice: Any, grace_seconds: int,
+                      operation: Any) -> Optional[Dict[str, Any]]:
     """After a short rest: open the player's Hit Die offer when they are hurt, have 1 or more hit points and
     hit dice left, and spent none in the rest (#1472, the owner's rule: the DM is told and decides). Any
-    older offer of theirs is replaced or closed. Its tick is stamped later, at the end of the rest turn."""
+    older offer of theirs is replaced or closed. Return the new offer, if any. Its tick is stamped later,
+    at the end of the rest turn."""
     from core.managers import checks_state
     from core.managers.effects_runtime import _party_sheets
     from core.nql import genesis
@@ -225,7 +229,7 @@ def _offer_after_rest(party: Dict[str, Any], hit_dice: Any, grace_seconds: int, 
     rest_tick = game_clock.clock_tick()
     if type(rest_tick) is not int:
         return
-    checks_state.open_rest_offer({
+    return checks_state.open_rest_offer({
         "kind": "hitDiceUnspent", "characterId": cid, "name": str(player.get("name")), "die": die, "left": left,
         "diceThatCanHeal": can_heal, "offer": min(left, can_heal), "hp": player.get("hitPoints"),
         "maxHp": player.get("maxHitPoints"), "restTick": rest_tick, "graceSeconds": max(0, int(grace_seconds)),
@@ -285,14 +289,39 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
     if not result.get("success"):
         return result
     outcome = result["outcome"]
+    after = {str(s.get("name")): s for s in outcome.sheets}
+    short_rest = kind == "short" and offer is None
+    opened_offer = None
+    note = None
+    if offer is not None:
+        checks_state.close_rest_offers(rest_id=offer["restId"])
+    else:
+        if short_rest:
+            opened_offer = _offer_after_rest(party, hit_dice, grace_seconds, operation)
+        else:
+            checks_state.close_rest_offers()
+            checks_state.note_long_rest()  # #2127: an open advancement offer may be raised again
+        from core.managers.effects_runtime import process_effect_lifecycle
+
+        note = process_effect_lifecycle(conversation_history, rest_kind=f"{kind}_rest")
+
+    spend = None
+    if opened_offer is not None:
+        # Rest-bound effects may have ended. Use the same live readiness check
+        # as the action that actually takes the offer.
+        spend = player_hit_dice(party, {opened_offer["characterId"]: opened_offer["offer"]})
     parts = []
-    for name, labels in outcome.restored.items():
+    for name, restored in outcome.restored.items():
+        labels = list(restored)
+        if spend is not None and name == spend[0]:
+            count = spend[2]
+            labels.append(f"{count} Hit {'Die' if count == 1 else 'Dice'} left to spend")
         parts.append(f"{name}: {', '.join(labels) if labels else 'nothing to recover'}")
     message = (f"{kind} rest applied by the rules engine. " if offer is None else
                "hit dice spent at the end of the short rest already applied (no new rest, clock unmoved). ")
     message += "; ".join(parts) + "."
+    summary = message if short_rest else None
     receipts = []
-    after = {str(s.get("name")): s for s in outcome.sheets}
     for name in dict.fromkeys(roll["name"] for roll in outcome.rolls):
         rolls = [roll for roll in outcome.rolls if roll["name"] == name]
         sheet = after.get(name) or {}
@@ -308,19 +337,9 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
         # #1239: the dice beyond those that can heal; the rest went ahead without them.
         message += f" {name}'s hit dice beyond those that can heal were not spent ({record})."
         refused[name] = f"{refused[name]}; {record}" if name in refused else record
-    if offer is not None:
-        checks_state.close_rest_offers(rest_id=offer["restId"])
-        info(f"REST: {message}", category="character_updates")
-        return {"success": True, "message": message, "effects_note": None, "restored": outcome.restored,
-                "hit_dice_receipts": receipts, "hit_dice_refused": refused}
-    if kind == "long":
-        checks_state.close_rest_offers()
-        checks_state.note_long_rest()  # #2127: an open advancement offer may be raised again
-    else:
-        _offer_after_rest(party, hit_dice, grace_seconds, operation)
-    from core.managers.effects_runtime import process_effect_lifecycle
-
-    note = process_effect_lifecycle(conversation_history, rest_kind=f"{kind}_rest")
     info(f"REST: {message}", category="character_updates")
-    return {"success": True, "message": message, "effects_note": note, "restored": outcome.restored,
-            "hit_dice_receipts": receipts, "hit_dice_refused": refused}
+    result = {"success": True, "message": message, "effects_note": note, "restored": outcome.restored,
+              "hit_dice_receipts": receipts, "hit_dice_refused": refused}
+    if offer is None:
+        result["short_rest_summary"] = summary
+    return result

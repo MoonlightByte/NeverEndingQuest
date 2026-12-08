@@ -14,7 +14,7 @@ import uuid
 
 from core.ai import api_client
 from core.effects.clock import display_iso_from_scalar
-from core.effects.model import normalize_effect, validate_effect
+from core.effects.model import normalize_effect, validate_effect, without_stat_block_grant_proof
 from utils.capture.live_provider_call import (
     LiveProviderCompletedError,
     LiveProviderSuperseded,
@@ -289,7 +289,7 @@ def classify_effect(character_name, change_description, sheet, now_scalar, max_a
     for _attempt in range(max(1, int(max_attempts))):
         messages = [
             {"role": "system", "content": _system_prompt()},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(without_stat_block_grant_proof(payload), ensure_ascii=False)},
         ]
         if correction:
             # user-role, not system: a trailing/mid-conversation system message

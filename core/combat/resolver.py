@@ -40,9 +40,17 @@ from core.effects.lifecycle import (
     _same_live_name,
     apply_effect_ops,
     effect_incapacitates,
+    effect_replacement_indices,
+    matches_effect_name,
     sync_condition_states,
 )
-from core.effects.model import effect_identity, normalize_effect, validate_effect
+from core.effects.model import (
+    STAT_BLOCK_GRANT_KEY,
+    effect_identity,
+    normalize_effect,
+    stat_block_grant_identity,
+    validate_effect,
+)
 from core.effects.riders import rider_for
 from core.managers.combat_state import (
     combat_provenance,
@@ -55,6 +63,7 @@ from core.managers.combat_state import (
     is_hostile,
     is_turn_eligible,
     normalize_status,
+    resolve_creature_controller,
 )
 
 _DICE_RE = re.compile(r"^\s*(\d+)d(\d+)\s*([+-]\s*\d+)?\s*$")
@@ -646,8 +655,14 @@ def last_weapon_rows_delta(encounter, characters, event):
     return actor["combatantId"], merged
 
 
+def _attack_grant_row(sheet, entry):
+    family = attack_family(sheet)
+    return next(((family, index) for index, row in enumerate(sheet.get(family) or [])
+                 if row is entry), None)
+
+
 def _stat_block_condition_op(encounter, event_id, actor, target, entry, conditions, rounds, index,
-                             apply_on="failedSave", tick_trigger="end_of_round"):
+                             apply_on="failedSave", tick_trigger="end_of_round", grant_row=None):
     """A failed-save condition effect the stat block states, normalized like a model op.
     #1889: ``apply_on="always"`` is an onHit condition, staged on a hit with no save.
     #1914: ``tick_trigger="end_of_turn"`` (the row's onFail says so) counts the
@@ -667,6 +682,11 @@ def _stat_block_condition_op(encounter, event_id, actor, target, entry, conditio
         "incapacitates": False,
         "created": {"encounterId": encounter.get("encounterId")},
     }
+    if grant_row is not None:
+        family, row_index = grant_row
+        effect["created"][STAT_BLOCK_GRANT_KEY] = {
+            "family": family, "index": row_index, "trigger": apply_on,
+        }
     if rounds:
         effect.update({"roundsRemaining": rounds, "tickTrigger": tick_trigger,
                        "durationKind": "rounds",
@@ -753,6 +773,71 @@ def _living_opponent_ids(encounter, actor):
     ]
 
 
+def _attack_target_rejection(encounter, actor, target_id, require_opponent):
+    if require_opponent and not target_id:
+        return Rejection(
+            reason="attack requires a targetId",
+            legalTargets=_living_opponent_ids(encounter, actor),
+            retryable=True,
+        )
+    if target_id is not None and combatant_by_id(encounter, target_id) is None:
+        return Rejection(
+            reason="unknown targetId: %r" % target_id,
+            legalTargets=_living_opponent_ids(encounter, actor), retryable=True)
+    target = combatant_by_id(encounter, target_id) if target_id else None
+    if target is not None and has_left_fight(target):
+        # #1379: the target left the fight (flee or yield) earlier in this
+        # batch; it is not down, and the correction says so.
+        return Rejection(
+            reason="target %s left the fight" % target_id,
+            legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
+            targetLeft=True)
+    if target is not None and not is_combatant_targetable(target):
+        # targetDown marks a PROJECTED state: the target fell to an earlier
+        # intent of the same ordered batch. The correction text keys on it.
+        return Rejection(
+            reason="target %s is already down" % target_id,
+            legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
+            targetDown=True)
+    if require_opponent and target is not None and target_id not in initiative_eligible_ids(encounter):
+        # #1401: an observer (initiativeEligible false) is not fighting; a known
+        # attack on it is refused. Legacy encounters list every row.
+        return Rejection(
+            reason="target %s is not in the fight" % target_id,
+            legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
+            targetNotInFight=True)
+    if require_opponent and target is not None and target.get("faction") == actor.get("faction"):
+        return Rejection(
+            reason="%s cannot attack ally %s" % (actor["combatantId"], target_id),
+            legalTargets=_living_opponent_ids(encounter, actor),
+            retryable=True)
+    return None
+
+
+def attack_target_rejection(encounter, characters, actor, intent, *, strict):
+    """Check a live ordinary attack without changing its ruling mode."""
+    ordinary = not strict and resolve_creature_controller(actor, encounter.get("combatState")) == "actor_agent"
+    if ordinary and intent.get("abilityRow") is not None:
+        sheet = _raw_combatant_sheet(encounter, characters, actor)
+        ordinary = _stated_save_spec(save_row(sheet, intent["abilityRow"], actor["combatantId"])) is None
+    target_id = intent.get("targetId")
+    rejection = _attack_target_rejection(encounter, actor, target_id, strict or ordinary)
+    targets = intent.get("targets")
+    if rejection is not None or not ordinary or not isinstance(targets, list):
+        return rejection
+    damage_ids = [row.get("combatantId") for row in targets if isinstance(row, dict) and declared_heal(row) < 0]
+    for actual_id in damage_ids:
+        if actual_id != target_id:
+            rejection = _attack_target_rejection(encounter, actor, actual_id, True)
+            return rejection or Rejection(
+                reason=("Change the combatantId of the attack's damage row from %r "
+                        "to the selected targetId %r.") % (actual_id, target_id),
+                legalTargets=_living_opponent_ids(encounter, actor),
+                retryable=True,
+            )
+    return None
+
+
 def validate_intent(encounter, characters, intent, strict=None):
     """Return (True, None) or (False, Rejection).
 
@@ -793,45 +878,10 @@ def validate_intent(encounter, characters, intent, strict=None):
         return True, None
 
     sheet = (characters or {}).get(actor.get("name")) or {}
-    target_id = intent.get("targetId")
     if action_kind == "attack":
-        if strict and not target_id:
-            return False, Rejection(
-                reason="attack requires a targetId",
-                legalTargets=_living_opponent_ids(encounter, actor),
-                retryable=True,
-            )
-        if target_id is not None and combatant_by_id(encounter, target_id) is None:
-            return False, Rejection(
-                reason="unknown targetId: %r" % target_id,
-                legalTargets=_living_opponent_ids(encounter, actor), retryable=True)
-        target = combatant_by_id(encounter, target_id) if target_id else None
-        if target is not None and has_left_fight(target):
-            # #1379: the target left the fight (flee or yield) earlier in this
-            # batch; it is not down, and the correction says so.
-            return False, Rejection(
-                reason="target %s left the fight" % target_id,
-                legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
-                targetLeft=True)
-        if target is not None and not is_combatant_targetable(target):
-            # targetDown marks a PROJECTED state: the target fell to an earlier
-            # intent of the same ordered batch. The correction text keys on it.
-            return False, Rejection(
-                reason="target %s is already down" % target_id,
-                legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
-                targetDown=True)
-        if strict and target is not None and target_id not in initiative_eligible_ids(encounter):
-            # #1401: an observer (initiativeEligible false) is not fighting; a known
-            # attack on it is refused. Legacy encounters list every row.
-            return False, Rejection(
-                reason="target %s is not in the fight" % target_id,
-                legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
-                targetNotInFight=True)
-        if strict and target is not None and target.get("faction") == actor.get("faction"):
-            return False, Rejection(
-                reason="%s cannot attack ally %s" % (actor_id, target_id),
-                legalTargets=_living_opponent_ids(encounter, actor),
-                retryable=True)
+        rejection = attack_target_rejection(encounter, characters, actor, intent, strict=strict)
+        if rejection is not None:
+            return False, rejection
         if strict:
             # K1: the row is the one abilityRow names; the ability text is display only.
             ref = intent.get("abilityRow")
@@ -2175,12 +2225,9 @@ def _treat_on_hit(trait_sheet, hp_after, kind, amount):
 
 
 def _stage_on_hit_conditions(encounter, characters, event, event_id, actor, target, entry, on_hit,
-                             trait_sheet, target_conditions, staged, hp_after, resolution):
-    """#1889: an onHit row's conditions, staged on a hit with no save through
-    the rider's condition op, gated by the target's size (casefolded; an
-    unknown size stages nothing) and by #1520's condition immunities. A
-    condition the target already states, or this intent already staged, is
-    not staged twice. Returns (kept conditions, skipped reason or None)."""
+                             trait_sheet, target_conditions, staged, hp_after, resolution,
+                             grant_row):
+    """Stage an on-hit condition after checking size, immunity and prior grants."""
     reason = None
     if hp_after <= 0:
         reason = "target down"
@@ -2193,13 +2240,28 @@ def _stage_on_hit_conditions(encounter, characters, event, event_id, actor, targ
     wanted = [] if reason else [
         name for name in on_hit["conditions"] if name not in target_conditions and name not in staged
     ]
+    if reason is None and grant_row is not None:
+        grant = (encounter.get("encounterId"), actor.get("combatantId"), *grant_row, "always")
+        pending = [op.get("effect") for op in resolution.get("effectOps") or []]
+        active = (trait_sheet or {}).get("temporaryEffects") or []
+        label = {"name": entry.get("name"), "authoredBy": "engine"}
+        if any(stat_block_grant_identity(effect) == grant for effect in pending):
+            wanted = []
+        else:
+            # An independent grant can outlast the one already stating this condition.
+            overlapping = set()
+            for effect in [*active, *pending]:
+                prior = stat_block_grant_identity(effect)
+                if prior is not None and prior != grant and _same_live_name(effect, label):
+                    overlapping.update(effect["conditions"])
+            wanted = [name for name in on_hit["conditions"] if name in wanted or name in overlapping]
     if reason is None and not wanted:
         reason = "already %s" % ", ".join(on_hit["conditions"])
     kept = []
     if wanted:
         op, problems = _stat_block_condition_op(
             encounter, event_id, actor, target, entry, wanted, None,
-            len(resolution.setdefault("effectOps", [])), apply_on="always",
+            len(resolution.setdefault("effectOps", [])), apply_on="always", grant_row=grant_row,
         )
         if op is None:
             resolution["violations"].append("onHit effect contract rejected: %s" % "; ".join(problems))
@@ -2354,6 +2416,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         if target is None or hp_after <= 0:
             break
         effect_count = len(resolution.get("effectOps") or ())
+        grant_row = _attack_grant_row(sheet, entry)
         damage_before_swing = total_damage
         if _spends_ammunition(entry) and ranged_swings >= _ammunition_left(sheet, ranged_entry or entry):
             continue
@@ -2558,7 +2621,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                 if on_hit["conditions"]:
                     kept, skipped = _stage_on_hit_conditions(
                         encounter, characters, event, event_id, actor, target, entry, on_hit,
-                        trait_sheet, target_conditions, on_hit_staged, hp_after, resolution)
+                        trait_sheet, target_conditions, on_hit_staged, hp_after, resolution, grant_row)
                     swing_on_hit["conditions"] = kept
                     if skipped:
                         swing_on_hit["conditionsSkipped"] = skipped
@@ -2653,6 +2716,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                     encounter, event_id, actor, target, entry, rider_conditions, rider_rounds,
                     len(resolution.setdefault("effectOps", [])),
                     tick_trigger=_stated_tick_trigger(entry, "rider"),
+                    grant_row=grant_row,
                 )
                 if op is not None:
                     # #1520: a condition the target is immune to is never staged,
@@ -4452,6 +4516,7 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     if stated_entry is not None:
         stated_save = _stated_save_spec(stated_entry)
         stated_dice, stated_conditions, stated_rounds = _stated_on_fail(stated_entry)
+    stat_block_effect_indices = set()
     if stated_entry is not None and stated_save is not None and stated_conditions:
         effects = list(effects)
         for entry in targets:
@@ -4501,6 +4566,7 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
                 op["owner"] = target.get("name")
             else:
                 op["combatantId"] = target_id
+            stat_block_effect_indices.add(len(effects))
             effects.append(op)
             event.setdefault("normalizations", []).append({
                 "kind": "statBlockConditions",
@@ -4747,6 +4813,14 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
                 "created",
                 {"encounterId": encounter.get("encounterId")},
             )
+            created = op["effect"]["created"]
+            if isinstance(created, dict):
+                created.pop(STAT_BLOCK_GRANT_KEY, None)
+                if index in stat_block_effect_indices:
+                    ref = proposal["abilityRow"]
+                    created[STAT_BLOCK_GRANT_KEY] = {
+                        "family": ref["family"], "index": ref["index"], "trigger": "failedSave",
+                    }
             if actor.get("combatantId"):
                 op["effect"]["sourceCombatantId"] = actor.get("combatantId")
             _stamp_damage_rider(op, proposal, actor)
@@ -4847,8 +4921,7 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
                 matches = [
                     effect
                     for effect in current_effects
-                    if isinstance(effect, dict)
-                    and effect.get("name") == supplied_name
+                    if matches_effect_name(effect, supplied_name)
                 ]
                 if not matches:
                     matches = [
@@ -4896,7 +4969,8 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
                     # current effects are named for the correction.
                     refusal = {"reason": "unknown", "reference": label, "currentEffects": [
                         effect.get("name") or effect.get("effectId")
-                        for effect in current_effects if isinstance(effect, dict)]}
+                        for effect in current_effects
+                        if isinstance(effect, dict) and matches_effect_name(effect, effect.get("name"))]}
                     refusal["owner" if owner else "combatantId"] = owner or combatant_id
                     _refuse_removal(resolution, event, refusal, violation, drop_refused_removals)
                 else:
@@ -5531,10 +5605,8 @@ def _retire_displaced_concentration(encounter, characters, owners, event, op, ho
 
 def _displaced_target(encounter, characters, owners, holder, effect, before, after):
     roster = encounter.get("creatures", [])
-    replacement_identity = effect_identity(effect)
-    old = next((row for row in before if effect_identity(row) == replacement_identity), None)
-    if old is None:
-        old = next((row for row in before if _same_live_name(row, effect)), None)
+    index, _ = effect_replacement_indices(before, effect)
+    old = before[index] if index is not None else None
     if not old or old.get("concentration") is not True or not isinstance(old.get("effectId"), str) or not old["effectId"]:
         return None
     source, group = old.get("sourceCombatantId"), old.get("concentrationId")
