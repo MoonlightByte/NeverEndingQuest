@@ -280,6 +280,19 @@ def seed_character(character_file, module_name):
             "character file %s must be a JSON object with a 'name'"
             % character_file)
 
+    from utils.startup_mechanics import validate_startup_mechanics
+
+    def require_starting_mechanics(sheet, *, ability_scores_only=False):
+        valid, validation_error = validate_startup_mechanics(
+            sheet, ability_scores_only=ability_scores_only,
+        )
+        if not valid:
+            raise BootstrapError(
+                "character file %s failed the starting mechanics check: %s"
+                % (character_file, validation_error))
+
+    require_starting_mechanics(character_data, ability_scores_only=True)
+
     from utils.startup_wizard import (
         auto_fix_character_data,
         startup_mechanics,
@@ -305,12 +318,7 @@ def seed_character(character_file, module_name):
     # The starting checks read the sheet as the engine left it, in the
     # wizard's order (#797): an authored AC the projection corrects is not
     # refused, and a sheet still wrong after it is.
-    from utils.startup_mechanics import validate_startup_mechanics
-    valid, validation_error = validate_startup_mechanics(character_data)
-    if not valid:
-        raise BootstrapError(
-            "character file %s failed the starting mechanics check: %s"
-            % (character_file, validation_error))
+    require_starting_mechanics(character_data)
     # The kept sheet itself, as the wizard checks it after the projection.
     from jsonschema import ValidationError, validate
     from utils.encoding_utils import safe_json_load

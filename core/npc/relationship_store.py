@@ -53,11 +53,21 @@ STORE_HEALTH_EVENTS: list[dict] = []
 _MAX_HEALTH_EVENTS = 100
 
 
-def record_store_health(event: str, *, path: str = "", detail: str = "") -> None:
-    _LOGGER.error("NPC store health: %s path=%s %s", event, path, detail)
-    STORE_HEALTH_EVENTS.append({"event": event, "path": path, "detail": detail})
+def record_store_health(
+    event: str, *, path: str = "", detail: str = "", warning_fields: Optional[Mapping[str, str]] = None,
+) -> None:
+    if warning_fields is None:
+        _LOGGER.error("NPC store health: %s path=%s %s", event, path, detail)
+        record = {"event": event, "path": path, "detail": detail}
+    else:
+        record = {"event": event, **warning_fields}
+    STORE_HEALTH_EVENTS.append(record)
     if len(STORE_HEALTH_EVENTS) > _MAX_HEALTH_EVENTS:
         del STORE_HEALTH_EVENTS[0]
+    if warning_fields is not None:
+        from utils.enhanced_logger import file_only
+
+        file_only(_canonical_json(record), category="file_operations", warning=True)
 
 
 @dataclass(frozen=True)
