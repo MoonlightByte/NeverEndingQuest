@@ -63,6 +63,7 @@ from core.managers.combat_state import (
     is_hostile,
     is_turn_eligible,
     normalize_status,
+    resolve_creature_controller,
 )
 
 _DICE_RE = re.compile(r"^\s*(\d+)d(\d+)\s*([+-]\s*\d+)?\s*$")
@@ -772,6 +773,71 @@ def _living_opponent_ids(encounter, actor):
     ]
 
 
+def _attack_target_rejection(encounter, actor, target_id, require_opponent):
+    if require_opponent and not target_id:
+        return Rejection(
+            reason="attack requires a targetId",
+            legalTargets=_living_opponent_ids(encounter, actor),
+            retryable=True,
+        )
+    if target_id is not None and combatant_by_id(encounter, target_id) is None:
+        return Rejection(
+            reason="unknown targetId: %r" % target_id,
+            legalTargets=_living_opponent_ids(encounter, actor), retryable=True)
+    target = combatant_by_id(encounter, target_id) if target_id else None
+    if target is not None and has_left_fight(target):
+        # #1379: the target left the fight (flee or yield) earlier in this
+        # batch; it is not down, and the correction says so.
+        return Rejection(
+            reason="target %s left the fight" % target_id,
+            legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
+            targetLeft=True)
+    if target is not None and not is_combatant_targetable(target):
+        # targetDown marks a PROJECTED state: the target fell to an earlier
+        # intent of the same ordered batch. The correction text keys on it.
+        return Rejection(
+            reason="target %s is already down" % target_id,
+            legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
+            targetDown=True)
+    if require_opponent and target is not None and target_id not in initiative_eligible_ids(encounter):
+        # #1401: an observer (initiativeEligible false) is not fighting; a known
+        # attack on it is refused. Legacy encounters list every row.
+        return Rejection(
+            reason="target %s is not in the fight" % target_id,
+            legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
+            targetNotInFight=True)
+    if require_opponent and target is not None and target.get("faction") == actor.get("faction"):
+        return Rejection(
+            reason="%s cannot attack ally %s" % (actor["combatantId"], target_id),
+            legalTargets=_living_opponent_ids(encounter, actor),
+            retryable=True)
+    return None
+
+
+def attack_target_rejection(encounter, characters, actor, intent, *, strict):
+    """Check a live ordinary attack without changing its ruling mode."""
+    ordinary = not strict and resolve_creature_controller(actor, encounter.get("combatState")) == "actor_agent"
+    if ordinary and intent.get("abilityRow") is not None:
+        sheet = _raw_combatant_sheet(encounter, characters, actor)
+        ordinary = _stated_save_spec(save_row(sheet, intent["abilityRow"], actor["combatantId"])) is None
+    target_id = intent.get("targetId")
+    rejection = _attack_target_rejection(encounter, actor, target_id, strict or ordinary)
+    targets = intent.get("targets")
+    if rejection is not None or not ordinary or not isinstance(targets, list):
+        return rejection
+    damage_ids = [row.get("combatantId") for row in targets if isinstance(row, dict) and declared_heal(row) < 0]
+    for actual_id in damage_ids:
+        if actual_id != target_id:
+            rejection = _attack_target_rejection(encounter, actor, actual_id, True)
+            return rejection or Rejection(
+                reason=("Change the combatantId of the attack's damage row from %r "
+                        "to the selected targetId %r.") % (actual_id, target_id),
+                legalTargets=_living_opponent_ids(encounter, actor),
+                retryable=True,
+            )
+    return None
+
+
 def validate_intent(encounter, characters, intent, strict=None):
     """Return (True, None) or (False, Rejection).
 
@@ -812,45 +878,10 @@ def validate_intent(encounter, characters, intent, strict=None):
         return True, None
 
     sheet = (characters or {}).get(actor.get("name")) or {}
-    target_id = intent.get("targetId")
     if action_kind == "attack":
-        if strict and not target_id:
-            return False, Rejection(
-                reason="attack requires a targetId",
-                legalTargets=_living_opponent_ids(encounter, actor),
-                retryable=True,
-            )
-        if target_id is not None and combatant_by_id(encounter, target_id) is None:
-            return False, Rejection(
-                reason="unknown targetId: %r" % target_id,
-                legalTargets=_living_opponent_ids(encounter, actor), retryable=True)
-        target = combatant_by_id(encounter, target_id) if target_id else None
-        if target is not None and has_left_fight(target):
-            # #1379: the target left the fight (flee or yield) earlier in this
-            # batch; it is not down, and the correction says so.
-            return False, Rejection(
-                reason="target %s left the fight" % target_id,
-                legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
-                targetLeft=True)
-        if target is not None and not is_combatant_targetable(target):
-            # targetDown marks a PROJECTED state: the target fell to an earlier
-            # intent of the same ordered batch. The correction text keys on it.
-            return False, Rejection(
-                reason="target %s is already down" % target_id,
-                legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
-                targetDown=True)
-        if strict and target is not None and target_id not in initiative_eligible_ids(encounter):
-            # #1401: an observer (initiativeEligible false) is not fighting; a known
-            # attack on it is refused. Legacy encounters list every row.
-            return False, Rejection(
-                reason="target %s is not in the fight" % target_id,
-                legalTargets=_living_opponent_ids(encounter, actor), retryable=True,
-                targetNotInFight=True)
-        if strict and target is not None and target.get("faction") == actor.get("faction"):
-            return False, Rejection(
-                reason="%s cannot attack ally %s" % (actor_id, target_id),
-                legalTargets=_living_opponent_ids(encounter, actor),
-                retryable=True)
+        rejection = attack_target_rejection(encounter, characters, actor, intent, strict=strict)
+        if rejection is not None:
+            return False, rejection
         if strict:
             # K1: the row is the one abilityRow names; the ability text is display only.
             ref = intent.get("abilityRow")
