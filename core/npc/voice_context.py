@@ -21,6 +21,9 @@ from core.npc.relationship_store import (
 )
 from core.npc.voice_contracts import (
     NEGATIVE_AFFINITY_EVENT_TYPES,
+    RECENT_DO_CHARS,
+    RECENT_SAY_CHARS,
+    RECENT_SAY_DO_LIMIT,
     ThoughtContractError,
     validate_packet,
 )
@@ -546,6 +549,22 @@ def _visible_companion_acts(
     return {actor_id: list(reversed(values)) for actor_id, values in acts.items() if values}
 
 
+def _recent_own_say_do(working: Mapping[str, Any]) -> list[Dict[str, str]]:
+    """Read the last accepted say/do beats in the focal NPC's current history."""
+    history = working.get("advisoryHistory") or [working.get("advisory")]
+    pairs = []
+    for beat in reversed(history):
+        if not isinstance(beat, Mapping):
+            continue
+        say = _string(beat.get("say"))[:RECENT_SAY_CHARS]
+        do = _string(beat.get("do"))[:RECENT_DO_CHARS]
+        if say or do:
+            pairs.append({"say": say, "do": do})
+            if len(pairs) == RECENT_SAY_DO_LIMIT:
+                break
+    return list(reversed(pairs))
+
+
 def _enrich_ooc_packets(
     packets: Iterable[Mapping[str, Any]],
     *,
@@ -562,9 +581,13 @@ def _enrich_ooc_packets(
     visible = _visible_companion_acts(conversation_prefix, actor_names)
     snapshot = relationship_store.snapshot()
     edges = snapshot.get("relationships", {})
+    working = snapshot.get("working", {})
     result = []
     for packet in packets:
         focal_id = packet["npc"]["id"]
+        recent = _recent_own_say_do(working.get(focal_id, {}))
+        if recent:
+            packet["context"]["recentOwnSayDo"] = recent
         if scene_window:
             packet["scene"]["recentSceneWindow"] = copy.deepcopy(scene_window)
         visible_rows = [
