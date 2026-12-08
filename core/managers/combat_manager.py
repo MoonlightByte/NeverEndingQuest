@@ -6884,7 +6884,9 @@ Rules:
                info(f"FINAL_CHANGE_STRING for {character_name}: {final_change_string}", category="character_updates")
 
                try:
-                   update_success = update_character_info(character_name, final_change_string)
+                   update_success = update_character_info(
+                       character_name, final_change_string, report_backup_failure=True,
+                   )
                    if not update_success:
                        error(f"FAILURE: Final consolidated update failed for {character_name}.", category="character_updates")
                except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
