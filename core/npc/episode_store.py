@@ -18,6 +18,7 @@ import copy
 import json
 import logging
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -27,6 +28,7 @@ from jsonschema import Draft202012Validator
 from core.npc.relationship_store import record_store_health
 from utils.encoding_utils import safe_json_dump
 from utils.path_transaction_lock import path_transaction_lock
+from utils.state_transaction import _reject_duplicate_pairs, _reject_json_constant
 
 _LOGGER = logging.getLogger(__name__)
 EPISODE_SCHEMA_VERSION = 1
@@ -129,6 +131,52 @@ def _migrate_document(document: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if guard > len(_FORWARD_MIGRATIONS) + 1:
             return None
     return working
+
+
+# The JSON writer indents ledger members and their value closes four spaces.
+_EPISODE_START = re.compile(rb'(?m)(?:^|(?<=[},])) {4}"([0-9a-f-]{36})"[: \t]*')
+_EPISODE_END = re.compile(rb"(?m)^ {4}\}")
+
+
+def salvage_ledger(raw):
+    """Prepare a replacement from independent observed values, or use main's Load."""
+    document = new_ledger_document()
+    if raw is None:
+        return json.dumps(document).encode("ascii"), {}, 0, "unreadable"
+    validator = Draft202012Validator(json.loads(DEFAULT_LEDGER_SCHEMA_PATH.read_bytes()))
+    try:
+        original = json.loads(raw.decode("utf-8"))
+        if isinstance(original, dict) and validator.is_valid(_migrate_document(original)):
+            return None
+        kind = "schema_invalid"
+    except UnicodeError:
+        kind = "invalid_encoding"
+    except (ValueError, RecursionError):
+        kind = "invalid_json"
+    kept = {}
+    frames = list(_EPISODE_START.finditer(raw))
+    for frame, following in zip(frames, frames[1:] + [None]):
+        end = _EPISODE_END.search(raw, frame.end(), following.start() if following else len(raw))
+        if end is None:
+            continue
+        key, span = frame[1].decode("ascii"), raw[frame.end():end.end()]
+        try:
+            value = json.loads(span, object_pairs_hook=_reject_duplicate_pairs, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(value, dict) and value.get("episodeId") == key and validator.is_valid(
+            {**document, "episodes": {key: value}}
+        ):
+            prior = kept.get(key, (value, span))
+            kept[key] = prior if prior and prior[0] == value else None
+    kept = {key: pair for key, pair in kept.items() if pair is not None}
+    if not kept:
+        return None
+    values = {key: pair[0] for key, pair in kept.items()}
+    document["ordinalCounter"] = max(row["ordinal"] for row in values.values()) + 1
+    members = b",\n".join(b'    "' + key.encode("ascii") + b'": ' + pair[1] for key, pair in kept.items())
+    payload = json.dumps(document).encode("ascii").removesuffix(b"{}}") + b"{\n" + members + b"\n  }\n}"
+    return payload, values, len(frames) - len(values), kind
 
 
 def _sanitize_actor_ref(value: Any) -> Optional[Dict[str, Any]]:

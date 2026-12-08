@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Module overview debug output omits raw provider failure details (#2064).
+- Required adventure generation failures use the existing toolkit error (#2064).
+- Module specification provider failures use the existing module creation error (#2064).
+- Loading a save with damaged companion memory keeps the memories that can still be read (#2302).
 - A hosted request size refusal stops billed reissues even when the response requests a retry (#2064).
 - Verbose module builds omit raw exception details when plot hook generation falls back (#2064).
 - Verbose module builds omit raw exception details when plot unification falls back (#2064).
