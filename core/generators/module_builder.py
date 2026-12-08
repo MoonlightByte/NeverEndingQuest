@@ -3612,6 +3612,10 @@ Return ONLY the JSON object, no explanations or additional text.""" % (
             # retry branch above and abort the build on the first blip
             # (issue #132).
             last_error = e
+            from utils.provider_errors import gateway_play_refusal, gateway_request_too_large, hosted_gateway_error
+
+            if gateway_request_too_large(e) or (hosted_gateway_error(e) and gateway_play_refusal(e) is not None):
+                raise ModuleCreationFailedError("Module creation failed") from None
             if _is_auth_error(e):
                 raise ModuleCreationFailedError(
                     "The AI provider rejected the request: the API key is "
