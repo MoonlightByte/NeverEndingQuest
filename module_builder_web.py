@@ -10,7 +10,6 @@ import json
 import random
 import socket
 import threading
-import traceback
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -23,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.generators.module_builder import ModuleBuilder, BuilderConfig
 from core.generators.module_stitcher import list_available_modules
-from utils.enhanced_logger import info, error, debug, set_script_name
+from utils.enhanced_logger import info, error, debug, file_only, set_script_name
 
 # Setup logging
 set_script_name('module_builder_web')
@@ -183,7 +182,7 @@ def build_module_thread(module_name, narrative, num_areas, locations_per_area, s
             raise Exception("Module creation failed")
             
     except Exception as e:
-        error(f"Module build thread error: {traceback.format_exc()}")
+        file_only(f"Module build thread error: {type(e).__name__}", warning=True)
         
         error_message = str(e) if str(e) != "Build cancelled by user" else "Module generation cancelled"
         

@@ -7916,14 +7916,10 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                         )
                         return failure
                     except ModuleCreationFailedError as build_error:
-                        # The build reports its reason instead of returning a bare
-                        # failure (issue #130). Log the detail, but keep the
-                        # player-facing message sanitized: provider output must
-                        # not leak into the DM conversation.
-                        error(
-                            f"Module creation failed: {build_error}",
-                            exception=build_error,
+                        file_only(
+                            f"Module creation failed: {type(build_error).__name__}",
                             category="module_creation",
+                            warning=True,
                         )
                         stopped = connection_failure()
                         if stopped is not None:
