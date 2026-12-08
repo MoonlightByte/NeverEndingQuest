@@ -15,6 +15,7 @@ import os
 import platform
 import subprocess
 import time
+from enum import Enum
 from typing import Any, Dict, List, Optional
 
 # #1253 MI-5: an attempt this long is ended and the same document sent again (B2 iii);
@@ -58,8 +59,14 @@ START_CHECK_TIMEOUT_SECONDS = 10
 _BAD_EXE_FORMAT_WINERRORS = (193, 216)
 
 
-def start_check(binary: Optional[str] = None) -> Optional[str]:
-    """Run the engine once at start (#1920): None when it runs here, else the one line to stop with.
+class _StartupExit(Enum):
+    MISSING = (78, "is missing")
+    WRONG_PLATFORM = (79, "is not built for this machine")
+    NOT_EXECUTABLE = (80, "is not executable")
+
+
+def _start_failure(binary: Optional[str]) -> Optional[tuple[_StartupExit, str]]:
+    """Run the engine once at start (#1920) and classify a definitive failure.
 
     The cheapest run the engine supports: an empty document, which it answers at once with an input
     refusal. Only an engine that cannot run on this machine stops the start: the binary is missing, it is
@@ -72,7 +79,7 @@ def start_check(binary: Optional[str] = None) -> Optional[str]:
 
     exe = binary or binary_path()
     if not os.path.isfile(exe):
-        return _start_stop_line("is missing", exe)
+        return _StartupExit.MISSING, exe
     try:
         subprocess.run([exe], input=b"{}", capture_output=True, timeout=START_CHECK_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
@@ -81,28 +88,36 @@ def start_check(binary: Optional[str] = None) -> Optional[str]:
         if is_transient_filesystem_error(error):
             return None
         if error.errno == errno.ENOEXEC or getattr(error, "winerror", None) in _BAD_EXE_FORMAT_WINERRORS:
-            return _start_stop_line("is not built for this machine", exe)
+            return _StartupExit.WRONG_PLATFORM, exe
         if isinstance(error, FileNotFoundError):
-            return _start_stop_line("is missing", exe)
+            return _StartupExit.MISSING, exe
         if os.name != "nt" and (isinstance(error, PermissionError) or error.errno == errno.EACCES):
-            return _start_stop_line("is not executable", exe)
+            return _StartupExit.NOT_EXECUTABLE, exe
         return None
     return None
 
 
-def _start_stop_line(reason: str, exe: str) -> str:
+def _start_stop_line(status: _StartupExit, exe: str) -> str:
+    _, reason = status.value
     path = os.path.abspath(exe).encode("ascii", "backslashreplace").decode("ascii")
     return (f"NeverEndingQuest cannot start: the rules engine {reason} ({path}). "
             f"It runs on {SUPPORTED_PLATFORMS}.")
 
 
-def require_engine(exit_code: int = 1) -> None:
+def start_check(binary: Optional[str] = None) -> Optional[str]:
+    failure = _start_failure(binary)
+    return _start_stop_line(*failure) if failure is not None else None
+
+
+def require_engine(exit_code: int = 1, *, desktop_status: bool = False) -> None:
     """At a game start: print start_check's line on stderr and exit with ``exit_code``; nothing when the
     engine runs (#1920)."""
-    line = start_check()
-    if line is not None:
-        print(line, file=sys.stderr, flush=True)
-        raise SystemExit(exit_code)
+    # Only the desktop launcher uses the reserved diagnosis statuses.
+    failure = _start_failure(None)
+    if failure is not None:
+        status, exe = failure
+        print(_start_stop_line(status, exe), file=sys.stderr, flush=True)
+        raise SystemExit(status.value[0] if desktop_status else exit_code)
 
 
 def call(document: Dict[str, Any], *, binary: Optional[str] = None, timeout: Optional[float] = DEFAULT_TIMEOUT_SECONDS,

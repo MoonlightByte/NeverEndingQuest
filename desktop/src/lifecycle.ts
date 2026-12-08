@@ -13,7 +13,7 @@ export type Status = 'starting' | 'reloading' | 'still-starting' | 'closing-star
 export interface Ui {
   status(kind: Status, elapsedSeconds: number): void
   showGame(url: string): void
-  startFailed(): void
+  startFailed(code: number | null): void
   serverStopped(): void
   exit(code: number): void
 }
@@ -152,7 +152,7 @@ export class Lifecycle {
       this.relaunch()
     } else if (this.phase === 'starting') {
       this.phase = 'stopped'
-      this.d.ui.startFailed()
+      this.d.ui.startFailed(code)
     } else if (this.phase === 'ready') {
       this.phase = 'stopped'
       this.d.ui.serverStopped()

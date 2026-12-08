@@ -168,13 +168,20 @@ function showGame(url: string): void {
   void mainWindow.loadURL(url)
 }
 
-async function serverDialog(message: string): Promise<void> {
+// Reserved desktop startup statuses from core/nql/apply.py.
+const startupDiagnoses = new Map<number | null, string>([
+  [78, 'NeverEndingQuest cannot start: the rules engine is missing. It runs on Windows x86-64 and Linux x86-64.'],
+  [79, 'NeverEndingQuest cannot start: the rules engine is not built for this machine. It runs on Windows x86-64 and Linux x86-64.'],
+  [80, 'NeverEndingQuest cannot start: the rules engine is not executable. It runs on Windows x86-64 and Linux x86-64.'],
+])
+
+async function serverDialog(message: string, diagnosis?: string): Promise<void> {
   for (;;) {
     const { response } = await dialog.showMessageBox({
       type: 'error',
       title: 'NeverEndingQuest',
       message,
-      detail: `The log is in ${logsDir}`,
+      detail: `${diagnosis === undefined ? '' : diagnosis + '\n\n'}The log is in ${logsDir}`,
       buttons: ['Restart', 'Open logs', 'Quit'],
       defaultId: 0,
       cancelId: 2,
@@ -234,7 +241,7 @@ const lifecycle = new Lifecycle({
   ui: {
     status: showStatus,
     showGame,
-    startFailed: () => void serverDialog("NeverEndingQuest's game server could not start."),
+    startFailed: code => void serverDialog("NeverEndingQuest's game server could not start.", startupDiagnoses.get(code)),
     serverStopped: () => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
       void serverDialog("NeverEndingQuest's game server stopped.")
