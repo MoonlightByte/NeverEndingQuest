@@ -105,7 +105,7 @@ install_debug_interceptor()
 import main as dm_main
 import utils.reset_campaign as reset_campaign
 from core.managers.status_manager import set_status_callback, set_detail_callback, set_compression_callback, wait_payload
-from utils.enhanced_logger import debug, info, warning, error, set_script_name
+from utils.enhanced_logger import debug, info, warning, error, file_only, set_script_name
 
 
 def OpenAI(*args, **kwargs):
@@ -2950,6 +2950,8 @@ def promote_to_bestiary():
         info(f"TOOLKIT: Promoted pack monster '{monster_id}' to the bestiary.")
         return jsonify({'success': True, 'message': f'Successfully added {monster_name} to the bestiary.'})
 
+    except api_client.ProviderCallError:
+        return jsonify({'success': False, 'error': 'Request Failed'})
     except Exception as e:
         error(f"TOOLKIT: Failed to promote monster to bestiary: {e}")
         return jsonify({'success': False, 'error': str(e)})
@@ -4929,7 +4931,7 @@ def handle_initiative_data_request(data=None):
                             combatant_data.update({
                                 'level': char_data.get('level', 1),
                                 'ac': char_data.get('armorClass', 10),
-                                'speed': char_data.get('speed', 30),
+                                'speed': _effective_character_for_ui(char_data).get('speed', 30),
                                 'primaryAttack': primary_attack,
                                 'ammunition': ammunition_info,
                                 'spellSlots': spellcasting.get('spellSlots', char_data.get('spellSlots', {})),
@@ -7373,11 +7375,7 @@ def simulate_build_process(params):
             {'error': 'Module generation cancelled.', 'cancelled': True},
         )
     except Exception as e:
-        # str(e) now carries the actual reason instead of a generic string
-        # (issue #130), so the operator can see what to fix.
-        error(f"Module build failed: {e}")
-        import traceback
-        error(f"Full traceback: {traceback.format_exc()}")
+        file_only(f"Module build failed: {type(e).__name__}", warning=True)
         socketio.emit('module_error', {'error': str(e)})
 
 

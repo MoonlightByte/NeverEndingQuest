@@ -437,9 +437,12 @@ def _worn_apart(merged: List[Dict[str, Any]], equipped: Any) -> List[Dict[str, A
 
 
 def worn_preview(sheet: Dict[str, Any], items: List[Tuple[str, Dict[str, Any]]], picks: List[Dict[str, Any]],
-                 equipped: Any) -> List[Tuple[str, bool, bool]]:
-    """What a grant of these packages would save as worn: (catalog id, carried because the hands are full, in hand),
-    in row order. The same rows and the same hand rule as the save; items whose slot is not picked yet are left out."""
+                 equipped: Any) -> Tuple[List[Tuple[str, bool, bool]], Dict[str, Any]]:
+    """Return the worn rows and a trial sheet with that equipment.
+
+    The rows keep save order and the same hand rule and exclude unpicked slots.
+    Each is (catalog id, carried because the hands are full, in hand).
+    """
     chosen = {p["slot"]: p for p in picks}
     ready = [i for i in items if not isinstance(i[1].get("slot"), str) or i[1]["slot"] in chosen]
     trial = copy.deepcopy(sheet)
@@ -454,8 +457,9 @@ def worn_preview(sheet: Dict[str, Any], items: List[Tuple[str, Dict[str, Any]]],
     # In hand as the engine reads these rows (#1520 held_hands); a carried row holds none.
     world = genesis.build_world([copy.deepcopy(trial)], PROJECTION_LOCATION)
     ids = world.item_ids.get(genesis.character_id(trial)) or {}
-    return [(row["catalog_id"], row["equipped"] is not True, bool(world.held_hands.get(ids.get(index, ""))))
+    rows = [(row["catalog_id"], row["equipped"] is not True, bool(world.held_hands.get(ids.get(index, ""))))
             for index, row in enumerate(trial["equipment"])]
+    return rows, trial
 
 
 def _slot_problems(items: List[Tuple[str, Dict[str, Any]]], picks: List[Any]) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:

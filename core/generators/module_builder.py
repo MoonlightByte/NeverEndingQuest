@@ -1068,6 +1068,8 @@ MODULE INDEPENDENCE RULES:
     
     def build_module(self, initial_concept: str):
         """Build a complete module from an initial concept"""
+        from core.ai.api_client import ProviderCallError
+
         self.log("Starting module build process...")
         self.log(f"Initial concept: {initial_concept}")
         
@@ -1101,6 +1103,8 @@ MODULE INDEPENDENCE RULES:
             contextualized_concept += f"\n\nIMPORTANT: Generate exactly {self.config.num_areas} regions in the worldMap array."
             
             self.module_data = self.module_gen.generate_module(contextualized_concept, context=self.context)
+        except ProviderCallError:
+            raise ModuleCreationFailedError("Module creation failed") from None
         except Exception as e:
             self.log(f"ERROR in build_module: {e}")
             import traceback
@@ -2257,8 +2261,7 @@ RETURN FORMAT:
 
             self.log(f"Created unified module plot with {len(unified_plot.get('plotPoints', []))} plot points")
 
-        except Exception as e:
-            self.log(f"Error during plot unification: {e}")
+        except Exception:
             # Fallback: the numbered plot with T037's text. Any cross-area gap
             # is healed deterministically at finalization (extract_plot_route),
             # so a module is always produced.
@@ -2502,8 +2505,7 @@ IMPORTANT:
                 result, area_data, valid_plot_ids
             )
             
-        except Exception as e:
-            self.log(f"Error in AI plot hook generation: {e}")
+        except Exception:
             return []
     
     def _deep_merge_area_updates(self, original_data, hook_updates):
@@ -3621,19 +3623,11 @@ Return ONLY the JSON object, no explanations or additional text.""" % (
                     "The AI provider rejected the request: the API key is "
                     "missing or invalid. Add a valid key in Settings, then "
                     "try again."
-                ) from e
+                ) from None
             if attempt < max_retries - 1:
                 backoff = 2**attempt
-                print(
-                    f"DEBUG: [Module Generator] Provider error on attempt "
-                    f"{attempt + 1}: {e}. Retrying in {backoff}s..."
-                )
                 time.sleep(backoff)
                 continue
-            print(
-                f"DEBUG: [Module Generator] ERROR: Provider still failing after "
-                f"{max_retries} attempts: {e}"
-            )
 
         except Exception as e:
             last_error = e
@@ -3644,9 +3638,7 @@ Return ONLY the JSON object, no explanations or additional text.""" % (
 
     if isinstance(last_error, api_client.ProviderCallError):
         # Do not blame the specification when the provider never answered.
-        raise ModuleCreationFailedError(
-            f"The AI provider failed after {max_retries} attempts: {last_error}"
-        ) from last_error
+        raise ModuleCreationFailedError("Module creation failed") from None
 
     raise ModuleCreationContractError(
         f"T030 could not produce a valid module specification after {max_retries} attempts"
@@ -4032,24 +4024,16 @@ def _ai_driven_module_creation_impl(
     ):
         raise
     except Exception as e:
-        print(
-            f"DEBUG: [Module Generator] ERROR: AI-driven module creation failed: {str(e)}"
-        )
-        import traceback
+        from utils.provider_errors import BuildCeilingReached
 
-        traceback.print_exc()
-        error(
-            f"Module creation failed for '{module_name}': {e}",
-            exception=e,
-            category="module_creation",
-        )
         # The atomic publisher retires only its exact UUID-owned workspace.
         # No path-derived recursive cleanup is permitted here.
-        #
-        # Carry the reason out instead of returning (False, None): callers used
-        # to receive a bare failure and could only report "Module generation
-        # failed" (issue #130).
-        raise ModuleCreationFailedError(_toolkit_stop_line() or str(e)) from _build_end_cause(e)
+        cause = _build_end_cause(e)
+        known = isinstance(e, (ModuleCreationContractError, ModuleCreationFailedError))
+        message = _toolkit_stop_line() or (str(e) if known else "Module creation failed")
+        raise ModuleCreationFailedError(message) from (
+            cause if isinstance(cause, BuildCeilingReached) else None
+        )
 
 
 def _toolkit_stop_line():

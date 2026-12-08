@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - A monster slot bound to the occupant ID of a companion on an older roster is refused (#2027).
+- Module build diagnostics omit raw exception text and tracebacks (#2064).
+- Bestiary promotion gives a generic response when the provider fails (#2064).
+- Module overview debug output omits raw provider failure details (#2064).
+- Required adventure generation failures use the existing toolkit error (#2064).
+- Module specification provider failures use the existing module creation error (#2064).
+- Loading a save with damaged companion memory keeps the memories that can still be read (#2302).
+- A hosted request size refusal stops billed reissues even when the response requests a retry (#2064).
+- Verbose module builds omit raw exception details when plot hook generation falls back (#2064).
+- Verbose module builds omit raw exception details when plot unification falls back (#2064).
+- Hosted Gemini turns stop retrying a typed gateway size refusal returned by the provider child (#2326).
+- A weapon hit with Hunter's Mark or Hex now uses one concentration save for its combined damage (#1890).
+- Character sheets show the reduced speed of a character wearing heavy armor without the Strength it requires (#2110).
 - A second browser tab gets an immediate notice when a web update is already running (#316).
 - Turns and adventure specifications stop retrying oversized hosted gateway requests under the ordinary retry policy, and the toolkit omits the error traceback (#2064).
 - Replacing a combat concentration effect now retires the displaced target from the original caster's concentration (#2174).
