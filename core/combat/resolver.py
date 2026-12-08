@@ -4454,11 +4454,11 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     # provably redundant HP representation. Never mutate the provider payload
     # retained in event.intent.
     targets = deepcopy(proposal.get("targets", []) or [])
-    if not isinstance(resources, list) or len(resources) > 16:
-        resolution["violations"].append("resources must be an array of at most 16 records")
+    if not isinstance(resources, list) or len(resources) > 20:
+        resolution["violations"].append("resources must be an array of at most 20 records")
         resources = []
-    if not isinstance(effects, list) or len(effects) > 16:
-        resolution["violations"].append("effects must be an array of at most 16 records")
+    if not isinstance(effects, list) or len(effects) > 20:
+        resolution["violations"].append("effects must be an array of at most 20 records")
         effects = []
     if not isinstance(targets, list) or len(targets) > len(encounter.get("creatures", [])):
         resolution["violations"].append(
