@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The short-rest summary shows Hit Dice that can still be spent to heal (#2320).
 - Ordinary automatic attacks now require a living opponent in both combat ruling modes (#146).
 - Companions remember conversations during long stays without repeating memories after loading (#2300).
 - Independently granted stat-block conditions with the same effect name now keep their own lifetimes (#1898).
