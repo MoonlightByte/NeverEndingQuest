@@ -1405,8 +1405,63 @@ def _died(occupant):
     return any(isinstance(e, dict) and e.get("outcome") == "died" for e in occupant.get("tally") or [])
 
 
+def _monster_person_claims(encounter_data, module, place_occupants, person_ids):
+    """Yield (slot, value, by_id) where a monster slot may name a person.
+
+    A declared person id binds the slot. For a proposed label, only a creature
+    id or listed key selected on that slot takes precedence. An unselected
+    template never decides the identity of the label.
+    """
+    from core.combat.monster_keys import bestiary, monster_key
+
+    monsters = encounter_data.get("monsters") or []
+    if not monsters:
+        return
+    listed = bestiary(module)
+    declarations = encounter_data.get("occupantIds")
+    for index, label in enumerate(monsters):
+        slot = "monster:%d" % index
+        declared = declarations.get(slot) if isinstance(declarations, dict) else None
+        if isinstance(declared, str) and declared in person_ids:
+            yield slot, declared, True
+            continue
+        if not isinstance(label, str) or not label.strip():
+            continue
+        _, source, _ = monster_key(slot, encounter_data, place_occupants, listed)
+        if source == "new":
+            yield slot, label, label in person_ids
+
+
+def _recorded_dead_monster_rows(encounter_data, people, module, place, place_occupants):
+    from core.nql import occupants
+    from utils.roster_conversion import slug
+
+    by_id = {person["id"]: person for person in people}
+    dead_ids = {person["id"] for person in people if person.get("count") == 0 and _died(person)}
+    if not dead_ids:
+        return []
+    prefix = "occ:%s/" % module
+    rows = []
+    for slot, value, by_identity in _monster_person_claims(encounter_data, module, place_occupants, by_id):
+        if by_identity:
+            people_named = [by_id[value]]
+        else:
+            name = slug(value)
+            same = [person for person in people if occupants._person_matches(person, name)]
+            people_named = [person for person in same if person.get("location") == place]
+            if not people_named:
+                people_named = [person for person in same if person["id"].startswith(prefix)]
+        if len(people_named) != 1:
+            continue
+        person = people_named[0]
+        if person["id"] in dead_ids:
+            rows.append({"slot": slot, "name": person.get("name"), "occupantId": person["id"],
+                         "location": person.get("location"), "record": occupants._tally_text(person)})
+    return rows
+
+
 def recorded_dead_rows(encounter_data, response, location_id):
-    """The listed npcs a createEncounter names who are recorded dead (#1902):
+    """The listed people a createEncounter names who are recorded dead (#1902):
     a death stands, so such a fight is refused before anything is built.
     Read from the build's one occupants read (``response``: the whole
     document), by typed ids and the builder's own sheet-stem rule, never a
@@ -1419,7 +1474,9 @@ def recorded_dead_rows(encounter_data, response, location_id):
       when a person with that id tail is recorded died at the fight's place
       and none with it is alive there, or when none with it is alive in the
       module and one is recorded died elsewhere.
-    Monster slots and roster observers are not checked. None when the document is unread; []
+    Monster slots use a person id or an unambiguous engine name for a label
+    that has no selected creature (#2022). An engine id can identify a visitor.
+    Roster observers are not checked. None when the document is unread; []
     when no one listed is recorded dead."""
     from core.nql import occupants
 
@@ -1429,9 +1486,9 @@ def recorded_dead_rows(encounter_data, response, location_id):
     # Occupant ids are minted with underscores; normalize as every other reader does.
     module = (tracker.get("module") or "").replace(" ", "_")
     place = occupants.place_id(module, location_id)
-    people = [o for o in (response.get("live_state") or {}).get("occupants") or []
-              if isinstance(o, dict) and o.get("kind") == "person" and isinstance(o.get("id"), str)
-              and o["id"].startswith("occ:%s/" % module)]
+    all_people = [o for o in (response.get("live_state") or {}).get("occupants") or []
+                  if isinstance(o, dict) and o.get("kind") == "person" and isinstance(o.get("id"), str)]
+    people = [o for o in all_people if o["id"].startswith("occ:%s/" % module)]
     place_occupants = _place_occupants(location_id, response)
     path_manager = ModulePathManager(module.replace(" ", "_") or None)
     declared_ids = encounter_data.get("occupantIds") or {}
@@ -1467,7 +1524,7 @@ def recorded_dead_rows(encounter_data, response, location_id):
                 continue
         rows.append({"slot": slot, "name": name, "occupantId": dead["id"], "location": dead.get("location"),
                      "record": occupants._tally_text(dead)})
-    return rows
+    return rows + _recorded_dead_monster_rows(encounter_data, all_people, module, place, place_occupants)
 
 
 # #1953: the tally outcomes of members who left the scene alive and can be
@@ -1672,6 +1729,34 @@ def _name_only_elsewhere_rows(encounter_data, response, location_id, path_manage
         rows.append({"slot": slot, "name": name, "occupantId": elsewhere[0]["id"],
                      "location": elsewhere[0].get("location"), "declared": False})
     return rows
+
+
+def player_on_monster_slot(encounter_data, response, location_id):
+    """#2026: a monster slot resolves to a character in the tracker roster."""
+    from core.combat.scene import _folded
+    from core.nql.genesis import character_id
+    from utils.encoding_utils import safe_json_load
+    from utils.travel_map import party_members
+
+    tracker = load_json("party_tracker.json") or {}
+    members = dict(party_members(tracker))
+    if not members or not encounter_data.get("monsters"):
+        return False
+    module = tracker.get("module")
+    paths = ModulePathManager(module)
+    place_occupants = _place_occupants(location_id, response)
+    for _, value, by_identity in _monster_person_claims(encounter_data, module, place_occupants, members):
+        if by_identity:
+            return True
+        matches = [(ident, name) for ident, name in members.items() if _folded(name) == _folded(value)]
+        if len(matches) != 1:
+            continue
+        ident, name = matches[0]
+        path = paths.get_character_path(name)
+        sheet = safe_json_load(path) or safe_json_load(path + ".bak")
+        if isinstance(sheet, dict) and character_id(sheet) == ident:
+            return True
+    return False
 
 
 def person_monster_rows(encounter_data, response, location_id):
@@ -1989,16 +2074,22 @@ def _main(argv=None):
         print("[COMBAT_BUILDER] Refused: this fight names someone recorded at another place; nothing built")
         _write_result(result_file, "named_elsewhere", named_elsewhere=elsewhere)
         return 1
-    # #2010: a monster slot that names a living person recorded in this
-    # module. Before anything is built or returned, from the same read.
+    # #2010/#2026: a monster slot that names a living person recorded in
+    # this module or a party member. Before anything is built or returned.
     # Fail open.
     try:
-        person_slots = person_monster_rows(encounter_data, occupant_response, location)
+        player_slot = player_on_monster_slot(encounter_data, occupant_response, location)
+    except Exception as exc:
+        warning("COMBAT_BUILDER: person-on-monster-slot check skipped (%s)" % exc, category="encounter_setup")
+        player_slot = False
+    try:
+        person_slots = None if player_slot else person_monster_rows(encounter_data, occupant_response, location)
     except Exception as exc:
         warning("COMBAT_BUILDER: person-on-monster-slot check skipped (%s)" % exc, category="encounter_setup")
         person_slots = None
-    if person_slots:
+    if player_slot or person_slots:
         print("[COMBAT_BUILDER] Refused: a monster slot names a person recorded in this module; nothing built")
+        # The generic refusal skips the suggestion to put the player in npcs.
         _write_result(result_file, "person_on_monster_slot", person_monster=person_slots)
         return 1
     if auto:
