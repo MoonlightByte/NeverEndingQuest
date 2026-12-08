@@ -30,6 +30,7 @@ from core.combat.resolver import (
     _refresh_character_effect_projections,
     _refresh_effect_control_flags,
     attack_row,
+    attack_target_rejection,
     json_ref,
     apply_encounter_effect_ticks,
     apply_effect_ticks,
@@ -557,6 +558,12 @@ def _resolve_off_hand(encounter, characters, actor, controller, bonus, event_id,
         record["notTaken"] = "targetDown"
         return record, encounter, characters
     sheet = (characters or {}).get(actor.get("name"))
+    if controller == "actor_agent":
+        rejection = attack_target_rejection(
+            encounter, characters, combatant_by_id(encounter, actor_id) or actor,
+            {"action": "attack", "targetId": target["combatantId"]}, strict=True,
+        )
+        _raise_bonus_problem(sheet, bonus, actor_id, rejection["reason"] if rejection is not None else None)
     # K1 (F2, F6): the weapon is the row bonusAction.abilityRow names in the
     # actor's own list, resolved on the unadjusted sheet; a miss is retryable.
     ref = bonus.get("abilityRow")
@@ -907,6 +914,14 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             replacement = world_concentration.prepare(next_encounter, next_characters, actor, intent, world_focus)
             if replacement is not None:
                 next_encounter, next_characters = replacement[:2]
+        projected = bonus_done is not None or hand_over_done is not None or replacement is not None
+        if projected and controller == "actor_agent" and intent.get("action") == "attack":
+            rejection = attack_target_rejection(
+                next_encounter, next_characters, combatant_by_id(next_encounter, actor_id) or actor,
+                intent, strict=mode == "known",
+            )
+            if rejection is not None:
+                raise CombatIntentError(rejection["reason"], actor_id, dict(rejection))
         off_hand_phase = None
         if (
             isinstance(weapon_attack, dict)
@@ -1135,6 +1150,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             next_encounter,
             next_characters,
             resolution,
+            concentration_owners=durable_owners,
         )
         _record_draw_applied(resolution["event"], next_characters)
         if replacement is not None:

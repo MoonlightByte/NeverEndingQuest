@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 import json
 import logging
 import os
@@ -54,7 +55,7 @@ _MAX_HEALTH_EVENTS = 100
 
 
 def record_store_health(
-    event: str, *, path: str = "", detail: str = "", warning_fields: Optional[Mapping[str, str]] = None,
+    event: str, *, path: str = "", detail: str = "", warning_fields: Optional[Mapping[str, Any]] = None,
 ) -> None:
     if warning_fields is None:
         _LOGGER.error("NPC store health: %s path=%s %s", event, path, detail)
@@ -302,6 +303,40 @@ def _sanitize_pov_episode(value: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def _merge_pov(document, npc_id, sanitized):
+    episodes = document.setdefault("episodes", {})
+    previous = episodes.get(npc_id, [])
+    by_id = {row["episodeId"]: row for row in previous
+             if isinstance(row, dict) and isinstance(row.get("episodeId"), str)}
+    by_id.update((row["episodeId"], row) for row in sanitized)
+    merged = sorted(by_id.values(), key=lambda row: (not row.get("pinned"), -row.get("salienceScore", 0), row["episodeId"]))
+    if merged == previous:
+        return False
+    episodes[npc_id] = merged
+    return True
+
+
+def salvage_pov(raw, episodes):
+    """Rederive available overlays while retaining the selected personal state."""
+    from core.npc.pov_overlay import derive_pov_episodes
+
+    validator = Draft202012Validator(json.loads(DEFAULT_SCHEMA_PATH.read_bytes()))
+    try:
+        original = json.loads(raw.decode("utf-8")) if raw else None
+    except (ValueError, RecursionError):
+        original = None
+    document = _migrate_document(original) if isinstance(original, dict) else None
+    document = document if validator.is_valid(document) else new_state_document()
+    changed = False
+    for episode in episodes.values():
+        for npc, rows in derive_pov_episodes(episode).items():
+            changed |= _merge_pov(document, npc, filter(None, map(_sanitize_pov_episode, rows)))
+    if changed:
+        document["revision"] += 1
+        return json.dumps(document, ensure_ascii=True, indent=2).encode("ascii")
+    return None
+
+
 class RelationshipStore:
     """One path-scoped sidecar with fail-closed writes and fail-open reads."""
 
@@ -309,9 +344,14 @@ class RelationshipStore:
         self,
         path: os.PathLike[str] | str = DEFAULT_STATE_PATH,
         *,
+        retry_writes: bool = True,
+        private: bool = False,
         schema_path: os.PathLike[str] | str = DEFAULT_SCHEMA_PATH,
     ) -> None:
         self.path = Path(path)
+        self._retry_writes = retry_writes
+        self._private = private
+        self.write_failed = False
         self.schema_path = Path(schema_path)
         schema = json.loads(self.schema_path.read_text(encoding="ascii"))
         self._validator = Draft202012Validator(schema)
@@ -363,15 +403,20 @@ class RelationshipStore:
         callback: Callable[[Dict[str, Any]], Tuple[bool, Any]],
     ) -> Tuple[bool, Any]:
         if self.read_only:
+            self.write_failed = True
             return False, None
         try:
             while True:
-                with path_transaction_lock(
+                guard = nullcontext(True) if self._private else path_transaction_lock(
                     self.path,
                     suffix=".npc-agent.lock",
-                    timeout_seconds=5.0,
-                ) as acquired:
+                    timeout_seconds=5.0 if self._retry_writes else 0,
+                )
+                with guard as acquired:
                     if acquired is None:
+                        if not self._retry_writes:
+                            self.write_failed = True
+                            return False, None
                         # B2-ii: busy = WAIT, never a dropped write (see episode_store).
                         record_store_health(
                             "relationship_lock_waiting", path=str(self.path)
@@ -380,6 +425,7 @@ class RelationshipStore:
                     if self.path.exists():
                         current = self._read_existing()
                         if current is None:
+                            self.write_failed = True
                             self._latch_read_only("corrupt_or_unsupported")
                             return False, None
                     else:
@@ -390,17 +436,25 @@ class RelationshipStore:
                         return False, result
                     candidate["revision"] = current["revision"] + 1
                     if not self._validate(candidate):
+                        self.write_failed = True
                         record_store_health(
                             "relationship_schema_rejected", path=str(self.path)
                         )
                         return False, result
                     try:
-                        safe_json_dump(candidate, self.path, ensure_ascii=True)
+                        if self._retry_writes:
+                            safe_json_dump(candidate, self.path, ensure_ascii=True)
+                        else:
+                            safe_json_dump(candidate, self.path, ensure_ascii=True,
+                                           retry_replace=False, on_read_only="raise",
+                                           preserve_metadata=True)
                     except Exception:
+                        self.write_failed = True
                         record_store_health("relationship_write_failed", path=str(self.path))
                         return False, result
                     return True, result
         except Exception:
+            self.write_failed = True
             record_store_health("relationship_mutate_failed", path=str(self.path))
             return False, None
 
@@ -453,6 +507,8 @@ class RelationshipStore:
         module: str = "",
         location_id: str = "",
         active: Optional[bool] = True,
+        preview: bool = False,
+        preserve_existing: bool = False,
     ) -> str:
         display_name = _text(display_name, 100)
         normalized_path = normalize_identity_seed(sheet_path)
@@ -470,7 +526,7 @@ class RelationshipStore:
         except ValueError:
             raise
         identity_id = existing_id or proposed_id
-        if self.read_only:
+        if preview or self.read_only:
             return identity_id
 
         def update(document: Dict[str, Any]) -> Tuple[bool, str]:
@@ -499,6 +555,8 @@ class RelationshipStore:
                         "events": [],
                     }
                 return True, selected_id
+            if preserve_existing:
+                return False, selected_id
             before = copy.deepcopy(identity)
             old_name = identity["displayName"]
             if old_name != display_name and old_name not in identity["aliases"]:
@@ -1467,31 +1525,7 @@ class RelationshipStore:
             return False
 
         def update(document: Dict[str, Any]) -> Tuple[bool, None]:
-            episodes = document.setdefault("episodes", {})
-            by_id: Dict[str, Dict[str, Any]] = {}
-            for row in episodes.get(npc_id, []):
-                if isinstance(row, dict) and isinstance(row.get("episodeId"), str):
-                    by_id[row["episodeId"]] = row
-            for row in sanitized:
-                by_id[row["episodeId"]] = row
-            rows = list(by_id.values())
-            pinned = [r for r in rows if r.get("pinned")]
-            non_pinned = sorted(
-                (r for r in rows if not r.get("pinned")),
-                key=lambda r: (r.get("salienceScore", 0.0), r["episodeId"]),
-                reverse=True,
-            )
-            merged = sorted(
-                pinned + non_pinned,
-                key=lambda r: (not r.get("pinned"), -r.get("salienceScore", 0.0), r["episodeId"]),
-            )
-            if merged == episodes.get(npc_id, []):
-                return False, None
-            if merged:
-                episodes[npc_id] = merged
-            else:
-                episodes.pop(npc_id, None)
-            return True, None
+            return _merge_pov(document, npc_id, sanitized), None
 
         changed, _ = self._mutate(update)
         return changed

@@ -33,6 +33,7 @@ import time
 import argparse
 import shutil
 import tempfile
+from contextlib import suppress
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -221,7 +222,8 @@ def check_frontend_tools(repo_root=None):
         return False
 
 
-def ensure_react_frontend(repo_root=None, npm_command=_AUTO_NPM, runner=subprocess.run, shipped=False):
+def ensure_react_frontend(repo_root=None, npm_command=_AUTO_NPM, runner=subprocess.run,
+                          shipped=False, *, npm_timeout=None):
     """Build the React player when missing/stale; return whether it is usable.
 
     With ``shipped`` (#1710) the shipped dist is the player: it is never built,
@@ -253,13 +255,32 @@ def ensure_react_frontend(repo_root=None, npm_command=_AUTO_NPM, runner=subproce
             [npm_command, "ci", "--engine-strict", "--include=dev"],
             [npm_command, "run", "build", "--", "--outDir", str(built)],
         )
+        deadline = None if npm_timeout is None else time.monotonic() + npm_timeout
         for command in commands:
-            result = runner(command, cwd=frontend_dir)
+            if deadline is None:
+                result = runner(command, cwd=frontend_dir)
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                result = subprocess.Popen(command, cwd=frontend_dir)
+                try:
+                    result.wait(timeout=max(0, deadline - time.monotonic()))
+                except BaseException as exc:
+                    with suppress(OSError):
+                        result.kill()
+                    with suppress(OSError, subprocess.TimeoutExpired):
+                        result.wait(timeout=5)
+                    if not isinstance(exc, subprocess.TimeoutExpired):
+                        raise
+                    return False
             if result.returncode != 0:
                 print(f"[WARNING] Frontend setup failed: {' '.join(command)}")
                 print("Review the error above, repair the dependency or build problem, then retry.")
                 print("Or explicitly run: python run_web.py --ui legacy")
                 return False
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
         _publish_react_build(built, frontend_dir / "dist")
         print("[OK] React player built and verified\n")
         return True

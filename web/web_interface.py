@@ -105,7 +105,7 @@ install_debug_interceptor()
 import main as dm_main
 import utils.reset_campaign as reset_campaign
 from core.managers.status_manager import set_status_callback, set_detail_callback, set_compression_callback, wait_payload
-from utils.enhanced_logger import debug, info, warning, error, set_script_name
+from utils.enhanced_logger import debug, info, warning, error, file_only, set_script_name
 
 
 def OpenAI(*args, **kwargs):
@@ -290,6 +290,8 @@ user_input_queue = queue.Queue()
 # module_progress_queue imported from shared_state
 game_thread = None
 _game_start_lock = threading.Lock()
+_web_update_admission_lock = threading.Lock()
+_web_update_active = False
 _ui_revision = 0
 _ui_revision_lock = threading.Lock()
 _server_instance_id = uuid4().hex
@@ -1734,12 +1736,14 @@ def _effective_character_for_ui(character_data):
     """Project declarative modifiers without changing the saved sheet."""
     if not isinstance(character_data, dict):
         return character_data
+    from core.effects.model import without_stat_block_grant_proof
+
     try:
         from core.effects.effective import effective_sheet
-        return effective_sheet(character_data)
+        character_data = effective_sheet(character_data)
     except Exception:
         pass
-    return character_data
+    return without_stat_block_grant_proof(character_data)
 
 from web.portrait_security import bounded_portrait_upload, decode_portrait
 from werkzeug.exceptions import HTTPException
@@ -2948,6 +2952,8 @@ def promote_to_bestiary():
         info(f"TOOLKIT: Promoted pack monster '{monster_id}' to the bestiary.")
         return jsonify({'success': True, 'message': f'Successfully added {monster_name} to the bestiary.'})
 
+    except api_client.ProviderCallError:
+        return jsonify({'success': False, 'error': 'Request Failed'})
     except Exception as e:
         error(f"TOOLKIT: Failed to promote monster to bestiary: {e}")
         return jsonify({'success': False, 'error': str(e)})
@@ -3328,6 +3334,9 @@ def handle_ui_snapshot_request(data=None):
             key: dict(value) if isinstance(value, dict) else None
             for key, value in _ui_operations.items()
         }
+    update = operations.get('update')
+    if update is not None and update.pop('_requesterSid', None) != request.sid:
+        operations['update'] = None
     restore = operations.get('restore') or {}
     if restore.get('pending') or restore.get('can_resume') is False:
         status_message = restore.get('message', status_message)
@@ -4924,7 +4933,7 @@ def handle_initiative_data_request(data=None):
                             combatant_data.update({
                                 'level': char_data.get('level', 1),
                                 'ac': char_data.get('armorClass', 10),
-                                'speed': char_data.get('speed', 30),
+                                'speed': _effective_character_for_ui(char_data).get('speed', 30),
                                 'primaryAttack': primary_attack,
                                 'ammunition': ammunition_info,
                                 'spellSlots': spellcasting.get('spellSlots', char_data.get('spellSlots', {})),
@@ -5095,6 +5104,7 @@ def _quit_stop(notify):
         answer_lifecycle_followers,
         get_active_welcome_scope,
         get_live_turn_scope,
+        reap_episode_captures,
         request_build_stop,
         request_live_turn_supersession,
     )
@@ -5111,6 +5121,8 @@ def _quit_stop(notify):
             'content': 'Exit accepted. The current turn is stopping safely.',
             'operation_id': operation['operation_id'],
         })
+    reap_episode_captures(stop=True)
+    if live_scope is not None:
         live_scope.quiescent.wait()
     # #2021 J1b-2: a due announcement is dropped; a running one stops and is
     # discarded by the game thread (no line: the Exit's own line follows).
@@ -7368,11 +7380,7 @@ def simulate_build_process(params):
             {'error': 'Module generation cancelled.', 'cancelled': True},
         )
     except Exception as e:
-        # str(e) now carries the actual reason instead of a generic string
-        # (issue #130), so the operator can see what to fix.
-        error(f"Module build failed: {e}")
-        import traceback
-        error(f"Full traceback: {traceback.format_exc()}")
+        file_only(f"Module build failed: {type(e).__name__}", warning=True)
         socketio.emit('module_error', {'error': str(e)})
 
 
@@ -7940,26 +7948,57 @@ def handle_trigger_update():
     if desktop_mode():
         emit('update_error', {'error': UPDATES_THROUGH_APP})
         return
-    import subprocess
-    import sys
-    import os
 
-    update_state = {'status': 'running', 'log': [], 'error': None, 'complete': None}
+    global _web_update_active
+    with _web_update_admission_lock:
+        already_running = _web_update_active
+        _web_update_active = True
+    if already_running:
+        emit('update_error', {'error': 'An update is already in progress.', 'busy': True})
+        return
+
+    try:
+        error_payload = _run_web_update()
+    finally:
+        # A requester can retry as soon as it receives the owner's failure.
+        with _web_update_admission_lock:
+            _web_update_active = False
+    if error_payload is not None:
+        _notify_web_update('update_error', error_payload)
+
+
+def _notify_web_update(event_type, payload):
+    try:
+        emit(event_type, payload)
+    except Exception:
+        # Losing a requester notification does not change the update result.
+        pass
+
+
+def _run_web_update():
+    import subprocess
+
+    update_state = {
+        'status': 'running', 'log': [], 'error': None, 'complete': None,
+        '_requesterSid': request.sid,
+    }
 
     def emit_update(event_type, payload):
         if event_type == 'update_log':
-            update_state['log'].append(payload.get('message', ''))
-        elif event_type == 'update_error':
-            update_state.update(status='failed', error=payload.get('error'))
+            update_state['log'] = [*update_state['log'], payload.get('message', '')]
         elif event_type == 'update_complete':
             update_state.update(status='complete', complete=payload.get('message'))
         _remember_ui_operation('update', update_state)
-        emit(event_type, payload)
+        _notify_web_update(event_type, payload)
 
-    emit_update('update_log', {'message': 'Starting auto-update...'})
-    print("[AUTO_UPDATE] Handler triggered")  # Console debug
+    def fail_update(message):
+        update_state.update(status='failed', error=message)
+        _remember_ui_operation('update', update_state)
+        return {'error': message}
 
     try:
+        emit_update('update_log', {'message': 'Starting auto-update...'})
+        print("[AUTO_UPDATE] Handler triggered")  # Console debug
         # Get the current working directory
         repo_path = os.getcwd()
         print(f"[AUTO_UPDATE] Current directory: {repo_path}")  # Console debug
@@ -7987,8 +8026,7 @@ def handle_trigger_update():
         )
 
         if result.returncode != 0:
-            emit_update('update_error', {'error': f'Git pull failed: {result.stderr}'})
-            return
+            return fail_update(f'Git pull failed: {result.stderr}')
 
         emit_update('update_log', {'message': f'Git: {result.stdout.strip()}'})
 
@@ -8005,8 +8043,7 @@ def handle_trigger_update():
         )
 
         if result.returncode != 0:
-            emit_update('update_error', {'error': f'Pip install failed: {result.stderr}'})
-            return
+            return fail_update(f'Pip install failed: {result.stderr}')
 
         emit_update('update_log', {'message': 'Dependencies updated successfully!'})
 
@@ -8016,9 +8053,8 @@ def handle_trigger_update():
         if app.config['PLAYER_UI'] == 'react' and not app.config['TOOLKIT_ONLY']:
             from run_web import ensure_react_frontend
             emit_update('update_log', {'message': 'Checking React player build...'})
-            if not ensure_react_frontend(repo_root=repo_path):
-                emit_update('update_error', {'error': 'React player build failed; server was not restarted.'})
-                return
+            if not ensure_react_frontend(repo_root=repo_path, npm_timeout=300):
+                return fail_update('React player build failed; server was not restarted.')
 
         # Step 3: Restart server
         emit_update('update_complete', {'message': 'Update complete! Server restarting...'})
@@ -8031,7 +8067,7 @@ def handle_trigger_update():
         os.execv(sys.executable, ['python'] + child_argv(sys.argv))
 
     except Exception as e:
-        emit_update('update_error', {'error': str(e)})
+        return fail_update(str(e))
 
 # #2021 J1b-2: how long a Load, Reset or Exit waits for a stopped
 # announcement to be discarded by the game thread (its call stops at the next

@@ -51,7 +51,7 @@ function UpdateDialogBody() {
   const currentStatus = preparing ? 'Preparing server restart...' : update.complete
     ? `${update.complete} Please refresh the page.`
     : update.error
-      ? `Update failed: ${update.error}`
+      ? (update.busy ? update.error : `Update failed: ${update.error}`)
       : update.log.at(-1) ?? null
   return <DialogShell title={ember ? 'Update Available' : '🔄 Update Available'} onClose={requestClose} maxWidth="700px" legacy>
     <div className="neq-update-content-parity">

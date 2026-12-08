@@ -14,6 +14,9 @@ TASK_ID = "T105"
 PACKET_VERSION = "npc-voice-packet/v1"
 PROMPT_VERSION = "npc-voice-prompt/v6"
 RESPONSE_SCHEMA_VERSION = "npc-voice-response/v2"
+RECENT_SAY_DO_LIMIT = 3
+RECENT_SAY_CHARS = 240
+RECENT_DO_CHARS = 200
 AFFINITY_EVENT_TYPES = (
     "abandon",
     "betray",
@@ -388,6 +391,18 @@ OUT_OF_COMBAT_CONTEXT_SCHEMA = strict_object(
             "type": "array",
             "minItems": 1,
             "items": {"type": "string", "minLength": 1},
+        },
+        "recentOwnSayDo": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": RECENT_SAY_DO_LIMIT,
+            "items": strict_object(
+                {
+                    "say": {"type": "string", "maxLength": RECENT_SAY_CHARS},
+                    "do": {"type": "string", "maxLength": RECENT_DO_CHARS},
+                },
+                ("say", "do"),
+            ),
         },
         "presentCompanionVisibleActs": {
             "type": "array",

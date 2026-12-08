@@ -15,9 +15,11 @@ duplicates). This honors "no content-hash as identity".
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 import json
 import logging
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -27,6 +29,7 @@ from jsonschema import Draft202012Validator
 from core.npc.relationship_store import record_store_health
 from utils.encoding_utils import safe_json_dump
 from utils.path_transaction_lock import path_transaction_lock
+from utils.state_transaction import _reject_duplicate_pairs, _reject_json_constant
 
 _LOGGER = logging.getLogger(__name__)
 EPISODE_SCHEMA_VERSION = 1
@@ -46,6 +49,37 @@ VALID_DERIVED_FROM = frozenset({
     "location_summary", "combat_telemetry", "backfill", "module_consolidation",
 })
 _UUID_RE = uuid.UUID  # used via try/except in _is_uuid
+
+
+def is_rolling_episode(derived_from, boundary_turn_id):
+    """Match the compressor's typed roll-visit.slot coordinate."""
+    if derived_from != "location_summary" or not isinstance(boundary_turn_id, str):
+        return False
+    prefix, _, coordinate = boundary_turn_id.partition("-")
+    visit, _, slot = coordinate.partition(".")
+    return prefix == "roll" and visit.isascii() and visit.isdecimal() and slot.isascii() and slot.isdecimal()
+
+
+# The v1 schema is strict. This reserved engine tag carries optional rolling
+# provenance while older readers can still load the whole ledger unchanged.
+_ROLLING_RECEIPT = "nql:rolling:v1:"
+_ROLLING_WRITER = "+rolling-v1"
+
+
+def rolling_receipt(episode):
+    if not (episode["promptVersion"].endswith(_ROLLING_WRITER)
+            and is_rolling_episode(episode["derivedFrom"], episode["boundaryTurnId"])):
+        return {}
+    for tag in episode["entityTags"]:
+        if tag.startswith(_ROLLING_RECEIPT):
+            try:
+                receipt = json.loads(tag[len(_ROLLING_RECEIPT):])
+                if (isinstance(receipt, dict) and isinstance(receipt.get("turnIds"), list)
+                        and all(_is_uuid(turn) for turn in receipt["turnIds"])):
+                    return receipt
+            except (ValueError, RecursionError):
+                break
+    return {}
 
 
 def stable_episode_id(module: str, location_id: str, boundary_turn_id: str) -> str:
@@ -131,6 +165,101 @@ def _migrate_document(document: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return working
 
 
+# The JSON writer indents ledger members and their value closes four spaces.
+_EPISODE_START = re.compile(rb'(?m)(?:^|(?<=[},])) {4}"([0-9a-f-]{36})"[: \t]*')
+_EPISODE_END = re.compile(rb"(?m)^ {4}\}")
+
+
+def salvage_ledger(raw):
+    """Prepare a replacement from independent observed values, or use main's Load."""
+    document = new_ledger_document()
+    if raw is None:
+        return json.dumps(document).encode("ascii"), {}, 0, "unreadable"
+    validator = Draft202012Validator(json.loads(DEFAULT_LEDGER_SCHEMA_PATH.read_bytes()))
+    try:
+        original = json.loads(raw.decode("utf-8"))
+        if isinstance(original, dict) and validator.is_valid(_migrate_document(original)):
+            return None
+        kind = "schema_invalid"
+    except UnicodeError:
+        kind = "invalid_encoding"
+    except (ValueError, RecursionError):
+        kind = "invalid_json"
+    kept = {}
+    frames = list(_EPISODE_START.finditer(raw))
+    for frame, following in zip(frames, frames[1:] + [None]):
+        end = _EPISODE_END.search(raw, frame.end(), following.start() if following else len(raw))
+        if end is None:
+            continue
+        key, span = frame[1].decode("ascii"), raw[frame.end():end.end()]
+        try:
+            value = json.loads(span, object_pairs_hook=_reject_duplicate_pairs, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(value, dict) and value.get("episodeId") == key and validator.is_valid(
+            {**document, "episodes": {key: value}}
+        ):
+            prior = kept.get(key, (value, span))
+            kept[key] = prior if prior and prior[0] == value else None
+    kept = {key: pair for key, pair in kept.items() if pair is not None}
+    if not kept:
+        return None
+    values = {key: pair[0] for key, pair in kept.items()}
+    document["ordinalCounter"] = max(row["ordinal"] for row in values.values()) + 1
+    members = b",\n".join(b'    "' + key.encode("ascii") + b'": ' + pair[1] for key, pair in kept.items())
+    payload = json.dumps(document).encode("ascii").removesuffix(b"{}}") + b"{\n" + members + b"\n  }\n}"
+    return payload, values, len(frames) - len(values), kind
+
+
+def _file_version(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _ledger_validator(schema_path):
+    return Draft202012Validator(json.loads(schema_path.read_text(encoding="ascii")))
+
+
+def _rolling_episodes(episodes):
+    return {
+        key: row for key, row in episodes.items()
+        if isinstance(row, dict)
+        and is_rolling_episode(row.get("derivedFrom"), row.get("boundaryTurnId"))
+    }
+
+
+def read_rolling_projection(path):
+    """Read and validate only the rolling rows."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return ()
+    except OSError:
+        return None
+    # The marker-only startup path has no loaded ledger to reuse. Reject a
+    # negative byte probe cheaply, including the possibility of escaped ASCII
+    # in JSON strings. Only the decoded typed coordinate can select a row.
+    if b'"roll-' not in raw and b"\\u00" not in raw:
+        return ()
+    try:
+        document = json.loads(raw.decode("utf-8"))
+        document = _migrate_document(document) if isinstance(document, dict) else None
+        if document is None or not isinstance(document.get("episodes"), dict):
+            return None
+        episodes = _rolling_episodes(document["episodes"])
+        if not episodes:
+            return ()
+        document["episodes"] = episodes
+        if _ledger_validator(DEFAULT_LEDGER_SCHEMA_PATH).is_valid(document):
+            return tuple(episodes.values())
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    return None
+
+
 def _sanitize_actor_ref(value: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(value, Mapping):
         return None
@@ -191,16 +320,23 @@ class EpisodeStore:
         self,
         path: os.PathLike[str] | str = DEFAULT_LEDGER_PATH,
         *,
+        retry_writes: bool = True,
+        private: bool = False,
         schema_path: os.PathLike[str] | str = DEFAULT_LEDGER_SCHEMA_PATH,
+        rolling_rows: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         self.path = Path(path)
+        self._retry_writes = retry_writes
+        self._private = private
         self.schema_path = Path(schema_path)
-        self._validator = Draft202012Validator(
-            json.loads(self.schema_path.read_text(encoding="ascii"))
-        )
+        self._validator = _ledger_validator(self.schema_path)
         self._read_only_reason: Optional[str] = None
-        if self.path.exists() and self._read_existing() is None:
-            self._latch_read_only("corrupt_or_unsupported")
+        if self.path.exists():
+            document = self._read_existing()
+            if document is None:
+                self._latch_read_only("corrupt_or_unsupported")
+            elif rolling_rows is not None:
+                rolling_rows.extend(_rolling_episodes(document["episodes"]).values())
 
     def _latch_read_only(self, reason: str) -> None:
         self._read_only_reason = reason
@@ -256,10 +392,13 @@ class EpisodeStore:
             return "failed", None
         try:
             while True:
-                with path_transaction_lock(
-                    self.path, suffix=".episode-ledger.lock", timeout_seconds=5.0
-                ) as acquired:
+                guard = nullcontext(True) if self._private else path_transaction_lock(
+                    self.path, suffix=".episode-ledger.lock", timeout_seconds=5.0 if self._retry_writes else 0
+                )
+                with guard as acquired:
                     if acquired is None:
+                        if not self._retry_writes:
+                            return "failed", None
                         # B2-ii: busy = WAIT, never a dropped memory write. The 5s
                         # acquire window is a heartbeat interval, not a give-up;
                         # each pass logs loudly and retries. flock releases on
@@ -284,7 +423,11 @@ class EpisodeStore:
                         )
                         return "failed", result
                     try:
-                        safe_json_dump(candidate, self.path, ensure_ascii=True)
+                        if self._retry_writes:
+                            safe_json_dump(candidate, self.path, ensure_ascii=True)
+                        else:
+                            safe_json_dump(candidate, self.path, ensure_ascii=True,
+                                           retry_replace=False, on_read_only="raise")
                     except Exception:
                         record_store_health("episode_write_failed", path=str(self.path))
                         return "failed", result
@@ -310,6 +453,7 @@ class EpisodeStore:
         derived_from: str = "location_summary",
         source_hash: str = "",
         prompt_version: str = "",
+        rolling_metadata: Optional[Mapping[str, Any]] = None,
     ) -> Optional[str]:
         """Idempotently write one canonical episode; returns its episodeId or None.
 
@@ -324,6 +468,12 @@ class EpisodeStore:
         source = source_hash if (isinstance(source_hash, str) and (source_hash == "" or (len(source_hash) == 64))) else ""
         game_day_value = game_day if isinstance(game_day, int) and game_day >= 0 else None
         witness_ids = list(witness_ids)
+        tags = _unique_text(entity_tags)
+        version = _coordinate_text(prompt_version, 40)
+        if rolling_metadata is not None and is_rolling_episode(derived, boundary_turn_id):
+            tags = [tag for tag in tags if not tag.startswith(_ROLLING_RECEIPT)]
+            tags.append(_ROLLING_RECEIPT + json.dumps(rolling_metadata, ensure_ascii=True))
+            version = version[:40 - len(_ROLLING_WRITER)] + _ROLLING_WRITER
 
         def update(document: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
             episodes = document["episodes"]
@@ -344,13 +494,13 @@ class EpisodeStore:
                 "headline": _text(headline),
                 "canonicalSummary": _text(canonical_summary),
                 "salientFacts": _sanitize_salient_facts(salient_facts),
-                "entityTags": _unique_text(entity_tags),
+                "entityTags": tags,
                 "witnessIds": _witness_ids(witness_ids),
                 "intensity": _clamp01(intensity),
                 "derivedFrom": derived,
                 # Write-only provenance; never used as identity (see above).
                 "sourceHash": source,
-                "promptVersion": _coordinate_text(prompt_version, 40),
+                "promptVersion": version,
             }
             if existing == record:
                 return False, episode_id

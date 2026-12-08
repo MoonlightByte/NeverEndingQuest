@@ -105,3 +105,24 @@ def derive_pov_episodes(episode: Mapping[str, Any]) -> Dict[str, List[Dict[str, 
             }
         ]
     return out
+
+
+def missing_pov_rows(episodes, personal_rows):
+    """Return repairs implied by canonical facts while retaining evidence links."""
+    existing = {
+        npc_id: {row["episodeId"]: row for row in rows}
+        for npc_id, rows in personal_rows.items()
+    }
+    repairs = {}
+    for episode in episodes:
+        witnesses = set(episode.get("witnessIds", ()))
+        for npc_id, rows in derive_pov_episodes(episode).items():
+            if npc_id not in witnesses:
+                continue
+            for row in rows:
+                current = existing.get(npc_id, {}).get(row["episodeId"])
+                if current is not None:
+                    row["linkedEvidenceIds"] = current.get("linkedEvidenceIds", [])
+                if current != row:
+                    repairs.setdefault(npc_id, []).append(row)
+    return repairs

@@ -190,9 +190,8 @@ def waiting(blocks: Dict[str, Any], facts: Optional[_Facts] = None) -> List[str]
     return [p["slot"] for p in gear["waiting_slots"]] + list(gear["waiting_worn"])
 
 
-def gear_lines(blocks: Dict[str, Any], sheet: Optional[Dict[str, Any]] = None) -> List[str]:
-    """The starting gear chosen so far in names, one line per package, slot and what is worn; only filled blocks.
-    With the sheet, an item the hand rule would leave carried is said to be."""
+def gear_preview(blocks: Dict[str, Any], sheet: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:
+    """The chosen gear lines and the sheet used to preview what is worn."""
     facts = _Facts()
     gear = _gear(facts, blocks)
     picked = {p["slot"]: p for p in gear["slots"]}
@@ -223,10 +222,10 @@ def gear_lines(blocks: Dict[str, Any], sheet: Optional[Dict[str, Any]] = None) -
     # the sheet reads the same whether or not the guide lists it; the worn and held lines and their form leave it out.
     worn = [i for i in gear["worn"] if i not in facts.d.carried]
     never = _carried_only(facts, blocks, picked)
-    if sheet is None or not worn:
-        return lines + _worn_lines(facts, [(i, False, None) for i in worn], never)
-    return lines + _worn_lines(facts, startup_rows.worn_preview(sheet, _chosen_items(facts, blocks), gear["slots"],
-                                                                worn), never)
+    if not worn:
+        return lines + _worn_lines(facts, [], never), sheet
+    rows, trial = startup_rows.worn_preview(sheet, _chosen_items(facts, blocks), gear["slots"], worn)
+    return lines + _worn_lines(facts, rows, never), trial
 
 
 def _carried_only(facts: _Facts, blocks: Dict[str, Any], picked: Dict[str, Dict[str, Any]]) -> List[str]:

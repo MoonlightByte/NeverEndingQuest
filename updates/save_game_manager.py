@@ -81,7 +81,9 @@ from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
 from web.shared_state import message_cache_lock
 from utils.module_path_manager import ModulePathManager
 from utils.encoding_utils import safe_json_load
-from utils.enhanced_logger import debug, info, warning, error, set_script_name
+from core.npc.episode_store import DEFAULT_LEDGER_PATH, salvage_ledger
+from core.npc.relationship_store import DEFAULT_STATE_PATH, salvage_pov
+from utils.enhanced_logger import debug, info, warning, error, file_only, set_script_name
 
 # Set script name for logging
 set_script_name(__name__)
@@ -346,7 +348,7 @@ class SaveGameManager:
             pass
 
     @staticmethod
-    def _restore_path_value(path):
+    def _restore_path_value(path, *, selected_ledger=False):
         """Read a restore-owned node without following links out of the game."""
         if os.path.islink(path) or (hasattr(os.path, "isjunction") and os.path.isjunction(path)):
             raise ValueError("A restore path is a link, not owned campaign data")
@@ -359,8 +361,13 @@ class SaveGameManager:
         if stat.S_ISDIR(mode):
             return ("directory", None)
         if stat.S_ISREG(mode):
-            from utils.transient_filesystem import read_bytes_preserving_errors
+            from utils.transient_filesystem import read_bytes_preserving_errors, retry_transient_filesystem
 
+            if selected_ledger:
+                try:
+                    return ("file", retry_transient_filesystem(lambda: read_bytes_preserving_errors(path), attempts=5))
+                except OSError:
+                    return ("unreadable", None)
             return ("file", read_bytes_preserving_errors(path))
         raise ValueError("A restore path is not a regular campaign file")
 
@@ -486,14 +493,19 @@ class SaveGameManager:
         return inventory, frozenset(roots)
 
     def _freeze_selected_files(self, save_path):
+        from core.ai.rolling_turn_ids import SIDECAR_PATH
+
         source_files = {}
 
         def walk_error(exc):
             raise exc
 
         for root, directories, files in os.walk(save_path, onerror=walk_error):
-            for directory in directories:
+            for directory in tuple(directories):
                 source = os.path.join(root, directory)
+                if Path(os.path.relpath(source, save_path)) == SIDECAR_PATH:
+                    directories.remove(directory)
+                    continue
                 if os.path.islink(source) or (hasattr(os.path, "isjunction") and os.path.isjunction(source)):
                     raise ValueError("A saved directory is a link, not campaign data")
             for filename in files:
@@ -501,6 +513,7 @@ class SaveGameManager:
                 normalized = relative.replace("\\", "/")
                 if (
                     filename == "save_metadata.json"
+                    or Path(relative) == SIDECAR_PATH
                     or filename.endswith(".lock")
                     or normalized in APPLICATION_OWNED_REFERENCE_FILES
                     or normalized == "modules/.campaign.json.completion-epoch.json"
@@ -517,9 +530,9 @@ class SaveGameManager:
                 ):
                     continue
                 source_files[relative] = self._restore_path_value(
-                    os.path.join(save_path, relative)
+                    os.path.join(save_path, relative), selected_ledger=relative == os.fspath(DEFAULT_LEDGER_PATH)
                 )
-                if source_files[relative][0] != "file":
+                if source_files[relative][0] not in ("file", "unreadable"):
                     raise OSError("A selected save file changed during validation")
         return source_files
 
@@ -1028,7 +1041,7 @@ class SaveGameManager:
                 return False, "listed state file hash differs"
             try:
                 parsed = json.loads(raw.decode("utf-8"))
-            except (UnicodeError, ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 return False, "listed state file is not JSON"
             # DEFECT-2 fix (T8f): the writer records -1 for files WITHOUT a
             # schemaVersion key (e.g. the episodic_upgrade marker), but
@@ -1141,6 +1154,7 @@ class SaveGameManager:
 
         # After a read-only save stop, a Save writes nothing (issue #654).
         raise_if_save_stopped()
+        offered_capture_wait = False
         try:
             while True:
                 try:
@@ -1153,6 +1167,12 @@ class SaveGameManager:
                         "modules/campaign.json", wait_callback=wait_reporter,
                     )
                     if settled and not outcome["blocked"]:
+                        if not offered_capture_wait:
+                            from core.npc.episode_capture import retry_owed_rolling_capture, wait_for_rolling_save
+
+                            offered_capture_wait = True
+                            retry_owed_rolling_capture()
+                            wait_for_rolling_save()
                         return self._create_save_at_boundary(
                             description, save_mode, save_folder=save_folder,
                             auto_checkpoint=auto_checkpoint, auto_backup=auto_backup,
@@ -1231,6 +1251,9 @@ class SaveGameManager:
                             _assert_no_active_campaign_completion(
                                 "modules/campaign.json"
                             )
+                            from core.npc.episodic_upgrade import retry_owed_episode_projection
+
+                            retry_owed_episode_projection()
                             # Match browser writers' order, including stdout
                             # callbacks that re-enter cache persistence (#116).
                             with message_cache_lock:
@@ -1335,6 +1358,11 @@ class SaveGameManager:
                 self._discard_unfinished_save(save_path)
                 return False, "Failed to write save metadata"
             
+            from core.ai.rolling_turn_ids import SIDECAR_PATH, copy_for_save
+            from core.npc.episode_capture import record_rolling_save_gaps, rolling_save_candidates
+
+            capture_candidates = rolling_save_candidates()
+
             # Copy files based on save mode
             copied_files = []
             skipped_files = []
@@ -1366,6 +1394,8 @@ class SaveGameManager:
                     if file_path.startswith("./"):
                         file_path = file_path[2:]
                     
+                    if file_path == SIDECAR_PATH.as_posix():
+                        continue
                     if self.should_include_file(file_path, save_mode):
                         # Copy this file
                         source_path = file_path
@@ -1436,6 +1466,11 @@ class SaveGameManager:
                     else:
                         skipped_files.append(file_path)
             
+            save_id = str(uuid4())
+            raw_turns = copy_for_save(save_path, save_id, metadata)
+            if (Path(save_path) / SIDECAR_PATH).is_file():
+                copied_files.append(SIDECAR_PATH.as_posix())
+
             # Update metadata with file statistics
             metadata["file_statistics"] = {
                 "files_copied": len(copied_files),
@@ -1455,7 +1490,12 @@ class SaveGameManager:
                 self._discard_unfinished_save(save_path)
                 return False, "Failed to finalize save metadata"
             unfinished = None
-            
+            try:
+                record_rolling_save_gaps(save_path, save_id, raw_turns, capture_candidates)
+            except Exception:
+                # The optional diagnostic cannot change the committed Save result.
+                pass
+
             # #2067: the player's line names no path, count or mode; those go to the log.
             mode_text = "essential files only" if save_mode == "essential" else "full save"
             info(
@@ -1481,6 +1521,8 @@ class SaveGameManager:
     
     def list_save_games(self) -> List[Dict[str, Any]]:
         """List all available save games with metadata"""
+        from core.ai.rolling_turn_ids import SAVE_BINDING_KEY
+
         save_games = []
         # #1715: with no module context, the root folder and every installed
         # module's folder, each save typed with the module it was found in.
@@ -1501,6 +1543,7 @@ class SaveGameManager:
                             metadata = safe_read_json(metadata_path)
                             # A save that did not finish is never offered (#1003).
                             if metadata and metadata.get("save_incomplete") is not True:
+                                metadata.pop(SAVE_BINDING_KEY, None)
                                 metadata["save_folder"] = item
                                 metadata["save_path"] = item_path
                                 if module is not _CURRENT_MODULE:
@@ -1543,6 +1586,7 @@ class SaveGameManager:
         restore_outcome = None
         boundary_clean = previous_clean
         try:
+            from core.npc.episode_capture import detach_rolling_captures
             from core.managers.campaign_manager import (
                 _bump_campaign_lifecycle_epoch,
                 _campaign_transaction_lock,
@@ -1567,7 +1611,7 @@ class SaveGameManager:
                         # #2021: moved again under module refresh, the lock a
                         # build's publish holds: a build that started after
                         # the entry bump never publishes into this Load.
-                        bump_game_epoch("restore")
+                        selected_epoch = bump_game_epoch("restore")
                         with _campaign_transaction_lock(
                             "modules/campaign.json", wait_callback=wait_reporter
                         ):
@@ -1587,6 +1631,15 @@ class SaveGameManager:
                                     "unchanged" if previous_clean else "recovery_required",
                                     _restore_failure_text(FileNotFoundError()),
                                 )
+                            ledger, personal = map(os.fspath, (DEFAULT_LEDGER_PATH, DEFAULT_STATE_PATH))
+                            replacements = {}
+                            salvage = salvage_ledger(source_files[ledger][1]) if ledger in source_files else None
+                            if salvage:
+                                payload, episodes, dropped, kind = salvage
+                                replacements[ledger] = payload
+                                projected = salvage_pov(source_files.get(personal, (None, None))[1], episodes)
+                                if projected is not None:
+                                    replacements[personal] = projected
                             # Only an accepted selection retires the outgoing
                             # build's durable record (#2052 J3c).
                             from core.nql.event_xp import discard_locked
@@ -1605,6 +1658,7 @@ class SaveGameManager:
                                 "modules/campaign_archives",
                             )
                             _bump_campaign_lifecycle_epoch("modules/campaign.json")
+                            detach_rolling_captures(selected_epoch)
                             # Generation records are retired authority, not
                             # clean gameplay state. Clear them before freezing
                             # the rollback preimage so failure cannot reinstall
@@ -1617,7 +1671,7 @@ class SaveGameManager:
                                 atomic_writer.acquire_lock(cache_path, wait_reporter=wait_reporter)
                                 try:
                                     outcome = self._restore_save_game_locked(
-                                        save_path, source_files, previous_clean=boundary_clean
+                                        save_path, source_files, previous_clean=boundary_clean, replacements=replacements
                                     )
                                     if outcome.disposition == "selected_applied":
                                         boundary_clean = False
@@ -1627,6 +1681,10 @@ class SaveGameManager:
                                     atomic_writer.release_lock(cache_path)
             if restore_outcome.disposition != "selected_applied":
                 return restore_outcome
+
+            if salvage:
+                file_only(json.dumps(dict(event="ledger_salvaged", rows_kept=len(episodes),
+                                          rows_dropped=dropped, failure_kind=kind)), category="save_game")
 
             from core.npc.episodic_upgrade import (
                 default_progress,
@@ -1714,11 +1772,13 @@ class SaveGameManager:
             return True
 
     def _restore_save_game_locked(
-        self, save_path, source_files, *, previous_clean: bool = True
+        self, save_path, source_files, *, previous_clean: bool = True, replacements=None
     ) -> RestoreOutcome:
         """Back up and apply the selection already checked by the Load boundary."""
         from core.nql import party_helpers
 
+        replacements = replacements or {}
+        source_files = source_files | {path: ("file", raw) for path, raw in replacements.items()}
         backup_complete = False
         restore_mutation_started = False
         try:
@@ -1808,7 +1868,12 @@ class SaveGameManager:
                 parent = os.path.dirname(relative)
                 if parent:
                     self._restore_io(os.makedirs, parent, exist_ok=True)
-                self._restore_io(shutil.copy2, source_file, relative)
+                if relative in replacements or relative == os.fspath(DEFAULT_LEDGER_PATH):
+                    self._restore_io(Path(relative).write_bytes, expected[1])
+                    if relative not in replacements:
+                        self._restore_io(shutil.copystat, source_file, relative)
+                else:
+                    self._restore_io(shutil.copy2, source_file, relative)
                 if self._restore_io(self._restore_path_value, relative) != expected:
                     raise OSError("A restored file differs from the selected save")
 
@@ -1834,6 +1899,9 @@ class SaveGameManager:
                 category="save_game",
             )
             party_helpers.forget_notes()
+            from core.ai.rolling_turn_ids import restore_for_load
+
+            restore_for_load(save_path)
             return RestoreOutcome("selected_applied", RESTORE_PLAYER_LINES["selected_applied"])
             
         except Exception as e:

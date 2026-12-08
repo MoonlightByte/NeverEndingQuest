@@ -24,8 +24,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.effects.clock import DAYS_PER_MONTH, SECONDS_PER_DAY
-from core.effects.effective import _effect_name_key
-from core.effects.model import _MODIFIER_DIE
+from core.effects.effective import _effect_name_key, _live_effects
+from core.effects.model import _MODIFIER_DIE, canonical_stat
 from core.leveling import tables as leveling_tables
 from core.nql import class_conditions, item_catalog, srd_stats, stats
 
@@ -974,6 +974,16 @@ def effect_first_holders(sheets: List[Dict[str, Any]]) -> Dict[str, str]:
     return {eid: min(found) for eid, found in holders.items()}
 
 
+def _speed_modifiers(effect: Dict[str, Any]) -> List[int]:
+    amounts = []
+    for modifier in effect.get("modifiers", []):
+        if isinstance(modifier, dict) and canonical_stat(modifier.get("stat")) == "speed":
+            value = modifier.get("value")
+            if type(value) is int or (type(value) is float and value.is_integer()):
+                amounts.append(int(value))
+    return amounts
+
+
 def effect_type_line(effect: Dict[str, Any], modifiers: List[Tuple[str, int]],
                      dice: Tuple[Tuple[str, int, int], ...] = (), type_id: Optional[str] = None) -> str:
     parts = []
@@ -984,7 +994,7 @@ def effect_type_line(effect: Dict[str, Any], modifiers: List[Tuple[str, int]],
             parts.append(f'modifier "m{index}" stat "defense" at least {amount};')
         elif kind == "saves":
             parts.append(f'modifier "m{index}" stat "bonus:saves" add {amount};')
-        elif kind.startswith("save:"):
+        elif kind == "speed" or kind.startswith("save:"):
             parts.append(f'modifier "m{index}" stat {_q(kind)} add {amount};')
         else:
             parts.append(f'modifier "m{index}" resource "hp" maximum add {amount};')
@@ -1022,8 +1032,8 @@ def _effect_lines(sheet: Dict[str, Any], cid: str, gaps: List[str],
             if effect.get(EFFECT_ENGINE_OWNED):
                 gaps.append(f"{cid}: effect {effect.get('name')!r} is marked engineOwned but the engine cannot hold its modifiers")
             continue
-        # An effect with no engine numbers (a potion's temp hit points, a
-        # condition, a speed bonus) is still an instance: the engine clock
+        # An effect with no engine numbers (a potion's temp hit points or a
+        # condition) is still an instance: the engine clock
         # owns its expiry and a rest or removal ends it like any other.
         eid = effect["effectId"]
         if ":" in eid:
@@ -1057,6 +1067,8 @@ def _effect_lines(sheet: Dict[str, Any], cid: str, gaps: List[str],
                     dice = ()
                 else:
                     dice_names.add(key)
+        if effect.get(EFFECT_ENGINE_OWNED) is True:
+            modifiers.extend(("speed", amount) for amount in _speed_modifiers(effect))
         types.append(effect_type_line(effect, modifiers, dice, tid))
         iid = effect_instance_id(effect, scope)
         if ids is not None:
@@ -1092,7 +1104,12 @@ def _has_archery_style(sheet: Dict[str, Any]) -> bool:
     return any(f.get("name") == ARCHERY_STYLE_FEATURE for f in sheet.get("classFeatures") or [] if isinstance(f, dict))
 
 
-def _armor_definition(def_id: str, entry: Dict[str, Any], gaps: List[str]) -> Optional[str]:
+def _armor_strength_gate(score: int) -> str:
+    return f"{stats.ARMOR_STRENGTH_GATE_PREFIX}{score}"
+
+
+def _armor_definition(def_id: str, entry: Dict[str, Any], gaps: List[str],
+                      strength: Optional[int] = None) -> Optional[str]:
     """One immutable definition per armor entry, from its typed fields only."""
     category = entry.get("armor_category")
     base = _int(entry.get("ac_base"))
@@ -1121,11 +1138,19 @@ def _armor_definition(def_id: str, entry: Dict[str, Any], gaps: List[str]) -> Op
     else:
         gaps.append(f"armor with unknown armor_category {category!r}: {name!r}; treated as light")
         term = '   term stat "dexterity" offset -10 divide 2;\n'
+    if strength is None and entry.get("catalog_id"):
+        strength = item_catalog.armor_strength(item_catalog.entry(entry["catalog_id"]))
+    speed = ""
+    if category == "heavy" and strength is not None:
+        # SRD 5.2.1, Equipment > Armor > Strength (p. 92). The engine applies the
+        # modifier only in worn mode and only while its threshold gate is held.
+        speed = (f'   modifier "armor-strength" stat "speed"'
+                 f' add -10 requires {_q(_armor_strength_gate(strength))};\n')
     return (
         f' definition {_q(def_id)} named {_q(name)} {{\n'
         f'  description "Body armor.";\n  default "worn";\n'
         f'  mode "worn" {{\n   occupy "body" by 1;\n'
-        f'   base stat "defense" {{\n    constant {constant};\n{term}   }}\n{style}  }}\n }}\n'
+        f'   base stat "defense" {{\n    constant {constant};\n{term}   }}\n{style}{speed}  }}\n }}\n'
     )
 
 
@@ -1464,9 +1489,13 @@ def build_world(sheets: List[Dict[str, Any]], location: str, location_name: str 
     ]
     # GP: the pack's armor types name gear:srd/<slug>; one definition each from
     # the entry's typed neq_armor fields (a shield is ac_base 2, ac_bonus 0).
-    for catalog_armor in item_catalog.armor_entries():
+    armor_entries = item_catalog.armor_entries()
+    armor_requirements = {armor["id"]: item_catalog.armor_strength(armor) for armor in armor_entries}
+    strength_thresholds = sorted({score for score in armor_requirements.values() if score is not None})
+    for catalog_armor in armor_entries:
         text = _armor_definition(item_catalog.armor_definition_id(catalog_armor),
-                                 dict(catalog_armor["neq_armor"], item_name=catalog_armor.get("name", "")), gaps)
+                                 dict(catalog_armor["neq_armor"], item_name=catalog_armor.get("name", "")),
+                                 gaps, armor_requirements[catalog_armor["id"]])
         if text is not None:
             definitions.append(text)
     # NUM-H3a: the pack's weapon types (srd-item-catalog/4) name gear:srd/<slug>;
@@ -1534,6 +1563,14 @@ def build_world(sheets: List[Dict[str, Any]], location: str, location_name: str 
             + ("".join(" %s\n" % line for line in _trait_lines(sheet)) if damage_traits else "")
             + "}"
         )
+        abilities = sheet.get("abilities")
+        strength = _int(abilities.get("strength")) if isinstance(abilities, dict) else None
+        scope = cid.split(":", 1)[1]
+        conditions.append(f'condition {_q(stats.SPEED_FLOOR + ":" + scope)} of "{stats.SPEED_FLOOR}" to {_q(cid)};')
+        for score in strength_thresholds:
+            if strength is not None and strength < score:
+                gate = _armor_strength_gate(score)
+                conditions.append(f"condition {_q(gate + ':' + scope)} of {_q(gate)} to {_q(cid)};")
         for cond in _training(sheet) + stats.condition_types(sheet, gaps):
             if cond not in condition_types:
                 condition_types.append(cond)
@@ -1567,9 +1604,20 @@ def build_world(sheets: List[Dict[str, Any]], location: str, location_name: str 
         types, instances = _effect_lines(sheet, cid, gaps, effect_names, clock_tick, first_holders, effect_ids, notes)
         effect_types.extend(types)
         conditions.extend(instances)
+        # Older typed effects may lack an engine instance. Read their speed
+        # until the usual effect lifecycle removes them from the sheet.
+        legacy_speed = []
+        for effect in _live_effects(sheet):
+            eid = effect.get("effectId")
+            if effect.get(EFFECT_ENGINE_OWNED) is True and isinstance(eid, str) and (cid, eid) in effect_ids:
+                continue
+            legacy_speed.extend(("speed", amount) for amount in _speed_modifiers(effect))
+        if legacy_speed:
+            speed_type = f"move:{scope}"
+            effect_types.append(effect_type_line({}, legacy_speed, type_id=speed_type))
+            conditions.append(f'condition {_q(speed_type)} of {_q(speed_type)} to {_q(cid)};')
         ids: Dict[int, str] = {}
         hands = 0
-        scope = cid.split(":", 1)[1]
         declared: Dict[int, Tuple[str, List[str]]] = {}
         # NUM-H3a: an equipped catalog weapon is declared after every other row,
         # so the hands it may take are what the shield and other held items
@@ -1690,6 +1738,11 @@ def build_world(sheets: List[Dict[str, Any]], location: str, location_name: str 
 
     for cond in condition_types:
         lines.append(f"condition type {_q(cond)} {{ {srd_stats.TYPE_BODIES.get(cond, 'instances unique;')} }}")
+    for score in strength_thresholds:
+        lines.append(f'condition type {_q(_armor_strength_gate(score))} {{ instances unique;'
+                     ' }')
+    lines.append(f'condition type "{stats.SPEED_FLOOR}" {{ instances unique;'
+                 ' modifier "min" stat "speed" at least 0; }')
     # The SRD proficiency types are declared for every world: the derive rules
     # below name them with `requires`, legal only for a declared type.
     for cond in srd_stats.CONDITION_TYPES:

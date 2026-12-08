@@ -1170,9 +1170,15 @@ def _build_summary(blocks, rolled, creative):
         sheet, built = creation_build.build_level_one_sheet(intent, None, rolled=rolled, preview=True)
     except creation_build.BuildRefusal:
         return None   # the ability scores are not set yet: nothing to preview
-    built["hit_points"] = expected_starting_hit_points(sheet, intent)[0]
+    hp = built["hit_points"] = expected_starting_hit_points(sheet, intent)[0]
     built["picked_ability"] = creation_build.picked_ability(sheet, intent)
-    return creation_build.render_sheet_summary(sheet, built, creative=creative, gear=creation_blocks.gear_lines(blocks, sheet)), built
+    from core.nql.stats import movement
+
+    gear, preview = creation_blocks.gear_preview(blocks, sheet)
+    # The preview has no stored HP yet. Read movement for the living character
+    # whose starting HP the card already shows.
+    speed = movement(dict(preview, hitPoints=hp, maxHitPoints=hp)).speed
+    return creation_build.render_sheet_summary(dict(sheet, speed=speed), built, creative=creative, gear=gear), built
 
 
 def _last_summary(conversation):
@@ -1870,6 +1876,12 @@ def _review_startup_response(conversation, proposal, committed_facts, *,
     proposal is the last item (D-CREATE-COST-1). Each item is the message's own
     JSON, as the interview list carried it.
     """
+    from core.nql.stats import with_movement
+
+    review_proposal = proposal
+    if "character" in proposal:
+        projection = normalization_provenance.get("engine_projection") or {}
+        review_proposal = dict(proposal, character=with_movement(proposal["character"], status=projection.get("status")))
     review_messages = [{"role": "system", "content": build_startup_review_prompt()}]
     review_messages += [{"role": "user", "content": json.dumps(message, ensure_ascii=False)}
                         for message in conversation]
@@ -1878,7 +1890,7 @@ def _review_startup_response(conversation, proposal, committed_facts, *,
             "task_purpose": "startup_semantic_review",
             "interview": {"messages": len(conversation),
                           "supplied_as": "the preceding items, one per interview message, in order"},
-            "proposal": proposal,
+            "proposal": review_proposal,
             "authored_proposal": authored_proposal,
             "normalization_provenance": normalization_provenance,
             "latest_user_index": _latest_player_index(conversation),
@@ -3012,7 +3024,7 @@ def startup_mechanics(character, *, provenance=None, faults=None, intent=None):
                         if isinstance(e, dict) and e.get("target") == armor_class.AC_TARGET
                     ]),
                 },
-                "status": copy.deepcopy(projection.status),
+                "status": stats.review_status(projection.status),
                 # The engine's own derived fields on the projected sheet (#682): the
                 # engine writes them, so they are never an author change.
                 "engine_owned_fields": [f for f in stats.DERIVED_FIELDS if f in projection.sheet],
@@ -3453,7 +3465,7 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
     from utils.capture.live_provider_call import _interruptible_wait
     from utils.provider_errors import (
         PROVIDER_MAX_FAILURES, _provider_error_chain, _provider_error_status,
-        classify_provider_error, outage_line, provider_failure_policy, provider_retry_delay,
+        classify_provider_error, connection_give_up_line, outage_line, provider_failure_policy, provider_retry_delay,
     )
 
     # #2090: the remembered line is for this failure only; every kind forgets it.
@@ -3491,7 +3503,21 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
             f"kind={kind} status={status}", category="startup")
     if failures >= PROVIDER_MAX_FAILURES or (
             decision["stop"] and classification["category"] != "bad_request"):
-        _startup_provider_pause(decision["player_message"], scope)
+        message = decision["player_message"]
+        provider = classification.get("provider") or (wait or {}).get("provider")
+        if str(provider or "").lower() == "lmstudio":
+            category = classification["category"]
+            if category == "bad_request":
+                message = "Your local model server refused that request as malformed."
+            elif category in ("reissue_limit", "turn_call_ceiling"):
+                if category == "turn_call_ceiling":
+                    reason = envelope.get("tries_met")
+                else:
+                    reason = classification.get("connection_class")
+                message = pending
+                if reason in ("no_answer", "no_connection"):
+                    message = connection_give_up_line(reason, provider)
+        _startup_provider_pause(message, scope)
         return 0
     # Every retry waits provider_retry_delay, not decision["delay"]: the play turn
     # waits 0 for an unclassified error, and #1267 is a repeating one.

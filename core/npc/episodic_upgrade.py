@@ -23,7 +23,11 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import tempfile
+from contextlib import ExitStack
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from core.npc.episode_backfill import (
@@ -34,15 +38,20 @@ from core.npc.episode_backfill import (
     load_character_dicts,
     load_module_area_dicts,
 )
-from core.npc.episode_store import EpisodeStore, new_ledger_document
+from core.npc.episode_store import (
+    DEFAULT_LEDGER_PATH, EpisodeStore, _file_version, new_ledger_document, read_rolling_projection,
+    rolling_receipt,
+)
 from core.npc.relationship_store import (
+    DEFAULT_STATE_PATH,
     RelationshipStore,
     new_state_document,
     record_store_health,
 )
-from utils.encoding_utils import safe_json_load, safe_json_dump
+from utils.encoding_utils import preserve_file_metadata, safe_json_load, safe_json_dump
 
 _LOGGER = logging.getLogger(__name__)
+_owed_projection_repairs = set()
 
 MARKER_PATH = "data/companion_memories/episodic_upgrade.json"
 UPGRADE_VERSION = 1
@@ -453,6 +462,111 @@ def check_and_run_episode_upgrade(
         return {"status": "error"}
 
 
+def _projection_repair_failed(ledger):
+    _owed_projection_repairs.add(ledger)
+    record_store_health("episode_projection_repair_failed", path=str(DEFAULT_STATE_PATH))
+    return {"status": "error"}
+
+
+def retry_owed_episode_projection():
+    """Retry the current timeline's rolling projection at a persistence seam."""
+    if _owed_projection_repairs and DEFAULT_LEDGER_PATH.absolute() in _owed_projection_repairs:
+        _reconcile_episode_pov()
+
+
+def _repair_rolling_projections(episodes, rel, personal):
+    from core.npc.episode_capture import project_rolling_episode
+    from core.npc.pov_overlay import missing_pov_rows
+
+    snapshot = rel.snapshot()
+    missing = {}
+    for npc_id, rows in missing_pov_rows(episodes, snapshot["episodes"]).items():
+        for row in rows:
+            missing.setdefault(row["episodeId"], {})[npc_id] = [row]
+
+    identities = snapshot["identities"]
+    players = [key for key, row in identities.items() if row["kind"] == "player"]
+    repairs = []
+    legacy_episode = None
+    legacy_rows = {}
+    for episode in episodes:
+        receipt = rolling_receipt(episode)
+        rows = missing.get(episode["episodeId"], {})
+        if not receipt:
+            if rows:
+                legacy_episode = legacy_episode or episode
+                for npc_id, entries in rows.items():
+                    legacy_rows.setdefault(npc_id, []).extend(entries)
+            continue
+        actors = [*receipt.get("witnesses", ()), receipt.get("player")]
+        if rows or any(actor and actor["id"] not in identities for actor in actors):
+            repairs.append((episode, receipt, rows))
+    if legacy_rows:
+        # Legacy rows have no actor receipt. Keep their batched POV update.
+        repairs.insert(0, (legacy_episode, {}, legacy_rows))
+
+    if not repairs:
+        return {"status": "already_complete"}
+
+    # Like live publication, prepare the entire new sidecar before exposing it.
+    workspace = personal.parent.parent / ".runtime_locks"
+    workspace.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=workspace, prefix="episode-repair-") as directory:
+        target = Path(directory) / personal.name
+        if personal.exists():
+            shutil.copyfile(personal, target)
+        staged = RelationshipStore(target, schema_path=rel.schema_path, retry_writes=False, private=True)
+        for episode, receipt, rows in repairs:
+            if not project_rolling_episode(
+                staged, episode, receipt, rows=rows,
+                legacy_player=players[0] if len(players) == 1 else None,
+            ):
+                return {"status": "error"}
+        if personal.exists():
+            preserve_file_metadata(personal, target)
+        os.replace(target, personal)
+    return {"status": "reconciled", "personal_rows": sum(map(len, missing.values()))}
+
+
+def _reconcile_episode_pov(episodes=None, version=None, rel=None):
+    """Repair a rolling split with one zero-wait attempt at each store lock."""
+    ledger = DEFAULT_LEDGER_PATH.absolute()
+    personal = DEFAULT_STATE_PATH.absolute()
+    try:
+        if episodes is None and ledger not in _owed_projection_repairs:
+            version = _file_version(ledger)
+            episodes = read_rolling_projection(ledger)
+            if episodes is None:
+                return _projection_repair_failed(ledger)
+        if not episodes and ledger not in _owed_projection_repairs:
+            return {"status": "already_complete"}
+
+        from utils.path_transaction_lock import path_transaction_lock
+
+        with ExitStack() as locks:
+            for path, suffix in ((ledger, ".episode-ledger.lock"), (personal, ".npc-agent.lock")):
+                if not locks.enter_context(path_transaction_lock(path, suffix=suffix, timeout_seconds=0)):
+                    return _projection_repair_failed(ledger)
+            if episodes is None or version != _file_version(ledger):
+                episodes = read_rolling_projection(ledger)
+                if episodes is None:
+                    return _projection_repair_failed(ledger)
+
+            result = {"status": "already_complete"}
+            if episodes:
+                rel = rel or RelationshipStore(personal, retry_writes=False)
+                if rel.read_only:
+                    return _projection_repair_failed(ledger)
+                result = _repair_rolling_projections(episodes, rel, personal)
+                if result["status"] == "error":
+                    return _projection_repair_failed(ledger)
+
+            _owed_projection_repairs.discard(ledger)
+            return result
+    except (OSError, TypeError, ValueError, KeyError):
+        return _projection_repair_failed(ledger)
+
+
 def run_registered_episode_upgrade(
     *,
     provider: Optional[str] = None,
@@ -461,7 +575,7 @@ def run_registered_episode_upgrade(
     """Run the one-time build under the existing detached lifecycle registry."""
     marker = read_marker()
     if is_complete(marker):
-        return {"status": "already_complete"}
+        return _reconcile_episode_pov()
     if not game_has_history():
         return check_and_run_episode_upgrade(provider=provider, progress=progress)
 
@@ -516,16 +630,24 @@ def repair_or_resume_canonical_memory(
     """Validate the restored timeline, then rebuild only missing/invalid state."""
     from utils.path_transaction_lock import path_transaction_lock
 
-    episode_store = EpisodeStore()
-    relationship_store = RelationshipStore()
+    version = _file_version(DEFAULT_LEDGER_PATH)
+    rolling_rows = []
+    episode_store = EpisodeStore(rolling_rows=rolling_rows)
+    relationship_store = RelationshipStore(retry_writes=False)
     marker = read_marker()
     episode_valid = episode_store.path.exists() and not episode_store.read_only
     relationship_valid = (
         relationship_store.path.exists() and not relationship_store.read_only
     )
     marker_valid = os.path.isfile(MARKER_PATH) and is_valid_marker(marker)
-    if episode_valid and relationship_valid and marker_valid and is_complete(marker):
-        return {"status": "already_complete"}
+    if episode_valid and not relationship_store.read_only:
+        # A first capture can leave a valid ledger before the personal file
+        # exists. Episode projection is deterministic, unlike legacy backfill.
+        repaired = _reconcile_episode_pov(rolling_rows, version, relationship_store)
+        if repaired["status"] != "already_complete":
+            return repaired
+        if relationship_valid and marker_valid and is_complete(marker):
+            return repaired
 
     for path, suffix, valid in (
         (episode_store.path, ".episode-ledger.lock", episode_valid),
