@@ -5201,7 +5201,9 @@ def _compact_character_evidence(character_records):
     except Exception as exc:  # noqa: BLE001 - evidence must always reach the validator
         warning(f"VALIDATION: compact character evidence failed ({type(exc).__name__}: {exc}); sending raw records",
                 category="ai_validation")
-        return json.dumps(character_records, ensure_ascii=True)
+        from core.effects.model import without_stat_block_grant_proof
+
+        return json.dumps(without_stat_block_grant_proof(character_records), ensure_ascii=True)
 
 
 def _validator_spell_guidance(character_records, party_tracker_data):

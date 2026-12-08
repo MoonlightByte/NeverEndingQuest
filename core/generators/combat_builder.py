@@ -21,6 +21,7 @@ import subprocess
 from termcolor import colored
 import logging
 import shutil
+from core.effects.model import without_stat_block_grant_proof
 from utils.module_path_manager import ModulePathManager
 from utils.enhanced_logger import debug, info, warning, error, set_script_name
 from utils.file_operations import safe_write_json
@@ -879,7 +880,8 @@ def generate_encounter(encounter_data, occupant_response=_UNREAD):
         else:
             return None
 
-    logging.debug(f"Loaded player data: {json.dumps(player_data, indent=2)}")
+    public_player_data = without_stat_block_grant_proof(player_data)
+    logging.debug(f"Loaded player data: {json.dumps(public_player_data, indent=2)}")
 
     player = {
         "name": player_data["name"],
@@ -1806,6 +1808,24 @@ def person_monster_rows(encounter_data, response, location_id):
     def is_here(o):
         return o.get("location") == place or o["id"] in companions
 
+    roster = [entry for entry in tracker.get("partyNPCs") or [] if isinstance(entry, dict)]
+    live = [o for o in (response.get("live_state") or {}).get("occupants") or []
+            if isinstance(o, dict) and o.get("count") != 0 and isinstance(o.get("id"), str)]
+    legacy = {}
+    legacy_roster_names = {}
+    for entry in roster:
+        if entry.get("occupantId") or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+            continue
+        matches = [o for o in live if occupants._person_matches(o, slug(entry["name"]))]
+        if len(matches) != 1:
+            continue
+        person = matches[0]
+        bindings = [r for r in roster if r.get("occupantId") == person["id"] or
+                    (isinstance(r.get("name"), str) and occupants._person_matches(person, slug(r["name"])))]
+        if len(bindings) == 1 and person.get("name") and person not in people:
+            legacy[person["id"]] = person
+            legacy_roster_names[person["id"]] = entry["name"].strip().casefold()
+
     by_id = {o["id"]: o for o in people}
     by_stem = {}
     for o in people:
@@ -1846,11 +1866,27 @@ def person_monster_rows(encounter_data, response, location_id):
                 record, route = here[0], "name"
             elif len(same) == 1:
                 record, route = same[0], "name"
+        legacy_match = record is None and isinstance(declared, str) and declared in legacy
+        if legacy_match:
+            record, route = legacy[declared], "id"
         if record is None:
             continue
         row = {"slot": slot, "name": name, "route": route, "key": key if route == "key" else None,
                "occupantId": record["id"], "recordName": record.get("name"),
                "location": record.get("location"), "here": is_here(record)}
+        if legacy_match:
+            row["partyCompanion"] = True
+            row["here"] = True
+            npc_slots = [f"npc:{i}" for i, npc in enumerate(encounter_data.get("npcs") or [])
+                         if isinstance(npc, str) and npc.strip().casefold() == legacy_roster_names[record["id"]]
+                         and declared_ids.get(f"npc:{i}", record["id"]) == record["id"]]
+            scene = encounter_data.get("scene")
+            proposals = scene.get("participants") if isinstance(scene, dict) else None
+            if len(npc_slots) == 1 and isinstance(proposals, list):
+                seats = [seat for seat in proposals if isinstance(seat, dict)
+                         and seat.get("participantKey") == npc_slots[0]]
+                if len(seats) == 1 and seats[0].get("playerOrderedStayOut") is True:
+                    row["playerOrderedStayOut"] = True
         if record.get("kind") == "creatures":
             row["creature"] = True
         rows.append(row)

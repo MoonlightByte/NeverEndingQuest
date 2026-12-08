@@ -1736,12 +1736,14 @@ def _effective_character_for_ui(character_data):
     """Project declarative modifiers without changing the saved sheet."""
     if not isinstance(character_data, dict):
         return character_data
+    from core.effects.model import without_stat_block_grant_proof
+
     try:
         from core.effects.effective import effective_sheet
-        return effective_sheet(character_data)
+        character_data = effective_sheet(character_data)
     except Exception:
         pass
-    return character_data
+    return without_stat_block_grant_proof(character_data)
 
 from web.portrait_security import bounded_portrait_upload, decode_portrait
 from werkzeug.exceptions import HTTPException
@@ -8051,7 +8053,7 @@ def _run_web_update():
         if app.config['PLAYER_UI'] == 'react' and not app.config['TOOLKIT_ONLY']:
             from run_web import ensure_react_frontend
             emit_update('update_log', {'message': 'Checking React player build...'})
-            if not ensure_react_frontend(repo_root=repo_path):
+            if not ensure_react_frontend(repo_root=repo_path, npm_timeout=300):
                 return fail_update('React player build failed; server was not restarted.')
 
         # Step 3: Restart server
