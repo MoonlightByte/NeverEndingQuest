@@ -2615,6 +2615,10 @@ def _update_character_info_unlocked(
         effective_projection = declarative_effects or effective_projection
         if effective_projection:
             prompt_character_data = effective_sheet(character_data)
+        else:
+            from core.nql.stats import with_movement
+
+            prompt_character_data = with_movement(character_data)
     except Exception as effects_mode_exc:
         warning(
             f"EFFECTS: Could not prepare effective character view: {effects_mode_exc}",
@@ -3167,6 +3171,15 @@ Character Role: {character_role}
             effect_flag = None
             if isinstance(updates, dict):
                 effect_flag = updates.pop("effectChange", None)
+                if "speed" in updates and (
+                    "equipment" in updates or (
+                        prompt_character_data.get("speed") != character_data.get("speed")
+                        and updates["speed"] == prompt_character_data.get("speed")
+                    )
+                ):
+                    # Current movement is a view. An equipment delta or a
+                    # verbatim echo cannot make that value the new base.
+                    updates.pop("speed")
             if lazy_classifier is not None and isinstance(updates, dict):
                 from core.ai.effects_agent import CONTRACT_CORRECTION, EffectsAgentContractError
                 try:

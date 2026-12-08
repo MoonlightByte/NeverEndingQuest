@@ -4929,7 +4929,7 @@ def handle_initiative_data_request(data=None):
                             combatant_data.update({
                                 'level': char_data.get('level', 1),
                                 'ac': char_data.get('armorClass', 10),
-                                'speed': char_data.get('speed', 30),
+                                'speed': _effective_character_for_ui(char_data).get('speed', 30),
                                 'primaryAttack': primary_attack,
                                 'ammunition': ammunition_info,
                                 'spellSlots': spellcasting.get('spellSlots', char_data.get('spellSlots', {})),
