@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Web updates share a five-minute command timeout for the React install and build (#316).
 - Loading a save with damaged companion memory keeps the memories that can still be read (#2302).
 - A hosted request size refusal stops billed reissues even when the response requests a retry (#2064).
 - Verbose module builds omit raw exception details when plot hook generation falls back (#2064).
