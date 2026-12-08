@@ -55,6 +55,44 @@ def _gateway_play_pairs(item):
     return pairs
 
 
+def _hosted_response(item):
+    """Identify the responding hop without forwarding its URL in child IPC."""
+    envelope = getattr(item, "envelope", None)
+    if isinstance(envelope, dict):
+        return envelope.get("hosted_gateway_response") is True
+    from utils.provider_gateway import gateway
+
+    configured = gateway()
+    response = getattr(item, "response", None)
+    if not configured or response is None or getattr(response, "history", ()):
+        return False
+    try:
+        import httpx
+
+        origin = httpx.URL(configured)
+        url = response.request.url
+        return (url.scheme, url.host, url.port) == (origin.scheme, origin.host, origin.port)
+    except (AttributeError, RuntimeError, ValueError):
+        return False
+
+
+def hosted_gateway_error(exc):
+    return _through_gateway(_provider_of(exc)) and any(_hosted_response(item) for item in _provider_error_chain(exc))
+
+
+def gateway_request_too_large(exc):
+    """A gateway reported a size limit on this request."""
+    if not _through_gateway(_provider_of(exc)):
+        return False
+    for item in _provider_error_chain(exc):
+        if _provider_error_status(item) == 413 and _hosted_response(item) and any(
+            isinstance(kind, str) and kind.lower() == GATEWAY_PLAY_ERROR_TYPE
+            for kind, _ in _gateway_play_pairs(item)
+        ):
+            return True
+    return False
+
+
 def gateway_play_refusal(exc_or_envelope):
     """The backstop code (gateway_play_limit / gateway_play_paused) when this
     failure is the host's play-allowance refusal, else None. Type AND code."""
@@ -580,6 +618,12 @@ def _classify_provider_error(exc):
             "player_message": account_refusal_message(play_refusal, provider, "turn"),
             "retry_notice": None,
             "provider": provider,
+        }
+
+    if gateway_request_too_large(exc):
+        return {
+            "category": "request_too_large", "retryable": False,
+            "player_message": None, "retry_notice": None, "provider": provider,
         }
 
     # #1342: a live call that hit its reissue limit, or a turn that hit its
