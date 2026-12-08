@@ -7495,6 +7495,8 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     needs_conversation_history_update = True
                 else:
                     print(f"ERROR: Failed to update encounter {encounter_id}")
+            except ReadOnlySaveStop:
+                raise
             except Exception as e:
                 print(f"ERROR: Exception while updating encounter: {str(e)}")
                 import traceback
