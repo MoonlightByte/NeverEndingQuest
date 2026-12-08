@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Companion voices switch explains when to turn voices off for local models (#2294).
 - Companion voices can be turned off from the top bar, which sends fewer requests each turn (#2294).
 - Refreshing companion context after the storyteller replies no longer retries unchanged fallback profiles (#2295).
 - A companion listed twice in the party or in a fight no longer stalls the turn (#2295).
