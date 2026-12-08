@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Ordinary story drafts omit the startup welcome instruction from their context (#2085).
+- Saving through chat now shows the game's actual save result (#2328).
+- When a travel destination is unclear, the game asks where you want to go (#2327).
+- The short-rest summary shows Hit Dice that can still be spent to heal (#2320).
+- Ordinary automatic attacks now require a living opponent in both combat ruling modes (#146).
+- Companions remember conversations during long stays without repeating memories after loading (#2300).
+- Independently granted stat-block conditions with the same effect name now keep their own lifetimes (#1898).
 - Combat history omits synthetic player input for effect-clock windows (#1961).
 - Adventure summaries receive conversation text without internal message fields (#2051).
 - Local model pauses during character setup now show setup retry guidance (#2105).

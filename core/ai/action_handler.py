@@ -787,6 +787,7 @@ def stage_cross_module_root_checkpoint(
     check_damage_receipts=(),
 ):
     """Stage canonical updatePartyTracker -> updateTime module travel."""
+    from core.ai.rolling_turn_ids import checkpoint_turn_ids
     from core.managers.campaign_manager import _party_module_transition_lock
 
     if not isinstance(action, dict) or action.get("action") != "updatePartyTracker":
@@ -860,6 +861,7 @@ def stage_cross_module_root_checkpoint(
         "target_projection": target_projection,
         "parameters": parameters,
         "transition_history": json.loads(json.dumps(conversation_history)),
+        "transition_turn_ids": checkpoint_turn_ids(conversation_history),
     }
     checkpoint["location_reconciliation"]["status"] = "not_applicable"
     checkpoint["departure_summary"]["status"] = "not_applicable"
@@ -8504,11 +8506,13 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             if result.get("success"):
                 info(f"SUCCESS: {result.get('message')}", category="character_updates")
                 conversation_history.append({"role": "user", "content": outcome["line"]})
-                if outcome["receipt"]:
-                    # #840: the engine rolled the hit dice; the player sees the roll.
+                if outcome["summary"] or outcome["receipt"]:
                     from core.managers.checks_runtime import _show_check_receipt
 
-                    _show_check_receipt(outcome["receipt"])
+                    if outcome["summary"]:
+                        _show_check_receipt(outcome["summary"])
+                    if outcome["receipt"]:
+                        _show_check_receipt(outcome["receipt"])
                 if result.get("effects_note"):
                     # process_effect_lifecycle returns a complete message
                     # ({"role": "system", "content": ...}); append it as is.
@@ -8778,24 +8782,26 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             manager = SaveGameManager()
             success, message = manager.create_save_game(description, save_mode)
             
-            if success:
-                _activity.save_completed()
-                info(f"SUCCESS: Save game created: {message}", category="save_game")
-                # Add success message to conversation
-                save_message = f"Game saved successfully! {message}"
-                conversation_history.append({"role": "system", "content": save_message})
-                needs_conversation_history_update = True
-            else:
-                print(f"ERROR: Failed to save game: {message}")
-                # Add error message to conversation  
-                error_message = f"Failed to save game: {message}"
-                conversation_history.append({"role": "system", "content": error_message})
-                needs_conversation_history_update = True
-                
-        except Exception as e:
-            print(f"ERROR: Exception while processing saveGame: {str(e)}")
-            import traceback
-            traceback.print_exc()
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+            raise
+        except Exception as exc:
+            file_only(
+                f"Exception while processing saveGame: {type(exc).__name__}",
+                category="save_game",
+                warning=True,
+            )
+            success, message = False, None
+
+        if success:
+            _activity.save_completed()
+            notice = "Game saved."
+            history_notice = "Game saved successfully! " + notice
+        else:
+            if message is not None:
+                file_only(f"Failed to save game: {message}", category="save_game", warning=True)
+            notice = history_notice = "Failed to save game"
+        conversation_history.append({"role": "system", "content": history_notice})
+        return create_return(needs_update=True, response_data={"save_notice": notice})
 
     elif action_type == ACTION_RESTORE_GAME:
         debug("STATE_CHANGE: Processing restore game action", category="save_game")

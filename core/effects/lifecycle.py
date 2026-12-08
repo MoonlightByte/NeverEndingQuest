@@ -9,7 +9,13 @@ import math
 
 from core.effects.clock import display_iso_from_scalar, scalar_from_display_iso
 from core.effects.effective import effective_sheet
-from core.effects.model import effect_identity, normalize_effect, validate_effect
+from core.effects.model import (
+    STAT_BLOCK_GRANT_KEY,
+    effect_identity,
+    normalize_effect,
+    stat_block_grant_identity,
+    validate_effect,
+)
 
 # SRD conditions whose definition includes Incapacitated (a creature that
 # cannot take actions); an effect stating one of them incapacitates.
@@ -157,6 +163,36 @@ def _same_live_name(current, proposed):
     return name is not None and name == _live_name(proposed)
 
 
+def _shadowed_stat_block_grant(effect):
+    return (stat_block_grant_identity(effect) is not None
+            and effect["created"][STAT_BLOCK_GRANT_KEY].get("shadowed") is True)
+
+
+def matches_effect_name(effect, name):
+    """Name-only removal sees the same applications as before grants could coexist."""
+    return (isinstance(effect, dict) and effect.get("name") == name
+            and not _shadowed_stat_block_grant(effect))
+
+
+def effect_replacement_indices(effects, proposed):
+    """Return the old record to replace and any older instance of the same grant."""
+    identity = effect_identity(proposed)
+    exact = next((i for i, row in enumerate(effects) if effect_identity(row) == identity), None)
+    if exact is not None:
+        return exact, None
+    legacy = next((i for i, row in enumerate(effects)
+                   if _same_live_name(row, proposed) and not _shadowed_stat_block_grant(row)), None)
+    grant = stat_block_grant_identity(proposed)
+    if grant is None:
+        return legacy, None
+    same_grant = next((i for i, row in enumerate(effects) if stat_block_grant_identity(row) == grant), None)
+    if legacy is not None and stat_block_grant_identity(effects[legacy]) is None:
+        # A generic effect still yields its old slot. A previous application of
+        # this grant, if active in a second slot, also ends on refresh.
+        return legacy, same_grant
+    return same_grant, None
+
+
 def _engine_holds(effect):
     """True when the engine holds this effect (its numbers, if any, and its clock)."""
     from core.nql import genesis
@@ -240,6 +276,13 @@ def apply_effect_ops(sheet, operations, *, engine=True):
         raise ValueError("temporaryEffects must be an array")
     before_effects = deepcopy(effects)
     removed_owned = []
+
+    def finish(current):
+        if engine and current.get(genesis.EFFECT_ENGINE_OWNED) is True and _engine_holds(current):
+            removed_owned.append(current)
+        else:
+            _apply_resource_operations(result, current.get("onRemove", []))
+
     for operation in operations or []:
         if not isinstance(operation, dict) or operation.get("op") not in ("add", "remove"):
             raise ValueError("effect operation must be add or remove")
@@ -248,22 +291,23 @@ def apply_effect_ops(sheet, operations, *, engine=True):
             problems = validate_effect(effect, require_managed=True)
             if problems:
                 raise ValueError("invalid effect: %s" % "; ".join(problems))
-            identity = effect_identity(effect)
-            index = next(
-                (i for i, current in enumerate(effects) if effect_identity(current) == identity),
-                None,
-            )
-            if index is None:
-                # The same spell or effect already active on this character
-                # does not stack (SRD, combining magical effects): a second
-                # record of the same name replaces the first. This also keeps
-                # a cast that arrives as two change notes from becoming two
-                # effects. Legacy display records are never matched.
-                index = next(
-                    (i for i, current in enumerate(effects)
-                     if _same_live_name(current, effect)),
-                    None,
-                )
+            index, older_grant = effect_replacement_indices(effects, effect)
+            if older_grant is not None:
+                finish(effects.pop(older_grant))
+                if older_grant < index:
+                    index -= 1
+            if stat_block_grant_identity(effect) is not None:
+                proof = effect["created"][STAT_BLOCK_GRANT_KEY]
+                proof.pop("shadowed", None)
+                if index is not None and effect_identity(effects[index]) == effect_identity(effect):
+                    # A replay keeps the legacy removal order from the first write.
+                    if _shadowed_stat_block_grant(effects[index]):
+                        proof["shadowed"] = True
+                else:
+                    for i, current in enumerate(effects):
+                        if (i != index and _same_live_name(current, effect)
+                                and stat_block_grant_identity(current) is not None):
+                            current["created"][STAT_BLOCK_GRANT_KEY]["shadowed"] = True
             effect.pop(genesis.EFFECT_ENGINE_OWNED, None)
             effect.pop(genesis.EFFECT_EXPIRES_TICK, None)
             if index is None:
@@ -304,14 +348,12 @@ def apply_effect_ops(sheet, operations, *, engine=True):
                         remove = True
                     elif identity and effect_identity(current) == tuple(identity):
                         remove = True
-                    elif not effect_id and not identity and name and current.get("name") == name:
+                    elif not effect_id and not identity and name and matches_effect_name(current, name):
                         remove = True
-                if not remove:
-                    retained.append(current)
-                elif engine and current.get(genesis.EFFECT_ENGINE_OWNED) is True and _engine_holds(current):
-                    removed_owned.append(current)
+                if remove:
+                    finish(current)
                 else:
-                    _apply_resource_operations(result, current.get("onRemove", []))
+                    retained.append(current)
             effects[:] = retained
     # A fight's effect that states an SRD condition puts it on the sheet
     # (CSb), before the engine request so genesis declares the state and

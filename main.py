@@ -2394,13 +2394,14 @@ farewell_taken = threading.Event()
 def exit_game():
     from core.combat.invocation import supersede_invocations
 
-    from utils.capture.live_provider_call import request_build_stop
+    from utils.capture.live_provider_call import reap_episode_captures, request_build_stop
 
     farewell_taken.set()
     supersede_invocations("exit")
     # #2018: the CLI quits between turns, so no build runs here today; the
     # flag is raised for a build that outlives its turn (J1b).
     request_build_stop("quit")
+    reap_episode_captures(stop=True)
     shutdown_build_due("quit")
     print("Fond farewell until we meet again!")
     exit()
@@ -3772,7 +3773,10 @@ def _resume_cross_module_root(operation_id, *, publish=True, publication=None):
     }
     history = load_json_file(json_file) or []
     if projection == source:
+        from core.ai.rolling_turn_ids import restore_checkpoint_turns
+
         transition_history = copy.deepcopy(handoff["transition_history"])
+        restore_checkpoint_turns(transition_history, handoff.get("transition_turn_ids"), history)
         marker = hm.marker(
             "user",
             "Module transition: %s to %s" % (source["module"], target["module"]),
@@ -5205,7 +5209,9 @@ def _compact_character_evidence(character_records):
     except Exception as exc:  # noqa: BLE001 - evidence must always reach the validator
         warning(f"VALIDATION: compact character evidence failed ({type(exc).__name__}: {exc}); sending raw records",
                 category="ai_validation")
-        return json.dumps(character_records, ensure_ascii=True)
+        from core.effects.model import without_stat_block_grant_proof
+
+        return json.dumps(without_stat_block_grant_proof(character_records), ensure_ascii=True)
 
 
 def _validator_spell_guidance(character_records, party_tracker_data):
@@ -8569,7 +8575,10 @@ def process_ai_response(
                 return result
             status = result.get("status") if isinstance(result, dict) else None
             if isinstance(result, dict):
-                removed_helpers.extend((result.get("response_data") or {}).get("removed_helpers", ()))
+                response_data = result.get("response_data") or {}
+                removed_helpers.extend(response_data.get("removed_helpers", ()))
+                if "save_notice" in response_data:
+                    show_player_notice(response_data["save_notice"])
             if (party_helpers.tagged(party_tracker_data.get("partyNPCs"))
                     and status not in {"combat_recovery_required", "exit", "restart"}
                     and (status != "needs_post_combat_narration" or result.get("occupants_settled"))):
@@ -9270,6 +9279,9 @@ def save_conversation_history(
         # #290: the authoritative conversation is persisted before T020 runs,
         # so a lifecycle supersession or a failure during compression never
         # loses it.
+        from core.ai.rolling_turn_ids import recover_unbound_turns
+
+        recover_unbound_turns(history)
         history = party_helpers.private_history(history)
         safe_json_dump(history, json_file, commit_guard=commit_guard)
         # Compression is an optional optimization.  Its constructor, local
@@ -9287,9 +9299,12 @@ def save_conversation_history(
                     compressed_history = compressor.apply_compression_to_list(history)
                     if compressed_history:
                         safe_json_dump(compressed_history, json_file, commit_guard=commit_guard)
+                        compressor.record_rolling_history_saved()
                         info("Conversation history compressed successfully", category="compression")
                     else:
                         debug("Compression not applied - conditions not fully met", category="compression")
+                else:
+                    compressor.record_uncompressed_history_saved()
         except (LiveProviderSuperseded, ReadOnlySaveStop):
             raise
         except Exception as compression_error:
@@ -10872,16 +10887,29 @@ def main_game_loop():
     its way out. A loop that returns to run a restore loses nothing: the
     restore stops the build by its epoch anyway."""
     crashed = True
+    result = None
     try:
         result = _main_game_loop_outer()
         crashed = False
         return result
     finally:
         try:
-            from utils.capture.live_provider_call import request_build_stop
+            from utils.capture.live_provider_call import (
+                lifecycle_owner_ahead, reap_episode_captures, request_build_stop,
+            )
 
             request_build_stop("quit")
-            shutdown_build_due("crash" if crashed else "loop_exit")
+            try:
+                owner = lifecycle_owner_ahead(None)
+                restoring = _is_restore_request(result) or (
+                    isinstance(result, _TravelRecoveryControl) and result.kind == "restore"
+                ) or (owner is not None and owner.kind == "restore")
+                # Load fences the outgoing work at its own boundary. Its
+                # headless caller joins this loop before applying the Save.
+                if not restoring:
+                    reap_episode_captures(stop=True)
+            finally:
+                shutdown_build_due("crash" if crashed else "loop_exit")
         except Exception:
             pass
 
@@ -10914,7 +10942,7 @@ def _main_game_loop_outer():
             # turn closes, so a player Load in this window follows it. It
             # holds the owner record only; the turn's slot is never written.
             model_owner = claim_model_restore_owner(scope)
-            finish_live_turn_scope(scope)
+            finish_live_turn_scope(scope, completed_turn=False)
             scope.quiescent.wait()
             if scope.is_superseded() or model_owner is None:
                 release_lifecycle_owner(model_owner)
@@ -10930,7 +10958,7 @@ def _main_game_loop_outer():
         # does, with one line (issue #654).
         scope = get_live_turn_scope()
         if scope is not None:
-            finish_live_turn_scope(scope)
+            finish_live_turn_scope(scope, completed_turn=False)
             scope.quiescent.wait()
         _show_read_only_save_stop(stop.path)
         return
@@ -10944,7 +10972,7 @@ def _main_game_loop_outer():
         )
         scope = get_live_turn_scope()
         if scope is not None:
-            finish_live_turn_scope(scope)
+            finish_live_turn_scope(scope, completed_turn=False)
             scope.quiescent.wait()
         return
     except ActiveModuleUnavailable as exc:
@@ -10953,7 +10981,7 @@ def _main_game_loop_outer():
         # web pauses on Load / Reset / Exit (issues #448, #806).
         scope = get_live_turn_scope()
         if scope is not None:
-            finish_live_turn_scope(scope)
+            finish_live_turn_scope(scope, completed_turn=False)
             scope.quiescent.wait()
         warning(f"ACTIVE MODULE: {exc}", category="session_management")
         show_player_notice(str(exc))
@@ -12583,7 +12611,9 @@ def _main_game_loop(startup_authority, turn_authority):
         if check_continuation:
             turn_message = hm.marker("user", user_input_with_note, hm.CHECK_CONTINUATION)
         else:
-            turn_message = hm.player_turn(user_input_with_note, user_input_text)
+            from core.ai.rolling_turn_ids import accept_player_turn
+
+            turn_message = accept_player_turn(user_input_with_note, user_input_text, live_turn_scope)
         if module_creation_prompt_in_note:
             turn_message[hm.MODULE_CREATION_FIELD] = True
         conversation_history.append(turn_message)
@@ -13737,6 +13767,15 @@ def _review_dm_candidate_body(
             ),
         }
 
+    def destination_question():
+        require_current()
+        return {
+            "status": "accepted",
+            "candidate": _clarify_destination_candidate(party_tracker_data, module_snapshot),
+            "approved_transition_plan": None,
+            "review_feedback": copy.deepcopy(review_feedback),
+        }
+
     require_current()
     # An externally generated draft had no pre-generation event authority.
     event_origin = event_xp.freeze(party) if initial_candidate is None or correction_reason else None
@@ -14424,6 +14463,11 @@ def _review_dm_candidate_body(
                 if not route_outcome.approved:
                     if route_outcome.reason_code == "travel_content_unavailable":
                         return content_unavailable()
+                    if route_outcome.reason_code in ("destination_absent", "destination_invalid") or (
+                        route_outcome.reason_code == "not_toward_goal"
+                        and not (route_outcome.facts or {}).get("goal_name")
+                    ):
+                        return destination_question()
                     retry_stage = "route"
                     rejected_candidate = ai_response_content
                     planner_projection = {
@@ -14509,16 +14553,6 @@ def _review_dm_candidate_body(
                             "Give one honest in-fiction explanation and leave "
                             "the next choice to the player."
                         )
-                    elif route_outcome.reason_code in {
-                        "destination_absent",
-                        "destination_invalid",
-                    }:
-                        retry_correction = (
-                            "The proposed destination is not a usable canonical "
-                            "destination. Do not move the party or describe it "
-                            "as an impassable known route. Ask the player one "
-                            "focused clarification in the complete JSON response."
-                        )
                     else:
                         retry_correction = (
                             "Travel planning did not produce an accepted route. "
@@ -14567,18 +14601,7 @@ def _review_dm_candidate_body(
             if isinstance(validation_result, tuple):
                 is_valid, validated_content = validation_result[:2]
                 if not is_valid and validation_result[2:] == ("ungrounded_destination",):
-                    # #1357: the requested place matches no location record;
-                    # a redraft does not converge, so code asks one question
-                    # naming only places the party has reached, and nothing
-                    # commits.
-                    require_current()
-                    return {
-                        "status": "accepted",
-                        "candidate": _clarify_destination_candidate(
-                            party_tracker_data, module_snapshot),
-                        "approved_transition_plan": None,
-                        "review_feedback": copy.deepcopy(review_feedback),
-                    }
+                    return destination_question()
                 validation_reason = "" if is_valid else validated_content
                 if is_valid:
                     if validated_content != ai_response_content:

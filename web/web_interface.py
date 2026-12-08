@@ -1736,12 +1736,14 @@ def _effective_character_for_ui(character_data):
     """Project declarative modifiers without changing the saved sheet."""
     if not isinstance(character_data, dict):
         return character_data
+    from core.effects.model import without_stat_block_grant_proof
+
     try:
         from core.effects.effective import effective_sheet
-        return effective_sheet(character_data)
+        character_data = effective_sheet(character_data)
     except Exception:
         pass
-    return character_data
+    return without_stat_block_grant_proof(character_data)
 
 from web.portrait_security import bounded_portrait_upload, decode_portrait
 from werkzeug.exceptions import HTTPException
@@ -5102,6 +5104,7 @@ def _quit_stop(notify):
         answer_lifecycle_followers,
         get_active_welcome_scope,
         get_live_turn_scope,
+        reap_episode_captures,
         request_build_stop,
         request_live_turn_supersession,
     )
@@ -5118,6 +5121,8 @@ def _quit_stop(notify):
             'content': 'Exit accepted. The current turn is stopping safely.',
             'operation_id': operation['operation_id'],
         })
+    reap_episode_captures(stop=True)
+    if live_scope is not None:
         live_scope.quiescent.wait()
     # #2021 J1b-2: a due announcement is dropped; a running one stops and is
     # discarded by the game thread (no line: the Exit's own line follows).

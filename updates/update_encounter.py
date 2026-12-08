@@ -7,6 +7,7 @@ import json
 import os
 from jsonschema import validate, ValidationError
 from core.ai import api_client
+from core.effects.model import stat_block_grant_identity, without_stat_block_grant_proof
 import config
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
 register_callsite("T081", "updates/update_encounter.py", 116)
@@ -23,7 +24,7 @@ except:
     USAGE_TRACKING_AVAILABLE = False
     def track_response(r): pass
 from utils.module_path_manager import ModulePathManager
-from utils.enhanced_logger import debug, info, warning, error, set_script_name
+from utils.enhanced_logger import debug, info, warning, error, file_only, set_script_name
 from utils.transient_filesystem import raise_if_save_stopped
 from utils.file_operations import safe_write_json
 
@@ -68,6 +69,7 @@ def update_encounter(encounter_id, changes, max_retries=3):
         encounter_info = copy.deepcopy(original_info)
 
         # Prepare the prompt for the AI
+        public_encounter = without_stat_block_grant_proof(encounter_info)
         prompt = [
             {"role": "system", "content": """You are an assistant that updates encounter information in a 5th Edition roleplaying game. Given the current encounter information and a description of changes, you must return only the updated sections as a JSON object. Do not include unchanged fields. Your response should be a valid JSON object representing only the modified parts of the encounter data. 
 
@@ -88,7 +90,7 @@ Output: {
 }
 
 Remember to only update monster information and leave player and NPC data unchanged."""},
-            {"role": "user", "content": f"Current encounter info: {json.dumps(encounter_info)}\n\nChanges to apply: {changes}\n\nRespond with ONLY the updated JSON object representing the changed sections of the encounter data, with no additional text or explanation."}
+            {"role": "user", "content": f"Current encounter info: {json.dumps(public_encounter)}\n\nChanges to apply: {changes}\n\nRespond with ONLY the updated JSON object representing the changed sections of the encounter data, with no additional text or explanation."}
         ]
 
         # Select model config per provider
@@ -173,7 +175,7 @@ Remember to only update monster information and leave player and NPC data unchan
                     )
 
             # Apply updates to the encounter_info
-            encounter_info = update_nested_dict(encounter_info, updates)
+            encounter_info = update_nested_dict(encounter_info, without_stat_block_grant_proof(updates))
 
             # Now sync player and NPC information from their respective files
             for creature in encounter_info["creatures"]:
@@ -238,8 +240,9 @@ Remember to only update monster information and leave player and NPC data unchan
                     print(f"INFO: Normalizing invalid status '{current_status}' to '{status_mapping[current_status]}' for {creature.get('name', 'unknown')}")
                     creature["status"] = status_mapping[current_status]
 
-            # Validate the updated info against the schema
-            validate(instance=encounter_info, schema=schema)
+            # Validate the public encounter contract. Schema failures can print
+            # the offending object; private grant proof stays in the saved copy.
+            validate(instance=without_stat_block_grant_proof(encounter_info), schema=schema)
 
             # If we reach here, validation was successful
 
@@ -279,10 +282,59 @@ Remember to only update monster information and leave player and NPC data unchan
     # This line should never be reached, but just in case:
     return False, original_info
 
-def update_nested_dict(d, u):
+def _record_active_effect_skip(reason_code, **details):
+    diagnostic = {"kind": "activeEffectUpdateSkipped", "reasonCode": reason_code, **details}
+    file_only(json.dumps(diagnostic), category="encounter_updates", warning=True)
+
+
+def _snapshot_active_effect_targets(encounter):
+    """Freeze references for every existing holder before merging the response."""
+    targets = {}
+    holders = encounter.get("creatures")
+    for holder in holders if isinstance(holders, list) else ():
+        effects = holder.get("activeEffects") if isinstance(holder, dict) else None
+        if isinstance(effects, list):
+            targets[id(holder)] = [(effect, effect.get("effectId"), effect.get("name"))
+                                   for effect in effects if isinstance(effect, dict)]
+    return targets
+
+
+def _merge_active_effects(effects, deltas, targets):
+    if not isinstance(deltas, list) or (effects is not None and not isinstance(effects, list)):
+        _record_active_effect_skip("invalid_effect_list")
+        return
+    for delta in deltas:
+        if not isinstance(delta, dict):
+            _record_active_effect_skip("invalid_effect_delta")
+            continue
+        by_id = "effectId" in delta
+        field = "effectId" if by_id else "name"
+        reference = delta.get(field)
+        if not isinstance(reference, str) or not reference.strip():
+            _record_active_effect_skip("invalid_effect_reference", field=field)
+            continue
+        matches = [effect for effect, effect_id, name in targets if reference == (effect_id if by_id else name)]
+        if len(matches) != 1:
+            reason = "ambiguous_effect_reference" if matches else "unknown_effect_reference"
+            _record_active_effect_skip(reason, field=field, matchCount=len(matches))
+            continue
+        effect = matches[0]
+        grant = stat_block_grant_identity(effect)
+        updated = update_nested_dict(copy.deepcopy(effect), delta)
+        if grant is not None and stat_block_grant_identity(updated) != grant:
+            _record_active_effect_skip("changed_grant_identity", field=field)
+            continue
+        effect.update(updated)
+
+
+def update_nested_dict(d, u, *, active_effect_targets=None):
+    if active_effect_targets is None:
+        active_effect_targets = _snapshot_active_effect_targets(d)
     for k, v in u.items():
-        if isinstance(v, dict):
-            d[k] = update_nested_dict(d.get(k, {}), v)
+        if k == "activeEffects":
+            _merge_active_effects(d.get(k), v, active_effect_targets.get(id(d), ()))
+        elif isinstance(v, dict):
+            d[k] = update_nested_dict(d.get(k, {}), v, active_effect_targets=active_effect_targets)
         elif isinstance(v, list):
             if k not in d:
                 d[k] = []
@@ -290,7 +342,7 @@ def update_nested_dict(d, u):
                 if isinstance(item, dict):
                     existing = next((i for i in d[k] if i.get('name') == item.get('name')), None)
                     if existing:
-                        update_nested_dict(existing, item)
+                        update_nested_dict(existing, item, active_effect_targets=active_effect_targets)
                     else:
                         d[k].append(item)
                 else:
