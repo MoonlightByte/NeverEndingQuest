@@ -1638,7 +1638,7 @@ def _sheet_backed_target(characters, creature):
     return sheet if isinstance(sheet, dict) else None
 
 
-def _engine_hit_points(sheet, signed, event, focus=None, kind=None, treated=None):
+def _engine_hit_points(sheet, signed, event, focus=None, kind=None, treated=None, *, deferred=None):
     """CH: the rules engine applies one hit-point change to a party sheet.
 
     One damage instance is one engine request (the SRD concentration rule is
@@ -1673,7 +1673,7 @@ def _engine_hit_points(sheet, signed, event, focus=None, kind=None, treated=None
             {"hpDelta": signed},
             max_hp=effective_max if type(effective_max) is int else None,
             location="combat",
-            kind=kind,
+            kind=kind, skip_concentration=bool(deferred),
         )
     except Exception as exc:  # engine wrapper faults never stop a fight
         return failed(str(exc))
@@ -1683,6 +1683,15 @@ def _engine_hit_points(sheet, signed, event, focus=None, kind=None, treated=None
         return failed("engine returned no hit points")
     if kind and treated is not None:
         treated.update(outcome.treated or {})
+    if deferred is None:
+        _publish_concentration(outcome, event, focus)
+    elif not deferred and (outcome.concentration_check or outcome.concentration_ended and not outcome.concentration_lines):
+        deferred.append(outcome)
+    _log_engine_hp(sheet, outcome, signed)
+    return outcome.sheet
+
+
+def _publish_concentration(outcome, event, focus):
     for line in outcome.concentration_lines or []:
         event.setdefault("engineChecks", []).append(line)
         if focus is not None:
@@ -1705,6 +1714,9 @@ def _engine_hit_points(sheet, signed, event, focus=None, kind=None, treated=None
                 focus["concentrationGroup"] = record["group"]
             from core.managers.concentration_runtime import clear_record
             clear_record(outcome.sheet)
+
+
+def _log_engine_hp(sheet, outcome, signed):
     try:
         from utils.enhanced_logger import info as _info
         _info(
@@ -1715,7 +1727,6 @@ def _engine_hit_points(sheet, signed, event, focus=None, kind=None, treated=None
         )
     except Exception:
         pass
-    return outcome.sheet
 
 
 def _warn_rider(actor, entry, reason):
@@ -1754,7 +1765,7 @@ def _warn_engine(sheet, signed, reason):
         pass
 
 
-def _engine_rider(working, trait_sheet, hp_after, kind, amount, event, focus):
+def _engine_rider(working, trait_sheet, hp_after, kind, amount, event, focus, *, deferred=None):
     """K1: the engine applies the target's typed traits to a rider's damage.
 
     A party target's damage goes through CH with the kind (the engine treats,
@@ -1766,7 +1777,7 @@ def _engine_rider(working, trait_sheet, hp_after, kind, amount, event, focus):
     from core.nql import attacks as nql_attacks
     if working is not None:
         treated = {}
-        applied = _engine_hit_points(working, -amount, event, focus, kind=kind, treated=treated)
+        applied = _engine_hit_points(working, -amount, event, focus, kind=kind, treated=treated, deferred=deferred)
         record = treated.get("treated")
         if applied is None or not isinstance(record, dict) or type(treated.get("requested")) is not int:
             return None, None, treated.get("reason") or "engine returned no treated damage"
@@ -2102,15 +2113,15 @@ def _rolled_rider_faces(rider, rolls, actor_id, target_id):
             for _ in range(count)]
 
 
-def _apply_damage_rider(working, trait_sheet, hp_after, kind, amount, event, focus):
+def _apply_damage_rider(working, trait_sheet, hp_after, kind, amount, event, focus, *, deferred=None):
     """#1666: a rider's dice meet the target's typed traits like the swing's
     damage. Returns (damage, traits, working, hp_after, engine used or None)."""
-    treated, applied, _reason = _engine_rider(working, trait_sheet, hp_after, kind, amount, event, focus)
+    treated, applied, _reason = _engine_rider(working, trait_sheet, hp_after, kind, amount, event, focus, deferred=deferred)
     if treated is not None:
         damage, traits = treated
     else:
         damage, traits = _typed_damage(trait_sheet, kind, amount)
-        applied = _engine_hit_points(working, -damage, event, focus) if working is not None and damage else None
+        applied = _engine_hit_points(working, -damage, event, focus, deferred=deferred) if working is not None and damage else None
     if applied is not None:
         return damage, traits, applied, int(applied["hitPoints"]), True
     hp_after = max(0, hp_after - damage)
@@ -2118,6 +2129,30 @@ def _apply_damage_rider(working, trait_sheet, hp_after, kind, amount, event, foc
         return damage, traits, None, hp_after, None
     working["hitPoints"] = hp_after
     return damage, traits, working, hp_after, False if damage else None
+
+
+def _settle_swing_focus(sheet, event, focus, ordinary, separate, damage, separate_lethal):
+    from core.nql import concentration, resources, stats
+
+    result = ordinary[0] if ordinary else resources.ResourceOutcome(True)
+    result.sheet = sheet
+    check = result.concentration_check
+    if sheet["hitPoints"] == 0 and not separate_lethal:
+        result.concentration_lines = []
+        result.concentration_ended = (result.concentration_ended if check is None else None) or stats.concentration_blocked(sheet)
+    elif check is not None:
+        dc = max(10, min(30, damage // 2))
+        margin = check["total"] - dc if type(check.get("kept")) is int else None
+        passed = margin is not None and margin >= 0
+        settled = dict(check, damage=damage, intent=dict(check.get("intent") or {}, dc=dc), success=passed, margin=margin)
+        result.concentration_lines = [concentration.save_line(sheet, settled)]
+        result.concentration_ended = None if passed else "failed the Constitution save"
+    _publish_concentration(result, event, focus)
+    if not result.concentration_ended and separate_lethal and not (separate and separate[0].concentration_ended):
+        separate = [resources.ResourceOutcome(True, concentration_ended=stats.concentration_blocked(sheet))]
+    if not result.concentration_ended and separate:
+        separate[0].sheet = sheet
+        _publish_concentration(separate[0], event, focus)
 
 
 def _treat_on_hit(trait_sheet, hp_after, kind, amount):
@@ -2409,6 +2444,9 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         raw_damage = 0
         damage_traits = []
         swing_on_hit = None
+        given = (riders if riders is not None else attack_damage_riders(
+            encounter, characters, intent.get("actorId"), target)) if hit else ()
+        ordinary, separate = ([], []) if given and _concentration_record(working) else (None, None)
         if hit:
             count, sides, modifier = parse_dice(entry.get("damageDice", "1d4"), flat_ok=True)
             if critical:
@@ -2503,7 +2541,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                     target.get("name"), dealt, component["damageType"], actor.get("name"), entry.get("name"),
                     " (%s: %d -> %d)" % (", ".join(traits), raw, dealt) if traits else ""))
             hit_damage = damage + sum(row["damage"] for row in on_hit_damage)
-            applied = _engine_hit_points(working, -hit_damage, event, focus) if working is not None and hit_damage else None
+            applied = _engine_hit_points(working, -hit_damage, event, focus, deferred=ordinary) if working is not None and hit_damage else None
             if applied is not None:
                 working = applied
                 hp_after = int(working["hitPoints"])
@@ -2524,6 +2562,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                     swing_on_hit["conditions"] = kept
                     if skipped:
                         swing_on_hit["conditionsSkipped"] = skipped
+        hp_after_weapon = hp_after
         rider_result = None
         rider_spec = _stated_save_spec(entry, "rider") if hit else None
         rider_exempt = (_rider_exemption(encounter, characters, target, entry)
@@ -2578,7 +2617,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                 rider_treated, rider_sheet = None, None
                 if rider_damage > 0 and rider_kind:
                     rider_treated, rider_sheet, reason = _engine_rider(
-                        working, trait_sheet, hp_after, rider_kind, rider_damage, event, focus)
+                        working, trait_sheet, hp_after, rider_kind, rider_damage, event, focus, deferred=separate)
                     if rider_treated is None:
                         _warn_rider(actor, entry, reason)
                 if rider_treated is not None:
@@ -2597,7 +2636,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                     engine_used = True
                     total_damage += rider_damage
                 elif rider_damage:
-                    applied = _engine_hit_points(working, -rider_damage, event, focus) if working is not None else None
+                    applied = _engine_hit_points(working, -rider_damage, event, focus, deferred=separate) if working is not None else None
                     if applied is not None:
                         working = applied
                         hp_after = int(working["hitPoints"])
@@ -2632,12 +2671,11 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                 "engine": rider_engine,
             }
             rider_result.update(rider_typed)
+        separate_lethal = hp_after_weapon > 0 and hp_after == 0
         swing_riders = []
         if hit:
             # #1666: the marked target's extra die, on every hit by the caster.
             # Its own journal row and damage, never folded into the swing's.
-            given = riders if riders is not None else attack_damage_riders(
-                encounter, characters, intent.get("actorId"), target)
             for rider in given:
                 if riders is None and critical:
                     # #1890: code rolls the rider, doubled on a critical. Given
@@ -2649,13 +2687,16 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                 dealt, traits = 0, []
                 if hp_after > 0:
                     dealt, traits, working, hp_after, engine = _apply_damage_rider(
-                        working, trait_sheet, hp_after, rider["damageType"], sum(faces), event, focus)
+                        working, trait_sheet, hp_after, rider["damageType"], sum(faces), event, focus, deferred=ordinary)
                     if engine is not None:
                         engine_used = engine
                     total_damage += dealt
                 swing_riders.append({"label": rider["label"], "die": rider["die"], "rolled": sum(faces),
                                      "damage": dealt, "damageType": rider["damageType"],
                                      "damageTraits": list(traits)})
+        if ordinary is not None:
+            _settle_swing_focus(working, event, focus, ordinary, separate,
+                                hit_damage + sum(row["damage"] for row in swing_riders), separate_lethal)
         swing = {
             "number": swing_number,
             "ability": entry.get("name"),

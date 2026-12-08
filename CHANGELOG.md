@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A weapon hit with Hunter's Mark or Hex now uses one concentration save for its combined damage (#1890).
 - Turns and adventure specifications stop retrying oversized hosted gateway requests under the ordinary retry policy, and the toolkit omits the error traceback (#2064).
 - Replacing a combat concentration effect now retires the displaced target from the original caster's concentration (#2174).
 - Outside combat, companion voices receive their own recent dialogue and gestures to reduce repetition (#2321).

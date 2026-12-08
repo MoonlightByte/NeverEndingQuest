@@ -50,6 +50,7 @@ class ResourceOutcome:
     concentration_lines: List[str] = field(default_factory=list)  # CN: the saves the engine made for this damage
     concentration_ended: Optional[str] = None                  # CN: why the engine ended the caster's concentration
     treated: Optional[Dict[str, Any]] = None  # K1: DamageApplied.resource for a kinded hp damage (requested, treated)
+    concentration_check: Optional[Dict[str, Any]] = None
 
 
 SPELL_REPOSITORY_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -443,7 +444,8 @@ def _write_back(sheet: Dict[str, Any], status: Dict[str, Any]) -> Optional[str]:
 
 def run(sheet: Dict[str, Any], deltas: Dict[str, int], *, location: str = "sheet", max_hp: Optional[int] = None,
         request_id: Optional[str] = None, binary: Optional[str] = None,
-        kind: Optional[str] = None, concentration_seed: Optional[tuple] = None) -> ResourceOutcome:
+        kind: Optional[str] = None, concentration_seed: Optional[tuple] = None,
+        skip_concentration: bool = False) -> ResourceOutcome:
     """Submit {resource id: signed amount} for one sheet; write the engine's values back.
 
     ``max_hp`` is the effective maximum when a max-HP effect is live; the world
@@ -458,6 +460,8 @@ def run(sheet: Dict[str, Any], deltas: Dict[str, int], *, location: str = "sheet
         kind = None
     sheet = copy.deepcopy(sheet)
     world_sheet = copy.deepcopy(sheet)
+    if skip_concentration:
+        world_sheet.pop(stats.CONCENTRATION_FIELD, None)
     if max_hp is not None and type(max_hp) is int and max_hp >= 0:
         world_sheet["maxHitPoints"] = max_hp
     # CN: damage to a concentrating caster makes the engine roll the Constitution
@@ -507,7 +511,7 @@ def run(sheet: Dict[str, Any], deltas: Dict[str, int], *, location: str = "sheet
     focus = concentration.read(world_sheet, response)
     return ResourceOutcome(True, sheet=sheet, applied=dict(deltas), receipt=response.get("receipt"), gaps=world.gaps,
                            concentration_lines=focus.lines, concentration_ended=focus.ended_reason,
-                           treated=treated)
+                           treated=treated, concentration_check=focus.check)
 
 
 def apply_deltas(sheet: Dict[str, Any], updates: Dict[str, Any], **kwargs: Any) -> ResourceOutcome:
