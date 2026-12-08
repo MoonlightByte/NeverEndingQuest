@@ -18,6 +18,7 @@ child the game spawns gets child_argv() so it receives the flag the same way.
 Unset, nothing changes.
 """
 
+import re
 from urllib.parse import urlsplit
 
 FLAG = "--provider-gateway"
@@ -57,6 +58,13 @@ def take_from_argv(argv):
 def gateway():
     """The gateway URL this process was started with, or None."""
     return _gateway
+
+
+def call_site_headers(task_id):
+    """Label a hosted request only when its call site has a valid identifier."""
+    if gateway() and isinstance(task_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", task_id):
+        return {"X-NEQ-Call-Site": task_id}
+    return {}
 
 
 def in_play_builds_allowed():

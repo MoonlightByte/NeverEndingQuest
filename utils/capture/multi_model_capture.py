@@ -311,6 +311,7 @@ def _variant_provider_configured(variant):
 def _fire_background_variant(variant, task_id, messages, invocation_id,
                               caller_temperature, caller_kwargs):
     """Execute one variant call and write result. Runs in thread pool."""
+    caller_kwargs = {**(caller_kwargs or {}), "task_id": task_id}
     label = variant["label"]
     model_name = variant.get("model", "unknown")
     writer = _get_writer()
