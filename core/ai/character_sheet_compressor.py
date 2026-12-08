@@ -82,9 +82,13 @@ def get_dict(d: Dict[str, Any], *keys) -> Dict[str, Any]:
     return {}
 
 def format_flatlist(character: Dict[str, Any]) -> str:
+    movement = None
     try:
         from core.effects.effective import effective_sheet
-        character = effective_sheet(character)
+        from core.nql.stats import movement as read_movement
+
+        movement = read_movement(character)
+        character = effective_sheet(character, movement=movement)
     except Exception:
         pass
     # Basic header
@@ -102,7 +106,7 @@ def format_flatlist(character: Dict[str, Any]) -> str:
     align = align_map.get(align.lower(), align.upper()[:2] if len(align) > 2 else align)
     bg   = character.get('background') or 'Unknown'
     ac   = character.get('armorClass') or 10
-    spd  = character.get('speed') or 30
+    spd  = movement.speed if movement is not None else character.get('speed', 30)
     status = character.get('status') or 'alive'
     condition = character.get('condition') or 'none'
     affected  = ','.join(str(c) for c in character.get('condition_affected') or []) if isinstance(character.get('condition_affected'), list) else ''
@@ -333,8 +337,8 @@ def format_flatlist(character: Dict[str, Any]) -> str:
 
     exhaustion = character.get('exhaustion')
     exhaustion_out = f" EXH={exhaustion}(-{2 * exhaustion}d20; long rest -1);" if type(exhaustion) is int and exhaustion > 0 else ""
-    if type(exhaustion) is int and exhaustion > 0 and type(spd) is int:
-        spd = f"{max(0, spd - 5 * exhaustion)}now(base{spd},exh-{5 * exhaustion})"
+    if movement is not None and movement.exhaustion:
+        spd = f"{spd}now(base{movement.base},exh-{movement.exhaustion_cost})"
     # #1520 item 1: the live effects already counted in the shown AC and speed.
     try:
         from core.effects.effective import effect_note

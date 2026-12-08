@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Fair-Source-1.0
 # License: See LICENSE file in the repository root
 
-"""Pure effective-stat overlays for declarative effects."""
+"""Effective sheet views and declarative effect evidence."""
 
 from copy import deepcopy
 
@@ -30,7 +30,7 @@ def modifier_total(sheet, stat):
         if canonical in ("armorClass", "maxHitPoints") and effect.get("engineOwned") is True:
             # The rules engine holds this effect's armor class and maximum
             # hit point numbers; they are already inside the stored fields
-            # (core/nql/effects). Speed and ability modifiers stay an overlay.
+            # (core/nql/effects).
             continue
         for modifier in effect.get("modifiers", []):
             if not isinstance(modifier, dict):
@@ -182,13 +182,15 @@ def _set_path(data, path, value):
     current[parts[-1]] = value
 
 
-def effective_sheet(sheet):
+def effective_sheet(sheet, *, movement=None, sheet_backed=True):
     """Return a copy with declarative numeric modifiers rendered into fields."""
     result = deepcopy(sheet or {})
     paths = set()
     for effect in _live_effects(sheet):
         for modifier in effect.get("modifiers", []):
             canonical = canonical_stat(modifier.get("stat")) if isinstance(modifier, dict) else None
+            if sheet_backed and canonical == "speed":
+                continue
             if canonical and canonical not in (
                 "attackRolls",
                 "damageRolls",
@@ -205,6 +207,12 @@ def effective_sheet(sheet):
         base = _get_path(sheet, path)
         if type(base) in (int, float):
             _set_path(result, path, int(base) + modifier_total(sheet, path))
+    if sheet_backed and "speed" in result:
+        if movement is None:
+            from core.nql.stats import movement as read_movement
+
+            movement = read_movement(sheet)
+        result["speed"] = movement.speed
     current_hp = result.get("hitPoints")
     maximum_hp = result.get("maxHitPoints")
     if type(current_hp) is int and type(maximum_hp) is int:
@@ -215,7 +223,7 @@ def effective_sheet(sheet):
 def storage_delta_from_effective(sheet, delta):
     """Translate T079 effective numeric values back to stored base values."""
     result = deepcopy(delta or {})
-    for path in ("armorClass", "speed", "hitPoints", "maxHitPoints"):
+    for path in ("armorClass", "hitPoints", "maxHitPoints"):
         if type(result.get(path)) in (int, float):
             result[path] = int(result[path]) - modifier_total(sheet, path)
     abilities = result.get("abilities")
