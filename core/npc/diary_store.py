@@ -26,6 +26,8 @@ from core.npc.diary_contracts import (
     NEW_OPERATIONS,
     SECTION_KEYS,
     UNVERIFIED_FIELDS,
+    _ENVELOPE_VALIDATOR,
+    _OPERATION_VALIDATORS,
     AcceptedOperations,
     AttemptFailure,
     BoundaryKind,
@@ -43,6 +45,7 @@ from core.npc.diary_contracts import (
     validate_stored_record,
     validate_slice_identity,
     validate_turn_identities,
+    validate_writer_request,
     validate_writer_response,
 )
 from utils.path_transaction_lock import path_transaction_lock
@@ -90,6 +93,12 @@ class DiaryReadReason(str, Enum):
     REPLAY_UNAVAILABLE = "replay_unavailable"
     INVALID_STAGED_RESULT = "invalid_staged_result"
     EPISODE_UNAVAILABLE = "episode_unavailable"
+    COVERAGE_UNAVAILABLE = "coverage_unavailable"
+
+
+class DiaryCoverageBasis(str, Enum):
+    EXISTING_DIARY = "existing_diary"
+    VERIFIED_EMPTY = "verified_empty"
 
 
 @dataclass(frozen=True)
@@ -278,6 +287,12 @@ class PendingReceiptResult:
 
 
 @dataclass(frozen=True)
+class PendingSqueezeAdmission:
+    write: DiaryWriteResult[str]
+    coverage_proven: bool
+
+
+@dataclass(frozen=True)
 class DiaryCommit:
     revision: int
     record_ids: tuple[str, ...]
@@ -340,6 +355,36 @@ def _new_receipt(boundary, source, owners, ordinal, squeeze):
         "squeezeTurnIds": list(squeeze.turn_ids) if squeeze else [],
         "stagedSource": None,
     }
+
+
+def _residual_cut(boundary, source, start, stop):
+    turns = source["acceptedTurns"]
+    if start == 0 and stop == len(turns):
+        return boundary, source
+    selected = turns[start:stop]
+    first = min(span["startByte"] for row in selected for span in row["spans"])
+    last = max(span["endByte"] for row in selected for span in row["spans"])
+    if any(span["startByte"] < last and first < span["endByte"]
+           for row in turns[:start] + turns[stop:] for span in row["spans"]):
+        raise DiaryContractError(DropReason.SHAPE)
+
+    def relative_span(span):
+        return {"startByte": span["startByte"] - first, "endByte": span["endByte"] - first}
+
+    accepted = []
+    for row in selected:
+        turn = {**row, "spans": [relative_span(span) for span in row["spans"]]}
+        if "observations" in turn:
+            turn["observations"] = [
+                {**obs, "literalSpan": relative_span(obs["literalSpan"])}
+                if "literalSpan" in obs else obs for obs in row["observations"]
+            ]
+        accepted.append(turn)
+    receipt_id = boundary["receiptId"]
+    run = {**boundary, "receiptId": f"diary-run:{len(receipt_id)}:{receipt_id}:{start}:{stop}",
+           "turnRange": [row["turnId"] for row in accepted]}
+    scene = source["sceneText"].encode("utf-8")[first:last].decode("utf-8")
+    return run, {**source, "sceneText": scene, "acceptedTurns": accepted}
 
 
 def _unique_object(pairs):
@@ -1149,10 +1194,11 @@ class DiaryStore:
         except RecursionError:
             return DiaryCoverageResult(DiaryReadStatus.INVALID, False, reason=DiaryReadReason.DOCUMENT_TOO_DEEP)
 
-    def _mutate(self, change, *, deadline, episode_versions=None, replay_update=None, owner=None):
+    def _mutate(self, change, *, deadline, episode_versions=None, replay_update=None, owner=None,
+                require_existing_diary=False):
         try:
             versions = {} if episode_versions is None else episode_versions
-            value = self._mutate_locked(change, versions, deadline, replay_update, owner)
+            value = self._mutate_locked(change, versions, deadline, replay_update, owner, require_existing_diary)
             return DiaryWriteResult(DiaryWriteStatus.OK, value)
         except DiaryDeadlineExpired:
             return DiaryWriteResult(DiaryWriteStatus.DEADLINE, reason=DiaryReadReason.DEADLINE)
@@ -1169,7 +1215,7 @@ class DiaryStore:
         except (ValueError, RecursionError, TypeError, KeyError, AttributeError, OverflowError):
             return DiaryWriteResult(DiaryWriteStatus.INVALID_INPUT)
 
-    def _mutate_locked(self, change, episode_versions, deadline, replay_update, owner):
+    def _mutate_locked(self, change, episode_versions, deadline, replay_update, owner, require_existing_diary):
         _remaining(deadline)
         if self._publication_epoch is None:
             raise DiaryStoreInputError("Diary publication requires a current host epoch")
@@ -1184,6 +1230,8 @@ class DiaryStore:
             self._check_publication_epoch()
             if loaded.status not in {DiaryReadStatus.OK, DiaryReadStatus.EMPTY}:
                 raise DiaryStoreDamaged(loaded.reason)
+            if require_existing_diary and loaded.status == DiaryReadStatus.EMPTY:
+                raise DiaryStoreDamaged(DiaryReadReason.COVERAGE_UNAVAILABLE)
             current = copy.deepcopy(loaded.document)
             reconciled = False
             if owner is not None:
@@ -2073,6 +2121,83 @@ class DiaryStore:
 
         return self._mutate(change, deadline=deadline, owner=claim_owner_id)
 
+    def put_pending_squeeze(
+        self, receipt: BoundaryReceipt, source: BoundarySource, *, squeeze: SavedRollingSqueeze,
+        coverage_basis: DiaryCoverageBasis, deadline: float, fresh_turns: FreshOwnerTurns | None = None,
+    ) -> PendingSqueezeAdmission:
+        """Admit every uncovered run through one private candidate publication."""
+        if not isinstance(coverage_basis, DiaryCoverageBasis) or not isinstance(squeeze, SavedRollingSqueeze):
+            return PendingSqueezeAdmission(
+                DiaryWriteResult(DiaryWriteStatus.INVALID_INPUT, reason=DiaryReadReason.COVERAGE_UNAVAILABLE),
+                False,
+            )
+        coverage_proven = False
+
+        def change(document):
+            nonlocal coverage_proven
+            boundary, frozen = copy.deepcopy((receipt, source))
+            validate_boundary_source(boundary, frozen)
+            self._check_squeeze(squeeze, boundary)
+            validate_slice_identity(SliceIdentity(squeeze.turn_ids, squeeze.source_revision), boundary["turnRange"])
+            if boundary["campaignId"] != self.campaign_id:
+                raise DiaryStoreConflict("Boundary belongs to another campaign")
+            if document["replayHold"]:
+                raise DiaryStoreDamaged(DiaryReadReason.COVERAGE_UNAVAILABLE)
+            if fresh_turns is not None and (
+                not isinstance(fresh_turns, FreshOwnerTurns) or not isinstance(fresh_turns.owner_ids, frozenset)
+                or fresh_turns.publication_epoch != squeeze.publication_epoch
+                or fresh_turns.turn_ids != squeeze.turn_ids
+            ):
+                raise DiaryStoreInputError("Fresh owner proof must match the saved squeeze", DropReason.RECEIPT)
+
+            receipts = document["receipts"]
+            positions = {turn: index for index, turn in enumerate(squeeze.turn_ids)}
+            existing = receipts.get(boundary["receiptId"])
+            if existing is not None and (
+                _legacy_abandoned_without_commits(existing) or _receipt_boundary(existing) != boundary
+            ):
+                raise DiaryStoreConflict("Receipt ID already denotes another boundary")
+            coordinate = ("kind", "module", "locationId", "boundaryTurnId", "sourceRevision")
+            covered = set()
+            for row in _matching_receipts(document):
+                _remaining(deadline)
+                if all(row[key] == boundary[key] for key in coordinate):
+                    if tuple(row["squeezeTurnIds"]) != squeeze.turn_ids:
+                        raise DiaryStoreDamaged(DiaryReadReason.COVERAGE_UNAVAILABLE)
+                    start = positions[row["turnRange"][0]]
+                    _, projected = _residual_cut(boundary, frozen, start, start + len(row["turnRange"]))
+                    if not _matches_source(row, projected):
+                        raise DiaryStoreConflict("Saved squeeze source differs from its accepted receipt")
+                covered.update(turn for turn in row["turnRange"] if turn in positions)
+
+            ordinal = max((row["ordinal"] for row in receipts.values()), default=0)
+            wake = None
+            runs = groupby(squeeze.turn_ids, key=lambda turn: turn not in covered)
+            for uncovered, turns in runs:
+                run = tuple(turns)
+                if not uncovered:
+                    continue
+                _remaining(deadline)
+                start = positions[run[0]]
+                run_boundary, run_source = _residual_cut(boundary, frozen, start, start + len(run))
+                validate_boundary_source(run_boundary, run_source)
+                wake = run_boundary["receiptId"]
+                if wake in receipts:
+                    raise DiaryStoreConflict("Residual receipt ID already exists")
+                identity = SliceIdentity(run, squeeze.source_revision)
+                fresh_run = replace(fresh_turns, turn_ids=run) if fresh_turns is not None else None
+                owners = self._eligible_owners(document, run_source, identity, fresh_run)
+                if not owners and _owner_ids(run_source):
+                    raise DiaryStoreDamaged(DiaryReadReason.COVERAGE_UNAVAILABLE)
+                ordinal += 1
+                receipts[wake] = _new_receipt(run_boundary, run_source, owners, ordinal, squeeze)
+            coverage_proven = True
+            return wake is not None, wake
+
+        result = self._mutate(change, deadline=deadline,
+                              require_existing_diary=coverage_basis == DiaryCoverageBasis.EXISTING_DIARY)
+        return PendingSqueezeAdmission(result, coverage_proven)
+
     def _eligible_owners(self, document, source, identity, fresh):
         owners = _owner_ids(source)
         fenced = set(owners) if document["fenceAll"] else set(document["fencedOwners"])
@@ -2194,6 +2319,48 @@ class DiaryStore:
     def _stored_index(diary):
         return {record_id: record for rows in diary["sections"].values()
                 for record_id, record in rows.items()}
+
+    def validate_claimed_writer_response(self, request, response, *, reading_mode, attempt, deadline):
+        """Normalize only the verified owner's audience entry on a fresh reply."""
+        _remaining(deadline)
+        validate_writer_request(request)
+        if not isinstance(attempt, DiaryAttemptToken) or self._publication_epoch is None:
+            raise DiaryStoreInputError("Expected the owner's current diary claim")
+        loaded = self._read_view(deadline, raw=True)
+        if loaded.status != DiaryReadStatus.OK:
+            raise DiaryStoreDamaged(loaded.reason)
+        if loaded.document["replayHold"]:
+            raise DiaryStoreUnavailable("Selected Save replay cannot be reconciled")
+        self._check_publication_epoch()
+        receipt = self._selected_receipt(loaded.document, attempt.receipt_id)
+        owner = attempt.owner_id
+        claim = self._attempt_for(receipt, owner, attempt)
+        diary = loaded.document["diaries"].get(owner, _empty_diary())
+        if (claim["phase"] != "claimed" or claim["workerEpoch"] != self._publication_epoch
+                or _oldest_pending(loaded.document, owner) is not receipt
+                or request["companion"]["identity"]["id"] != owner
+                or request["boundary"] != _receipt_boundary(receipt)
+                or request["baseDiaryRevision"] != diary["revision"]
+                or not _matches_source(receipt, {key: request[key] for key in receipt["source"]})):
+            raise DiaryStoreConflict("Reply does not match the current diary claim")
+        if _ENVELOPE_VALIDATOR.is_valid(response):
+            updates = response["diaryUpdates"]
+            if (updates["receiptId"], updates["ownerId"], updates["baseDiaryRevision"]) == (
+                attempt.receipt_id, owner, diary["revision"],
+            ):
+                response = copy.deepcopy(response)
+                sections = response["diaryUpdates"]["sectionUpdates"]
+                for section, validator in _OPERATION_VALIDATORS.items():
+                    proposals = sections.get(section.value)
+                    if isinstance(proposals, list):
+                        for proposal in proposals:
+                            if validator.is_valid(proposal) and owner not in proposal["visibility"]["knownByIds"]:
+                                proposal["visibility"]["knownByIds"].append(owner)
+        _remaining(deadline)
+        return validate_writer_response(
+            request, response, reading_mode=reading_mode, attempt=attempt,
+            existing_records=self._stored_index(diary), publication_epoch=self._publication_epoch,
+        )
 
     @staticmethod
     def _staged_request(receipt, owner, stored):
