@@ -8477,11 +8477,13 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             if result.get("success"):
                 info(f"SUCCESS: {result.get('message')}", category="character_updates")
                 conversation_history.append({"role": "user", "content": outcome["line"]})
-                if outcome["receipt"]:
-                    # #840: the engine rolled the hit dice; the player sees the roll.
+                if outcome["summary"] or outcome["receipt"]:
                     from core.managers.checks_runtime import _show_check_receipt
 
-                    _show_check_receipt(outcome["receipt"])
+                    if outcome["summary"]:
+                        _show_check_receipt(outcome["summary"])
+                    if outcome["receipt"]:
+                        _show_check_receipt(outcome["receipt"])
                 if result.get("effects_note"):
                     # process_effect_lifecycle returns a complete message
                     # ({"role": "system", "content": ...}); append it as is.

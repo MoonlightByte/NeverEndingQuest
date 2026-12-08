@@ -455,6 +455,8 @@ def _apply_held_rest(entry: Dict[str, Any], faces: List[Any], conversation_histo
     checks_state.add_result(line)
     if result.get("effects_note") and isinstance(conversation_history, list):
         conversation_history.append(result["effects_note"])
+    if outcome["summary"]:
+        _show_check_receipt(outcome["summary"])
     if outcome["receipt"]:
         _show_check_receipt(outcome["receipt"])
 
