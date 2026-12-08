@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - A companion's memory from another adventure no longer counts as a memory of the current place when both places have the same location id (#2304).
+- Keep Start ready if the background welcome retries after play is available (#1833).
+- When a character sheet checker prompt file is missing, the checker now reads an exact copy of that file instead of older built-in text (#361).
+- The game records failed character backups during combat in its diagnostic log (#2277).
+- The Companion voices switch explains when to turn voices off for local models (#2294).
 - A storage container created with an empty name now gets the usual default name on every creation path (#373).
 - Headless starts require all six ability scores to be whole numbers from 3 to 20 (#2108).
 - Companion voices can be turned off from the top bar, which sends fewer requests each turn (#2294).

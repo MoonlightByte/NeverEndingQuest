@@ -99,6 +99,7 @@
 
 import json
 import copy
+import errno
 import shutil
 import os
 import threading
@@ -1044,21 +1045,40 @@ def purge_invalid_fields(data, schema, character_name=""):
     
     return cleaned_data, removed_fields
 
-def create_character_backup(character_path, backup_reason="update"):
+def _record_character_backup_failure(sheet, path_class, failure_kind):
+    try:
+        from core.npc.relationship_store import record_store_health
+        from core.nql.genesis import character_id
+
+        record_store_health("character_backup_failed", warning_fields={
+            "character_id": character_id(sheet),
+            "path_class": path_class,
+            "failure_kind": failure_kind,
+        })
+    except Exception:
+        # Diagnostics must allow the update to proceed even if their sink fails.
+        pass
+
+
+def create_character_backup(character_path, backup_reason="update", *, diagnostic_sheet=None):
     """
     Create a timestamped backup of a character file before making changes
     
     Args:
         character_path (str): Path to the character file
         backup_reason (str): Reason for backup (for naming)
+        diagnostic_sheet (dict, optional): Sheet whose engine ID to record on failure
     
     Returns:
         str: Path to the backup file, or None if backup failed
     """
     if not os.path.exists(character_path):
         error(f"FAILURE: Cannot backup: Character file does not exist: {character_path}", category="file_operations")
+        if diagnostic_sheet is not None:
+            _record_character_backup_failure(diagnostic_sheet, "character_sheet", "source_unavailable")
         return None
     
+    path_class = "dated_backup"
     try:
         # Generate timestamp for unique backup naming
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1074,6 +1094,7 @@ def create_character_backup(character_path, backup_reason="update"):
         debug(f"FILE_OP: Created backup: {backup_filename}", category="file_operations")
         
         # Also create a "latest" backup that's easier to find
+        path_class = "latest_backup"
         latest_backup_path = character_path + ".backup_latest"
         shutil.copy2(character_path, latest_backup_path)
         
@@ -1081,6 +1102,18 @@ def create_character_backup(character_path, backup_reason="update"):
         
     except Exception as e:
         error(f"FAILURE: Failed to create backup", exception=e, category="file_operations")
+        if diagnostic_sheet is not None:
+            if isinstance(e, (
+                IsADirectoryError, NotADirectoryError, shutil.SameFileError, shutil.SpecialFileError,
+            )) or (isinstance(e, OSError) and e.errno == errno.ELOOP):
+                failure_kind = "unsafe_path"
+            elif isinstance(e, FileNotFoundError):
+                failure_kind = "missing_path"
+            elif isinstance(e, OSError):
+                failure_kind = "io_error"
+            else:
+                failure_kind = "unexpected_error"
+            _record_character_backup_failure(diagnostic_sheet, path_class, failure_kind)
         return None
 
 
@@ -2375,6 +2408,7 @@ def update_character_info(
     affects=None,
     casting_resource=None,
     post_combat=None,
+    report_backup_failure=False,
 ):
     """Run one complete character update transaction under a per-file lock."""
     lock = _get_character_update_lock(character_name, character_role)
@@ -2408,6 +2442,7 @@ def update_character_info(
                     affects=affects,
                     casting_resource=casting_resource,
                     post_combat=post_combat,
+                    report_backup_failure=report_backup_failure,
                 )
             return _update_character_info_unlocked(
                 character_name,
@@ -2420,6 +2455,7 @@ def update_character_info(
                 affects=affects,
                 casting_resource=casting_resource,
                 post_combat=post_combat,
+                report_backup_failure=report_backup_failure,
             )
 
 
@@ -2439,6 +2475,7 @@ def _update_character_info_unlocked(
     reserved_ids=None,
     post_combat=None,
     opening_hold=None,
+    report_backup_failure=False,
 ):
     """
     Unified function to update character information for both players and NPCs
@@ -2542,7 +2579,10 @@ def _update_character_info_unlocked(
 
     # Create file backup before any changes
     if not prepare_only:
-        backup_path = create_character_backup(character_path, "update")
+        if report_backup_failure:
+            backup_path = create_character_backup(character_path, "update", diagnostic_sheet=character_data)
+        else:
+            backup_path = create_character_backup(character_path, "update")
         if backup_path is None:
             warning("FILE_OP: Could not create backup, but proceeding with update", category="file_operations")
         else:

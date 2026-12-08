@@ -157,18 +157,24 @@ export function HeaderBar() {
           Reset
         </button>
         {isLocalEdition && companionVoicesEnabled !== null && (
-          <label className="flex items-center gap-2 whitespace-nowrap font-chrome text-xs text-secondary">
-            Companion voices
-            <select
-              className="rounded border border-card bg-panel px-1 py-1 text-primary"
-              disabled={!connected}
-              value={companionVoicesEnabled ? 'on' : 'off'}
-              onChange={(event) => emitC('set_companion_voices', { enabled: event.currentTarget.value === 'on' })}
-            >
-              <option value="on">On</option>
-              <option value="off">Off</option>
-            </select>
-          </label>
+          <div className="w-64 min-w-0 max-w-full font-chrome text-xs text-secondary max-[761px]:col-span-2">
+            <label className="flex items-center gap-2 whitespace-nowrap">
+              Companion voices
+              <select
+                aria-describedby="companion-voices-note"
+                className="rounded border border-card bg-panel px-1 py-1 text-primary"
+                disabled={!connected}
+                value={companionVoicesEnabled ? 'on' : 'off'}
+                onChange={(event) => emitC('set_companion_voices', { enabled: event.currentTarget.value === 'on' })}
+              >
+                <option value="on">On</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+            <p id="companion-voices-note" className="mt-0.5 whitespace-normal leading-tight">
+              Off is recommended for local models. It sends fewer requests each turn.
+            </p>
+          </div>
         )}
         {isLocalEdition && <SettingsMenu />}
         {isLocalEdition && <button type="button" className={`${buttonClass} neq-toolkit-button`} onClick={handleToolkit} title="Open Module Toolkit">

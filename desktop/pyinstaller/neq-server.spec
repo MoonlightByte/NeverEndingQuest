@@ -51,7 +51,8 @@ datas = []
 # Package metadata read at runtime (verified on Windows, w2 probe B).
 for dist_name in ("flask-socketio", "python-socketio", "python-engineio", "pillow", "openai"):
     datas += copy_metadata(dist_name)
-for folder in ("prompts", "data", "schemas", "modules", "graphic_packs", "web/templates", "web/static"):
+for folder in ("prompts", "core/validation/prompt_copies", "data", "schemas", "modules", "graphic_packs",
+               "web/templates", "web/static"):
     datas += tracked(folder)
 datas += built("web/frontend/dist")
 for name in ("config_template.py", "VERSION", "LICENSE", "LICENSE-APACHE", "LICENSE-SRD", "LICENSING.md"):

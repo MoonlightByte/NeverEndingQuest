@@ -119,6 +119,13 @@ class CleanConsoleFormatter(logging.Formatter):
         
         return text
 
+class _GameLogFileHandler(RotatingFileHandler):
+    def handleError(self, record):
+        # Rotating handlers report emit failures to stderr themselves.
+        if not getattr(record, "file_only_warning", False):
+            super().handleError(record)
+
+
 class GameLogger:
     """Main logger class for the game"""
     
@@ -174,7 +181,7 @@ class GameLogger:
             os.makedirs(log_dir, exist_ok=True)
         
         # Error file handler
-        error_handler = RotatingFileHandler(
+        error_handler = _GameLogFileHandler(
             ERROR_LOG_FILE,
             maxBytes=MAX_LOG_SIZE_MB * 1024 * 1024,
             backupCount=3
@@ -188,7 +195,7 @@ class GameLogger:
         self.logger.addHandler(error_handler)
         
         # Debug file handler (everything)
-        debug_handler = RotatingFileHandler(
+        debug_handler = _GameLogFileHandler(
             DEBUG_LOG_FILE,
             maxBytes=MAX_LOG_SIZE_MB * 1024 * 1024,
             backupCount=3
@@ -227,17 +234,24 @@ class GameLogger:
             record.category = category
         self.logger.handle(record)
     
-    def file_only(self, message, category=None):
-        """Log an info message to the log files only, never the console (#1241): in web mode the
-        console is the player's narration stream, so model or engine prose must not reach it."""
+    def file_only(self, message, category=None, *, warning=False):
+        """Log to disk only (#1241). Warnings stay silent if a sink fails."""
+        level = logging.WARNING if warning else logging.INFO
         record = self.logger.makeRecord(
-            self.logger.name, logging.INFO, "", 0, self._format_message(message), [], None
+            self.logger.name, level, "", 0, self._format_message(message), [], None
         )
         if category:
             record.category = category
+        if warning:
+            record.file_only_warning = True
+        sink_type = _GameLogFileHandler if warning else RotatingFileHandler
         for handler in self.logger.handlers:
-            if isinstance(handler, RotatingFileHandler):
-                handler.handle(record)
+            if isinstance(handler, sink_type):
+                try:
+                    handler.handle(record)
+                except Exception:
+                    if not warning:
+                        raise
 
     def warning(self, message, category=None):
         """Log warning message"""
@@ -294,8 +308,11 @@ def debug(message, category=None):
 def info(message, category=None):
     game_logger.info(message, category)
 
-def file_only(message, category=None):
-    game_logger.file_only(message, category)
+def file_only(message, category=None, *, warning=False):
+    if warning:
+        game_logger.file_only(message, category, warning=True)
+    else:
+        game_logger.file_only(message, category)
 
 def warning(message, category=None):
     game_logger.warning(message, category)

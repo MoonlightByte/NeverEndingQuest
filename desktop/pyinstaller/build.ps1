@@ -9,7 +9,7 @@
   From a clean checkout, in Windows PowerShell 5.1 or PowerShell 7:
     powershell -ExecutionPolicy Bypass -File desktop\pyinstaller\build.ps1 -Python C:\Path\To\Python312\python.exe
 
-  Steps: engine pair check; a fresh venv from the hash-locked
+  Steps: engine pair check; prompt copy check; a fresh venv from the hash-locked
   requirements-build.txt (pip --require-hashes); React player check (built if
   stale, which needs Node.js); tiktoken cl100k_base fetched and hash-checked;
   PyInstaller with neq-server.spec; the engine copies in the output checked
@@ -47,6 +47,15 @@ $fireVer = (Get-Content "bin\FIRELIGHT_ENGINE_VERSION.txt" -Raw).Trim()
 $nqlVer = (Get-Content "bin\NQL_ENGINE_VERSION.txt" -Raw).Trim()
 if (-not $fireVer -or -not $nqlVer) { Fail "an engine version file is empty" }
 Step "  engine $fireVer ($nqlVer), sha256 $engineHash"
+
+# 1b. The character sheet checker's prompt copies are byte-identical to the prompt files (#361).
+Step "Prompt copy check"
+$promptCopies = @("character_validator_ac.txt", "character_validator_inventory.txt")
+foreach ($name in $promptCopies) {
+    $copy = "core\validation\prompt_copies\$name"
+    if (-not (Test-Path -LiteralPath $copy)) { Fail "missing $copy" }
+    if ((Sha256 $copy) -ne (Sha256 "prompts\$name")) { Fail "$copy differs from prompts\$name" }
+}
 
 # 2. Python 3.12, 64-bit.
 $check = & $Python -c "import struct, sys; print(sys.version_info[:2] == (3, 12) and struct.calcsize('P') == 8)"
@@ -97,6 +106,12 @@ foreach ($name in @("firelight-apply.exe", "nql-apply.exe")) {
     $packaged = Join-Path $Internal "bin\$name"
     if (-not (Test-Path -LiteralPath $packaged)) { Fail "missing $packaged" }
     if ((Sha256 $packaged) -ne $engineHash) { Fail "$packaged differs from bin\$name" }
+}
+Step "Packaged prompt copy check"
+foreach ($name in $promptCopies) {
+    $packaged = Join-Path $Internal "core\validation\prompt_copies\$name"
+    if (-not (Test-Path -LiteralPath $packaged)) { Fail "missing $packaged" }
+    if ((Sha256 $packaged) -ne (Sha256 "prompts\$name")) { Fail "$packaged differs from prompts\$name" }
 }
 
 if ($SkipSmoke) { Step "Done (smoke test skipped): $Out"; exit 0 }
