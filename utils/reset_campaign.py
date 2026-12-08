@@ -15,6 +15,7 @@ Use this to test character creation, party tracker generation,
 and the complete fresh campaign startup process.
 """
 
+import errno
 import os
 import json
 import shutil
@@ -550,7 +551,7 @@ def clear_all_files():
         os.makedirs("modules/campaign_summaries")
         print("  [OK] Cleared campaign_summaries")
 
-def perform_reset_logic(only_if=None):
+def perform_reset_logic(only_if=None, *, before_mutation=None):
     """Run the full reset under the shared campaign lifecycle boundary.
 
     ``only_if`` is checked again inside the lock; False returns None, unchanged.
@@ -562,30 +563,40 @@ def perform_reset_logic(only_if=None):
     from core.managers.check_damage import finish_interrupted_checks
     from core.nql.event_xp import discard_locked
 
+    from utils.capture.live_provider_call import (
+        bump_game_epoch, reap_episode_captures, rolling_capture_io_lock,
+    )
+
     invocation_barrier = begin_invocation_supersession("reset")
     try:
-        with _reset_reconciled_boundary():
-            if only_if is not None and not only_if():
-                return None
-            discard_locked()
-            finish_interrupted_checks(lifecycle_locked=True)
-            # #2018: a Reset moves the game epoch, so a running in-game build
-            # stops. A launch refresh of shipped modules runs here too.
-            from utils.capture.live_provider_call import bump_game_epoch
+        if only_if is not None and not only_if():
+            return None
+        # Fence in-process work before draining it, outside all campaign locks.
+        bump_game_epoch("reset")
+        deadline = time.monotonic() + 0.5
+        if reap_episode_captures(timeout_seconds=0.5) is False:
+            raise TimeoutError(errno.EBUSY, os.strerror(errno.EBUSY))
+        with rolling_capture_io_lock(timeout_seconds=max(0.0, deadline - time.monotonic())) as acquired:
+            if not acquired:
+                raise TimeoutError(errno.EBUSY, os.strerror(errno.EBUSY))
+            if before_mutation is not None:
+                before_mutation()
+            with _reset_reconciled_boundary():
+                if only_if is not None and not only_if():
+                    return None
+                discard_locked()
+                finish_interrupted_checks(lifecycle_locked=True)
+                from utils.build_record import remove_record_for_lifecycle
 
-            bump_game_epoch("reset")
-            # #2052 J3c: a reset world has no build to carry on.
-            from utils.build_record import remove_record_for_lifecycle
-
-            remove_record_for_lifecycle("reset")
-            return _perform_reset_logic_locked()
+                remove_record_for_lifecycle("reset")
+                return _perform_reset_logic_locked()
     finally:
-        # The reset roster numbers its own [slot] rows; the old turn's pair
-        # is never answered again.
-        from core.ai.action_handler import TurnRoster
+        try:
+            from core.ai.action_handler import TurnRoster
 
-        TurnRoster.clear()
-        end_invocation_supersession(invocation_barrier)
+            TurnRoster.clear()
+        finally:
+            end_invocation_supersession(invocation_barrier)
 
 
 def _perform_reset_logic_locked():
@@ -596,9 +607,11 @@ def _perform_reset_logic_locked():
     # P2b: reset no longer invalidates module-publication receipts (that
     # subsystem is gone). Once the backup is durable, bump the campaign
     # lifecycle epoch to retire stale workers before the first live mutation.
+    from core.ai.rolling_turn_ids import SIDECAR_PATH, discard
     from core.managers.campaign_manager import _bump_campaign_lifecycle_epoch
 
     _bump_campaign_lifecycle_epoch("modules/campaign.json")
+    discard(SIDECAR_PATH)
     
     # #1810: replacing shipped files is marked first and cleared last, so a stop
     # anywhere between makes the next launch run this Reset again. That holds

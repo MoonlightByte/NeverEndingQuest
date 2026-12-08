@@ -611,6 +611,7 @@ class HeadlessSession:
     def request_quit(self, kind="quit", operation_id=None):
         from utils.capture.live_provider_call import (
             get_active_welcome_scope,
+            reap_episode_captures,
             request_build_stop,
             request_lifecycle_turn_supersession,
         )
@@ -668,6 +669,8 @@ class HeadlessSession:
         self._quit_kind = kind
         self._quitting = True
         self.prompt_pending.clear()
+        if kind != "reset":
+            reap_episode_captures(stop=True)
         if turn_scopes:
             self._wait_for_scope_quiescence(turn_scopes, operation_name)
         if kind == "quit":
@@ -826,15 +829,17 @@ class HeadlessSession:
                 # The synchronous combat loop can retain module/campaign
                 # authority while it waits at a player prompt.  End and join
                 # that exact engine before Reset attempts to acquire the same
-                # authority; no filesystem lock is held during this wait.
-                self.request_quit("reset", str(command_id))
-                if self._engine_thread is not None:
-                    self._engine_thread.join()
+                # authority; the shared Reset holds only the rolling fence here.
+                def stop_engine():
+                    self.request_quit("reset", str(command_id))
+                    if self._engine_thread is not None:
+                        self._engine_thread.join()
+
                 from utils.reset_campaign import perform_reset_logic
                 from updates.save_game_manager import SaveGameManager
 
                 self._restore_manager = self._restore_manager or SaveGameManager()
-                backup_dir = perform_reset_logic()
+                backup_dir = perform_reset_logic(before_mutation=stop_engine)
                 self._recovery_required = False
                 result(
                     True,
@@ -847,6 +852,7 @@ class HeadlessSession:
                 self.emit_exit("restart", "campaign reset; relaunch the session")
             except Exception as exc:
                 self._recovery_required = True
+                self._on_status("", False)
                 result(False, error="%s: %s" % (type(exc).__name__, exc))
                 release_lifecycle_owner(str(command_id))
             return

@@ -441,11 +441,17 @@ class LiveTurnScope:
             self.advisory_scopes.extend(advisory_scopes)
             return True
 
-    def seal_advisory_scopes(self):
+    def seal_advisory_scopes(self, *, completed_turn=False):
         with self.lock:
             scopes = tuple(self.advisory_scopes)
-        for advisory_scope in scopes:
-            advisory_scope.seal()
+            for child in scopes:
+                if (completed_turn and self.supersession is None
+                        and child.capture_epoch is not None and child.source_saved
+                        and not child.sealed.is_set()):
+                    child.capture_completed = True
+                    child.capture_ready.set()
+                else:
+                    child.seal()
         return scopes
 
 
@@ -460,6 +466,13 @@ class AdvisoryProviderScope:
     sealed: threading.Event = field(default_factory=threading.Event)
     quiescent: threading.Event = field(default_factory=threading.Event)
     lock: threading.RLock = field(default_factory=threading.RLock)
+    capture_epoch: int | None = None
+    capture_deadline: float | None = None
+    source_saved: bool = True
+    capture_ready: threading.Event = field(default_factory=threading.Event)
+    capture_status: str | None = None
+    capture_campaign_epoch: str | None = None
+    capture_completed: bool = False
 
     @property
     def operation_id(self):
@@ -477,10 +490,23 @@ class AdvisoryProviderScope:
         return self.parent.claim_provider_generation_detail(reserve)
 
     def is_superseded(self):
-        return self.sealed.is_set() or self.parent.is_superseded()
+        return (
+            self.sealed.is_set() or self.parent.is_superseded()
+            or (self.capture_epoch is not None and self.capture_epoch != game_epoch())
+            or self.capture_expired()
+        )
+
+    def capture_expired(self):
+        return self.capture_deadline is not None and time.monotonic() >= self.capture_deadline
+
+    def mark_capture_source_saved(self):
+        with self.parent.lock:
+            if not self.sealed.is_set():
+                self.source_saved = True
 
     def seal(self):
         self.sealed.set()
+        self.capture_ready.set()
 
     def finish(self):
         self.quiescent.set()
@@ -598,7 +624,10 @@ def open_advisory_scope(parent, beat_id):
     return scopes[0] if scopes else None
 
 
-def open_advisory_scopes(parent, beat_id, count, *, completion_required=False):
+def open_advisory_scopes(
+    parent, beat_id, count, *, completion_required=False, capture_deadline=None,
+    source_saved=True,
+):
     """Atomically register the complete intended advisory child set."""
     if parent is None or count <= 0:
         return ()
@@ -608,11 +637,15 @@ def open_advisory_scopes(parent, beat_id, count, *, completion_required=False):
         and parent is not _executing_control_scope.get()
     ):
         return ()
+    capture_epoch = game_epoch() if capture_deadline is not None else None
     scopes = tuple(
         AdvisoryProviderScope(
             parent=parent,
             beat_id=str(beat_id),
             completion_required=bool(completion_required),
+            capture_epoch=capture_epoch,
+            capture_deadline=capture_deadline,
+            source_saved=source_saved,
         )
         for _index in range(count)
     )
@@ -1169,7 +1202,25 @@ def live_provider_policy(task_id):
     return False
 
 
-def close_live_turn_scope(scope):
+def rolling_capture_io_lock(*, timeout_seconds=0):
+    """Cross-process exclusion with Reset, outside the memory tree it removes."""
+    from utils.path_transaction_lock import path_transaction_lock
+
+    return path_transaction_lock(
+        "data/.runtime_locks/rolling-capture", timeout_seconds=timeout_seconds,
+    )
+
+
+def reap_episode_captures(*, stop=False, timeout_seconds=None):
+    """Drain capture workers only. Ordinary advisory scopes keep their own waits."""
+    reap = getattr(sys.modules.get("core.npc.episode_capture"), "reap_capture_workers", None)
+    if reap is not None:
+        if timeout_seconds is None:
+            return reap(before_epoch=None if stop else game_epoch())
+        return reap(before_epoch=None if stop else game_epoch(), timeout_seconds=timeout_seconds)
+
+
+def close_live_turn_scope(scope, *, completed_turn=False):
     """Close only the exact active scope supplied by its game thread."""
     global _active_scope
     with _scope_guard:
@@ -1177,7 +1228,10 @@ def close_live_turn_scope(scope):
             return
         with scope.lock:
             scope.controls_open = False
-        advisory_scopes = scope.seal_advisory_scopes()
+        children = scope.seal_advisory_scopes(completed_turn=completed_turn)
+        # Captures keep their original parent for authority and spend, but their
+        # executor owns their drain. Ordinary advisory work follows main's close.
+        advisory_scopes = tuple(child for child in children if child.capture_epoch is None)
         if all(item is not scope for item in _closing_scopes):
             _closing_scopes.append(scope)
         _active_scope = None
@@ -1487,10 +1541,10 @@ def drain_live_saves(scope, *, seal=False):
         drained = True
 
 
-def finish_live_turn_scope(scope):
+def finish_live_turn_scope(scope, *, completed_turn=True):
     """Drain accepted saves and publish game-thread quiescence."""
     if scope.is_superseded():
-        scopes = scope.seal_advisory_scopes()
+        scopes = tuple(child for child in scope.seal_advisory_scopes() if child.capture_epoch is None)
         started = time.monotonic()
         while not all(item.quiescent.wait(0.1) for item in scopes):
             _safe_emit(
@@ -1499,7 +1553,7 @@ def finish_live_turn_scope(scope):
                 % max(1, int(time.monotonic() - started)),
             )
     drain_live_saves(scope, seal=True)
-    close_live_turn_scope(scope)
+    close_live_turn_scope(scope, completed_turn=completed_turn)
 
 
 def service_live_input_boundary():
@@ -1655,7 +1709,7 @@ def _error_disposition(exc, original, status, error_code=None):
 
 
 def _primitive_error(exc, request_kwargs):
-    from utils.provider_errors import hosted_gateway_error
+    from utils.provider_errors import gateway_request_too_large, hosted_gateway_error
 
     original = getattr(exc, "original_error", None)
     status = _http_status_of(original)
@@ -1699,6 +1753,7 @@ def _primitive_error(exc, request_kwargs):
         "error_code": error_code,
         "error_type": fields.get("type"),
         "hosted_gateway_response": hosted_gateway_error(exc),
+        "hosted_gateway_request_too_large": gateway_request_too_large(exc),
         "error_fields": fields,
         "disposition": disposition,
         "provider": str(getattr(exc, "provider", "") or request_kwargs.get("_request_provider", "")),
@@ -1995,6 +2050,20 @@ def _terminate_process(process, reader=None, *, bounded=False):
         _close_process_streams(process)
 
 
+def _reap_stalled_capture_transport(process, reader, writer):
+    """Own a capture transport after its foreground teardown budget expires."""
+    while process.poll() is None:
+        try:
+            process.kill()
+            process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            time.sleep(0.05)
+    reader.join()
+    writer.join()
+
+
 def _feed_request(request_stdin, request_payload):
     """Deliver one generation's request on its own pipe, then close it.
 
@@ -2089,7 +2158,10 @@ def _interruptible_wait(seconds, scope, message, emit=None, authority_check=None
             return
         rendered = message() if callable(message) else message
         _safe_emit(emit, rendered)
-        time.sleep(min(_HEARTBEAT_SECONDS, remaining))
+        if isinstance(scope, AdvisoryProviderScope) and scope.capture_epoch is not None:
+            scope.sealed.wait(min(0.05, remaining))
+        else:
+            time.sleep(min(_HEARTBEAT_SECONDS, remaining))
 
 
 def _wait_for_live_authority(scope, authority_check=None):
@@ -2219,7 +2291,10 @@ def _spend_usage(usage):
     return usage
 
 
-def _record_unused_generation(output, phase_state, frozen_kwargs, operation_id, generation, build=False):
+def _record_unused_generation(
+    output, phase_state, frozen_kwargs, operation_id, generation, build=False,
+    current_turn_only=False,
+):
     """Count a generation whose result is not used (#1435): superseded, or
     dropped on an unreadable authority. A completed answer is a call; one
     stopped in a billed phase (#1342) is possibly billed. Never raises."""
@@ -2246,6 +2321,7 @@ def _record_unused_generation(output, phase_state, frozen_kwargs, operation_id, 
                 provider=_spend_provider(frozen_kwargs.get("_request_provider")),
                 turn_key=operation_id,
                 build=build,
+                current_turn_only=current_turn_only,
             )
             return
         probe = {
@@ -2255,7 +2331,7 @@ def _record_unused_generation(output, phase_state, frozen_kwargs, operation_id, 
             "error_code": envelope.get("error_code"),
         }
         if _is_billed_failure(probe):
-            record_possibly_billed(turn_key=operation_id, build=build)
+            record_possibly_billed(turn_key=operation_id, build=build, current_turn_only=current_turn_only)
     except Exception:
         pass
 
@@ -2484,7 +2560,9 @@ def _call_live_provider(
         isinstance(scope, AdvisoryProviderScope)
         and scope.completion_required
     )
-    if completion_required and task_id == "T105":
+    background_capture = completion_required and scope.capture_epoch is not None
+    bounded_cleanup = creator_check or background_capture
+    if background_capture or (completion_required and task_id == "T105"):
         # The request-local batch owns player-facing progress. Per-child transport
         # details remain developer-only so parallel workers cannot race narration.
         emit = lambda _message: None
@@ -2599,7 +2677,7 @@ def _call_live_provider(
     # #221: the player was told a provider failure is being retried; the
     # attempt that answers says so once.
     failure_announced = False
-    player_turn = scope is not None and scope is get_live_turn_scope()
+    player_turn = not background_capture and scope is not None and scope is get_live_turn_scope()
 
     from utils.provider_errors import status_provider_name
 
@@ -3022,7 +3100,10 @@ def _call_live_provider(
                     backstop_exhausted = True
                     break
                 remaining = creator_deadline - time.monotonic() if creator_check else 0.25
-                time.sleep(max(0, min(0.25, remaining)))
+                if background_capture:
+                    scope.sealed.wait(max(0, min(0.025, remaining)))
+                else:
+                    time.sleep(max(0, min(0.25, remaining)))
                 if time.monotonic() >= next_heartbeat and not creator_check:
                     emit_status(
                         wizard_heartbeat() if wizard_task else (
@@ -3033,15 +3114,20 @@ def _call_live_provider(
         finally:
             if process.poll() is None:
                 terminated_output = (_terminate_process(process, reader, bounded=True)
-                                     if creator_check else _terminate_process(process, reader))
+                                     if bounded_cleanup else _terminate_process(process, reader))
                 if output is None:
                     output = terminated_output
             else:
-                reader.join(timeout=0.5 if creator_check else None)
+                reader.join(timeout=0.5 if bounded_cleanup else None)
                 if output is None:
                     output = reader.output
                 _close_process_streams(process)
-            writer.join(timeout=0.5 if creator_check else None)
+            writer.join(timeout=0.5 if bounded_cleanup else None)
+            if background_capture and (process.poll() is None or reader.is_alive() or writer.is_alive()):
+                threading.Thread(
+                    target=_reap_stalled_capture_transport, args=(process, reader, writer),
+                    name="rolling-provider-reap", daemon=True,
+                ).start()
             end_build_attempt(shown.pop("build_attempt", None))
         phase_state = reader.snapshot()
         if superseded_error is None:
@@ -3054,17 +3140,20 @@ def _call_live_provider(
         if superseded_error is not None:
             # #1435: an answer that finished, or was stopped part-way, still costs.
             _record_unused_generation(
-                output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build
+                output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build,
+                current_turn_only=background_capture,
             )
             raise superseded_error
         if creator_check and time.monotonic() >= creator_deadline:
             _record_unused_generation(
-                output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build
+                output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build,
+                current_turn_only=background_capture,
             )
             check_creator_time()
         if output and authority_unavailable:
             _record_unused_generation(
-                output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build
+                output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build,
+                current_turn_only=background_capture,
             )
             spend_recorded = True
         if output and not authority_unavailable:
@@ -3151,6 +3240,7 @@ def _call_live_provider(
                 provider=_spend_provider(frozen_kwargs.get("_request_provider")),
                 turn_key=operation_id,
                 build=spend_build,
+                current_turn_only=background_capture,
             )
             try:
                 _check_live_authority(scope, authority_check)
@@ -3187,7 +3277,8 @@ def _call_live_provider(
         if creator_check:
             if not spend_recorded:
                 _record_unused_generation(
-                    output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build
+                    output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build,
+                    current_turn_only=background_capture,
                 )
             raise LiveProviderUnavailable(task_id, envelope)
         failure_count += 1
@@ -3211,7 +3302,7 @@ def _call_live_provider(
             if not spend_recorded:
                 from utils.session_spend import record_possibly_billed
 
-                record_possibly_billed(turn_key=operation_id, build=spend_build)
+                record_possibly_billed(turn_key=operation_id, build=spend_build, current_turn_only=background_capture)
                 spend_recorded = True
             if (
                 quiet_envelope is None
@@ -3300,7 +3391,7 @@ def _call_live_provider(
                 from utils.session_spend import record_possibly_billed
 
                 if not spend_recorded:
-                    record_possibly_billed(turn_key=operation_id, build=spend_build)
+                    record_possibly_billed(turn_key=operation_id, build=spend_build, current_turn_only=background_capture)
                 exhausted = silent_reissues > _LOCAL_SILENT_REISSUE_LIMIT
             elif _is_billed_failure(envelope) or stalled:
                 billed_reissues += 1
@@ -3311,7 +3402,7 @@ def _call_live_provider(
                     phase_state.get("endpoint") not in _ACK_ENDPOINTS
                 )
                 if possibly_billed and not spend_recorded:  # already counted as an unused generation
-                    record_possibly_billed(turn_key=operation_id, build=spend_build)
+                    record_possibly_billed(turn_key=operation_id, build=spend_build, current_turn_only=background_capture)
                 exhausted = billed_reissues > _BILLED_REISSUE_LIMIT
             else:
                 free_reissues += 1
@@ -3442,6 +3533,9 @@ _call_live_provider_unmetered = _call_live_provider
 
 @_functools.wraps(_call_live_provider_unmetered)
 def _call_live_provider(*args, **kwargs):
+    scope = kwargs.get("scope")
+    if isinstance(scope, AdvisoryProviderScope) and scope.capture_epoch is not None:
+        return _call_live_provider_unmetered(*args, **kwargs)
     from utils import activity
     with activity.model_send():
         return _call_live_provider_unmetered(*args, **kwargs)

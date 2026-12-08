@@ -787,6 +787,7 @@ def stage_cross_module_root_checkpoint(
     check_damage_receipts=(),
 ):
     """Stage canonical updatePartyTracker -> updateTime module travel."""
+    from core.ai.rolling_turn_ids import checkpoint_turn_ids
     from core.managers.campaign_manager import _party_module_transition_lock
 
     if not isinstance(action, dict) or action.get("action") != "updatePartyTracker":
@@ -860,6 +861,7 @@ def stage_cross_module_root_checkpoint(
         "target_projection": target_projection,
         "parameters": parameters,
         "transition_history": json.loads(json.dumps(conversation_history)),
+        "transition_turn_ids": checkpoint_turn_ids(conversation_history),
     }
     checkpoint["location_reconciliation"]["status"] = "not_applicable"
     checkpoint["departure_summary"]["status"] = "not_applicable"
@@ -5870,6 +5872,69 @@ def _pay_encounter(payments, party_tracker_data, location_data, conversation_his
     return None
 
 
+_COMPANION_SLOT_RULE = "A party companion never fills a monster slot."
+
+
+def _generic_combat_start_failure(reason, payments):
+    if payments is None:
+        return (
+            "Combat Error: the encounter you requested could not be set up "
+            "(%s), so no fight has started and nothing changed. Answer the "
+            "player's last action again without this fight; request it again "
+            "only if it still fits." % COMBAT_START_REASONS[reason]
+        )
+    else:
+        # #1731: say exactly what this reply spent and what it did not.
+        return (
+            "Combat Error: the encounter you requested could not be set up "
+            "(%s), so no fight has started. %s Answer the player's last action "
+            "again without this fight; request it again only if it still fits."
+            % (COMBAT_START_REASONS[reason], _encounter_payment_lines(payments))
+        )
+
+
+def _person_slot_repair(rows, here, payments):
+    companion_slot = any(isinstance(row, dict) and row.get("partyCompanion") is True for row in rows)
+    person_slots, all_here = _person_monster_lines(rows)
+    single = _single_person_lines(rows)
+    if companion_slot:
+        repair = ("Remove the duplicate monster slot and keep the companion out of the fight."
+                  if rows[0].get("playerOrderedStayOut") is True
+                  else "Remove the duplicate monster slot and keep the existing party slot.")
+    if single and here:
+        # #2151: a single person recorded at another place is never created again here.
+        which = "each one's occupantId" if len(rows) > 1 else "that occupantId"
+        return (
+            "Combat Error: the encounter you requested could not be set up, because %s. No fight has "
+            "started.%s A person recorded at one place is never created again at another. Request the fight "
+            "without them; only if the story brings them here now, send moveOccupant with %s and "
+            "\"locationId\": \"%s\" before the createEncounter in the same reply, and put %s on their "
+            "monster slot in occupantIds. Then request the fight again." % (
+                single, "" if payments is None else " " + _encounter_payment_lines(payments), which, here, which)
+        )
+    elif person_slots and (all_here or here):
+        # #2010 (D-2010-1): a person never fills a monster slot.
+        move = "" if all_here else (
+            "; someone recorded at another place joins only if the story brings them here now, with "
+            "moveOccupant and their occupantId and \"locationId\": \"%s\" before the createEncounter in the "
+            "same reply" % here)
+        if not companion_slot:
+            repair = ("Request the fight without them, or, if they fight here as themselves, put them "
+                      "in npcs with their occupantId (npc:N is npcs[N]) and give their scene participant "
+                      "side hostile or party%s." % move)
+        return (
+            "Combat Error: the encounter you requested could not be set up, because %s. No fight has "
+            "started.%s %s %s Then request the fight again." % (
+                person_slots, "" if payments is None else " " + _encounter_payment_lines(payments),
+                _COMPANION_SLOT_RULE if companion_slot else "A person recorded in this module never fills a monster slot.",
+                repair)
+        )
+    elif companion_slot:
+        return "No fight has started.%s %s %s Then request the fight again." % (
+            "" if payments is None else " " + _encounter_payment_lines(payments), _COMPANION_SLOT_RULE, repair)
+    return _generic_combat_start_failure("person_on_monster_slot", payments)
+
+
 def _combat_start_failed(reason, conversation_history, invocation_claim, payments=None, down_hostiles=None,
                          opening=None, returned_ids=()):
     """Close a createEncounter that ended without a finished fight (#444).
@@ -5888,8 +5953,11 @@ def _combat_start_failed(reason, conversation_history, invocation_claim, payment
     are back.
     """
     global _last_failed_combat_turn, _party_held_refusal
+    companion_slot = reason == "person_on_monster_slot" and isinstance(down_hostiles, list) and any(
+        isinstance(row, dict) and row.get("partyCompanion") is True for row in down_hostiles
+    )
     error(
-        "FAILURE: Combat did not start: %s" % COMBAT_START_REASONS[reason],
+        "FAILURE: Combat did not start: %s" % (_COMPANION_SLOT_RULE if companion_slot else COMBAT_START_REASONS[reason]),
         category="combat_processing",
     )
     party = safe_json_load("party_tracker.json")
@@ -5910,9 +5978,6 @@ def _combat_start_failed(reason, conversation_history, invocation_claim, payment
     party_held = _stated_lines(down_hostiles) if reason == "party_member_held" else ""
     misbound = _misbound_lines(down_hostiles) if reason == "id_not_this_slot" else ""
     elsewhere, several = _elsewhere_lines(down_hostiles) if reason == "named_elsewhere" else ("", False)
-    person_slots, all_here = (_person_monster_lines(down_hostiles) if reason == "person_on_monster_slot"
-                              else ("", True))
-    single = _single_person_lines(down_hostiles) if reason == "person_on_monster_slot" else ""
     beaten, beaten_count = _group_lines(down_hostiles, False) if reason == "recorded_beaten" else ("", 0)
     back_rows = []
     left_rows = down_hostiles
@@ -5936,31 +6001,12 @@ def _combat_start_failed(reason, conversation_history, invocation_claim, payment
             "request the fight again." % (
                 misbound, "" if payments is None else " " + _encounter_payment_lines(payments))
         )
-    elif single and here:
-        # #2151: a single person recorded at another place is never created again here.
-        which = "each one's occupantId" if len(down_hostiles) > 1 else "that occupantId"
-        content = (
-            "Combat Error: the encounter you requested could not be set up, because %s. No fight has "
-            "started.%s A person recorded at one place is never created again at another. Request the fight "
-            "without them; only if the story brings them here now, send moveOccupant with %s and "
-            "\"locationId\": \"%s\" before the createEncounter in the same reply, and put %s on their "
-            "monster slot in occupantIds. Then request the fight again." % (
-                single, "" if payments is None else " " + _encounter_payment_lines(payments), which, here, which)
-        )
-    elif person_slots and (all_here or here):
-        # #2010 (D-2010-1): a person never fills a monster slot.
-        move = "" if all_here else (
-            "; someone recorded at another place joins only if the story brings them here now, with "
-            "moveOccupant and their occupantId and \"locationId\": \"%s\" before the createEncounter in the "
-            "same reply" % here)
-        content = (
-            "Combat Error: the encounter you requested could not be set up, because %s. No fight has "
-            "started.%s A person recorded in this module never fills a monster slot. Request the fight "
-            "without them, or, if they fight here as themselves, put them in npcs with their occupantId "
-            "(npc:N is npcs[N]) and give their scene participant side hostile or party%s. Then request "
-            "the fight again." % (
-                person_slots, "" if payments is None else " " + _encounter_payment_lines(payments), move)
-        )
+    elif reason == "person_on_monster_slot":
+        if companion_slot:
+            content = " ".join(_person_slot_repair([row], here, payments if index == 0 else None)
+                               for index, row in enumerate(down_hostiles))
+        else:
+            content = _person_slot_repair(down_hostiles or [], here, payments)
     elif elsewhere and here:
         # #1936: they are elsewhere; a move only when the story brings them.
         content = (
@@ -6067,21 +6113,8 @@ def _combat_start_failed(reason, conversation_history, invocation_claim, payment
             "in it can fight: %s No fight has started.%s Answer the player's last action again "
             "without this fight." % (rows, "" if payments is None else " " + _encounter_payment_lines(payments))
         )
-    elif payments is None:
-        content = (
-            "Combat Error: the encounter you requested could not be set up "
-            "(%s), so no fight has started and nothing changed. Answer the "
-            "player's last action again without this fight; request it again "
-            "only if it still fits." % COMBAT_START_REASONS[reason]
-        )
     else:
-        # #1731: say exactly what this reply spent and what it did not.
-        content = (
-            "Combat Error: the encounter you requested could not be set up "
-            "(%s), so no fight has started. %s Answer the player's last action "
-            "again without this fight; request it again only if it still fits."
-            % (COMBAT_START_REASONS[reason], _encounter_payment_lines(payments))
-        )
+        content = _generic_combat_start_failure(reason, payments)
     conversation_history.append({"role": "user", "content": content})
     return {"status": "needs_response", "needs_update": True}
 
@@ -7916,14 +7949,10 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                         )
                         return failure
                     except ModuleCreationFailedError as build_error:
-                        # The build reports its reason instead of returning a bare
-                        # failure (issue #130). Log the detail, but keep the
-                        # player-facing message sanitized: provider output must
-                        # not leak into the DM conversation.
-                        error(
-                            f"Module creation failed: {build_error}",
-                            exception=build_error,
+                        file_only(
+                            f"Module creation failed: {type(build_error).__name__}",
                             category="module_creation",
+                            warning=True,
                         )
                         stopped = connection_failure()
                         if stopped is not None:

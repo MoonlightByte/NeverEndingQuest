@@ -23,6 +23,7 @@ from core.ai.srd_reference import (
     normalize_rule_name,
 )
 from core.combat.down_scene import from_encounter as down_scene_rules_from_encounter
+from core.effects.model import without_stat_block_grant_proof
 from core.managers.combat_state import (
     combatant_by_id,
     participation_of,
@@ -733,7 +734,7 @@ def request_intent_batch(
         payload["correction"] = correction
     messages = [
         {"role": "system", "content": _intent_system_prompt()},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        {"role": "user", "content": json.dumps(without_stat_block_grant_proof(payload), ensure_ascii=False)},
     ]
     try:
         response = capture_and_fanout(
@@ -916,7 +917,7 @@ def request_narration_candidate(
         },
         {
             "role": "user",
-            "content": json.dumps(payload, ensure_ascii=False),
+            "content": json.dumps(without_stat_block_grant_proof(payload), ensure_ascii=False),
         },
     ]
     started = time.monotonic()
