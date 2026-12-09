@@ -13,6 +13,7 @@ import copy
 import json
 import logging
 import os
+import queue
 import re
 import tempfile
 import threading
@@ -23,7 +24,7 @@ from pathlib import Path
 from utils.capture.multi_model_capture import register_callsite
 
 TASK_ID = "T130"
-register_callsite(TASK_ID, "core/npc/companion_diary.py", 146)
+register_callsite(TASK_ID, "core/npc/companion_diary.py", 155)
 
 DIARY_DIR = os.path.join("data", "companion_memories")
 FORMAT = "neq-companion-diary"
@@ -32,7 +33,9 @@ REPLY_KEYS = {"voice", "add", "change", "retire"}
 ENTRY_ID = re.compile(r"e([1-9][0-9]*)")
 PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "npc" / "npc_companion_diary_writer.txt"
 DEADLINE_SECONDS = 180.0
-_WRITE_LOCK = threading.Lock()
+_JOBS = queue.Queue()  # one worker runs the writes in departure order
+_WORKER = []
+_WORKER_GUARD = threading.Lock()
 _RUNNING = {}
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,19 +49,25 @@ def diary_path(npc_id):
     return os.path.join(DIARY_DIR, "diary_%s.json" % npc_id)
 
 
+def _read_page(npc_id):
+    """The stored page. FileNotFoundError when there is none; any other
+    OSError or ValueError when the file is not this companion's diary."""
+    with open(diary_path(npc_id), "rb") as handle:
+        diary = json.loads(handle.read().decode("utf-8"))
+    if (not isinstance(diary, dict) or diary.get("format") != FORMAT or diary.get("version") != 1
+            or not isinstance(diary.get("owner"), dict) or diary["owner"].get("id") != npc_id
+            or not isinstance(diary.get("voice"), str) or not isinstance(diary.get("entries"), list)):
+        raise ValueError("not this companion's diary page")
+    return diary
+
+
 def read_diary(npc_id):
     """The companion's diary dict, or None when there is none or it is
     unreadable."""
     try:
-        with open(diary_path(npc_id), "rb") as handle:
-            diary = json.loads(handle.read().decode("utf-8"))
+        return _read_page(npc_id)
     except (OSError, ValueError):
         return None
-    if (not isinstance(diary, dict) or diary.get("format") != FORMAT or diary.get("version") != 1
-            or not isinstance(diary.get("owner"), dict) or diary["owner"].get("id") != npc_id
-            or not isinstance(diary.get("voice"), str) or not isinstance(diary.get("entries"), list)):
-        return None
-    return diary
 
 
 def _commit(npc_id, diary, epoch, deadline):
@@ -151,7 +160,11 @@ def _ask(messages, scope):
 # Validator -----------------------------------------------------------------
 
 def _text_ok(value):
-    return isinstance(value, str) and bool(value.strip())
+    """A non-blank string that encodes as UTF-8 (a lone surrogate does not)."""
+    try:
+        return isinstance(value, str) and bool(value.strip()) and bool(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return False
 
 
 def _listed(reply, key):
@@ -238,7 +251,10 @@ def _write_one(job, companion, scope):
     if epoch != scope.capture_epoch:
         return "superseded"
     owner = {"id": companion["id"], "name": companion["name"]}
-    diary = read_diary(owner["id"]) or {"format": FORMAT, "version": 1, "owner": owner, "voice": "", "entries": []}
+    try:  # only a missing file starts a page; an unreadable one drops the write and stays
+        diary = _read_page(owner["id"])
+    except FileNotFoundError:
+        diary = {"format": FORMAT, "version": 1, "owner": owner, "voice": "", "entries": []}
     present = [owner] + [row for row in job["people"] if row["id"] != owner["id"]] + job["occupants"]
     reply = _ask(build_messages(companion, job["place"], present, diary, job["scene"]), scope)
     updated = apply_reply(diary, reply, present, owner["id"], job["place"], job["when"])
@@ -248,19 +264,14 @@ def _write_one(job, companion, scope):
 
 
 def _run(job, scope):
+    """One departure's writes; a superseded or expired scope drops the rest."""
     try:
-        if not _WRITE_LOCK.acquire(timeout=max(0.0, scope.capture_deadline - time.monotonic())):
-            _LOGGER.warning("Companion diary dropped: an earlier write is still running")
-            return
-        try:
-            for companion in job["companions"]:
-                try:
-                    outcome = "superseded" if scope.is_superseded() else _write_one(job, companion, scope)
-                except Exception as exc:
-                    outcome = "dropped (%s)" % type(exc).__name__
-                _LOGGER.info("Companion diary for %s: %s", companion["name"], outcome)
-        finally:
-            _WRITE_LOCK.release()
+        for companion in job["companions"]:
+            try:
+                outcome = "superseded" if scope.is_superseded() else _write_one(job, companion, scope)
+            except Exception as exc:
+                outcome = "dropped (%s)" % type(exc).__name__
+            _LOGGER.info("Companion diary for %s: %s", companion["name"], outcome)
     except BaseException as exc:  # a daemon thread never raises into the game
         _LOGGER.warning("Companion diary dropped: %s", type(exc).__name__)
     finally:
@@ -268,13 +279,19 @@ def _run(job, scope):
         scope.finish()
 
 
+def _serve():
+    while True:
+        _run(*_JOBS.get())
+
+
 @atexit.register
-def _seal_at_exit():
-    """Process exit: stop a write still in flight, as Quit stops the episode
-    captures, so its provider child does not outlive the game."""
+def seal_writes(timeout=1.0):
+    """Quit (reap_episode_captures(stop=True)) and process exit: seal the
+    writes in flight or queued, as Quit seals the episode captures, and wait
+    up to timeout for them so their provider child ends before the game."""
     for scope in tuple(_RUNNING.values()):
         scope.seal()
-    end = time.monotonic() + 2.0
+    end = time.monotonic() + timeout
     for scope in tuple(_RUNNING.values()):
         scope.quiescent.wait(max(0.0, end - time.monotonic()))
 
@@ -292,8 +309,8 @@ def _occupants(module, location_id, party_names):
 
 
 def submit(*, segment, party, module, location_id, location_name):
-    """Game thread, at a departure: name who was there and start the write.
-    Returns the started thread, or None when there is nothing to write."""
+    """Game thread, at a departure: name who was there and queue the write.
+    Returns the write's scope, or None when there is nothing to write."""
     from core.npc.relationship_store import RelationshipStore, game_day_ordinal
     from core.npc.voice_context import _canonical_packet_profile
     from utils.encoding_utils import safe_json_load
@@ -328,9 +345,12 @@ def submit(*, segment, party, module, location_id, location_name):
            "when": {"day": game_day_ordinal(world)}}
     scope = _scope("%s-diary-%s" % (TASK_ID, location_id), time.monotonic() + DEADLINE_SECONDS)
     _RUNNING[id(scope)] = scope
-    thread = threading.Thread(target=_run, args=(job, scope), name="companion-diary", daemon=True)
-    thread.start()
-    return thread
+    _JOBS.put((job, scope))
+    with _WORKER_GUARD:
+        if not _WORKER or not _WORKER[0].is_alive():
+            _WORKER[:] = [threading.Thread(target=_serve, name="companion-diary", daemon=True)]
+            _WORKER[0].start()
+    return scope
 
 
 def submit_module_final(history, party, module):
