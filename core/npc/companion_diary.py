@@ -109,9 +109,9 @@ def _commit(npc_id, diary, epoch, deadline):
 
 # Request -------------------------------------------------------------------
 
-def scene_text(messages):
-    """The departed scene as the episode extractor flattens it, plus the
-    rolling summaries of the visit's earlier turns."""
+def scene_text(messages, player=None):
+    """The departed scene as the episode extractor flattens it, the player's
+    lines under the player character's name, plus the visit's rolling summaries."""
     from core.ai import history_markers as hm
     from core.npc.episode_extraction import flatten_scene
 
@@ -120,7 +120,7 @@ def scene_text(messages):
         if isinstance(message, dict) and hm.is_marker(message, hm.ROLLING_SUMMARY):
             lines.append("Earlier here: %s" % str(message.get("content") or "").strip())
         elif isinstance(message, dict) and (line := flatten_scene([message])):
-            lines.append(line)
+            lines.append(player + line[len("Player"):] if player and message.get("role") == "user" else line)
     return "\n\n".join(lines)
 
 
@@ -392,8 +392,9 @@ def submit(*, segment, party, module, location_id, location_name):
     people = [{"id": row["id"], "name": row["name"]} for row in companions]
     first = (party.get("partyMembers") or [""])[0]
     player = first.get("name") if isinstance(first, dict) else first
-    if _text_ok(player):
-        people.append({"id": identity("player", player.strip()), "name": player.strip()})
+    if _text_ok(player):  # the request names the player: its row is flagged and its scene lines carry the name
+        people.append({"id": identity("player", player.strip()), "name": player.strip(), "player": True})
+        scene = scene_text(segment, player.strip())
     world = party.get("worldConditions") if isinstance(party.get("worldConditions"), dict) else {}
     for row in view["strays"]:
         _LOGGER.info("Companion diary: %r left out of present: joined in the engine, on no roster row", row["id"])
