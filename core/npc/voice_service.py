@@ -244,8 +244,6 @@ class NpcVoiceResult:
     generation_token: str = ""
     completed_at: float = field(default=0.0, repr=False, compare=False)
     cacheable: bool = field(default=True, repr=False, compare=False)
-    # The diary page held a whole private entry: this beat's thought is not kept.
-    private_page: bool = False
 
 
 @dataclass(frozen=True)
@@ -729,8 +727,6 @@ class NpcVoiceService:
             completed_at=time.perf_counter(),
             cacheable=classification_complete,
         )
-        if diary is not None and diary.whole_private:
-            result = replace(result, private_page=True)
         if classification_complete and cache_result:
             self.cache.put(key, result)
         return result

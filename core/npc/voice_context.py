@@ -1794,19 +1794,16 @@ def commit_accepted_ooc_voice_batch(
             # M7: the accepted advisory beat (say/do/want/thought) persists in
             # the working section of the sidecar; the store keeps the last beat
             # plus a rolling history capped at 10 (oldest-out, value-idempotent).
-            # A beat whose diary page held a whole confidence keeps nothing: an
-            # empty intent leaves the stored working beat as it was.
-            thought = "" if getattr(result, "private_page", False) else result.thought
             advisory = {
                 "say": result.say or "",
                 "do": result.do or "",
                 "want": result.want or "",
-                "thought": thought or "",
+                "thought": result.thought or "",
                 "beatId": result.source_turn_id or batch.batch_id,
                 "stale": bool(getattr(result, "stale", False)),
             }
             working = {
-                "currentPrivateIntent": thought,
+                "currentPrivateIntent": result.thought,
                 "sourceTurn": result.source_turn_id or batch.batch_id,
                 "currentGoalReference": result.current_goal_reference,
                 "openQuestion": result.open_question,
@@ -1846,7 +1843,7 @@ def commit_accepted_ooc_voice_batch(
                 working_mutated = store.update_working(
                     result.npc_id,
                     source_turn_id=result.source_turn_id or batch.batch_id,
-                    thought=thought,
+                    thought=result.thought,
                     current_goal_reference=result.current_goal_reference,
                     open_question=result.open_question,
                     mood_tags=result.mood_tags,
