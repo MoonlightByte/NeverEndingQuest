@@ -3148,6 +3148,14 @@ class CampaignManager:
             finally:
                 for memory_scope in memory_scopes:
                     memory_scope.finish()
+            from model_config import COMPANION_DIARY_ENABLED
+            if COMPANION_DIARY_ENABLED:
+                try:  # #1403: the diary runs on its own thread; any fault drops it
+                    from core.npc import companion_diary
+                    companion_diary.submit_module_final(
+                        copy.deepcopy(history_snapshot), dict(party_snapshot, module=module_name), module_name)
+                except Exception:
+                    pass
         except BaseException as exc:
             completion.set_exception(exc)
             raise
