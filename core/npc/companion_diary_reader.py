@@ -4,10 +4,14 @@ The voice service imports this module only while
 model_config.COMPANION_DIARY_ENABLED is true. Any failure gives that companion
 no diary, so its request stays stock. Nothing here writes a file.
 
-Secrets: a private entry goes whole only when every person present other than
-the diary's owner is the one it was confided with. Present means the player,
-every companion in the batch and the person occupants at the place from the
-engine. When that is not known, every private entry becomes a stub.
+Secrets: a private entry goes whole only when everyone present other than the
+diary's owner is the one it was confided with. Present means the player, every
+companion in the batch and everyone the engine lists as present at the place,
+of any kind. When that is not known, every private entry becomes a stub. The
+engine is asked only when some page in the batch has a private entry.
+
+Known limit: the always-on debug log (debug/api_captures/api_calls_master.jsonl) keeps every T105 request and reply.
+Known limit: a secret the storyteller narrates aloud to its confider becomes scene history that later calls read.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from pathlib import Path
 DIARY_DIR = Path("data/companion_memories")
 BLOCK_PATH = Path(__file__).resolve().parents[2] / "prompts" / "npc" / "npc_voice_diary_t105.txt"
 ANCHOR = "\n\nPERSONALITY IN THE MOMENT:"
+SECTIONS = frozenset({"memory", "promise", "feeling", "onMind"})
 
 
 @dataclass(frozen=True)
@@ -46,9 +51,18 @@ def read_diary(npc_id):
     return diary
 
 
-def present_occupant_ids(module, location_id):
-    """Ids of the person occupants at the place, or None when the engine view
-    is unknown. Never waits: a busy engine lock counts as unknown."""
+def well_formed(entries):
+    """Entries with an id of "e" plus digits, a known section and a private key; others are dropped."""
+    return [entry for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"][:1] == "e"
+            and entry["id"][1:].isascii() and entry["id"][1:].isdigit()
+            and entry.get("section") in SECTIONS and "private" in entry]
+
+
+def present_at_place(module, location_id):
+    """{id: name or None} for everyone the engine lists as present at the place,
+    any kind, or None when the engine view is unknown. Never waits: a busy
+    engine lock counts as unknown."""
     if not _text(module) or not _text(location_id) or location_id == "unknown":
         return None
     from core.nql import occupants
@@ -61,48 +75,44 @@ def present_occupant_ids(module, location_id):
         if held is None:
             return None
         response = occupants.request(view=(place,), create=False)
-    if not isinstance(response, dict) or not response.get("ok"):
+    views = response.get("locations") if isinstance(response, dict) and response.get("ok") else None
+    view = views[0] if isinstance(views, list) and len(views) == 1 else None
+    if (not isinstance(view, dict) or not isinstance(view.get("location"), dict)
+            or view["location"].get("id") != place or not isinstance(view.get("present"), list)):
         return None
-    rows = (response.get("live_state") or {}).get("occupants")
-    if not isinstance(rows, list):
-        return None
-    ids = set()
-    for row in rows:
-        if (isinstance(row, dict) and row.get("location") == place and row.get("kind") == "person"
-                and isinstance(row.get("count", 1), int) and row.get("count", 1) > 0):
-            if not _text(row.get("id")):
-                return None
-            ids.add(row["id"])
-    return frozenset(ids)
+    found = {}
+    for row in view["present"]:
+        if not isinstance(row, dict) or not _text(row.get("id")):
+            return None
+        found[row["id"]] = row.get("name") if _text(row.get("name")) else None
+    return found
 
 
-def page_entries(entries, owner_id, present):
-    """Project the entries; returns (page, whether a private entry went whole)."""
+def page_entries(entries, owner_id, present, names):
+    """Project well-formed entries; returns (page, whether a private entry went
+    whole). A stub names its confider only by a typed id the batch or engine named."""
     others = None if present is None else set(present) - {owner_id}
     page = []
     whole_private = False
     for entry in entries:
-        if (not isinstance(entry, dict) or not _text(entry.get("id"))
-                or not _text(entry.get("section")) or "private" not in entry):
-            continue
         private = entry["private"]
+        with_id = private.get("withId") if isinstance(private, dict) else None
         if private is None:
             page.append(entry)
-        elif isinstance(private, dict) and _text(private.get("withId")) and others == {private["withId"]}:
+        elif _text(with_id) and others == {with_id}:
             page.append(entry)
             whole_private = True
         else:
-            name = private.get("withName") if isinstance(private, dict) else None
-            page.append({"id": entry["id"], "section": entry["section"],
-                         "confidedWith": name if _text(name) else None, "withheld": True})
+            stub = {"id": entry["id"], "section": entry["section"]}
+            if isinstance(with_id, str) and _text(names.get(with_id)):
+                stub["confidedWith"] = names[with_id]
+            stub["withheld"] = True
+            page.append(stub)
     return page, whole_private
 
 
-def _voice_diary(packet, present):
+def _voice_diary(packet, diary, entries, present, names):
     npc = packet["npc"]
-    diary = read_diary(npc["id"])
-    if diary is None or not _text(diary.get("voice")):
-        return None
     from utils.module_path_manager import character_sheet_path
 
     sheet = json.loads(Path(character_sheet_path(npc["name"])).read_text(encoding="utf-8"))
@@ -118,7 +128,7 @@ def _voice_diary(packet, present):
         situation="at %s" % packet["scene"]["location"],
         how_you_remember=diary["voice"].strip(),
     )
-    page, whole_private = page_entries(diary["entries"], npc["id"], present)
+    page, whole_private = page_entries(entries, npc["id"], present, names)
     text = block.rstrip("\n") + "\n\n" + json.dumps(
         {"diary": page}, ensure_ascii=True, separators=(",", ":")
     )
@@ -128,29 +138,42 @@ def _voice_diary(packet, present):
 def voice_diaries(packets):
     """Map npc id -> VoiceDiary for one validated out-of-combat batch."""
     packets = [packet for packet in packets if packet.get("mode") == "OUT_OF_COMBAT"]
-    if not packets:
-        return {}
-    player_ids = {packet["relationship"]["counterpartyId"] for packet in packets}
-    names = {packet["npc"]["name"] for packet in packets}
-    names.update(packet["relationship"]["counterpartyName"] for packet in packets)
-    present = None
-    # Every party name the scene lists must have a packet here, else presence is unknown.
-    if len(player_ids) == 1 and all(set(packet["scene"]["presentActors"]) <= names for packet in packets):
-        try:
-            scene = packets[0]["scene"]
-            occupant_ids = present_occupant_ids(scene["module"], scene["locationId"])
-        except Exception:
-            occupant_ids = None
-        if occupant_ids is not None:
-            present = player_ids | {packet["npc"]["id"] for packet in packets} | occupant_ids
-    result = {}
+    diaries = {}
     for packet in packets:
         try:
-            diary = _voice_diary(packet, present)
+            diary = read_diary(packet["npc"]["id"])
+            if diary is not None and _text(diary.get("voice")):
+                diaries[packet["npc"]["id"]] = (diary, well_formed(diary["entries"]))
+        except Exception:
+            continue
+    if not diaries:
+        return {}
+    names = {packet["npc"]["id"]: packet["npc"]["name"] for packet in packets}
+    names.update((packet["relationship"]["counterpartyId"], packet["relationship"]["counterpartyName"])
+                 for packet in packets)
+    present = None
+    # Ask the engine only when a page has something to withhold. Every party name
+    # the scene lists must have a packet here, else presence is unknown.
+    if (any(entry["private"] is not None for _, entries in diaries.values() for entry in entries)
+            and len({packet["relationship"]["counterpartyId"] for packet in packets}) == 1
+            and all(set(packet["scene"]["presentActors"]) <= set(names.values()) for packet in packets)):
+        try:
+            scene = packets[0]["scene"]
+            engine = present_at_place(scene["module"], scene["locationId"])
+        except Exception:
+            engine = None
+        if engine is not None:
+            present = set(names) | set(engine)
+            names.update((key, value) for key, value in engine.items() if key not in names)
+    result = {}
+    for packet in packets:
+        npc_id = packet["npc"]["id"]
+        try:
+            diary = _voice_diary(packet, *diaries[npc_id], present, names) if npc_id in diaries else None
         except Exception:
             diary = None
         if diary is not None:
-            result[packet["npc"]["id"]] = diary
+            result[npc_id] = diary
     return result
 
 
