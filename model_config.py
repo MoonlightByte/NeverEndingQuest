@@ -895,8 +895,8 @@ NPC_EPISODE_T108_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-preview", "think
 NPC_EPISODE_T108_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_EPISODE_T108_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
-# T130: companion diary writer (#1403), the T108 tier. Off by default.
-COMPANION_DIARY_ENABLED = False
+# T130: companion diary writer (#1403), the T108 tier. On for players since 1.2.21; set False to switch it off.
+COMPANION_DIARY_ENABLED = True
 COMPANION_DIARY_T130_OPENAI_LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
 COMPANION_DIARY_T130_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-preview", "thinking_level": "low"}
 COMPANION_DIARY_T130_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
