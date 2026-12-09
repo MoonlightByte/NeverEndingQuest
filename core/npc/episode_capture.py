@@ -33,6 +33,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
+from core.npc import diary_source_probe
 from core.npc.episode_extraction import extract_episode, flatten_scene
 from core.combat.invocation import InvocationSupersededError
 from utils.capture.live_provider_call import (
@@ -381,6 +382,16 @@ def _rolling_witnesses(rel, result, present, module, location_id):
     return result, witnesses
 
 
+def _write_diary_attempt(attempt, faults, field, value):
+    if attempt is not None:
+        try:
+            setattr(attempt, field, value)
+        except Exception:
+            if faults is not None:
+                reason = "publication_fault" if field == "publication" else "capture_tap_fault"
+                faults.setdefault("reason", reason)
+
+
 def capture_location_episode(
     *,
     leaving_location_name: str,
@@ -398,6 +409,8 @@ def capture_location_episode(
     advisory_scope: Any = None,
     authority_check: Optional[Callable[[], bool]] = None,
     covered_turns: Optional[Sequence[str]] = None,
+    diary_attempt: Any = None,
+    diary_faults: Any = None,
 ) -> Optional[str]:
     """Synchronous, testable core. Returns the committed episodeId or None.
     Never mutates conversation history; never raises."""
@@ -411,6 +424,7 @@ def capture_location_episode(
                 if isinstance(name, str) and (name := name.strip()) and name not in names:
                     names.append(name)
         if not names:
+            _write_diary_attempt(diary_attempt, diary_faults, "reason", "no_audience")
             return None  # no companions in this segment -> nothing to remember
         late = _late_capture(advisory_scope)
         memory_access = (_capture_memory_access(advisory_scope, time.monotonic() + _PUBLISH_SECONDS)
@@ -427,12 +441,14 @@ def capture_location_episode(
                 path_manager=path_manager, rel_store=rel, json_loader=json_loader, preview=late,
             )
         if not present:
+            _write_diary_attempt(diary_attempt, diary_faults, "reason", "no_audience")
             record_store_health(
                 "episode_no_witnesses",
                 detail="present names unresolved: %s" % ", ".join(names[:5]),
             )
             return None
         scene = flatten_scene(segment_messages)
+        _write_diary_attempt(diary_attempt, diary_faults, "scene_text", scene)
         if authority_check is not None:
             _wait_for_live_authority(advisory_scope, authority_check)
         result = extract_episode(
@@ -463,6 +479,7 @@ def capture_location_episode(
             advisory_scope=advisory_scope,
             present=present,
             turn_ids=rolling_turn_ids.turn_ids(segment_messages) if covered_turns is None else covered_turns,
+            **({"diary_attempt": diary_attempt, "diary_faults": diary_faults} if diary_attempt is not None else {}),
         )
     except (LiveProviderSuperseded, InvocationSupersededError):
         raise
@@ -489,13 +506,17 @@ def _commit_and_overlay(
     advisory_scope: Any = None,
     present: Sequence[Mapping[str, str]] = (),
     turn_ids: Sequence[str] = (),
+    diary_attempt: Any = None,
+    diary_faults: Any = None,
 ) -> Optional[str]:
     """Commit one canonical episode then derive POV overlays + relationship baseline.
     Shared by location-close, module-consolidation, and combat capture. Fail-open:
     a POV/baseline failure never undoes the canonical write."""
     late = _late_capture(advisory_scope)
+    staged_receipt = None
 
     def write_episode(target_store, target_rel):
+        nonlocal staged_receipt
         write_result = result
         receipt = None
         if late:
@@ -506,6 +527,7 @@ def _commit_and_overlay(
                 player["sheet_path"] = normalize_identity_seed(player["sheet_path"])
                 player["id"] = target_rel.ensure_identity(**player, preview=True)
             receipt = {"turnIds": list(turn_ids), "witnesses": witnesses, "player": player}
+            staged_receipt = receipt
         episode_id = target_store.commit_episode(
             module=module,
             location_id=location_id,
@@ -536,7 +558,11 @@ def _commit_and_overlay(
             retry_owed_rolling_capture()
         return episode_id
     try:
-        return _publish_capture(advisory_scope, store, rel, write_episode)
+        episode_id = _publish_capture(advisory_scope, store, rel, write_episode)
+        if episode_id and diary_attempt is not None:
+            _write_diary_attempt(diary_attempt, diary_faults, "publication",
+                                 (episode_id, staged_receipt, present, player_name))
+        return episode_id
     except OSError:
         record_store_health("episode_capture_publish_failed", detail=advisory_scope.beat_id)
         return None
@@ -778,6 +804,8 @@ class _RollingWork:
     attempt: Any
     arguments: dict
     turns: tuple
+    diary_ticket: Any = None
+    diary_faults: Any = None
 
     def owed(self):
         return self.source.capture_completed
@@ -803,12 +831,21 @@ def _run_rolling_work(work, scope):
     from core.ai.incremental_compression import _available_rolling_slot
 
     status = "attempted_unavailable"
+    diary_attempt = diary_faults = None
+    if scope is work.source:
+        diary_faults = vars(work).get("diary_faults")
+        try:
+            diary_attempt = work.diary_ticket
+        except Exception:
+            if diary_faults is not None:
+                diary_faults.setdefault("reason", "capture_tap_fault")
     try:
         scope.capture_deadline = time.monotonic() + _CAPTURE_SECONDS
         _check_capture_timeline(scope)
         kwargs = dict(work.arguments)
         prefix, floor = kwargs["boundary_turn_id"].rsplit(".", 1)
         if rolling_turn_ids.has_recovered_turns(work.turns):
+            _write_diary_attempt(diary_attempt, diary_faults, "reason", "untrusted_turns")
             _wait_for_capture_owner(scope)
             status = "coverage_unknown"
             record_store_health("rolling_capture_gap_unverified_coverage", warning_fields={
@@ -827,10 +864,15 @@ def _run_rolling_work(work, scope):
                 record_store_health("episode_capture_slot_unavailable", detail=scope.beat_id)
                 return
         if slot is None:
+            _write_diary_attempt(diary_attempt, diary_faults, "reason", "covered")
             status = "committed"  # A prior publication already covers this source.
         else:
             kwargs["boundary_turn_id"] = "%s.%d" % (prefix, slot)
             scope.beat_id = "T108-location-" + kwargs["boundary_turn_id"]
+            if diary_attempt is not None:
+                _write_diary_attempt(diary_attempt, diary_faults, "slot", kwargs["boundary_turn_id"])
+                kwargs["diary_attempt"] = diary_attempt
+                kwargs["diary_faults"] = diary_faults
             if capture_location_episode(**kwargs, advisory_scope=scope, covered_turns=work.turns):
                 status = "committed"
     except (LiveProviderSuperseded, InvocationSupersededError):
@@ -1174,6 +1216,20 @@ def capture_location_episode_async(*, source_saved=True, **kwargs: Any):
     if source is None:
         return None
     work = _RollingWork(source, source, kwargs, rolling_turn_ids.turn_ids(kwargs["segment_messages"]))
+    if not source_saved and (probe := vars(diary_source_probe).get("_active")) is not None:
+        cell = None
+        try:
+            cell = probe.admission_slot()
+            if cell is not None:
+                if diary_source_probe.active_probe() is probe:
+                    probe.enqueue(work, _CAPTURE_SECONDS, cell)
+                else:
+                    cell.setdefault("entry", "observer_shutdown")
+        except Exception:
+            if cell is not None:
+                entry = cell.setdefault("entry", "admission_fault")
+                if type(entry) is diary_source_probe._Capture:
+                    vars(entry)["faults"].setdefault("reason", "admission_fault")
     with _ROLLING_LOCK:
         _ROLLING_WORK[id(source)] = work
         _submit_rolling_locked(work)

@@ -398,8 +398,7 @@ _OBSERVATION = _object({
 )))
 _ACCEPTED_TURN = _object({
     "turnId": _ID, "place": _nullable(_PLACE), "spans": _array(_SPAN),
-    "presentIds": _IDS,
-}, observations=_array(_OBSERVATION))
+}, presentIds=_IDS, observations=_array(_OBSERVATION))
 _SOURCE_FIELDS = {
     "sceneText": _TEXT, "people": _array(_PERSON), "acceptedTurns": _array(_ACCEPTED_TURN),
 }
@@ -576,7 +575,7 @@ def validate_boundary_source(receipt: BoundaryReceipt, source: BoundarySource) -
     for turn in turns:
         if not turn["spans"] or not all(_span_is_valid(span, scene) for span in turn["spans"]):
             raise DiaryContractError(DropReason.SHAPE)
-        if set(turn["presentIds"]) != ids:
+        if "presentIds" in turn and set(turn["presentIds"]) != ids:
             raise DiaryContractError(DropReason.UNKNOWN_ID)
         observations = turn.get("observations", ())
         if len({obs["observationId"] for obs in observations}) != len(observations):
