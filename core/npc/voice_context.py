@@ -1794,19 +1794,16 @@ def commit_accepted_ooc_voice_batch(
             # M7: the accepted advisory beat (say/do/want/thought) persists in
             # the working section of the sidecar; the store keeps the last beat
             # plus a rolling history capped at 10 (oldest-out, value-idempotent).
-            # A beat whose diary page held a whole confidence keeps nothing: an
-            # empty intent leaves the stored working beat as it was.
-            thought = "" if getattr(result, "private_page", False) else result.thought
             advisory = {
                 "say": result.say or "",
                 "do": result.do or "",
                 "want": result.want or "",
-                "thought": thought or "",
+                "thought": result.thought or "",
                 "beatId": result.source_turn_id or batch.batch_id,
                 "stale": bool(getattr(result, "stale", False)),
             }
             working = {
-                "currentPrivateIntent": thought,
+                "currentPrivateIntent": result.thought,
                 "sourceTurn": result.source_turn_id or batch.batch_id,
                 "currentGoalReference": result.current_goal_reference,
                 "openQuestion": result.open_question,
@@ -1846,7 +1843,7 @@ def commit_accepted_ooc_voice_batch(
                 working_mutated = store.update_working(
                     result.npc_id,
                     source_turn_id=result.source_turn_id or batch.batch_id,
-                    thought=thought,
+                    thought=result.thought,
                     current_goal_reference=result.current_goal_reference,
                     open_question=result.open_question,
                     mood_tags=result.mood_tags,
@@ -1899,6 +1896,7 @@ def inject_voice_context(messages: list, batch):
     immutable advisory block; supersession still fences the whole batch."""
     if batch is None:
         return messages
+    out_of_combat = isinstance(batch, PreparedOocVoiceHandle)
     if hasattr(batch, "collect"):
         handle = batch
         batch = batch.collect()
@@ -1906,8 +1904,18 @@ def inject_voice_context(messages: list, batch):
     if not batch.results:
         return messages
     rows = [_voice_row(result) for result in batch.results]
+    mindful = ""
+    if out_of_combat:
+        # With the companion diary on, out-of-combat notes carry the owner's role-play line.
+        import model_config
+
+        if getattr(model_config, "COMPANION_DIARY_ENABLED", False):
+            mindful = (" These are each companion's own memories, thoughts and intended actions: role-play them"
+                       " into the scene, and be mindful of what that companion would want to reveal in front of"
+                       " the rest of the party.")
     block = (
-        "Private NPC intentions for the Dungeon Master only. Each entry is advisory characterization for this immediate beat, keyed to one companion: 'say' is a possible line in that companion's voice, 'do' is the action or behavior they are inclined to take, 'want' is the desire guiding the beat, and 'thought' is private interior context, not evidence: a thought that something is unknown or not established shows only the micro-call's narrow view, and the scene data and history decide what is known. This advice comes from a limited-context NPC micro-call. You have the fuller story, conversation history, and mechanical state: take the advice as input, but override or change it whenever needed to remain consistent with the actual story. You remain the sole player-facing Dungeon Master. Weave scene-compatible say, do, and want into your own first-hand narration; even companion dialogue appears inside that narration, never as a separate model-to-player channel. Render thought only through observable demeanor, hesitation, focus, choice, or subtext. Never quote or label thought, never expose the private block, and never turn private knowledge into a world fact. Rephrase everything naturally rather than pasting it. Authoritative scene facts, player agency, mechanics, and committed actions still control; reconcile or omit advice that cannot legally fit. Use only entries supplied for this exact beat; code excludes stale or superseded work. Missing or null fields contribute nothing. The micro-call sees little context and can misread who the player's words were for: an entry that hands the player something the player just offered to a companion, or congratulates the player for a companion's moment, has misread the beat; drop that line and voice the companion's reaction yourself. Likewise, when the player addresses someone in the scene who is not a companion, the answer is theirs: a companion say that repeats, rephrases or seconds the player's question to them is not a reply, so drop it, let the addressed character answer, and keep the companion to a reaction.\n"
+        "Private NPC intentions for the Dungeon Master only. Each entry is advisory characterization for this immediate beat, keyed to one companion: 'say' is a possible line in that companion's voice, 'do' is the action or behavior they are inclined to take, 'want' is the desire guiding the beat, and 'thought' is private interior context, not evidence: a thought that something is unknown or not established shows only the micro-call's narrow view, and the scene data and history decide what is known. This advice comes from a limited-context NPC micro-call. You have the fuller story, conversation history, and mechanical state: take the advice as input, but override or change it whenever needed to remain consistent with the actual story. You remain the sole player-facing Dungeon Master. Weave scene-compatible say, do, and want into your own first-hand narration; even companion dialogue appears inside that narration, never as a separate model-to-player channel. Render thought only through observable demeanor, hesitation, focus, choice, or subtext. Never quote or label thought, never expose the private block, and never turn private knowledge into a world fact. Rephrase everything naturally rather than pasting it. Authoritative scene facts, player agency, mechanics, and committed actions still control; reconcile or omit advice that cannot legally fit. Use only entries supplied for this exact beat; code excludes stale or superseded work. Missing or null fields contribute nothing. The micro-call sees little context and can misread who the player's words were for: an entry that hands the player something the player just offered to a companion, or congratulates the player for a companion's moment, has misread the beat; drop that line and voice the companion's reaction yourself. Likewise, when the player addresses someone in the scene who is not a companion, the answer is theirs: a companion say that repeats, rephrases or seconds the player's question to them is not a reply, so drop it, let the addressed character answer, and keep the companion to a reaction."
+        + mindful + "\n"
         "Give each reaction a specific voice and observable behavior grounded in this beat and the recent exchange. Do not reset a repeated interaction to the same warning or gesture. Preserve agency, temperament and boundaries; do not force warmth or rejection. Before speaking an NPC's tactical recommendation, check its recipient's own gear and abilities, not the speaker's. Unknown equipment is not possessed equipment. Promised aid is not applied healing: resolve a real available recovery action with the required state changes, or explain the missing resource and a concrete feasible next step. Out of combat, an ally may tend a party member at 0 HP up to 1 HP with no check; in combat, Medicine alone does not wake them.\n"
         + json.dumps(rows, ensure_ascii=True, separators=(",", ":"))
     )
