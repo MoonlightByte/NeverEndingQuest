@@ -155,7 +155,6 @@ from core.ai.incremental_compression import IncrementalLocationCompressor
 from core.managers import location_manager
 from core.managers.current_location import current_location_data
 from core.ai import history_markers as hm
-from core.npc import diary_generation
 from utils.location_path_finder import LocationGraph
 from core.ai import action_handler
 from core.ai.cumulative_summary import (
@@ -2398,7 +2397,6 @@ def exit_game():
     from utils.capture.live_provider_call import reap_episode_captures, request_build_stop
 
     farewell_taken.set()
-    diary_generation.revoke()
     supersede_invocations("exit")
     # #2018: the CLI quits between turns, so no build runs here today; the
     # flag is raised for a build that outlives its turn (J1b).
@@ -11292,7 +11290,6 @@ def _resume_active_combat(
 
 def _main_game_loop(startup_authority, turn_authority):
     global needs_conversation_history_update, should_inject_creation_prompt
-    diary_startup = diary_generation.begin("startup")
     main_rulebook = None
     from core.combat.invocation import InvocationSupersededError, require_current_invocation
     from utils.capture.live_provider_call import (
@@ -12087,9 +12084,6 @@ def _main_game_loop(startup_authority, turn_authority):
         startup_authority.close()
         if startup_scope is not None and startup_scope.is_superseded():
             raise LiveProviderSuperseded("First input preparation was superseded")
-        if diary_startup is not None:
-            diary_generation.complete(diary_startup, "verified_startup")
-            diary_startup = None
         if startup_ready_pending:
             emit_startup_marker("startup_loop_ready", source="main_loop", result="ready")
             startup_ready_pending = False
