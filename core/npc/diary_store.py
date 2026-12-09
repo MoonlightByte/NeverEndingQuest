@@ -48,6 +48,7 @@ from core.npc.diary_contracts import (
     validate_writer_request,
     validate_writer_response,
 )
+from core.npc.diary_generation import PacketSource
 from utils.path_transaction_lock import path_transaction_lock
 
 
@@ -611,6 +612,7 @@ class DiaryStore:
         self._frozen_replay = frozen_replay
         self._publication_epoch = publication_epoch
         self._current_publication_epoch = current_publication_epoch
+        self._packet_authority = None
         self._current_episode_version = current_episode_version
         self._current_episode_versions = current_episode_versions
         self._current_selection_id = current_selection_id
@@ -1195,12 +1197,23 @@ class DiaryStore:
             return DiaryCoverageResult(DiaryReadStatus.INVALID, False, reason=DiaryReadReason.DOCUMENT_TOO_DEEP)
 
     def _mutate(self, change, *, deadline, episode_versions=None, replay_update=None, owner=None,
-                require_existing_diary=False):
+                require_existing_diary=False, packet_source=None):
         try:
+            _remaining(deadline)
+            self._check_packet_source(packet_source)
+            if self._packet_authority is not None:
+                _remaining(deadline)
+                self._check_publication_epoch()
             versions = {} if episode_versions is None else episode_versions
             value = self._mutate_locked(change, versions, deadline, replay_update, owner, require_existing_diary)
+            if self._packet_authority is not None:
+                _remaining(deadline)
+                self._check_publication_epoch()
+                _remaining(deadline)
             return DiaryWriteResult(DiaryWriteStatus.OK, value)
         except DiaryDeadlineExpired:
+            if self._packet_authority is not None:
+                self._packet_authority.record_deadline_if_elapsed()
             return DiaryWriteResult(DiaryWriteStatus.DEADLINE, reason=DiaryReadReason.DEADLINE)
         except DiaryStoreBusy:
             return DiaryWriteResult(DiaryWriteStatus.BUSY)
@@ -1254,6 +1267,13 @@ class DiaryStore:
             raise DiaryStoreUnavailable("Diary publication authority is unavailable") from exc
         if current != self._publication_epoch:
             raise DiaryStoreConflict("The active diary publication epoch changed")
+
+    def _check_packet_source(self, source):
+        if isinstance(source, PacketSource):
+            if not source.authorizes(self._packet_authority, self._publication_epoch):
+                raise DiaryStoreConflict("Diary packet belongs to a different use")
+        elif source is not None and self._packet_authority is not None:
+            raise DiaryStoreConflict("Diary packet provenance is missing")
 
     @contextmanager
     def _stage(self, path, payload, deadline):
@@ -1321,6 +1341,8 @@ class DiaryStore:
             if replay_update:
                 self._write_replay_update(replay_update, deadline)
             self._check_publish_authority(selected_id, episode_versions, deadline)
+            self._check_publication_epoch()
+            _remaining(deadline)
             os.replace(primary, self.path)
             self._read_cache.pop(self.path, None)
         _sync_parent(self.path)
@@ -2119,7 +2141,7 @@ class DiaryStore:
             attempt = _try_claim(document, row, claim_owner_id, squeeze, self._publication_epoch)
             return True, PendingReceiptResult(_public_receipt(row), nothing_to_do=not owners, attempt=attempt)
 
-        return self._mutate(change, deadline=deadline, owner=claim_owner_id)
+        return self._mutate(change, deadline=deadline, owner=claim_owner_id, packet_source=source)
 
     def put_pending_squeeze(
         self, receipt: BoundaryReceipt, source: BoundarySource, *, squeeze: SavedRollingSqueeze,
@@ -2194,7 +2216,7 @@ class DiaryStore:
             coverage_proven = True
             return wake is not None, wake
 
-        result = self._mutate(change, deadline=deadline,
+        result = self._mutate(change, deadline=deadline, packet_source=source,
                               require_existing_diary=coverage_basis == DiaryCoverageBasis.EXISTING_DIARY)
         return PendingSqueezeAdmission(result, coverage_proven)
 

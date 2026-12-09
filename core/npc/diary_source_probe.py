@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from itertools import count
 from threading import Event, RLock, Thread
 
+from core.npc import diary_generation
 from core.npc.diary_source_packet import SceneSpans, SourcePacket
 
 _active = None
@@ -33,6 +34,7 @@ class Observation:
     window_id: int | None = None
     audience: tuple[str, ...] = ()
     source_proven: bool = False
+    generation: str | None = None
 
 
 @dataclass
@@ -64,6 +66,7 @@ class _Outcome:
 class _Reservation:
     serial: int
     deadline: float
+    generation: diary_generation.Generation | None
     key: tuple = ()
     source: object | None = None
     latest: Observation | None = None
@@ -71,6 +74,38 @@ class _Reservation:
     proven: bool = False
     handoff: tuple[Observation, SourcePacket] | None = None
     capture: _Capture | None = None
+
+
+@dataclass(frozen=True)
+class _PacketHandoff:
+    _generation: diary_generation.Generation
+    _packet: SourcePacket
+
+    def use(self, *, deadline):
+        """Return a checked packet use without running a caller-supplied action."""
+        authority = diary_generation.PacketAuthority(self._generation, deadline)
+        if authority.current_epoch() is None:
+            return None
+        return _PacketUse(authority, self._packet)
+
+
+@dataclass(frozen=True)
+class _PacketUse:
+    _authority: diary_generation.PacketAuthority
+    _packet: SourcePacket
+
+    @property
+    def deadline(self):
+        return self._authority.deadline
+
+    def boundary_source(self):
+        if self._authority.current_epoch() is None:
+            return None
+        source = diary_generation.PacketSource(self._packet.boundary_source(), self._authority)
+        return source if self._authority.current_epoch() is not None else None
+
+    def open_store(self):
+        return self._authority.open_store()
 
 
 class SourceProbe:
@@ -220,6 +255,9 @@ class SourceProbe:
             ticket.rejection = ticket.rejection or "publication_fault"
 
     def _resolve(self, ticket, closing):
+        capture = ticket.capture
+        if not diary_generation.is_current(ticket.generation):
+            return Observation(ticket.serial, "stale_generation", capture.turns, capture.slot, ticket.key[0])
         before = time.monotonic()
         self._advance(ticket, closing, before)
         offer = ticket.handoff[0] if ticket.handoff is not None else ticket.latest
@@ -232,6 +270,10 @@ class SourceProbe:
         ticket.proven = reason == "extraction" and ticket.handoff is not None
         result = replace(offer, reason=reason, source_proven=ticket.proven,
                          audience=offer.audience if reason == "extraction" else ())
+        if not diary_generation.is_current(ticket.generation):
+            return Observation(ticket.serial, "stale_generation", offer.turns, offer.slot, ticket.key[0])
+        if ticket.generation is not None:
+            return replace(result, generation=ticket.generation.epoch)
         return result
 
     def _drain(self, closing=False):
@@ -305,10 +347,16 @@ class SourceProbe:
         return dict(counts), tuple(rows[-_MAX_SAMPLES:])
 
     def packets(self):
-        """Return proven source packets, paired with their exact attempt evidence."""
-        ready = {item.key: (item.observation, item.packet) for item in self.outcomes.copy().values()
-                 if item.packet is not None}
-        return tuple(ready.values())
+        """Hand out generation-bound handles, each requiring use-time authority."""
+        generation = diary_generation.current()
+        if generation is None:
+            return ()
+        ready = {
+            item.key: (item.observation, _PacketHandoff(generation, item.packet))
+            for item in self.outcomes.copy().values()
+            if item.generation is generation and item.packet is not None
+        }
+        return tuple(ready.values()) if diary_generation.is_current(generation) else ()
 
 
 @contextmanager
@@ -404,7 +452,7 @@ def tap(hook, probe, token, *args):
 
 
 def reserve(probe, capture):
-    ticket = _Reservation(capture.serial, capture.deadline)
+    ticket = _Reservation(capture.serial, capture.deadline, diary_generation.current())
     ticket.key, ticket.source = capture.key, capture.source
     return ticket
 

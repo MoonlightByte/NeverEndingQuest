@@ -617,6 +617,9 @@ class HeadlessSession:
         )
 
         kind = str(kind)
+        if kind == "quit":
+            from core.npc import diary_generation
+            diary_generation.revoke()
         requested_id = str(operation_id or uuid4())
         operation_name = "Reset" if kind == "reset" else "Quit"
         # #2018: a running in-game build stops at its next check.

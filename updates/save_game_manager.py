@@ -81,6 +81,7 @@ from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
 from web.shared_state import message_cache_lock
 from utils.module_path_manager import ModulePathManager
 from utils.encoding_utils import safe_json_load
+from core.npc import diary_generation
 from core.npc.episode_store import DEFAULT_LEDGER_PATH, salvage_ledger
 from core.npc.relationship_store import DEFAULT_STATE_PATH, salvage_pov
 from utils.enhanced_logger import debug, info, warning, error, file_only, set_script_name
@@ -1564,9 +1565,12 @@ class SaveGameManager:
         self, save_folder: str, *, previous_clean: bool = True
     ) -> RestoreOutcome:
         """Replace one save timeline; the outcome carries the player's line (#2067)."""
-        return _with_player_words(
+        diary_transition = diary_generation.begin("load")
+        outcome = _with_player_words(
             self._restore_save_game_outcome_core(save_folder, previous_clean=previous_clean)
         )
+        diary_generation.complete(diary_transition, outcome.disposition)
+        return outcome
 
     def _restore_save_game_outcome_core(
         self, save_folder: str, *, previous_clean: bool = True
