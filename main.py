@@ -10160,7 +10160,7 @@ def _prepare_rebuilt_history_for_t067(
     path_manager = ModulePathManager(module_name)
     plot_data = quest_record.module_plot(module_name)
     module_data = load_json_file(path_manager.get_module_file_path())
-    detached_history = [dict(message) for message in conversation_history]
+    detached_history = [copy.deepcopy(message) for message in conversation_history]
     detached_history = update_conversation_history(
         detached_history, party_tracker_data, plot_data, module_data
     )
