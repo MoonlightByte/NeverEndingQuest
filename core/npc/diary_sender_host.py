@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 import time
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from functools import partial
+from types import MappingProxyType
 from typing import Callable, Mapping
 
 from core.npc.diary_contracts import (
@@ -64,8 +65,12 @@ class SavedCutSelection:
     campaign_epoch: str
     evidence: DiaryCutEvidence
     trusted_turn_ids: frozenset[str]
-    location_name: str | None = None
+    location_labels: Mapping[tuple[str, str], str] = field(default_factory=dict)
     fresh: FreshOwnerTurns | None = None
+
+    def __post_init__(self):
+        # The offline caller supplies labels from this selection's pinned module data.
+        object.__setattr__(self, "location_labels", MappingProxyType(dict(self.location_labels)))
 
     def matches(self, cut, packet, epoch: str) -> bool:
         evidence = self.evidence
@@ -104,6 +109,17 @@ def _matches_packet(observation, packet, cut) -> bool:
             and observation.audience == previews and bool(previews)
             and len(set(previews)) == len(previews)
             and bool(packet.episode_id))
+
+
+def _cut_place(selection, observation, boundary):
+    coordinate = observation.visit[1:3]
+    if coordinate != (boundary["module"], boundary["locationId"]):
+        raise ValueError("Diary receipt and settled visit have different coordinates")
+    label = selection.location_labels.get(coordinate)
+    if not isinstance(label, str) or not label.strip():
+        return None
+    module, location_id = coordinate
+    return {"module": module, "locationId": location_id, "displayName": label}
 
 
 def _verified_writer_inputs(writer_inputs, packet, owners, boundary):
@@ -187,10 +203,7 @@ def _drive_packet(*, pair, cut, trial, selection, read_selection, writer_inputs,
             return DiaryHostResult(DiaryHostStatus.SELECTION_MISMATCH)
         policy = DiaryLivePolicy.for_cut(boundary, selection.evidence.squeeze, owner_ids)
         prepared = _verified_writer_inputs(writer_inputs, packet, owners, boundary)
-        place = None
-        if isinstance(selection.location_name, str) and selection.location_name:
-            place = {"module": boundary["module"], "locationId": boundary["locationId"],
-                     "displayName": selection.location_name}
+        place = _cut_place(selection, observation, boundary)
 
         def verify(squeeze, offered_boundary, offered_source, deadline):
             if current_epoch() is None:
