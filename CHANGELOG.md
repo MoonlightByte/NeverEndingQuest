@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.20] - 2026-12-09
+
 - Keep companion memories from earlier turns when a fight ends (#2300).
+
 ## [1.2.19] - 2026-12-09
 
 - Honor session stops during legacy character effect classification (#300).
