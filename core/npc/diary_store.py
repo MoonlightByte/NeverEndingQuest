@@ -39,6 +39,7 @@ from core.npc.diary_contracts import (
     ReadingMode,
     Section,
     SliceIdentity,
+    operation_reading_mode,
     staged_create_count,
     validate_boundary_receipt,
     validate_boundary_source,
@@ -48,6 +49,7 @@ from core.npc.diary_contracts import (
     validate_writer_request,
     validate_writer_response,
 )
+from core.npc.diary_generation import PacketSource
 from utils.path_transaction_lock import path_transaction_lock
 
 
@@ -512,11 +514,12 @@ def _contains_in_order(outer, inner):
     return outer[offset:offset + len(inner)] == inner
 
 
-def _oldest_pending(document, owner_id):
+def _oldest_pending(document, owner_id, live_policy=None):
     return min(
         (receipt for receipt in _matching_receipts(document)
          if receipt["state"] == ReceiptState.PENDING and owner_id in receipt["ownerIds"]
-         and owner_id not in receipt["committedOwners"]),
+         and owner_id not in receipt["committedOwners"]
+         and (live_policy is None or live_policy.accepts(receipt, owner_id))),
         key=lambda receipt: receipt["ordinal"],
         default=None,
     )
@@ -526,7 +529,7 @@ def _retains_source(receipt):
     return any("episodeVersions" in outcome for outcome in receipt["committedOwners"].values())
 
 
-def _try_claim(document, boundary, owner_id, squeeze, epoch):
+def _try_claim(document, boundary, owner_id, squeeze, epoch, live_policy=None):
     if (owner_id is None or document["replayHold"] or boundary["state"] == ReceiptState.ABANDONED
             or owner_id in boundary["dispatchedOwners"]):
         return None
@@ -537,13 +540,15 @@ def _try_claim(document, boundary, owner_id, squeeze, epoch):
         if any(row["squeezeTurnIds"] == boundary["squeezeTurnIds"]
                and owner_id in row["dispatchedOwners"] for row in document["receipts"].values()):
             return None
-    receipt = _oldest_pending(document, owner_id)
+    receipt = _oldest_pending(document, owner_id, live_policy)
     if receipt is None or receipt["ordinal"] > boundary["ordinal"]:
         return None
     if any(row["attempts"].get(owner_id, {}).get("phase") == "claimed"
            for row in document["receipts"].values()):
         return None
     last = receipt["attempts"].get(owner_id)
+    if live_policy is not None and (last is not None or not live_policy.accepts(boundary, owner_id)):
+        return None
     if (receipt is not boundary or last is not None) and boundary["kind"] != BoundaryKind.ROLLING:
         return None
     if last is not None:
@@ -587,6 +592,8 @@ class DiaryStore:
         current_selection_id: Callable[[], str] | None = None,
         worker_is_fenced: Callable[[DiaryAttemptToken, str | None], bool] | None = None,
         frozen_replay: FrozenDiaryReplay | None = None,
+        boundary_place=None,
+        live_policy=None,
     ):
         if not isinstance(campaign_id, str) or not campaign_id:
             raise DiaryStoreInputError("Campaign must be a nonempty ID")
@@ -609,8 +616,11 @@ class DiaryStore:
         if self._replay_path == self.path:
             raise DiaryStoreInputError("Diary and replay files must be distinct")
         self._frozen_replay = frozen_replay
+        self._boundary_place = copy.deepcopy(boundary_place)
+        self._live_policy = live_policy
         self._publication_epoch = publication_epoch
         self._current_publication_epoch = current_publication_epoch
+        self._packet_authority = None
         self._current_episode_version = current_episode_version
         self._current_episode_versions = current_episode_versions
         self._current_selection_id = current_selection_id
@@ -1144,6 +1154,7 @@ class DiaryStore:
             rows = (
                 receipt for receipt in _matching_receipts(view.document)
                 if receipt["state"] == ReceiptState.PENDING and owner_id in receipt["ownerIds"]
+                and (self._live_policy is None or self._live_policy.accepts(receipt, owner_id))
                 and owner_id not in receipt["committedOwners"]
             )
             ordered = sorted((_public_receipt(row) for row in rows), key=lambda row: row["ordinal"])
@@ -1195,12 +1206,23 @@ class DiaryStore:
             return DiaryCoverageResult(DiaryReadStatus.INVALID, False, reason=DiaryReadReason.DOCUMENT_TOO_DEEP)
 
     def _mutate(self, change, *, deadline, episode_versions=None, replay_update=None, owner=None,
-                require_existing_diary=False):
+                require_existing_diary=False, packet_source=None):
         try:
+            _remaining(deadline)
+            self._check_packet_source(packet_source)
+            if self._packet_authority is not None:
+                _remaining(deadline)
+                self._check_publication_epoch()
             versions = {} if episode_versions is None else episode_versions
             value = self._mutate_locked(change, versions, deadline, replay_update, owner, require_existing_diary)
+            if self._packet_authority is not None:
+                _remaining(deadline)
+                self._check_publication_epoch()
+                _remaining(deadline)
             return DiaryWriteResult(DiaryWriteStatus.OK, value)
         except DiaryDeadlineExpired:
+            if self._packet_authority is not None:
+                self._packet_authority.record_deadline_if_elapsed()
             return DiaryWriteResult(DiaryWriteStatus.DEADLINE, reason=DiaryReadReason.DEADLINE)
         except DiaryStoreBusy:
             return DiaryWriteResult(DiaryWriteStatus.BUSY)
@@ -1254,6 +1276,13 @@ class DiaryStore:
             raise DiaryStoreUnavailable("Diary publication authority is unavailable") from exc
         if current != self._publication_epoch:
             raise DiaryStoreConflict("The active diary publication epoch changed")
+
+    def _check_packet_source(self, source):
+        if isinstance(source, PacketSource):
+            if not source.authorizes(self._packet_authority, self._publication_epoch):
+                raise DiaryStoreConflict("Diary packet belongs to a different use")
+        elif source is not None and self._packet_authority is not None:
+            raise DiaryStoreConflict("Diary packet provenance is missing")
 
     @contextmanager
     def _stage(self, path, payload, deadline):
@@ -1321,6 +1350,8 @@ class DiaryStore:
             if replay_update:
                 self._write_replay_update(replay_update, deadline)
             self._check_publish_authority(selected_id, episode_versions, deadline)
+            self._check_publication_epoch()
+            _remaining(deadline)
             os.replace(primary, self.path)
             self._read_cache.pop(self.path, None)
         _sync_parent(self.path)
@@ -2096,7 +2127,7 @@ class DiaryStore:
                             or (same["source"] is not None and not _matches_source(same, frozen_source))
                             or same["squeezeTurnIds"] != same_squeeze)
                 claim = None if conflict else _try_claim(
-                    document, same, claim_owner_id, squeeze, self._publication_epoch,
+                    document, same, claim_owner_id, squeeze, self._publication_epoch, self._live_policy,
                 )
                 if _retains_source(same):
                     projected = self._project_view(DiaryReadResult(DiaryReadStatus.OK, document), deadline)
@@ -2116,10 +2147,11 @@ class DiaryStore:
             ordinal = max((row["ordinal"] for row in receipts.values()), default=0) + 1
             row = _new_receipt(boundary, frozen_source, owners, ordinal, squeeze)
             receipts[row["receiptId"]] = row
-            attempt = _try_claim(document, row, claim_owner_id, squeeze, self._publication_epoch)
+            attempt = _try_claim(document, row, claim_owner_id, squeeze,
+                                 self._publication_epoch, self._live_policy)
             return True, PendingReceiptResult(_public_receipt(row), nothing_to_do=not owners, attempt=attempt)
 
-        return self._mutate(change, deadline=deadline, owner=claim_owner_id)
+        return self._mutate(change, deadline=deadline, owner=claim_owner_id, packet_source=source)
 
     def put_pending_squeeze(
         self, receipt: BoundaryReceipt, source: BoundarySource, *, squeeze: SavedRollingSqueeze,
@@ -2194,7 +2226,7 @@ class DiaryStore:
             coverage_proven = True
             return wake is not None, wake
 
-        result = self._mutate(change, deadline=deadline,
+        result = self._mutate(change, deadline=deadline, packet_source=source,
                               require_existing_diary=coverage_basis == DiaryCoverageBasis.EXISTING_DIARY)
         return PendingSqueezeAdmission(result, coverage_proven)
 
@@ -2232,7 +2264,8 @@ class DiaryStore:
         def change(document):
             boundary = self._selected_receipt(document, boundary_id)
             self._check_squeeze(squeeze, boundary)
-            attempt = _try_claim(document, boundary, owner_id, squeeze, self._publication_epoch)
+            attempt = _try_claim(document, boundary, owner_id, squeeze,
+                                 self._publication_epoch, self._live_policy)
             return attempt is not None, attempt
 
         return self._mutate(change, deadline=deadline, owner=owner_id)
@@ -2337,7 +2370,7 @@ class DiaryStore:
         claim = self._attempt_for(receipt, owner, attempt)
         diary = loaded.document["diaries"].get(owner, _empty_diary())
         if (claim["phase"] != "claimed" or claim["workerEpoch"] != self._publication_epoch
-                or _oldest_pending(loaded.document, owner) is not receipt
+                or _oldest_pending(loaded.document, owner, self._live_policy) is not receipt
                 or request["companion"]["identity"]["id"] != owner
                 or request["boundary"] != _receipt_boundary(receipt)
                 or request["baseDiaryRevision"] != diary["revision"]
@@ -2360,6 +2393,7 @@ class DiaryStore:
         return validate_writer_response(
             request, response, reading_mode=reading_mode, attempt=attempt,
             existing_records=self._stored_index(diary), publication_epoch=self._publication_epoch,
+            boundary_place=self._boundary_place,
         )
 
     @staticmethod
@@ -2395,7 +2429,7 @@ class DiaryStore:
         result, dropped = validate_writer_response(
             request, stored["response"], reading_mode=ReadingMode(stored["readingMode"]),
             existing_records=self._stored_index(diary), attempt=token,
-            publication_epoch=self._publication_epoch,
+            publication_epoch=self._publication_epoch, boundary_place=self._boundary_place,
         )
         if stored["response"] is not None and dropped:
             raise DiaryStoreConflict("Stored staged operations no longer validate as a whole")
@@ -2418,7 +2452,7 @@ class DiaryStore:
             attempt = self._attempt_for(receipt, owner, accepted.attempt)
             if attempt["workerEpoch"] != self._publication_epoch:
                 raise DiaryStoreConflict("Reply belongs to a fenced worker")
-            if _oldest_pending(document, owner) is not receipt:
+            if _oldest_pending(document, owner, self._live_policy) is not receipt:
                 if attempt["phase"] != "claimed":
                     raise DiaryStoreConflict("Reply is no longer the owner's head")
                 self._release(attempt, AttemptFailure.SOURCE_SUPERSEDED)
@@ -2484,7 +2518,7 @@ class DiaryStore:
                 revision = document["diaries"].get(owner_id, _empty_diary())["revision"]
                 return False, DiaryCommit(revision, (), retry_pending=True)
             if (document["replayHold"] or owner_id not in receipt["ownerIds"]
-                    or _oldest_pending(document, owner_id) is not receipt):
+                    or _oldest_pending(document, owner_id, self._live_policy) is not receipt):
                 raise DiaryStoreConflict("The staged result has no current owner authority")
             if attempt is None or attempt["phase"] != "staged":
                 raise DiaryStoreConflict("There is no staged result for that owner")
@@ -2589,13 +2623,14 @@ class DiaryStore:
                 prior = records.get(record_id)
                 if prior is None or prior["revision"] != proposal["priorRevision"]:
                     raise DiaryStoreConflict("Record revision changed")
-                if (batch.reading_mode == ReadingMode.OBSERVATION_BOUND and
+                if (batch.reading_mode != ReadingMode.WRITER_READING_UNVERIFIED and
                         prior["reading"]["mode"] == ReadingMode.WRITER_READING_UNVERIFIED):
                     raise DiaryStoreConflict("A strict revision cannot promote an unverified record")
                 history = [*prior["history"], {key: value for key, value in prior.items()
                                                 if key != "history"}]
-            reading = {"mode": batch.reading_mode.value}
-            if batch.reading_mode == ReadingMode.WRITER_READING_UNVERIFIED:
+            mode = operation_reading_mode(batch.reading_mode, operation.section, prior or None)
+            reading = {"mode": mode.value}
+            if mode == ReadingMode.WRITER_READING_UNVERIFIED:
                 reading["fields"] = list(UNVERIFIED_FIELDS)
             record = {
                 **prior,
