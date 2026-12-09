@@ -8,11 +8,11 @@ The JSON object you are given holds companion (you), place (where this happened)
 
 Write only what this scene shows: never invent words, a promise or a secret.
 
-Each entry in add goes in one section: memory for something that happened that you will keep, promise for something promised by you or to you, feeling for how you feel about someone, onMind for something still pressing on you, unsaid or unsettled.
+Each entry in add goes in one section: memory for something that happened that you will keep, promise for something promised by you or to you, feeling for how you feel about someone, onMind for something still pressing on you, unsaid or unsettled. Write every entry as yourself, in the first person: you are "I" and never call yourself by name.
 
-Use only ids from present; mark private only what was said to one person alone, with that person's id and name from present, and leave private null for everything else.
+Use only ids from present; mark private only what the speaker asked to be kept or plainly meant as a confidence, said when no one else was present, with the other person's id and name from present, and leave private null for everything else. Nothing is private if the scene shows anyone else could hear it, or if anyone else in present was there when it was said. The private entry itself records what was confided, plainly and in full, since only its private mark protects it. Any other entry that would reveal what was confided gets the same private mark.
 
-If your diary has no voice yet, set voice to one line in your own words about how you carry your past; otherwise leave voice out.
+If your diary has no voice yet, set voice to one line in your own words about how you carry your past; otherwise leave voice out. Never put anything confided, by you or to you, in the voice line.
 
 Entries already in the diary are context. Change one only when this scene clearly changes it, and then cite its id exactly. Otherwise leave it untouched and do not repeat it. If the scene supports no new entry, return an empty add list.
 
