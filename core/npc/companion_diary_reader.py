@@ -9,6 +9,7 @@ diary's owner is the one it was confided with. Present means the player, every
 companion in the batch and everyone the engine lists as present at the place,
 of any kind. When that is not known, every private entry becomes a stub. The
 engine is asked only when some page in the batch has a private entry.
+The diary file is the game's own saved data, so a stub may carry its stored withName.
 
 Known limit: the always-on debug log (debug/api_captures/api_calls_master.jsonl) keeps every T105 request and reply.
 Known limit: a secret the storyteller narrates aloud to its confider becomes scene history that later calls read.
@@ -90,7 +91,8 @@ def present_at_place(module, location_id):
 
 def page_entries(entries, owner_id, present, names):
     """Project well-formed entries; returns (page, whether a private entry went
-    whole). A stub names its confider only by a typed id the batch or engine named."""
+    whole). A stub names its confider from the live typed names for its id
+    first, else from the entry's stored withName, else not at all."""
     others = None if present is None else set(present) - {owner_id}
     page = []
     whole_private = False
@@ -104,8 +106,10 @@ def page_entries(entries, owner_id, present, names):
             whole_private = True
         else:
             stub = {"id": entry["id"], "section": entry["section"]}
-            if isinstance(with_id, str) and _text(names.get(with_id)):
-                stub["confidedWith"] = names[with_id]
+            name = names.get(with_id) if isinstance(with_id, str) else None
+            name = name if _text(name) else private.get("withName") if isinstance(private, dict) else None
+            if _text(name):
+                stub["confidedWith"] = name
             stub["withheld"] = True
             page.append(stub)
     return page, whole_private
