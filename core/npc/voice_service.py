@@ -244,6 +244,8 @@ class NpcVoiceResult:
     generation_token: str = ""
     completed_at: float = field(default=0.0, repr=False, compare=False)
     cacheable: bool = field(default=True, repr=False, compare=False)
+    # The diary page held a whole private entry: this beat's thought is not kept.
+    private_page: bool = False
 
 
 @dataclass(frozen=True)
@@ -318,9 +320,14 @@ def _classification_prompt_text() -> str:
 
 
 def build_messages(
-    packet: Mapping[str, Any], retry_reason: Optional[str] = None
+    packet: Mapping[str, Any], retry_reason: Optional[str] = None, diary_block: Optional[str] = None
 ) -> list[Dict[str, str]]:
-    messages = [{"role": "system", "content": _prompt_text()}]
+    system = _prompt_text()
+    if diary_block:
+        from core.npc.companion_diary_reader import splice
+
+        system = splice(system, diary_block)
+    messages = [{"role": "system", "content": system}]
     if retry_reason:
         messages.append(
             {
@@ -462,12 +469,14 @@ class NpcVoiceService:
         except Exception:
             return None
 
-    def _cache_key(self, packet: Mapping[str, Any], provider: str) -> str:
+    def _cache_key(self, packet: Mapping[str, Any], provider: str, diary=None) -> str:
         # Value key (in-memory LRU): the lossless canonical-JSON STRING of the
         # same material the retired digest covered -- equality of this string
         # is equality of the underlying values, never a hash collision.
+        material = {"diaryBlock": diary.block} if diary is not None else {}
         return canonical_json(
             {
+                **material,
                 "packet": packet,
                 "promptVersion": PROMPT_VERSION,
                 "responseSchemaVersion": RESPONSE_SCHEMA_VERSION,
@@ -494,6 +503,7 @@ class NpcVoiceService:
         batch_id: str,
         npc_id: str,
         advisory_scope=None,
+        diary_block: Optional[str] = None,
     ) -> tuple[Dict[str, Any], Any, str]:
         last_error: Optional[BaseException] = None
         retry_reason: Optional[str] = None
@@ -519,7 +529,7 @@ class NpcVoiceService:
                     retry_reason,
                 )
             else:
-                messages = build_messages(request_packet, retry_reason)
+                messages = build_messages(request_packet, retry_reason, diary_block)
             started = time.perf_counter()
             response = None
             try:
@@ -604,11 +614,12 @@ class NpcVoiceService:
         counter: _RequestCounter,
         cache_result: bool,
         advisory_scope=None,
+        diary=None,
     ) -> NpcVoiceResult:
         packet_copy = validate_packet(packet)
         batch_id = packet_copy["beat"]["id"]
         npc_id = packet_copy["npc"]["id"]
-        key = self._cache_key(packet_copy, provider)
+        key = self._cache_key(packet_copy, provider, diary)
         cached = self.cache.get(key)
         if cached is not None:
             self._record(
@@ -639,6 +650,7 @@ class NpcVoiceService:
             batch_id=batch_id,
             npc_id=npc_id,
             advisory_scope=advisory_scope,
+            diary_block=diary.block if diary is not None else None,
         )
         affinity_event = None
         classification_response = None
@@ -717,6 +729,8 @@ class NpcVoiceService:
             completed_at=time.perf_counter(),
             cacheable=classification_complete,
         )
+        if diary is not None and diary.whole_private:
+            result = replace(result, private_page=True)
         if classification_complete and cache_result:
             self.cache.put(key, result)
         return result
@@ -840,10 +854,18 @@ class NpcVoiceService:
                         parent_scope,
                     )
 
+            diaries = {}
+            if batch_mode == "OUT_OF_COMBAT" and getattr(model_config, "COMPANION_DIARY_ENABLED", False):
+                try:
+                    from core.npc.companion_diary_reader import voice_diaries
+
+                    diaries = voice_diaries(validated_packets)
+                except Exception:
+                    diaries = {}
             pending_packets = []
             for packet_copy in validated_packets:
                 npc_id = packet_copy["npc"]["id"]
-                key = self._cache_key(packet_copy, provider)
+                key = self._cache_key(packet_copy, provider, diaries.get(npc_id))
                 cached = self.cache.get(key)
                 if cached is not None:
                     immediate.append(
@@ -900,6 +922,7 @@ class NpcVoiceService:
                     worker_scope=advisory_scope,
                     worker_future=future,
                     worker_counter=counter,
+                    worker_diary=diaries.get(npc_id),
                 ):
                     try:
                         if worker_scope.is_superseded():
@@ -910,6 +933,7 @@ class NpcVoiceService:
                             counter=worker_counter,
                             cache_result=True,
                             advisory_scope=worker_scope,
+                            diary=worker_diary,
                         )
                         worker_future.set_result(result)
                     except Exception as exc:
