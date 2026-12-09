@@ -76,7 +76,6 @@ from uuid import uuid4
 from contextlib import ExitStack, redirect_stdout, redirect_stderr, nullcontext
 from utils.capture.live_provider_call import LiveProviderSuperseded
 from core.ai import api_client
-from core.npc import diary_generation
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
 register_callsite("T094", "web/web_interface.py", 1816)
 register_callsite("T095", "web/web_interface.py", 4277)
@@ -415,7 +414,6 @@ def _begin_web_restore(manager, message, previous_clean=True):
 
 def _apply_web_restore(manager, save_folder, previous_clean):
     from updates.save_game_manager import RestoreOutcome
-    diary_generation.revoke()
     try:
         _begin_web_restore(manager, 'Restoring the selected save.', previous_clean)
         return manager.restore_save_game_outcome(save_folder, previous_clean=previous_clean)
@@ -468,8 +466,6 @@ def _finish_web_restore(manager, outcome, owner_id=None):
         finally:
             # #270 C3: a restart answers the followers before os._exit;
             # recovery lets them run again against the recovered state.
-            if outcome.can_resume:
-                diary_generation.revoke()
             release_lifecycle_owner(owner_id, restarting=outcome.can_resume)
             # A disconnected browser cannot veto the verified disk terminal.
             # Reconnect can obtain the stored operation if no restart is safe.
@@ -5116,7 +5112,6 @@ def _quit_stop(notify):
     # #270 C3: Exit is the web's Quit (D-214). A Load or Reset waiting
     # behind another one is answered now, before this Exit's own waits.
     answer_lifecycle_followers("quit")
-    diary_generation.revoke()
     # #2018: a running in-game build stops at its next check.
     request_build_stop("web_exit")
     live_scope = get_live_turn_scope()

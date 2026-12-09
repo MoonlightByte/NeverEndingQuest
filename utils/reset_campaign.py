@@ -23,7 +23,6 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from core.npc import diary_generation
 
 # ANSI colors for output
 GREEN = "\033[32m"
@@ -315,16 +314,13 @@ def _reset_reconciled_boundary():
 
 def reset_global_state():
     """Reset global files without interleaving a party module publication."""
-    diary_transition = diary_generation.begin("reset")
     from core.managers.check_damage import finish_interrupted_checks
     from core.nql.event_xp import discard_locked
 
     with _reset_reconciled_boundary():
         discard_locked()
         finish_interrupted_checks(lifecycle_locked=True)
-        result = _reset_global_state_locked()
-    diary_generation.complete(diary_transition, "reset_complete")
-    return result
+        return _reset_global_state_locked()
 
 
 def _write_party_tracker(value):
@@ -560,7 +556,6 @@ def perform_reset_logic(only_if=None, *, before_mutation=None):
 
     ``only_if`` is checked again inside the lock; False returns None, unchanged.
     """
-    diary_transition = diary_generation.begin("reset")
     from core.combat.invocation import (
         begin_invocation_supersession,
         end_invocation_supersession,
@@ -594,7 +589,7 @@ def perform_reset_logic(only_if=None, *, before_mutation=None):
                 from utils.build_record import remove_record_for_lifecycle
 
                 remove_record_for_lifecycle("reset")
-                backup_dir = _perform_reset_logic_locked()
+                return _perform_reset_logic_locked()
     finally:
         try:
             from core.ai.action_handler import TurnRoster
@@ -602,8 +597,6 @@ def perform_reset_logic(only_if=None, *, before_mutation=None):
             TurnRoster.clear()
         finally:
             end_invocation_supersession(invocation_barrier)
-    diary_generation.complete(diary_transition, "reset_complete")
-    return backup_dir
 
 
 def _perform_reset_logic_locked():
