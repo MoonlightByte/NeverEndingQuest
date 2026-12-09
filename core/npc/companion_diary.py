@@ -6,6 +6,10 @@ blocks a turn, Save, Load, Reset or quit. Load and Reset move the game epoch,
 which supersedes the call and refuses the commit. A failed, late or invalid
 write is dropped and never retried. The file sits in data/companion_memories/,
 so Save, Load and Reset carry it. Callers check COMPANION_DIARY_ENABLED first.
+
+Who gets a page is the engine's party, checked against the roster (party_view).
+A join the engine missed in an outage is healed by a DM re-add of that companion;
+a lost join_new (a new person created and joined) is not healed by stock today.
 """
 
 import atexit
@@ -296,29 +300,75 @@ def seal_writes(timeout=1.0):
         scope.quiescent.wait(max(0.0, end - time.monotonic()))
 
 
-def _occupants(module, location_id, party_names):
-    """The other person occupants at the place, from the engine view; an
-    occupant linked to a party member's sheet (#1450) is that member."""
+def party_view(module, location_id):
+    """The engine's party, read with the tracker in one engine read under the
+    transition lock. None when it cannot be read (lock busy, engine down, a
+    malformed answer, or the engine's one player character is not the
+    tracker's player at the tracker's place). Else "rows": each roster row with
+    whether the engine holds its occupantId as joined; "strays": joined people
+    no row carries; "others": everyone else the engine lists present at this
+    place, any kind. Never waits."""
+    if not _text_ok(module) or not _text_ok(location_id) or location_id == "unknown":
+        return None
     from core.nql import occupants
-    from utils.roster_conversion import slug
+    from utils import travel_map
+    from utils.path_transaction_lock import path_transaction_lock
 
-    party = {slug(name) for name in party_names}
-    people = occupants.present_people({"module": module, "worldConditions": {"currentLocationId": location_id}})
-    return [{"id": row["id"], "name": str(row.get("name") or row["id"])} for row in people
-            if row.get("id") and occupants.id_stem(row) not in party]
+    place = occupants.place_id(module, location_id)
+    with path_transaction_lock(
+        "party_tracker.json", suffix=".module-transition.lock", timeout_seconds=0
+    ) as held:
+        if held is None:
+            return None
+        tracker = json.loads(Path("party_tracker.json").read_text(encoding="utf-8"))
+        response = occupants.request(view=(place,), create=False)
+    views = response.get("locations") if isinstance(response, dict) and response.get("ok") else None
+    view = views[0] if isinstance(views, list) and len(views) == 1 else None
+    live = response.get("live_state") if view is not None else None
+    if (not isinstance(view, dict) or not isinstance(view.get("location"), dict) or not isinstance(live, dict)
+            or view["location"].get("id") != place or not isinstance(view.get("present"), list)):
+        return None
+    player = [ident for ident, _ in travel_map.party_members(tracker)]
+    where = {c.get("id"): c.get("location") for c in live.get("characters") or [] if isinstance(c, dict)}
+    if (len(player) != 1 or (live.get("map") or {}).get("party") != player
+            or where.get(player[0]) != travel_map.tracker_place(tracker)):
+        return None
+    rows = [row for row in tracker.get("partyNPCs") or [] if isinstance(row, dict) and _text_ok(row.get("name"))]
+    carried = {row["occupantId"] for row in rows if _text_ok(row.get("occupantId"))}
+    joined = {o["id"]: o for o in live.get("occupants") or [] if isinstance(o, dict) and o.get("kind") == "person"
+              and _text_ok(o.get("id")) and occupants.joined_entry(o) is not None}
+    others = []
+    for row in view["present"]:
+        if not isinstance(row, dict) or not _text_ok(row.get("id")):
+            return None
+        if row["id"] not in carried:
+            others.append({"id": row["id"], "name": row["name"] if _text_ok(row.get("name")) else None,
+                           "kind": row.get("kind")})
+    return {"rows": [(row, _text_ok(row.get("occupantId")) and row["occupantId"] in joined) for row in rows],
+            "strays": [{"id": key, "name": str(person.get("name") or key)} for key, person in joined.items()
+                       if key not in carried],
+            "others": others}
 
 
 def submit(*, segment, party, module, location_id, location_name):
     """Game thread, at a departure: name who was there and queue the write.
-    Returns the write's scope, or None when there is nothing to write."""
+    Returns the write's scope, or None when there is nothing to write. A roster
+    companion the engine holds as joined gets a page; one it does not gets
+    none but stays in the others' present. A person the engine holds as joined
+    that no roster row carries is left out of the present, with a log line
+    naming its id: it may have left the party elsewhere, and a page must not
+    place it here. A view that cannot be read skips the departure."""
     from core.npc.relationship_store import RelationshipStore, game_day_ordinal
     from core.npc.voice_context import _canonical_packet_profile
     from utils.encoding_utils import safe_json_load
     from utils.module_path_manager import ModulePathManager
 
-    rows = [row for row in party.get("partyNPCs") or [] if isinstance(row, dict) and _text_ok(row.get("name"))]
     scene = scene_text(segment)
-    if not rows or not scene:
+    if not party.get("partyNPCs") or not scene:
+        return None
+    view = party_view(module, location_id)
+    if view is None:
+        _LOGGER.info("Companion diary skipped at %s: the engine party cannot be read", location_id)
         return None
     paths, store = ModulePathManager(module), RelationshipStore()
 
@@ -326,21 +376,30 @@ def submit(*, segment, party, module, location_id, location_name):
         return store.ensure_identity(kind=kind, display_name=name, sheet_path=paths.get_character_path(name),
                                      preview=True)
 
-    companions = []
-    for row in rows:
+    companions, writers = [], []
+    for row, joined in view["rows"]:
         name = row["name"].strip()
         npc_id, sheet = identity("npc", name), safe_json_load(paths.get_character_path(name))
         companions.append({"id": npc_id, "name": name, "role": str(row.get("role") or "").strip() or "party companion",
                            "profile": _canonical_packet_profile(sheet if isinstance(sheet, dict) else {},
                                                                 store.get_profile(npc_id))})
+        if joined:
+            writers.append(companions[-1])
+        else:
+            _LOGGER.info("Companion diary: no page for occupantId %r: not joined in the engine", row.get("occupantId"))
+    if not writers:
+        return None
     people = [{"id": row["id"], "name": row["name"]} for row in companions]
     first = (party.get("partyMembers") or [""])[0]
     player = first.get("name") if isinstance(first, dict) else first
     if _text_ok(player):
         people.append({"id": identity("player", player.strip()), "name": player.strip()})
     world = party.get("worldConditions") if isinstance(party.get("worldConditions"), dict) else {}
-    job = {"companions": companions, "people": people, "scene": scene,
-           "occupants": _occupants(module, location_id, [row["name"] for row in people]),
+    for row in view["strays"]:
+        _LOGGER.info("Companion diary: %r left out of present: joined in the engine, on no roster row", row["id"])
+    job = {"companions": writers, "people": people, "scene": scene,
+           "occupants": [{"id": row["id"], "name": str(row["name"] or row["id"])} for row in view["others"]
+                         if row["kind"] == "person"],
            "place": {"module": module, "locationId": location_id, "name": location_name},
            "when": {"day": game_day_ordinal(world)}}
     scope = _scope("%s-diary-%s" % (TASK_ID, location_id), time.monotonic() + DEADLINE_SECONDS)
