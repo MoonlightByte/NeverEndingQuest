@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from json import dumps
 from string import Formatter
-from typing import Callable, Mapping
+from typing import Callable, Literal, Mapping
 
 DiaryPage = dict[str, list[dict]]
 _SUPPORT_KINDS = frozenset({
@@ -95,7 +95,9 @@ def _matches(expected, *bindings) -> bool:
 
 
 def _confidence_stub(row, owner_id, known, display_names):
-    stub = {"kind": "withheldConfidence", "speakableNow": False}
+    stub = {
+        "id": row["id"], "section": row["section"], "counterpartId": None, "speakableNow": False,
+    }
     if display_names is None:
         return stub
     routes = row["details"].get("disclosures", ())
@@ -115,9 +117,8 @@ def _confidence_stub(row, owner_id, known, display_names):
             counterparts.add(speaker)
     if len(counterparts) == 1:
         person_id = next(iter(counterparts))
-        label = display_names.get(person_id)
-        if person_id in known and _text(label):
-            stub.update(withPersonId=person_id, withPersonName=label)
+        if person_id in known and _text(display_names.get(person_id)):
+            stub["counterpartId"] = person_id
     return stub
 
 
@@ -218,18 +219,21 @@ def _stored_provenance(row):
     return current, _RowProvenance(frozenset(links), frozenset(sources), current.complete)
 
 
-def _withheld_closure(provenance, seeds):
+def _withheld_closure(provenance, seeds, originals):
     dependents = defaultdict(list)
-    by_source = defaultdict(list)
-    keys_by_id = {}
+    by_turn = defaultdict(list)
+    confidence_turns = {}
     for record_id, proof in provenance.items():
         for linked_id in proof.linked_record_ids:
             dependents[linked_id].append(record_id)
-        # A whole turn may share material with any literal span on that turn.
-        keys = {(source.kind, source.source_id) for source in proof.sources}
-        keys_by_id[record_id] = keys
-        for key in keys:
-            by_source[key].append(record_id)
+        section = originals[record_id]["section"]
+        if section == "identityVoice":
+            continue
+        turns = {source.source_id for source in proof.sources if source.kind == "turn"}
+        if section == "confidences":
+            confidence_turns[record_id] = turns
+        for turn_id in turns:
+            by_turn[turn_id].append(record_id)
 
     # A missing link target supplies no proof that the dependent can be shown.
     pending = list(seeds | (dependents.keys() - provenance.keys()))
@@ -240,8 +244,9 @@ def _withheld_closure(provenance, seeds):
             continue
         hidden.add(record_id)
         pending.extend(dependents.pop(record_id, ()))
-        for key in keys_by_id.get(record_id, ()):
-            pending.extend(by_source.pop(key, ()))
+        # Only a withheld confidence can spread withholding through a shared turn.
+        for turn_id in confidence_turns.get(record_id, ()):
+            pending.extend(by_turn.pop(turn_id, ()))
     return hidden
 
 
@@ -317,12 +322,6 @@ def _project_voice_page(read, expected, build_native_page, fitting_record_ids, p
                     or not visible.linked_record_ids <= active.linked_record_ids
                     or not _copies_agree(row, original)):
                 withheld_ids.add(record_id)
-                proof = provenance[record_id]
-                provenance[record_id] = _RowProvenance(
-                    proof.linked_record_ids | visible.linked_record_ids,
-                    proof.sources | visible.sources,
-                    False,
-                )
                 continue
             scope = row.get("visibility")
             known = _ids(scope.get("knownByIds")) if isinstance(scope, dict) else None
@@ -337,7 +336,7 @@ def _project_voice_page(read, expected, build_native_page, fitting_record_ids, p
                 if original["history"]:
                     withheld_ids.add(record_id)
 
-    hidden = _withheld_closure(provenance, withheld_ids | (provenance.keys() - visible_ids))
+    hidden = _withheld_closure(provenance, withheld_ids | (provenance.keys() - visible_ids), originals)
     result = {}
     for section, rows in page.items():
         projected = []
@@ -370,6 +369,7 @@ class C5FocalInputs:
     location_id: str
     location_name: str
     situation: str
+    article: Literal["a", "an"] = "a"
 
 
 def _focal_values(intent, expected, focal):
@@ -377,21 +377,22 @@ def _focal_values(intent, expected, focal):
             or not isinstance(focal, C5FocalInputs)
             or not _matches(expected, intent.binding, focal.binding)):
         return None
-    npc, relationship, scene = (intent.packet.get(key) for key in ("npc", "relationship", "scene"))
-    if not all(isinstance(row, dict) for row in (npc, relationship, scene)):
+    beat, npc, relationship, scene = (
+        intent.packet.get(key) for key in ("beat", "npc", "relationship", "scene")
+    )
+    if not all(isinstance(row, dict) for row in (beat, npc, relationship, scene)):
         return None
-    if (npc.get("id") != expected.owner_id or relationship.get("counterpartyId") != focal.player_id
+    if (beat.get("id") != expected.beat_id or npc.get("id") != expected.owner_id
+            or relationship.get("counterpartyId") != focal.player_id
             or (scene.get("module"), scene.get("locationId"), scene.get("location"))
             != (focal.module, focal.location_id, focal.location_name)):
         return None
-    name, role = npc.get("name"), npc.get("role")
-    player = relationship.get("counterpartyName")
     if not all(_text(value) for value in (
-        name, role, player, focal.player_id, focal.race, focal.character_class,
-        focal.module, focal.location_id, focal.location_name, focal.situation,
+        focal.player_id, focal.module, focal.location_id, focal.location_name,
     )):
         return None
-    return name, f"{focal.race} {focal.character_class}, {role}", player, focal.situation
+    return (npc.get("name"), npc.get("role"), relationship.get("counterpartyName"),
+            focal.race, focal.character_class, focal.situation, focal.article)
 
 
 def _active_voice_line(page):
@@ -417,16 +418,27 @@ def prepare_voice_diary(
     if (not isinstance(read, VoiceDiaryRead) or not _matches(expected, read.binding)
             or not read._history_complete or not callable(build_native_page)):
         return None
+    if presence is not None and (
+        not isinstance(presence, VoiceDiaryPresence) or not _matches(expected, presence.binding)
+    ):
+        return None
     focal_values = _focal_values(intent, expected, focal)
+    if focal_values is None:
+        return None
     page = _project_voice_page(read, expected, build_native_page, fitting_record_ids, presence)
     if page is None:
         return None
-    page_json = dumps(page, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
+    page_json = dumps(page, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     line = _active_voice_line(page)
-    if focal_values is None or line is None or not isinstance(block, bytes):
+    name, role, player, race, character_class, situation, article = focal_values
+    if (line is None or not all(_text(value) for value in (name, player, race, character_class, situation))
+            or article not in ("a", "an") or (role is not None and not isinstance(role, str))
+            or not isinstance(block, bytes)):
         return _VoiceDiaryPreparation(expected, page_json, None)
 
-    name, identity, player, situation = focal_values
+    identity = f"{article} {race} {character_class}"
+    if _text(role):
+        identity += f", the party's {role}"
     values = dict(name=name, identity=identity, player=player, situation=situation, how_you_remember=line)
     try:
         parsed = tuple(Formatter().parse(block.decode("utf-8")))
