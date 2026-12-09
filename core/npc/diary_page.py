@@ -13,6 +13,7 @@ from core.npc.diary_contracts import (
     ReadingMode,
     Section,
     _RECORD_ID_SECTIONS,
+    validate_capture_gate_record,
     validate_stored_record,
 )
 from core.npc.diary_store import (
@@ -256,6 +257,11 @@ def _confidence_scope(record, approval, owner_id):
 
 
 def _projection_scope(record, owner_id, snapshot):
+    if record["reading"]["mode"] == ReadingMode.CAPTURE_GATE:
+        try:
+            validate_capture_gate_record(Section(record["section"]), record, owner_id)
+        except DiaryContractError:
+            return None, DiaryPageOmissionReason.INVALID_AUDIENCE
     is_confidence = record["section"] == Section.CONFIDENCES
     writer_reading = record["reading"]["mode"] == ReadingMode.WRITER_READING_UNVERIFIED
     if is_confidence and not _confidence_consistent(record):

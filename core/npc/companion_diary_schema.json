@@ -203,7 +203,7 @@
       "properties": {
         "request": {"type": "object"},
         "response": {"type": "object"},
-        "readingMode": {"enum": ["observation_bound", "writer_unverified"]},
+        "readingMode": {"enum": ["observation_bound", "writer_unverified", "capture_gate"]},
         "recordIds": {"$ref": "#/$defs/ids"}
       }
     }

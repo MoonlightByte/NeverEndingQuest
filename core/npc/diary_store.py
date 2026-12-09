@@ -39,6 +39,7 @@ from core.npc.diary_contracts import (
     ReadingMode,
     Section,
     SliceIdentity,
+    operation_reading_mode,
     staged_create_count,
     validate_boundary_receipt,
     validate_boundary_source,
@@ -588,6 +589,7 @@ class DiaryStore:
         current_selection_id: Callable[[], str] | None = None,
         worker_is_fenced: Callable[[DiaryAttemptToken, str | None], bool] | None = None,
         frozen_replay: FrozenDiaryReplay | None = None,
+        boundary_place=None,
     ):
         if not isinstance(campaign_id, str) or not campaign_id:
             raise DiaryStoreInputError("Campaign must be a nonempty ID")
@@ -610,6 +612,7 @@ class DiaryStore:
         if self._replay_path == self.path:
             raise DiaryStoreInputError("Diary and replay files must be distinct")
         self._frozen_replay = frozen_replay
+        self._boundary_place = copy.deepcopy(boundary_place)
         self._publication_epoch = publication_epoch
         self._current_publication_epoch = current_publication_epoch
         self._packet_authority = None
@@ -2382,6 +2385,7 @@ class DiaryStore:
         return validate_writer_response(
             request, response, reading_mode=reading_mode, attempt=attempt,
             existing_records=self._stored_index(diary), publication_epoch=self._publication_epoch,
+            boundary_place=self._boundary_place,
         )
 
     @staticmethod
@@ -2417,7 +2421,7 @@ class DiaryStore:
         result, dropped = validate_writer_response(
             request, stored["response"], reading_mode=ReadingMode(stored["readingMode"]),
             existing_records=self._stored_index(diary), attempt=token,
-            publication_epoch=self._publication_epoch,
+            publication_epoch=self._publication_epoch, boundary_place=self._boundary_place,
         )
         if stored["response"] is not None and dropped:
             raise DiaryStoreConflict("Stored staged operations no longer validate as a whole")
@@ -2611,13 +2615,14 @@ class DiaryStore:
                 prior = records.get(record_id)
                 if prior is None or prior["revision"] != proposal["priorRevision"]:
                     raise DiaryStoreConflict("Record revision changed")
-                if (batch.reading_mode == ReadingMode.OBSERVATION_BOUND and
+                if (batch.reading_mode != ReadingMode.WRITER_READING_UNVERIFIED and
                         prior["reading"]["mode"] == ReadingMode.WRITER_READING_UNVERIFIED):
                     raise DiaryStoreConflict("A strict revision cannot promote an unverified record")
                 history = [*prior["history"], {key: value for key, value in prior.items()
                                                 if key != "history"}]
-            reading = {"mode": batch.reading_mode.value}
-            if batch.reading_mode == ReadingMode.WRITER_READING_UNVERIFIED:
+            mode = operation_reading_mode(batch.reading_mode, operation.section, prior or None)
+            reading = {"mode": mode.value}
+            if mode == ReadingMode.WRITER_READING_UNVERIFIED:
                 reading["fields"] = list(UNVERIFIED_FIELDS)
             record = {
                 **prior,

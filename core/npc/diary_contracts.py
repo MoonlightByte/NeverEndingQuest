@@ -18,6 +18,7 @@ class ReadingMode(str, Enum):
     """Host setting for writer validation, independent of companion voices."""
 
     OBSERVATION_BOUND = "observation_bound"
+    CAPTURE_GATE = "capture_gate"
     WRITER_READING_UNVERIFIED = "writer_unverified"
 
 
@@ -430,6 +431,7 @@ _RELATIONSHIP = _object({
 })
 _READING = _union(
     _object({"mode": _choices(ReadingMode.OBSERVATION_BOUND.value)}),
+    _object({"mode": _choices(ReadingMode.CAPTURE_GATE.value)}),
     _object({"mode": _choices(ReadingMode.WRITER_READING_UNVERIFIED.value),
              "fields": {"const": list(UNVERIFIED_FIELDS)}}),
 )
@@ -780,6 +782,16 @@ class _RequestIndex:
             scene=request["sceneText"].encode("utf-8"),
             owner_id=request["companion"]["identity"]["id"],
         )
+
+    def with_boundary_place(self, boundary, place):
+        if place is None:
+            return self
+        _require(Draft202012Validator(_PLACE).is_valid(place), DropReason.SHAPE)
+        coordinate = (boundary["module"], boundary["locationId"])
+        _require(_place_key(place) == coordinate, DropReason.UNKNOWN_ID)
+        view = copy.copy(self)
+        view.places = {**self.places, coordinate: place["displayName"]}
+        return view
 
     def observation(self, ref):
         return self.observations.get((ref.get("turnId"), ref.get("observationId")))
@@ -1250,11 +1262,83 @@ def _copied_text(section, proposal, record, index, *, strict):
     return {key: index.scene[span["startByte"]:span["endByte"]].decode("utf-8")}
 
 
+def operation_reading_mode(batch_mode, section, record):
+    if batch_mode != ReadingMode.CAPTURE_GATE:
+        return batch_mode
+    if section == Section.CONFIDENCES or (
+        record is not None and record["reading"]["mode"] == ReadingMode.OBSERVATION_BOUND
+    ):
+        return ReadingMode.OBSERVATION_BOUND
+    return ReadingMode.CAPTURE_GATE
+
+
+def validate_capture_gate_record(section, record, owner_id):
+    _require(section != Section.CONFIDENCES, DropReason.OBSERVATION)
+    scope = {"mode": "private", "knownByIds": [owner_id]}
+    _require(record["visibility"] == scope, DropReason.INVALID_AUDIENCE)
+    _require(bool(record["personalLine"].strip()), DropReason.SHAPE)
+    for person in record["people"]:
+        if person["role"] == Role.OWNER:
+            _require(person["id"] == owner_id, DropReason.OWNER)
+    for value in _objects(record["details"]):
+        if "visibility" in value:
+            _require(value["visibility"] == scope, DropReason.INVALID_AUDIENCE)
+
+
+def _locate_capture_literal(proposal, record, index):
+    details = proposal["details"]
+    ref = details["literalRef"]
+    if (record is not None and record.get("copiedText", {}).get("literal")
+            and _turn_key(record["details"]["literalRef"]) == _turn_key(ref)):
+        return
+    if "literalSpan" in ref or "observationId" in ref:
+        return
+    literal = details.get("literal")
+    _require(isinstance(literal, str) and bool(literal), DropReason.SHAPE)
+    try:
+        needle = literal.encode("utf-8")
+    except UnicodeEncodeError:
+        raise DiaryContractError(DropReason.SHAPE) from None
+    turn = index.turns.get(ref["turnId"])
+    _require(turn is not None, DropReason.TURN_NOT_IN_SLICE)
+    hits = set()
+    for span in turn["spans"]:
+        start, end = span["startByte"], span["endByte"]
+        offset = index.scene.find(needle, start, end)
+        while offset >= 0:
+            hits.add(offset)
+            _require(len(hits) == 1, DropReason.SHAPE)
+            offset = index.scene.find(needle, offset + 1, end)
+    _require(len(hits) == 1, DropReason.SHAPE)
+    start = hits.pop()
+    ref["literalSpan"] = {"startByte": start, "endByte": start + len(needle)}
+
+
+def _check_capture_literal(proposal, record, index):
+    ref = proposal["details"]["literalRef"]
+    if (record is not None
+            and record["reading"]["mode"] in {
+                ReadingMode.OBSERVATION_BOUND, ReadingMode.CAPTURE_GATE,
+            }
+            and _turn_key(record["details"]["literalRef"]) == _turn_key(ref)
+            and record.get("copiedText", {}).get("literal")):
+        _require(proposal["details"].get("literal", record["copiedText"]["literal"])
+                 == record["copiedText"]["literal"], DropReason.SHAPE)
+        return
+    observation = index.observation(ref)
+    span = (observation.get("literalSpan", ref.get("literalSpan"))
+            if observation else ref.get("literalSpan"))
+    turn = index.turns.get(ref["turnId"])
+    _require(span is not None and turn is not None, DropReason.OBSERVATION)
+    _require(_span_is_valid(span, index.scene) and _within_turn(span, turn), DropReason.SHAPE)
+
+
 def validate_writer_response(
     request: WriterRequest, response: Any, *, reading_mode: ReadingMode,
     publication_epoch: str | None = None,
     existing_records: Mapping[str, dict[str, Any]] | None = None,
     attempt: DiaryAttemptToken | None = None,
+    boundary_place: Mapping[str, str] | None = None,
 ) -> tuple[AcceptedOperations | None, list[DroppedOperation]]:
     """Validate against host records and report omitted operations or optional fields."""
     if not isinstance(reading_mode, ReadingMode):
@@ -1306,8 +1390,8 @@ def validate_writer_response(
 
     if existing_records is not None and not isinstance(existing_records, Mapping):
         raise DiaryContractError(DropReason.SHAPE)
-    index = _RequestIndex.from_request(request, existing_records or {})
-    strict = reading_mode == ReadingMode.OBSERVATION_BOUND
+    native_index = _RequestIndex.from_request(request, existing_records or {})
+    capture_index = None
     accepted = []
     dropped = []
     revised_ids = set()
@@ -1328,13 +1412,29 @@ def validate_writer_response(
                          DropReason.SHAPE)
                 _require(proposal["op"] in OPERATIONS[section], DropReason.UNKNOWN_OPERATION)
                 _require(_OPERATION_VALIDATORS[section].is_valid(proposal), DropReason.SHAPE)
-                record = _existing_record(section, proposal, index)
+                record = _existing_record(section, proposal, native_index)
+                mode = operation_reading_mode(reading_mode, section, record)
+                strict = mode == ReadingMode.OBSERVATION_BOUND
+                if reading_mode == ReadingMode.CAPTURE_GATE and record is not None:
+                    _require(record["reading"]["mode"] != ReadingMode.WRITER_READING_UNVERIFIED,
+                             DropReason.OBSERVATION)
                 _require(record is None or record["id"] not in revised_ids, DropReason.REVISION)
-                _require(index.owner_id in proposal["visibility"]["knownByIds"], DropReason.INVALID_AUDIENCE)
+                index = native_index
+                if mode == ReadingMode.CAPTURE_GATE:
+                    if capture_index is None:
+                        capture_index = native_index.with_boundary_place(boundary, boundary_place)
+                    index = capture_index
                 proposal = copy.deepcopy(proposal)
+                if mode == ReadingMode.CAPTURE_GATE and proposal["visibility"]["mode"] == "shared":
+                    for value in (proposal, *_objects(proposal["details"])):
+                        if "visibility" in value:
+                            value["visibility"] = {"mode": "private", "knownByIds": [index.owner_id]}
+                _require(index.owner_id in proposal["visibility"]["knownByIds"], DropReason.INVALID_AUDIENCE)
                 prior_turns = _prior_turn_refs(record)
                 removed = _prune_optional_references(proposal, record, index, prior_turns)
                 _check_required_details(section, proposal["details"])
+                if mode == ReadingMode.CAPTURE_GATE and section == Section.SHARED_WORDS:
+                    _locate_capture_literal(proposal, record, index)
                 _check_references(section, proposal, record, index, prior_turns)
                 _check_episode(proposal, index)
                 _check_outcome(proposal, record, index)
@@ -1343,8 +1443,10 @@ def validate_writer_response(
                 if record is None and section in {Section.ROMANCE, Section.PERSON_STORIES}:
                     pair = (section, proposal["details"]["personId"])
                     _require(pair not in index.known_pairs, DropReason.STATE)
-                # Both modes enforce typed authority. Only the experimental
-                # reading mode can carry evidence without an observation binding.
+                if mode == ReadingMode.CAPTURE_GATE:
+                    validate_capture_gate_record(section, proposal, index.owner_id)
+                    if section == Section.SHARED_WORDS:
+                        _check_capture_literal(proposal, record, index)
                 if strict:
                     if record is not None:
                         _require(record.get("reading", {}).get("mode") !=
