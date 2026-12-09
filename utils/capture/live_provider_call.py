@@ -79,6 +79,7 @@ _ADVISORY_TASK_IDS = frozenset(
         "T122",
         "T123",
         "T129",  # Creator casting check, D-MECH-73.
+        "T130",  # Companion diary writer, #1403.
     }
 )
 _LIVE_TASK_IDS = _REQUIRED_TASK_IDS | _ADVISORY_TASK_IDS

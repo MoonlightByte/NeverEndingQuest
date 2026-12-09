@@ -696,6 +696,18 @@ _declare(
          "by the service (core/npc/episode_extraction.py).",
 )
 _declare(
+    "T130",
+    _profiles(
+        "COMPANION_DIARY_T130_OPENAI_LUNA_LOW",
+        "COMPANION_DIARY_T130_GEMINI_FLASH_LOW",
+        "COMPANION_DIARY_T130_LEGACY",
+        "COMPANION_DIARY_T130_LMSTUDIO",
+    ),
+    note="Companion diary writer (#1403): one page per companion when the party "
+         "leaves a location, on a background thread. Off unless "
+         "COMPANION_DIARY_ENABLED (core/npc/companion_diary.py).",
+)
+_declare(
     "T112",
     _profiles(
         "NPC_RECALL_T112_OPENAI_LUNA_LOW",
@@ -799,7 +811,7 @@ def openai_output_ceiling(task_id):
     """The output ceiling for one callsite on the openai provider, or None."""
     value = OPENAI_OUTPUT_CEILING_CHARS.get(task_id)
     return value if isinstance(value, int) and value > 0 else None
-# Reviewed source inventory: 78 registered callsite IDs (T014 and T091 retired in P4-e/P4-f, T086 in #362, T024 in keyword GEN-11, T066 in keyword H5, T053 in keyword validation DS-3, T050 in keyword validation V5, T017 in keyword KW-6, T128 in D-ALLCLASS-4, the retired level-up interview, validator and domain layer in D-COST-2; T125 added in keyword validation V4, T126 in #1118, T127 in #1260, T128 in D-CREATE-COST-5, T129 in D-MECH-73) plus enabled T104, plus the
+# Reviewed source inventory: 79 registered callsite IDs (T014 and T091 retired in P4-e/P4-f, T086 in #362, T024 in keyword GEN-11, T066 in keyword H5, T053 in keyword validation DS-3, T050 in keyword validation V5, T017 in keyword KW-6, T128 in D-ALLCLASS-4, the retired level-up interview, validator and domain layer in D-COST-2; T125 added in keyword validation V4, T126 in #1118, T127 in #1260, T128 in D-CREATE-COST-5, T129 in D-MECH-73, T130 in #1403) plus enabled T104, plus the
 # NPC-voice family T105 (voice+affinity) and T107 (profile seed). Keep this
 # independent from _DECLARATIONS so deleting/adding a binding cannot make the
 # expected set silently redefine itself.
@@ -810,7 +822,7 @@ REGISTERED_TASK_IDS = tuple(
     "T054 T059 T063 T064 T065 T067 T078 T079 T081 T082 T083 T084 "
     "T085 T087 T088 T089 T090 T092 T093 T094 T095 T096 T097 T098 "
     "T099 T100 T101 T102 T103 T105 T107 T108 T112 T113 T114 "
-    "T121 T122 T123 T124 T125 T126 T127 T129".split()
+    "T121 T122 T123 T124 T125 T126 T127 T129 T130".split()
 )
 EXPECTED_TASK_IDS = tuple(sorted(REGISTERED_TASK_IDS + ("T104",)))
 

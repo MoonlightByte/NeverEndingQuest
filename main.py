@@ -4049,6 +4049,16 @@ def _resume_v2_location_transition(
                     % type(exc).__name__,
                     category="conversation_management",
                 )
+            from model_config import COMPANION_DIARY_ENABLED
+            if COMPANION_DIARY_ENABLED:
+                try:  # #1403: the diary runs on its own thread; any fault drops it
+                    from core.npc import companion_diary
+                    companion_diary.submit(
+                        segment=episode["source_entries_before"], party=party,
+                        module=checkpoint["module_name"], location_id=checkpoint["origin_location_id"],
+                        location_name=checkpoint["origin_location_name"])
+                except Exception:
+                    pass
             _check_live_authority(scope)
             action_handler._write_location_transition_checkpoint(checkpoint)
 

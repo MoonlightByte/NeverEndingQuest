@@ -1,0 +1,345 @@
+"""Companion diary, writing side (#1403): one private diary file per companion.
+
+When the party leaves a location, each companion writes one diary page on a
+daemon thread under its own provider scope: it never waits on, spends from or
+blocks a turn, Save, Load, Reset or quit. Load and Reset move the game epoch,
+which supersedes the call and refuses the commit. A failed, late or invalid
+write is dropped and never retried. The file sits in data/companion_memories/,
+so Save, Load and Reset carry it. Callers check COMPANION_DIARY_ENABLED first.
+"""
+
+import atexit
+import copy
+import json
+import logging
+import os
+import re
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from utils.capture.multi_model_capture import register_callsite
+
+TASK_ID = "T130"
+register_callsite(TASK_ID, "core/npc/companion_diary.py", 146)
+
+DIARY_DIR = os.path.join("data", "companion_memories")
+FORMAT = "neq-companion-diary"
+SECTIONS = ("memory", "promise", "feeling", "onMind")
+REPLY_KEYS = {"voice", "add", "change", "retire"}
+ENTRY_ID = re.compile(r"e([1-9][0-9]*)")
+PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "npc" / "npc_companion_diary_writer.txt"
+DEADLINE_SECONDS = 180.0
+_WRITE_LOCK = threading.Lock()
+_RUNNING = {}
+_LOGGER = logging.getLogger(__name__)
+
+
+# File I/O ------------------------------------------------------------------
+
+def diary_path(npc_id):
+    """The diary file of one companion identity id (a UUID string)."""
+    if not isinstance(npc_id, str) or str(uuid.UUID(npc_id)) != npc_id:
+        raise ValueError("a diary is named by a companion identity id")
+    return os.path.join(DIARY_DIR, "diary_%s.json" % npc_id)
+
+
+def read_diary(npc_id):
+    """The companion's diary dict, or None when there is none or it is
+    unreadable."""
+    try:
+        with open(diary_path(npc_id), "rb") as handle:
+            diary = json.loads(handle.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(diary, dict) or diary.get("format") != FORMAT or diary.get("version") != 1
+            or not isinstance(diary.get("owner"), dict) or diary["owner"].get("id") != npc_id
+            or not isinstance(diary.get("voice"), str) or not isinstance(diary.get("entries"), list)):
+        return None
+    return diary
+
+
+def _commit(npc_id, diary, epoch, deadline):
+    """Replace the file under the lock Load and Reset hold while they change
+    files, only while the game epoch is the one the write started in."""
+    from utils.capture.live_provider_call import game_epoch
+    from utils.path_transaction_lock import path_transaction_lock
+    from utils.transient_filesystem import raise_if_save_stopped
+
+    data = (json.dumps(diary, ensure_ascii=True, indent=2) + "\n").encode("ascii")
+    while True:
+        with path_transaction_lock("party_tracker.json", suffix=".module-transition.lock",
+                                   timeout_seconds=0) as acquired:
+            if acquired:
+                if game_epoch() != epoch:
+                    return False
+                raise_if_save_stopped()
+                os.makedirs(DIARY_DIR, exist_ok=True)
+                descriptor, temporary = tempfile.mkstemp(prefix="diary_", suffix=".tmp", dir=DIARY_DIR)
+                try:
+                    with os.fdopen(descriptor, "wb") as handle:
+                        handle.write(data)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    os.replace(temporary, diary_path(npc_id))
+                except BaseException:
+                    if os.path.exists(temporary):
+                        os.unlink(temporary)
+                    raise
+                return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+# Request -------------------------------------------------------------------
+
+def scene_text(messages):
+    """The departed scene as the episode extractor flattens it, plus the
+    rolling summaries of the visit's earlier turns."""
+    from core.ai import history_markers as hm
+    from core.npc.episode_extraction import flatten_scene
+
+    lines = []
+    for message in messages or ():
+        if isinstance(message, dict) and hm.is_marker(message, hm.ROLLING_SUMMARY):
+            lines.append("Earlier here: %s" % str(message.get("content") or "").strip())
+        elif isinstance(message, dict) and (line := flatten_scene([message])):
+            lines.append(line)
+    return "\n\n".join(lines)
+
+
+def _wire(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def build_messages(companion, place, present, diary, scene):
+    """System: the writer instruction (its final newline dropped) with the
+    companion's name and role. User: the record of the scene, one JSON object."""
+    instruction = PROMPT_PATH.read_bytes().decode("utf-8")
+    instruction = instruction[:-1] if instruction.endswith("\n") else instruction
+    record = {"companion": companion, "place": place, "present": present,
+              "diary": {"voice": diary["voice"] or None, "entries": diary["entries"]}, "scene": scene}
+    return [{"role": "system",
+             "content": instruction.replace("{name}", companion["name"]).replace("{role}", companion["role"])},
+            {"role": "user", "content": _wire(record)}]
+
+
+def _unique(pairs):
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("a reply repeats a key")
+    return dict(pairs)
+
+
+def _ask(messages, scope):
+    """One advisory call through the game's provider path; the parsed reply."""
+    import model_config
+    from core.ai import api_client
+    from utils.capture.multi_model_capture import capture_and_fanout
+
+    provider = model_config.get_provider()
+    # JSON mode on every provider (LM Studio drops it in the adapter). The reply
+    # schema lives in the prompt text; the validator below is the guard.
+    kwargs = dict(model_config.resolve_callsite_config(TASK_ID, provider), response_format={"type": "json_object"})
+    response = capture_and_fanout(TASK_ID, api_client.create_completion, _request_provider=provider,
+                                  _live_selected="advisory", _detached_scope=scope, messages=messages, **kwargs)
+    return json.loads(response.choices[0].message.content or "", object_pairs_hook=_unique)
+
+
+# Validator -----------------------------------------------------------------
+
+def _text_ok(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _listed(reply, key):
+    value = reply.get(key, [])
+    return value if isinstance(value, list) else []
+
+
+def _add_ok(item, names, owner_id):
+    """Typed checks of one add item; a missing people list reads as [] and a
+    missing private as null."""
+    if not isinstance(item, dict) or not isinstance(item.get("section"), str) or item["section"] not in SECTIONS:
+        return False
+    people, private = item.get("people", []), item.get("private")
+    if not _text_ok(item.get("text")) or not isinstance(people, list):
+        return False
+    if not all(isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"] in names for row in people):
+        return False
+    return private is None or (isinstance(private, dict) and isinstance(private.get("withId"), str)
+                               and private["withId"] in names and private["withId"] != owner_id)
+
+
+def apply_reply(diary, reply, present, owner_id, place, when):
+    """The diary after the reply's typed operations, or None when the reply
+    drops whole or changes nothing. A bad item drops only itself. Stored names
+    come from present; new ids count up from the page as read."""
+    if not isinstance(reply, dict) or not set(reply) <= REPLY_KEYS:
+        return None
+    names = {row["id"]: row["name"] for row in present}
+    updated = copy.deepcopy(diary)
+    if not diary["voice"]:  # a voice sent to a page that has one drops as an item
+        if not _text_ok(reply.get("voice")):
+            return None
+        updated["voice"] = reply["voice"]
+    existing = {entry.get("id") for entry in diary["entries"]}
+    changes, retires = _listed(reply, "change"), _listed(reply, "retire")
+    both = ({item.get("id") for item in changes if isinstance(item, dict) and isinstance(item.get("id"), str)}
+            & {value for value in retires if isinstance(value, str)})
+    texts = {}
+    for item in changes:
+        if (isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in existing
+                and item["id"] not in both and item["id"] not in texts and _text_ok(item.get("text"))):
+            texts[item["id"]] = item["text"]
+    gone = {value for value in retires if isinstance(value, str) and value in existing and value not in both}
+    entries = [dict(entry, text=texts.get(entry.get("id"), entry.get("text")))
+               for entry in updated["entries"] if entry.get("id") not in gone]
+    number = max([int(match.group(1)) for match in map(ENTRY_ID.fullmatch, filter(None, existing)) if match],
+                 default=0)
+    for item in _listed(reply, "add"):
+        if not _add_ok(item, names, owner_id):
+            continue
+        number += 1
+        people = []
+        for person in item.get("people", []):
+            if all(row["id"] != person["id"] for row in people):
+                people.append({"id": person["id"], "name": names[person["id"]]})
+        private = item.get("private")
+        entries.append({"id": "e%d" % number, "section": item["section"], "text": item["text"],
+                        "people": people, "place": dict(place), "when": dict(when),
+                        "private": None if private is None else {"withId": private["withId"],
+                                                                 "withName": names[private["withId"]]}})
+    updated["entries"] = entries
+    return updated if updated != diary else None
+
+
+# Worker --------------------------------------------------------------------
+
+def _scope(beat_id, deadline):
+    """The write's own advisory scope: its own call budget, registered with no
+    turn (a turn's close never seals it), superseded when Load or Reset moves
+    the game epoch or when the deadline passes."""
+    from utils.capture.live_provider_call import AdvisoryProviderScope, LiveTurnScope, game_epoch
+
+    scope = AdvisoryProviderScope(LiveTurnScope(purpose="accepted_control", controls_open=False), beat_id,
+                                  completion_required=True, capture_epoch=game_epoch(), capture_deadline=deadline)
+    scope.capture_completed = True
+    scope.capture_ready.set()
+    return scope
+
+
+def _write_one(job, companion, scope):
+    from utils.capture.live_provider_call import game_epoch
+
+    epoch = game_epoch()
+    if epoch != scope.capture_epoch:
+        return "superseded"
+    owner = {"id": companion["id"], "name": companion["name"]}
+    diary = read_diary(owner["id"]) or {"format": FORMAT, "version": 1, "owner": owner, "voice": "", "entries": []}
+    present = [owner] + [row for row in job["people"] if row["id"] != owner["id"]] + job["occupants"]
+    reply = _ask(build_messages(companion, job["place"], present, diary, job["scene"]), scope)
+    updated = apply_reply(diary, reply, present, owner["id"], job["place"], job["when"])
+    if updated is None:
+        return "unchanged"
+    return "written" if _commit(owner["id"], updated, epoch, scope.capture_deadline) else "dropped"
+
+
+def _run(job, scope):
+    try:
+        if not _WRITE_LOCK.acquire(timeout=max(0.0, scope.capture_deadline - time.monotonic())):
+            _LOGGER.warning("Companion diary dropped: an earlier write is still running")
+            return
+        try:
+            for companion in job["companions"]:
+                try:
+                    outcome = "superseded" if scope.is_superseded() else _write_one(job, companion, scope)
+                except Exception as exc:
+                    outcome = "dropped (%s)" % type(exc).__name__
+                _LOGGER.info("Companion diary for %s: %s", companion["name"], outcome)
+        finally:
+            _WRITE_LOCK.release()
+    except BaseException as exc:  # a daemon thread never raises into the game
+        _LOGGER.warning("Companion diary dropped: %s", type(exc).__name__)
+    finally:
+        _RUNNING.pop(id(scope), None)
+        scope.finish()
+
+
+@atexit.register
+def _seal_at_exit():
+    """Process exit: stop a write still in flight, as Quit stops the episode
+    captures, so its provider child does not outlive the game."""
+    for scope in tuple(_RUNNING.values()):
+        scope.seal()
+    end = time.monotonic() + 2.0
+    for scope in tuple(_RUNNING.values()):
+        scope.quiescent.wait(max(0.0, end - time.monotonic()))
+
+
+def _occupants(module, location_id, party_names):
+    """The other person occupants at the place, from the engine view; an
+    occupant linked to a party member's sheet (#1450) is that member."""
+    from core.nql import occupants
+    from utils.roster_conversion import slug
+
+    party = {slug(name) for name in party_names}
+    people = occupants.present_people({"module": module, "worldConditions": {"currentLocationId": location_id}})
+    return [{"id": row["id"], "name": str(row.get("name") or row["id"])} for row in people
+            if row.get("id") and occupants.id_stem(row) not in party]
+
+
+def submit(*, segment, party, module, location_id, location_name):
+    """Game thread, at a departure: name who was there and start the write.
+    Returns the started thread, or None when there is nothing to write."""
+    from core.npc.relationship_store import RelationshipStore, game_day_ordinal
+    from core.npc.voice_context import _canonical_packet_profile
+    from utils.encoding_utils import safe_json_load
+    from utils.module_path_manager import ModulePathManager
+
+    rows = [row for row in party.get("partyNPCs") or [] if isinstance(row, dict) and _text_ok(row.get("name"))]
+    scene = scene_text(segment)
+    if not rows or not scene:
+        return None
+    paths, store = ModulePathManager(module), RelationshipStore()
+
+    def identity(kind, name):
+        return store.ensure_identity(kind=kind, display_name=name, sheet_path=paths.get_character_path(name),
+                                     preview=True)
+
+    companions = []
+    for row in rows:
+        name = row["name"].strip()
+        npc_id, sheet = identity("npc", name), safe_json_load(paths.get_character_path(name))
+        companions.append({"id": npc_id, "name": name, "role": str(row.get("role") or "").strip() or "party companion",
+                           "profile": _canonical_packet_profile(sheet if isinstance(sheet, dict) else {},
+                                                                store.get_profile(npc_id))})
+    people = [{"id": row["id"], "name": row["name"]} for row in companions]
+    first = (party.get("partyMembers") or [""])[0]
+    player = first.get("name") if isinstance(first, dict) else first
+    if _text_ok(player):
+        people.append({"id": identity("player", player.strip()), "name": player.strip()})
+    world = party.get("worldConditions") if isinstance(party.get("worldConditions"), dict) else {}
+    job = {"companions": companions, "people": people, "scene": scene,
+           "occupants": _occupants(module, location_id, [row["name"] for row in people]),
+           "place": {"module": module, "locationId": location_id, "name": location_name},
+           "when": {"day": game_day_ordinal(world)}}
+    scope = _scope("%s-diary-%s" % (TASK_ID, location_id), time.monotonic() + DEADLINE_SECONDS)
+    _RUNNING[id(scope)] = scope
+    thread = threading.Thread(target=_run, args=(job, scope), name="companion-diary", daemon=True)
+    thread.start()
+    return thread
+
+
+def submit_module_final(history, party, module):
+    """Module completion: the last location's segment, sliced as module-final
+    episode memory slices it (after the last location transition)."""
+    from core.ai import history_markers as hm
+
+    marks = [i for i, m in enumerate(history) if isinstance(m, dict) and hm.is_marker(m, hm.LOCATION_TRANSITION)]
+    segment = [m for m in history[(marks or [-1])[-1] + 1:] if isinstance(m, dict) and m.get("role") != "system"]
+    world = party.get("worldConditions") if isinstance(party.get("worldConditions"), dict) else {}
+    return submit(segment=segment, party=party, module=module, location_id=str(world.get("currentLocationId") or ""),
+                  location_name=str(world.get("currentLocation") or "Unknown location"))
