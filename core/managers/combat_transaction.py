@@ -524,7 +524,7 @@ def _write_object(path, value, label):
 
 
 @contextmanager
-def _invocation_commit_authority(invocation_claim):
+def _invocation_commit_authority(invocation_claim, timeout_seconds=None):
     """Fence one mutation against concurrent Load/Reset supersession."""
     if invocation_claim is None:
         yield
@@ -532,7 +532,10 @@ def _invocation_commit_authority(invocation_claim):
     from core.combat.invocation import invocation_is_current
     from core.managers.campaign_manager import _party_module_transition_lock
 
-    with _party_module_transition_lock():
+    lock_options = {} if timeout_seconds is None else {"timeout_seconds": timeout_seconds}
+    with _party_module_transition_lock(**lock_options) as acquired:
+        if timeout_seconds is not None and acquired is None:
+            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
         if not invocation_is_current(invocation_claim):
             raise CombatPreconditionChanged(
                 "The combat invocation was superseded before mutation"
@@ -1211,9 +1214,56 @@ def mark_rider_reask(encounter_path, turn_id, timeout_seconds=None):
 def _check_pending_attack_snapshot(pending, expected):
     if expected is not None and any(
         pending.get(field) != expected.get(field)
-        for field in ("actorIds", "playerExchanges", "weaponAttack")
+        for field in ("turnId", "stage", "baseRevision", "actorIds", "playerExchanges", "weaponAttack")
     ):
         raise CombatPreconditionChanged("The pending player attack changed")
+
+
+@contextmanager
+def _player_attack_write_lock(encounter_path, timeout_seconds, invocation_claim, expected, character_paths):
+    if expected is None:
+        with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+            encounter_path, suffix=".combat.lock", timeout_seconds=timeout_seconds,
+        ) as acquired:
+            if acquired is None:
+                raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            yield
+        return
+    budget = 5.0 if timeout_seconds is None else timeout_seconds
+    deadline = time.monotonic() + budget
+    with _invocation_commit_authority(invocation_claim, timeout_seconds=budget), _combat_leases(
+        encounter_path, character_paths, max(0.0, deadline - time.monotonic()),
+    ):
+        yield
+
+
+def _recheck_bound_attack(encounter_path, encounter, pending, proof, character_paths):
+    """Check the saved row and live target while the encounter and sheet are leased."""
+    if proof is None:
+        return
+    from core.managers.combat_orchestrator import _attack_choice, _attack_choice_pause, _bound_attack_entry
+
+    record, intent = proof
+    actor = combatant_by_id(encounter, record.get("actorId")) or {}
+    name = actor.get("name")
+    path = (character_paths or {}).get(name)
+    sheet = safe_json_load(path) if path else None
+    state = ensure_combat_state(encounter)
+    if (
+        pending.get("stage") == "intent_pending"
+        and state.get("revision") == pending.get("baseRevision")
+        and (pending.get("actorIds") or [None])[0] == record.get("actorId")
+        and intent is not None
+        and (not path or isinstance(sheet, dict))
+    ):
+        try:
+            if _bound_attack_entry(encounter, {name: sheet} if path else {}, record, intent) is not None:
+                return
+        except (IndexError, KeyError, TypeError, ValueError):
+            pass
+    pending["weaponAttack"] = _attack_choice(record)
+    _write_object(encounter_path, encounter, "pending player attack choice")
+    raise _attack_choice_pause()
 
 
 def record_pending_player_request(
@@ -1231,6 +1281,7 @@ def record_pending_player_request(
     attack_binding=None,
     expected_pending=None,
     invocation_claim=None,
+    character_paths=None,
 ):
     """Persist the DM's complete question beside the action it clarifies,
     with the typed die and (#853) the typed phase of a roll request,
@@ -1239,19 +1290,19 @@ def record_pending_player_request(
     rider dice code asks beside it, which stay out of the request's own
     fields because T096 reads those."""
     rendered = _player_text(player_message)
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
-        encounter_path,
-        suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
-    ) as acquired:
-        if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+    with _player_attack_write_lock(encounter_path, timeout_seconds, invocation_claim,
+                                   expected_pending, character_paths):
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         pending = state.get("pendingTurn")
         if not isinstance(pending, dict) or pending.get("turnId") != turn_id:
             raise CombatTransactionError("The pending player turn changed")
+        if pending.get("stage") != "intent_pending":
+            raise CombatTransactionError("The pending player turn is already staged")
         _check_pending_attack_snapshot(pending, expected_pending)
+        if attack_binding and attack_binding.get("kind") == "weapon":
+            _recheck_bound_attack(encounter_path, encounter, pending,
+                                  (attack_binding["record"], attack_binding["intent"]), character_paths)
         exchanges = pending.get("playerExchanges")
         if not isinstance(exchanges, list) or not exchanges:
             exchanges = [{"playerInput": ""}]
@@ -1387,6 +1438,8 @@ def write_weapon_attack(
     keep_damage_receipt=False,
     expected_pending=None,
     invocation_claim=None,
+    character_paths=None,
+    bound_proof=None,
 ):
     """Item 3: persist the code-issued roll phase, pendingTurn.weaponAttack.
 
@@ -1402,13 +1455,8 @@ def write_weapon_attack(
     the lines after it. A completed swing that falls back can retain its
     typed damage receipt beside the stored game roll for #1606.
     """
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
-        encounter_path,
-        suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
-    ) as acquired:
-        if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+    with _player_attack_write_lock(encounter_path, timeout_seconds, invocation_claim,
+                                   expected_pending, character_paths):
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         pending = state.get("pendingTurn")
@@ -1417,6 +1465,7 @@ def write_weapon_attack(
         if pending.get("stage") != "intent_pending":
             raise CombatTransactionError("The pending player turn is already staged")
         _check_pending_attack_snapshot(pending, expected_pending)
+        _recheck_bound_attack(encounter_path, encounter, pending, bound_proof, character_paths)
         exchanges = pending.get("playerExchanges")
         if not isinstance(exchanges, list) or not exchanges:
             exchanges = [{"playerInput": ""}]
@@ -1536,6 +1585,8 @@ def stage_events(
     invocation_claim=None,
     world_focus=None,
     target_ac_baselines=None,
+    expected_pending=None,
+    bound_proof=None,
 ):
     """Persist fully resolved events before applying any of their effects."""
     ordinary_paths = character_paths
@@ -1567,6 +1618,12 @@ def stage_events(
             if durable_encounter is None:
                 raise CombatPreconditionChanged("Combat mechanics changed while intent was resolving")
             encounter = sanitize_dict(durable_encounter)
+        if expected_pending is not None:
+            pending = ensure_combat_state(encounter).get("pendingTurn")
+            if not isinstance(pending, dict):
+                raise CombatPreconditionChanged("The pending player attack changed")
+            _check_pending_attack_snapshot(pending, expected_pending)
+            _recheck_bound_attack(encounter_path, encounter, pending, bound_proof, ordinary_paths)
         fingerprints = None
         value_preconditions = None
         scored_dependencies = None

@@ -600,13 +600,14 @@ def _campaign_transaction_lock(campaign_file: str, *, wait_callback=None):
 
 
 def _party_module_transition_lock(
-    party_tracker_file: str = "party_tracker.json", *, wait_callback=None
+    party_tracker_file: str = "party_tracker.json", *, wait_callback=None, timeout_seconds=None
 ):
     """Serialize fresh-check + party module publication across workers."""
     return path_transaction_lock(
         party_tracker_file,
         suffix=".module-transition.lock",
         wait_callback=wait_callback,
+        timeout_seconds=timeout_seconds,
     )
 
 
