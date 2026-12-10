@@ -1230,14 +1230,22 @@ def pool_heal_options(sheet, pool):
 
 
 def feature_heal_names(sheet):
-    """8b: the featureName values a sheet may use: the heal options it
-    qualifies for, over every POOL_HEALS pool it holds a classFeatures row
-    for (the list the T096 payload gives as featureNames)."""
+    """8b: list the qualified heal options for the sheet's classFeatures.
+
+    Second Wind is offered only when its pool has a use left.
+    """
+    from core.combat.bonus_actions import SECOND_WIND, second_wind_pool
+
     held = {feature_heal_key(f.get("name")) for f in (sheet or {}).get("classFeatures") or [] if isinstance(f, dict)}
     names = []
     for pool in POOL_HEALS:
-        if feature_heal_key(pool) in held:
-            names.extend(o["name"] for o in pool_heal_options(sheet, pool) if o["name"] not in names)
+        if feature_heal_key(pool) not in held:
+            continue
+        if pool == SECOND_WIND:
+            wind_pool = second_wind_pool(sheet)
+            if wind_pool is None or wind_pool[1] < 1:
+                continue
+        names.extend(o["name"] for o in pool_heal_options(sheet, pool) if o["name"] not in names)
     return names
 
 
