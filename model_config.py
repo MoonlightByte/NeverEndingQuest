@@ -830,6 +830,12 @@ EFFECTS_CLASSIFIER_MODE = "merged"
 OPENAI_GPT56_SOL_NONE = {"model": "gpt-5.6-sol", "reasoning_effort": "none"}
 OPENAI_GPT56_SOL_LOW = {"model": "gpt-5.6-sol", "reasoning_effort": "low"}
 
+# T132: travel review narration, using the ordinary storyteller profiles (#2384).
+TRAVEL_REVIEW_T132_OPENAI_LUNA_NONE = copy.deepcopy(OPENAI_GPT56_LUNA_NONE)
+TRAVEL_REVIEW_T132_GEMINI_PRO_LOW = copy.deepcopy(DM_FULL_MODEL_GEMINI_PRO_LOW)
+TRAVEL_REVIEW_T132_LEGACY = copy.deepcopy(DM_FULL_MODEL_LEGACY)
+TRAVEL_REVIEW_T132_LMSTUDIO = copy.deepcopy(DM_FULL_MODEL_LMSTUDIO)
+
 DM_MAIN_T026_GPT56LUNA_HIGH = copy.deepcopy(OPENAI_GPT56_LUNA_HIGH)
 
 # T104 (NPC cross-area role/attitude coherence reconciliation, issue #160) --

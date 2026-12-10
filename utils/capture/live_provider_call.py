@@ -80,6 +80,7 @@ _ADVISORY_TASK_IDS = frozenset(
         "T123",
         "T129",  # Creator casting check, D-MECH-73.
         "T130",  # Companion diary writer, #1403.
+        "T132",  # Travel review narration, #2384.
     }
 )
 _LIVE_TASK_IDS = _REQUIRED_TASK_IDS | _ADVISORY_TASK_IDS
@@ -205,7 +206,7 @@ _LEVEL_UP_BACKSTOP_SECONDS = 120.0
 _COMBAT_TASK_IDS = frozenset({"T040", "T041", "T042", "T043", "T044", "T096", "T097", "T126"})
 # Tasks whose SUCCESS envelopes are also written to the master log by the
 # parent (their callers do not log_api_call themselves).
-_SUCCESS_LOG_TASK_IDS = frozenset({"T105", "T108", "T113", "T121", "T130"})
+_SUCCESS_LOG_TASK_IDS = frozenset({"T105", "T108", "T113", "T121", "T130", "T132"})
 _MAX_BACKOFF_SECONDS = 8.0
 # #1342: reissues one logical call may spend. A billed generation reached the
 # provider's working phases (or answered empty or runaway), so the full prompt

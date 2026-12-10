@@ -99,6 +99,7 @@ register_callsite("T063", "main.py", 1659)
 register_callsite("T064", "main.py", 1778)
 register_callsite("T065", "main.py", 1946)
 register_callsite("T067", "main.py", 3817)
+register_callsite("T132", "main.py", 13797)
 from datetime import datetime, timedelta
 from termcolor import colored
 
@@ -13893,10 +13894,11 @@ def _review_dm_candidate_body(
         require_current()
         try:
             provider = get_provider()
-            options = resolve_callsite_config("T067", provider)
+            options = resolve_callsite_config("T132", provider)
             response = capture_and_fanout(
-                "T067", api_client.create_completion, _request_provider=provider,
-                _detached_scope=scope, _detached_status=detached_status, _single_attempt=True,
+                "T132", api_client.create_completion, _request_provider=provider,
+                _live_selected="advisory", _detached_scope=scope, _detached_status=detached_status,
+                _single_attempt=True,
                 messages=[
                     {"role": "system", "content": instruction},
                     {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
