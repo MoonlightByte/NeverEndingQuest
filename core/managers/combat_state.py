@@ -1409,9 +1409,10 @@ def stage_turn_events(encounter, turn_id, events):
         )
     pending["events"] = normalized
     pending["stage"] = "events_staged"
-    # Item 3: the code-issued roll phase ends with the staged events (they
-    # journal its faces); a later return to intent goes to the model's path.
-    pending.pop("weaponAttack", None)
+    attack = pending.get("weaponAttack")
+    # A bound attack keeps its authority if staging has to return to intent.
+    if not isinstance(attack, dict) or attack.get("boundRequest") is not True:
+        pending.pop("weaponAttack", None)
     return pending
 
 

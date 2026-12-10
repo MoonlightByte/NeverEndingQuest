@@ -422,9 +422,12 @@ def _return_stale_turn_to_intent(encounter, characters):
     pending["stage"] = "intent_pending"
     pending["events"] = []
     pending["retryReason"] = "character_state_changed"
-    # Item 3: a returned turn goes back to the model's path; the typed faces
-    # already given stay in playerExchanges.
-    pending.pop("weaponAttack", None)
+    attack = pending.get("weaponAttack")
+    if isinstance(attack, dict) and attack.get("boundRequest") is True:
+        attack["needsChoice"] = True
+    else:
+        # Item 3: a returned turn goes back to the model with its exchanges.
+        pending.pop("weaponAttack", None)
     pending.pop("characterPreconditions", None)
     state["phase"] = "resolving_turn"
     state.pop("pauseReason", None)
@@ -1205,6 +1208,14 @@ def mark_rider_reask(encounter_path, turn_id, timeout_seconds=None):
             _write_object(encounter_path, encounter, "rider re-ask")
 
 
+def _check_pending_attack_snapshot(pending, expected):
+    if expected is not None and any(
+        pending.get(field) != expected.get(field)
+        for field in ("actorIds", "playerExchanges", "weaponAttack")
+    ):
+        raise CombatPreconditionChanged("The pending player attack changed")
+
+
 def record_pending_player_request(
     encounter_path,
     turn_id,
@@ -1217,6 +1228,9 @@ def record_pending_player_request(
     requested_slot_level=None,
     requested_dc=None,
     rider_offer=None,
+    attack_binding=None,
+    expected_pending=None,
+    invocation_claim=None,
 ):
     """Persist the DM's complete question beside the action it clarifies,
     with the typed die and (#853) the typed phase of a roll request,
@@ -1225,7 +1239,7 @@ def record_pending_player_request(
     rider dice code asks beside it, which stay out of the request's own
     fields because T096 reads those."""
     rendered = _player_text(player_message)
-    with path_transaction_lock(
+    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
         timeout_seconds=timeout_seconds,
@@ -1237,6 +1251,7 @@ def record_pending_player_request(
         pending = state.get("pendingTurn")
         if not isinstance(pending, dict) or pending.get("turnId") != turn_id:
             raise CombatTransactionError("The pending player turn changed")
+        _check_pending_attack_snapshot(pending, expected_pending)
         exchanges = pending.get("playerExchanges")
         if not isinstance(exchanges, list) or not exchanges:
             exchanges = [{"playerInput": ""}]
@@ -1260,6 +1275,9 @@ def record_pending_player_request(
         exchanges[-1].pop("riderReasked", None)
         if rider_offer:
             exchanges[-1]["riderOffer"] = deepcopy(rider_offer)
+        exchanges[-1].pop("attackBinding", None)
+        if attack_binding is not None:
+            exchanges[-1]["attackBinding"] = deepcopy(attack_binding)
         pending["playerExchanges"] = exchanges
         existing_voice_envelope = normalize_npc_voice_intents(
             pending.get("npcVoiceIntents")
@@ -1273,6 +1291,7 @@ def record_pending_player_request(
             if supplied_voice_envelope is not None:
                 pending["npcVoiceIntents"] = supplied_voice_envelope
         _write_object(encounter_path, encounter, "pending player request")
+        return deepcopy(pending) if expected_pending is not None else None
 
 
 def live_exchanges(pending):
@@ -1366,6 +1385,8 @@ def write_weapon_attack(
     rolled_faces=None,
     withdraw=False,
     keep_damage_receipt=False,
+    expected_pending=None,
+    invocation_claim=None,
 ):
     """Item 3: persist the code-issued roll phase, pendingTurn.weaponAttack.
 
@@ -1381,7 +1402,7 @@ def write_weapon_attack(
     the lines after it. A completed swing that falls back can retain its
     typed damage receipt beside the stored game roll for #1606.
     """
-    with path_transaction_lock(
+    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
         timeout_seconds=timeout_seconds,
@@ -1395,6 +1416,7 @@ def write_weapon_attack(
             raise CombatTransactionError("The pending player turn changed")
         if pending.get("stage") != "intent_pending":
             raise CombatTransactionError("The pending player turn is already staged")
+        _check_pending_attack_snapshot(pending, expected_pending)
         exchanges = pending.get("playerExchanges")
         if not isinstance(exchanges, list) or not exchanges:
             exchanges = [{"playerInput": ""}]
@@ -1424,6 +1446,7 @@ def write_weapon_attack(
             if withdraw:
                 for exchange in exchanges:
                     exchange["withdrawn"] = True
+                    exchange.pop("attackBinding", None)
         else:
             pending["weaponAttack"] = deepcopy(record)
         if normalize_npc_voice_intents(pending.get("npcVoiceIntents")) is None:

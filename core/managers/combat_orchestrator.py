@@ -732,16 +732,22 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
                 requested_roll=previous.get("requestedRoll"),
                 requested_slot_level=previous.get("requestedSlotLevel"),
                 requested_dc=previous.get("requestedDc"),
+                attack_binding=previous.get("attackBinding"),
                 timeout_seconds=None,
             )
             message = str(previous.get("dmRequest") or "").strip()
-            record_pending_player_request(encounter_path, pending.get("turnId"), message, **restore)
+            if restore["attack_binding"] is not None:
+                restore["expected_pending"] = pending
+                restore["invocation_claim"] = (reply or {}).get("invocation_claim")
+            saved = record_pending_player_request(encounter_path, pending.get("turnId"), message, **restore)
             asked = {"label": phase or "roll", "phase": phase,
                      "dice": [{"count": count, "sides": die} for count, die in terms], "eachDie": False}
             reworded = _open_roll_reply(encounter, pending, str(last.get("playerInput") or ""), asked, reply,
                                         follow_up=False, unfitting=True)
             if reworded is not None:
                 message = reworded
+                if saved is not None:
+                    restore["expected_pending"] = saved
                 record_pending_player_request(encounter_path, pending.get("turnId"), message, **restore)
             record_combat_diagnostic(
                 record_type="window_outcome",
@@ -2679,6 +2685,108 @@ def _request_is_the_swings(request):
     return _roll_request_purpose(request) in ("attack", "damage")
 
 
+def _attack_binding_at_ask(encounter, characters, pending, batch, actor_id, request):
+    """Bind a listed single swing when the model's own d20 ask is shown."""
+    if not isinstance(request, dict) or request.get("phase") != "attack" or not _typed_roll(request):
+        return None
+    if (pending.get("actorIds") or [None])[0] != actor_id:
+        return None
+    intents = batch.get("intents") or []
+    intent = intents[0] if intents else None
+    if not isinstance(intent, dict) or intent.get("actorId") != actor_id:
+        return None
+    if intent.get("action") != "attack":
+        return {"kind": "other"}
+    if intent.get("abilityRow") is None:
+        return {"kind": "rowless"}
+    actor = combatant_by_id(encounter, actor_id)
+    if not _is_human_controlled(encounter, actor):
+        return {"kind": "unproved"}
+    sheet = player_attack_view(encounter, actor, characters.get(actor.get("name")))
+    listed = attack_row(sheet, intent["abilityRow"], actor_id)
+    if isinstance(listed, dict) and listed.get("type") == "ranged" and listed.get("thrown") is True:
+        return {"kind": "other"}
+    if type(intent.get("attacks")) is int and intent["attacks"] > 1:
+        # The attack-count validator already ran before the pipeline asked.
+        return {"kind": "other"}
+
+    target_id = intent.get("targetId")
+    if (
+        not isinstance(target_id, str)
+        or not target_id
+        or intent.get("targets") not in (None, [], [{"combatantId": target_id}])
+        or any(intent.get(key) for key in ("effects", "save", "bonusAction", "handOver"))
+    ):
+        return {"kind": "unproved"}
+    swing = {
+        "actorId": actor_id,
+        "mode": "adjudicated",
+        "action": "attack",
+        "abilityRow": deepcopy(intent["abilityRow"]),
+        "targetId": target_id,
+    }
+    if isinstance(intent.get("description"), str):
+        swing["description"] = intent["description"]
+    candidate = dict(swing, attacks=intent.get("attacks"), resources=intent.get("resources"),
+                     attackMode=intent.get("attackMode"))
+    entry = player_weapon_attack_entry(encounter, characters, candidate)
+    valid, _ = validate_intent(encounter, characters, swing, strict=False)
+    if entry is None or not valid:
+        return {"kind": "unproved"}
+    swing["ability"] = entry["name"]
+    record = open_player_weapon_attack(encounter, characters, candidate, entry, _fresh_rolls(encounter))
+    if _roll_die_terms(_typed_roll(request)) != [player_weapon_attack_dice(record, entry)]:
+        return {"kind": "unproved"}
+    record["boundRequest"] = True
+    return {"kind": "weapon", "intent": swing, "record": record}
+
+
+def _answered_attack_binding(pending, batch):
+    """Find the latest live model d20 ask. Older answers cannot open a new swing."""
+    exchanges = live_exchanges(pending)
+    for request in reversed(exchanges[:-1]):
+        if not (request.get("dmRequest") and request.get("requestedPhase") == "attack"
+                and _roll_die_terms(request.get("requestedRoll"))):
+            continue
+        binding = request.get("attackBinding")
+        if isinstance(binding, dict):
+            if binding.get("kind") == "weapon" and (
+                request is not exchanges[-2] or exchanges[-1].get("dmRequest")
+            ):
+                return {"kind": "unproved"}
+            return binding
+        # Old saves carry the dice but cannot distinguish a listed swing from
+        # a rowless attack. A new ruling cannot supply the original proof.
+        actor_id = (pending.get("actorIds") or [None])[0]
+        if any(isinstance(intent, dict) and intent.get("actorId") == actor_id
+               and intent.get("action") == "attack"
+               for intent in batch.get("intents") or []):
+            return {"kind": "unproved"}
+        return None
+    return None
+
+
+def _pause_attack_choice(encounter_path, pending, record=None, invocation_claim=None):
+    """Keep the original exchanges and faces while the player chooses again."""
+    choice = dict(record or {}, boundRequest=True, needsChoice=True, ready=True)
+    write_weapon_attack(
+        encounter_path, pending.get("turnId"), choice, expected_pending=pending,
+        invocation_claim=invocation_claim,
+    )
+    raise CombatTurnPaused("Bound attack requires a choice", player_message=_request_text({"kind": "choice"}))
+
+
+def _bound_attack_entry(encounter, characters, record, intent):
+    if not _is_human_controlled(encounter, combatant_by_id(encounter, record.get("actorId"))):
+        return None
+    if any(record.get(key) != intent.get(key) for key in ("actorId", "abilityRow", "targetId")):
+        return None
+    entry = weapon_attack_sheet_entry(encounter, characters, record, check_open=True)
+    if entry is None or entry != player_weapon_attack_entry(encounter, characters, intent):
+        return None
+    return entry
+
+
 def _player_weapon_takeover(encounter, characters, pending, batch):
     """(record, entry) when the window opens with the human player's plain
     melee weapon swing or ammunition shot (D-HC-1), a cast of a recorded spell attack (#672), of a
@@ -2690,6 +2798,8 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
     first = combatant_by_id(encounter, actor_ids[0]) if actor_ids else None
     if first is None or resolve_creature_controller(first, state) != "human":
         return None
+    if _roll_already_answered(pending):
+        return None
     intents = _ordered_intents(batch, state.get("revision"))
     intent = intents[0] if intents and isinstance(intents[0], dict) else None
     if intent is None or intent.get("actorId") != actor_ids[0] or intent.get("mode") != "adjudicated":
@@ -2698,23 +2808,7 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
         # #880: the intent carries another roll or a choice; the model's
         # path shows it, and the swing is asked for after it.
         return None
-    roll = intent.get("playerRoll") or {}
-    answered = isinstance(roll, dict) and roll.get("phase") == "attack" and roll.get("requestedRoll")
-    if _roll_already_answered(pending) and not answered:
-        return None
-    swing = intent
-    if answered:
-        # Only replace a plain one-target ruling for the checked attack die.
-        targets = intent.get("targets")
-        if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict):
-            return None
-        target_id = targets[0].get("combatantId")
-        if not target_id or (intent.get("targetId") and intent["targetId"] != target_id):
-            return None
-        swing = dict(intent, targets=[], targetId=target_id)
-    entry = player_weapon_attack_entry(encounter, characters, swing)
-    if answered and not (is_flat_attack(entry) and entry.get("name") == UNARMED_STRIKE_ROW):
-        return None
+    entry = player_weapon_attack_entry(encounter, characters, intent)
     spell = None
     record = None
     refusal = player_ammunition_refusal(encounter, characters, intent) if entry is None else None
@@ -2766,16 +2860,7 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
         record = open_player_spell_attack(encounter, characters, intent, spell, _fresh_rolls(encounter))
         entry = weapon_attack_sheet_entry(encounter, characters, record)
     else:
-        record = open_player_weapon_attack(encounter, characters, swing, entry, _fresh_rolls(encounter))
-        if answered:
-            count, sides = player_weapon_attack_dice(record, entry)
-            if _roll_die_terms(roll["requestedRoll"]) != [(count, sides)]:
-                return None
-            record["faces"]["attack"] = list(roll["faces"][0])
-            last = live_exchanges(pending)[-1]
-            record["sources"]["attack"] = "game" if last.get("rolledBy") == "game" else "player"
-            _score_weapon_d20(encounter, characters, record, entry)
-            record["ready"] = True
+        record = open_player_weapon_attack(encounter, characters, intent, entry, _fresh_rolls(encounter))
     record["batch"] = deepcopy(batch)
     for stored in record["batch"].get("intents") or []:
         # Code asks for this swing's dice; the model's own request (if any)
@@ -2841,12 +2926,18 @@ def _open_off_hand_phase(encounter_path, encounter, characters, pending, batch, 
     return record
 
 
-def _resolve_ready_phase(encounter_path, encounter, characters, pending, character_paths=None):
+def _resolve_ready_phase(encounter_path, encounter, characters, pending, character_paths=None,
+                         invocation_claim=None):
     """Item 3: resolve the window from a completed code-issued roll phase,
     with the batch the model gave when the phase opened (no second T096
     pass). Returns (pending, events, roll_consumption, preview_characters, captured);
     events is None after a fallback, when the model rules the window."""
     ready_attack = pending.get("weaponAttack")
+    bound = ready_attack.get("boundRequest") is True
+    if bound and _bound_attack_entry(
+        encounter, characters, ready_attack, ready_attack["batch"]["intents"][0]
+    ) is None:
+        _pause_attack_choice(encounter_path, pending, ready_attack, invocation_claim)
     captured = capture_target_records(encounter_path, encounter, characters, character_paths)
     try:
         rolls = _fresh_rolls(encounter)
@@ -2880,6 +2971,8 @@ def _resolve_ready_phase(encounter_path, encounter, characters, pending, charact
         )
         raise _phase_paused("Code-issued off-hand roll is waiting for the player", record)
     except (CombatIntentError, IndexError, TypeError, ValueError):
+        if bound:
+            _pause_attack_choice(encounter_path, pending, ready_attack, invocation_claim)
         # Fail forward: the stored batch no longer resolves, so the model
         # rules the window from the exchanges, which keep the typed faces.
         pending = write_weapon_attack(
@@ -2951,6 +3044,8 @@ def open_roll_request(pending):
     """The typed roll the next combat line answers, or None (#1811): the open code
     phase, else the model's ask on the last live exchange. A question is no roll."""
     record = pending.get("weaponAttack") if isinstance(pending, dict) else None
+    if isinstance(record, dict) and record.get("needsChoice") is True:
+        return None
     if isinstance(record, dict) and record.get("ready") is not True and isinstance(record.get("dice"), str):
         return _open_phase_roll(record)
     exchanges = live_exchanges(pending)
@@ -3080,6 +3175,20 @@ def _score_weapon_d20(encounter, characters, record, entry):
     return hit
 
 
+def _finish_weapon_roll(encounter, characters, record, entry, phase):
+    """Continue an accepted roll to the native damage ask or a ready phase."""
+    if phase == "attack" and _score_weapon_d20(encounter, characters, record, entry) and not is_flat_attack(entry):
+        record["phase"] = "damage"
+        if not isinstance(record.get("spell"), dict):
+            record["greatWeapon"] = player_great_weapon(encounter, characters, record, entry)
+        _weapon_attack_prompt(record, entry)
+        return True
+    record["ready"] = True
+    for key in ("prompt", "dice", "lead", "card", "cardShown", "cardId"):
+        record.pop(key, None)
+    return False
+
+
 def _advance_weapon_attack(encounter_path, encounter, characters, pending, text, voice_intents, reply=None):
     """Take the player's answer for the open code phase. Returns (pending, ask):
     ask is the record of the phase now open (its lead, card and cardId), None
@@ -3095,10 +3204,19 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
     from core.managers.checks_runtime import _show_check_receipt, new_message_id
 
     record = deepcopy(pending["weaponAttack"])
+    bound = record.get("boundRequest") is True
+    write_options = {}
+    if bound:
+        write_options = {"expected_pending": pending, "invocation_claim": (reply or {}).get("invocation_claim")}
     # K1 (P-3): a row changed since the phase opened closes it like a row that is gone.
-    entry = weapon_attack_sheet_entry(encounter, characters, record, check_open=True)
+    if bound:
+        entry = _bound_attack_entry(encounter, characters, record, record["batch"]["intents"][0])
+    else:
+        entry = weapon_attack_sheet_entry(encounter, characters, record, check_open=True)
     off_hand = record.get("bonusAttack") is True
     if entry is None:
+        if bound:
+            _pause_attack_choice(encounter_path, pending, record, write_options["invocation_claim"])
         write_weapon_attack(encounter_path, pending.get("turnId"), None, timeout_seconds=None)
         return None, None
     _rebuild_ask(record, entry)
@@ -3131,8 +3249,10 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
     if values is None and off_hand:
         raise _phase_paused("Code-issued off-hand roll is waiting for the player", record)
     if values is None:
+        if bound and kind != "decline":
+            raise _phase_paused("Code-issued roll is waiting for the player", record)
         write_weapon_attack(encounter_path, pending.get("turnId"), None, timeout_seconds=None,
-                            withdraw=kind == "decline")
+                            withdraw=kind == "decline", **write_options)
         return None, None
     if values == "invalid" and _is_auto_hit(record):
         # #652: code's own re-ask, at no call: T096's could say to add the bonus.
@@ -3145,16 +3265,16 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
             encounter, pending, text or "", request, reply, follow_up=True,
             unfitting=values == "invalid", reader_unavailable=reader_unavailable,
             main_swing=_main_swing_facts(record),
-            allow_drop=not off_hand,
+            allow_drop=not off_hand and not bound,
         )
-        if lead is _DROP_ROLL:
+        if lead is _DROP_ROLL and not bound:
             # The DM's typed dropRoll: as a T126 decline, the line goes back
             # to T096 as a new plan and nothing is scored; the drop reply's
             # own words are never shown, only the new plan's turn speaks.
             write_weapon_attack(encounter_path, pending.get("turnId"), None, timeout_seconds=None,
                                 withdraw=True)
             return None, None
-        if lead is None:
+        if lead is None or lead is _DROP_ROLL:
             # The stored request again; a card with no lead beside it is its
             # own new record each time, so every line gets a visible answer.
             raise CombatTurnPaused(
@@ -3169,7 +3289,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
             encounter_path, pending.get("turnId"), record,
             player_message=record["prompt"], requested_die=record.get("dice"),
             npc_voice_intents=voice_intents, requested_phase=record.get("phase"),
-            timeout_seconds=None,
+            timeout_seconds=None, **write_options,
         )
         raise _phase_paused("Code-issued roll is waiting for the player", record)
     phase = record["phase"]
@@ -3204,19 +3324,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
         if len(values) == count:
             record["faces"]["damageFaces"] = list(values)
     record["sources"][phase] = source
-    is_open = False
-    if phase == "attack":
-        hit = _score_weapon_d20(encounter, characters, record, entry)
-        if hit and not is_flat_attack(entry):
-            record["phase"] = "damage"
-            if not isinstance(record.get("spell"), dict):
-                record["greatWeapon"] = player_great_weapon(encounter, characters, record, entry)
-            _weapon_attack_prompt(record, entry)
-            is_open = True
-    if not is_open:
-        record["ready"] = True
-        for key in ("prompt", "dice", "lead", "card", "cardShown", "cardId"):
-            record.pop(key, None)
+    is_open = _finish_weapon_roll(encounter, characters, record, entry, phase)
     # The player's own words are the answer; a game roll is typed beside them.
     pending = write_weapon_attack(
         encounter_path, pending.get("turnId"), record,
@@ -3225,7 +3333,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
         answer=(text or "").strip(), rolled_faces=rolled,
         npc_voice_intents=voice_intents,
         requested_phase=record.get("phase") if is_open else None,
-        timeout_seconds=None,
+        timeout_seconds=None, **write_options,
     )
     if game_card is not None:
         _show_check_receipt(game_card)
@@ -3806,6 +3914,15 @@ def execute_agentic_turn(
             raise CombatTurnPaused("Requested actors do not match the pending turn")
         weapon_answered = False
         open_attack = pending.get("weaponAttack")
+        if isinstance(open_attack, dict) and open_attack.get("needsChoice") is True:
+            if not (player_input or "").strip():
+                raise CombatTurnPaused("Bound attack requires a choice",
+                                       player_message=_request_text({"kind": "choice"}))
+            pending = write_weapon_attack(
+                encounter_path, pending.get("turnId"), None, withdraw=True,
+                expected_pending=pending, invocation_claim=invocation_claim,
+            )
+            open_attack = None
         if isinstance(open_attack, dict) and open_attack.get("ready") is not True:
             # Item 3, #1118: the answer to a code-issued roll phase. The fast
             # path takes a blank line, the D-KW-1 line and bare numbers; any
@@ -3954,7 +4071,7 @@ def execute_agentic_turn(
         # Item 3: the swing's dice are in; resolve the window with the batch
         # the model gave when the roll phase opened (no second T096 pass).
         pending, events, roll_consumption, _preview_characters, captured_targets = _resolve_ready_phase(
-            encounter_path, encounter, characters, pending, character_paths,
+            encounter_path, encounter, characters, pending, character_paths, invocation_claim,
         )
     provider_player_input = _composed_player_input(pending, player_input)
     if scored_cast is not None:
@@ -4135,6 +4252,20 @@ def execute_agentic_turn(
                                         immutable_voice_intents)
 
         try:
+            binding = _answered_attack_binding(pending, batch) if isinstance(batch, dict) else None
+            if binding and binding.get("kind") == "unproved":
+                _pause_attack_choice(encounter_path, pending, invocation_claim=invocation_claim)
+            bound = binding is not None and binding.get("kind") == "weapon"
+            if bound:
+                record = deepcopy(binding["record"])
+                if (pending.get("actorIds") or [None])[0] != record["actorId"]:
+                    _pause_attack_choice(encounter_path, pending, record, invocation_claim)
+                intents = _ordered_intents(batch, (encounter.get("combatState") or {}).get("revision"))
+                original_answer = _intent_for_actor(intents, 0, record["actorId"])
+                swing = deepcopy(binding["intent"])
+                if "playerRoll" in original_answer:
+                    swing["playerRoll"] = original_answer["playerRoll"]
+                intents[0] = swing
             # #1447: a sheetless observer the batch targets gets its sheet
             # (one build per fight) before any check or resolution reads it.
             encounter, built = _ensure_targeted_sheets(
@@ -4144,7 +4275,9 @@ def execute_agentic_turn(
             for name in built:
                 provider_characters[name] = deepcopy(characters[name])
             # K1 (2.1): a replied row position must still hold the row that was sent.
-            _check_sent_rows(batch, sent_rows, encounter, characters)
+            # A bound row is checked against its original ask below.
+            _check_sent_rows(dict(batch, intents=intents[1:]) if bound else batch,
+                             sent_rows, encounter, characters)
             # #942: pass 2 spends the slot the answered roll was asked at.
             _check_asked_slot_level(encounter, pending, batch)
             # R1: a retry answering a damage roll's playerRoll correction keeps
@@ -4190,7 +4323,34 @@ def execute_agentic_turn(
             _validate_bonus_actions(batch, encounter, characters)
             # R3 (F3): a second weapon's swing is the Off-hand Attack, not attacks 2.
             _validate_attack_count(batch, encounter, characters)
-            takeover = _player_weapon_takeover(encounter, characters, pending, batch)
+            write_options = {}
+            if bound:
+                request, answer = live_exchanges(pending)[-2:]
+                groups = accepted_faces.get(len(pending.get("playerExchanges") or []) - 1)
+                if groups is not None:
+                    record["faces"]["attack"] = list(groups[0])
+                    record["sources"]["attack"] = "game" if answer.get("rolledBy") == "game" else "player"
+                entry = _bound_attack_entry(encounter, characters, record, binding["intent"])
+                if entry is None or _roll_die_terms(request.get("requestedRoll")) != [
+                    player_weapon_attack_dice(record, entry)
+                ]:
+                    _pause_attack_choice(encounter_path, pending, record, invocation_claim)
+                if groups is None:
+                    message = request["dmRequest"]
+                    record_pending_player_request(
+                        encounter_path, pending.get("turnId"), message,
+                        requested_die=request.get("requestedDie"), requested_phase="attack",
+                        requested_roll=request["requestedRoll"], attack_binding=binding,
+                        expected_pending=pending, invocation_claim=invocation_claim,
+                    )
+                    raise CombatTurnPaused("Bound attack awaits its faces", player_message=message)
+                intents[0] = deepcopy(binding["intent"])
+                record["batch"] = deepcopy(batch)
+                _finish_weapon_roll(encounter, characters, record, entry, "attack")
+                takeover = record, entry
+                write_options = {"expected_pending": pending, "invocation_claim": invocation_claim}
+            else:
+                takeover = _player_weapon_takeover(encounter, characters, pending, batch)
             if takeover is not None:
                 # Item 3: the player's plain melee swing. Code asks for the
                 # d20 now; the dice, not another model pass, finish the window.
@@ -4203,7 +4363,7 @@ def execute_agentic_turn(
                     requested_die=record.get("dice"),
                     npc_voice_intents=immutable_voice_intents,
                     requested_phase=record.get("phase"),
-                    timeout_seconds=None,
+                    timeout_seconds=None, **write_options,
                 )
                 record_combat_diagnostic(
                     record_type="call_attempt",
@@ -4234,7 +4394,7 @@ def execute_agentic_turn(
                 # on a save, so no roll is asked: the window resolves now. A
                 # fallback sends this batch down today's path below.
                 pending, events, roll_consumption, _preview_characters, captured_targets = _resolve_ready_phase(
-                    encounter_path, encounter, characters, written, character_paths,
+                    encounter_path, encounter, characters, written, character_paths, invocation_claim,
                 )
                 if events is not None:
                     continue
@@ -4384,6 +4544,9 @@ def execute_agentic_turn(
             raise _phase_paused("Code-issued off-hand roll is waiting for the player", record)
         except CombatPlayerInputRequired as exc:
             request = exc.feedback.get("request", {})
+            binding = _attack_binding_at_ask(encounter, characters, pending, batch, exc.actor_id, request)
+            if binding and binding.get("kind") == "unproved":
+                _pause_attack_choice(encounter_path, pending, invocation_claim=invocation_claim)
             record_combat_diagnostic(
                 record_type="call_attempt",
                 callsite="T096",
@@ -4419,6 +4582,9 @@ def execute_agentic_turn(
                 requested_slot_level=_asked_slot_level(encounter, batch, exc.actor_id, request),
                 requested_dc=_asked_save_dc(request),
                 rider_offer=offer,
+                attack_binding=binding,
+                expected_pending=pending if binding is not None else None,
+                invocation_claim=invocation_claim if binding is not None else None,
             )
             raise CombatTurnPaused(
                 "Combat resolution requires more player input",
