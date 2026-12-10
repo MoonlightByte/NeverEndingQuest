@@ -22,13 +22,16 @@ Two validation regimes:
   whitelisting the action itself.
 """
 
+import json
 import re
+from functools import lru_cache
 from copy import deepcopy
 
 from core.combat.attacks import (
     attack_kind,
     attack_sequence,
     FLAT_DAMAGE_DICE,
+    UNARMED_STRIKE_ROW,
     is_executable_attack,
     on_hit_spec,
     size_rank,
@@ -218,6 +221,48 @@ def attack_family(actor_sheet):
             if isinstance((actor_sheet or {}).get("attacksAndSpellcasting"), list) else "actions")
 
 
+def _is_unarmed_row(row):
+    return (is_executable_attack(row) and row.get("type") == "melee"
+            and str(row.get("name", "")).strip().casefold() in (
+                UNARMED_STRIKE_ROW.casefold(), "unarmed strike (martial arts, strength)",
+                "unarmed strike (martial arts, dexterity)"))
+
+
+@lru_cache(maxsize=32)
+def _engine_unarmed_rows(sheet_json):
+    """Keep the engine's unarmed rows in their original order."""
+    from core.nql.apply import EngineUnavailable
+    from core.nql.startup_rows import attack_rows
+
+    rows, _, reason = attack_rows(json.loads(sheet_json), "combat", on_timeout="raise")
+    if rows is None:
+        # lru_cache stores completed lookups only. A later read can recover.
+        raise EngineUnavailable(reason)
+    return tuple(row for row in rows if _is_unarmed_row(row))
+
+
+def player_attack_view(encounter, actor, sheet):
+    """Supply the SRD condition row on read, keeping saved rows and indices intact."""
+    if (not isinstance(sheet, dict) or not actor or actor.get("type") != "player"
+            or resolve_creature_controller(actor, encounter.get("combatState")) != "human"):
+        return sheet
+    family = attack_family(sheet)
+    rows = sheet.get(family)
+    if not isinstance(rows, list):
+        family, rows = "attacksAndSpellcasting", []
+    if any(_is_unarmed_row(row) for row in rows):
+        return sheet
+    from core.nql.apply import EngineUnavailable
+
+    try:
+        entries = _engine_unarmed_rows(json.dumps(sheet, sort_keys=True))
+    except EngineUnavailable:
+        return sheet
+    if not entries:
+        return sheet
+    return {**sheet, family: rows + [row.copy() for row in entries]}
+
+
 def row_at(actor_sheet, ref, families, actor_id):
     """The dict row at ``ref`` when it names ``actor_id``'s own list (F6), a
     family in ``families`` and an index in range; None otherwise."""
@@ -287,6 +332,7 @@ def sent_row_lists(encounter, characters):
     for name, sheet in (characters or {}).items():
         cid = owners.get(name)
         if cid is not None and isinstance(sheet, dict):
+            sheet = player_attack_view(encounter, combatant_by_id(encounter, cid), sheet)
             kept[cid] = {family: deepcopy(sheet[family]) for family in ROW_FAMILIES
                          if isinstance(sheet.get(family), list)}
     return kept
@@ -303,7 +349,7 @@ def with_row_refs(sheets, encounter):
         if cid is None or not isinstance(sheet, dict):
             out[name] = sheet
             continue
-        sheet = dict(sheet)
+        sheet = dict(player_attack_view(encounter, combatant_by_id(encounter, cid), sheet))
         for family in ROW_FAMILIES:
             if not isinstance(sheet.get(family), list):
                 continue
@@ -331,7 +377,7 @@ def stale_row_refs(batch, sent, encounter, characters):
             continue
         bonus = intent.get("bonusAction")
         refs = [intent.get("abilityRow"), bonus.get("abilityRow") if isinstance(bonus, dict) else None]
-        sheet = _raw_combatant_sheet(encounter, characters, actor)
+        sheet = player_attack_view(encounter, actor, _raw_combatant_sheet(encounter, characters, actor))
         for ref in refs:
             if not isinstance(ref, dict) or ref.get("combatantId") != actor_id:
                 continue
@@ -629,8 +675,8 @@ def last_weapon_rows_delta(encounter, characters, event):
     adjudicated = ((event or {}).get("outcome") or {}).get("kind") == "adjudicated"
     # A known attack with no swing (no ammunition left) fired nothing: no row.
     if not swings and adjudicated and intent.get("action") == "attack" and intent.get("abilityRow"):
-        entry = attack_row(_raw_combatant_sheet(encounter, characters, actor), intent["abilityRow"],
-                           actor["combatantId"])
+        raw_sheet = _raw_combatant_sheet(encounter, characters, actor)
+        entry = attack_row(player_attack_view(encounter, actor, raw_sheet), intent["abilityRow"], actor["combatantId"])
         if isinstance(entry, dict):
             swings = [{"ability": entry.get("name"), "rowType": entry.get("type"),
                        "thrown": entry.get("thrown") is True}]
@@ -879,6 +925,7 @@ def validate_intent(encounter, characters, intent, strict=None):
 
     sheet = (characters or {}).get(actor.get("name")) or {}
     if action_kind == "attack":
+        sheet = player_attack_view(encounter, actor, sheet)
         rejection = attack_target_rejection(encounter, characters, actor, intent, strict=strict)
         if rejection is not None:
             return False, rejection
@@ -2367,6 +2414,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         return resolution
 
     # K1: validate_intent found this row by abilityRow before any resolve.
+    sheet = player_attack_view(encounter, actor, sheet)
     selected_entry = attack_row(sheet, intent.get("abilityRow"), intent.get("actorId")) or {}
     attack_entries = attack_sequence(
         sheet,
@@ -2945,6 +2993,7 @@ def _plain_weapon_attack(encounter, characters, intent):
     sheet = _raw_combatant_sheet(encounter, characters, actor)
     # K1: no abilityRow, or one naming no listed row, means no code takeover;
     # the model rules the attack (and P1's outcome check holds).
+    sheet = player_attack_view(encounter, actor, sheet)
     entry = attack_row(sheet, intent.get("abilityRow"), actor.get("combatantId"))
     if not isinstance(entry, dict) or not is_executable_attack(entry):
         return None
@@ -3050,6 +3099,7 @@ def weapon_attack_sheet_entry(encounter, characters, record, check_open=False):
         return {key: spell.get(key) for key in ("name", "type", "damageDice", "damageType", "attackBonus")}
     sheet = _raw_combatant_sheet(encounter, characters, actor)
     if "abilityRow" in record:
+        sheet = player_attack_view(encounter, actor, sheet)
         entry = attack_row(sheet, record.get("abilityRow"), actor.get("combatantId"))
         if check_open and isinstance(entry, dict) and "rowAtOpen" in record and entry != record["rowAtOpen"]:
             # K1 (P-3): the row at the phase's position changed since the phase
@@ -3068,9 +3118,14 @@ def _row_ref_of(encounter, characters, record, entry):
     if actor is None:
         return None
     sheet = _raw_combatant_sheet(encounter, characters, actor)
-    family = attack_family(sheet)
-    for index, row in enumerate(sheet.get(family) or []):
-        if row is entry:
+    view = player_attack_view(encounter, actor, sheet)
+    family = attack_family(view)
+    rows = view.get(family) or []
+    saved_rows = sheet.get(family)
+    saved_count = len(saved_rows) if isinstance(saved_rows, list) else 0
+    for index, row in enumerate(rows):
+        projected = view is not sheet and index >= saved_count
+        if row is entry or (projected and row == entry):
             return {"combatantId": actor.get("combatantId"), "family": family, "index": index}
     return None
 
@@ -4499,7 +4554,8 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     stated_rounds = None
     actor_creature = combatant_by_id(encounter, proposal.get("actorId"))
     if actor_creature is not None and proposal.get("abilityRow") is not None:
-        actor_sheet = _raw_combatant_sheet(encounter, characters, actor_creature)
+        raw_sheet = _raw_combatant_sheet(encounter, characters, actor_creature)
+        actor_sheet = player_attack_view(encounter, actor_creature, raw_sheet)
         listed = row_at(actor_sheet, proposal.get("abilityRow"), ROW_FAMILIES, actor_creature.get("combatantId"))
         if listed is None:
             resolution["violations"].append(

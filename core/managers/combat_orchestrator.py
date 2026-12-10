@@ -21,7 +21,7 @@ from core.combat import (
     resolve_effect_clock_window,
     resolve_claimed_window,
 )
-from core.combat.attacks import attack_sequence, is_flat_attack
+from core.combat.attacks import UNARMED_STRIKE_ROW, attack_sequence, is_flat_attack
 from core.combat.bonus_actions import (
     OFF_HAND_ATTACK,
     bonus_action_names,
@@ -32,6 +32,8 @@ from core.combat.bonus_actions import (
 from core.combat.pipeline import CombatBonusAttackRollRequired, _intent_for_actor, _ordered_intents
 from core.combat.resolver import (
     _action_entries,
+    _sheet_combatants,
+    player_attack_view,
     declared_heal,
     feature_heal_key,
     intent_feature_name,
@@ -1379,7 +1381,8 @@ def _validate_player_weapon_question(batch, encounter, characters):
         weapon = request.get("weaponName")
         if not isinstance(weapon, str) or not weapon.strip():
             continue
-        names = _sheet_item_and_action_names((characters or {}).get(actor.get("name")))
+        sheet = player_attack_view(encounter, actor, (characters or {}).get(actor.get("name")))
+        names = _sheet_item_and_action_names(sheet)
         if weapon.strip().casefold() in names:
             continue
         raise CombatIntentError(
@@ -1392,6 +1395,38 @@ def _validate_player_weapon_question(batch, encounter, characters):
             intent.get("actorId"),
             {"retryable": True, "issue": "263", "weaponName": weapon.strip()},
         )
+
+
+def _guard_unarmed_damage(batch, encounter, characters):
+    """Hand back an incompatible ruling; the player's open turn spends nothing."""
+    for intent in (batch or {}).get("intents", []) or []:
+        if not isinstance(intent, dict) or intent.get("action") != "attack":
+            continue
+        roll = intent.get("playerRoll")
+        if isinstance(roll, dict) and roll.get("phase") == "attack" and roll.get("requestedRoll"):
+            # The faces were checked before takeover. Keep them for adjudication.
+            continue
+        actor_id = intent.get("actorId")
+        actor = combatant_by_id(encounter, actor_id)
+        if not actor or actor.get("type") != "player" or not _is_human_controlled(encounter, actor):
+            continue
+        sheet = player_attack_view(encounter, actor, characters.get(actor.get("name")))
+        entry = attack_row(sheet, intent.get("abilityRow"), actor_id)
+        if not (is_flat_attack(entry) and entry.get("type") == "melee"
+                and str(entry.get("name", "")).strip().casefold() == UNARMED_STRIKE_ROW.casefold()):
+            continue
+        request = intent.get("requiresPlayerInput")
+        targets = intent.get("targets")
+        asks_damage = (isinstance(request, dict) and request.get("kind") == "roll"
+                       and _roll_request_purpose(request) == "damage")
+        states_delta = isinstance(targets, list) and any(
+            isinstance(target, dict) and "hpDelta" in target for target in targets
+        )
+        if asks_damage or states_delta:
+            choice = request if isinstance(request, dict) and request.get("kind") == "choice" else {"kind": "choice"}
+            raise CombatPlayerInputRequired(
+                "The player's turn needs additional input", actor_id, {"request": choice}
+            )
 
 
 def _validate_flat_damage_request(batch, encounter, characters):
@@ -1407,7 +1442,8 @@ def _validate_flat_damage_request(batch, encounter, characters):
         actor = combatant_by_id(encounter, intent.get("actorId"))
         request = intent.get("requiresPlayerInput")
         if (
-            not isinstance(actor, dict)
+            intent.get("abilityRow") is None
+            or not isinstance(actor, dict)
             or not _is_human_controlled(encounter, actor)
             or not isinstance(request, dict)
             or request.get("kind") != "roll"
@@ -1415,9 +1451,8 @@ def _validate_flat_damage_request(batch, encounter, characters):
             or (isinstance(request.get("spellName"), str) and request["spellName"].strip())
         ):
             continue
-        entry = attack_row(
-            (characters or {}).get(actor.get("name")), intent.get("abilityRow"), actor.get("combatantId")
-        )
+        sheet = player_attack_view(encounter, actor, (characters or {}).get(actor.get("name")))
+        entry = attack_row(sheet, intent.get("abilityRow"), actor.get("combatantId"))
         if not is_flat_attack(entry):
             continue
         raise CombatIntentError(
@@ -1532,6 +1567,8 @@ def _validate_unrolled_player_damage(batch, encounter, characters, pending, kept
         if any(_roll_request_purpose({"phase": item["phase"], "spellName": spell}) == "damage" for item in answered):
             continue
         sheet = (characters or {}).get(actor.get("name"))
+        if intent.get("abilityRow") is not None:
+            sheet = player_attack_view(encounter, actor, sheet)
         dice, name = _damage_is_dice(intent, sheet, actor.get("combatantId"))
         if not dice or _has_code_weapon_damage(pending, intent, sheet):
             continue
@@ -1665,7 +1702,7 @@ def _validate_attack_count(batch, encounter, characters):
         actor = combatant_by_id(encounter, intent.get("actorId"))
         if type(attacks) is not int or attacks <= 1 or actor is None or not _is_human_controlled(encounter, actor):
             continue
-        sheet = (characters or {}).get(actor.get("name"))
+        sheet = player_attack_view(encounter, actor, (characters or {}).get(actor.get("name")))
         allowed = len(attack_sequence(sheet or {},
                                       selected=attack_row(sheet, intent.get("abilityRow"), actor.get("combatantId")),
                                       num_attacks=actor.get("numAttacks"), sequence=actor.get("multiattackSequence")))
@@ -2647,11 +2684,6 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
     first = combatant_by_id(encounter, actor_ids[0]) if actor_ids else None
     if first is None or resolve_creature_controller(first, state) != "human":
         return None
-    if _roll_already_answered(pending):
-        # #249: this turn already asked the player for a d20 (the model's own
-        # request, or a code phase that fell back) and has the answer; asking
-        # again would throw that die away, so the model keeps the window.
-        return None
     intents = _ordered_intents(batch, state.get("revision"))
     intent = intents[0] if intents and isinstance(intents[0], dict) else None
     if intent is None or intent.get("actorId") != actor_ids[0] or intent.get("mode") != "adjudicated":
@@ -2660,7 +2692,23 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
         # #880: the intent carries another roll or a choice; the model's
         # path shows it, and the swing is asked for after it.
         return None
-    entry = player_weapon_attack_entry(encounter, characters, intent)
+    roll = intent.get("playerRoll") or {}
+    answered = isinstance(roll, dict) and roll.get("phase") == "attack" and roll.get("requestedRoll")
+    if _roll_already_answered(pending) and not answered:
+        return None
+    swing = intent
+    if answered:
+        # Only replace a plain one-target ruling for the checked attack die.
+        targets = intent.get("targets")
+        if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict):
+            return None
+        target_id = targets[0].get("combatantId")
+        if not target_id or (intent.get("targetId") and intent["targetId"] != target_id):
+            return None
+        swing = dict(intent, targets=[], targetId=target_id)
+    entry = player_weapon_attack_entry(encounter, characters, swing)
+    if answered and not (is_flat_attack(entry) and entry.get("name") == UNARMED_STRIKE_ROW):
+        return None
     spell = None
     record = None
     refusal = player_ammunition_refusal(encounter, characters, intent) if entry is None else None
@@ -2712,7 +2760,16 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
         record = open_player_spell_attack(encounter, characters, intent, spell, _fresh_rolls(encounter))
         entry = weapon_attack_sheet_entry(encounter, characters, record)
     else:
-        record = open_player_weapon_attack(encounter, characters, intent, entry, _fresh_rolls(encounter))
+        record = open_player_weapon_attack(encounter, characters, swing, entry, _fresh_rolls(encounter))
+        if answered:
+            count, sides = player_weapon_attack_dice(record, entry)
+            if _roll_die_terms(roll["requestedRoll"]) != [(count, sides)]:
+                return None
+            record["faces"]["attack"] = list(roll["faces"][0])
+            last = live_exchanges(pending)[-1]
+            record["sources"]["attack"] = "game" if last.get("rolledBy") == "game" else "player"
+            _score_weapon_d20(encounter, characters, record, entry)
+            record["ready"] = True
     record["batch"] = deepcopy(batch)
     for stored in record["batch"].get("intents") or []:
         # Code asks for this swing's dice; the model's own request (if any)
@@ -2997,6 +3054,26 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
     return text
 
 
+def _score_weapon_d20(encounter, characters, record, entry):
+    hit, critical, kept, total, ac = player_weapon_attack_score(encounter, characters, record, entry)
+    record.update({"hit": hit, "critical": critical, "attackKept": kept,
+                   "attackTotal": total, "targetAC": ac})
+    marked = attack_damage_riders(encounter, characters, record.get("actorId"),
+                                  combatant_by_id(encounter, record.get("targetId"))) if hit else []
+    if critical:
+        # #1890: marked once, doubled on a critical; every reader of the
+        # card, the tray and the commit takes the die from this record.
+        marked = [critical_rider(rider) for rider in marked]
+    if marked:
+        record["damageRiders"] = marked
+    # #1350: a flat row has no damage die; its hit is ready for the engine.
+    if hit and is_flat_attack(entry):
+        # #1666: no damage phase to join, so the game rolls the rider.
+        for rider, faces in zip(marked, _roll_terms([_roll_die_terms(rider["die"])[0] for rider in marked])):
+            rider["faces"], rider["source"] = list(faces), "game"
+    return hit
+
+
 def _advance_weapon_attack(encounter_path, encounter, characters, pending, text, voice_intents, reply=None):
     """Take the player's answer for the open code phase. Returns (pending, ask):
     ask is the record of the phase now open (its lead, card and cardId), None
@@ -3123,22 +3200,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
     record["sources"][phase] = source
     is_open = False
     if phase == "attack":
-        hit, critical, kept, total, ac = player_weapon_attack_score(encounter, characters, record, entry)
-        record.update({"hit": hit, "critical": critical, "attackKept": kept,
-                       "attackTotal": total, "targetAC": ac})
-        marked = attack_damage_riders(encounter, characters, record.get("actorId"),
-                                      combatant_by_id(encounter, record.get("targetId"))) if hit else []
-        if critical:
-            # #1890: marked once, doubled on a critical; every reader of the
-            # card, the tray and the commit takes the die from this record.
-            marked = [critical_rider(rider) for rider in marked]
-        if marked:
-            record["damageRiders"] = marked
-        # #1350: a flat row has no damage die; its hit is ready for the engine.
-        if hit and is_flat_attack(entry):
-            # #1666: no damage phase to join, so the game rolls the rider.
-            for rider, faces in zip(marked, _roll_terms([_roll_die_terms(rider["die"])[0] for rider in marked])):
-                rider["faces"], rider["source"] = list(faces), "game"
+        hit = _score_weapon_d20(encounter, characters, record, entry)
         if hit and not is_flat_attack(entry):
             record["phase"] = "damage"
             if not isinstance(record.get("spell"), dict):
@@ -3848,7 +3910,11 @@ def execute_agentic_turn(
             "recoveredDelivery": False,
         })
         return delivered
-    provider_characters = characters
+    attack_sheets = dict(characters)
+    for name, cid in _sheet_combatants(encounter).items():
+        if name in characters:
+            attack_sheets[name] = player_attack_view(encounter, combatant_by_id(encounter, cid), characters[name])
+    provider_characters = attack_sheets
     try:
         from core.effects.effective import effective_sheet
         from core.managers.effects_state import campaign_effects_migrated
@@ -3858,10 +3924,10 @@ def execute_agentic_turn(
                 name: effective_sheet(sheet)
                 if isinstance(sheet, dict) and name in (character_paths or {})
                 else deepcopy(sheet)
-                for name, sheet in characters.items()
+                for name, sheet in attack_sheets.items()
             }
     except Exception:
-        provider_characters = characters
+        provider_characters = attack_sheets
     events = None
     roll_consumption = None
     _preview_characters = None
@@ -4128,7 +4194,8 @@ def execute_agentic_turn(
                     record_type="call_attempt",
                     callsite="T096",
                     outcome=(
-                        "spell_save_no_damage" if record.get("ready") is True
+                        "weapon_attack_answered" if record.get("ready") and not record.get("spell")
+                        else "spell_save_no_damage" if record.get("ready") is True
                         else "%s_opened" % _phase_kind(record)
                     ),
                     provider=intent_provider_name,
@@ -4156,6 +4223,7 @@ def execute_agentic_turn(
                 )
                 if events is not None:
                     continue
+            _guard_unarmed_damage(batch, encounter, characters)
             _validate_player_input_request_ownership(batch, encounter)
             if attempt_number < max(2, int(max_intent_attempts or 3)):
                 # The last attempt lets a genuine question through rather than

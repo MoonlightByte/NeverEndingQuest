@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Player characters can use Unarmed Strike in combat even when their saved sheet has no attack row for it (#2382).
 - Ask before an ambiguous combat exit and let players choose when to continue a stalled or interrupted fight (#2383).
 
 ## [1.2.21] - 2026-12-09
