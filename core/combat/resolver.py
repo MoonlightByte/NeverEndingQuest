@@ -1230,14 +1230,22 @@ def pool_heal_options(sheet, pool):
 
 
 def feature_heal_names(sheet):
-    """8b: the featureName values a sheet may use: the heal options it
-    qualifies for, over every POOL_HEALS pool it holds a classFeatures row
-    for (the list the T096 payload gives as featureNames)."""
+    """8b: list the qualified heal options for the sheet's classFeatures.
+
+    Second Wind is offered only when its pool has a use left.
+    """
+    from core.combat.bonus_actions import SECOND_WIND, second_wind_pool
+
     held = {feature_heal_key(f.get("name")) for f in (sheet or {}).get("classFeatures") or [] if isinstance(f, dict)}
     names = []
     for pool in POOL_HEALS:
-        if feature_heal_key(pool) in held:
-            names.extend(o["name"] for o in pool_heal_options(sheet, pool) if o["name"] not in names)
+        if feature_heal_key(pool) not in held:
+            continue
+        if pool == SECOND_WIND:
+            wind_pool = second_wind_pool(sheet)
+            if wind_pool is None or wind_pool[1] < 1:
+                continue
+        names.extend(o["name"] for o in pool_heal_options(sheet, pool) if o["name"] not in names)
     return names
 
 
@@ -3982,6 +3990,11 @@ def _resource_snapshot(sheet, kind, name):
             return int(level.get("current", 0) or 0), int(level.get("max", 0) or 0)
         return None
     if kind == "featureUse":
+        from core.combat.bonus_actions import SECOND_WIND, second_wind_pool
+
+        if name == SECOND_WIND:
+            pool = second_wind_pool(sheet)
+            return (pool[1], pool[2]) if pool is not None else None
         # #891: a feat's use (feats[].usage) after the class features.
         for feature in list((sheet or {}).get("classFeatures", []) or []) + list((sheet or {}).get("feats", []) or []):
             if isinstance(feature, dict) and feature.get("name") == name:
@@ -6038,6 +6051,14 @@ def _apply_resource(new_characters, resource):
             cap = int(level.get("max", 0) or 0)
             level["current"] = min(cap, setter(int(level.get("current", 0) or 0)))
     elif resource["kind"] == "featureUse":
+        from core.combat.bonus_actions import SECOND_WIND, second_wind_pool
+
+        if resource.get("name") == SECOND_WIND:
+            pool = second_wind_pool(sheet)
+            if pool is not None:
+                usage, current, cap = pool
+                usage["current"] = min(cap, setter(current))
+            return
         for feature in list(sheet.get("classFeatures", []) or []) + list(sheet.get("feats", []) or []):
             if isinstance(feature, dict) and feature.get("name") == resource.get("name"):
                 usage = feature.get("usage")

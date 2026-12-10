@@ -964,6 +964,41 @@ def take_opening_action(encounter_path, timeout_seconds=5.0):
         return text.strip()
 
 
+def repair_combat_second_wind_pools(
+    encounter_path, encounter, actor_ids, character_paths, invocation_claim=None
+):
+    """Initialize missing pools on owned sheets before a fresh turn claim."""
+    from core.combat.bonus_actions import repair_missing_second_wind_pool
+
+    if not character_paths:
+        return
+    candidates = {}
+    for actor_id in actor_ids:
+        actor = combatant_by_id(encounter, actor_id)
+        name = (actor or {}).get("name")
+        path = character_paths.get(name)
+        if path and repair_missing_second_wind_pool(safe_json_load(path)):
+            candidates[name] = path
+    if not candidates:
+        return
+
+    with _invocation_commit_authority(invocation_claim), _combat_leases(
+        encounter_path, candidates, timeout_seconds=5.0
+    ):
+        live = _load_object(encounter_path, "encounter")
+        state = ensure_combat_state(live)
+        if (
+            state.get("revision") != (encounter.get("combatState") or {}).get("revision")
+            or state.get("pendingTurn") is not None
+            or state.get("pendingDelivery") is not None
+        ):
+            return
+        for path in candidates.values():
+            sheet = _load_object(path, "combat character")
+            if repair_missing_second_wind_pool(sheet):
+                _write_object(path, sheet, "combat character")
+
+
 def claim_turn(
     encounter_path,
     actor_ids,

@@ -13,7 +13,7 @@ from copy import deepcopy
 
 from core.combat.bonus_actions import (
     OFF_HAND_ATTACK,
-    bonus_action_names,
+    available_bonus_action_names,
     bonus_action_options,
     bonus_action_problem,
     bonus_name_refused,
@@ -533,7 +533,7 @@ def _raise_bonus_problem(sheet, bonus, actor_id, problem):
         raise CombatIntentError(
             problem,
             actor_id,
-            {"violations": [problem], "bonusActionNames": bonus_action_names(sheet),
+            {"violations": [problem], "bonusActionNames": available_bonus_action_names(sheet),
              "bonusActionProblem": problem, "bonusActionNameRefused": bonus_name_refused(sheet, bonus),
              "bonusActionOptions": bonus_action_options(sheet, bonus), "retryable": True, **extra},
         )
@@ -616,7 +616,10 @@ def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonu
     characters); the record rides on the actor's one event."""
     actor_id = actor.get("combatantId")
     sheet = (characters or {}).get(actor.get("name"))
-    _raise_bonus_problem(sheet, bonus, actor_id, bonus_action_problem(sheet, bonus, encounter=encounter, actor_id=actor_id))
+    problem = bonus_action_problem(
+        sheet, bonus, encounter=encounter, actor_id=actor_id, controller=controller
+    )
+    _raise_bonus_problem(sheet, bonus, actor_id, problem)
     if "item" in bonus:
         from core.combat.bonus_actions import resolve_item_bonus
         from core.nql.apply import EngineUnavailable
@@ -881,8 +884,10 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
         if off_hand:
             # R3: checked now against the Action; resolved after it.
             off_sheet = (next_characters or {}).get(actor.get("name"))
-            _raise_bonus_problem(off_sheet, bonus, actor_id,
-                                 bonus_action_problem(off_sheet, bonus, intent=intent, encounter=next_encounter))
+            problem = bonus_action_problem(
+                off_sheet, bonus, intent=intent, encounter=next_encounter, controller=controller
+            )
+            _raise_bonus_problem(off_sheet, bonus, actor_id, problem)
         elif bonus is not None:
             bonus_done, next_encounter, next_characters = _resolve_bonus_action(
                 next_encounter, next_characters, actor, controller, intent, bonus, event_id,

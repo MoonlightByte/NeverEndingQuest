@@ -28,11 +28,12 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Dict, List, Optional
 
-from core.leveling.tables import _feature_key, class_key, tables
+from core.leveling.tables import _feature_key, class_key, pool_key, tables, use_pools_at
 
 # The bonus actions r0 resolves (owner Q3: class features only). Steady Aim
 # is a Bonus Action in the SRD too, but its advantage is not resolved yet.
-R0_FEATURES = ("Second Wind", "Cunning Action")
+SECOND_WIND = "Second Wind"
+R0_FEATURES = (SECOND_WIND, "Cunning Action")
 CUNNING_ACTION_OPTIONS = ("dash", "disengage", "hide")
 # R3: the Light property's extra attack, and the style that keeps its modifier.
 OFF_HAND_ATTACK = "Off-hand Attack"
@@ -70,6 +71,69 @@ def bonus_action_names(sheet: Optional[Dict[str, Any]]) -> List[str]:
     return names + ([OFF_HAND_ATTACK] if holds_two_light_melee(sheet) else [])
 
 
+def _second_wind_feature(sheet):
+    """Find the existing row, preferring a pool over an unmetered duplicate."""
+    key = pool_key(SECOND_WIND)
+    unmetered = None
+    for family in ("classFeatures", "feats"):
+        features = (sheet or {}).get(family)
+        if not isinstance(features, list):
+            continue
+        for feature in features:
+            if not isinstance(feature, dict) or pool_key(feature) != key:
+                continue
+            if isinstance(feature.get("usage"), dict):
+                return feature
+            if unmetered is None:
+                unmetered = feature
+    return unmetered
+
+
+def second_wind_pool(sheet):
+    """Return the owned usage row and readable current/max counts."""
+    feature = _second_wind_feature(sheet)
+    usage = feature.get("usage") if feature is not None else None
+    if not isinstance(usage, dict):
+        return None
+    try:
+        current, maximum = int(usage["current"]), int(usage["max"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    return usage, current, maximum
+
+
+def available_bonus_action_names(sheet):
+    names = bonus_action_names(sheet)
+    if SECOND_WIND in names:
+        pool = second_wind_pool(sheet)
+        if pool is None or pool[1] < 1:
+            names.remove(SECOND_WIND)
+    return names
+
+
+def repair_missing_second_wind_pool(sheet):
+    """Add the table pool at zero when no prior balance is recorded."""
+    if not isinstance(sheet, dict) or class_key(sheet) != "fighter":
+        return False
+    feature = _second_wind_feature(sheet)
+    if feature is not None and feature.get("usage") is not None:
+        return False
+    pool = use_pools_at("fighter", _level(sheet), sheet.get("abilities")).get(SECOND_WIND)
+    if pool is None:
+        return False
+    if feature is None:
+        features = sheet.get("classFeatures")
+        if features is None:
+            features = sheet["classFeatures"] = []
+        if not isinstance(features, list):
+            return False
+        activation = tables()["classes"]["fighter"]["feature_activation"][SECOND_WIND]
+        feature = {"name": SECOND_WIND, "description": activation["evidence"][0], "source": "Fighter"}
+        features.append(feature)
+    feature["usage"] = pool.usage(0)
+    return True
+
+
 def holds_two_light_melee(sheet: Optional[Dict[str, Any]]) -> bool:
     """R3: two equipped weapon rows whose catalog entries are Light melee
     weapons (typed equipment, the catalog's Light property; a stack row is one
@@ -93,16 +157,17 @@ def bonus_name_refused(sheet: Optional[Dict[str, Any]], bonus: Any) -> bool:
     bonusActionNames (the correction then lists the names)."""
     if isinstance(bonus, dict) and "item" in bonus:
         return False
-    return not isinstance(bonus, dict) or bonus.get("featureName") not in bonus_action_names(sheet)
+    return not isinstance(bonus, dict) or bonus.get("featureName") not in available_bonus_action_names(sheet)
 
 
 def bonus_action_problem(sheet: Optional[Dict[str, Any]], bonus: Any, intent: Optional[Dict[str, Any]] = None,
                          encounter: Optional[Dict[str, Any]] = None, asking: bool = False,
-                         actor_id: Optional[str] = None) -> Optional[str]:
+                         actor_id: Optional[str] = None, controller: Optional[str] = None) -> Optional[str]:
     """Why a declared bonusAction cannot be ruled as given, or None. With
     ``intent`` and ``encounter`` the Off-hand Attack is checked against the
     Action and its target too; ``asking`` (the intent still asks the player
-    for a roll) leaves out the checks that need the answer."""
+    for a roll) leaves out the checks that need the answer. Live callers
+    supply the actor's controller for the correction and its available options."""
     names = bonus_action_names(sheet)
     if not isinstance(bonus, dict):
         return "bonusAction must be one object"
@@ -110,6 +175,8 @@ def bonus_action_problem(sheet: Optional[Dict[str, Any]], bonus: Any, intent: Op
         return item_bonus_problem(sheet, bonus, encounter)
     name = bonus.get("featureName")
     if name not in names:
+        if controller is not None:
+            names = available_bonus_action_names(sheet)
         return ("bonusAction.featureName must be one of this actor's bonusActionNames (%s)"
                 % (", ".join(repr(n) for n in names) or "none: this actor has no bonus action to take"))
     if name == "Second Wind" and at_full_hit_points(sheet):
@@ -127,8 +194,11 @@ def bonus_action_problem(sheet: Optional[Dict[str, Any]], bonus: Any, intent: Op
         return "Cunning Action's bonusAction.option must be one of %s" % ", ".join(
             repr(o) for o in CUNNING_ACTION_OPTIONS)
     if name == "Second Wind" and _heal_target(bonus) is None:
-        return ("Second Wind's bonusAction heals its user: targets [{combatantId: the actor, hpDelta, rolled}], "
-                "rolled the d10 face (1-10); ask the player's d10 first with the intent's requiresPlayerInput")
+        problem = ("Second Wind's bonusAction heals its user: targets [{combatantId: the actor, hpDelta, rolled}], "
+                   "rolled the d10 face (1-10)")
+        if controller is None or controller == "human":
+            return problem + "; ask the player's d10 first with the intent's requiresPlayerInput"
+        return problem + "."
     return None
 
 
@@ -141,7 +211,7 @@ def at_full_hit_points(sheet: Optional[Dict[str, Any]]) -> bool:
 def bonus_action_options(sheet: Optional[Dict[str, Any]], bonus: Any) -> List[str]:
     """The actor's bonusActionNames other than the refused one."""
     refused = bonus.get("featureName") if isinstance(bonus, dict) else None
-    return [n for n in bonus_action_names(sheet) if n != refused]
+    return [n for n in available_bonus_action_names(sheet) if n != refused]
 
 
 def _items_differ(first: List[Any], second: List[Any]) -> bool:

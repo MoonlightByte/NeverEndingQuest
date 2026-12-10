@@ -694,14 +694,14 @@ def request_intent_batch(
     # R2: the Bonus Actions each window actor may take beside its Action:
     # its class features whose SRD activation is a Bonus Action (typed data,
     # data/srd/progression.json feature_activation), from the sheet.
-    from core.combat.bonus_actions import bonus_action_names
+    from core.combat.bonus_actions import available_bonus_action_names
     from core.nql.item_use import available as available_items
     bonus_items = {}
     bonus_names = {}
     for actor_id in pending_ids:
         creature = combatant_by_id(encounter, actor_id)
         sheet = (characters or {}).get((creature or {}).get("name"))
-        names = bonus_action_names(sheet)
+        names = available_bonus_action_names(sheet)
         items = available_items(sheet)
         if items:
             bonus_items[actor_id] = items

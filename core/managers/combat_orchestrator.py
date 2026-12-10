@@ -24,6 +24,7 @@ from core.combat import (
 from core.combat.attacks import UNARMED_STRIKE_ROW, attack_sequence, is_flat_attack
 from core.combat.bonus_actions import (
     OFF_HAND_ATTACK,
+    available_bonus_action_names,
     bonus_action_names,
     bonus_action_options,
     bonus_action_problem,
@@ -72,6 +73,7 @@ from core.managers.combat_state import (
 )
 from core.managers.combat_transaction import (
     CombatPreconditionChanged,
+    CombatTransactionError,
     WorldFocusProofChanged,
     append_pending_player_input,
     mark_rider_reask,
@@ -80,6 +82,7 @@ from core.managers.combat_transaction import (
     apply_staged_turn,
     capture_target_records,
     claim_turn,
+    repair_combat_second_wind_pools,
     enter_effect_clock,
     inspect_recovery,
     read_combat_companion_ids,
@@ -1663,9 +1666,11 @@ def _validate_bonus_actions(batch, encounter, characters):
         actor = combatant_by_id(encounter, intent.get("actorId"))
         sheet = (characters or {}).get((actor or {}).get("name"))
         bonus = intent["bonusAction"]
-        names = bonus_action_names(sheet)
-        problem = bonus_action_problem(sheet, bonus, intent=intent, encounter=encounter,
-                                       asking=isinstance(intent.get("requiresPlayerInput"), dict))
+        problem = bonus_action_problem(
+            sheet, bonus, intent=intent, encounter=encounter,
+            asking=isinstance(intent.get("requiresPlayerInput"), dict),
+            controller=resolve_creature_controller(actor, encounter.get("combatState")),
+        )
         if problem:
             from core.combat.bonus_actions import item_bonus_refusal
             refusal = item_bonus_refusal(sheet, bonus)
@@ -1673,7 +1678,8 @@ def _validate_bonus_actions(batch, encounter, characters):
             raise CombatIntentError(
                 problem,
                 intent.get("actorId"),
-                {"violations": [problem], "bonusActionNames": names, "bonusActionProblem": problem,
+                {"violations": [problem], "bonusActionNames": available_bonus_action_names(sheet),
+                 "bonusActionProblem": problem,
                  "bonusActionNameRefused": bonus_name_refused(sheet, bonus),
                  "bonusActionOptions": bonus_action_options(sheet, bonus), "retryable": True, **extra},
             )
@@ -3850,6 +3856,15 @@ def execute_agentic_turn(
         initial_player_input = (
             None if _all_non_player(encounter, actor_ids) else player_input
         )
+        try:
+            repair_combat_second_wind_pools(
+                encounter_path, encounter, actor_ids, character_paths,
+                invocation_claim=invocation_claim,
+            )
+        except CombatPreconditionChanged:
+            raise
+        except CombatTransactionError as exc:
+            _LOGGER.warning("Second Wind pool repair skipped: %s", exc)
         encounter, pending = claim_turn(
             encounter_path,
             actor_ids,
