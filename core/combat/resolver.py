@@ -22,7 +22,9 @@ Two validation regimes:
   whitelisting the action itself.
 """
 
+import json
 import re
+from functools import lru_cache
 from copy import deepcopy
 
 from core.combat.attacks import (
@@ -30,7 +32,6 @@ from core.combat.attacks import (
     attack_sequence,
     FLAT_DAMAGE_DICE,
     UNARMED_STRIKE_ROW,
-    engine_attack_description,
     is_executable_attack,
     on_hit_spec,
     size_rank,
@@ -220,6 +221,26 @@ def attack_family(actor_sheet):
             if isinstance((actor_sheet or {}).get("attacksAndSpellcasting"), list) else "actions")
 
 
+@lru_cache(maxsize=32)
+def _engine_unarmed_row(sheet_json):
+    """Only the base condition row is added to old sheets by this view."""
+    from core.nql.startup_rows import attack_rows
+
+    from core.nql.apply import EngineUnavailable
+
+    rows, _, reason = attack_rows(json.loads(sheet_json), "combat", on_timeout="raise")
+    if rows is None:
+        # lru_cache stores completed lookups only. A later read can recover.
+        raise EngineUnavailable(reason)
+    if any(row.get("name") in ("Unarmed Strike (Martial Arts, Dexterity)",
+                               "Unarmed Strike (Martial Arts, Strength)") for row in rows):
+        return None
+    for row in rows:
+        if row.get("name") == UNARMED_STRIKE_ROW and row.get("type") == "melee":
+            return row
+    return None
+
+
 def player_attack_view(encounter, actor, sheet):
     """Supply the SRD condition row on read, keeping saved rows and indices intact."""
     if (not isinstance(sheet, dict) or not actor or actor.get("type") != "player"
@@ -235,20 +256,15 @@ def player_attack_view(encounter, actor, sheet):
                     "unarmed strike", "unarmed strike (martial arts, strength)",
                     "unarmed strike (martial arts, dexterity)")):
             return sheet
-    from core.nql.stats import modifier, proficiency_bonus
+    from core.nql.apply import EngineUnavailable
 
-    scores = sheet.get("abilities")
-    if not isinstance(scores, dict):
-        scores = sheet.get("abilityScores")
-    strength = modifier(scores.get("strength") if isinstance(scores, dict) else None)
-    proficiency = proficiency_bonus(sheet.get("level"))
-    parts = ["%+d Strength" % strength] if strength else []
-    parts.append("%+d proficiency" % proficiency)
-    entry = {"name": UNARMED_STRIKE_ROW, "attackBonus": strength + proficiency,
-             "damageDice": FLAT_DAMAGE_DICE, "damageBonus": 1 + strength,
-             "damageType": "bludgeoning", "type": "melee",
-             "description": engine_attack_description(parts), "engine": True}
-    return {**sheet, family: [*rows, entry]}
+    try:
+        entry = _engine_unarmed_row(json.dumps(sheet, sort_keys=True))
+    except EngineUnavailable:
+        return sheet
+    if entry is None:
+        return sheet
+    return {**sheet, family: [*rows, entry.copy()]}
 
 
 def row_at(actor_sheet, ref, families, actor_id):
@@ -3106,9 +3122,12 @@ def _row_ref_of(encounter, characters, record, entry):
     if actor is None:
         return None
     sheet = _raw_combatant_sheet(encounter, characters, actor)
-    family = attack_family(sheet)
-    for index, row in enumerate(sheet.get(family) or []):
-        if row is entry:
+    view = player_attack_view(encounter, actor, sheet)
+    family = attack_family(view)
+    rows = view.get(family) or []
+    for index, row in enumerate(rows):
+        projected = view is not sheet and index == len(rows) - 1
+        if row is entry or (projected and row == entry):
             return {"combatantId": actor.get("combatantId"), "family": family, "index": index}
     return None
 

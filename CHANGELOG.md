@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Player characters can use Unarmed Strike in combat even when their saved sheet has no attack row for it (#2382).
 - Ask before an ambiguous combat exit and let players choose when to continue a stalled or interrupted fight (#2383).
+
 ## [1.2.21] - 2026-12-09
 
 - Companions now keep a diary. They write a page when the party moves on and read it when they speak, so they remember what was said, promises, feelings and things told to them in confidence, and keep those confidences in character. This adds one small background model call per companion at each location change (#1403).
