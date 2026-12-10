@@ -47,7 +47,9 @@ class TurnResult:
         # card are `system` lines, so `narration` alone never shows them.
         self.text = "\n\n".join(
             e.get("content", "") for e in events
-            if e.get("type") in ("narration", "system") and e.get("content"))
+            if e.get("type") in ("narration", "system")
+            and e.get("channel") != "input_suggestion"
+            and e.get("content"))
         self.prompt = next(
             (e for e in reversed(events) if e.get("type") == "prompt"), None)
         self.state = next(

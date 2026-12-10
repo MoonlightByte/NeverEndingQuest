@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A straightforward travel draft can get one independent review after its first repair (#2384).
+- The storyteller can clarify an unclear destination or explain a failed move, and returned input stays out of the transcript (#2384).
 - Player characters can use Unarmed Strike in combat even when their saved sheet has no attack row for it (#2382).
 - Ask before an ambiguous combat exit and let players choose when to continue a stalled or interrupted fight (#2383).
 

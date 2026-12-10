@@ -99,6 +99,8 @@ register_callsite("T063", "main.py", 1659)
 register_callsite("T064", "main.py", 1778)
 register_callsite("T065", "main.py", 1946)
 register_callsite("T067", "main.py", 3817)
+register_callsite("T132", "main.py", 13797)
+register_callsite("T133", "main.py", 6299)
 from datetime import datetime, timedelta
 from termcolor import colored
 
@@ -4467,7 +4469,7 @@ def _offer_lost_words(text):
     from web.shared_state import emit_player_output, has_player_output_sink
 
     if not has_player_output_sink():
-        print("Press Enter to send it again, or type something else: %s" % text)
+        print("Press Enter to send it again, or type something else.")
         return True
     # #1990 (Q1 option A): the reason tells a page the words came back from a
     # turn the game gave up on, so it may say so under the box; #882 sends none.
@@ -5450,6 +5452,7 @@ def validate_ai_response(
     campaign_end,
     turn_roster=None,
     event_origin=None,
+    travel_second_opinion_scope=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6283,6 +6286,36 @@ def validate_ai_response(
                         log_file.write("\n")  # Add a newline for better readability
                 except Exception as log_error:
                     warning(f"VALIDATION: rejection log skipped: {log_error}", category="ai_validation")
+
+                if (
+                    verdict_category in ("travel", "action_order")
+                    and travel_second_opinion_scope is not None
+                    and travel_second_opinion_scope.claim_travel_second_opinion()
+                ):
+                    # The current verdict has not entered feedback. Reuse the
+                    # judged packet, including any Local/Custom template repair.
+                    second_messages = getattr(validation_result, "sent_messages", None)
+                    if not isinstance(second_messages, list):
+                        second_messages = validation_messages_to_send
+                    try:
+                        require_current_invocation(invocation_claim)
+                        second_result = capture_and_fanout(
+                            "T133", api_client.create_completion,
+                            _request_provider=_val_provider, _live_selected="advisory",
+                            _detached_scope=travel_second_opinion_scope,
+                            _detached_status=detached_status, _single_attempt=True,
+                            messages=second_messages, temperature=0.1, **validation_config,
+                        )
+                        confirmed, _, _ = _parse_dm_validation_verdict(
+                            second_result.choices[0].message.content.strip()
+                        )
+                    except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+                        raise
+                    except Exception:
+                        confirmed = False
+                    require_current_invocation(invocation_claim)
+                    if confirmed:
+                        return (True, response_to_validate)
 
                 if verdict_category == "ungrounded_destination":
                     # #1357: the typed verdict the review loop reconciles.
@@ -13772,13 +13805,12 @@ def _party_change_refusal(actions, party, turn_roster, last_attempt):
 _CLARIFY_PLACE_LIMIT = 4
 
 
-def _clarify_destination_candidate(party_tracker_data, module_snapshot):
-    """#1357: the turn for an ungrounded destination: one question naming the
-    current place and its neighbours the engine's live map marks visited
-    (never a place the party has not reached), with no actions."""
+def _known_clarification_places(party_tracker_data, module_snapshot):
+    """The current place and its visited neighbours from the disclosed map."""
     world = (party_tracker_data or {}).get("worldConditions") or {}
     here = world.get("currentLocationId")
     module = str((party_tracker_data or {}).get("module") or "").replace(" ", "_")
+    current_place = ""
     names = []
     try:
         from core.nql import occupants
@@ -13789,10 +13821,19 @@ def _clarify_destination_candidate(party_tracker_data, module_snapshot):
         for place in [here] + list(edges.get(here) or []):
             node = nodes.get(place)
             if node and "loc:%s/%s" % (module, place) in visited and node["location_name"] not in names:
-                names.append(node["location_name"])
+                name = node["location_name"]
+                names.append(name)
+                if place == here:
+                    current_place = name
     except Exception as exc:
         warning(f"VALIDATION: clarification places unavailable: {exc}", category="ai_validation")
-        names = []
+        return "", []
+    return current_place, [name for name in names[:_CLARIFY_PLACE_LIMIT] if name != current_place]
+
+
+def _clarify_destination_candidate(party_tracker_data, module_snapshot):
+    current_place, neighbours = _known_clarification_places(party_tracker_data, module_snapshot)
+    names = ([current_place] if current_place else []) + neighbours
     question = "Where exactly do you want to go?"
     if names:
         question += " Places you know nearby: %s." % ", ".join(names[:_CLARIFY_PLACE_LIMIT])
@@ -13835,7 +13876,7 @@ def _review_dm_candidate_body(
     )
     from core.npc.party_guardian import review_party_membership
     from core.nql import event_xp
-    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.capture.live_provider_call import LiveProviderSuperseded, LiveTurnScope
     from utils.transient_filesystem import ReadOnlySaveStop
 
     # Keep the extracted travel/validation contracts on their existing names.
@@ -13878,11 +13919,42 @@ def _review_dm_candidate_body(
             ),
         }
 
-    def destination_question():
+    def travel_review_narration(instruction, facts):
+        """Ask for words only, without reopening review or staging actions."""
+        from model_config import get_provider, resolve_callsite_config
+
+        require_current()
+        try:
+            provider = get_provider()
+            options = resolve_callsite_config("T132", provider)
+            response = capture_and_fanout(
+                "T132", api_client.create_completion, _request_provider=provider,
+                _live_selected="advisory", _detached_scope=scope, _detached_status=detached_status,
+                _single_attempt=True,
+                messages=[
+                    {"role": "system", "content": instruction},
+                    {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
+                ],
+                temperature=TEMPERATURE, **options,
+            )
+            reply = json.loads(response.choices[0].message.content)
+        except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+            raise
+        except Exception as exc:
+            debug(f"Travel review narration unavailable: {type(exc).__name__}", category="ai_validation")
+            reply = None
+        require_current()
+        if not isinstance(reply, dict) or set(reply) != {"narration", "actions"} or reply["actions"] != []:
+            return None
+        narration = reply["narration"]
+        return (narration.strip() or None) if isinstance(narration, str) else None
+
+    def destination_question(narration=None):
         require_current()
         return {
             "status": "accepted",
-            "candidate": _clarify_destination_candidate(party_tracker_data, module_snapshot),
+            "candidate": (json.dumps({"narration": narration, "actions": []}) if narration
+                          else _clarify_destination_candidate(party_tracker_data, module_snapshot)),
             "approved_transition_plan": None,
             "review_feedback": copy.deepcopy(review_feedback),
         }
@@ -13944,6 +14016,8 @@ def _review_dm_candidate_body(
     unusable_guardian_verdicts = 0
     # #2127: the typed category of the last T065 rejection.
     last_verdict_category = None
+    approved_transition_plan = None
+    first_semantic_repair = False
     while True:
         require_current()
         if retry_count != counted_retry_count:
@@ -13968,6 +14042,19 @@ def _review_dm_candidate_body(
                     % (rejected_drafts, unusable_guardian_verdicts, last_category),
                     category="ai_validation",
                 )
+            if (retry_stage == "validator" and last_category in ("travel", "action_order")
+                    and approved_transition_plan is not None):
+                current_place, _ = _known_clarification_places(party_tracker_data, module_snapshot)
+                narration = travel_review_narration(
+                    "Tell the player in the Dungeon Master's voice that the move did not happen "
+                    "and they are still where they were. Return one JSON object with the narration "
+                    "and an empty actions list.",
+                    {"playerInput": player_input, "currentPlace": current_place},
+                )
+                return {
+                    "status": "review_exhausted",
+                    "player_message": narration or "The move didn't go through. You're still where you were.",
+                }
             return {
                 "status": "review_exhausted",
                 # D-COST-4: the same in-character fail-forward line as T065.
@@ -14025,6 +14112,10 @@ def _review_dm_candidate_body(
                     detached_context=detached_context,
                     resume_request=resume_request,
                     **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
+                )
+                first_semantic_repair = (
+                    rejected_drafts == 1 and retry_stage == "validator"
+                    and rejected_candidate is not None
                 )
                 if reward_note_keys:
                     try:
@@ -14690,6 +14781,18 @@ def _review_dm_candidate_body(
                     planner_projection["travel_time"] = {
                         "owner": "engine", "minutes_applied": minutes_applied}
 
+            travel_second_opinion_scope = None
+            if (
+                first_semantic_repair and rejected_drafts == 1
+                and approved_transition_plan is not None
+                and invocation_claim is not None
+                and isinstance(scope, LiveTurnScope) and scope.purpose == "turn"
+            ):
+                reviewed_actions = json.loads(ai_response_content)["actions"]
+                if tuple(action.get("action") if isinstance(action, dict) else None
+                         for action in reviewed_actions) == ("transitionLocation", "updateTime"):
+                    travel_second_opinion_scope = scope
+
             retry_stage = "validator"
             validation_result = validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
@@ -14701,6 +14804,7 @@ def _review_dm_candidate_body(
                 installed_module_references=installed_module_references,
                 campaign_end=campaign_end,
                 turn_roster=turn_roster,
+                travel_second_opinion_scope=travel_second_opinion_scope,
                 **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
             )
             require_current()
@@ -14712,7 +14816,15 @@ def _review_dm_candidate_body(
             if isinstance(validation_result, tuple):
                 is_valid, validated_content = validation_result[:2]
                 if not is_valid and validation_result[2:] == ("ungrounded_destination",):
-                    return destination_question()
+                    current_place, neighbours = _known_clarification_places(party_tracker_data, module_snapshot)
+                    narration = travel_review_narration(
+                        "Ask the player one short question in the Dungeon Master's voice to clarify "
+                        "where they want to go. Use only the supplied player-known places when "
+                        "offering choices. Leave the party where it is. Return one JSON object "
+                        "with the question in narration and an empty actions list.",
+                        {"playerInput": player_input, "currentPlace": current_place, "visitedNeighbours": neighbours},
+                    )
+                    return destination_question(narration)
                 validation_reason = "" if is_valid else validated_content
                 if is_valid:
                     if validated_content != ai_response_content:
