@@ -162,7 +162,9 @@ from core.managers.combat_state import (
     incapacitated,
     initiative_eligible_ids,
     is_down,
+    is_hostile,
     is_party_member,
+    is_turn_eligible,
     left_by_resolution,
     normalize_status,
     participation_of,
@@ -183,6 +185,7 @@ from core.combat.down_scene import (
     TPK_PAUSE_TEXT,
     from_encounter as down_scene_rules_from_encounter,
     is_go_on,
+    read_combat_continuation,
 )
 from core.managers import roll_prompt
 from core.managers.combat_orchestrator import CombatTurnPaused, execute_agentic_turn, open_roll_request
@@ -1497,6 +1500,50 @@ def _agentic_actor_window(encounter_data):
         )
     )
     return actor_ids, automatic
+
+
+def _targets_show_combat_progress(encounter, targets):
+    """Use recorded targets and applied HP, including misses and ally heals."""
+    for target in targets or ():
+        if is_hostile(combatant_by_id(encounter, target.get("combatantId"))):
+            return True
+        before, after = target.get("hpBefore"), target.get("hpAfter")
+        if type(before) is int and type(after) is int and before != after:
+            return True
+    return False
+
+
+def _stalled_automatic_round(encounter, recovery, path_manager, monster_templates):
+    """Decide from the previous committed round and the next initiative seats."""
+    if recovery["action"] != "continue" or not expected_automatic_actor_ids(encounter):
+        return False
+    state = encounter["combatState"]
+    initiative = set(state["initiativeOrder"]) & initiative_eligible_ids(encounter)
+    rows = [row for row in encounter["creatures"] if row.get("combatantId") in initiative]
+    if any(is_turn_eligible(row) and resolve_creature_controller(row, state) == "human" for row in rows):
+        return False
+    party = [row for row in rows if is_party_member(row)]
+    party_ids = {row["combatantId"] for row in party}
+    previous = round_events(encounter, state["round"] - 1)
+    if not previous or any(
+        _targets_show_combat_progress(encounter, event.get("targets"))
+        for event in previous if event.get("actorId") in party_ids
+    ):
+        return False
+
+    held = [row for row in party if is_down(row) or incapacitated(row)]
+    if not held:
+        return True
+    from core.combat.resolver import plan_effect_ticks
+
+    _, sheets = _agentic_combat_context(encounter, path_manager, monster_templates)
+    return not any(
+        plan_effect_ticks(
+            sheets, trigger, encounter=encounter,
+            holder={"owner": row.get("name"), "combatantId": row["combatantId"]},
+        )
+        for row in held for trigger in ("end_of_round", "end_of_turn")
+    )
 
 
 def _opening_preroll_context(encounter_data, preroll_text):
@@ -5185,6 +5232,8 @@ This is narration only. Do not advance the round or apply any combat action."""
    # local and in memory only; a restart simply shows the boundary once more
    # for the current round.
    last_boundary_round = None
+   last_completed_agentic_round = None
+   party_bonus_progress_round = None
    down_table_talk = None
    
    # Update status to show combat is active
@@ -5382,7 +5431,28 @@ This is narration only. Do not advance the round or apply any combat action."""
            current_round_number = (
                encounter_data.get("combatState") or {}
            ).get("round")
+           boundary_budget_reason = None
            if (
+               not human_is_down
+               and last_completed_agentic_round is not None
+               and current_round_number == last_completed_agentic_round + 1
+               and current_round_number != last_boundary_round
+               and party_bonus_progress_round != last_completed_agentic_round
+               and _stalled_automatic_round(
+                   encounter_data, agentic_recovery, path_manager, monster_templates
+               )
+           ):
+               _display_combat_notice(
+                   "The fight is still active. Send 'go on' to let one more round run, or load a save."
+               )
+               try:
+                   read_combat_continuation(f"{stats_display} {player_name_display}: ")
+               except EOFError:
+                   break
+               _require_current_combat_invocation(invocation_claim)
+               last_boundary_round = current_round_number
+               boundary_budget_reason = "stalled_round"
+           elif (
                human_is_down
                and (encounter_data.get("combatState") or {}).get(
                    "pendingDelivery"
@@ -5418,11 +5488,13 @@ This is narration only. Do not advance the round or apply any combat action."""
                )
                # #1756: the boundary line is a player input, so each downed
                # round spends its own generation ceiling (#1468).
+               boundary_budget_reason = "down_boundary"
+           if boundary_budget_reason is not None:
                from utils.capture.live_provider_call import get_live_turn_scope
 
                boundary_scope = get_live_turn_scope()
                if boundary_scope is not None:
-                   boundary_scope.renew_generation_budget("down_boundary")
+                   boundary_scope.renew_generation_budget(boundary_budget_reason)
            agentic_actor_ids, automatic_initiative_step = _agentic_actor_window(
                encounter_data
            )
@@ -6186,6 +6258,19 @@ This is narration only. Do not advance the round or apply any combat action."""
                    category="combat_events",
                )
                return final_result
+           # Compact round rows retain only the main action's target records.
+           # Apply the same progress check to committed bonus targets in memory.
+           if any(
+               is_party_member(combatant_by_id(encounter_data, event.get("actorId")))
+               and _targets_show_combat_progress(
+                   encounter_data,
+                   ((event.get("bonusAction") or {}).get("outcome") or {}).get("targets"),
+               )
+               for event in outcome.get("events", ())
+           ):
+               party_bonus_progress_round = current_round_number
+           if committed_round == current_round_number + 1:
+               last_completed_agentic_round = current_round_number
            continue
        
        if not automatic_initiative_step:

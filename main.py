@@ -128,11 +128,14 @@ from core.managers.combat_manager import (
     render_combat_record_marker, _lifecycle_owns_supersession,
 )
 from core.combat.down_scene import (
+    CombatContinuationControl,
     MAIN_DOWN_BANNER,
     MAIN_DOWN_SINK_LINE,
     TPK_BANNER_CONTROLS,
     TPK_BANNER_TERMINAL,
     TPK_PAUSE_TEXT,
+    confirm_terminal_reset,
+    read_combat_continuation,
     sheet_is_down,
 )
 from utils import quest_record
@@ -7343,6 +7346,17 @@ def _handle_ordinary_action_failure(
         )
 
     _strictly_persist_conversation_history(conversation_history)
+    safe_result = _safe_action_failure_result(result, message_id)
+    failure = result.get("response_data") if isinstance(result, dict) else None
+    if (
+        isinstance(failure, dict)
+        and failure.get("provider_refusal") == "turn_call_ceiling"
+        and failure.get("provider_refusal_moment") == "combat"
+    ):
+        encounter_id = failure.get("active_encounter")
+        if _combat_continuation_available(load_json_file("party_tracker.json"), encounter_id):
+            safe_result["combat_continuation"] = _CombatContinuation(encounter_id)
+            return safe_result
     emit_player_output(
         {
             "type": "error",
@@ -7354,7 +7368,7 @@ def _handle_ordinary_action_failure(
         status_ready()
     except Exception:
         pass
-    return _safe_action_failure_result(result, message_id)
+    return safe_result
 
 
 
@@ -10390,6 +10404,26 @@ class WebRecoveryPause:
         self.message = message
 
 
+@dataclass(frozen=True)
+class _CombatContinuation:
+    encounter_id: str
+
+
+_COMBAT_CONTINUATION_RECEIPT = (
+    "The fight is saved as it stands. Send 'go on' to continue the fight, or load a save."
+)
+
+
+def _combat_continuation_available(party_tracker, encounter_id):
+    from core.managers.combat_state import live_encounter_id
+
+    return (
+        bool(encounter_id)
+        and not _active_combat_recovery(party_tracker)
+        and live_encounter_id(party_tracker) == encounter_id
+    )
+
+
 def _terminal_recovery_menu(manager):
     """Shared control-only menu for interrupted travel and failed Load."""
     while True:
@@ -10412,7 +10446,7 @@ def _terminal_recovery_menu(manager):
             if choice.lower() == 'quit':
                 return _TravelRecoveryControl('quit', manager)
             if choice.lower() == 'reset':
-                if input('Reset the campaign? Type RESET to confirm: ').strip() == 'RESET':
+                if confirm_terminal_reset():
                     return _TravelRecoveryControl('reset', manager)
             if choice in choices:
                 saved_module, saved_folder = choices[choice]
@@ -10960,6 +10994,13 @@ def _main_game_loop_outer():
         elif _is_restore_request(result) and claim_model_restore_owner() is None:
             return None
         return result
+    except CombatContinuationControl as control:
+        from updates.save_game_manager import SaveGameManager
+
+        manager = SaveGameManager()
+        if control.kind == "load":
+            return _terminal_recovery_menu(manager)
+        return _TravelRecoveryControl(control.kind, manager)
     except _TravelRecoveryControl as choice:
         return choice
     except ReadOnlySaveStop as stop:
@@ -11096,6 +11137,7 @@ def _resume_active_combat(
     from core.managers.combat_manager import run_combat_simulation
     # A quit at a combat prompt returns None; the fight stays active (#444).
     combat_refusal_line = None
+    combat_ceiling = False
     try:
         combat_result = run_combat_simulation(
             active_encounter_id, party_tracker_data, location_data_resume,
@@ -11105,6 +11147,7 @@ def _resume_active_combat(
         # #1087: a refused combat call leaves the fight saved and active.
         combat_result = None
         refusal = classify_provider_error(refused)
+        combat_ceiling = refusal["category"] == "turn_call_ceiling"
         combat_refusal_line = provider_refusal_line(refusal, "combat")
     dialogue_summary = (
         combat_result[0]
@@ -11151,6 +11194,8 @@ def _resume_active_combat(
                     lease_owner=startup_state.get("lease_owner"),
                     attempt_count=startup_state.get("attempt_count"),
                 )
+        elif combat_ceiling and _combat_continuation_available(party_tracker_data, active_encounter_id):
+            return _CombatContinuation(active_encounter_id), party_tracker_data, conversation_history
         else:
             unresumed_line = (
                 combat_refusal_line
@@ -11269,6 +11314,12 @@ def _resume_active_combat(
         if isinstance(post_combat_result, dict) and post_combat_result.get("status") == "superseded_invocation":
             raise InvocationSupersededError("Post-combat handoff was superseded")
         require_current_invocation(claim)
+        continuation = (
+            post_combat_result.get("combat_continuation")
+            if isinstance(post_combat_result, dict) else None
+        )
+        if isinstance(continuation, _CombatContinuation):
+            return continuation, load_json_file("party_tracker.json"), conversation_history
         if isinstance(post_combat_result, dict) and post_combat_result.get("status") in {
             "provider_error", "travel_content_unavailable", "review_exhausted",
         }:
@@ -11301,6 +11352,7 @@ def _resume_active_combat(
 def _main_game_loop(startup_authority, turn_authority):
     global needs_conversation_history_update, should_inject_creation_prompt
     main_rulebook = None
+    combat_continuation = None
     from core.combat.invocation import InvocationSupersededError, require_current_invocation
     from utils.capture.live_provider_call import (
         LiveProviderCompletedError, LiveProviderSuperseded, get_live_turn_scope,
@@ -11713,7 +11765,9 @@ def _main_game_loop(startup_authority, turn_authority):
             main_system_prompt_text,
             source="startup",
         )
-        if outcome is not None:
+        if isinstance(outcome, _CombatContinuation):
+            combat_continuation = outcome
+        elif outcome is not None:
             return outcome
 
     # --- END: COMBAT RESUMPTION LOGIC ---
@@ -12110,6 +12164,40 @@ def _main_game_loop(startup_authority, turn_authority):
         from utils import play_allowance
 
         play_allowance.read_and_publish_async(min_age=2.0)
+        if combat_continuation is not None:
+            from core.managers import roll_prompt
+            from utils.capture.live_provider_call import combat_execution_authority
+
+            encounter_id = combat_continuation.encounter_id
+            combat_continuation = None
+
+            def continuation_available():
+                return _combat_continuation_available(load_json_file("party_tracker.json"), encounter_id)
+
+            if not continuation_available():
+                continue
+            show_player_notice(_COMBAT_CONTINUATION_RECEIPT)
+            roll_prompt.mark_free_read(True)
+            try:
+                consent = read_combat_continuation("User: ", available=continuation_available)
+            finally:
+                roll_prompt.mark_free_read(False)
+            if not consent:
+                continue
+            with combat_execution_authority() as resume_claim:
+                party_tracker_data = load_json_file("party_tracker.json")
+                if not _combat_continuation_available(party_tracker_data, encounter_id):
+                    continue
+                outcome, party_tracker_data, conversation_history = _resume_active_combat(
+                    party_tracker_data, encounter_id, resume_claim, main_system_prompt_text, source="input"
+                )
+            if isinstance(outcome, _CombatContinuation):
+                combat_continuation = outcome
+            elif outcome is not None:
+                return outcome
+            companion_advancement.next_turn()
+            continue
+
         companion_advancement.run(conversation_history)
 
         if player_data_current:
@@ -12260,7 +12348,9 @@ def _main_game_loop(startup_authority, turn_authority):
                     main_system_prompt_text,
                     source="input",
                 )
-            if outcome is not None:
+            if isinstance(outcome, _CombatContinuation):
+                combat_continuation = outcome
+            elif outcome is not None:
                 return outcome
             companion_advancement.next_turn()
             continue
@@ -12828,6 +12918,17 @@ def _main_game_loop(startup_authority, turn_authority):
 
             if _is_restore_request(final_result):
                 return final_result
+            if isinstance(final_result, dict) and isinstance(
+                final_result.get("combat_continuation"), _CombatContinuation
+            ):
+                from utils.capture.live_provider_call import finish_live_turn_scope
+
+                finish_live_turn_scope(live_turn_scope)
+                if live_turn_scope.is_superseded():
+                    raise LiveProviderSuperseded("Player turn ended after supersession")
+                combat_continuation = final_result["combat_continuation"]
+                companion_advancement.next_turn()
+                continue
             if (
                 isinstance(final_result, dict)
                 and final_result.get("retryable") is True

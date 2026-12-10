@@ -255,8 +255,7 @@ Any actor may end its part in the fight: action='yield' (surrenders, stands
 down, accepts a demand) or action='flee' (leaves the fight on its feet). Choose
 one when the scene calls for it: broken morale, a demand the actor accepts, a
 goal already won or lost, no reason left to fight. Mindless, bound or driven
-creatures rarely do either. A player whose input is to run, withdraw, escape,
-surrender or stand down gets action='flee' or action='yield'. Code marks that
+creatures rarely do either. For the player, use action='flee' only when the player clearly chooses to leave the encounter, and action='yield' only when the player clearly chooses to surrender or stand down from the fight. Backing away, taking a defensive posture, raising hands, speaking, or calling to someone can happen while staying in initiative. Resolve the in-fight action when clear. If you cannot tell whether the player wants to leave or yield, use requiresPlayerInput with kind='choice' and wait before changing their participation. Code marks that
 actor out of the fight and keeps its hit points; the fight ends when every
 hostile that can act is down or has left, or when the whole party has left.
 

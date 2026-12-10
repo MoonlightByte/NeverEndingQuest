@@ -103,6 +103,42 @@ def is_go_on(text):
     return isinstance(text, str) and text.strip().lower() == GO_ON_TOKEN
 
 
+class CombatContinuationControl(BaseException):
+    """A terminal lifecycle command from the dedicated continuation read."""
+
+    def __init__(self, kind):
+        self.kind = kind
+        super().__init__(kind)
+
+
+def confirm_terminal_reset():
+    return input('Reset the campaign? Type RESET to confirm: ').strip() == 'RESET'
+
+
+def read_combat_continuation(prompt, *, available=None):
+    """Read consent without passing story text on to the combat engine."""
+    import sys
+
+    from utils import play_allowance
+    from utils.player_notice import show_player_notice
+    from utils.transient_filesystem import raise_if_save_stopped
+
+    while available is None or available():
+        raise_if_save_stopped()
+        line = input(prompt)
+        play_allowance.take_read_note()
+        if is_go_on(line):
+            return True
+        if not hasattr(sys.stdin, "queue"):
+            command = line.strip().lower()
+            if command == "reset" and not confirm_terminal_reset():
+                continue
+            if command in ("load", "reset", "quit"):
+                raise CombatContinuationControl(command)
+        show_player_notice("That line was not played.")
+    return False
+
+
 def _members_text(down_members, round_number):
     parts = []
     for name, hp, status in down_members:

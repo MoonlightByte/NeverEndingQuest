@@ -6566,6 +6566,7 @@ def process_action(
                         "provider_refusal": refusal["category"],
                         "provider_refusal_provider": refusal["provider"],
                         "provider_refusal_moment": "combat",
+                        "active_encounter": encounter_id,
                     })
 
                 authoritative_party = safe_json_load("party_tracker.json")
