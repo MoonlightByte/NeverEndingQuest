@@ -100,6 +100,7 @@ register_callsite("T064", "main.py", 1778)
 register_callsite("T065", "main.py", 1946)
 register_callsite("T067", "main.py", 3817)
 register_callsite("T132", "main.py", 13797)
+register_callsite("T133", "main.py", 6299)
 from datetime import datetime, timedelta
 from termcolor import colored
 
@@ -5451,6 +5452,7 @@ def validate_ai_response(
     campaign_end,
     turn_roster=None,
     event_origin=None,
+    travel_second_opinion_scope=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6284,6 +6286,36 @@ def validate_ai_response(
                         log_file.write("\n")  # Add a newline for better readability
                 except Exception as log_error:
                     warning(f"VALIDATION: rejection log skipped: {log_error}", category="ai_validation")
+
+                if (
+                    verdict_category in ("travel", "action_order")
+                    and travel_second_opinion_scope is not None
+                    and travel_second_opinion_scope.claim_travel_second_opinion()
+                ):
+                    # The current verdict has not entered feedback. Reuse the
+                    # judged packet, including any Local/Custom template repair.
+                    second_messages = getattr(validation_result, "sent_messages", None)
+                    if not isinstance(second_messages, list):
+                        second_messages = validation_messages_to_send
+                    try:
+                        require_current_invocation(invocation_claim)
+                        second_result = capture_and_fanout(
+                            "T133", api_client.create_completion,
+                            _request_provider=_val_provider, _live_selected="advisory",
+                            _detached_scope=travel_second_opinion_scope,
+                            _detached_status=detached_status, _single_attempt=True,
+                            messages=second_messages, temperature=0.1, **validation_config,
+                        )
+                        confirmed, _, _ = _parse_dm_validation_verdict(
+                            second_result.choices[0].message.content.strip()
+                        )
+                    except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+                        raise
+                    except Exception:
+                        confirmed = False
+                    require_current_invocation(invocation_claim)
+                    if confirmed:
+                        return (True, response_to_validate)
 
                 if verdict_category == "ungrounded_destination":
                     # #1357: the typed verdict the review loop reconciles.
@@ -13844,7 +13876,7 @@ def _review_dm_candidate_body(
     )
     from core.npc.party_guardian import review_party_membership
     from core.nql import event_xp
-    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.capture.live_provider_call import LiveProviderSuperseded, LiveTurnScope
     from utils.transient_filesystem import ReadOnlySaveStop
 
     # Keep the extracted travel/validation contracts on their existing names.
@@ -13985,6 +14017,7 @@ def _review_dm_candidate_body(
     # #2127: the typed category of the last T065 rejection.
     last_verdict_category = None
     approved_transition_plan = None
+    first_semantic_repair = False
     while True:
         require_current()
         if retry_count != counted_retry_count:
@@ -14079,6 +14112,10 @@ def _review_dm_candidate_body(
                     detached_context=detached_context,
                     resume_request=resume_request,
                     **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
+                )
+                first_semantic_repair = (
+                    rejected_drafts == 1 and retry_stage == "validator"
+                    and rejected_candidate is not None
                 )
                 if reward_note_keys:
                     try:
@@ -14744,6 +14781,18 @@ def _review_dm_candidate_body(
                     planner_projection["travel_time"] = {
                         "owner": "engine", "minutes_applied": minutes_applied}
 
+            travel_second_opinion_scope = None
+            if (
+                first_semantic_repair and rejected_drafts == 1
+                and approved_transition_plan is not None
+                and invocation_claim is not None
+                and isinstance(scope, LiveTurnScope) and scope.purpose == "turn"
+            ):
+                reviewed_actions = json.loads(ai_response_content)["actions"]
+                if tuple(action.get("action") if isinstance(action, dict) else None
+                         for action in reviewed_actions) == ("transitionLocation", "updateTime"):
+                    travel_second_opinion_scope = scope
+
             retry_stage = "validator"
             validation_result = validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
@@ -14755,6 +14804,7 @@ def _review_dm_candidate_body(
                 installed_module_references=installed_module_references,
                 campaign_end=campaign_end,
                 turn_roster=turn_roster,
+                travel_second_opinion_scope=travel_second_opinion_scope,
                 **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
             )
             require_current()

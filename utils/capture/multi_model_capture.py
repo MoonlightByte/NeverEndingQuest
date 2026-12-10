@@ -351,7 +351,9 @@ def _resolve_effective_callsite_kwargs(task_id, provider, kwargs, attempt=0):
 
     if task_id not in CALLSITE_BINDINGS:
         return effective
-    selected = _evaluation_primary_override(task_id, provider, attempt)
+    # A blind second verdict must use the original validator's model settings.
+    profile_task_id = "T065" if task_id == "T133" else task_id
+    selected = _evaluation_primary_override(profile_task_id, provider, attempt)
     if selected is None:
         selected = model_config.resolve_callsite_config(task_id, provider, attempt)
     effective["model"] = selected["model"]
@@ -368,7 +370,7 @@ def _resolve_effective_callsite_kwargs(task_id, provider, kwargs, attempt=0):
     if provider == "openai":
         from model_registry import openai_output_ceiling
 
-        ceiling = openai_output_ceiling(task_id)
+        ceiling = openai_output_ceiling(profile_task_id)
         if ceiling:
             effective["_output_ceiling_chars"] = ceiling
     return effective

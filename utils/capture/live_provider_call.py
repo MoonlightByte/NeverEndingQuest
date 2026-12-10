@@ -81,6 +81,7 @@ _ADVISORY_TASK_IDS = frozenset(
         "T129",  # Creator casting check, D-MECH-73.
         "T130",  # Companion diary writer, #1403.
         "T132",  # Travel review narration, #2384.
+        "T133",  # Blind travel verdict, #2384.
     }
 )
 _LIVE_TASK_IDS = _REQUIRED_TASK_IDS | _ADVISORY_TASK_IDS
@@ -206,7 +207,7 @@ _LEVEL_UP_BACKSTOP_SECONDS = 120.0
 _COMBAT_TASK_IDS = frozenset({"T040", "T041", "T042", "T043", "T044", "T096", "T097", "T126"})
 # Tasks whose SUCCESS envelopes are also written to the master log by the
 # parent (their callers do not log_api_call themselves).
-_SUCCESS_LOG_TASK_IDS = frozenset({"T105", "T108", "T113", "T121", "T130", "T132"})
+_SUCCESS_LOG_TASK_IDS = frozenset({"T105", "T108", "T113", "T121", "T130", "T132", "T133"})
 _MAX_BACKOFF_SECONDS = 8.0
 # #1342: reissues one logical call may spend. A billed generation reached the
 # provider's working phases (or answered empty or runaway), so the full prompt
@@ -328,6 +329,15 @@ class LiveTurnScope:
     past_ceiling_logged: bool = False
     # #2090: the provider-unavailable line of the last setup call, or None.
     outage_line: str = None
+    travel_second_opinion_used: bool = False
+
+    def claim_travel_second_opinion(self):
+        """Claim the one optional second verdict for this logical turn."""
+        with self.lock:
+            if self.travel_second_opinion_used:
+                return False
+            self.travel_second_opinion_used = True
+            return True
 
     def next_generation(self):
         with self.lock:
