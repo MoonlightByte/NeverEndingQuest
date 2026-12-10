@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Score answered listed attacks from the chosen row, target, and roll mode (#2387).
+- Score answered listed attacks from the chosen row, target, and roll mode (#2387).
 - Refreshed artwork for eight Thornwood Watch and Keep of Doom portraits and creatures; their old animations are removed until new ones are made.
 
 ## [1.2.22] - 2026-12-10
