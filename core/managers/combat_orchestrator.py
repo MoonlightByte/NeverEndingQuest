@@ -24,11 +24,13 @@ from core.combat import (
 from core.combat.attacks import UNARMED_STRIKE_ROW, attack_sequence, is_flat_attack
 from core.combat.bonus_actions import (
     OFF_HAND_ATTACK,
+    SECOND_WIND,
     available_bonus_action_names,
     bonus_action_names,
     bonus_action_options,
     bonus_action_problem,
     bonus_name_refused,
+    second_wind_pool,
 )
 from core.combat.pipeline import CombatBonusAttackRollRequired, _intent_for_actor, _ordered_intents
 from core.combat.resolver import (
@@ -2686,6 +2688,18 @@ def _request_is_the_swings(request):
     return _roll_request_purpose(request) in ("attack", "damage")
 
 
+def _bound_second_wind(bonus, actor_id):
+    """A bound swing can carry a completed, typed Second Wind for its actor."""
+    if not isinstance(bonus, dict) or bonus.get("featureName") != SECOND_WIND or "item" in bonus:
+        return False
+    targets = bonus.get("targets")
+    if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict):
+        return False
+    target = targets[0]
+    rolled = target.get("rolled", bonus.get("rolled"))
+    return target.get("combatantId") == actor_id and type(rolled) is int and 1 <= rolled <= 10
+
+
 def _attack_binding_at_ask(encounter, characters, pending, batch, actor_id, request):
     """Bind a listed single swing when the model's own d20 ask is shown."""
     if not isinstance(request, dict) or request.get("phase") != "attack" or not _typed_roll(request):
@@ -2729,14 +2743,16 @@ def _attack_binding_at_ask(encounter, characters, pending, batch, actor_id, requ
         swing["description"] = intent["description"]
     if bonus is not None:
         sheet = characters.get(actor.get("name"))
-        if bonus_action_problem(sheet, bonus, intent=intent, encounter=encounter, actor_id=actor_id):
+        if not _bound_second_wind(bonus, actor_id):
             return {"kind": "unproved"}
-        if bonus.get("featureName") == OFF_HAND_ATTACK:
-            # A proved off-hand attack is a separate swing, with its own phase.
-            return {"kind": "other"}
+        pool = second_wind_pool(sheet)
+        if pool is None or pool[1] < 1 or bonus_action_problem(
+            sheet, bonus, intent=intent, encounter=encounter, actor_id=actor_id,
+        ):
+            return {"kind": "unproved"}
         swing["bonusAction"] = deepcopy(bonus)
-        if bonus.get("featureName") == "Second Wind" and isinstance(resources, list):
-            spend = {"owner": actor.get("name"), "kind": "featureUse", "name": "Second Wind", "delta": -1}
+        if isinstance(resources, list):
+            spend = {"owner": actor.get("name"), "kind": "featureUse", "name": SECOND_WIND, "delta": -1}
             resources = [item for item in resources if not isinstance(item, dict)
                          or any(item.get(key) != value for key, value in spend.items())]
     candidate = dict(swing, attacks=intent.get("attacks"), resources=resources,
@@ -2749,6 +2765,8 @@ def _attack_binding_at_ask(encounter, characters, pending, batch, actor_id, requ
     record = open_player_weapon_attack(encounter, characters, candidate, entry, _fresh_rolls(encounter))
     if _roll_die_terms(_typed_roll(request)) != [player_weapon_attack_dice(record, entry)]:
         return {"kind": "unproved"}
+    if bonus is not None:
+        record["bonusAtOpen"] = deepcopy(bonus)
     record["boundRequest"] = True
     return {"kind": "weapon", "intent": swing, "record": record}
 
@@ -2767,9 +2785,11 @@ def _saved_bound_intent(record, ask=None):
     if not all(isinstance(value, dict) for value in (intent, entry, faces, sources)):
         return None
     actor_id, target_id, row = record.get("actorId"), record.get("targetId"), record.get("abilityRow")
+    bonus = intent.get("bonusAction")
     if (
         not isinstance(actor_id, str) or not actor_id
         or not isinstance(target_id, str) or not target_id
+        or not isinstance(record.get("targetName"), str) or not record["targetName"]
         or not isinstance(row, dict) or row.get("combatantId") != actor_id
         or type(row.get("index")) is not int or row["index"] < 0
         or record.get("spell") is not None or record.get("bonusAttack") is not None
@@ -2780,6 +2800,11 @@ def _saved_bound_intent(record, ask=None):
         or not isinstance(entry.get("name"), str) or entry["name"] != record.get("ability")
         or intent.get("action") != "attack" or intent.get("mode") != "adjudicated"
         or any(intent.get(key) for key in ("targets", "effects", "resources", "handOver", "requiresPlayerInput"))
+        or bonus != record.get("bonusAtOpen")
+        or bonus is not None and not _bound_second_wind(bonus, actor_id)
+        or any(key in record and not isinstance(record[key], str)
+               for key in ("lead", "card", "cardShown", "cardId", "prompt"))
+        or "greatWeapon" in record and type(record["greatWeapon"]) is not bool
     ):
         return None
     phase = record.get("phase")
@@ -2795,6 +2820,12 @@ def _saved_bound_intent(record, ask=None):
                 or any(type(face) is not int or not 1 <= face <= 20 for face in kept)
                 or sources.get("attack") not in ("player", "game")):
             return None
+    if ask is None and (
+        type(record.get("hit")) is not bool or type(record.get("critical")) is not bool
+        or type(record.get("attackKept")) is not int or record["attackKept"] not in faces["attack"]
+        or type(record.get("attackTotal")) is not int or type(record.get("targetAC")) is not int
+    ):
+        return None
     bonus_dice = faces.get("bonusDice", [])
     if not isinstance(bonus_dice, list) or any(
         not isinstance(die, dict) or type(die.get("value")) is not int
@@ -2810,7 +2841,9 @@ def _saved_bound_intent(record, ask=None):
     rider_terms = []
     for rider in riders:
         terms = _roll_die_terms(rider.get("die"))
-        if not terms or len(terms) != 1 or terms[0][0] < 1:
+        if (not terms or len(terms) != 1 or terms[0][0] < 1
+                or any(not isinstance(rider.get(key), str) or not rider[key].strip()
+                       for key in ("label", "damageType"))):
             return None
         number, die_sides = terms[0]
         rider_terms.append((number, die_sides))
@@ -2901,21 +2934,34 @@ def _attack_choice_pause():
     return CombatTurnPaused("Bound attack requires a choice", player_message=_request_text({"kind": "choice"}))
 
 
-def _pause_attack_choice(encounter_path, pending, record=None, invocation_claim=None, *, resume_damage=False):
+def _pause_attack_choice(encounter_path, pending, record=None, invocation_claim=None, *, resume_damage=False,
+                         character_paths=None, bound_proof=None):
     """Keep the original exchanges and faces while the player chooses again."""
     write_weapon_attack(
         encounter_path, pending.get("turnId"), _attack_choice(record, resume_damage=resume_damage),
         expected_pending=pending,
         invocation_claim=invocation_claim,
+        character_paths=character_paths,
+        bound_proof=bound_proof,
     )
     raise _attack_choice_pause()
 
 
 def _bound_attack_entry(encounter, characters, record, intent):
-    if not _is_human_controlled(encounter, combatant_by_id(encounter, record.get("actorId"))):
+    actor = combatant_by_id(encounter, record.get("actorId"))
+    if not _is_human_controlled(encounter, actor):
         return None
     if any(record.get(key) != intent.get(key) for key in ("actorId", "abilityRow", "targetId")):
         return None
+    bonus = intent.get("bonusAction")
+    if bonus != record.get("bonusAtOpen"):
+        return None
+    if bonus is not None:
+        if not _bound_second_wind(bonus, record.get("actorId")):
+            return None
+        pool = second_wind_pool(characters.get(actor.get("name")))
+        if pool is None or pool[1] < 1:
+            return None
     entry = weapon_attack_sheet_entry(encounter, characters, record, check_open=True)
     if entry is None or entry != player_weapon_attack_entry(encounter, characters, intent):
         return None
@@ -3394,7 +3440,8 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
     if values is None:
         if bound and kind != "decline":
             _pause_attack_choice(encounter_path, pending, record, write_options["invocation_claim"],
-                                 resume_damage=True)
+                                 resume_damage=True, character_paths=write_options["character_paths"],
+                                 bound_proof=write_options["bound_proof"])
         if bound:
             write_options.pop("bound_proof")
         write_weapon_attack(encounter_path, pending.get("turnId"), None, timeout_seconds=None,
@@ -4078,7 +4125,7 @@ def execute_agentic_turn(
             if (_saved_bound_intent(open_attack) is None
                     or binding is not None and binding.get("kind") != "weapon"
                     or original is not None and any(open_attack.get(key) != original.get(key)
-                        for key in ("actorId", "abilityRow", "targetId", "rowAtOpen", "mode"))):
+                        for key in ("actorId", "abilityRow", "targetId", "rowAtOpen", "mode", "bonusAtOpen"))):
                 _pause_attack_choice(encounter_path, pending,
                                      open_attack if isinstance(open_attack, dict) else None, invocation_claim)
         if waiting_for_choice:
@@ -4089,9 +4136,15 @@ def execute_agentic_turn(
                           and (terms := _roll_die_terms(exchange.get("requestedRoll"))) in ([(1, 20)], [(2, 20)])), [])
             dice = [{"count": count, "sides": sides} for count, sides in terms]
             message = _request_text({"kind": "choice"})
-            if not player_input or read_roll_answer(request_payload(
-                "attack", "attack", dice, terms == [(2, 20)], message, player_input,
-            )).get("kind") != "decline":
+            if not player_input:
+                raise _attack_choice_pause()
+            try:
+                answer = read_roll_answer(request_payload(
+                    "attack", "attack", dice, terms == [(2, 20)], message, player_input,
+                ))
+            except LiveProviderCompletedError as exc:
+                raise _attack_choice_pause() from exc
+            if answer.get("kind") != "decline":
                 raise _attack_choice_pause()
             pending = write_weapon_attack(
                 encounter_path, pending.get("turnId"), None, withdraw=True,
