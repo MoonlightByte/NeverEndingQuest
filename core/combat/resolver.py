@@ -29,6 +29,8 @@ from core.combat.attacks import (
     attack_kind,
     attack_sequence,
     FLAT_DAMAGE_DICE,
+    UNARMED_STRIKE_ROW,
+    engine_attack_description,
     is_executable_attack,
     on_hit_spec,
     size_rank,
@@ -218,6 +220,37 @@ def attack_family(actor_sheet):
             if isinstance((actor_sheet or {}).get("attacksAndSpellcasting"), list) else "actions")
 
 
+def player_attack_view(encounter, actor, sheet):
+    """Supply the SRD condition row on read, keeping saved rows and indices intact."""
+    if (not isinstance(sheet, dict) or not actor or actor.get("type") != "player"
+            or resolve_creature_controller(actor, encounter.get("combatState")) != "human"):
+        return sheet
+    family = attack_family(sheet)
+    rows = sheet.get(family)
+    if not isinstance(rows, list):
+        family, rows = "attacksAndSpellcasting", []
+    for row in rows:
+        if (is_executable_attack(row) and row.get("type") == "melee"
+                and str(row.get("name", "")).strip().casefold() in (
+                    "unarmed strike", "unarmed strike (martial arts, strength)",
+                    "unarmed strike (martial arts, dexterity)")):
+            return sheet
+    from core.nql.stats import modifier, proficiency_bonus
+
+    scores = sheet.get("abilities")
+    if not isinstance(scores, dict):
+        scores = sheet.get("abilityScores")
+    strength = modifier(scores.get("strength") if isinstance(scores, dict) else None)
+    proficiency = proficiency_bonus(sheet.get("level"))
+    parts = ["%+d Strength" % strength] if strength else []
+    parts.append("%+d proficiency" % proficiency)
+    entry = {"name": UNARMED_STRIKE_ROW, "attackBonus": strength + proficiency,
+             "damageDice": FLAT_DAMAGE_DICE, "damageBonus": 1 + strength,
+             "damageType": "bludgeoning", "type": "melee",
+             "description": engine_attack_description(parts), "engine": True}
+    return {**sheet, family: [*rows, entry]}
+
+
 def row_at(actor_sheet, ref, families, actor_id):
     """The dict row at ``ref`` when it names ``actor_id``'s own list (F6), a
     family in ``families`` and an index in range; None otherwise."""
@@ -287,6 +320,7 @@ def sent_row_lists(encounter, characters):
     for name, sheet in (characters or {}).items():
         cid = owners.get(name)
         if cid is not None and isinstance(sheet, dict):
+            sheet = player_attack_view(encounter, combatant_by_id(encounter, cid), sheet)
             kept[cid] = {family: deepcopy(sheet[family]) for family in ROW_FAMILIES
                          if isinstance(sheet.get(family), list)}
     return kept
@@ -303,7 +337,7 @@ def with_row_refs(sheets, encounter):
         if cid is None or not isinstance(sheet, dict):
             out[name] = sheet
             continue
-        sheet = dict(sheet)
+        sheet = dict(player_attack_view(encounter, combatant_by_id(encounter, cid), sheet))
         for family in ROW_FAMILIES:
             if not isinstance(sheet.get(family), list):
                 continue
@@ -331,7 +365,7 @@ def stale_row_refs(batch, sent, encounter, characters):
             continue
         bonus = intent.get("bonusAction")
         refs = [intent.get("abilityRow"), bonus.get("abilityRow") if isinstance(bonus, dict) else None]
-        sheet = _raw_combatant_sheet(encounter, characters, actor)
+        sheet = player_attack_view(encounter, actor, _raw_combatant_sheet(encounter, characters, actor))
         for ref in refs:
             if not isinstance(ref, dict) or ref.get("combatantId") != actor_id:
                 continue
@@ -879,6 +913,7 @@ def validate_intent(encounter, characters, intent, strict=None):
 
     sheet = (characters or {}).get(actor.get("name")) or {}
     if action_kind == "attack":
+        sheet = player_attack_view(encounter, actor, sheet)
         rejection = attack_target_rejection(encounter, characters, actor, intent, strict=strict)
         if rejection is not None:
             return False, rejection
@@ -2367,6 +2402,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         return resolution
 
     # K1: validate_intent found this row by abilityRow before any resolve.
+    sheet = player_attack_view(encounter, actor, sheet)
     selected_entry = attack_row(sheet, intent.get("abilityRow"), intent.get("actorId")) or {}
     attack_entries = attack_sequence(
         sheet,
@@ -2945,6 +2981,7 @@ def _plain_weapon_attack(encounter, characters, intent):
     sheet = _raw_combatant_sheet(encounter, characters, actor)
     # K1: no abilityRow, or one naming no listed row, means no code takeover;
     # the model rules the attack (and P1's outcome check holds).
+    sheet = player_attack_view(encounter, actor, sheet)
     entry = attack_row(sheet, intent.get("abilityRow"), actor.get("combatantId"))
     if not isinstance(entry, dict) or not is_executable_attack(entry):
         return None
@@ -3050,6 +3087,7 @@ def weapon_attack_sheet_entry(encounter, characters, record, check_open=False):
         return {key: spell.get(key) for key in ("name", "type", "damageDice", "damageType", "attackBonus")}
     sheet = _raw_combatant_sheet(encounter, characters, actor)
     if "abilityRow" in record:
+        sheet = player_attack_view(encounter, actor, sheet)
         entry = attack_row(sheet, record.get("abilityRow"), actor.get("combatantId"))
         if check_open and isinstance(entry, dict) and "rowAtOpen" in record and entry != record["rowAtOpen"]:
             # K1 (P-3): the row at the phase's position changed since the phase

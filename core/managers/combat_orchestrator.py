@@ -21,7 +21,7 @@ from core.combat import (
     resolve_effect_clock_window,
     resolve_claimed_window,
 )
-from core.combat.attacks import attack_sequence, is_flat_attack
+from core.combat.attacks import UNARMED_STRIKE_ROW, attack_sequence, is_flat_attack
 from core.combat.bonus_actions import (
     OFF_HAND_ATTACK,
     bonus_action_names,
@@ -32,6 +32,8 @@ from core.combat.bonus_actions import (
 from core.combat.pipeline import CombatBonusAttackRollRequired, _intent_for_actor, _ordered_intents
 from core.combat.resolver import (
     _action_entries,
+    _sheet_combatants,
+    player_attack_view,
     declared_heal,
     feature_heal_key,
     intent_feature_name,
@@ -1379,7 +1381,8 @@ def _validate_player_weapon_question(batch, encounter, characters):
         weapon = request.get("weaponName")
         if not isinstance(weapon, str) or not weapon.strip():
             continue
-        names = _sheet_item_and_action_names((characters or {}).get(actor.get("name")))
+        sheet = player_attack_view(encounter, actor, (characters or {}).get(actor.get("name")))
+        names = _sheet_item_and_action_names(sheet)
         if weapon.strip().casefold() in names:
             continue
         raise CombatIntentError(
@@ -1392,6 +1395,34 @@ def _validate_player_weapon_question(batch, encounter, characters):
             intent.get("actorId"),
             {"retryable": True, "issue": "263", "weaponName": weapon.strip()},
         )
+
+
+def _guard_unarmed_damage(batch, encounter, characters):
+    """Hand back an incompatible ruling; the player's open turn spends nothing."""
+    for intent in (batch or {}).get("intents", []) or []:
+        if not isinstance(intent, dict) or intent.get("action") != "attack":
+            continue
+        actor_id = intent.get("actorId")
+        actor = combatant_by_id(encounter, actor_id)
+        if not actor or actor.get("type") != "player" or not _is_human_controlled(encounter, actor):
+            continue
+        sheet = player_attack_view(encounter, actor, characters.get(actor.get("name")))
+        entry = attack_row(sheet, intent.get("abilityRow"), actor_id)
+        if not (is_flat_attack(entry) and entry.get("type") == "melee"
+                and str(entry.get("name", "")).strip().casefold() == UNARMED_STRIKE_ROW.casefold()):
+            continue
+        request = intent.get("requiresPlayerInput")
+        targets = intent.get("targets")
+        asks_damage = (isinstance(request, dict) and request.get("kind") == "roll"
+                       and _roll_request_purpose(request) == "damage")
+        states_delta = isinstance(targets, list) and any(
+            isinstance(target, dict) and "hpDelta" in target for target in targets
+        )
+        if asks_damage or states_delta:
+            choice = request if isinstance(request, dict) and request.get("kind") == "choice" else {"kind": "choice"}
+            raise CombatPlayerInputRequired(
+                "The player's turn needs additional input", actor_id, {"request": choice}
+            )
 
 
 def _validate_flat_damage_request(batch, encounter, characters):
@@ -1665,7 +1696,7 @@ def _validate_attack_count(batch, encounter, characters):
         actor = combatant_by_id(encounter, intent.get("actorId"))
         if type(attacks) is not int or attacks <= 1 or actor is None or not _is_human_controlled(encounter, actor):
             continue
-        sheet = (characters or {}).get(actor.get("name"))
+        sheet = player_attack_view(encounter, actor, (characters or {}).get(actor.get("name")))
         allowed = len(attack_sequence(sheet or {},
                                       selected=attack_row(sheet, intent.get("abilityRow"), actor.get("combatantId")),
                                       num_attacks=actor.get("numAttacks"), sequence=actor.get("multiattackSequence")))
@@ -3848,7 +3879,11 @@ def execute_agentic_turn(
             "recoveredDelivery": False,
         })
         return delivered
-    provider_characters = characters
+    attack_sheets = dict(characters)
+    for name, cid in _sheet_combatants(encounter).items():
+        if name in characters:
+            attack_sheets[name] = player_attack_view(encounter, combatant_by_id(encounter, cid), characters[name])
+    provider_characters = attack_sheets
     try:
         from core.effects.effective import effective_sheet
         from core.managers.effects_state import campaign_effects_migrated
@@ -3858,10 +3893,10 @@ def execute_agentic_turn(
                 name: effective_sheet(sheet)
                 if isinstance(sheet, dict) and name in (character_paths or {})
                 else deepcopy(sheet)
-                for name, sheet in characters.items()
+                for name, sheet in attack_sheets.items()
             }
     except Exception:
-        provider_characters = characters
+        provider_characters = attack_sheets
     events = None
     roll_consumption = None
     _preview_characters = None
@@ -4069,6 +4104,7 @@ def execute_agentic_turn(
             # R1: a retry answering a damage roll's playerRoll correction keeps
             # the stated hit (before the faces check, which re-carries it).
             _keep_stated_hit(batch, correction)
+            _guard_unarmed_damage(batch, encounter, characters)
             # 3b: the answered roll's typed faces fit the typed request.
             if _check_answered_roll_faces(
                 encounter_path, encounter, pending, batch, immutable_voice_intents,

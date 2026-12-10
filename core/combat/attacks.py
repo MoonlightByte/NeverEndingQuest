@@ -15,6 +15,11 @@ _DAMAGE_DICE = re.compile(
 # its whole damage in damageBonus. ("0d0" stays the no-roll marker of monster
 # save, trait and Multiattack entries, which are not executable attacks.)
 FLAT_DAMAGE_DICE = "flat"
+UNARMED_STRIKE_ROW = "Unarmed Strike"
+
+
+def engine_attack_description(parts, use=""):
+    return "Engine attack (NUM-H3c): to hit %s.%s" % (", ".join(parts) or "+0", use)
 
 
 def action_entries(sheet):

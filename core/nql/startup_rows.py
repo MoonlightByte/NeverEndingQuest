@@ -46,10 +46,9 @@ import json
 import os
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from core.combat.attacks import FLAT_DAMAGE_DICE
+from core.combat.attacks import FLAT_DAMAGE_DICE, UNARMED_STRIKE_ROW, engine_attack_description
 from core.nql import acquisition, apply, genesis, item_catalog
 
-UNARMED_STRIKE_ROW = "Unarmed Strike"
 _ABILITIES = ("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")
 
 
@@ -187,7 +186,7 @@ def _describe(grant: Dict[str, Any], use: str = "") -> str:
         exact = str(term.get("exact"))
         if term.get("active") is True and exact.lstrip("-").isdigit() and int(exact) != 0:
             parts.append("%+d %s" % (int(exact), _term_label(term)))
-    return "Engine attack (NUM-H3c): to hit %s.%s" % (", ".join(parts) or "+0", use)
+    return engine_attack_description(parts, use)
 
 
 def _dice(grant: Dict[str, Any]) -> str:
