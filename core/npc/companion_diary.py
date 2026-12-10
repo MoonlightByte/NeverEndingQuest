@@ -193,7 +193,8 @@ def _add_ok(item, names, owner_id):
 def apply_reply(diary, reply, present, owner_id, place, when):
     """The diary after the reply's typed operations, or None when the reply
     drops whole or changes nothing. A bad item drops only itself. Stored names
-    come from present; new ids count up from the page as read."""
+    come from present; new ids count up from the page as read. A changed entry
+    keeps its id, section, people and private mark and takes this place and when."""
     if not isinstance(reply, dict) or not set(reply) <= REPLY_KEYS:
         return None
     names = {row["id"]: row["name"] for row in present}
@@ -212,8 +213,14 @@ def apply_reply(diary, reply, present, owner_id, place, when):
                 and item["id"] not in both and item["id"] not in texts and _text_ok(item.get("text"))):
             texts[item["id"]] = item["text"]
     gone = {value for value in retires if isinstance(value, str) and value in existing and value not in both}
-    entries = [dict(entry, text=texts.get(entry.get("id"), entry.get("text")))
-               for entry in updated["entries"] if entry.get("id") not in gone]
+    entries = []
+    for entry in updated["entries"]:
+        if entry.get("id") in gone:
+            continue
+        text = texts.get(entry.get("id"), entry.get("text"))
+        if text != entry.get("text"):  # rewritten text is about this scene: its place and day move here
+            entry = dict(entry, text=text, place=dict(place), when=dict(when))
+        entries.append(entry)
     number = max([int(match.group(1)) for match in map(ENTRY_ID.fullmatch, filter(None, existing)) if match],
                  default=0)
     for item in _listed(reply, "add"):
