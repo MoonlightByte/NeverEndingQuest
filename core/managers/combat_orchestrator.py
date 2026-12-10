@@ -73,6 +73,7 @@ from core.managers.combat_state import (
 )
 from core.managers.combat_transaction import (
     CombatPreconditionChanged,
+    CombatTransactionError,
     WorldFocusProofChanged,
     append_pending_player_input,
     mark_rider_reask,
@@ -3855,10 +3856,15 @@ def execute_agentic_turn(
         initial_player_input = (
             None if _all_non_player(encounter, actor_ids) else player_input
         )
-        repair_combat_second_wind_pools(
-            encounter_path, encounter, actor_ids, character_paths,
-            invocation_claim=invocation_claim,
-        )
+        try:
+            repair_combat_second_wind_pools(
+                encounter_path, encounter, actor_ids, character_paths,
+                invocation_claim=invocation_claim,
+            )
+        except CombatPreconditionChanged:
+            raise
+        except CombatTransactionError as exc:
+            _LOGGER.warning("Second Wind pool repair skipped: %s", exc)
         encounter, pending = claim_turn(
             encounter_path,
             actor_ids,
