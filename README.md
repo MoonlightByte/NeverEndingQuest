@@ -17,7 +17,7 @@ Play with a hosted model (OpenAI or Gemini), or on your own graphics card with
 
 ## Windows: download the app
 
-Download `NeverEndingQuest-Setup-1.2.21.exe` from the
+Download `NeverEndingQuest-Setup-1.2.22.exe` from the
 [latest release](https://github.com/MoonlightByte/NeverEndingQuest/releases/latest) and run it.
 It installs for your user only (no admin prompt) and keeps your saves in `%APPDATA%\NeverEndingQuest`,
 also when you uninstall it.
@@ -112,7 +112,7 @@ setup or repair, follow the launcher's instructions, or explicitly run legacy.
 Node.js/npm are needed to build or rebuild React, not to run an already-current
 build or the legacy player. See [Quick Start](#quick-start) for installation.
 
-**Version 1.2.21**
+**Version 1.2.22**
 
 ## Rules first: the Firelight Engine
 
