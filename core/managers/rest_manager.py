@@ -25,6 +25,7 @@ written. All sheets are written together or none is.
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.combat.bonus_actions import repair_missing_second_wind_pool
 from core.leveling import tables as leveling_tables
 from core.managers.currency_transfer import _run
 from core.nql import game_clock
@@ -277,6 +278,9 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
             return nql_resources.RestOutcome(False, reason=why)
         if offer is not None and not spends:
             return nql_resources.RestOutcome(False, reason=" ".join(refused.values()) or "no hit die can heal")
+        if offer is None:
+            for sheet in sheets:
+                repair_missing_second_wind_pool(sheet)
         spent["refused"] = refused
         root = _party_root(sheets, party)
         root_name = str(root.get("name")) if root else None

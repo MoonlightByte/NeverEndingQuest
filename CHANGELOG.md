@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Restore missing Second Wind pools for older Fighters and offer the action when a use remains (#2385).
 - A straightforward travel draft can get one independent review after its first repair (#2384).
 - The storyteller can clarify an unclear destination or explain a failed move, and returned input stays out of the transcript (#2384).
 - Player characters can use Unarmed Strike in combat even when their saved sheet has no attack row for it (#2382).
