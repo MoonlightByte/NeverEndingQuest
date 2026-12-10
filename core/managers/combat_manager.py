@@ -162,6 +162,7 @@ from core.managers.combat_state import (
     incapacitated,
     initiative_eligible_ids,
     is_down,
+    is_hostile,
     is_party_member,
     is_turn_eligible,
     left_by_resolution,
@@ -1501,6 +1502,17 @@ def _agentic_actor_window(encounter_data):
     return actor_ids, automatic
 
 
+def _targets_show_combat_progress(encounter, targets):
+    """Use recorded targets and applied HP, including misses and ally heals."""
+    for target in targets or ():
+        if is_hostile(combatant_by_id(encounter, target.get("combatantId"))):
+            return True
+        before, after = target.get("hpBefore"), target.get("hpAfter")
+        if type(before) is int and type(after) is int and before != after:
+            return True
+    return False
+
+
 def _stalled_automatic_round(encounter, recovery, path_manager, monster_templates):
     """Decide from the previous committed round and the next initiative seats."""
     if recovery["action"] != "continue" or not expected_automatic_actor_ids(encounter):
@@ -1514,7 +1526,7 @@ def _stalled_automatic_round(encounter, recovery, path_manager, monster_template
     party_ids = {row["combatantId"] for row in party}
     previous = round_events(encounter, state["round"] - 1)
     if not previous or any(
-        event.get("action") not in ("defend", "skipTurn")
+        _targets_show_combat_progress(encounter, event.get("targets"))
         for event in previous if event.get("actorId") in party_ids
     ):
         return False
@@ -5221,7 +5233,7 @@ This is narration only. Do not advance the round or apply any combat action."""
    # for the current round.
    last_boundary_round = None
    last_completed_agentic_round = None
-   party_secondary_action_round = None
+   party_bonus_progress_round = None
    down_table_talk = None
    
    # Update status to show combat is active
@@ -5421,10 +5433,11 @@ This is narration only. Do not advance the round or apply any combat action."""
            ).get("round")
            boundary_budget_reason = None
            if (
-               last_completed_agentic_round is not None
+               not human_is_down
+               and last_completed_agentic_round is not None
                and current_round_number == last_completed_agentic_round + 1
                and current_round_number != last_boundary_round
-               and party_secondary_action_round != last_completed_agentic_round
+               and party_bonus_progress_round != last_completed_agentic_round
                and _stalled_automatic_round(
                    encounter_data, agentic_recovery, path_manager, monster_templates
                )
@@ -6245,14 +6258,17 @@ This is narration only. Do not advance the round or apply any combat action."""
                    category="combat_events",
                )
                return final_result
-           # The compact round rows omit bonus actions and handovers. Keep
-           # these committed moves in the live round's progress check too.
+           # Compact round rows retain only the main action's target records.
+           # Apply the same progress check to committed bonus targets in memory.
            if any(
-               (event.get("bonusAction") or event.get("handOver"))
-               and is_party_member(combatant_by_id(encounter_data, event.get("actorId")))
+               is_party_member(combatant_by_id(encounter_data, event.get("actorId")))
+               and _targets_show_combat_progress(
+                   encounter_data,
+                   ((event.get("bonusAction") or {}).get("outcome") or {}).get("targets"),
+               )
                for event in outcome.get("events", ())
            ):
-               party_secondary_action_round = current_round_number
+               party_bonus_progress_round = current_round_number
            if committed_round == current_round_number + 1:
                last_completed_agentic_round = current_round_number
            continue
