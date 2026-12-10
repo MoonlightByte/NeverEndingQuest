@@ -1442,7 +1442,8 @@ def _validate_flat_damage_request(batch, encounter, characters):
         actor = combatant_by_id(encounter, intent.get("actorId"))
         request = intent.get("requiresPlayerInput")
         if (
-            not isinstance(actor, dict)
+            intent.get("abilityRow") is None
+            or not isinstance(actor, dict)
             or not _is_human_controlled(encounter, actor)
             or not isinstance(request, dict)
             or request.get("kind") != "roll"
@@ -1450,9 +1451,8 @@ def _validate_flat_damage_request(batch, encounter, characters):
             or (isinstance(request.get("spellName"), str) and request["spellName"].strip())
         ):
             continue
-        entry = attack_row(
-            (characters or {}).get(actor.get("name")), intent.get("abilityRow"), actor.get("combatantId")
-        )
+        sheet = player_attack_view(encounter, actor, (characters or {}).get(actor.get("name")))
+        entry = attack_row(sheet, intent.get("abilityRow"), actor.get("combatantId"))
         if not is_flat_attack(entry):
             continue
         raise CombatIntentError(
@@ -1567,6 +1567,8 @@ def _validate_unrolled_player_damage(batch, encounter, characters, pending, kept
         if any(_roll_request_purpose({"phase": item["phase"], "spellName": spell}) == "damage" for item in answered):
             continue
         sheet = (characters or {}).get(actor.get("name"))
+        if intent.get("abilityRow") is not None:
+            sheet = player_attack_view(encounter, actor, sheet)
         dice, name = _damage_is_dice(intent, sheet, actor.get("combatantId"))
         if not dice or _has_code_weapon_damage(pending, intent, sheet):
             continue

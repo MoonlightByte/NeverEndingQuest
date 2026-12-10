@@ -675,8 +675,8 @@ def last_weapon_rows_delta(encounter, characters, event):
     adjudicated = ((event or {}).get("outcome") or {}).get("kind") == "adjudicated"
     # A known attack with no swing (no ammunition left) fired nothing: no row.
     if not swings and adjudicated and intent.get("action") == "attack" and intent.get("abilityRow"):
-        entry = attack_row(_raw_combatant_sheet(encounter, characters, actor), intent["abilityRow"],
-                           actor["combatantId"])
+        raw_sheet = _raw_combatant_sheet(encounter, characters, actor)
+        entry = attack_row(player_attack_view(encounter, actor, raw_sheet), intent["abilityRow"], actor["combatantId"])
         if isinstance(entry, dict):
             swings = [{"ability": entry.get("name"), "rowType": entry.get("type"),
                        "thrown": entry.get("thrown") is True}]
@@ -4554,7 +4554,8 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     stated_rounds = None
     actor_creature = combatant_by_id(encounter, proposal.get("actorId"))
     if actor_creature is not None and proposal.get("abilityRow") is not None:
-        actor_sheet = _raw_combatant_sheet(encounter, characters, actor_creature)
+        raw_sheet = _raw_combatant_sheet(encounter, characters, actor_creature)
+        actor_sheet = player_attack_view(encounter, actor_creature, raw_sheet)
         listed = row_at(actor_sheet, proposal.get("abilityRow"), ROW_FAMILIES, actor_creature.get("combatantId"))
         if listed is None:
             resolution["violations"].append(
