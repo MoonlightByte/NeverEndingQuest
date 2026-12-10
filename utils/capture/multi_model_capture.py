@@ -848,6 +848,7 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
     from core.ai.api_client import ProviderCallError, ProviderEmptyResponse
     from utils.capture import live_provider_call as live
 
+    single_attempt = kwargs.get("_single_attempt", False)
     reissue_on = _route_p_reissue_on(primary_fn, provider, kwargs)
     if reissue_on:
         kwargs = dict(kwargs, _sdk_max_retries=0)
@@ -918,7 +919,7 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
             # not carried).
             _route_p_record_spend(spend_scope, spend_model, provider, empty=True,
                                   child_seq=child_seq)
-            if attempt >= max_attempts:
+            if single_attempt or attempt >= max_attempts:
                 raise
             _get_error_logger().warning(
                 "Transient empty provider response for %s (attempt %d/%d, "
@@ -932,6 +933,8 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
             _route_p_log_error_fields(exc, task_id)
             _route_p_record_spend(spend_scope, spend_model, provider, billed_error=exc,
                                   child_seq=child_seq)
+            if single_attempt:
+                raise
             quiet_category = _route_p_quiet_category(exc)
             if quiet_category is not None:
                 if quiet_retried:
@@ -1023,6 +1026,7 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
     creator_check = task_id == CREATOR_MARK_TASK
     creator_deadline = kwargs.pop("_creator_deadline", None)
     live_selected = kwargs.pop("_live_selected", None)
+    single_attempt = kwargs.pop("_single_attempt", False)
     # Detached execution context (issue #214): an off-thread caller (the
     # startup welcome) passes its own cancellable scope + status sink so its
     # provider work never binds the global player-turn scope or the global
@@ -1098,6 +1102,8 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
         kwargs["_request_provider"] = request_provider
         kwargs["task_id"] = task_id
         kwargs["_usage_invocation_id"] = usage_invocation_id
+        if single_attempt:
+            kwargs["_single_attempt"] = True
     else:
         # Private router metadata must never leak into a raw SDK-compatible call.
         kwargs.pop("_request_provider", None)
@@ -1128,7 +1134,7 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
                 **({"creator_deadline": creator_deadline} if creator_check else {}),
             )
         except (LiveProviderUnavailable, LiveProviderCompletedError) as exc:
-            if not creator_check:
+            if not creator_check and not single_attempt:
                 _record_live_give_up(exc, live_policy, detached_scope, request_provider)
             raise
         primary_latency = round(time.time() - start, 3)
@@ -1237,7 +1243,7 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
         primary_cost = _calculate_cost(model, primary_token_usage, cfg)
 
         # Get variants (check task_overrides first, then per-callsite configs)
-        variants = [] if live_policy else cfg.get("task_overrides", {}).get(task_id)
+        variants = [] if live_policy or single_attempt else cfg.get("task_overrides", {}).get(task_id)
 
         # An empty tier-variant list means shadows are off for that tier: no
         # per-callsite config re-enables them (#1308). task_overrides above

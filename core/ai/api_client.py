@@ -376,6 +376,9 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
     # #1963: set only by multi_model_capture._fire_primary_with_retry, which
     # makes the in-process resends itself, counted. Never sent to a provider.
     _sdk_max_retries = kwargs.pop("_sdk_max_retries", None)
+    single_attempt = kwargs.pop("_single_attempt", False)
+    if single_attempt:
+        _sdk_max_retries = 0
     # #1981: the connection class's deadline for an in-process call, set by
     # the same capture layer as a CLIENT option (the request's own ``timeout``
     # means a caller-owned policy). Never sent to a provider.
@@ -443,7 +446,7 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                         **kwargs,
                     )
                 except Exception as exc:
-                    if creator_check:
+                    if creator_check or single_attempt:
                         raise
                     status = _completed_http_status(exc)
                     if schema_sent and sent_format is not None and _refused(status):
@@ -457,7 +460,8 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                         raise
                     sent_messages, sent_format = repaired, first_format
                     continue
-                if schema_sent and sent_format is not None and not (raw_response.choices[0].message.content or "").strip():
+                if (not single_attempt and schema_sent and sent_format is not None
+                        and not (raw_response.choices[0].message.content or "").strip()):
                     _note_format_dropped("empty")
                     sent_format = None
                     continue
@@ -472,7 +476,7 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                 model,
                 temperature,
                 response_format=_response_format,
-                **({"single_attempt": True} if creator_check else {}),
+                **({"single_attempt": True} if creator_check or single_attempt else {}),
                 **({"call_site_headers": headers} if headers else {}),
                 **kwargs,
             )

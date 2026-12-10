@@ -2577,6 +2577,7 @@ def _call_live_provider(
     spend_build = _spend_is_build(scope)
     frozen_messages = copy.deepcopy(messages)
     frozen_kwargs = copy.deepcopy(request_kwargs)
+    single_attempt = frozen_kwargs.get("_single_attempt", False)
     if frozen_kwargs.get("_request_provider") == "lmstudio":
         from utils.build_inputs import request_local_endpoint
 
@@ -2860,7 +2861,7 @@ def _call_live_provider(
         try:
             _check_live_authority(scope, authority_check)
         except OSError:
-            if creator_check:
+            if creator_check or single_attempt:
                 raise LiveProviderUnavailable(task_id, {"error_class": "authority_unavailable"})
             failure_count += 1
             retry_wait(
@@ -2985,7 +2986,7 @@ def _call_live_provider(
             )
             # #2021 J1b-2: no child, no send.
             end_build_attempt(shown.pop("build_attempt", None), sent=False)
-            if policy == "advisory" and not completion_required:
+            if single_attempt or (policy == "advisory" and not completion_required):
                 raise LiveProviderUnavailable(
                     task_id, {"error_class": "process_setup_unavailable"}
                 )
@@ -3252,7 +3253,7 @@ def _call_live_provider(
             try:
                 _check_live_authority(scope, authority_check)
             except OSError:
-                if creator_check:
+                if creator_check or single_attempt:
                     raise LiveProviderUnavailable(task_id, {"error_class": "authority_unavailable"})
                 failure_count += 1
                 last_silent = False
@@ -3281,7 +3282,7 @@ def _call_live_provider(
             check_creator_time()
             return response
 
-        if creator_check:
+        if creator_check or single_attempt:
             if not spend_recorded:
                 _record_unused_generation(
                     output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build,
