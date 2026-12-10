@@ -221,24 +221,24 @@ def attack_family(actor_sheet):
             if isinstance((actor_sheet or {}).get("attacksAndSpellcasting"), list) else "actions")
 
 
-@lru_cache(maxsize=32)
-def _engine_unarmed_row(sheet_json):
-    """Only the base condition row is added to old sheets by this view."""
-    from core.nql.startup_rows import attack_rows
+def _is_unarmed_row(row):
+    return (is_executable_attack(row) and row.get("type") == "melee"
+            and str(row.get("name", "")).strip().casefold() in (
+                UNARMED_STRIKE_ROW.casefold(), "unarmed strike (martial arts, strength)",
+                "unarmed strike (martial arts, dexterity)"))
 
+
+@lru_cache(maxsize=32)
+def _engine_unarmed_rows(sheet_json):
+    """Keep the engine's unarmed rows in their original order."""
     from core.nql.apply import EngineUnavailable
+    from core.nql.startup_rows import attack_rows
 
     rows, _, reason = attack_rows(json.loads(sheet_json), "combat", on_timeout="raise")
     if rows is None:
         # lru_cache stores completed lookups only. A later read can recover.
         raise EngineUnavailable(reason)
-    if any(row.get("name") in ("Unarmed Strike (Martial Arts, Dexterity)",
-                               "Unarmed Strike (Martial Arts, Strength)") for row in rows):
-        return None
-    for row in rows:
-        if row.get("name") == UNARMED_STRIKE_ROW and row.get("type") == "melee":
-            return row
-    return None
+    return tuple(row for row in rows if _is_unarmed_row(row))
 
 
 def player_attack_view(encounter, actor, sheet):
@@ -250,21 +250,17 @@ def player_attack_view(encounter, actor, sheet):
     rows = sheet.get(family)
     if not isinstance(rows, list):
         family, rows = "attacksAndSpellcasting", []
-    for row in rows:
-        if (is_executable_attack(row) and row.get("type") == "melee"
-                and str(row.get("name", "")).strip().casefold() in (
-                    "unarmed strike", "unarmed strike (martial arts, strength)",
-                    "unarmed strike (martial arts, dexterity)")):
-            return sheet
+    if any(_is_unarmed_row(row) for row in rows):
+        return sheet
     from core.nql.apply import EngineUnavailable
 
     try:
-        entry = _engine_unarmed_row(json.dumps(sheet, sort_keys=True))
+        entries = _engine_unarmed_rows(json.dumps(sheet, sort_keys=True))
     except EngineUnavailable:
         return sheet
-    if entry is None:
+    if not entries:
         return sheet
-    return {**sheet, family: [*rows, entry.copy()]}
+    return {**sheet, family: rows + [row.copy() for row in entries]}
 
 
 def row_at(actor_sheet, ref, families, actor_id):
@@ -3125,8 +3121,10 @@ def _row_ref_of(encounter, characters, record, entry):
     view = player_attack_view(encounter, actor, sheet)
     family = attack_family(view)
     rows = view.get(family) or []
+    saved_rows = sheet.get(family)
+    saved_count = len(saved_rows) if isinstance(saved_rows, list) else 0
     for index, row in enumerate(rows):
-        projected = view is not sheet and index == len(rows) - 1
+        projected = view is not sheet and index >= saved_count
         if row is entry or (projected and row == entry):
             return {"combatantId": actor.get("combatantId"), "family": family, "index": index}
     return None

@@ -1402,6 +1402,10 @@ def _guard_unarmed_damage(batch, encounter, characters):
     for intent in (batch or {}).get("intents", []) or []:
         if not isinstance(intent, dict) or intent.get("action") != "attack":
             continue
+        roll = intent.get("playerRoll")
+        if isinstance(roll, dict) and roll.get("phase") == "attack" and roll.get("requestedRoll"):
+            # The faces were checked before takeover. Keep them for adjudication.
+            continue
         actor_id = intent.get("actorId")
         actor = combatant_by_id(encounter, actor_id)
         if not actor or actor.get("type") != "player" or not _is_human_controlled(encounter, actor):
