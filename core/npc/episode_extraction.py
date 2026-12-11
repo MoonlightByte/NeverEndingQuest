@@ -202,6 +202,7 @@ def extract_episode(
     completion_fn: Callable[..., Any] = api_client.create_completion,
     capture_fn: Callable[..., Any] = None,
     advisory_scope: Any = None,
+    call_authority_check: Optional[Callable[[], bool]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Extract canonical-episode content from a scene. Returns commit-ready kwargs
     (minus coordinates) or None on failure. present_companions: [{'name','id'}, ...].
@@ -224,6 +225,9 @@ def extract_episode(
             _request_provider=prov,
             _live_selected="advisory" if advisory_scope is not None else None,
             _detached_scope=advisory_scope,
+            # #2305: a parent-only check the transport observes; never sent.
+            **({"_live_authority_check": call_authority_check}
+               if call_authority_check is not None else {}),
             messages=messages,
             **_completion_kwargs(prov, config),
         )
