@@ -5606,6 +5606,126 @@ def handle_generate_image(data):
 # REMOVED - Duplicate handler was here (lines 2725-2940)
 # The actual working implementation is in the second handle_generate_unified_assets function at line 4157
 
+# The speech service's own limit on one request's input, not a cost cap (#325).
+TTS_INPUT_LIMIT = 4096
+# #325 H2: the most pieces one request reads (8 x 4096 = 32,768 characters at most, about
+# 33 minutes of audio held in memory); a longer text is refused before any speech call.
+TTS_MAX_PIECES = 8
+_SENTENCE_ENDS = ".!?"
+# Layer III bitrates (kbit/s) by bitrate index, and sample rates (Hz) by rate index.
+_MP3_BITRATES = {1: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+                 2: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)}
+_MP3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
+
+
+def _split_speech_text(text, limit=TTS_INPUT_LIMIT):
+    """#325: ``text`` in order, in pieces of at most ``limit`` characters whose join is
+    ``text``. A piece ends after the last sentence end in its window (., ! or ? before
+    whitespace, or a line break, with the whitespace after it), else after its last
+    whitespace, else at ``limit``. A whitespace-only piece cannot be spoken: it joins the
+    piece before when that fits, else it is dropped (it is silent)."""
+    if len(text) <= limit:
+        return [text]
+    pieces = []
+    rest = text
+    while rest:
+        if len(rest) <= limit:
+            cut = len(rest)
+        else:
+            window = rest[:limit]
+            cut = 0
+            for index in range(len(window) - 1, -1, -1):
+                char = window[index]
+                if char == "\n" or (char in _SENTENCE_ENDS and index + 1 < len(window)
+                                     and window[index + 1].isspace()):
+                    cut = index + 1
+                    break
+            if cut:
+                while cut < len(window) and window[cut].isspace():
+                    cut += 1
+            else:
+                for index in range(len(window) - 1, -1, -1):
+                    if window[index].isspace():
+                        cut = index + 1
+                        break
+            if not cut:
+                cut = limit
+        piece, rest = rest[:cut], rest[cut:]
+        if piece.strip():
+            pieces.append(piece)
+        elif pieces and len(pieces[-1]) + len(piece) <= limit:
+            pieces[-1] += piece
+    return pieces
+
+
+class _UnreadSpeech(Exception):
+    """#325 H1: a speech clip the join does not read; the whole clip is refused."""
+
+
+def _mp3_frame_size(header):
+    """#325: the byte length of the Layer III frame that starts with these 4 header bytes,
+    or None when they are not one this code reads."""
+    if len(header) < 4 or header[0] != 0xFF or (header[1] & 0xE0) != 0xE0:
+        return None
+    version = (header[1] >> 3) & 0x03  # 3: MPEG-1, 2: MPEG-2, 0: MPEG-2.5
+    layer = (header[1] >> 1) & 0x03  # 1: Layer III
+    bitrate_index = header[2] >> 4
+    rate_index = (header[2] >> 2) & 0x03
+    if version == 1 or layer != 1 or bitrate_index in (0, 15) or rate_index == 3:
+        return None
+    bitrate = _MP3_BITRATES[1 if version == 3 else 2][bitrate_index] * 1000
+    rate = _MP3_RATES[version][rate_index]
+    padding = (header[2] >> 1) & 0x01
+    return (144 if version == 3 else 72) * bitrate // rate + padding
+
+
+def _mp3_without_lead(data, drop_tag):
+    """#325: one speech clip's MP3 bytes for the middle of a joined clip. Read from the
+    binary headers only: an ID3v2 tag at the start (``drop_tag``) and a first Layer III
+    frame that is a Xing/Info header (it describes this clip alone) are left out. #325 H1:
+    None unless the bytes after the tag are whole Layer III frames to the last byte, so an
+    empty clip, other audio, a trailing tag or a clip cut short is never joined."""
+    start = 0
+    if len(data) >= 10 and data[:3] == b"ID3" and all(byte < 0x80 for byte in data[6:10]):
+        size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
+        start = 10 + size + (10 if data[5] & 0x10 else 0)
+        if start > len(data):
+            return None
+    kept = b"" if drop_tag else data[:start]
+    frame = _mp3_frame_size(data[start:start + 4])
+    at = start
+    while at < len(data):
+        size = _mp3_frame_size(data[at:at + 4])
+        if size is None or at + size > len(data):
+            return None
+        at += size
+    if frame is None:
+        return None
+    header = data[start:start + 4]
+    version = (header[1] >> 3) & 0x03
+    mono = (header[3] >> 6) == 3
+    side = (17 if mono else 32) if version == 3 else (9 if mono else 17)
+    tag_at = start + 4 + (0 if header[1] & 0x01 else 2) + side
+    if data[tag_at:tag_at + 4] in (b"Xing", b"Info"):
+        return kept + data[start + frame:]
+    return kept + data[start:]
+
+
+def _joined_speech(clips):
+    """#325: speech clips, in order, as one MP3. The first keeps its ID3 tag; no clip keeps
+    a Xing/Info header, so a player reads the length of the whole join. #325 H1: a clip the
+    join does not read raises _UnreadSpeech as soon as it comes, so given a generator no
+    later clip is asked for and no passage is ever left out of a 200."""
+    parts = []
+    for index, clip in enumerate(clips):
+        part = _mp3_without_lead(clip, index > 0)
+        if part is None:
+            raise _UnreadSpeech("speech clip %d is not MP3 frames the join reads (%d bytes)"
+                                % (index + 1, len(clip)))
+        parts.append(part)
+    return b"".join(parts)
+
+
 def _speech_refused_for_good(exc):
     """#1786: whether the provider will keep refusing, from the SDK's typed fields: the model is gone
     or the key is refused. Anything else may pass."""
@@ -5624,10 +5744,6 @@ def generate_tts():
         
         if not text:
             return jsonify({'error': 'No text provided'}), 400
-        
-        # The provider's limit on one request; text past it is not spoken (#296)
-        if len(text) > 4096:
-            text = text[:4096]
         
         import config
         from model_config import TTS_MODEL, TTS_VOICE, TTS_SPEED
@@ -5651,19 +5767,46 @@ def generate_tts():
         from utils.openai_client import call_with_counted_reissue, openai_api_client
         client = openai_api_client()
         
-        # Generate speech (#1994: one counted reissue, only on a short wait;
-        # a longer one returns speech_unavailable so the button can retry)
-        response = call_with_counted_reissue(
-            lambda: client.audio.speech.create(
-                model=selected_model,
-                voice=selected_voice,
-                input=text,
-                speed=TTS_SPEED
-            ),
-            "speech", max_delay=5.0,
-        )
         from utils.session_spend import record_other
-        record_other("voice")  # #1388: billed per character, counted, not priced
+
+        def speak(piece):
+            # Generate speech (#1994: one counted reissue, only on a short wait;
+            # a longer one returns speech_unavailable so the button can retry)
+            spoken = call_with_counted_reissue(
+                lambda: client.audio.speech.create(
+                    model=selected_model,
+                    voice=selected_voice,
+                    input=piece,
+                    speed=TTS_SPEED
+                ),
+                "speech", max_delay=5.0,
+            )
+            record_other("voice")  # #1388: billed per character, counted, not priced
+            return spoken
+
+        # #325: text over the service's limit is read in pieces, every piece
+        # fetched before the first byte, so a failed piece fails the whole clip.
+        if len(text) > TTS_MAX_PIECES * TTS_INPUT_LIMIT:
+            raise ValueError("Text over %d characters" % (TTS_MAX_PIECES * TTS_INPUT_LIMIT))
+        pieces = _split_speech_text(text, TTS_INPUT_LIMIT)
+        if not pieces:
+            # Only whitespace, past the limit: nothing to speak, no call.
+            raise ValueError("No speakable text")
+        if len(pieces) > TTS_MAX_PIECES:
+            # #325 H2: refused whole, before any call, never read in part.
+            raise ValueError("Text needs %d pieces, over %d" % (len(pieces), TTS_MAX_PIECES))
+        if len(pieces) > 1:
+            # #325 H1: one piece at a time, each checked as it comes (a generator).
+            clips = (speak(piece).read() for piece in pieces)
+            return Response(
+                _joined_speech(clips),
+                mimetype='audio/mpeg',
+                headers={
+                    'Content-Type': 'audio/mpeg',
+                    'Cache-Control': 'no-cache'
+                }
+            )
+        response = speak(pieces[0])
         
         # Return audio as streaming response
         return Response(
