@@ -439,6 +439,7 @@ def publish_reserved(
     *,
     prepare_registry_fn: Optional[Callable[[Path, str], Optional[bytes]]] = None,
     registry_filename: str = "world_registry.json",
+    stop_check: Optional[Callable[[], None]] = None,
 ) -> PublishResult:
     """Publish a reserved, fully generated candidate (steps 4-6 of the design).
 
@@ -446,7 +447,9 @@ def publish_reserved(
     preparation, the occupancy guard, the rename and the registry write are
     the steps that read or publish shared module state, so they stay
     serialized. ``prepare_registry_fn`` and the failure contract are as for
-    ``publish_module_atomic``.
+    ``publish_module_atomic``. ``stop_check`` (#204): the build's own stop
+    (a toolkit Cancel), called at the last point before the rename; it
+    raises to refuse, and the workspace is removed as for any refusal.
     """
     assert_module_refresh_lock_owned()
     workspace = reservation.workspace_path
@@ -481,6 +484,10 @@ def publish_reserved(
         # #204: the same for a Load, Reset or newer build in another process
         # on this game folder: they change the build record under this lock.
         _raise_if_build_not_owner()
+        # #204: a Cancel pressed after the build's last progress line still
+        # stops it here; after the rename it can no longer.
+        if stop_check is not None:
+            stop_check()
         _replace_entry(candidate_path, modules_root / final_name)
     except BaseException:
         _cleanup_orphan_workspace(workspace)

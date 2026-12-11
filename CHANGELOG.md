@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pressing Cancel in the module toolkit as a build finishes now stops it before the adventure is added; a Cancel that comes after the adventure was added no longer reports it as cancelled (#204).
 - A new place being built during play is no longer added to the game folder after another copy of the game on that folder loaded or reset it, or started its own new place; the build ends as any failed build does (#204).
 - A retry after an unknown item name now points to the found item's row or a sheet update instead of a substitute, and when a place's listed loot cannot all be read, the Dungeon Master keeps to the rows that were read or leaves that pickup for later (#2394).
 - In combat, an enemy or companion whose attack the AI rules can no longer use an ability that is still recharging, or a ranged weapon with no ammunition left (#2419).
