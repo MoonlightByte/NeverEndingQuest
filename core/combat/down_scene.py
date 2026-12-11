@@ -40,6 +40,10 @@ __all__ = [
     "is_go_on",
 ]
 
+COMBAT_CONTINUATION_RECEIPT = (
+    "The fight is saved as it stands. Send 'go on' to continue the fight, or load a save."
+)
+
 # Exact full-line control command (same class as the existing quit/reset
 # words at the travel-recovery menu); compared with strip().lower(), never
 # matched inside prose.

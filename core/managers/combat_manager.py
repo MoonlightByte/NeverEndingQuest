@@ -185,6 +185,7 @@ from core.combat.down_scene import (
     TPK_PAUSE_TEXT,
     from_encounter as down_scene_rules_from_encounter,
     is_go_on,
+    COMBAT_CONTINUATION_RECEIPT,
     read_combat_continuation,
 )
 from core.managers import roll_prompt
@@ -1459,6 +1460,13 @@ def _living_turn_window_from_player(encounter_data):
         creature.get("name", "Unknown")
         for creature in ordered[player_index:]
     ]
+
+
+def _automatic_retry_window(encounter_id, encounter, action, actor_ids, automatic):
+    if action != "continue" or not automatic or not actor_ids:
+        return None
+    state = encounter["combatState"]
+    return (encounter_id, state["round"], state["revision"], state["turnCursor"], tuple(actor_ids))
 
 
 def _agentic_actor_window(encounter_data):
@@ -5228,9 +5236,19 @@ This is narration only. Do not advance the round or apply any combat action."""
    print("DEBUG: [COMBAT_LOOP] Entering main while True combat loop")
    if is_resuming:
        print("DEBUG: [RESUME] Successfully reached main combat loop after resume")
-   # D-242-A: one control boundary per round while the human is down. Loop
-   # local and in memory only; a restart simply shows the boundary once more
-   # for the current round.
+   # Only fresh automatic windows accumulate pre-claim failures.
+   retry_window = None
+   retry_kind = None
+   retry_streak = retry_total = 0
+   retry_cutoff = False
+
+   def retry_encounter_active():
+       raise_if_save_stopped()
+       _require_current_combat_invocation(invocation_claim)
+       tracker = safe_json_load("party_tracker.json") or {}
+       return (tracker.get("worldConditions") or {}).get("activeCombatEncounter") == encounter_id
+
+   # A downed human gets one control boundary per round in this invocation.
    last_boundary_round = None
    last_completed_agentic_round = None
    party_bonus_progress_round = None
@@ -5247,6 +5265,43 @@ This is narration only. Do not advance the round or apply any combat action."""
        # Close it before the next prompt. Fresh combat reuses its caller's outer
        # scope, so the state remains empty and caller authority is never closed.
        _finish_owned_combat_round_scope(owned_round_scope)
+
+       if retry_cutoff:
+           retry_cutoff = False
+           if not retry_encounter_active():
+               return None, None
+           try:
+               snapshot = safe_json_load(json_file_path, quiet=True)
+           except ReadOnlySaveStop:
+               raise
+           except (OSError, ValueError):
+               snapshot = None
+           unchanged = True
+           if isinstance(snapshot, dict) and isinstance(snapshot.get("creatures"), list):
+               if (snapshot.get("combatState") or {}).get("pipelineMode") != "agentic":
+                   unchanged = False
+               else:
+                   ids, automatic = _agentic_actor_window(snapshot)
+                   unchanged = retry_window == _automatic_retry_window(
+                       encounter_id, snapshot, recovery_action(snapshot)["action"], ids, automatic
+                   )
+           if unchanged:
+               _display_combat_notice(COMBAT_CONTINUATION_RECEIPT)
+               roll_prompt.mark_free_read(True)
+               try:
+                   consent = read_combat_continuation("User: ", available=retry_encounter_active)
+               except EOFError:
+                   break
+               finally:
+                   roll_prompt.mark_free_read(False)
+               if not consent or not retry_encounter_active():
+                   return None, None
+               from utils.capture.live_provider_call import get_live_turn_scope
+
+               retry_scope = get_live_turn_scope()
+               if retry_scope is not None:
+                   retry_scope.renew_generation_budget("combat_input")
+           retry_window = None
 
        # Ensure all character data is synced to the encounter
        debug("[COMBAT_MANAGER] Syncing character data to encounter", category="combat_events")
@@ -5504,6 +5559,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                # round spends its own generation ceiling (#1468).
                boundary_budget_reason = "down_boundary"
            if boundary_budget_reason is not None:
+               retry_window = None
                from utils.capture.live_provider_call import get_live_turn_scope
 
                boundary_scope = get_live_turn_scope()
@@ -5512,6 +5568,14 @@ This is narration only. Do not advance the round or apply any combat action."""
            agentic_actor_ids, automatic_initiative_step = _agentic_actor_window(
                encounter_data
            )
+           current_window = _automatic_retry_window(
+               encounter_id, encounter_data, agentic_recovery["action"],
+               agentic_actor_ids, automatic_initiative_step,
+           )
+           if current_window != retry_window:
+               retry_window = current_window
+               retry_total = retry_streak = 0
+               retry_kind = None
            if agentic_recovery["action"] == "pause_recovery_conflict":
                recovery_message = (
                    (agentic_recovery.get("recoveryConflict") or {}).get(
@@ -5661,6 +5725,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                category="combat_events",
            )
        else:
+           retry_window = None
            # The terminal's builtin input() has no stop hook: never ask for
            # an action that could not be saved (issue #654).
            raise_if_save_stopped()
@@ -6064,6 +6129,14 @@ This is narration only. Do not advance the round or apply any combat action."""
                    _warn_unowned_supersession(exc, json_file_path)
                    raise CombatTurnPaused("unowned supersession") from exc
            except (CombatTurnPaused, CombatTransactionError) as exc:
+               kind = getattr(exc, "start_failure", None)
+               if retry_window is not None and kind is not None:
+                   retry_total += 1
+                   retry_streak = retry_streak + 1 if kind == retry_kind else 1
+                   retry_kind = kind
+                   if retry_streak >= 3 or retry_total >= 5:
+                       retry_cutoff = True
+                       continue
                # Technical exception text may contain internal state terms,
                # paths, or provider details. Only explicitly approved player
                # messages cross the UI boundary; every other safe pause uses
@@ -6161,6 +6234,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                except Exception:
                    pass
 
+           retry_window = None
            encounter_data = outcome["encounter"]
            narration = outcome["narration"]
            history_input = (

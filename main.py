@@ -137,6 +137,7 @@ from core.combat.down_scene import (
     TPK_BANNER_TERMINAL,
     TPK_PAUSE_TEXT,
     confirm_terminal_reset,
+    COMBAT_CONTINUATION_RECEIPT as _COMBAT_CONTINUATION_RECEIPT,
     read_combat_continuation,
     sheet_is_down,
 )
@@ -10440,11 +10441,6 @@ class WebRecoveryPause:
 @dataclass(frozen=True)
 class _CombatContinuation:
     encounter_id: str
-
-
-_COMBAT_CONTINUATION_RECEIPT = (
-    "The fight is saved as it stands. Send 'go on' to continue the fight, or load a save."
-)
 
 
 def _combat_continuation_available(party_tracker, encounter_id):
