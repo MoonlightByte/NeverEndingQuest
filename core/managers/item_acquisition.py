@@ -130,6 +130,19 @@ def _loot_remaining(listing: List[Dict[str, Any]], location_id: str, *, target=N
     return [dict(e, remaining=max(0, e["authored"] - taken[e["catalogId"]])) for e in listing]
 
 
+def location_receipt_ids(location_id: Any, *, wait=None) -> set:
+    """#2394 R1: the catalogIds with a typed take receipt from ``location_id``
+    (quantity at least 1) on any campaign sheet, the receipts _loot_remaining
+    counts. An unreadable sheet adds none."""
+    taken = set()
+    for receipt in _campaign_receipts(wait=wait):
+        catalog_id, quantity = receipt.get("catalogId"), receipt.get("quantity")
+        if (receipt["source"].get("locationId") == location_id and isinstance(catalog_id, str)
+                and type(quantity) is int and quantity > 0):
+            taken.add(catalog_id)
+    return taken
+
+
 def _turn_location_id(party: Dict[str, Any]) -> str:
     return str((party.get("worldConditions") or {}).get("currentLocationId") or "party")
 

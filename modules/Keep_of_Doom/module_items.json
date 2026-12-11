@@ -281,6 +281,843 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "silver_protection_pendant",
+      "name": "Silver pendant",
+      "description": "A silver protection charm worth 5 gp.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "lost_travelers_lantern",
+      "name": "Broken lantern",
+      "description": "A broken lantern that once belonged to a lost traveler.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "half_burned_trail_map",
+      "name": "Half-burned map",
+      "description": "A half-burned map showing part of the forest trail.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "silver_patrol_whistle",
+      "name": "Silver whistle",
+      "description": "A silver whistle on a leather cord, used for ranger patrol signals.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "final_patrol_journal",
+      "name": "Ranger outpost journal",
+      "description": "A journal describing increasing forest dangers and the final patrol's plans.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_thorn_cloak_scrap",
+      "name": "Torn piece of Scout Elen's cloak",
+      "description": "A torn piece of Scout Elen's cloak, found caught on thorns.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "old_brass_compass",
+      "name": "Old brass compass",
+      "description": "An old brass compass, worth 10 gp, that points toward the keep.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "protective_rune_stone",
+      "name": "Weathered rune stone",
+      "description": "A weathered stone with a protective rune. Once, it grants advantage on a saving throw against fear.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_emergency_ration",
+      "name": "Scout Elen's emergency ration",
+      "description": "Scout Elen's emergency ration, unopened.",
+      "kind": "consumable",
+      "magical": false,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "cracked_silver_mirror",
+      "name": "Small silver mirror",
+      "description": "A small cracked silver mirror worth 5 gp.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "tarnished_blessing_amulet",
+      "name": "Tarnished silver amulet",
+      "description": "A tarnished silver amulet once used in blessing rituals, worth 10 gp.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "ceremonial_ward_dagger",
+      "name": "Ceremonial dagger",
+      "description": "A ceremonial dagger with a wooden handle, a potential focus for ward rituals.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ritual_tablet_fragment",
+      "name": "Stone tablet fragment",
+      "description": "A stone tablet fragment with partial ritual instructions.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_uniform_strip",
+      "name": "Strip of blue cloth",
+      "description": "A strip of blue cloth torn from Elen's uniform.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ward_stone_fragment",
+      "name": "Ward stone fragment",
+      "description": "A ward stone fragment, a key component for a potential ritual.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ritual_runestone_pouch",
+      "name": "Pouch of runestones",
+      "description": "A pouch holding 5 runestones, focus items for ritual magic.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "moonstone_ritual_dagger",
+      "name": "Silver ritual dagger",
+      "description": "A silver ritual dagger with a moonstone pommel, worth 25 gp.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ward_ritual_book",
+      "name": "Tattered ritual book",
+      "description": "A tattered ritual book with instructions for renewing the wards.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "potion_of_water_breathing",
+      "name": "Potion of Water Breathing",
+      "description": "Found in a waterlogged satchel. Drink it as a Bonus Action to breathe underwater for 24 hours.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "boots_of_elvenkind",
+      "name": "Boots of elvenkind",
+      "description": "A pair of boots of elvenkind, found caught in tree roots beneath the water.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "water_damaged_map",
+      "name": "Water-damaged map",
+      "description": "A water-damaged map, found in a small chest.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "spectral_lens",
+      "name": "Spectral lens",
+      "description": "A lens that allows viewing invisible creatures. It has 3 charges.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "spirit_calming_flute",
+      "name": "Silver flute",
+      "description": "A silver flute that calms spirits when played (Performance check DC 12).",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_cloak_clasp",
+      "name": "Scout Elen's cloak clasp",
+      "description": "Scout Elen's torn cloak clasp, recognizable to villagers.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "dust_of_disappearance",
+      "name": "Dust of disappearance",
+      "description": "Partial, enough for one use. Scatter it at the faerie circle with a token of the lost to renew the circle's warding.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "potion_of_greater_healing",
+      "name": "Potion of Greater Healing",
+      "description": "Drink it as a Bonus Action to regain 4d4 + 4 hit points. Morvath offers it as a gift if he is pleased.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_journal",
+      "name": "Scout Elen's journal",
+      "description": "Scout Elen's journal, with her observations about the keep and Sir Garran.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "skull_motif_key",
+      "name": "Ancient key with skull motif",
+      "description": "An ancient key with a skull motif. It opens the Commander's Quarters in the keep's Fallen Barracks.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "local_trails_map",
+      "name": "Handwritten map of local trails",
+      "description": "A handwritten map of local trails, with a clue about a haunted ruin.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "raven_sigil_bronze_key",
+      "name": "Old bronze key",
+      "description": "An old bronze key marked with a faded raven sigil.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "raven_carved_whistle",
+      "name": "Wooden raven whistle",
+      "description": "A wooden whistle carved in the shape of a raven.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "tin_protection_amulet",
+      "name": "Small tin amulet",
+      "description": "A small tin amulet of protection. It is nonmagical, but rumored to ward off evil.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "town_patrol_schedule",
+      "name": "Town patrol schedule",
+      "description": "A handwritten town patrol schedule, with notes about recent disturbances near the keep.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "militia_uniform",
+      "name": "Militia uniform",
+      "description": "A militia uniform (common clothing).",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "annotated_wilds_map",
+      "name": "Map of local wilds",
+      "description": "A map of local wilds annotated with hunting blinds and secret trails.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "bone_dice_set",
+      "name": "Set of bone dice",
+      "description": "A set of bone dice, left in a booth.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "lost_silver_earring",
+      "name": "Silver earring",
+      "description": "A silver earring, lost under a table.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "evil_eye_charm",
+      "name": "Charm against the evil eye",
+      "description": "A charm against the evil eye, found hanging near the bar.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "elens_blue_cloak_scrap",
+      "name": "Torn piece of Scout Elen's blue cloak",
+      "description": "A torn piece of Scout Elen's blue cloak.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ancient_officers_medallion",
+      "name": "Ancient officer's medallion",
+      "description": "An ancient officer's medallion that grants safe passage past spectral soldiers.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "preserved_region_maps",
+      "name": "Weatherproof satchel of maps",
+      "description": "A weatherproof satchel containing preserved maps of the region before the corruption.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "safe_path_compass",
+      "name": "Enchanted compass",
+      "description": "An enchanted compass that points toward the nearest safe path rather than north.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "pilgrims_token",
+      "name": "Pilgrim's token",
+      "description": "A pilgrim's token showing the keep before its fall, worth 25 gp to collectors.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "boots_of_water_walking",
+      "name": "Boots of water walking",
+      "description": "Boots of water walking with 3 charges; they regain 1d3 at dawn.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "staff_of_holding",
+      "name": "Staff of holding",
+      "description": "A staff for testing ground stability at a distance.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "mire_paths_journal",
+      "name": "Preserved journal",
+      "description": "A preserved journal describing safe paths through the mire, now partly outdated.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "swamp_luminescence_vial",
+      "name": "Vial of swamp luminescence",
+      "description": "Creates light that reveals hidden dangers for 1 hour.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "amber_echo_amulet",
+      "name": "Amber amulet",
+      "description": "An amber amulet that dampens the echoing voices (advantage on concentration saves).",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "spyglass_of_true_seeing",
+      "name": "Spyglass of true seeing",
+      "description": "Reveals illusions within its field of view. It has 3 charges.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "tower_commanders_journal",
+      "name": "Tower commander's journal",
+      "description": "A tower commander's journal documenting the spread of the shadow influence.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "standing_stones_charts",
+      "name": "Map case of star charts",
+      "description": "A map case containing detailed charts of the standing stones' astronomical alignments.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "enchanted_raven_figurine",
+      "name": "Enchanted raven figurine",
+      "description": "A raven figurine that can be animated once to deliver a message anywhere.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "watchtower_writ",
+      "name": "Writ of ownership for the tower",
+      "description": "A writ of ownership for the abandoned watchtower.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "black_banner_research_journal",
+      "name": "Black Banner research journal",
+      "description": "A Black Banner research journal detailing shadow magic experiments.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "medallion_of_shadow_resistance",
+      "name": "Medallion of shadow resistance",
+      "description": "Grants advantage on saves against necrotic damage.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "black_banner_operations_map",
+      "name": "Map of Black Banner operations",
+      "description": "A map showing the locations of other Black Banner operations in the region.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "distilled_shadow_essence",
+      "name": "Vial of distilled shadow essence",
+      "description": "Drink it as a Bonus Action to gain Darkvision out to 60 feet and Advantage on Dexterity (Stealth) checks made in dim light or darkness, both for 1 hour.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "monolith_stone_dagger",
+      "name": "Stone ritual dagger",
+      "description": "A ritual dagger made from stone matching the monoliths (advantage on rituals performed within the circle).",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "standing_stones_manual",
+      "name": "Ancient manual",
+      "description": "An ancient manual describing proper ceremonial use of the standing stones.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "liquid_starlight_vial",
+      "name": "Vial of liquid starlight",
+      "description": "Temporarily counteracts shadow corruption.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "divination_runestones",
+      "name": "Set of runestones",
+      "description": "A set of runestones used for divination regarding shadow magic.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "pulsing_stone_amulet",
+      "name": "Stone amulet",
+      "description": "A stone amulet that pulses when near sources of strong magical energy.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "ancient_binding_staff",
+      "name": "Ancient binding staff",
+      "description": "Can temporarily immobilize shadow creatures.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "containment_ritual_scroll",
+      "name": "Scroll of the containment ritual",
+      "description": "A scroll describing the original containment ritual used on the Entity.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "purified_earth_vial",
+      "name": "Vial of purified earth",
+      "description": "Earth from the barrow's innermost chamber; it negates shadow corruption in a small area.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "amulet_of_the_barrow_guardians",
+      "name": "Amulet of the Barrow Guardians",
+      "description": "Grants the Barrow Guardians' non-interference if worn.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "shadow_containment_components",
+      "name": "Shadow containment components",
+      "description": "Ritual components specifically designed for shadow containment.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "jailers_key_ring",
+      "name": "Jailer's key ring",
+      "description": "A key ring that opens the cell doors in The Gaol.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "prisoner_ledger",
+      "name": "Moldering prisoner ledger",
+      "description": "A moldering ledger with the names of those who disappeared.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "gaol_prisoners_journal",
+      "name": "Prisoner's journal",
+      "description": "A prisoner's journal detailing the keep's fall from a different perspective.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "echo_crystal",
+      "name": "Echo crystal",
+      "description": "A crystal that can replay sounds it has absorbed when activated.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_identification_tag",
+      "name": "Scout Elen's identification tag",
+      "description": "Scout Elen's identification tag, torn from her cloak.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "enchanted_manacles",
+      "name": "Enchanted manacles",
+      "description": "When used on undead, they prevent them from using special abilities.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "torturers_journal",
+      "name": "Torturer's journal",
+      "description": "A torturer's journal detailing the interrogation of rebels who opposed Sir Garran's use of the relic.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "vial_of_ghostfire",
+      "name": "Vial of ghostfire",
+      "description": "Can be thrown as a bomb, dealing 3d6 fire damage to incorporeal undead.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "bloodstained_silver_key",
+      "name": "Bloodstained silver key",
+      "description": "A bloodstained silver key that opens a secret compartment containing evidence.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "garrans_ornate_dagger",
+      "name": "Sir Garran's ornate dagger",
+      "description": "An ornate dagger owned by Sir Garran, used in shadow magic rituals.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "potion_of_heroism",
+      "name": "Potion of Heroism",
+      "description": "Found hidden in a hollow shrine base. Drink it as a Bonus Action to gain 10 temporary hit points and the effect of the Bless spell, both for 1 hour, no Concentration required.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "special_prisoner_roster",
+      "name": "Duty roster",
+      "description": "A duty roster with notes about the 'special prisoner' in the lowest chamber.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "storage_locker_keys",
+      "name": "Ring of keys",
+      "description": "A ring of keys that opens various storage lockers in the Guard Post.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "antique_silver_flask",
+      "name": "Antique silver flask",
+      "description": "A flask of potent spirits: it heals 2d4+2 HP and grants advantage on fear saves for 1 hour.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "alchemists_supplies",
+      "name": "Alchemist's supplies",
+      "description": "A complete alchemist's kit in good condition.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "potion_of_necrotic_resistance",
+      "name": "Potion of Necrotic Resistance",
+      "description": "Cloudy purple liquid in a lead vial. Drink it as a Bonus Action to have Resistance to Necrotic damage for 1 hour.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "dungeon_experiments_journal",
+      "name": "Journal of shadow experiments",
+      "description": "A journal detailing shadow magic experiments conducted in the dungeons.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "masterwork_thieves_tools",
+      "name": "Masterwork thieves' tools",
+      "description": "Masterwork thieves' tools (+1 to lockpicking attempts).",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "staff_of_speaking_with_dead",
+      "name": "Staff of Speaking with Dead",
+      "description": "It has 3 charges and regains 1d3 at midnight.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ancient_funerary_mask",
+      "name": "Ancient funerary mask",
+      "description": "Grants advantage on saves against fear while worn.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "spell_scroll_of_gentle_repose",
+      "name": "Spell Scroll of Gentle Repose",
+      "description": "Level 2. Only a reader who has the spell on their spell list can use it; read it to cast the spell: a corpse you touch is protected from decay and can't become Undead for 10 days. A reader who can't yet cast level 2 spells first makes a DC 12 spellcasting ability check, and on a failure the spell is lost. The scroll crumbles to dust once cast.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "blessed_silver_dust",
+      "name": "Vial of blessed silver dust",
+      "description": "Single use: as an action, scatter it over a 10-foot cube within 5 feet of you; each Undead, and each creature of living shadow such as a Shadow Mastiff or Shadow Hound, in it makes a DC 13 Dexterity saving throw, taking 2d6 Radiant damage on a failed save or half as much on a success.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "relic_chamber_map",
+      "name": "Cryptic map",
+      "description": "A cryptic map showing the Relic Chamber's vulnerabilities and features.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "shadow_essence",
+      "name": "Shadow essence",
+      "description": "Can be used to craft shadow-resistant items.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "relic_creation_scrolls",
+      "name": "Ancient scrolls",
+      "description": "Ancient scrolls describing the relic's creation and purpose.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "amulet_against_shadow_magic",
+      "name": "Amulet of protection against shadow magic",
+      "description": "An amulet of protection against shadow magic.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
     }
   ]
 }

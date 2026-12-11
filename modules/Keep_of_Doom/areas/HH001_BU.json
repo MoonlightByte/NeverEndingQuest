@@ -213,9 +213,17 @@
         "Adventurer's pack (1 gp)",
         "Lantern, hooded (5 gp)",
         "10 days' rations (5 sp per)",
-        "Cured leather pouch (8 sp)",
-        "Handwritten map of local trails (contains a clue about a haunted ruin)",
-        "Old bronze key marked with a faded raven sigil"
+        "Cured leather pouch (8 sp)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "local_trails_map",
+          "quantity": 1
+        },
+        {
+          "itemKey": "raven_sigil_bronze_key",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Elder Mirna entrusts the party with a bronze key relic and a quest to investigate the ancient keep on the hill.",
@@ -316,9 +324,17 @@
       ],
       "monsters": [],
       "lootTable": [
-        "Dropped pouch of 7 sp (hidden beneath a bench)",
-        "Wooden whistle carved in the shape of a raven",
-        "Small tin amulet of protection (nonmagical, but rumored to ward off evil)"
+        "Dropped pouch of 7 sp (hidden beneath a bench)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "raven_carved_whistle",
+          "quantity": 1
+        },
+        {
+          "itemKey": "tin_protection_amulet",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Old Tommen corners the party to warn them about 'the shade on the moor,' referencing recent spectral sightings.",
@@ -403,8 +419,13 @@
       "lootTable": [
         "Town gate key (kept on Sergeant Feld's belt)",
         "Guard's whistle",
-        "Small pouch with 12 cp",
-        "Town patrol schedule (handwritten, with notes about recent disturbances near the keep)"
+        "Small pouch with 12 cp"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "town_patrol_schedule",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Sergeant Feld asks the party to help search for Scout Elen, the Thornwood ranger commander who joined the town's patrols and went missing on one.",
@@ -509,11 +530,19 @@
       ],
       "monsters": [],
       "lootTable": [
-        "Militia uniform (common clothing)",
         "Shortbow and 10 arrows",
         "Simple iron dagger",
-        "Coiled rope (30 ft)",
-        "Map of local wilds annotated with hunting blinds and secret trails"
+        "Coiled rope (30 ft)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "militia_uniform",
+          "quantity": 1
+        },
+        {
+          "itemKey": "annotated_wilds_map",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Ranger Branik asks the party to help track a strange beast seen near the keep.",
@@ -630,10 +659,21 @@
       ],
       "monsters": [],
       "lootTable": [
-        "Free meal and ale (at Cira's discretion)",
-        "Set of bone dice (left in a booth)",
-        "Silver earring (lost under a table)",
-        "Charm against the evil eye (hanging near the bar)"
+        "Free meal and ale (at Cira's discretion)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "bone_dice_set",
+          "quantity": 1
+        },
+        {
+          "itemKey": "lost_silver_earring",
+          "quantity": 1
+        },
+        {
+          "itemKey": "evil_eye_charm",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "A fearful regular claims to have seen a ghostly figure on the east road.",
@@ -751,10 +791,15 @@
         }
       ],
       "lootTable": [
-        "Torn piece of Scout Elen's blue cloak",
         "Old smuggler's lantern (still functional)",
         "Rusted dagger wedged between stones",
         "Small leather pouch with 8 copper pieces"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "elens_blue_cloak_scrap",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Fresh footprints in the dust clearly show Scout Elen's passage toward the keep.",

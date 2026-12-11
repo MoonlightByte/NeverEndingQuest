@@ -315,6 +315,1023 @@
               ]
             }
           ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B01",
+          "rows": [
+            {
+              "replaces": "Silver pendant (protection charm, 5 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "silver_protection_pendant",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Broken lantern (once belonged to a lost traveler)",
+              "lootItems": [
+                {
+                  "itemKey": "lost_travelers_lantern",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Half-burned map showing part of the forest trail",
+              "lootItems": [
+                {
+                  "itemKey": "half_burned_trail_map",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B02",
+          "rows": [
+            {
+              "replaces": "Silver whistle on a leather cord (used for patrol signals)",
+              "lootItems": [
+                {
+                  "itemKey": "silver_patrol_whistle",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Journal describing increasing forest dangers and the final patrol's plans",
+              "lootItems": [
+                {
+                  "itemKey": "final_patrol_journal",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B08",
+          "rows": [
+            {
+              "replaces": "Torn piece of Scout Elen's cloak caught on thorns",
+              "lootItems": [
+                {
+                  "itemKey": "elens_thorn_cloak_scrap",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Old brass compass pointing toward the keep (10 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "old_brass_compass",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Weathered stone with protective rune (grants advantage on one save against fear)",
+              "lootItems": [
+                {
+                  "itemKey": "protective_rune_stone",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B09",
+          "rows": [
+            {
+              "replaces": "Scout Elen's emergency ration (unopened)",
+              "lootItems": [
+                {
+                  "itemKey": "elens_emergency_ration",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Small silver mirror (cracked, 5 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "cracked_silver_mirror",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B03",
+          "rows": [
+            {
+              "replaces": "Tarnished silver amulet (once used in blessing rituals, 10 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "tarnished_blessing_amulet",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ceremonial dagger with wooden handle (potential focus for ward rituals)",
+              "lootItems": [
+                {
+                  "itemKey": "ceremonial_ward_dagger",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Stone tablet fragment with partial ritual instructions",
+              "lootItems": [
+                {
+                  "itemKey": "ritual_tablet_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Strip of blue cloth torn from Elen's uniform",
+              "lootItems": [
+                {
+                  "itemKey": "elens_uniform_strip",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B04",
+          "rows": [
+            {
+              "replaces": "Ward stone fragment (key component for potential ritual)",
+              "lootItems": [
+                {
+                  "itemKey": "ward_stone_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Pouch containing 5 runestones (focus items for ritual magic)",
+              "lootItems": [
+                {
+                  "itemKey": "ritual_runestone_pouch",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Silver ritual dagger with moonstone pommel (25 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "moonstone_ritual_dagger",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Tattered ritual book with instructions for renewing the wards",
+              "lootItems": [
+                {
+                  "itemKey": "ward_ritual_book",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B05",
+          "rows": [
+            {
+              "replaces": "Potion of Water Breathing (found in a waterlogged satchel; drink it as a Bonus Action to breathe underwater for 24 hours)",
+              "lootItems": [
+                {
+                  "itemKey": "potion_of_water_breathing",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Boots of elvenkind (caught in tree roots beneath the water)",
+              "lootItems": [
+                {
+                  "itemKey": "boots_of_elvenkind",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Small chest with 3d10 gp and a water-damaged map",
+              "lootItems": [
+                {
+                  "itemKey": "water_damaged_map",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Small chest with 3d10 gp"
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B06",
+          "rows": [
+            {
+              "replaces": "Spectral lens (allows viewing invisible creatures, 3 charges)",
+              "lootItems": [
+                {
+                  "itemKey": "spectral_lens",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Silver flute that calms spirits when played (requires Performance check DC 12)",
+              "lootItems": [
+                {
+                  "itemKey": "spirit_calming_flute",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Scout Elen's torn cloak clasp (recognizable to villagers)",
+              "lootItems": [
+                {
+                  "itemKey": "elens_cloak_clasp",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Dust of disappearance (partial, enough for one use; scatter it at the faerie circle with a token of the lost to renew the circle's warding)",
+              "lootItems": [
+                {
+                  "itemKey": "dust_of_disappearance",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B07",
+          "rows": [
+            {
+              "replaces": "Potion of Greater Healing (offered as a gift if Morvath is pleased; drink it as a Bonus Action to regain 4d4 + 4 hit points)",
+              "lootItems": [
+                {
+                  "itemKey": "potion_of_greater_healing",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Scout Elen's journal (containing her observations about the keep and Sir Garran)",
+              "lootItems": [
+                {
+                  "itemKey": "elens_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient key with skull motif (opens the Commander's Quarters in the keep's Fallen Barracks)",
+              "lootItems": [
+                {
+                  "itemKey": "skull_motif_key",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A01",
+          "rows": [
+            {
+              "replaces": "Handwritten map of local trails (contains a clue about a haunted ruin)",
+              "lootItems": [
+                {
+                  "itemKey": "local_trails_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Old bronze key marked with a faded raven sigil",
+              "lootItems": [
+                {
+                  "itemKey": "raven_sigil_bronze_key",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A02",
+          "rows": [
+            {
+              "replaces": "Wooden whistle carved in the shape of a raven",
+              "lootItems": [
+                {
+                  "itemKey": "raven_carved_whistle",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Small tin amulet of protection (nonmagical, but rumored to ward off evil)",
+              "lootItems": [
+                {
+                  "itemKey": "tin_protection_amulet",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A03",
+          "rows": [
+            {
+              "replaces": "Town patrol schedule (handwritten, with notes about recent disturbances near the keep)",
+              "lootItems": [
+                {
+                  "itemKey": "town_patrol_schedule",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A04",
+          "rows": [
+            {
+              "replaces": "Militia uniform (common clothing)",
+              "lootItems": [
+                {
+                  "itemKey": "militia_uniform",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map of local wilds annotated with hunting blinds and secret trails",
+              "lootItems": [
+                {
+                  "itemKey": "annotated_wilds_map",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A05",
+          "rows": [
+            {
+              "replaces": "Set of bone dice (left in a booth)",
+              "lootItems": [
+                {
+                  "itemKey": "bone_dice_set",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Silver earring (lost under a table)",
+              "lootItems": [
+                {
+                  "itemKey": "lost_silver_earring",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Charm against the evil eye (hanging near the bar)",
+              "lootItems": [
+                {
+                  "itemKey": "evil_eye_charm",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A06",
+          "rows": [
+            {
+              "replaces": "Torn piece of Scout Elen's blue cloak",
+              "lootItems": [
+                {
+                  "itemKey": "elens_blue_cloak_scrap",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TBM001",
+          "locationId": "D01",
+          "rows": [
+            {
+              "replaces": "Ancient officer's medallion (grants safe passage past spectral soldiers)",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_officers_medallion",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Weatherproof satchel containing preserved maps of the region before corruption",
+              "lootItems": [
+                {
+                  "itemKey": "preserved_region_maps",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Enchanted compass that points toward the nearest safe path rather than north",
+              "lootItems": [
+                {
+                  "itemKey": "safe_path_compass",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Pilgrim's token showing the keep before its fall (worth 25 gp to collectors)",
+              "lootItems": [
+                {
+                  "itemKey": "pilgrims_token",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TBM001",
+          "locationId": "D02",
+          "rows": [
+            {
+              "replaces": "Boots of water walking (3 charges, regain 1d3 at dawn)",
+              "lootItems": [
+                {
+                  "itemKey": "boots_of_water_walking",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Staff of holding (allows testing ground stability at a distance)",
+              "lootItems": [
+                {
+                  "itemKey": "staff_of_holding",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Preserved journal describing safe paths through the mire (now partly outdated)",
+              "lootItems": [
+                {
+                  "itemKey": "mire_paths_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of swamp luminescence (creates light that reveals hidden dangers for 1 hour)",
+              "lootItems": [
+                {
+                  "itemKey": "swamp_luminescence_vial",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Amber amulet that dampens the echoing voices (advantage on concentration saves)",
+              "lootItems": [
+                {
+                  "itemKey": "amber_echo_amulet",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TBM001",
+          "locationId": "D03",
+          "rows": [
+            {
+              "replaces": "Spyglass of true seeing (reveals illusions within its field of view, 3 charges)",
+              "lootItems": [
+                {
+                  "itemKey": "spyglass_of_true_seeing",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Tower commander's journal documenting the spread of the shadow influence",
+              "lootItems": [
+                {
+                  "itemKey": "tower_commanders_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map case containing detailed charts of the standing stones' astronomical alignments",
+              "lootItems": [
+                {
+                  "itemKey": "standing_stones_charts",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Enchanted raven figurine that can be animated once to deliver a message anywhere",
+              "lootItems": [
+                {
+                  "itemKey": "enchanted_raven_figurine",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Chest containing 4d10 gp, 2d6 gemstones, and a writ of ownership for the tower",
+              "lootItems": [
+                {
+                  "itemKey": "watchtower_writ",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Chest containing 4d10 gp and 2d6 gemstones"
+            }
+          ]
+        },
+        {
+          "areaId": "TBM001",
+          "locationId": "D04",
+          "rows": [
+            {
+              "replaces": "Black Banner research journal detailing shadow magic experiments",
+              "lootItems": [
+                {
+                  "itemKey": "black_banner_research_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Medallion of shadow resistance (advantage on saves against necrotic damage)",
+              "lootItems": [
+                {
+                  "itemKey": "medallion_of_shadow_resistance",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map showing locations of other Black Banner operations in the region",
+              "lootItems": [
+                {
+                  "itemKey": "black_banner_operations_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of distilled shadow essence (drink it as a Bonus Action to gain Darkvision out to 60 feet and Advantage on Dexterity (Stealth) checks made in dim light or darkness, both for 1 hour)",
+              "lootItems": [
+                {
+                  "itemKey": "distilled_shadow_essence",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TBM001",
+          "locationId": "D05",
+          "rows": [
+            {
+              "replaces": "Ritual dagger made from stone matching the monoliths (advantage on rituals performed within the circle)",
+              "lootItems": [
+                {
+                  "itemKey": "monolith_stone_dagger",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient manual describing proper ceremonial use of the standing stones",
+              "lootItems": [
+                {
+                  "itemKey": "standing_stones_manual",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of liquid starlight (temporarily counteracts shadow corruption)",
+              "lootItems": [
+                {
+                  "itemKey": "liquid_starlight_vial",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Set of runestones used for divination regarding shadow magic",
+              "lootItems": [
+                {
+                  "itemKey": "divination_runestones",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Stone amulet that pulses when near sources of strong magical energy",
+              "lootItems": [
+                {
+                  "itemKey": "pulsing_stone_amulet",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TBM001",
+          "locationId": "D06",
+          "rows": [
+            {
+              "replaces": "Ancient binding staff (can temporarily immobilize shadow creatures)",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_binding_staff",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Scroll describing the original containment ritual used on the Entity",
+              "lootItems": [
+                {
+                  "itemKey": "containment_ritual_scroll",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of purified earth from the innermost chamber (negates shadow corruption in a small area)",
+              "lootItems": [
+                {
+                  "itemKey": "purified_earth_vial",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Amulet of the Barrow Guardians (grants their non-interference if worn)",
+              "lootItems": [
+                {
+                  "itemKey": "amulet_of_the_barrow_guardians",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ritual components specifically designed for shadow containment",
+              "lootItems": [
+                {
+                  "itemKey": "shadow_containment_components",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E01",
+          "rows": [
+            {
+              "replaces": "Jailer's key ring (opens cell doors in The Gaol)",
+              "lootItems": [
+                {
+                  "itemKey": "jailers_key_ring",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Moldering prisoner ledger with names of those who disappeared",
+              "lootItems": [
+                {
+                  "itemKey": "prisoner_ledger",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E02",
+          "rows": [
+            {
+              "replaces": "Prisoner's journal detailing the keep's fall from a different perspective",
+              "lootItems": [
+                {
+                  "itemKey": "gaol_prisoners_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Echo crystal (can replay sounds it has absorbed when activated)",
+              "lootItems": [
+                {
+                  "itemKey": "echo_crystal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Scout Elen's identification tag torn from her cloak",
+              "lootItems": [
+                {
+                  "itemKey": "elens_identification_tag",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E03",
+          "rows": [
+            {
+              "replaces": "Enchanted manacles (when used on undead, prevent them from using special abilities)",
+              "lootItems": [
+                {
+                  "itemKey": "enchanted_manacles",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Torturer's journal detailing interrogation of rebels who opposed Sir Garran's use of the relic",
+              "lootItems": [
+                {
+                  "itemKey": "torturers_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of ghostfire (can be thrown as a bomb, dealing 3d6 fire damage to incorporeal undead)",
+              "lootItems": [
+                {
+                  "itemKey": "vial_of_ghostfire",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Bloodstained silver key (opens a secret compartment containing evidence)",
+              "lootItems": [
+                {
+                  "itemKey": "bloodstained_silver_key",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ornate dagger owned by Sir Garran (used in shadow magic rituals)",
+              "lootItems": [
+                {
+                  "itemKey": "garrans_ornate_dagger",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E04",
+          "rows": [
+            {
+              "replaces": "Potion of Heroism (hidden in a hollow shrine base; drink it as a Bonus Action to gain 10 temporary hit points and the effect of the Bless spell, both for 1 hour, no Concentration required)",
+              "lootItems": [
+                {
+                  "itemKey": "potion_of_heroism",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Duty roster with notes about the 'special prisoner' (the shadow relic) in the lowest chamber",
+              "lootItems": [
+                {
+                  "itemKey": "special_prisoner_roster",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ring of keys (opens various storage lockers in this room)",
+              "lootItems": [
+                {
+                  "itemKey": "storage_locker_keys",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Antique silver flask of potent spirits (heals 2d4+2 HP and grants advantage on fear saves for 1 hour)",
+              "lootItems": [
+                {
+                  "itemKey": "antique_silver_flask",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E05",
+          "rows": [
+            {
+              "replaces": "Alchemist's supplies (complete kit in good condition)",
+              "lootItems": [
+                {
+                  "itemKey": "alchemists_supplies",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Potion of Necrotic Resistance (cloudy purple liquid in a lead vial; drink it as a Bonus Action to have Resistance to Necrotic damage for 1 hour)",
+              "lootItems": [
+                {
+                  "itemKey": "potion_of_necrotic_resistance",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Journal detailing shadow magic experiments conducted in the dungeons",
+              "lootItems": [
+                {
+                  "itemKey": "dungeon_experiments_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Masterwork thieves' tools (+1 to lockpicking attempts)",
+              "lootItems": [
+                {
+                  "itemKey": "masterwork_thieves_tools",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E06",
+          "rows": [
+            {
+              "replaces": "Staff of Speaking with Dead (3 charges, regains 1d3 at midnight)",
+              "lootItems": [
+                {
+                  "itemKey": "staff_of_speaking_with_dead",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient funerary mask (advantage on saves against fear while worn)",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_funerary_mask",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Spell Scroll of Gentle Repose (level 2; only a reader who has the spell on their spell list can use it; read it to cast the spell: a corpse you touch is protected from decay and can't become Undead for 10 days; a reader who can't yet cast level 2 spells first makes a DC 12 spellcasting ability check, and on a failure the spell is lost; the scroll crumbles to dust once cast)",
+              "lootItems": [
+                {
+                  "itemKey": "spell_scroll_of_gentle_repose",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of blessed silver dust (single use: as an action, scatter it over a 10-foot cube within 5 feet of you; each Undead, and each creature of living shadow such as a Shadow Mastiff or Shadow Hound, in it makes a DC 13 Dexterity saving throw, taking 2d6 Radiant damage on a failed save or half as much on a success)",
+              "lootItems": [
+                {
+                  "itemKey": "blessed_silver_dust",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Cryptic map showing the Relic Chamber's vulnerabilities and features",
+              "lootItems": [
+                {
+                  "itemKey": "relic_chamber_map",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E07",
+          "rows": [
+            {
+              "replaces": "Shadow essence (can be used to craft shadow-resistant items)",
+              "lootItems": [
+                {
+                  "itemKey": "shadow_essence",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient scrolls describing the relic's creation and purpose",
+              "lootItems": [
+                {
+                  "itemKey": "relic_creation_scrolls",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Amulet of protection against shadow magic",
+              "lootItems": [
+                {
+                  "itemKey": "amulet_against_shadow_magic",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Chest containing 5d20 gp, 3d6 gemstones, and a deed to the keep",
+              "lootItems": [
+                {
+                  "itemKey": "deed_to_shadowfall_keep",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Chest containing 5d20 gp and 3d6 gemstones"
+            }
+          ]
         }
       ]
     }

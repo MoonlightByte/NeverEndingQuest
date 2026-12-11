@@ -254,11 +254,22 @@
         "The side quest 'The Keeper's Warning' centers on persuading a mysterious hermit near the forest edge holding secrets of the keep's curse."
       ],
       "lootTable": [
-        "Silver pendant (protection charm, 5 gp value)",
-        "Broken lantern (once belonged to a lost traveler)",
         "Small leather pouch with 3d6 sp scattered among the offerings",
-        "Half-burned map showing part of the forest trail",
         "Small silver coin found beneath cairn near trail fork"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "silver_protection_pendant",
+          "quantity": 1
+        },
+        {
+          "itemKey": "lost_travelers_lantern",
+          "quantity": 1
+        },
+        {
+          "itemKey": "half_burned_trail_map",
+          "quantity": 1
+        }
       ],
       "dangerLevel": "Medium",
       "connectivity": [
@@ -412,9 +423,17 @@
       "lootTable": [
         "Ranger's pack with basic supplies (rations, tinderbox, rope)",
         "Hunting bow with 1d6+4 arrows",
-        "Silver whistle on a leather cord (used for patrol signals)",
-        "Journal describing increasing forest dangers and the final patrol's plans",
         "Small locked chest (DC 12) containing potion of healing, 15 gp, and a faded parchment map showing a secret trail to the keep with an X marking a hidden entrance and the word 'Dusk' scrawled in the margin"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "silver_patrol_whistle",
+          "quantity": 1
+        },
+        {
+          "itemKey": "final_patrol_journal",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The ranger's journal mentions a 'shadow knight' seen near the keep, matching descriptions of Sir Garran Vael.",
@@ -536,9 +555,20 @@
         }
       ],
       "lootTable": [
-        "Torn piece of Scout Elen's cloak caught on thorns",
-        "Old brass compass pointing toward the keep (10 gp value)",
-        "Weathered stone with protective rune (grants advantage on one save against fear)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "elens_thorn_cloak_scrap",
+          "quantity": 1
+        },
+        {
+          "itemKey": "old_brass_compass",
+          "quantity": 1
+        },
+        {
+          "itemKey": "protective_rune_stone",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Fresh bootprints in the soft earth confirm Scout Elen passed this way recently.",
@@ -617,9 +647,17 @@
       "npcs": [],
       "monsters": [],
       "lootTable": [
-        "Dropped torch (still warm, 1 hour of light remaining)",
-        "Scout Elen's emergency ration (unopened)",
-        "Small silver mirror (cracked, 5 gp value)"
+        "Dropped torch (still warm, 1 hour of light remaining)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "elens_emergency_ration",
+          "quantity": 1
+        },
+        {
+          "itemKey": "cracked_silver_mirror",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The entrance shows signs of recent use--Scout Elen has entered the keep through this secret way.",
@@ -739,12 +777,26 @@
         }
       ],
       "lootTable": [
-        "Tarnished silver amulet (once used in blessing rituals, 10 gp value)",
-        "Ceremonial dagger with wooden handle (potential focus for ward rituals)",
         "Potion of Healing (a pouch of fragrant dried herbs made into a healing poultice; restores 2d4 + 2 hit points)",
-        "Stone tablet fragment with partial ritual instructions",
-        "Ration wrapper",
-        "Strip of blue cloth torn from Elen's uniform"
+        "Ration wrapper"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "tarnished_blessing_amulet",
+          "quantity": 1
+        },
+        {
+          "itemKey": "ceremonial_ward_dagger",
+          "quantity": 1
+        },
+        {
+          "itemKey": "ritual_tablet_fragment",
+          "quantity": 1
+        },
+        {
+          "itemKey": "elens_uniform_strip",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The spirit tries to convey information about 'the binding failing' and 'shadows escaping their chains'.",
@@ -833,11 +885,25 @@
         }
       ],
       "lootTable": [
-        "Ward stone fragment (key component for potential ritual)",
-        "Spell Scroll of Protection from Evil and Good (level 1; only a reader who has the spell on their spell list can use it; read it to cast the spell without Material components; the scroll crumbles to dust once cast)",
-        "Pouch containing 5 runestones (focus items for ritual magic)",
-        "Silver ritual dagger with moonstone pommel (25 gp value)",
-        "Tattered ritual book with instructions for renewing the wards"
+        "Spell Scroll of Protection from Evil and Good (level 1; only a reader who has the spell on their spell list can use it; read it to cast the spell without Material components; the scroll crumbles to dust once cast)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "ward_stone_fragment",
+          "quantity": 1
+        },
+        {
+          "itemKey": "ritual_runestone_pouch",
+          "quantity": 1
+        },
+        {
+          "itemKey": "moonstone_ritual_dagger",
+          "quantity": 1
+        },
+        {
+          "itemKey": "ward_ritual_book",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The ritual book contains instructions for temporarily strengthening the wards, which could weaken the keep's influence.",
@@ -945,10 +1011,22 @@
         }
       ],
       "lootTable": [
-        "Potion of Water Breathing (found in a waterlogged satchel; drink it as a Bonus Action to breathe underwater for 24 hours)",
-        "Boots of elvenkind (caught in tree roots beneath the water)",
-        "Small chest with 3d10 gp and a water-damaged map",
+        "Small chest with 3d10 gp",
         "Well-preserved longsword with silver inlay (from a previous victim)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "potion_of_water_breathing",
+          "quantity": 1
+        },
+        {
+          "itemKey": "boots_of_elvenkind",
+          "quantity": 1
+        },
+        {
+          "itemKey": "water_damaged_map",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Tracks suggest Scout Elen attempted to cross the marsh but turned back toward the spectral clearing.",
@@ -1057,10 +1135,24 @@
         "Footprints and disturbed foliage lead north toward the Keeper's Cottage, suggesting the next phase of the quest."
       ],
       "lootTable": [
-        "Spectral lens (allows viewing invisible creatures, 3 charges)",
-        "Silver flute that calms spirits when played (requires Performance check DC 12)",
-        "Scout Elen's torn cloak clasp (recognizable to villagers)",
-        "Dust of disappearance (partial, enough for one use; scatter it at the faerie circle with a token of the lost to renew the circle's warding)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "spectral_lens",
+          "quantity": 1
+        },
+        {
+          "itemKey": "spirit_calming_flute",
+          "quantity": 1
+        },
+        {
+          "itemKey": "elens_cloak_clasp",
+          "quantity": 1
+        },
+        {
+          "itemKey": "dust_of_disappearance",
+          "quantity": 1
+        }
       ],
       "dmInstructions": "This clearing serves as an information hub where players can learn crucial details about the keep and Scout Elen's mission. The Echo appears when players mention Elen or the keep, repeating phrases she spoke when passing through. The mournful ghost offers cryptic guidance after players offer healing. It is the wandering shade Old Tommen warns of (SQ001): once the party has eased it with healing or kind words and heard it out, it drifts toward the village no more. The faerie circle can be investigated to discover arcane runes and remnants of a partial ritual. Players may perform the ancient warding ritual by scattering dust of disappearance and placing Elen's clasp as a token, renewing protective magic and weakening the spectral curse. Afterward, footprints leading north provide a clear path toward the Keeper's Cottage.",
       "doors": [],
@@ -1178,11 +1270,22 @@
         }
       ],
       "lootTable": [
-        "Potion of Greater Healing (offered as a gift if Morvath is pleased; drink it as a Bonus Action to regain 4d4 + 4 hit points)",
         "Wand of secrets (hidden on a shelf amongst curious trinkets)",
-        "Scout Elen's journal (containing her observations about the keep and Sir Garran)",
-        "Ancient key with skull motif (opens the Commander's Quarters in the keep's Fallen Barracks)",
         "Potion of Healing (a potent herbal concoction brewed by Morvath; restores 2d4 + 2 hit points)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "potion_of_greater_healing",
+          "quantity": 1
+        },
+        {
+          "itemKey": "elens_journal",
+          "quantity": 1
+        },
+        {
+          "itemKey": "skull_motif_key",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Morvath reveals he guided Scout Elen toward the keep after she helped him gather rare herbs, and he fears for her safety.",
