@@ -13665,6 +13665,20 @@ def _casting_resource_refusal(actions, last_attempt):
     return None
 
 
+def _origin_loot_incomplete(party, wait):
+    """#2394 C: True only when the current location authors lootItems that did
+    not all resolve (item_catalog.loot_resolution). An unreadable area or a
+    place with no lootItems is not this case. Stops propagate."""
+    from core.managers.current_location import current_location_data
+    from core.nql import item_catalog
+
+    location = current_location_data(party, consumer="acquire_retry", wait=wait)
+    if not isinstance(location, dict) or not location.get("lootItems"):
+        return False
+    module = party.get("module") if isinstance(party, dict) else None
+    return not item_catalog.loot_resolution(location, module, wait=wait)[1]
+
+
 def _acquire_catalog_refusal(actions, party, wait):
     """#878: the engine's reason a draft's acquireItem would be refused before
     any sheet or purse is read (an unknown catalog name, a quantity that is not
@@ -14255,17 +14269,32 @@ def _review_dm_candidate_body(
                     transition_check_passed = False
                     rejected_candidate = ai_response_content
                     acquire_text, acquire_listing = acquire_refusal
-                    if acquire_listing is not None:
+                    if _origin_loot_incomplete(party, area_wait):
+                        # #2394 C: the origin's typed loot did not all resolve;
+                        # a confirmed row within its remaining, or defer the take.
+                        retry_correction = (
+                            "The previous structured response was rejected before "
+                            "anything was shown: " + acquire_text + ". The origin's "
+                            "loot listing could not be fully resolved. Use a confirmed "
+                            "row for the same item within its remaining quantity, or "
+                            "defer that take. Return the complete corrected JSON."
+                        )
+                    elif acquire_listing is not None:
                         # P3a: a catalogId take is corrected against its listing.
                         from core.managers.item_acquisition import precheck_refusal
                         retry_correction = precheck_refusal(acquire_text, acquire_listing)
                     else:
+                        # #2394 B: a catalog row, a corrected standard name, or a
+                        # sheet update for a unique found item; never a substitute.
                         retry_correction = (
                             "The previous structured response was rejected before "
-                            "anything was shown: " + acquire_text + ". Keep the "
-                            "outcome your narration describes and correct only that "
-                            "action's itemName, kind or quantity. Return the complete "
-                            "corrected JSON."
+                            "anything was shown: " + acquire_text + ". Use the "
+                            "origin's resolved lootItems catalogId if its row covers "
+                            "this take. For standard gear without a typed row, correct "
+                            "the itemName. For a grounded unique story item with no "
+                            "governing row, record it with updateCharacterInfo for its "
+                            "recipient. Do not substitute a different item or invent a "
+                            "catalogId. Return the complete corrected JSON."
                         )
                     info(
                         "VALIDATION: acquireItem refused by the catalog before "

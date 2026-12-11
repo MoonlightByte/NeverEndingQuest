@@ -594,8 +594,9 @@ def build_companion_memory_message(
 
 def _loot_for_view(location, party_tracker_data):
     """P3a: the location's lootItems as the DM sees them, with the remaining
-    count; read with the turn's (or the welcome's) control-scope wait."""
-    from core.managers.item_acquisition import loot_view
+    count, and whether they all resolved (#2394); read with the turn's (or the
+    welcome's) control-scope wait."""
+    from core.managers.item_acquisition import loot_view_status
     from utils.capture.live_provider_call import (
         _interruptible_wait, get_active_welcome_scope, get_live_provider_scope,
     )
@@ -605,7 +606,7 @@ def _loot_for_view(location, party_tracker_data):
                             "Reading the module's items...")
 
     party = party_tracker_data if isinstance(party_tracker_data, dict) else {}
-    return loot_view(location, party.get("module"), party, wait=wait)
+    return loot_view_status(location, party.get("module"), party, wait=wait)
 
 
 def update_conversation_history(
@@ -914,11 +915,12 @@ def update_conversation_history(
     # The current location, from #448's one reader; sanitized, as this history always read it; lootItems resolved from the raw record
     current_location = None
     loot = None
+    loot_complete = True
     if current_area_id and current_location_id:
         current_location = current_location_data(party_tracker_data, consumer="update_conversation_history")
         if current_location is not None:
             if current_location.get("lootItems"):
-                loot = _loot_for_view(current_location, party_tracker_data)
+                loot, loot_complete = _loot_for_view(current_location, party_tracker_data)
             current_location = sanitize_dict(current_location)
 
     # Insert the most recent location information
@@ -929,6 +931,9 @@ def update_conversation_history(
                                      if k not in ('adventureSummary', 'connectivity', 'areaConnectivity', 'areaConnectivityId', 'lootItems')}
         if loot is not None:
             location_for_conversation["lootItems"] = loot
+            if not loot_complete:
+                # #2394 C: the authored lootItems did not all resolve.
+                location_for_conversation["lootItemsIncomplete"] = True
         # The engine's record of what became of each group here replaces the
         # per-fight encounter entries (the adventure summary keeps the story).
         # Absent only while the engine or its document is unavailable.

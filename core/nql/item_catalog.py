@@ -316,21 +316,28 @@ def resolve_loot(location: Any, module: Any, *, wait=None) -> List[Dict[str, Any
     order. An unknown itemKey, a quantity that is not a whole number of at
     least 1, or a repeated itemKey (the whole list) is dropped with one
     warning; any other failure gives [] with one warning. Stops propagate."""
+    return loot_resolution(location, module, wait=wait)[0]
+
+
+def loot_resolution(location: Any, module: Any, *, wait=None) -> Tuple[List[Dict[str, Any]], bool]:
+    """#2394: (resolve_loot's listing, complete). ``complete`` is False when the
+    location authors lootItems and any of them is dropped as resolve_loot
+    describes; a location with no lootItems is complete. Stops propagate."""
     stops = _stops()
     location_id = location.get("locationId") if isinstance(location, dict) else None
     try:
         raw = location.get("lootItems") if isinstance(location, dict) else None
         if not raw:
-            return []
+            return [], True
         if not isinstance(raw, list):
             _loot_warn((location_id, "not a list"), f"location {location_id}: lootItems is not a list")
-            return []
+            return [], False
         keys = [i.get("itemKey") if isinstance(i, dict) else None for i in raw]
         named = [k for k in keys if isinstance(k, str)]  # a keyless entry is dropped alone below
         if len(set(named)) != len(named):
             _loot_warn((location_id, "duplicate"), f"location {location_id}: lootItems repeats an itemKey; "
                                                    "the list is not used")
-            return []
+            return [], False
         folder = str(module or "").replace(" ", "_")
         pack = _module_pack(wait=wait)
         known = pack["by_module"].get(folder, {})
@@ -348,12 +355,12 @@ def resolve_loot(location: Any, module: Any, *, wait=None) -> List[Dict[str, Any
                 continue
             listing.append({"catalogId": known[key], "name": pack["entries"][known[key]]["name"],
                             "authored": quantity})
-        return listing
+        return listing, len(listing) == len(raw)
     except stops:
         raise
     except Exception as error:  # noqa: BLE001 - loot never stops a turn
         _loot_warn((location_id, "error"), f"location {location_id}: lootItems could not be resolved ({error})")
-        return []
+        return [], False
 
 
 # #552: ammunition row names this game wrote before rows used the SRD catalog
