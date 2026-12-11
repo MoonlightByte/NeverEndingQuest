@@ -746,6 +746,10 @@ def _apply_welcome(lifecycle):
             # #2072: the host's play-allowance refusal answers a resend the
             # same way; its welcome line shows at once, with no second request.
             and lifecycle.refusal_category not in GATEWAY_PLAY_CODES
+            # #1981 S3 (owner, F-c1): a provider that stopped responding was
+            # already asked again on the ladder; a second welcome would only
+            # make the player wait a second ladder before the notice.
+            and lifecycle.refusal_class != "no_answer"
             and current.get("status") == "kickoff_failed"
             and try_consume_forced_recovery(
                 current.get("startup_attempt_id", "")
@@ -2043,6 +2047,8 @@ def _spawn_welcome_worker(conversation_history, note_message,
 
 # A refused opening call's welcome line, kept for after its one retry (#442).
 _kickoff_refusal_line = None
+# #1981 S3: its connection class; no_answer gets no forced retry (F-c1).
+_kickoff_refusal_class = None
 # #1228: a leg of this kickoff run applied a welcome beat before a follow-up failed.
 _kickoff_beat_kept = False
 
@@ -2055,7 +2061,7 @@ def _run_startup_kickoff_once(
     startup_state,
     precomputed_response=None, *, main_rulebook=None,
 ):
-    global _kickoff_refusal_line, _kickoff_beat_kept
+    global _kickoff_refusal_line, _kickoff_refusal_class, _kickoff_beat_kept
     from core.combat.invocation import InvocationSupersededError
     from utils.capture.live_provider_call import (
         LiveProviderCompletedError, LiveProviderSuperseded, clear_reply_accepted,
@@ -2129,6 +2135,7 @@ def _run_startup_kickoff_once(
             elif reviewed.get("connection_class"):
                 # #1981: told once, by the kickoff's caller (#442).
                 _kickoff_refusal_line = provider_refusal_line(reviewed, "welcome")
+                _kickoff_refusal_class = reviewed.get("connection_class")
             raise RuntimeError(reviewed["player_message"])
         initial_ai_response = reviewed["candidate"]
 
@@ -2247,6 +2254,7 @@ def _run_startup_kickoff_once(
             _kickoff_refusal_line = provider_refusal_line(
                 refusal, "followup" if _kickoff_beat_kept else "welcome"
             )
+            _kickoff_refusal_class = refusal["connection_class"]
         fail_result = mark_kickoff_failed(startup_attempt_id, lease_owner, str(exc))
         emit_startup_marker(
             "startup_kickoff_failed",
@@ -2268,8 +2276,9 @@ def run_startup_kickoff_with_recovery(
     precomputed_response=None, *, main_rulebook=None,
 ):
     """Run startup kickoff with exactly-once lease and one fallback recovery attempt."""
-    global _kickoff_refusal_line, _kickoff_beat_kept
+    global _kickoff_refusal_line, _kickoff_refusal_class, _kickoff_beat_kept
     _kickoff_refusal_line = None
+    _kickoff_refusal_class = None
     _kickoff_beat_kept = False
     startup_state = load_startup_state()
     result = _run_startup_kickoff_once(
@@ -2297,6 +2306,10 @@ def run_startup_kickoff_with_recovery(
     # Circuit breaker: allow one forced recovery per startup attempt.
     if current.get("status") != "kickoff_failed":
         return {"status": "pending", "reason": result}
+    if _kickoff_refusal_class == "no_answer":
+        # #1981 S3 (owner, F-c1): the ladder already asked again; no second
+        # kickoff, the notice now.
+        return {"status": "failed", "reason": result, "player_message": _kickoff_refusal_line}
 
     consumed = try_consume_forced_recovery(current.get("startup_attempt_id", ""))
     if consumed.get("status") != "consumed":
