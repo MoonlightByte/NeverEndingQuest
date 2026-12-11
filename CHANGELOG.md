@@ -8,9 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - If a fight's encounter file is missing or corrupt when combat comes back for the next action, the fight is kept and pauses safely instead of stopping the game (#2402).
+- Headless play still sends the prompt when the party tracker has a field of the wrong type; its state snapshot is marked incomplete (#2404).
 - Score answered listed attacks from the chosen row, target, and roll mode (#2387).
+- Score an answered attack from its row when the model asks for one d20 while a condition gives advantage or disadvantage (#2400).
 - Refreshed artwork for eight Thornwood Watch and Keep of Doom portraits and creatures; their old animations are removed until new ones are made.
 - Refreshed artwork for ten more Thornwood Watch and Keep of Doom portraits and creatures, including first portraits for Scout Neris and Off-Duty Militiaman Garrick and a portrait of his own for the final boss of Keep of Doom; their old animations are removed until new ones are made.
+- Refreshed artwork for Scout Elen and twelve Thornwood Watch portraits and creatures, including Thorn-Touched Dryad Sylara's first portrait the game can find; their old animations are removed until new ones are made, and an unused folder of old monster animations is gone.
 
 ## [1.2.22] - 2026-12-10
 

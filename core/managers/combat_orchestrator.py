@@ -2764,6 +2764,11 @@ def _attack_binding_at_ask(encounter, characters, pending, batch, actor_id, requ
     swing["ability"] = entry["name"]
     record = open_player_weapon_attack(encounter, characters, candidate, entry, _fresh_rolls(encounter))
     terms = _roll_die_terms(_typed_roll(request))
+    if terms == [(1, 20)] and "attackMode" not in intent and record["mode"] in ("advantage", "disadvantage"):
+        # #2400: the DM's typed 1d20 against the typed conditions' mode is a
+        # ruling of the other side; the two cancel, so the d20 asked is scored.
+        record["mode"] = "normal"
+        record["modeSources"] = record["modeSources"] + ["DM ruling"]
     if terms != [player_weapon_attack_dice(record, entry)]:
         if "attackMode" not in intent:
             # The ordinary answered-roll path keeps the dice asked without a mode pin.
