@@ -858,6 +858,8 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
     try:
         batch = _capture_typed_loot(indexed, declarations, replaced)
         if batch is not None:
+            batch = _without_core_rules_items(area_id, batch)
+        if batch is not None:
             captured.append(batch)
     except Exception as exc:
         _reject_typed_loot(area_id, exc, "typed_loot_capture_failed")
@@ -923,6 +925,31 @@ def _capture_typed_loot(indexed, declarations, replaced):
         packets.append({"row": dict(row), "locationIndex": index,
                         "fallback": location["lootTable"][slot], "authoredText": _location_text(location)})
     return {"kind": "typedLoot", "definitions": [dict(row) for row in definitions], "placements": packets}
+
+
+def _without_core_rules_items(area_id, batch):
+    """#2394: a typed find whose name is a core-rules catalog item's name is not made a
+    module item. The catalog's own name comparison decides (acquisition.find_entry: the
+    typed name field, exact, then one case-insensitive match); no other words are read.
+    Its definition and placement are left out, so its lootTable entry stays as prose,
+    with one advisory per item. The rest of the batch is kept."""
+    from core.nql.acquisition import find_entry
+
+    core = {}
+    for row in batch["definitions"]:
+        catalog_entry, _ = find_entry(row.get("name"))
+        if catalog_entry is not None:
+            core[row["itemKey"]] = catalog_entry.get("id")
+    if not core:
+        return batch
+    for key in sorted(core):
+        _declaration_warning(area_id, "typed loot core_rules_item: %s is %s, kept in lootTable" % (key, core[key]),
+                             dropped=False)
+    definitions = [row for row in batch["definitions"] if row["itemKey"] not in core]
+    placements = [packet for packet in batch["placements"] if packet["row"]["itemKey"] not in core]
+    if not definitions and not placements:
+        return None
+    return dict(batch, definitions=definitions, placements=placements)
 
 
 def _contains_whitespace_delimited_text(original, final):

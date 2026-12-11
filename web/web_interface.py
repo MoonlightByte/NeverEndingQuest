@@ -5611,6 +5611,13 @@ TTS_INPUT_LIMIT = 4096
 # #325 H2: the most pieces one request reads (8 x 4096 = 32,768 characters at most, about
 # 33 minutes of audio held in memory); a longer text is refused before any speech call.
 TTS_MAX_PIECES = 8
+# #325-P: a narration over TTS_SHORT_FIRST_FROM characters starts with a piece of at
+# most TTS_FIRST_PIECE_LIMIT, so its first sound comes after one short speech call.
+TTS_SHORT_FIRST_FROM = 2000
+TTS_FIRST_PIECE_LIMIT = 1000
+# #325-P1: seconds one piece's speech fetch may take in all: the connect, all the bytes
+# and the one counted reissue. Past it the reply is speech_unavailable, not permanent.
+TTS_FETCH_DEADLINE = 30.0
 _SENTENCE_ENDS = ".!?"
 # Layer III bitrates (kbit/s) by bitrate index, and sample rates (Hz) by rate index.
 _MP3_BITRATES = {1: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
@@ -5618,21 +5625,23 @@ _MP3_BITRATES = {1: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256
 _MP3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
 
 
-def _split_speech_text(text, limit=TTS_INPUT_LIMIT):
+def _split_speech_text(text, limit=TTS_INPUT_LIMIT, first_limit=None):
     """#325: ``text`` in order, in pieces of at most ``limit`` characters whose join is
     ``text``. A piece ends after the last sentence end in its window (., ! or ? before
     whitespace, or a line break, with the whitespace after it), else after its last
     whitespace, else at ``limit``. A whitespace-only piece cannot be spoken: it joins the
-    piece before when that fits, else it is dropped (it is silent)."""
-    if len(text) <= limit:
+    piece before when that fits, else it is dropped (it is silent). #325-P:
+    ``first_limit``, when given, bounds the first spoken piece in place of ``limit``."""
+    size = first_limit or limit
+    if len(text) <= size:
         return [text]
     pieces = []
     rest = text
     while rest:
-        if len(rest) <= limit:
+        if len(rest) <= size:
             cut = len(rest)
         else:
-            window = rest[:limit]
+            window = rest[:size]
             cut = 0
             for index in range(len(window) - 1, -1, -1):
                 char = window[index]
@@ -5649,17 +5658,64 @@ def _split_speech_text(text, limit=TTS_INPUT_LIMIT):
                         cut = index + 1
                         break
             if not cut:
-                cut = limit
+                cut = size
         piece, rest = rest[:cut], rest[cut:]
         if piece.strip():
             pieces.append(piece)
         elif pieces and len(pieces[-1]) + len(piece) <= limit:
             pieces[-1] += piece
+        if pieces:
+            size = limit
+    return pieces
+
+
+def _speech_plan(text):
+    """#325-P: the pieces a client fetches one at a time, in order, each one ordinary
+    /api/tts request on its one-piece path. Over TTS_SHORT_FIRST_FROM characters the
+    first is at most TTS_FIRST_PIECE_LIMIT, so the first sound comes after one short
+    call, even when that costs one more speech request than one /api/tts call with the
+    whole text (the owner's choice); where it would make more than TTS_MAX_PIECES
+    pieces, the plain split is kept. Silent (whitespace-only) pieces are left out. None
+    when /api/tts would refuse the whole text for TTS_MAX_PIECES (#325 H2)."""
+    if len(text) > TTS_MAX_PIECES * TTS_INPUT_LIMIT:
+        return None
+    pieces = [piece for piece in _split_speech_text(text) if piece.strip()]
+    if len(pieces) > TTS_MAX_PIECES:
+        return None
+    if len(text) > TTS_SHORT_FIRST_FROM:
+        short_first = [piece for piece in _split_speech_text(text, TTS_INPUT_LIMIT, TTS_FIRST_PIECE_LIMIT) if piece.strip()]
+        if len(short_first) <= TTS_MAX_PIECES:
+            pieces = short_first
     return pieces
 
 
 class _UnreadSpeech(Exception):
     """#325 H1: a speech clip the join does not read; the whole clip is refused."""
+
+
+class _SpeechDeadline(Exception):
+    """#325-P1: a piece's speech fetch that did not end within TTS_FETCH_DEADLINE."""
+
+
+def _read_speech_by(response, deadline):
+    """#325-P1: the bytes of a streamed speech response, read whole by ``deadline``
+    (time.monotonic()). A break in the body, or the deadline passing while it comes, raises
+    the SDK's own error for it, as when the SDK reads the body itself, so the counted
+    reissue and the spend count treat it as before."""
+    import httpx
+    import openai
+
+    parts = []
+    try:
+        for chunk in response.iter_bytes():
+            parts.append(chunk)
+            if time.monotonic() > deadline:
+                raise openai.APITimeoutError(request=response.http_request)
+    except httpx.TimeoutException as exc:
+        raise openai.APITimeoutError(request=response.http_request) from exc
+    except httpx.RequestError as exc:
+        raise openai.APIConnectionError(request=response.http_request) from exc
+    return b"".join(parts)
 
 
 def _mp3_frame_size(header):
@@ -5684,7 +5740,9 @@ def _mp3_without_lead(data, drop_tag):
     binary headers only: an ID3v2 tag at the start (``drop_tag``) and a first Layer III
     frame that is a Xing/Info header (it describes this clip alone) are left out. #325 H1:
     None unless the bytes after the tag are whole Layer III frames to the last byte, so an
-    empty clip, other audio, a trailing tag or a clip cut short is never joined."""
+    empty clip, other audio, a trailing tag or a clip cut short is never joined. #325 N5:
+    a 128-byte ID3v1 tag that starts where the frames end is left out too. #325 N6: None
+    for a clip whose only frame is a Xing/Info header (no audio frame at all)."""
     start = 0
     if len(data) >= 10 and data[:3] == b"ID3" and all(byte < 0x80 for byte in data[6:10]):
         size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
@@ -5694,9 +5752,13 @@ def _mp3_without_lead(data, drop_tag):
     kept = b"" if drop_tag else data[:start]
     frame = _mp3_frame_size(data[start:start + 4])
     at = start
-    while at < len(data):
+    end = len(data)
+    while at < end:
+        if at == end - 128 and data[at:at + 3] == b"TAG":
+            end = at  # #325 N5: an ID3v1 tag after the last frame describes this clip alone
+            break
         size = _mp3_frame_size(data[at:at + 4])
-        if size is None or at + size > len(data):
+        if size is None or at + size > end:
             return None
         at += size
     if frame is None:
@@ -5707,8 +5769,10 @@ def _mp3_without_lead(data, drop_tag):
     side = (17 if mono else 32) if version == 3 else (9 if mono else 17)
     tag_at = start + 4 + (0 if header[1] & 0x01 else 2) + side
     if data[tag_at:tag_at + 4] in (b"Xing", b"Info"):
-        return kept + data[start + frame:]
-    return kept + data[start:]
+        if start + frame >= end:
+            return None  # #325 N6: nothing to hear once the Info frame is left out
+        return kept + data[start + frame:end]
+    return kept + data[start:end]
 
 
 def _joined_speech(clips):
@@ -5731,6 +5795,23 @@ def _speech_refused_for_good(exc):
     or the key is refused. Anything else may pass."""
     return (getattr(exc, "status_code", None) in (401, 403, 404)
             or getattr(exc, "code", None) == "model_not_found" or getattr(exc, "param", None) == "model")
+
+
+@app.route('/api/tts/plan', methods=['POST'])
+def plan_tts():
+    """#325-P: a narration's pieces, for a client that plays each while it fetches the
+    next, so the first sound is the first piece's time. No speech call is made here and
+    nothing is counted; every piece is then one ordinary /api/tts request."""
+    data = request.get_json(silent=True)
+    text = data.get('text', '') if isinstance(data, dict) else ''
+    if not text or not isinstance(text, str):
+        return jsonify({'error': 'No text provided'}), 400
+    pieces = _speech_plan(text)
+    if pieces is None:
+        # #325 H2: refused as /api/tts refuses the whole text, before any call.
+        print(f"ERROR: TTS plan refused: {len(text)} characters need over {TTS_MAX_PIECES} pieces")
+        return jsonify({'error': 'Speech is unavailable.', 'code': 'speech_unavailable', 'permanent': False}), 500
+    return jsonify({'pieces': pieces})
 
 
 @app.route('/api/tts', methods=['POST'])
@@ -5770,19 +5851,45 @@ def generate_tts():
         from utils.session_spend import record_other
 
         def speak(piece):
-            # Generate speech (#1994: one counted reissue, only on a short wait;
-            # a longer one returns speech_unavailable so the button can retry)
-            spoken = call_with_counted_reissue(
-                lambda: client.audio.speech.create(
+            # #325-P1: one deadline for the whole fetch of this piece: the connect, all
+            # the bytes and the one counted reissue. It runs on a worker, so this reply
+            # is never later than the deadline; past it the reply is speech_unavailable,
+            # not permanent, and a press asks again. No call starts after the deadline.
+            deadline = time.monotonic() + TTS_FETCH_DEADLINE
+
+            def attempt():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _SpeechDeadline("no speech call starts after the deadline")
+                with client.audio.speech.with_streaming_response.create(
                     model=selected_model,
                     voice=selected_voice,
                     input=piece,
-                    speed=TTS_SPEED
-                ),
-                "speech", max_delay=5.0,
-            )
-            record_other("voice")  # #1388: billed per character, counted, not priced
-            return spoken
+                    speed=TTS_SPEED,
+                    timeout=remaining,
+                ) as response:
+                    return _read_speech_by(response, deadline)
+
+            fetched = {}
+            done = threading.Event()
+
+            def fetch():
+                try:
+                    # Generate speech (#1994: one counted reissue, only on a short wait;
+                    # a longer one returns speech_unavailable so the button can retry)
+                    fetched['clip'] = call_with_counted_reissue(attempt, "speech", max_delay=5.0)
+                    record_other("voice")  # #1388: billed per character, counted, not priced
+                except Exception as exc:
+                    fetched['error'] = exc
+                finally:
+                    done.set()
+
+            threading.Thread(target=fetch, name="speech-fetch", daemon=True).start()
+            if not done.wait(max(0.0, deadline - time.monotonic())):
+                raise _SpeechDeadline("speech piece not fetched within %.0f s" % TTS_FETCH_DEADLINE)
+            if 'clip' not in fetched:
+                raise fetched.get('error') or RuntimeError("the speech fetch ended without a clip")
+            return fetched['clip']
 
         # #325: text over the service's limit is read in pieces, every piece
         # fetched before the first byte, so a failed piece fails the whole clip.
@@ -5797,7 +5904,7 @@ def generate_tts():
             raise ValueError("Text needs %d pieces, over %d" % (len(pieces), TTS_MAX_PIECES))
         if len(pieces) > 1:
             # #325 H1: one piece at a time, each checked as it comes (a generator).
-            clips = (speak(piece).read() for piece in pieces)
+            clips = (speak(piece) for piece in pieces)
             return Response(
                 _joined_speech(clips),
                 mimetype='audio/mpeg',
@@ -5806,11 +5913,9 @@ def generate_tts():
                     'Cache-Control': 'no-cache'
                 }
             )
-        response = speak(pieces[0])
-        
-        # Return audio as streaming response
+        # #325-P1: the clip, read whole within the deadline
         return Response(
-            response.iter_bytes(),
+            speak(pieces[0]),
             mimetype='audio/mpeg',
             headers={
                 'Content-Type': 'audio/mpeg',
