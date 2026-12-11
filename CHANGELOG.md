@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A retry after an unknown item name now points to the found item's row or a sheet update instead of a substitute, and when a place's listed loot cannot all be read, the Dungeon Master keeps to the rows that were read or leaves that pickup for later (#2394).
 - In combat, an enemy or companion whose attack the AI rules can no longer use an ability that is still recharging, or a ranged weapon with no ammunition left (#2419).
 - A companion memory reply with no headline, or with a field of the wrong type (such as a tag list sent as one piece of text or a weight sent as text), is no longer saved; the turn goes on without that memory, and memory files saved by older versions still load (#2307).
 - Character setup no longer passes a provider's own error text to the model with the next request; the retry note names the failure by its type and status only (#2280).

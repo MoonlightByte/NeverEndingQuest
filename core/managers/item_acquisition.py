@@ -14,7 +14,7 @@ import json
 import os
 import shutil
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.nql import acquisition, apply, armor_class, genesis, item_catalog, stats
 from utils.encoding_utils import safe_json_load
@@ -137,19 +137,26 @@ def _turn_location_id(party: Dict[str, Any]) -> str:
 def loot_view(location: Any, module: Any, party_tracker: Dict[str, Any], *, wait=None) -> List[Dict[str, Any]]:
     """[{catalogId, name, remaining}] for a location's lootItems, as the DM and
     the validator see them; [] when nothing resolves. Stops propagate."""
+    return loot_view_status(location, module, party_tracker, wait=wait)[0]
+
+
+def loot_view_status(location: Any, module: Any, party_tracker: Dict[str, Any], *,
+                     wait=None) -> Tuple[List[Dict[str, Any]], bool]:
+    """#2394: (loot_view's rows, complete); ``complete`` as
+    item_catalog.loot_resolution gives it, and False when the view fails."""
     try:
-        listing = item_catalog.resolve_loot(location, module, wait=wait)
+        listing, complete = item_catalog.loot_resolution(location, module, wait=wait)
         if not listing:
-            return []
+            return [], complete
         party = party_tracker if isinstance(party_tracker, dict) else {}
         return [{"catalogId": e["catalogId"], "name": e["name"], "remaining": e["remaining"]}
-                for e in _loot_remaining(listing, _turn_location_id(party))]
+                for e in _loot_remaining(listing, _turn_location_id(party))], complete
     except _stops():
         raise
     except Exception as error:  # noqa: BLE001 - loot never stops a turn
         location_id = location.get("locationId") if isinstance(location, dict) else None
         item_catalog._loot_warn((location_id, "view"), f"location {location_id}: loot view failed ({error})")
-        return []
+        return [], False
 
 
 def listing_text(listing: List[Dict[str, Any]]) -> str:
