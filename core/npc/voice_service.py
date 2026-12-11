@@ -39,9 +39,11 @@ MAX_ATTEMPTS = 2
 # #2309: the transport ends a call after a SILENCE, so a stream that keeps
 # making progress without finishing is never cut there. Each optional
 # companion stage (these voices, and T112 recall in voice_context) gets this
-# long in total from its dispatch, then play goes on without it. 600 s is the
-# transport's longest single bound, so no call that one generation finishes is
-# cut.
+# long in total from its dispatch, then play goes on without it. The limit is
+# one clock from dispatch over everything in the stage (voices a server runs
+# one after another, thought plus classification, second attempts, transport
+# reissues), so it can cut a slow batch that is still streaming and would
+# finish on its own later.
 OPTIONAL_STAGE_TOTAL_SECONDS = 600.0
 
 _LOGGER = logging.getLogger(__name__)
@@ -1161,7 +1163,7 @@ class VoiceBatchHandle:
 
     def collect(self) -> NpcVoiceBatch:
         for npc_id in self._npc_ids:
-            if npc_id not in self._done_ids:
+            if npc_id not in self._terminal_ids:
                 self._absorb(npc_id)
         return self._finalize()
 
