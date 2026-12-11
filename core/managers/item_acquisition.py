@@ -16,6 +16,7 @@ import shutil
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.managers import refusal_lines
 from core.nql import acquisition, apply, armor_class, genesis, item_catalog, stats
 from utils.encoding_utils import safe_json_load
 from utils.enhanced_logger import debug, info, warning
@@ -307,7 +308,7 @@ def _loot_check(item_name: Any, catalog_id: str, quantity: Any, price: Any, part
     # The entry comes from the pack loaded above with the caller's wait, never a second load on the global wait.
     found = pack["entries"].get(catalog_id)
     if found is None:
-        return {"error": f"{cid} is not a module item here", "listing": listing}
+        return {"error": f"{cid} is not a module item here", "code": refusal_lines.UNRESOLVED, "listing": listing}
     if acquisition.stated_cost(price) not in ((None, ""), (0, "")):
         return {"error": "a listed item is taken at price 0 or with no price", "listing": listing}
     if quantity in (None, ""):
@@ -315,7 +316,8 @@ def _loot_check(item_name: Any, catalog_id: str, quantity: Any, price: Any, part
     if type(quantity) is not int or quantity < 1:
         return {"error": "quantity must be a whole number of at least 1", "listing": listing}
     if not any(e["catalogId"] == catalog_id for e in listing):
-        return {"error": f"{cid} is not listed at the current location", "listing": listing}
+        return {"error": f"{cid} is not listed at the current location", "code": refusal_lines.NOT_LISTED,
+                "listing": listing}
     return {"entry": found, "quantity": quantity, "cost": 0, "rule": None, "listing": listing}
 
 
@@ -396,7 +398,7 @@ def _acquire(character_name, item_name, quantity, price, request_id, party_track
     if catalog_id is None:
         checked = catalog_check(item_name, quantity, price, kind)
     if "error" in checked:
-        return {"success": False, "error": checked["error"]}
+        return {"success": False, "error": checked["error"], **refusal_lines.typed(checked)}
     entry, quantity, cost, rule = checked["entry"], checked["quantity"], checked["cost"], checked["rule"]
     count_wait = _waiting("Checking the party's sheets...")
     if catalog_id is not None and _path_key(path) not in _held_member_paths(party, wait=count_wait):
@@ -436,13 +438,17 @@ def _acquire(character_name, item_name, quantity, price, request_id, party_track
                 left = next(e["remaining"] for e in counted if e["catalogId"] == entry["id"])
                 if quantity > left:
                     loot["listing"] = counted
-                    return {"success": False, "error": f"only {left} of {json.dumps(entry['id'])} remain here"}
+                    # #2394 D: the typed cause, with the listing's own name for the item.
+                    name = next(e["name"] for e in counted if e["catalogId"] == entry["id"])
+                    return {"success": False, "error": f"only {left} of {json.dumps(entry['id'])} remain here",
+                            "code": refusal_lines.TAKEN if left == 0 else refusal_lines.TOO_FEW, "itemName": name}
 
             purse = acquisition.balance(sheet)
             delta = acquisition.pay(purse, cost)
             if delta is None:
                 return {"success": False, "error": (f"{sheet.get('name')} cannot pay {cost} copper worth for "
-                                                    f"{quantity} {entry['name']} (purse: {acquisition.purse_text(purse)})")}
+                                                    f"{quantity} {entry['name']} (purse: {acquisition.purse_text(purse)})"),
+                        "code": refusal_lines.CANNOT_PAY, "character": sheet.get("name")}
 
             working = copy.deepcopy(sheet)
             held = genesis.held_ids_on_disk()  # nothing is written before the buy below

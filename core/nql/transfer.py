@@ -38,6 +38,7 @@ class TransferOutcome:
     unequipped: bool = False
     receipt: Optional[Dict[str, Any]] = None
     reason: str = ""
+    code: str = ""  # #2394 D: the typed cause a player line is chosen by ("" without one)
     fault: Optional[Dict[str, Any]] = None
     gaps: List[str] = field(default_factory=list)
 
@@ -197,7 +198,8 @@ def transact(giver: Dict[str, Any], receiver: Dict[str, Any], item_name: str, qu
     entries = giver.get("equipment") or []
     index, iid = _find_entry(entries, world.item_ids.get(gid, {}), item_name)
     if iid is None:
-        return TransferOutcome(False, reason=f"{item_name!r} is not on the giver's sheet", gaps=world.gaps)
+        return TransferOutcome(False, reason=f"{item_name!r} is not on the giver's sheet", code="not_carrying",
+                               gaps=world.gaps)
     entry = entries[index]
     stock = entry.get("quantity") if type(entry.get("quantity")) is int else 1
     try:

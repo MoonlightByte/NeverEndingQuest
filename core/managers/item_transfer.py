@@ -106,13 +106,16 @@ def _location(party_tracker: Optional[Dict[str, Any]]) -> str:
 
 
 def transfer_check(from_character: str, to_character: str, item_name: str, quantity: Any,
-                   party_tracker: Optional[Dict[str, Any]] = None, *, sheets: bool = True) -> Optional[str]:
+                   party_tracker: Optional[Dict[str, Any]] = None, *, sheets: bool = True,
+                   refusal: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """#360: the reason this give would be refused, or None, read before the DM's reply is shown.
 
     The same checks execute_transfer makes, in the same order and with the same reasons; the
     engine's give runs on copies of both sheets (transfer.transact) and nothing is written.
     With ``sheets`` False only the sheet-free checks run (an earlier action of the same reply
-    may change a sheet). A corrupt sheet or an unavailable engine raises; the caller decides."""
+    may change a sheet). A corrupt sheet or an unavailable engine raises; the caller decides.
+    #2394 D: an engine refusal with a typed cause fills ``refusal`` (when given) with its code
+    and the giver's sheet name."""
     giver_path, receiver_path, reason = _sheet_paths(from_character, to_character)
     if reason or not sheets:
         return reason
@@ -124,6 +127,8 @@ def transfer_check(from_character: str, to_character: str, item_name: str, quant
         return "could not load both character sheets"
     outcome = nql_transfer.transact(giver, receiver, item_name, quantity, location=_location(party_tracker),
                                     reserved=nql_storage.held_ids_on_disk())
+    if not outcome.ok and outcome.code and refusal is not None:
+        refusal.update(code=outcome.code, character=giver.get("name"))
     return None if outcome.ok else outcome.reason
 
 
@@ -160,7 +165,9 @@ def execute_transfer(from_character: str, to_character: str, item_name: str, qua
             for gap in outcome.gaps:
                 debug(f"TRANSFER: genesis gap: {gap}", category="storage_operations")
             if not outcome.ok:
-                return {"success": False, "error": outcome.reason}
+                # #2394 D: the typed cause and the giver's sheet name, for the player line.
+                typed = {"code": outcome.code, "character": giver.get("name")} if outcome.code else {}
+                return {"success": False, "error": outcome.reason, **typed}
 
             giver_out = _projected(outcome.giver)
             receiver_out = _projected(outcome.receiver)

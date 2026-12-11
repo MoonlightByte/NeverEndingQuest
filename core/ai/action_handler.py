@@ -3506,6 +3506,37 @@ class TurnRoster:
             cls._rendered = None
 
 
+class TurnRefusal:
+    """#2394 D: the last take or give the engine refused at commit in a turn, as
+    one (turn key, typed refusal) pair. The turn's needs_response follow-up
+    shows the refusal's approved player line when its review gives up. A
+    refusal without a typed code replaces the pair with none; nothing is kept
+    under an empty key; an accepted review clears it."""
+
+    _lock = threading.Lock()
+    _pair = None
+
+    @classmethod
+    def record(cls, key, result):
+        from core.managers.refusal_lines import typed
+
+        refusal = typed(result)
+        with cls._lock:
+            cls._pair = (key, refusal) if key and refusal else None
+
+    @classmethod
+    def get(cls, key):
+        with cls._lock:
+            if key and cls._pair is not None and cls._pair[0] == key:
+                return dict(cls._pair[1])
+            return None
+
+    @classmethod
+    def clear(cls):
+        with cls._lock:
+            cls._pair = None
+
+
 def _row_id(entry):
     oid = entry.get("occupantId") if isinstance(entry, dict) else None
     return oid if isinstance(oid, str) and oid else ""
@@ -8428,6 +8459,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 needs_conversation_history_update = True
             else:
                 print(f"ERROR: Transfer failed: {result.get('error')}")
+                TurnRefusal.record(turn_key(invocation_claim), result)
                 error_message = (
                     f"Transfer Error: {result.get('error', 'the handoff was refused')}. Nothing moved; both sheets are "
                     "unchanged. Later actions from this response have not executed. Do not repeat earlier completed "
@@ -8519,6 +8551,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 needs_conversation_history_update = True
             else:
                 print(f"ERROR: Acquisition failed: {result.get('error')}")
+                TurnRefusal.record(turn_key(invocation_claim), result)
                 if result.get("listing") is not None:
                     # P3a: a catalogId take is refused with its location's listing.
                     from core.managers.item_acquisition import dispatch_refusal
