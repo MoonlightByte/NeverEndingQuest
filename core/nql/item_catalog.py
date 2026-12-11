@@ -139,6 +139,17 @@ _MODULE_FILES: Dict[str, Tuple[Any, Tuple]] = {}
 # Every loot warning is written once per key: a file's stamp, a location and reason.
 _LOOT_WARNED: set = set()
 _LISTING_OUTAGE = ("modules listing incomplete",)
+# #2394: typed rows shipped after a world was made. A world keeps its own copies of
+# its area files and module_items.json, so the shipped rows reach it through
+# data/module_loot_bridge.json, read from the install like the SRD catalog: per
+# module folder its namespace and, per place, each shipped lootItems row with the
+# exact lootTable string it replaced. Item definitions come from the install's own
+# module_items.json. Nothing is written to the world.
+_INSTALL_ROOT = os.path.dirname(os.path.dirname(_DIR))
+BRIDGE_PATH = os.path.join(_INSTALL_ROOT, "data", "module_loot_bridge.json")
+_BRIDGE: Dict[str, Any] = {"stamp": None, "doc": {}}
+# Per module folder: (stamp, result) from the last read of the install's module_items.json.
+_BRIDGE_FILES: Dict[str, Tuple[Any, Tuple]] = {}
 
 
 def _loot_warn(key: Any, message: str) -> None:
@@ -300,7 +311,108 @@ def _module_pack(wait=None) -> Dict[str, Any]:
         for item in result[2]:
             pack["entries"][item["id"]] = item
             keys[item["itemKey"]] = item["id"]
+    _bridge_definitions(pack, claims, wait)
     return pack
+
+
+def _bridge_doc() -> Dict[str, Any]:
+    """#2394: {folder: {"namespace", "places": {locationId: [row]}}} from
+    BRIDGE_PATH, each row {"replaces", "keeps", "lootItems"}; {} when the file is
+    absent, unreadable or malformed (one warning)."""
+    try:
+        st = os.stat(BRIDGE_PATH)
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    if _BRIDGE["stamp"] == stamp:
+        return _BRIDGE["doc"]
+    try:
+        with open(BRIDGE_PATH, "rb") as handle:
+            raw = json.loads(handle.read().decode("utf-8"))
+    except OSError as error:
+        _loot_warn((BRIDGE_PATH, stamp, "read"), f"{BRIDGE_PATH} could not be read ({error})")
+        return {}
+    except ValueError as error:
+        raw = error
+    doc: Dict[str, Any] = {}
+    try:
+        if (not isinstance(raw, dict) or raw.get("format") != "neq-module-loot-bridge"
+                or raw.get("version") != 1 or not isinstance(raw.get("modules"), dict)):
+            raise ValueError("it is not a neq-module-loot-bridge version 1 file with a modules object")
+        for folder, block in raw["modules"].items():
+            namespace = block.get("namespace")
+            if not isinstance(namespace, str) or not _KEY.fullmatch(namespace):
+                raise ValueError(f"{folder}: namespace {namespace!r} is not a lower-case word")
+            places: Dict[str, List[Dict[str, Any]]] = {}
+            for place in block["places"]:
+                rows = places.setdefault(str(place["locationId"]), [])
+                for row in place["rows"]:
+                    replaces, keeps, items = row["replaces"], row.get("keeps"), row["lootItems"]
+                    if not isinstance(replaces, str) or not replaces or not (keeps is None or isinstance(keeps, str)):
+                        raise ValueError(f"{folder}/{place['locationId']}: a row's replaces or keeps is not text")
+                    if not isinstance(items, list) or not items or not all(
+                            isinstance(i, dict) and isinstance(i.get("itemKey"), str) and _KEY.fullmatch(i["itemKey"])
+                            and type(i.get("quantity")) is int and i["quantity"] >= 1 for i in items):
+                        raise ValueError(f"{folder}/{place['locationId']}: a row's lootItems are not "
+                                         "itemKey and quantity pairs")
+                    rows.append({"replaces": replaces, "keeps": keeps,
+                                 "lootItems": [{"itemKey": i["itemKey"], "quantity": i["quantity"]} for i in items]})
+            doc[folder] = {"namespace": namespace, "places": places}
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        _loot_warn((BRIDGE_PATH, stamp, "refused"), f"{BRIDGE_PATH} refused: {error}; no shipped rows are bridged")
+        doc = {}
+    _BRIDGE["stamp"], _BRIDGE["doc"] = stamp, doc
+    return doc
+
+
+def _bridge_definitions(pack: Dict[str, Any], claims: Dict[str, List[str]], wait) -> None:
+    """#2394: a bridged itemKey that the world's module_items.json lacks is added to
+    ``pack`` from the install's module_items.json for that folder. The world's file
+    must be read, hold the bridge's namespace alone, and the install's file must
+    declare the same namespace. Only keys the bridge names are added."""
+    for folder, block in _bridge_doc().items():
+        namespace = block["namespace"]
+        held = _MODULE_FILES.get(folder)
+        if held is None or held[1][0] != "ok" or held[1][1] != namespace or len(claims.get(namespace, [])) > 1:
+            continue
+        path = os.path.join(_INSTALL_ROOT, _MODULES_DIR, folder, _MODULE_ITEMS_FILE)
+        if os.path.realpath(path) == os.path.realpath(os.path.join(_MODULES_DIR, folder, _MODULE_ITEMS_FILE)):
+            continue  # the world is the install: its own file is the shipped one
+        try:
+            st = os.stat(path)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            _BRIDGE_FILES.pop(folder, None)
+            continue
+        cached = _BRIDGE_FILES.get(folder)
+        if cached is not None and cached[0] == stamp:
+            result = cached[1]
+        else:
+            result = _read_module_file(path, stamp, wait)
+            if result is None:
+                continue
+            _BRIDGE_FILES[folder] = (stamp, result)
+        if result[0] != "ok" or result[1] != namespace:
+            continue
+        wanted = {i["itemKey"] for rows in block["places"].values() for row in rows for i in row["lootItems"]}
+        keys = pack["by_module"].setdefault(folder, {})
+        for item in result[2]:
+            if item["itemKey"] in wanted and item["itemKey"] not in keys:
+                pack["entries"][item["id"]] = item
+                keys[item["itemKey"]] = item["id"]
+
+
+def _place_left(location: Dict[str, Any]) -> bool:
+    """#2394: True when the party has left this place. Every departure writes
+    explorationState visited; a place without one counts as left when an older
+    departure wrote its adventureSummary. A gameplay encounter is not counted,
+    because combat records it during the stay. Any other explorationState counts
+    as left."""
+    state = location.get("explorationState")
+    if state is not None:
+        return not (isinstance(state, dict) and state.get("status") == "unvisited")
+    summary = location.get("adventureSummary")
+    return isinstance(summary, str) and bool(summary.strip())
 
 
 def module_catalog_id(module: Any, item_key: Any) -> Optional[str]:
@@ -361,6 +473,59 @@ def loot_resolution(location: Any, module: Any, *, wait=None) -> Tuple[List[Dict
     except Exception as error:  # noqa: BLE001 - loot never stops a turn
         _loot_warn((location_id, "error"), f"location {location_id}: lootItems could not be resolved ({error})")
         return [], False
+
+
+def bridged_location(location: Any, module: Any, *, wait=None) -> Any:
+    """#2394: ``location`` as the loot readers see it. At a place the party has
+    never left (_place_left), each bridge row whose ``replaces`` string is an
+    element of the saved lootTable (exact equality), whose itemKeys the saved
+    lootItems do not hold and which all resolve in this world's pack is shown
+    typed: its rows follow the saved lootItems, and that element is left out of
+    lootTable, or replaced by the row's ``keeps``. Returns a new dict when a row
+    applies, else ``location`` itself; nothing is written. Stops propagate; any
+    other failure returns ``location`` with one warning."""
+    if not isinstance(location, dict):
+        return location
+    location_id = location.get("locationId")
+    try:
+        folder = str(module or "").replace(" ", "_")
+        block = _bridge_doc().get(folder)
+        rows = block["places"].get(location_id) if block else None
+        if not rows or _place_left(location):
+            return location
+        table, existing = location.get("lootTable"), location.get("lootItems")
+        if not isinstance(table, list) or not isinstance(existing if existing is not None else [], list):
+            return location
+        held = {i.get("itemKey") for i in existing or [] if isinstance(i, dict)}
+        known = _module_pack(wait=wait)["by_module"].get(folder, {})
+        new_table, added = list(table), []
+        for row in rows:
+            keys = [i["itemKey"] for i in row["lootItems"]]
+            if row["replaces"] not in new_table or held.intersection(keys):
+                continue
+            if not all(key in known for key in keys):
+                _loot_warn((location_id, "bridge", tuple(keys)),
+                           f"location {location_id}: shipped rows {keys} are not items of {folder} here; "
+                           "the lootTable entry stays")
+                continue
+            at = new_table.index(row["replaces"])
+            if row["keeps"] is None:
+                del new_table[at]
+            else:
+                new_table[at] = row["keeps"]
+            added += [dict(i) for i in row["lootItems"]]
+            held.update(keys)
+        if not added:
+            return location
+        view = dict(location)
+        view["lootTable"] = new_table
+        view["lootItems"] = [dict(i) if isinstance(i, dict) else i for i in existing or []] + added
+        return view
+    except _stops():
+        raise
+    except Exception as error:  # noqa: BLE001 - loot never stops a turn
+        _loot_warn((location_id, "bridge error"), f"location {location_id}: shipped rows were not bridged ({error})")
+        return location
 
 
 # #552: ammunition row names this game wrote before rows used the SRD catalog

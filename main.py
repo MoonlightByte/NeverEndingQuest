@@ -5860,10 +5860,13 @@ def validate_ai_response(
             and scene_node["location_data"].get("locationId") == scene_location
         ):
             scene_record["status"] = "available"
-            # P3a: the origin's lootItems, resolved with this review's wait.
+            # P3a: the origin's lootItems, resolved with this review's wait;
+            # #2394: its shipped rows bridged (item_catalog.bridged_location).
             _scene_loot = None
-            if role == "origin" and scene_node["location_data"].get("lootItems"):
+            _scene_data = scene_node["location_data"]
+            if role == "origin":
                 from core.managers.item_acquisition import loot_view
+                from core.nql import item_catalog as _scene_catalog
 
                 def _loot_wait():
                     if invocation_claim is not None:
@@ -5877,8 +5880,10 @@ def validate_ai_response(
                         emit=detached_status,
                     )
 
-                _scene_loot = loot_view(scene_node["location_data"], scene_module, party_tracker_data, wait=_loot_wait)
-            _scene_location = _validation_location_view(scene_node["location_data"], _scene_loot)
+                _scene_data = _scene_catalog.bridged_location(_scene_data, scene_module, wait=_loot_wait)
+                if _scene_data.get("lootItems"):
+                    _scene_loot = loot_view(_scene_data, scene_module, party_tracker_data, wait=_loot_wait)
+            _scene_location = _validation_location_view(_scene_data, _scene_loot)
             # P4-f: presence is the engine's view; the authored lists are
             # not sent when the view answers.
             try:
@@ -13673,9 +13678,12 @@ def _origin_loot_incomplete(party, wait):
     from core.nql import item_catalog
 
     location = current_location_data(party, consumer="acquire_retry", wait=wait)
-    if not isinstance(location, dict) or not location.get("lootItems"):
+    if not isinstance(location, dict):
         return False
     module = party.get("module") if isinstance(party, dict) else None
+    location = item_catalog.bridged_location(location, module, wait=wait)
+    if not location.get("lootItems"):
+        return False
     return not item_catalog.loot_resolution(location, module, wait=wait)[1]
 
 

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- In Keep of Doom's Shadowfall Keep, keys, letters, journals, jewelry and the other unique finds are now listed items that can be picked up as themselves, and a saved game gets them in every room the party has not yet left (#2394).
 - A monster slot that names a companion on an older roster is refused too, as for a newer roster (#2027).
 - A retry after an unknown item name now points to the found item's row or a sheet update instead of a substitute, and when a place's listed loot cannot all be read, the Dungeon Master keeps to the rows that were read or leaves that pickup for later (#2394).
 - In combat, an enemy or companion whose attack the AI rules can no longer use an ability that is still recharging, or a ranged weapon with no ammunition left (#2419).
