@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- If a fight's encounter file is missing or corrupt when combat comes back for the next action, the fight is kept and pauses safely instead of stopping the game (#2402).
 - Headless play still sends the prompt when the party tracker has a field of the wrong type; its state snapshot is marked incomplete (#2404).
 - Score answered listed attacks from the chosen row, target, and roll mode (#2387).
 - Score an answered attack from its row when the model asks for one d20 while a condition gives advantage or disadvantage (#2400).
