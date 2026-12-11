@@ -1,0 +1,322 @@
+{
+  "format": "neq-module-loot-bridge",
+  "version": 1,
+  "modules": {
+    "Keep_of_Doom": {
+      "namespace": "keep_of_doom",
+      "places": [
+        {
+          "areaId": "SK001",
+          "locationId": "C01",
+          "rows": [
+            {
+              "replaces": "Tarnished silver medallion (knight's insignia, 10 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "tarnished_silver_medallion",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Rusted key ring with 1d4 keys (fits various doors in the keep)",
+              "lootItems": [
+                {
+                  "itemKey": "rusted_key_ring",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Knight's broken sword (can be reforged as a magic weapon with proper materials)",
+              "lootItems": [
+                {
+                  "itemKey": "knights_broken_sword",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "SK001",
+          "locationId": "C02",
+          "rows": [
+            {
+              "replaces": "Captain's Badge (silver with onyx inlay, 15 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "captains_badge",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Guard's coinpurse with 2d10 sp and a folded love letter",
+              "lootItems": [
+                {
+                  "itemKey": "folded_love_letter",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Guard's coinpurse with 2d10 sp"
+            },
+            {
+              "replaces": "Gatehouse key (unlocks any remaining doors in the gatehouse)",
+              "lootItems": [
+                {
+                  "itemKey": "gatehouse_key",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "SK001",
+          "locationId": "C03",
+          "rows": [
+            {
+              "replaces": "Holy symbol (silver, grants advantage on saves against the shadow relic's influence once)",
+              "lootItems": [
+                {
+                  "itemKey": "silver_holy_symbol",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Chaplain's journal describing the shadow relic's arrival and early influence",
+              "lootItems": [
+                {
+                  "itemKey": "chaplains_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Small silver key (opens a secret compartment beneath the altar)",
+              "lootItems": [
+                {
+                  "itemKey": "small_silver_key",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "SK001",
+          "locationId": "C04",
+          "rows": [
+            {
+              "replaces": "Soldier's lockbox containing 4d10 gp and a silver ring (25 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "soldiers_silver_ring",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Soldier's lockbox containing 4d10 gp"
+            },
+            {
+              "replaces": "Weatherproof cloak (advantage on saves against extreme weather)",
+              "lootItems": [
+                {
+                  "itemKey": "weatherproof_cloak",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map of the keep showing secret passages (some now collapsed)",
+              "lootItems": [
+                {
+                  "itemKey": "map_of_the_keep",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Commander's horn (summons spectral allies when blown in dire need, once only)",
+              "lootItems": [
+                {
+                  "itemKey": "commanders_horn",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "SK001",
+          "locationId": "C05",
+          "rows": [
+            {
+              "replaces": "Lord Vael's signet ring (required for study access, 50 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "lord_vaels_signet_ring",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Enchanted goblet (detects poison when liquid is poured into it)",
+              "lootItems": [
+                {
+                  "itemKey": "enchanted_goblet",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Jeweled dagger (ceremonial, 30 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "jeweled_dagger",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Family chronicle detailing the Vael lineage and Sir Garran's early life",
+              "lootItems": [
+                {
+                  "itemKey": "vael_family_chronicle",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Scribe's incomplete journal pages scattered across the floor",
+              "lootItems": [
+                {
+                  "itemKey": "scribes_journal_pages",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "SK001",
+          "locationId": "C06",
+          "rows": [
+            {
+              "replaces": "Guard captain's weathered journal with observations about unusual stars",
+              "lootItems": [
+                {
+                  "itemKey": "guard_captains_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Celestial map showing constellations important to the shadow relic's power",
+              "lootItems": [
+                {
+                  "itemKey": "celestial_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Brass key to observatory cabinet (contains star charts and ritual components)",
+              "lootItems": [
+                {
+                  "itemKey": "brass_observatory_key",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "SK001",
+          "locationId": "C07",
+          "rows": [
+            {
+              "replaces": "Sir Garran's personal journal (details his corruption and attempts to resist)",
+              "lootItems": [
+                {
+                  "itemKey": "sir_garrans_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ornate key to the dungeons below (iron with shadow-absorbing black gems)",
+              "lootItems": [
+                {
+                  "itemKey": "ornate_dungeon_key",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ritual dagger used in shadow magic (corrupt but powerful arcane focus)",
+              "lootItems": [
+                {
+                  "itemKey": "shadow_ritual_dagger",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Locket containing portrait of Sir Garran's lost love (provides insight into his humanity)",
+              "lootItems": [
+                {
+                  "itemKey": "garrans_locket",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Small chest of rare components (value 100 gp, useful for ritual against the relic)",
+              "lootItems": [
+                {
+                  "itemKey": "chest_of_rare_components",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "SK001",
+          "locationId": "C08",
+          "rows": [
+            {
+              "replaces": "Scout Elen's torn cloak piece (provides scent for tracking)",
+              "lootItems": [
+                {
+                  "itemKey": "elens_torn_cloak_piece",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Small vial of luminescent moss (acts as dim light for 1 hour)",
+              "lootItems": [
+                {
+                  "itemKey": "luminescent_moss_vial",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Weathered map fragment showing other hidden entrances (partially illegible)",
+              "lootItems": [
+                {
+                  "itemKey": "weathered_map_fragment",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
