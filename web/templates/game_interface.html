@@ -5975,6 +5975,7 @@
             inputPermissionRequired = data?.capabilities?.input_permission === true;
             const instance = data && data.server_instance_id;
             if (instance && instance !== displayedServerInstance) {
+                stopCurrentTTS(); // #325-P: no narration plays on, or fetches its rest, for a log that is gone
                 document.getElementById('game-output').replaceChildren();
                 displayedGameMessageIds.clear();
                 displayedGameMessageOrder.length = 0;
