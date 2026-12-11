@@ -1790,7 +1790,8 @@ def person_monster_rows(encounter_data, response, location_id):
     found by "id" when occupantIds[monster:N] is that record's id, else by
     "name" when no route above matched, the slot has no occupantIds entry,
     monsters[N] is not a compendium monster and names exactly one such
-    companion; their row carries "partyCompanion": True. Each row is {"slot",
+    companion. The row of a party companion (such a one, or a record a roster
+    occupantId names) carries "partyCompanion": True. Each row is {"slot",
     "name", "route", "key", "occupantId", "recordName", "location", "here"};
     None when the document is unread, [] when no slot names a person."""
     from core.combat.monster_keys import _compendium
@@ -1891,11 +1892,16 @@ def person_monster_rows(encounter_data, response, location_id):
         row = {"slot": slot, "name": name, "route": route, "key": key if route == "key" else None,
                "occupantId": record["id"], "recordName": record.get("name"),
                "location": record.get("location"), "here": is_here(record)}
-        if legacy_match or legacy_name:
+        # #2027: a roster companion with an id is a party companion too, so the
+        # correction is the companion one; their row's own name finds their seat.
+        roster_name = legacy_roster_names.get(record["id"]) if legacy_match or legacy_name else next(
+            (entry["name"].strip().casefold() for entry in roster
+             if entry.get("occupantId") == record["id"] and isinstance(entry.get("name"), str)), None)
+        if roster_name is not None:
             row["partyCompanion"] = True
             row["here"] = True
             npc_slots = [f"npc:{i}" for i, npc in enumerate(encounter_data.get("npcs") or [])
-                         if isinstance(npc, str) and npc.strip().casefold() == legacy_roster_names[record["id"]]
+                         if isinstance(npc, str) and npc.strip().casefold() == roster_name
                          and declared_ids.get(f"npc:{i}", record["id"]) == record["id"]]
             scene = encounter_data.get("scene")
             proposals = scene.get("participants") if isinstance(scene, dict) else None
