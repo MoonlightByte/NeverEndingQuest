@@ -5242,11 +5242,22 @@ This is narration only. Do not advance the round or apply any combat action."""
    retry_streak = retry_total = 0
    retry_cutoff = False
 
-   def retry_encounter_active():
+   def require_retry_authority():
        raise_if_save_stopped()
        _require_current_combat_invocation(invocation_claim)
-       tracker = safe_json_load("party_tracker.json") or {}
-       return (tracker.get("worldConditions") or {}).get("activeCombatEncounter") == encounter_id
+       if _lifecycle_owns_supersession(invocation_claim):
+           raise LiveProviderSuperseded("combat entry was superseded")
+
+   def retry_encounter_active():
+       try:
+           tracker = safe_json_load("party_tracker.json", quiet=True)
+       except ReadOnlySaveStop:
+           raise
+       except (OSError, ValueError):
+           tracker = None
+       require_retry_authority()
+       world = tracker.get("worldConditions") if isinstance(tracker, dict) else None
+       return isinstance(world, dict) and world.get("activeCombatEncounter") == encounter_id
 
    # A downed human gets one control boundary per round in this invocation.
    last_boundary_round = None
@@ -5267,9 +5278,6 @@ This is narration only. Do not advance the round or apply any combat action."""
        _finish_owned_combat_round_scope(owned_round_scope)
 
        if retry_cutoff:
-           retry_cutoff = False
-           if not retry_encounter_active():
-               return None, None
            try:
                snapshot = safe_json_load(json_file_path, quiet=True)
            except ReadOnlySaveStop:
@@ -5277,14 +5285,17 @@ This is narration only. Do not advance the round or apply any combat action."""
            except (OSError, ValueError):
                snapshot = None
            unchanged = True
-           if isinstance(snapshot, dict) and isinstance(snapshot.get("creatures"), list):
-               if (snapshot.get("combatState") or {}).get("pipelineMode") != "agentic":
+           state = snapshot.get("combatState") if isinstance(snapshot, dict) else None
+           if isinstance(state, dict) and isinstance(snapshot.get("creatures"), list):
+               if state.get("pipelineMode") == "legacy":
                    unchanged = False
-               else:
+               elif state.get("pipelineMode") == "agentic":
                    ids, automatic = _agentic_actor_window(snapshot)
                    unchanged = retry_window == _automatic_retry_window(
                        encounter_id, snapshot, recovery_action(snapshot)["action"], ids, automatic
                    )
+           if not retry_encounter_active():
+               return None, None
            if unchanged:
                _display_combat_notice(COMBAT_CONTINUATION_RECEIPT)
                roll_prompt.mark_free_read(True)
@@ -5300,7 +5311,10 @@ This is narration only. Do not advance the round or apply any combat action."""
 
                retry_scope = get_live_turn_scope()
                if retry_scope is not None:
-                   retry_scope.renew_generation_budget("combat_input")
+                   with retry_scope.lock:
+                       if retry_scope.is_superseded():
+                           raise LiveProviderSuperseded("combat entry was superseded")
+                       retry_scope.renew_generation_budget("combat_input")
            retry_window = None
 
        # Ensure all character data is synced to the encounter
@@ -5313,6 +5327,9 @@ This is narration only. Do not advance the round or apply any combat action."""
            status_manager.update_status("", is_processing=False)
        except Exception as e:
            debug(f"Could not clear status: {e}", category="status")
+       if retry_cutoff:
+           require_retry_authority()
+           retry_cutoff = False
        # #2402: an unreadable encounter takes its own path before the sync and
        # the history refresh. No earlier snapshot drives a write or a turn: the
        # fight stays active and the caller's existing pause applies.
