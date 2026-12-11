@@ -868,10 +868,11 @@ def attack_target_rejection(encounter, characters, actor, intent, *, strict):
         ordinary = _stated_save_spec(save_row(sheet, intent["abilityRow"], actor["combatantId"])) is None
     target_id = intent.get("targetId")
     rejection = _attack_target_rejection(encounter, actor, target_id, strict or ordinary)
-    targets = intent.get("targets")
-    if rejection is not None or not ordinary or not isinstance(targets, list):
+    if rejection is not None or not ordinary:
         return rejection
-    damage_ids = [row.get("combatantId") for row in targets if isinstance(row, dict) and declared_heal(row) < 0]
+    targets = intent.get("targets")
+    damage_ids = [row.get("combatantId") for row in targets
+                  if isinstance(row, dict) and declared_heal(row) < 0] if isinstance(targets, list) else []
     for actual_id in damage_ids:
         if actual_id != target_id:
             rejection = _attack_target_rejection(encounter, actor, actual_id, True)
@@ -881,6 +882,57 @@ def attack_target_rejection(encounter, characters, actor, intent, *, strict):
                 legalTargets=_living_opponent_ids(encounter, actor),
                 retryable=True,
             )
+    return _effect_recipient_rejection(encounter, actor, intent.get("effects"))
+
+
+def _effect_recipient_rejection(encounter, actor, effects):
+    """#2419: an ordinary automatic attack's effect rows go only to creatures in
+    the fight; an ally may receive one. The recipient is the op's combatantId,
+    or every roster creature its owner names; the actor itself is not checked."""
+    if not isinstance(effects, list):
+        return None
+    eligible = initiative_eligible_ids(encounter)
+    for op in effects:
+        if not isinstance(op, dict):
+            continue
+        owner, combatant_id = op.get("owner"), op.get("combatantId")
+        for creature in encounter.get("creatures") or []:
+            if not isinstance(creature, dict):
+                continue
+            creature_id = creature.get("combatantId")
+            named = (isinstance(combatant_id, str) and combatant_id and creature_id == combatant_id) or (
+                isinstance(owner, str) and owner and creature.get("name") == owner)
+            if not named or creature_id == actor.get("combatantId") or creature_id in eligible:
+                continue
+            return Rejection(
+                reason=("The attack's effect row names %s, which is not in the fight; "
+                        "give the effect to the attack's target or leave it out.") % creature_id,
+                legalTargets=_living_opponent_ids(encounter, actor),
+                retryable=True,
+            )
+    return None
+
+
+def _listed_attack_unusable(actor, sheet, entry):
+    """The Rejection for a listed attack row the actor cannot use now, or None.
+
+    MS-b: a spent recharge ability waits for its d6 at the start of the
+    actor's turn; the correction names the rest. A ranged row with no
+    ammunition left is refused the same way. One rule for both ruling
+    modes (#2419)."""
+    actor_id = actor.get("combatantId")
+    if _recharge_spent(actor, entry.get("name")):
+        return Rejection(
+            reason="%s is recharging for %s (it returns on a d6 at the start of its turn)"
+                   % (entry.get("name"), actor.get("name")),
+            legalRows=attack_row_refs(sheet, actor_id,
+                                      lambda e: not _recharge_spent(actor, e.get("name"))),
+            retryable=True, recharging=entry.get("name"))
+    if _spends_ammunition(entry) and _ammunition_left(sheet, entry) == 0:
+        return Rejection(
+            reason="%s has no ammunition left" % actor.get("name"),
+            legalRows=attack_row_refs(sheet, actor_id, lambda e: not _spends_ammunition(e)),
+            retryable=True)
     return None
 
 
@@ -951,20 +1003,19 @@ def validate_intent(encounter, characters, intent, strict=None):
                     reason="%s has no listed attack at abilityRow %s (ability %r)"
                            % (actor.get("name"), json_ref(ref), intent.get("ability")),
                     legalRows=attack_row_refs(sheet, actor_id), retryable=True)
-            if _recharge_spent(actor, entry.get("name")):
-                # MS-b: a spent recharge ability waits for its d6 at the
-                # start of the actor's turn; the correction names the rest.
-                return False, Rejection(
-                    reason="%s is recharging for %s (it returns on a d6 at the start of its turn)"
-                           % (entry.get("name"), actor.get("name")),
-                    legalRows=attack_row_refs(sheet, actor_id,
-                                              lambda e: not _recharge_spent(actor, e.get("name"))),
-                    retryable=True, recharging=entry.get("name"))
-            if _spends_ammunition(entry) and _ammunition_left(sheet, entry) == 0:
-                return False, Rejection(
-                    reason="%s has no ammunition left" % actor.get("name"),
-                    legalRows=attack_row_refs(sheet, actor_id, lambda e: not _spends_ammunition(e)),
-                    retryable=True)
+            rejection = _listed_attack_unusable(actor, sheet, entry)
+            if rejection is not None:
+                return False, rejection
+        elif resolve_creature_controller(actor, encounter.get("combatState")) == "actor_agent":
+            # #2419: an automatic actor's ruled attack that names a listed
+            # attack row (not a save row, which keeps its own check) is held
+            # to the same recharge and ammunition rule as a known one.
+            ref = intent.get("abilityRow")
+            entry = attack_row(sheet, ref, actor_id) if ref is not None else None
+            if is_executable_attack(entry) and save_row(sheet, ref, actor_id) is None:
+                rejection = _listed_attack_unusable(actor, sheet, entry)
+                if rejection is not None:
+                    return False, rejection
         return True, None
 
     if strict:

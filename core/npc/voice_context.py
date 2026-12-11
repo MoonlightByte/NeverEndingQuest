@@ -27,7 +27,11 @@ from core.npc.voice_contracts import (
     ThoughtContractError,
     validate_packet,
 )
-from core.npc.voice_service import NpcVoiceBatch, NpcVoiceService
+from core.npc.voice_service import (
+    OPTIONAL_STAGE_TOTAL_SECONDS,
+    NpcVoiceBatch,
+    NpcVoiceService,
+)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -136,6 +140,7 @@ class PreparedOocVoiceHandle:
         self._sealed = False
         self._voice_handle = None
         self._recall_scope = None
+        self._recall_deadline = None
         self.recalled_by_npc: Dict[str, list[Dict[str, Any]]] = {}
         self.recall_disposition = "not_requested"
         self._service = service
@@ -166,6 +171,7 @@ class PreparedOocVoiceHandle:
             )
             return
         self._recall_scope = recall_scope
+        self._recall_deadline = time.monotonic() + OPTIONAL_STAGE_TOTAL_SECONDS
         recall_thread = threading.Thread(
             target=self._run_recall,
             args=(raw_input, self._packets, *recall_input, current_module, recall_scope),
@@ -327,6 +333,12 @@ class PreparedOocVoiceHandle:
                 from utils.capture.live_provider_call import LiveProviderSuperseded
 
                 raise LiveProviderSuperseded("OOC recall authority superseded")
+            if (
+                self._recall_deadline is not None
+                and time.monotonic() >= self._recall_deadline
+            ):
+                self._recall_total_limit(recall_scope)
+                break
             elapsed = max(0, int(time.monotonic() - started))
             if elapsed != last_elapsed:
                 emit = status_emit
@@ -358,6 +370,27 @@ class PreparedOocVoiceHandle:
             except Exception:
                 status_emit = None
         return handle.collect_to_completion(status_emit=status_emit)
+
+    def _recall_total_limit(self, recall_scope):
+        """#2305: recall passed its total limit; voices go on without recall.
+
+        The scope is sealed under the lock the recall thread dispatches under,
+        so exactly one voice batch is dispatched and a late recall is dropped.
+        Idempotent: a second collect() finds the handle and dispatches nothing."""
+        with self._lock:
+            recall_scope.seal()
+            if self._voice_handle is not None or self._sealed:
+                return
+            self.recall_disposition = "degraded_this_beat"
+            _LOGGER.warning("T112 recall reached its total limit; voices go on without recall")
+            self._service.telemetry.record_disposition(
+                "recall", "total_limit", batch_id=self.batch_id
+            )
+            self._voice_handle = self._service.dispatch_batch(
+                self._packets,
+                parent_scope=self._parent_scope,
+                completion_required=True,
+            )
 
     def seal_and_cancel_pending(self):
         with self._lock:

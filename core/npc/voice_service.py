@@ -36,6 +36,15 @@ register_callsite("T105", "core/npc/voice_service.py", 552)
 
 TEMPERATURE = 0.6
 MAX_ATTEMPTS = 2
+# #2309: the transport ends a call after a SILENCE, so a stream that keeps
+# making progress without finishing is never cut there. Each optional
+# companion stage (these voices, and T112 recall in voice_context) gets this
+# long in total from its dispatch, then play goes on without it. The limit is
+# one clock from dispatch over everything in the stage (voices a server runs
+# one after another, thought plus classification, second attempts, transport
+# reissues), so it can cut a slow batch that is still streaming and would
+# finish on its own later.
+OPTIONAL_STAGE_TOTAL_SECONDS = 600.0
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -727,7 +736,10 @@ class NpcVoiceService:
             completed_at=time.perf_counter(),
             cacheable=classification_complete,
         )
-        if classification_complete and cache_result:
+        # #2309: a reply whose beat was sealed (abandoned at the total limit or
+        # closed) is never cached.
+        scope_sealed = advisory_scope is not None and advisory_scope.sealed.is_set()
+        if classification_complete and cache_result and not scope_sealed:
             self.cache.put(key, result)
         return result
 
@@ -1046,6 +1058,30 @@ class VoiceBatchHandle:
         self._completion_required = bool(completion_required)
         self._batch_mode = batch_mode
         self._finalized = False
+        self._deadline = time.monotonic() + OPTIONAL_STAGE_TOTAL_SECONDS
+
+    def _abandon_pending(self) -> None:
+        """#2309: the total limit passed; the beat goes on without these voices.
+
+        Each one is marked terminal BEFORE its scope is sealed, so the
+        supersession its worker then stores is never absorbed into the turn."""
+        for npc_id in self._npc_ids:
+            if npc_id in self._terminal_ids:
+                continue
+            self._terminal_ids.add(npc_id)
+            scope = self._scopes.get(npc_id)
+            if scope is not None:
+                scope.seal()
+            _LOGGER.warning(
+                "T105 voice call for %s reached its total limit; the beat goes on without it",
+                npc_id,
+            )
+            self._service._record(
+                kind="candidate",
+                disposition="total_limit",
+                batch_id=self.batch_id,
+                npc_id=npc_id,
+            )
 
     def _authority_current(self) -> bool:
         try:
@@ -1127,7 +1163,7 @@ class VoiceBatchHandle:
 
     def collect(self) -> NpcVoiceBatch:
         for npc_id in self._npc_ids:
-            if npc_id not in self._done_ids:
+            if npc_id not in self._terminal_ids:
                 self._absorb(npc_id)
         return self._finalize()
 
@@ -1151,6 +1187,9 @@ class VoiceBatchHandle:
                     self._absorb(npc_id)
             if len(self._terminal_ids) >= len(self._npc_ids):
                 break
+            if time.monotonic() >= self._deadline:
+                self._abandon_pending()
+                break
             elapsed = max(0, int(time.monotonic() - started))
             if status_emit is not None and elapsed != last_elapsed:
                 try:
@@ -1167,7 +1206,11 @@ class VoiceBatchHandle:
                 if npc_id not in self._terminal_ids
             ]
             if pending:
-                wait(pending, timeout=1.0, return_when=FIRST_COMPLETED)
+                wait(
+                    pending,
+                    timeout=max(0.0, min(1.0, self._deadline - time.monotonic())),
+                    return_when=FIRST_COMPLETED,
+                )
         if status_emit is not None and self._collected:
             try:
                 message = (
