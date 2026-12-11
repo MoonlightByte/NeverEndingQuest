@@ -2749,7 +2749,7 @@ def _attack_binding_at_ask(encounter, characters, pending, batch, actor_id, requ
         if pool is None or pool[1] < 1 or bonus_action_problem(
             sheet, bonus, intent=intent, encounter=encounter, actor_id=actor_id,
         ):
-            return {"kind": "unproved"}
+            return {"kind": "other"}
         swing["bonusAction"] = deepcopy(bonus)
         if isinstance(resources, list):
             spend = {"owner": actor.get("name"), "kind": "featureUse", "name": SECOND_WIND, "delta": -1}
@@ -2763,7 +2763,11 @@ def _attack_binding_at_ask(encounter, characters, pending, batch, actor_id, requ
         return {"kind": "unproved"}
     swing["ability"] = entry["name"]
     record = open_player_weapon_attack(encounter, characters, candidate, entry, _fresh_rolls(encounter))
-    if _roll_die_terms(_typed_roll(request)) != [player_weapon_attack_dice(record, entry)]:
+    terms = _roll_die_terms(_typed_roll(request))
+    if terms != [player_weapon_attack_dice(record, entry)]:
+        if terms == [(2, 20)] and "attackMode" not in intent:
+            # The ordinary answered-roll path keeps both dice without a mode pin.
+            return {"kind": "rowless"}
         return {"kind": "unproved"}
     if bonus is not None:
         record["bonusAtOpen"] = deepcopy(bonus)
@@ -4144,7 +4148,7 @@ def execute_agentic_turn(
                 ))
             except LiveProviderCompletedError as exc:
                 raise _attack_choice_pause() from exc
-            if answer.get("kind") != "decline":
+            if answer.get("kind") != "decline" and not answer.get("readerUnavailable"):
                 raise _attack_choice_pause()
             pending = write_weapon_attack(
                 encounter_path, pending.get("turnId"), None, withdraw=True,
@@ -4172,8 +4176,15 @@ def execute_agentic_turn(
             weapon_answered = advanced is not None
             encounter = safe_json_load(encounter_path)
             pending = deepcopy((encounter.get("combatState") or {}).get("pendingTurn"))
-        if not weapon_answered and not _all_non_player(encounter, pending.get("actorIds", [])):
-            exchanges = live_exchanges(pending)
+        exchanges = live_exchanges(pending)
+        # A busy write can leave the bound ask and its answer in the journal.
+        # Retry that exchange before accepting another line for the turn.
+        retrying_bound_answer = (
+            open_attack is None and len(exchanges) >= 2 and not exchanges[-1].get("dmRequest")
+            and _saved_attack_binding(exchanges[-2]).get("kind") == "weapon"
+        )
+        if (not weapon_answered and not retrying_bound_answer
+                and not _all_non_player(encounter, pending.get("actorIds", []))):
             if exchanges and "attackBinding" in exchanges[-1]:
                 if _saved_attack_binding(exchanges[-1]).get("kind") == "unproved":
                     _pause_attack_choice(encounter_path, pending, invocation_claim=invocation_claim)
