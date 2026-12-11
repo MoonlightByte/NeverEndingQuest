@@ -15,6 +15,7 @@ once and re-read only when one changes on disk. A sheet row that carries
 Portions derived from SRD 5.2.1, CC BY 4.0; the attribution sentence is
 inside both pack files.
 """
+import copy
 import json
 import os
 import re
@@ -131,7 +132,7 @@ MODULE_ID_PREFIX = "itemdef:module/"
 _MODULES_DIR = "modules"
 _MODULE_ITEMS_FILE = "module_items.json"
 _KEY = re.compile(r"^[a-z0-9_]+$")
-_MODULE_KINDS = ("equipment", "consumable", "miscellaneous")
+_MODULE_KINDS = ("equipment", "consumable", "miscellaneous", "weapon")
 _RESERVED_NAMESPACES = ("srd", "row")
 # Per module folder: (stamp, result) from the last read of its module_items.json;
 # result is ("ok", namespace, entries) or ("refused", reason).
@@ -208,6 +209,12 @@ def _module_entries(doc: Any, path: str, stamp: Any) -> Tuple:
             why = "magical and consumable must be true or false"
         elif "equipment" not in item or item["equipment"] not in ("gear:worn", None):
             why = "equipment must be gear:worn or null"
+        elif item["kind"] == "weapon" and (item["equipment"] is not None or item["consumable"]):
+            why = "a weapon has equipment null and consumable false"
+        elif item["kind"] == "weapon" and not isinstance(item.get("weaponBase"), str):
+            why = "a weapon names its weaponBase"
+        elif item["kind"] == "weapon" and _weapon_bonus(item.get("magicBonus")) is None:
+            why = "a weapon's magicBonus is {attack, damage}, each 0 to 3 and not both 0"
         cid = f"{MODULE_ID_PREFIX}{namespace}/{key}"
         if why is None:
             minted = next_item_id({}, {"id": cid})
@@ -223,7 +230,51 @@ def _module_entries(doc: Any, path: str, stamp: Any) -> Tuple:
                       "description": str(item.get("description") or ""), "kind": item["kind"],
                       "magical": item["magical"], "consumable": item["consumable"],
                       "equipment": item.get("equipment")})
+        if item["kind"] == "weapon":
+            found[-1].update(weaponBase=item["weaponBase"], magicBonus=_weapon_bonus(item["magicBonus"]))
     return ("ok", namespace, found)
+
+
+def _weapon_bonus(value: Any) -> Optional[Dict[str, int]]:
+    """#2394 W: a module weapon's typed bonus {attack, damage}, each 0 to 3 and
+    not both 0, or None."""
+    if not isinstance(value, dict) or set(value) != {"attack", "damage"}:
+        return None
+    if any(type(value[k]) is not int or not 0 <= value[k] <= 3 for k in value):
+        return None
+    if value["attack"] == 0 and value["damage"] == 0:
+        return None
+    return {"attack": value["attack"], "damage": value["damage"]}
+
+
+def _module_item(item: Dict[str, Any], warn: bool = True) -> Dict[str, Any]:
+    """#2394 W: a module item as the readers see it. A weapon takes its base SRD
+    weapon's typed block, the base as ``weapon_base``, its own ``magic_bonus``
+    and its own definition ``gear:module/<namespace>/<itemKey>``, which genesis
+    declares for a world whose rows name it. A weaponBase that is not a plain
+    SRD weapon with its own definition here (unknown, a magic weapon, no pack)
+    gives a plain miscellaneous item, with one advisory. Other kinds unchanged."""
+    if item.get("kind") != "weapon":
+        return item
+    view = {k: v for k, v in item.items() if k not in ("weaponBase", "magicBonus")}
+    base = entries().get(item.get("weaponBase"))
+    if (base is not None and _weapon_definition_ref(base) and not base.get("weapon_base")
+            and not base.get("magic_bonus")):
+        view.update(equipment=f"gear:module/{item['namespace']}/{item['itemKey']}",
+                    weapon=copy.deepcopy(base["weapon"]), weapon_base=base["id"],
+                    magic_bonus=dict(item["magicBonus"]))
+        try:
+            from core.nql.genesis import _weapon_definition
+            _weapon_definition(view, [])
+            return view
+        except (KeyError, TypeError, ValueError):
+            pass
+    if warn:
+        _loot_warn((item["id"], "weaponBase", _CACHE.get("stamps")),
+                   f"module item {item['id']}: weaponBase {item.get('weaponBase')!r} is not a plain SRD "
+                   "weapon here; listed as a plain item")
+    view.update(kind="miscellaneous", equipment=None)
+    return view
 
 
 def _read_module_file(path: str, stamp: Any, wait) -> Optional[Tuple]:
@@ -309,7 +360,7 @@ def _module_pack(wait=None) -> Dict[str, Any]:
             continue
         keys = pack["by_module"].setdefault(folder, {})
         for item in result[2]:
-            pack["entries"][item["id"]] = item
+            pack["entries"][item["id"]] = _module_item(item)
             keys[item["itemKey"]] = item["id"]
     _bridge_definitions(pack, claims, wait)
     return pack
@@ -398,7 +449,7 @@ def _bridge_definitions(pack: Dict[str, Any], claims: Dict[str, List[str]], wait
         keys = pack["by_module"].setdefault(folder, {})
         for item in result[2]:
             if item["itemKey"] in wanted and item["itemKey"] not in keys:
-                pack["entries"][item["id"]] = item
+                pack["entries"][item["id"]] = _module_item(item)
                 keys[item["itemKey"]] = item["id"]
 
 
@@ -651,7 +702,8 @@ def armor_strength(item: Optional[Dict[str, Any]]) -> Optional[int]:
 
 def _weapon_definition_ref(item: Dict[str, Any]) -> bool:
     ref = item.get("equipment")
-    return (item.get("kind") == "weapon" and isinstance(ref, str) and ref.startswith("gear:srd/")
+    return (item.get("kind") == "weapon" and isinstance(ref, str)
+            and ref.startswith(("gear:srd/", "gear:module/"))
             and isinstance(item.get("weapon"), dict))
 
 

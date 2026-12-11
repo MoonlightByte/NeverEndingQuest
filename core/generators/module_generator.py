@@ -698,6 +698,11 @@ def location_loot_schema():
     schema_path = Path(__file__).resolve().parents[2] / "schemas" / "module_items_schema.json"
     definitions = json.loads(schema_path.read_bytes())["properties"]["items"]
     properties = definitions["items"]["properties"]
+    # #2394 W: module weapons are authored by hand; the creator keeps the three kinds.
+    properties["kind"]["enum"] = [kind for kind in properties["kind"]["enum"] if kind != "weapon"]
+    for key in ("weaponBase", "magicBonus"):
+        properties.pop(key, None)
+    definitions["items"].pop("allOf", None)
     properties["name"].pop("minLength", None)
     properties["equipment"]["type"] = ["string", "null"]
     definitions["items"]["required"] = sorted(properties)

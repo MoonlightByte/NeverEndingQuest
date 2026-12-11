@@ -1118,6 +1118,34 @@
       "magical": true,
       "consumable": false,
       "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "masterwork_longsword",
+      "name": "Masterwork longsword",
+      "description": "Weathered, but of exceptional quality: +1 to attack rolls.",
+      "kind": "weapon",
+      "magical": false,
+      "consumable": false,
+      "equipment": null,
+      "weaponBase": "itemdef:srd/longsword",
+      "magicBonus": {
+        "attack": 1,
+        "damage": 0
+      }
+    },
+    {
+      "itemKey": "guard_captains_enchanted_crossbow",
+      "name": "Guard captain's enchanted crossbow",
+      "description": "The guard captain's enchanted crossbow: +1 to hit and damage.",
+      "kind": "weapon",
+      "magical": true,
+      "consumable": false,
+      "equipment": null,
+      "weaponBase": "itemdef:srd/light-crossbow",
+      "magicBonus": {
+        "attack": 1,
+        "damage": 1
+      }
     }
   ]
 }

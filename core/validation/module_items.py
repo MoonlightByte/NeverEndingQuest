@@ -9,6 +9,9 @@ from core.nql import item_catalog
 
 PACK_FILE = "module_items.json"
 _ITEM_FIELDS = frozenset(("itemKey", "name", "description", "kind", "magical", "consumable", "equipment"))
+# #2394 W: a hand-authored module weapon adds its base and bonus (the creator
+# does not write weapons: flat_item_definition stays the creator's check).
+_WEAPON_FIELDS = _ITEM_FIELDS | {"weaponBase", "magicBonus"}
 # Firelight's item catalog name bound is measured in decoded UTF-8 bytes.
 _TYPE_NAME_MAX = 4096
 # acquire.nql writes the quantity as a signed 64-bit integer literal.
@@ -48,6 +51,16 @@ def flat_item_definition(row):
             and all(value is None or type(value) in (str, bool) for value in row.values()))
 
 
+def flat_weapon_definition(row):
+    """A module weapon: the flat fields plus weaponBase (text) and magicBonus
+    (two integers, attack and damage)."""
+    if not isinstance(row, dict) or row.get("kind") != "weapon" or not row.keys() <= _WEAPON_FIELDS:
+        return False
+    bonus = row.get("magicBonus")
+    return (all(value is None or type(value) in (str, bool) for key, value in row.items() if key != "magicBonus")
+            and isinstance(bonus, dict) and all(type(value) is int for value in bonus.values()))
+
+
 def _engine_text(value, limit):
     if not isinstance(value, str):
         return False
@@ -73,7 +86,7 @@ def accepted_items(document, path):
     counts = item_keys(document["items"])
     for index, row in enumerate(document["items"]):
         key = row.get("itemKey") if isinstance(row, dict) else None
-        if not valid_item_key(key) or not flat_item_definition(row):
+        if not valid_item_key(key) or not (flat_item_definition(row) or flat_weapon_definition(row)):
             diagnostics.append(("invalid_item_definition", f"items[{index}]"))
         elif counts[key] > 1:
             diagnostics.append(("duplicate_item_key", repr(key)))
@@ -84,6 +97,9 @@ def accepted_items(document, path):
             accepted = item_catalog._module_entries(dict(header, items=[row]), str(path), None)[2]
             if accepted:
                 keys.add(key)
+                if item_catalog._module_item(accepted[0], warn=False)["kind"] != accepted[0]["kind"]:
+                    # A weapon whose base is not a plain SRD weapon: listed as a plain item.
+                    diagnostics.append(("unknown_weapon_base", repr(key)))
             else:
                 diagnostics.append(("invalid_item_definition", repr(key)))
     return keys, tuple(diagnostics)

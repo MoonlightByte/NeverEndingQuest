@@ -615,7 +615,6 @@
         }
       ],
       "lootTable": [
-        "Guard captain's enchanted crossbow (+1 to hit and damage)"
       ],
       "lootItems": [
         {
@@ -632,6 +631,10 @@
         },
         {
           "itemKey": "antique_silver_flask",
+          "quantity": 1
+        },
+        {
+          "itemKey": "guard_captains_enchanted_crossbow",
           "quantity": 1
         }
       ],

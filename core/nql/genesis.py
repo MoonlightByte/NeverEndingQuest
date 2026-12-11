@@ -1210,9 +1210,10 @@ def _weapon_profile(mode: Dict[str, Any], ability: str) -> str:
 
 
 def _weapon_attack(attack_id: str, name: str, mode: Dict[str, Any], ability: str, bonus: int,
-                   prof: str, gate: str, monk: bool) -> str:
+                   prof: str, gate: str, monk: bool, damage_bonus: Optional[int] = None) -> str:
     damage = mode["damage"]
-    hit = "constant %d; %s %s" % (bonus, WEAPON_ABILITY_TERM % ability, WEAPON_PROFICIENCY_TERM % _q(prof))
+    hit_bonus, bonus = bonus, bonus if damage_bonus is None else damage_bonus
+    hit = "constant %d; %s %s" % (hit_bonus, WEAPON_ABILITY_TERM % ability, WEAPON_PROFICIENCY_TERM % _q(prof))
     if mode["attack"] == "ranged":
         hit += ARCHERY_TERM
     if "flat" in damage:
@@ -1235,6 +1236,8 @@ def _weapon_definition(entry: Dict[str, Any], monk_rules: List[Dict[str, Any]]) 
     that is not an engine grant)."""
     weapon = entry["weapon"]
     bonus = (entry.get("magic_bonus") or {}).get("attack", 0)
+    # #2394 W: a module weapon may give its damage a different bonus (or none).
+    damage_bonus = (entry.get("magic_bonus") or {}).get("damage", bonus)
     prof = weapon_proficiency_condition(entry)
     monk = _monk_weapon(entry, monk_rules)
     modes: Dict[str, Dict[str, Any]] = {}
@@ -1253,7 +1256,8 @@ def _weapon_definition(entry: Dict[str, Any], monk_rules: List[Dict[str, Any]]) 
                      + (["Martial Arts"] if ability in gated else []))
             label = "%s (%s)" % (entry["name"], ", ".join(parts))
             gate = (" requires %s%s" % (_q(MARTIAL_ARTS_CONDITION), UNARMORED_GATE)) if ability in gated else ""
-            modes[mode["mode"]]["attacks"].append(_weapon_attack(attack_id, label, mode, ability, bonus, prof, gate, monk))
+            modes[mode["mode"]]["attacks"].append(_weapon_attack(attack_id, label, mode, ability, bonus, prof, gate, monk,
+                                                                 damage_bonus))
     text = ' definition %s named %s {\n  description "Weapon.";\n  default "held";\n' % (_q(entry["equipment"]), _q(entry["name"]))
     for mode_id, mode in modes.items():
         text += '  mode %s {\n   occupy "hand" by %d;\n%s  }\n' % (_q(mode_id), mode["hands"], "".join(mode["attacks"]))
@@ -1735,6 +1739,23 @@ def build_world(sheets: List[Dict[str, Any]], location: str, location_name: str 
             text = _armor_definition("gear:" + iid.split(":", 1)[1], entry, gaps)
             if text is not None:
                 definitions.append(text)
+
+    # #2394 W: a module weapon type this world's rows name gets its definition
+    # from its base SRD weapon's typed block and its own bonus (item_catalog
+    # builds the entry; one whose base is not a plain SRD weapon is a plain item).
+    for type_id in sorted(module_types):
+        found = item_catalog.entry(type_id)
+        if (found is None or found.get("kind") != "weapon"
+                or not str(found.get("equipment") or "").startswith("gear:module/")):
+            continue
+        try:
+            definitions.append(_weapon_definition(found, monk_rules))
+        except (KeyError, TypeError, ValueError) as error:
+            gaps.append(f"module weapon {type_id!r} has no engine definition: {error}")
+            continue
+        prof = weapon_proficiency_condition(found)
+        if prof not in condition_types:
+            condition_types.append(prof)
 
     for cond in condition_types:
         lines.append(f"condition type {_q(cond)} {{ {srd_stats.TYPE_BODIES.get(cond, 'instances unique;')} }}")
