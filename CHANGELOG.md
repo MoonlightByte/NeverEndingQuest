@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Pressing Cancel in the module toolkit as a build finishes now stops it before the adventure is added; a Cancel that comes after the adventure was added no longer reports it as cancelled (#204).
 - A new place being built during play is no longer added to the game folder after another copy of the game on that folder loaded or reset it, or started its own new place; the build ends as any failed build does (#204).
+- In a saved Keep of Doom game, a find picked up as a listed item stays listed as taken in that room after the party leaves and comes back, so it is not offered again (#2394).
 - In the rest of Keep of Doom (Gloamwood, Harrow's Hollow, the Blighted Marches and the Cursed Dungeons), keys, letters, journals, maps, trinkets and magic finds are now listed items too, a saved game gets them in every room the party has not yet left, and a find that is already listed is no longer named a second time in a room's loot (#2394).
 - In Keep of Doom's Shadowfall Keep, keys, letters, journals, jewelry and the other unique finds are now listed items that can be picked up as themselves, and a saved game gets them in every room the party has not yet left (#2394).
 - A monster slot that names a companion on an older roster is refused too, as for a newer roster (#2027).

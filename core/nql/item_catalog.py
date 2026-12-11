@@ -483,9 +483,12 @@ def bridged_location(location: Any, module: Any, *, wait=None) -> Any:
     applied: that element is left out of lootTable, or replaced by the row's
     ``keeps``, and its rows not yet saved follow the saved lootItems (a row
     already saved is not repeated, and its find is not named again in prose).
-    Returns a new dict when a row applies, else ``location`` itself; nothing is
-    written. Stops propagate; any other failure returns ``location`` with one
-    warning."""
+    At a place already left, a row applies only when each row it adds has a
+    typed take receipt from this place on a campaign sheet (R1), so a find
+    taken as a bridged row stays a row, with remaining 0, after the party
+    leaves. Returns a new dict when a row applies, else ``location`` itself;
+    nothing is written. Stops propagate; any other failure returns
+    ``location`` with one warning."""
     if not isinstance(location, dict):
         return location
     location_id = location.get("locationId")
@@ -493,8 +496,9 @@ def bridged_location(location: Any, module: Any, *, wait=None) -> Any:
         folder = str(module or "").replace(" ", "_")
         block = _bridge_doc().get(folder)
         rows = block["places"].get(location_id) if block else None
-        if not rows or _place_left(location):
+        if not rows:
             return location
+        left, taken = _place_left(location), None
         table, existing = location.get("lootTable"), location.get("lootItems")
         if not isinstance(table, list) or not isinstance(existing if existing is not None else [], list):
             return location
@@ -505,6 +509,14 @@ def bridged_location(location: Any, module: Any, *, wait=None) -> Any:
             if row["replaces"] not in new_table:
                 continue
             fresh = [i for i in row["lootItems"] if i["itemKey"] not in held]
+            if left:
+                if not fresh:
+                    continue
+                if taken is None:
+                    from core.managers.item_acquisition import location_receipt_ids
+                    taken = location_receipt_ids(location_id, wait=wait)
+                if not all(known.get(i["itemKey"]) in taken for i in fresh):
+                    continue
             missing = [i["itemKey"] for i in fresh if i["itemKey"] not in known]
             if missing:
                 _loot_warn((location_id, "bridge", tuple(missing)),
