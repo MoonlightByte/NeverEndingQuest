@@ -315,6 +315,313 @@
               ]
             }
           ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B01",
+          "rows": [
+            {
+              "replaces": "Silver pendant (protection charm, 5 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "silver_protection_pendant",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Broken lantern (once belonged to a lost traveler)",
+              "lootItems": [
+                {
+                  "itemKey": "lost_travelers_lantern",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Half-burned map showing part of the forest trail",
+              "lootItems": [
+                {
+                  "itemKey": "half_burned_trail_map",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B02",
+          "rows": [
+            {
+              "replaces": "Silver whistle on a leather cord (used for patrol signals)",
+              "lootItems": [
+                {
+                  "itemKey": "silver_patrol_whistle",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Journal describing increasing forest dangers and the final patrol's plans",
+              "lootItems": [
+                {
+                  "itemKey": "final_patrol_journal",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B08",
+          "rows": [
+            {
+              "replaces": "Torn piece of Scout Elen's cloak caught on thorns",
+              "lootItems": [
+                {
+                  "itemKey": "elens_thorn_cloak_scrap",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Old brass compass pointing toward the keep (10 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "old_brass_compass",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Weathered stone with protective rune (grants advantage on one save against fear)",
+              "lootItems": [
+                {
+                  "itemKey": "protective_rune_stone",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B09",
+          "rows": [
+            {
+              "replaces": "Scout Elen's emergency ration (unopened)",
+              "lootItems": [
+                {
+                  "itemKey": "elens_emergency_ration",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Small silver mirror (cracked, 5 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "cracked_silver_mirror",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B03",
+          "rows": [
+            {
+              "replaces": "Tarnished silver amulet (once used in blessing rituals, 10 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "tarnished_blessing_amulet",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ceremonial dagger with wooden handle (potential focus for ward rituals)",
+              "lootItems": [
+                {
+                  "itemKey": "ceremonial_ward_dagger",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Stone tablet fragment with partial ritual instructions",
+              "lootItems": [
+                {
+                  "itemKey": "ritual_tablet_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Strip of blue cloth torn from Elen's uniform",
+              "lootItems": [
+                {
+                  "itemKey": "elens_uniform_strip",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B04",
+          "rows": [
+            {
+              "replaces": "Ward stone fragment (key component for potential ritual)",
+              "lootItems": [
+                {
+                  "itemKey": "ward_stone_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Pouch containing 5 runestones (focus items for ritual magic)",
+              "lootItems": [
+                {
+                  "itemKey": "ritual_runestone_pouch",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Silver ritual dagger with moonstone pommel (25 gp value)",
+              "lootItems": [
+                {
+                  "itemKey": "moonstone_ritual_dagger",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Tattered ritual book with instructions for renewing the wards",
+              "lootItems": [
+                {
+                  "itemKey": "ward_ritual_book",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B05",
+          "rows": [
+            {
+              "replaces": "Potion of Water Breathing (found in a waterlogged satchel; drink it as a Bonus Action to breathe underwater for 24 hours)",
+              "lootItems": [
+                {
+                  "itemKey": "potion_of_water_breathing",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Boots of elvenkind (caught in tree roots beneath the water)",
+              "lootItems": [
+                {
+                  "itemKey": "boots_of_elvenkind",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Small chest with 3d10 gp and a water-damaged map",
+              "lootItems": [
+                {
+                  "itemKey": "water_damaged_map",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Small chest with 3d10 gp"
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B06",
+          "rows": [
+            {
+              "replaces": "Spectral lens (allows viewing invisible creatures, 3 charges)",
+              "lootItems": [
+                {
+                  "itemKey": "spectral_lens",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Silver flute that calms spirits when played (requires Performance check DC 12)",
+              "lootItems": [
+                {
+                  "itemKey": "spirit_calming_flute",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Scout Elen's torn cloak clasp (recognizable to villagers)",
+              "lootItems": [
+                {
+                  "itemKey": "elens_cloak_clasp",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Dust of disappearance (partial, enough for one use; scatter it at the faerie circle with a token of the lost to renew the circle's warding)",
+              "lootItems": [
+                {
+                  "itemKey": "dust_of_disappearance",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "G001",
+          "locationId": "B07",
+          "rows": [
+            {
+              "replaces": "Potion of Greater Healing (offered as a gift if Morvath is pleased; drink it as a Bonus Action to regain 4d4 + 4 hit points)",
+              "lootItems": [
+                {
+                  "itemKey": "potion_of_greater_healing",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Scout Elen's journal (containing her observations about the keep and Sir Garran)",
+              "lootItems": [
+                {
+                  "itemKey": "elens_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient key with skull motif (opens the Commander's Quarters in the keep's Fallen Barracks)",
+              "lootItems": [
+                {
+                  "itemKey": "skull_motif_key",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
         }
       ]
     }

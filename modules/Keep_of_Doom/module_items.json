@@ -281,6 +281,258 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "silver_protection_pendant",
+      "name": "Silver pendant",
+      "description": "A silver protection charm worth 5 gp.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "lost_travelers_lantern",
+      "name": "Broken lantern",
+      "description": "A broken lantern that once belonged to a lost traveler.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "half_burned_trail_map",
+      "name": "Half-burned map",
+      "description": "A half-burned map showing part of the forest trail.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "silver_patrol_whistle",
+      "name": "Silver whistle",
+      "description": "A silver whistle on a leather cord, used for ranger patrol signals.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "final_patrol_journal",
+      "name": "Ranger outpost journal",
+      "description": "A journal describing increasing forest dangers and the final patrol's plans.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_thorn_cloak_scrap",
+      "name": "Torn piece of Scout Elen's cloak",
+      "description": "A torn piece of Scout Elen's cloak, found caught on thorns.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "old_brass_compass",
+      "name": "Old brass compass",
+      "description": "An old brass compass, worth 10 gp, that points toward the keep.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "protective_rune_stone",
+      "name": "Weathered rune stone",
+      "description": "A weathered stone with a protective rune. Once, it grants advantage on a saving throw against fear.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_emergency_ration",
+      "name": "Scout Elen's emergency ration",
+      "description": "Scout Elen's emergency ration, unopened.",
+      "kind": "consumable",
+      "magical": false,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "cracked_silver_mirror",
+      "name": "Small silver mirror",
+      "description": "A small cracked silver mirror worth 5 gp.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "tarnished_blessing_amulet",
+      "name": "Tarnished silver amulet",
+      "description": "A tarnished silver amulet once used in blessing rituals, worth 10 gp.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "ceremonial_ward_dagger",
+      "name": "Ceremonial dagger",
+      "description": "A ceremonial dagger with a wooden handle, a potential focus for ward rituals.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ritual_tablet_fragment",
+      "name": "Stone tablet fragment",
+      "description": "A stone tablet fragment with partial ritual instructions.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_uniform_strip",
+      "name": "Strip of blue cloth",
+      "description": "A strip of blue cloth torn from Elen's uniform.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ward_stone_fragment",
+      "name": "Ward stone fragment",
+      "description": "A ward stone fragment, a key component for a potential ritual.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ritual_runestone_pouch",
+      "name": "Pouch of runestones",
+      "description": "A pouch holding 5 runestones, focus items for ritual magic.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "moonstone_ritual_dagger",
+      "name": "Silver ritual dagger",
+      "description": "A silver ritual dagger with a moonstone pommel, worth 25 gp.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ward_ritual_book",
+      "name": "Tattered ritual book",
+      "description": "A tattered ritual book with instructions for renewing the wards.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "potion_of_water_breathing",
+      "name": "Potion of Water Breathing",
+      "description": "Found in a waterlogged satchel. Drink it as a Bonus Action to breathe underwater for 24 hours.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "boots_of_elvenkind",
+      "name": "Boots of elvenkind",
+      "description": "A pair of boots of elvenkind, found caught in tree roots beneath the water.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "water_damaged_map",
+      "name": "Water-damaged map",
+      "description": "A water-damaged map, found in a small chest.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "spectral_lens",
+      "name": "Spectral lens",
+      "description": "A lens that allows viewing invisible creatures. It has 3 charges.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "spirit_calming_flute",
+      "name": "Silver flute",
+      "description": "A silver flute that calms spirits when played (Performance check DC 12).",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_cloak_clasp",
+      "name": "Scout Elen's cloak clasp",
+      "description": "Scout Elen's torn cloak clasp, recognizable to villagers.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "dust_of_disappearance",
+      "name": "Dust of disappearance",
+      "description": "Partial, enough for one use. Scatter it at the faerie circle with a token of the lost to renew the circle's warding.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "potion_of_greater_healing",
+      "name": "Potion of Greater Healing",
+      "description": "Drink it as a Bonus Action to regain 4d4 + 4 hit points. Morvath offers it as a gift if he is pleased.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_journal",
+      "name": "Scout Elen's journal",
+      "description": "Scout Elen's journal, with her observations about the keep and Sir Garran.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "skull_motif_key",
+      "name": "Ancient key with skull motif",
+      "description": "An ancient key with a skull motif. It opens the Commander's Quarters in the keep's Fallen Barracks.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
     }
   ]
 }
