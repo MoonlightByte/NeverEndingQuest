@@ -5608,6 +5608,9 @@ def handle_generate_image(data):
 
 # The speech service's own limit on one request's input, not a cost cap (#325).
 TTS_INPUT_LIMIT = 4096
+# #325 H2: the most pieces one request reads (8 x 4096 = 32,768 characters at most, about
+# 33 minutes of audio held in memory); a longer text is refused before any speech call.
+TTS_MAX_PIECES = 8
 _SENTENCE_ENDS = ".!?"
 # Layer III bitrates (kbit/s) by bitrate index, and sample rates (Hz) by rate index.
 _MP3_BITRATES = {1: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
@@ -5655,43 +5658,72 @@ def _split_speech_text(text, limit=TTS_INPUT_LIMIT):
     return pieces
 
 
-def _mp3_without_lead(data, drop_tag):
-    """#325: one speech clip's MP3 bytes for the middle of a joined clip. Read from the
-    binary headers only: an ID3v2 tag at the start (``drop_tag``) and a first Layer III
-    frame that is a Xing/Info header (it describes this clip alone) are left out. Bytes
-    in any other shape are returned unchanged."""
-    start = 0
-    if len(data) >= 10 and data[:3] == b"ID3" and all(byte < 0x80 for byte in data[6:10]):
-        size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
-        start = 10 + size + (10 if data[5] & 0x10 else 0)
-        if start > len(data):
-            return data
-    kept = b"" if drop_tag else data[:start]
-    header = data[start:start + 4]
+class _UnreadSpeech(Exception):
+    """#325 H1: a speech clip the join does not read; the whole clip is refused."""
+
+
+def _mp3_frame_size(header):
+    """#325: the byte length of the Layer III frame that starts with these 4 header bytes,
+    or None when they are not one this code reads."""
     if len(header) < 4 or header[0] != 0xFF or (header[1] & 0xE0) != 0xE0:
-        return kept + data[start:]
+        return None
     version = (header[1] >> 3) & 0x03  # 3: MPEG-1, 2: MPEG-2, 0: MPEG-2.5
     layer = (header[1] >> 1) & 0x03  # 1: Layer III
     bitrate_index = header[2] >> 4
     rate_index = (header[2] >> 2) & 0x03
     if version == 1 or layer != 1 or bitrate_index in (0, 15) or rate_index == 3:
-        return kept + data[start:]
+        return None
     bitrate = _MP3_BITRATES[1 if version == 3 else 2][bitrate_index] * 1000
     rate = _MP3_RATES[version][rate_index]
     padding = (header[2] >> 1) & 0x01
-    frame = (144 if version == 3 else 72) * bitrate // rate + padding
+    return (144 if version == 3 else 72) * bitrate // rate + padding
+
+
+def _mp3_without_lead(data, drop_tag):
+    """#325: one speech clip's MP3 bytes for the middle of a joined clip. Read from the
+    binary headers only: an ID3v2 tag at the start (``drop_tag``) and a first Layer III
+    frame that is a Xing/Info header (it describes this clip alone) are left out. #325 H1:
+    None unless the bytes after the tag are whole Layer III frames to the last byte, so an
+    empty clip, other audio, a trailing tag or a clip cut short is never joined."""
+    start = 0
+    if len(data) >= 10 and data[:3] == b"ID3" and all(byte < 0x80 for byte in data[6:10]):
+        size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
+        start = 10 + size + (10 if data[5] & 0x10 else 0)
+        if start > len(data):
+            return None
+    kept = b"" if drop_tag else data[:start]
+    frame = _mp3_frame_size(data[start:start + 4])
+    at = start
+    while at < len(data):
+        size = _mp3_frame_size(data[at:at + 4])
+        if size is None or at + size > len(data):
+            return None
+        at += size
+    if frame is None:
+        return None
+    header = data[start:start + 4]
+    version = (header[1] >> 3) & 0x03
     mono = (header[3] >> 6) == 3
     side = (17 if mono else 32) if version == 3 else (9 if mono else 17)
     tag_at = start + 4 + (0 if header[1] & 0x01 else 2) + side
-    if data[tag_at:tag_at + 4] in (b"Xing", b"Info") and start + frame <= len(data):
+    if data[tag_at:tag_at + 4] in (b"Xing", b"Info"):
         return kept + data[start + frame:]
     return kept + data[start:]
 
 
 def _joined_speech(clips):
     """#325: speech clips, in order, as one MP3. The first keeps its ID3 tag; no clip keeps
-    a Xing/Info header, so a player reads the length of the whole join."""
-    return b"".join(_mp3_without_lead(clip, index > 0) for index, clip in enumerate(clips))
+    a Xing/Info header, so a player reads the length of the whole join. #325 H1: a clip the
+    join does not read raises _UnreadSpeech as soon as it comes, so given a generator no
+    later clip is asked for and no passage is ever left out of a 200."""
+    parts = []
+    for index, clip in enumerate(clips):
+        part = _mp3_without_lead(clip, index > 0)
+        if part is None:
+            raise _UnreadSpeech("speech clip %d is not MP3 frames the join reads (%d bytes)"
+                                % (index + 1, len(clip)))
+        parts.append(part)
+    return b"".join(parts)
 
 
 def _speech_refused_for_good(exc):
@@ -5754,12 +5786,18 @@ def generate_tts():
 
         # #325: text over the service's limit is read in pieces, every piece
         # fetched before the first byte, so a failed piece fails the whole clip.
+        if len(text) > TTS_MAX_PIECES * TTS_INPUT_LIMIT:
+            raise ValueError("Text over %d characters" % (TTS_MAX_PIECES * TTS_INPUT_LIMIT))
         pieces = _split_speech_text(text, TTS_INPUT_LIMIT)
         if not pieces:
             # Only whitespace, past the limit: nothing to speak, no call.
             raise ValueError("No speakable text")
+        if len(pieces) > TTS_MAX_PIECES:
+            # #325 H2: refused whole, before any call, never read in part.
+            raise ValueError("Text needs %d pieces, over %d" % (len(pieces), TTS_MAX_PIECES))
         if len(pieces) > 1:
-            clips = [speak(piece).read() for piece in pieces]
+            # #325 H1: one piece at a time, each checked as it comes (a generator).
+            clips = (speak(piece).read() for piece in pieces)
             return Response(
                 _joined_speech(clips),
                 mimetype='audio/mpeg',
