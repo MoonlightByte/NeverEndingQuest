@@ -5424,6 +5424,10 @@
         const ttsCache = new Map(); // Cache for OpenAI TTS: key = engine:voice:text, value = { pieces, urls, requests }
         let ttsPlayRun = 0; // moved on by every stop, so a stopped narration never goes on to its next piece
         let ttsWake = null; // ends the wait on the piece playing now when it is stopped
+        // #325-P: 10 ms of silence, played on a narration's element inside the press itself. A browser that
+        // lets an element play only when a press started it (Safari) then lets the pieces play on it, however
+        // long their fetches take. Main played a new element after one fetch instead.
+        const TTS_UNLOCK_SILENCE = 'data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
         
         async function playTTS(text, button) {
             // Check if TTS is enabled
@@ -5593,6 +5597,17 @@
             const narration = ttsCache.get(cacheKey);
             const run = ttsPlayRun;
             const loading = !(narration.pieces && narration.urls[0]);
+            // In the press, before any await: the narration's one element, unlocked; a stop pauses it.
+            const audio = new Audio(TTS_UNLOCK_SILENCE);
+            const unlocking = audio.play();
+            if (unlocking && unlocking.catch) unlocking.catch(() => {});
+            currentTTSAudio = audio;
+            const quiet = () => {
+                if (currentTTSAudio === audio) {
+                    audio.pause();
+                    currentTTSAudio = null;
+                }
+            };
             const settle = () => {
                 button.disabled = false;
                 button.classList.remove('loading-tts');
@@ -5611,6 +5626,7 @@
             try {
                 const pieces = await ttsPlan(narration, text);
                 if (run !== ttsPlayRun || pieces.length === 0) {
+                    quiet();
                     settle();
                     return;
                 }
@@ -5630,7 +5646,7 @@
                         button.disabled = false;
                         button.classList.remove('loading-tts');
                     }
-                    const ended = playAudioFromUrl(audioUrl, button, index === 0, index === pieces.length - 1);
+                    const ended = playAudioFromUrl(audioUrl, button, audio, index === pieces.length - 1);
                     if (index === 0 && loading) voiceLost = false;
                     if (!(await ended)) return;
                 }
@@ -5642,6 +5658,7 @@
                     return;
                 }
                 if (currentTTSButton === button) stopCurrentTTS();
+                quiet();
                 settle();
                 if (error.speechUnavailable) {
                     tellVoiceLost(error.permanent);
@@ -5653,12 +5670,11 @@
         }
         
         // Helper function to play audio from URL (for OpenAI TTS). #325-P: one element plays every piece of a
-        // narration (its source moves on), so the press that started it covers them all. Resolves true when the
-        // piece ends, false when it fails or is stopped; the button goes back after the last piece or a failure.
-        function playAudioFromUrl(audioUrl, button, first, last) {
-            if (first || !currentTTSAudio) currentTTSAudio = new Audio(audioUrl);
-            else currentTTSAudio.src = audioUrl;
-            const audio = currentTTSAudio;
+        // narration (its source moves on; the press unlocked it), so the press covers them all. Resolves true when
+        // the piece ends, false when it fails or is stopped; the button goes back after the last piece or a failure.
+        function playAudioFromUrl(audioUrl, button, audio, last) {
+            audio.src = audioUrl;
+            currentTTSAudio = audio;
             currentTTSButton = button;
             
             return new Promise(resolve => {

@@ -27,7 +27,13 @@ class FakeAudio {
   onerror: (() => void) | null = null
   playing = false
   played: string[] = []
-  play = vi.fn(async () => { this.playing = true; this.played.push(this.src) })
+  unlocks = 0
+  // The press's unlock (a silent data: source) is counted apart from the pieces it plays.
+  play = vi.fn(async () => {
+    if (this.src.startsWith('data:audio/wav;base64,')) { this.unlocks += 1; return }
+    this.playing = true
+    this.played.push(this.src)
+  })
   pause = vi.fn(() => { this.playing = false })
   constructor() { audios.push(this) }
   end() { this.playing = false; this.onended?.() }
@@ -143,7 +149,7 @@ describe('TtsButton narration pieces (#325-P)', () => {
     expect(screen.getByTitle('Play DM Voice').textContent).toBe('\u25b6')
     pieceCalls()[0]!.deliver(ok())
     await settle()
-    expect(audios[0]!.play).not.toHaveBeenCalled()
+    expect(audios[0]!.played).toEqual([])
     fireEvent.click(screen.getByTitle('Play DM Voice'))
     await settle()
     expect(audios[1]!.played).toEqual(['blob:1'])
@@ -217,7 +223,7 @@ describe('TtsButton narration pieces (#325-P)', () => {
     await settle()
     pieceCalls()[0]!.deliver(ok())
     await settle()
-    expect(audios[0]!.play).not.toHaveBeenCalled()
+    expect(audios[0]!.played).toEqual([])
     planCalls()[1]!.deliver(ok(['Newer tale.']))
     await settle()
     pieceCalls()[1]!.deliver(ok())
@@ -258,6 +264,34 @@ describe('TtsButton narration pieces (#325-P)', () => {
     expect(pieceCalls()).toHaveLength(0)
     expect(useLog.getState().messages.at(-1)).toMatchObject({ type: 'system', content: VOICE_LOST })
     expect(screen.getByTitle('Play DM Voice')).toBeTruthy()
-    expect(audios[0]!.play).not.toHaveBeenCalled()
+    expect(audios[0]!.played).toEqual([])
+  })
+
+  it('the press itself starts its one element (the unlock), before any request is answered', async () => {
+    render(<TtsButton content="One. Two." />)
+    fireEvent.click(screen.getByTitle('Play DM Voice'))
+    // Still inside the click: the element exists and play() ran on it; the plan is sent, not answered.
+    expect(audios).toHaveLength(1)
+    expect(audios[0]!.unlocks).toBe(1)
+    expect(audios[0]!.play).toHaveBeenCalledTimes(1)
+    expect(calls.map((call) => call.url)).toEqual(['/api/tts/plan'])
+    await settle()
+    planCalls()[0]!.deliver(ok(['One. ', 'Two. ']))
+    await settle()
+    pieceCalls()[0]!.deliver(ok())
+    await settle()
+    // Piece 1 plays on that same element, after both fetches.
+    expect(audios).toHaveLength(1)
+    expect(audios[0]!.played).toEqual(['blob:1'])
+  })
+
+  it('a stop before piece 1 lands pauses the unlocked element', async () => {
+    render(<TtsButton content="Quiet now." />)
+    fireEvent.click(screen.getByTitle('Play DM Voice'))
+    expect(audios[0]!.unlocks).toBe(1)
+    fireEvent.click(screen.getByTitle('Play DM Voice'))
+    expect(audios[0]!.pause).toHaveBeenCalled()
+    await settle()
+    expect(audios[0]!.played).toEqual([])
   })
 })

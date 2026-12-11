@@ -28,6 +28,11 @@ function tellVoiceLost(permanent: boolean): void {
   useLog.getState().append({ type: 'system', content: VOICE_LOST })
 }
 
+// #325-P: 10 ms of silence, played on a narration's element inside the press itself. A browser
+// that lets an element play only when a press started it (Safari) then lets the pieces play on
+// it, however long their fetches take. Main played a new element after one fetch instead.
+const UNLOCK_SILENCE = 'data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+
 // #325-P: a narration plays piece by piece. The server's plan (/api/tts/plan) cuts it, and
 // each piece is one ordinary /api/tts request, fetched while the piece before it plays.
 // Every request lands here, even after a stop, so a replay never asks for a piece twice.
@@ -158,6 +163,8 @@ export function TtsButton({ content, autoplay = false }: { content: string; auto
         // #325-P: one element for the whole narration (its source moves to each piece), so
         // the press that started it covers every piece; a stop pauses it and wakes the loop.
         const audio = new Audio()
+        audio.src = UNLOCK_SILENCE
+        audio.play().catch(() => undefined) // in the press, before any await: the unlock
         let stopped = false
         let wake: (() => void) | null = null
         const idle = () => { if (mounted.current) setState('idle') }
