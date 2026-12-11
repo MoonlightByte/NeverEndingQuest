@@ -5611,6 +5611,10 @@ TTS_INPUT_LIMIT = 4096
 # #325 H2: the most pieces one request reads (8 x 4096 = 32,768 characters at most, about
 # 33 minutes of audio held in memory); a longer text is refused before any speech call.
 TTS_MAX_PIECES = 8
+# #325-P: a narration over TTS_SHORT_FIRST_FROM characters starts with a piece of at
+# most TTS_FIRST_PIECE_LIMIT, so its first sound comes after one short speech call.
+TTS_SHORT_FIRST_FROM = 2000
+TTS_FIRST_PIECE_LIMIT = 1000
 _SENTENCE_ENDS = ".!?"
 # Layer III bitrates (kbit/s) by bitrate index, and sample rates (Hz) by rate index.
 _MP3_BITRATES = {1: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
@@ -5618,21 +5622,23 @@ _MP3_BITRATES = {1: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256
 _MP3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
 
 
-def _split_speech_text(text, limit=TTS_INPUT_LIMIT):
+def _split_speech_text(text, limit=TTS_INPUT_LIMIT, first_limit=None):
     """#325: ``text`` in order, in pieces of at most ``limit`` characters whose join is
     ``text``. A piece ends after the last sentence end in its window (., ! or ? before
     whitespace, or a line break, with the whitespace after it), else after its last
     whitespace, else at ``limit``. A whitespace-only piece cannot be spoken: it joins the
-    piece before when that fits, else it is dropped (it is silent)."""
-    if len(text) <= limit:
+    piece before when that fits, else it is dropped (it is silent). #325-P:
+    ``first_limit``, when given, bounds the first spoken piece in place of ``limit``."""
+    size = first_limit or limit
+    if len(text) <= size:
         return [text]
     pieces = []
     rest = text
     while rest:
-        if len(rest) <= limit:
+        if len(rest) <= size:
             cut = len(rest)
         else:
-            window = rest[:limit]
+            window = rest[:size]
             cut = 0
             for index in range(len(window) - 1, -1, -1):
                 char = window[index]
@@ -5649,12 +5655,33 @@ def _split_speech_text(text, limit=TTS_INPUT_LIMIT):
                         cut = index + 1
                         break
             if not cut:
-                cut = limit
+                cut = size
         piece, rest = rest[:cut], rest[cut:]
         if piece.strip():
             pieces.append(piece)
         elif pieces and len(pieces[-1]) + len(piece) <= limit:
             pieces[-1] += piece
+        if pieces:
+            size = limit
+    return pieces
+
+
+def _speech_plan(text):
+    """#325-P: the pieces a client fetches one at a time, in order, each one ordinary
+    /api/tts request on its one-piece path. Over TTS_SHORT_FIRST_FROM characters the
+    first is at most TTS_FIRST_PIECE_LIMIT, but only when that makes no more pieces than
+    head's split: a narration never costs more speech requests than one /api/tts call
+    with the whole text. Silent (whitespace-only) pieces are left out. None when /api/tts
+    would refuse the whole text for TTS_MAX_PIECES (#325 H2)."""
+    if len(text) > TTS_MAX_PIECES * TTS_INPUT_LIMIT:
+        return None
+    pieces = [piece for piece in _split_speech_text(text) if piece.strip()]
+    if len(pieces) > TTS_MAX_PIECES:
+        return None
+    if len(text) > TTS_SHORT_FIRST_FROM:
+        short_first = [piece for piece in _split_speech_text(text, TTS_INPUT_LIMIT, TTS_FIRST_PIECE_LIMIT) if piece.strip()]
+        if len(short_first) <= len(pieces):
+            pieces = short_first
     return pieces
 
 
@@ -5731,6 +5758,23 @@ def _speech_refused_for_good(exc):
     or the key is refused. Anything else may pass."""
     return (getattr(exc, "status_code", None) in (401, 403, 404)
             or getattr(exc, "code", None) == "model_not_found" or getattr(exc, "param", None) == "model")
+
+
+@app.route('/api/tts/plan', methods=['POST'])
+def plan_tts():
+    """#325-P: a narration's pieces, for a client that plays each while it fetches the
+    next, so the first sound is the first piece's time. No speech call is made here and
+    nothing is counted; every piece is then one ordinary /api/tts request."""
+    data = request.get_json(silent=True)
+    text = data.get('text', '') if isinstance(data, dict) else ''
+    if not text or not isinstance(text, str):
+        return jsonify({'error': 'No text provided'}), 400
+    pieces = _speech_plan(text)
+    if pieces is None:
+        # #325 H2: refused as /api/tts refuses the whole text, before any call.
+        print(f"ERROR: TTS plan refused: {len(text)} characters need over {TTS_MAX_PIECES} pieces")
+        return jsonify({'error': 'Speech is unavailable.', 'code': 'speech_unavailable', 'permanent': False}), 500
+    return jsonify({'pieces': pieces})
 
 
 @app.route('/api/tts', methods=['POST'])

@@ -5418,7 +5418,12 @@
         let currentTTSAudio = null;
         let currentTTSButton = null;
         let currentBrowserUtterance = null; // For Web Speech API
-        const ttsCache = new Map(); // Cache for OpenAI TTS audio: key = engine:voice:text, value = audioUrl
+        // #325-P: an OpenAI narration plays piece by piece. The server's plan (/api/tts/plan) cuts it, and each
+        // piece is one ordinary /api/tts request, fetched while the piece before it plays. Every request lands in
+        // the cache, even after a stop, so a replay never asks for a piece twice.
+        const ttsCache = new Map(); // Cache for OpenAI TTS: key = engine:voice:text, value = { pieces, urls, requests }
+        let ttsPlayRun = 0; // moved on by every stop, so a stopped narration never goes on to its next piece
+        let ttsWake = null; // ends the wait on the piece playing now when it is stopped
         
         async function playTTS(text, button) {
             // Check if TTS is enabled
@@ -5451,6 +5456,7 @@
         
         // Stop current TTS playback (both browser and OpenAI)
         function stopCurrentTTS() {
+            ttsPlayRun += 1;
             if (currentBrowserUtterance) {
                 speechSynthesis.cancel();
                 currentBrowserUtterance = null;
@@ -5465,6 +5471,11 @@
                 currentTTSButton.textContent = '►';
                 currentTTSButton.title = 'Play DM Voice';
                 currentTTSButton = null;
+            }
+            if (ttsWake) {
+                const wake = ttsWake;
+                ttsWake = null;
+                wake();
             }
         }
         
@@ -5529,60 +5540,109 @@
             voiceNoticed = false;
         }
 
-        // Play using OpenAI TTS API (paid, with caching)
-        async function playOpenAITTS(text, selectedVoice, engine, button) {
-            const model = engine === 'openai-hd' ? 'tts-1-hd' : 'tts-1';
-            const cacheKey = `${engine}:${selectedVoice}:${text}`;
-            
-            // Check if we have this audio cached
-            if (ttsCache.has(cacheKey)) {
-                const cachedUrl = ttsCache.get(cacheKey);
-                playAudioFromUrl(cachedUrl, button);
-                return;
-            }
-            
-            // Set loading state
-            button.disabled = true;
-            button.classList.add('loading-tts');
-            button.textContent = '...';
-            button.title = 'Generating voice...';
-            
-            try {
+        function ttsFailure(error) {
+            const failed = new Error(error.error || 'TTS generation failed');
+            failed.speechUnavailable = error.code === 'speech_unavailable';
+            failed.permanent = error.permanent === true;
+            return failed;
+        }
+
+        // #325-P: the narration's pieces, asked for once while it is in the cache.
+        async function ttsPlan(narration, text) {
+            if (narration.pieces) return narration.pieces;
+            const response = await fetch('/api/tts/plan', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ text: text })
+            });
+            if (!response.ok) throw ttsFailure(await response.json());
+            const plan = await response.json();
+            narration.pieces = Array.isArray(plan.pieces) ? plan.pieces.filter(piece => typeof piece === 'string') : [];
+            return narration.pieces;
+        }
+
+        // #325-P: one request per piece: a piece already fetched or on its way is never asked for again.
+        function ttsPiece(narration, index, selectedVoice, model) {
+            if (narration.urls[index]) return Promise.resolve(narration.urls[index]);
+            if (narration.requests.has(index)) return narration.requests.get(index);
+            const request = (async () => {
                 const response = await fetch('/api/tts', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
                     },
-                    body: JSON.stringify({ text: text, voice: selectedVoice, model: model })
+                    body: JSON.stringify({ text: narration.pieces[index], voice: selectedVoice, model: model })
                 });
-                
-                if (!response.ok) {
-                    const error = await response.json();
-                    const failed = new Error(error.error || 'TTS generation failed');
-                    failed.speechUnavailable = error.code === 'speech_unavailable';
-                    failed.permanent = error.permanent === true;
-                    throw failed;
-                }
-                
-                const audioBlob = await response.blob();
-                const audioUrl = URL.createObjectURL(audioBlob);
-                
-                // Cache the audio URL for future playback
-                ttsCache.set(cacheKey, audioUrl);
-                
-                // Reset button state before playing
-                button.disabled = false;
-                button.classList.remove('loading-tts');
-                
-                playAudioFromUrl(audioUrl, button);
-                voiceLost = false;
-                
-            } catch (error) {
-                console.error('OpenAI TTS Error:', error);
+                if (!response.ok) throw ttsFailure(await response.json());
+                const audioUrl = URL.createObjectURL(await response.blob());
+                narration.urls[index] = audioUrl;
+                return audioUrl;
+            })();
+            narration.requests.set(index, request);
+            request.then(() => narration.requests.delete(index), () => narration.requests.delete(index));
+            return request;
+        }
+
+        // Play using OpenAI TTS API (paid, with caching). #325-P: piece by piece, the next fetched while one plays.
+        async function playOpenAITTS(text, selectedVoice, engine, button) {
+            const model = engine === 'openai-hd' ? 'tts-1-hd' : 'tts-1';
+            const cacheKey = `${engine}:${selectedVoice}:${text}`;
+            if (!ttsCache.has(cacheKey)) ttsCache.set(cacheKey, { pieces: null, urls: [], requests: new Map() });
+            const narration = ttsCache.get(cacheKey);
+            const run = ttsPlayRun;
+            const loading = !(narration.pieces && narration.urls[0]);
+            const settle = () => {
                 button.disabled = false;
                 button.classList.remove('loading-tts');
                 button.textContent = '▶';
                 button.title = 'Play DM Voice';
+            };
+
+            if (loading) {
+                // Set loading state
+                button.disabled = true;
+                button.classList.add('loading-tts');
+                button.textContent = '...';
+                button.title = 'Generating voice...';
+            }
+
+            try {
+                const pieces = await ttsPlan(narration, text);
+                if (run !== ttsPlayRun || pieces.length === 0) {
+                    settle();
+                    return;
+                }
+                let next = ttsPiece(narration, 0, selectedVoice, model);
+                for (let index = 0; index < pieces.length; index += 1) {
+                    const audioUrl = await next;
+                    if (run !== ttsPlayRun) {
+                        if (index === 0) settle();
+                        return;
+                    }
+                    if (index + 1 < pieces.length) {
+                        next = ttsPiece(narration, index + 1, selectedVoice, model);
+                        next.catch(() => {}); // told when playback reaches that piece
+                    }
+                    if (index === 0) {
+                        // Reset button state before playing
+                        button.disabled = false;
+                        button.classList.remove('loading-tts');
+                    }
+                    const ended = playAudioFromUrl(audioUrl, button, index === 0, index === pieces.length - 1);
+                    if (index === 0 && loading) voiceLost = false;
+                    if (!(await ended)) return;
+                }
+            } catch (error) {
+                console.error('OpenAI TTS Error:', error);
+                if (run !== ttsPlayRun) {
+                    // Stopped meanwhile: nothing to tell; only a button still loading is put back.
+                    if (button.classList.contains('loading-tts')) settle();
+                    return;
+                }
+                if (currentTTSButton === button) stopCurrentTTS();
+                settle();
                 if (error.speechUnavailable) {
                     tellVoiceLost(error.permanent);
                     if (voiceLost) button.title = 'DM Voice unavailable. Press to try again.';
@@ -5592,33 +5652,43 @@
             }
         }
         
-        // Helper function to play audio from URL (for OpenAI TTS)
-        function playAudioFromUrl(audioUrl, button) {
-            currentTTSAudio = new Audio(audioUrl);
+        // Helper function to play audio from URL (for OpenAI TTS). #325-P: one element plays every piece of a
+        // narration (its source moves on), so the press that started it covers them all. Resolves true when the
+        // piece ends, false when it fails or is stopped; the button goes back after the last piece or a failure.
+        function playAudioFromUrl(audioUrl, button, first, last) {
+            if (first || !currentTTSAudio) currentTTSAudio = new Audio(audioUrl);
+            else currentTTSAudio.src = audioUrl;
+            const audio = currentTTSAudio;
             currentTTSButton = button;
             
-            currentTTSAudio.onended = () => {
-                button.classList.remove('playing-tts');
-                button.textContent = '▶';
-                button.title = 'Play DM Voice';
-                currentTTSAudio = null;
-                currentTTSButton = null;
-            };
-            
-            currentTTSAudio.onerror = () => {
-                button.classList.remove('playing-tts');
-                button.textContent = '▶';
-                button.title = 'Play DM Voice';
-                currentTTSAudio = null;
-                currentTTSButton = null;
-            };
-            
-            // Update button to playing state
-            button.classList.add('playing-tts');
-            button.textContent = '■';
-            button.title = 'Stop DM Voice';
-            
-            currentTTSAudio.play();
+            return new Promise(resolve => {
+                let settled = false;
+                const done = (ended) => {
+                    if (settled) return;
+                    settled = true;
+                    if (ttsWake === wake) ttsWake = null;
+                    if (currentTTSAudio === audio && (!ended || last)) {
+                        button.classList.remove('playing-tts');
+                        button.textContent = '▶';
+                        button.title = 'Play DM Voice';
+                        currentTTSAudio = null;
+                        currentTTSButton = null;
+                    }
+                    resolve(ended);
+                };
+                const wake = () => done(false);
+                ttsWake = wake;
+                audio.onended = () => done(true);
+                audio.onerror = () => done(false);
+
+                // Update button to playing state
+                button.classList.add('playing-tts');
+                button.textContent = '■';
+                button.title = 'Stop DM Voice';
+
+                const playing = audio.play();
+                if (playing && playing.catch) playing.catch(() => done(false));
+            });
         }
         
         // Function to stop TTS playback (called when toggle is disabled)

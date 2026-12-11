@@ -28,38 +28,77 @@ function tellVoiceLost(permanent: boolean): void {
   useLog.getState().append({ type: 'system', content: VOICE_LOST })
 }
 
-const audioCache = new Map<string, string>()
-export function resetNarrationAudio() {
-  stopActive()
-  for (const url of audioCache.values()) URL.revokeObjectURL(url)
-  audioCache.clear()
+// #325-P: a narration plays piece by piece. The server's plan (/api/tts/plan) cuts it, and
+// each piece is one ordinary /api/tts request, fetched while the piece before it plays.
+// Every request lands here, even after a stop, so a replay never asks for a piece twice.
+type Narration = { pieces: string[] | null; urls: (string | undefined)[]; requests: Map<number, Promise<string>>; dropped: boolean }
+const narrations = new Map<string, Narration>()
+
+function dropNarration(narration: Narration) {
+  narration.dropped = true
+  for (const url of narration.urls) if (url) URL.revokeObjectURL(url)
 }
 
-async function createOpenAiAudio(text: string, voice: string, engine: 'openai' | 'openai-hd', signal: AbortSignal): Promise<string> {
-  const key = `${engine}:${voice}:${text}`
-  const cached = audioCache.get(key)
-  if (cached) return cached
-  const response = await fetch('/api/tts', {
+export function resetNarrationAudio() {
+  stopActive()
+  for (const narration of narrations.values()) dropNarration(narration)
+  narrations.clear()
+}
+
+function narrationFor(key: string): Narration {
+  const known = narrations.get(key)
+  if (known) return known
+  if (narrations.size >= 12) {
+    const first = narrations.keys().next().value
+    if (first !== undefined) { dropNarration(narrations.get(first)!); narrations.delete(first) }
+  }
+  const narration: Narration = { pieces: null, urls: [], requests: new Map(), dropped: false }
+  narrations.set(key, narration)
+  return narration
+}
+
+async function speechFailure(response: Response): Promise<Error> {
+  let failure: { error?: string; code?: string; permanent?: boolean } = {}
+  try { failure = await response.json() as typeof failure } catch { /* non-JSON */ }
+  if (failure.code === 'speech_unavailable') return new SpeechUnavailable(failure.permanent === true)
+  return new Error(failure.error ?? 'TTS generation failed')
+}
+
+async function speechPlan(narration: Narration, text: string): Promise<string[]> {
+  if (narration.pieces) return narration.pieces
+  const response = await fetch('/api/tts/plan', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice, model: engine === 'openai-hd' ? 'tts-1-hd' : 'tts-1' }),
-    signal,
+    body: JSON.stringify({ text }),
   })
-  if (!response.ok) {
-    let failure: { error?: string; code?: string; permanent?: boolean } = {}
-    try { failure = await response.json() as typeof failure } catch { /* non-JSON */ }
-    if (failure.code === 'speech_unavailable') throw new SpeechUnavailable(failure.permanent === true)
-    throw new Error(failure.error ?? 'TTS generation failed')
-  }
-  const blob = await response.blob()
-  if (signal.aborted) throw new DOMException('Cancelled', 'AbortError')
-  const url = URL.createObjectURL(blob)
-  if (audioCache.size >= 12) {
-    const first = audioCache.keys().next().value
-    if (first) { URL.revokeObjectURL(audioCache.get(first)!); audioCache.delete(first) }
-  }
-  audioCache.set(key, url)
-  return url
+  if (!response.ok) throw await speechFailure(response)
+  const plan = await response.json() as { pieces?: unknown }
+  const pieces = Array.isArray(plan.pieces) ? plan.pieces.filter((piece): piece is string => typeof piece === 'string') : []
+  narration.pieces = pieces
+  return pieces
+}
+
+// One request per piece: a piece already fetched or on its way is never asked for again.
+function speechPiece(narration: Narration, index: number, voice: string, engine: 'openai' | 'openai-hd'): Promise<string> {
+  const ready = narration.urls[index]
+  if (ready) return Promise.resolve(ready)
+  const running = narration.requests.get(index)
+  if (running) return running
+  const request = (async () => {
+    const response = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: narration.pieces![index], voice, model: engine === 'openai-hd' ? 'tts-1-hd' : 'tts-1' }),
+    })
+    if (!response.ok) throw await speechFailure(response)
+    const url = URL.createObjectURL(await response.blob())
+    if (narration.dropped) URL.revokeObjectURL(url)
+    else narration.urls[index] = url
+    return url
+  })()
+  narration.requests.set(index, request)
+  request.then(() => narration.requests.delete(index), () => narration.requests.delete(index))
+  return request
 }
 
 export function TtsButton({ content, autoplay = false }: { content: string; autoplay?: boolean }) {
@@ -116,22 +155,49 @@ export function TtsButton({ content, autoplay = false }: { content: string; auto
         setState('playing')
         window.speechSynthesis.speak(utterance)
       } else {
-        const controller = new AbortController()
+        // #325-P: one element for the whole narration (its source moves to each piece), so
+        // the press that started it covers every piece; a stop pauses it and wakes the loop.
+        const audio = new Audio()
+        let stopped = false
+        let wake: (() => void) | null = null
+        const idle = () => { if (mounted.current) setState('idle') }
         claimAudio(owner, () => {
-          controller.abort()
+          stopped = true
           playGeneration.current += 1
-          if (mounted.current) setState('idle')
+          audio.onended = null
+          audio.onerror = null
+          audio.pause()
+          wake?.()
+          idle()
         })
+        const live = () => !stopped && mounted.current && generation === playGeneration.current && ownsAudio(owner)
         setState('loading')
-        const url = await createOpenAiAudio(content, voice || 'fable', engine, controller.signal)
-        if (!mounted.current || controller.signal.aborted || generation !== playGeneration.current || !ownsAudio(owner)) return
-        const audio = new Audio(url)
-        audio.onended = () => finishPlayback(owner, () => { if (mounted.current) setState('idle') })
-        audio.onerror = () => finishPlayback(owner, () => { if (mounted.current) setState('idle') })
-        claimAudio(owner, () => { audio.onended = null; audio.onerror = null; audio.pause(); audio.currentTime = 0; if (mounted.current) setState('idle') })
-        setState('playing')
-        await audio.play()
-        useSettings.getState().setVoiceLost(false)
+        const speaker = voice || 'fable'
+        const narration = narrationFor(`${engine}:${speaker}:${content}`)
+        const pieces = await speechPlan(narration, content)
+        if (!live()) return
+        if (pieces.length === 0) { finishPlayback(owner, idle); return }
+        let next = speechPiece(narration, 0, speaker, engine)
+        for (let index = 0; index < pieces.length; index += 1) {
+          const url = await next
+          if (!live()) return
+          if (index + 1 < pieces.length) {
+            next = speechPiece(narration, index + 1, speaker, engine)
+            next.catch(() => undefined) // a failure is told when playback reaches that piece
+          }
+          const ended = new Promise<boolean>((resolve) => {
+            wake = () => resolve(false)
+            audio.onended = () => resolve(true)
+            audio.onerror = () => resolve(false)
+          })
+          audio.src = url
+          if (index === 0) setState('playing')
+          await audio.play()
+          if (index === 0) useSettings.getState().setVoiceLost(false)
+          if (!(await ended)) { if (live()) finishPlayback(owner, idle); return }
+          if (!live()) return
+        }
+        finishPlayback(owner, idle)
       }
     } catch (error) {
       if (generation !== playGeneration.current || !ownsAudio(owner)) return
