@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 
@@ -84,10 +85,28 @@ class CombatTransactionError(RuntimeError):
     """The turn could not be safely persisted without risking state drift."""
 
 
+# S8: when a combat store on this thread last gave up on a holder.
+_BUSY_NOTE = threading.local()
+
+
 class CombatLeaseBusy(CombatTransactionError):
     """A combat participant is busy; retry without entering recovery mode."""
 
     retryable = True
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        # S8: every raise follows a bounded wait on a holder. Note it on this
+        # thread, so a caller whose handler caught it can keep its own wait
+        # for the same holder inside the same 5 s.
+        _BUSY_NOTE.at = time.monotonic()
+
+
+def combat_busy_since(started):
+    """True when a combat store on this thread gave up on a holder after
+    `started` (a time.monotonic() value) and less than the bound ago (S8)."""
+    at = getattr(_BUSY_NOTE, "at", None)
+    return at is not None and at >= started and time.monotonic() - at < _COMBAT_WAIT_SECONDS
 
 
 class CombatPreconditionChanged(CombatTransactionError):
@@ -98,6 +117,24 @@ class CombatPreconditionChanged(CombatTransactionError):
 
 class WorldFocusProofChanged(CombatPreconditionChanged):
     """The old world group no longer has complete pre-stage proof."""
+
+
+# Fail-fast (S8), the owner's number: the longest a combat store waits for the
+# module-transition fence and its own lock or leases together. Past it the
+# store raises CombatLeaseBusy, which takes the existing combat pause.
+_COMBAT_WAIT_SECONDS = 5.0
+
+
+def _store_deadline(timeout_seconds):
+    """S8: the one deadline a store's fence and lock share, so it never waits
+    twice its bound. A store given no bound (None) gets _COMBAT_WAIT_SECONDS,
+    read here at call time."""
+    budget = _COMBAT_WAIT_SECONDS if timeout_seconds is None else timeout_seconds
+    return time.monotonic() + max(0.0, float(budget))
+
+
+def _time_left(deadline):
+    return max(0.0, deadline - time.monotonic())
 
 
 def _combat_coordinator(encounter_path, character_paths):
@@ -524,17 +561,22 @@ def _write_object(path, value, label):
 
 
 @contextmanager
-def _invocation_commit_authority(invocation_claim, timeout_seconds=None):
-    """Fence one mutation against concurrent Load/Reset supersession."""
+def _invocation_commit_authority(invocation_claim, deadline=None):
+    """Fence one mutation against concurrent Load/Reset supersession.
+
+    S8: the fence waits until ``deadline`` (the store's _store_deadline; None
+    is a fresh _COMBAT_WAIT_SECONDS) and then raises CombatLeaseBusy; the
+    store's lock gets what is left of the same deadline."""
     if invocation_claim is None:
         yield
         return
     from core.combat.invocation import invocation_is_current
     from core.managers.campaign_manager import _party_module_transition_lock
 
-    lock_options = {} if timeout_seconds is None else {"timeout_seconds": timeout_seconds}
-    with _party_module_transition_lock(**lock_options) as acquired:
-        if timeout_seconds is not None and acquired is None:
+    if deadline is None:
+        deadline = _store_deadline(None)
+    with _party_module_transition_lock(timeout_seconds=_time_left(deadline)) as acquired:
+        if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
         if not invocation_is_current(invocation_claim):
             raise CombatPreconditionChanged(
@@ -888,10 +930,11 @@ def mark_encounter_awaiting_actor(
     invocation_claim=None,
 ):
     """Publish the ready phase from the latest authoritative encounter image."""
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -911,10 +954,11 @@ def store_agentic_preroll_cache(
     invocation_claim=None,
 ):
     """Persist only the typed preroll cache against the latest encounter image."""
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -988,8 +1032,9 @@ def repair_combat_second_wind_pools(
     if not candidates:
         return
 
-    with _invocation_commit_authority(invocation_claim), _combat_leases(
-        encounter_path, candidates, timeout_seconds=5.0
+    deadline = _store_deadline(5.0)
+    with _invocation_commit_authority(invocation_claim, deadline), _combat_leases(
+        encounter_path, candidates, timeout_seconds=_time_left(deadline)
     ):
         live = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(live)
@@ -1014,10 +1059,11 @@ def claim_turn(
     invocation_claim=None,
 ):
     """Persist a turn claim before requesting or resolving any intent."""
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -1119,10 +1165,11 @@ def append_pending_player_input(
     rendered = _player_text(player_input)
     if not rendered:
         return False
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -1172,10 +1219,11 @@ def mark_pending_game_roll(
     "marked", with the line after the ask) it is also None once the live chain
     has moved; ``invocation_claim`` fences the write against Load/Reset."""
     rendered = _player_text(player_input)
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -1213,10 +1261,11 @@ def mark_rider_reask(encounter_path, turn_id, timeout_seconds=None, invocation_c
     was asked again; the next unread answer is not asked again. #2399: True
     when marked; with ``expected_ask`` nothing is written once the live chain
     has moved, and ``invocation_claim`` fences the write against Load/Reset."""
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -1244,18 +1293,19 @@ def _check_pending_attack_snapshot(pending, expected):
 
 @contextmanager
 def _player_attack_write_lock(encounter_path, timeout_seconds, invocation_claim, expected, character_paths):
+    # S8: one deadline for the fence and the lock or leases (#2387's shared
+    # budget); the callers that pass None get _COMBAT_WAIT_SECONDS.
+    deadline = _store_deadline(timeout_seconds)
     if expected is None:
-        with _invocation_commit_authority(invocation_claim), path_transaction_lock(
-            encounter_path, suffix=".combat.lock", timeout_seconds=timeout_seconds,
+        with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
+            encounter_path, suffix=".combat.lock", timeout_seconds=_time_left(deadline),
         ) as acquired:
             if acquired is None:
                 raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
             yield
         return
-    budget = 5.0 if timeout_seconds is None else timeout_seconds
-    deadline = time.monotonic() + budget
-    with _invocation_commit_authority(invocation_claim, timeout_seconds=budget), _combat_leases(
-        encounter_path, character_paths, max(0.0, deadline - time.monotonic()),
+    with _invocation_commit_authority(invocation_claim, deadline), _combat_leases(
+        encounter_path, character_paths, _time_left(deadline),
     ):
         yield
 
@@ -1416,10 +1466,11 @@ def write_pending_stats(
     failed: ``sheetBuildFailedAt`` records the round and the creature stays
     pending (one build per creature per fight). Returns the written
     encounter."""
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -1644,16 +1695,21 @@ def stage_events(
             name: sheet["before"] for name, sheet in world_focus["outside"].items()}}
         character_postconditions = {**character_postconditions, **{
             name: sheet["after"] for name, sheet in world_focus["outside"].items()}}
-    lease = (
-        _combat_leases(encounter_path, character_paths, timeout_seconds)
-        if character_paths is not None
-        else path_transaction_lock(
-            encounter_path,
-            suffix=".combat.lock",
-            timeout_seconds=timeout_seconds,
+    deadline = _store_deadline(timeout_seconds)
+
+    def lease():
+        # S8: opened after the fence, with what is left of its deadline.
+        return (
+            _combat_leases(encounter_path, character_paths, _time_left(deadline))
+            if character_paths is not None
+            else path_transaction_lock(
+                encounter_path,
+                suffix=".combat.lock",
+                timeout_seconds=_time_left(deadline),
+            )
         )
-    )
-    with _invocation_commit_authority(invocation_claim), lease as acquired:
+
+    with _invocation_commit_authority(invocation_claim, deadline), lease() as acquired:
         if character_paths is None and acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
         durable_encounter = None
@@ -1819,10 +1875,11 @@ def record_delivery_narration(
     provider call. The receipt remains pending until conversation history has
     durably recorded its delivery marker.
     """
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -1882,10 +1939,11 @@ def record_narration_attempt(
         for code in (warnings or [])
         if isinstance(code, str)
     ]
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -1932,10 +1990,11 @@ def acknowledge_delivery(
     invocation_claim=None,
 ):
     """Clear a narration receipt only after durable history contains it."""
-    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
@@ -2297,10 +2356,11 @@ def apply_staged_turn(
     duplicate monster display names are distinguished only by combatantId in
     the encounter.
     """
-    with _invocation_commit_authority(invocation_claim), _combat_leases(
+    deadline = _store_deadline(timeout_seconds)
+    with _invocation_commit_authority(invocation_claim, deadline), _combat_leases(
         encounter_path,
         leased_paths := _turn_write_paths(encounter_path, character_paths),
-        timeout_seconds,
+        _time_left(deadline),
     ):
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)

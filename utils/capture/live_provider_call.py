@@ -1369,15 +1369,31 @@ def request_live_turn_supersession(kind, operation_id=None, scope=None, owner=Fa
     result = target_scope.request_supersession(kind, operation_id, owner)
     if result.get("accepted"):
         _safe_emit(_emit_working, "Applying your requested game control...")
-        from core.combat.invocation import supersede_invocations
-        from core.managers.campaign_manager import _party_module_transition_lock
-
-        # Serialize the fence with combat's mutation authority. A write that
-        # already owns the transition lock completes before acceptance is
-        # returned; every later write observes the superseded invocation.
-        with _party_module_transition_lock():
-            supersede_invocations(kind)
+        _supersede_under_combat_fence(kind)
     return result
+
+
+def _supersede_under_combat_fence(kind):
+    """Fence combat's invocation generation for a Load, Reset or Exit.
+
+    Serialize the fence with combat's mutation authority. A combat store
+    that already owns the transition lock completes before acceptance is
+    returned; every later store observes the superseded invocation.
+
+    S8 (fail-fast): the lock wait has combat's own bound. Past it the
+    generation is fenced anyway (it is in memory), and the restore takes
+    the same lock again before it replaces any file.
+    """
+    from core.combat.invocation import supersede_invocations
+    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.combat_transaction import _COMBAT_WAIT_SECONDS
+
+    with _party_module_transition_lock(timeout_seconds=_COMBAT_WAIT_SECONDS) as acquired:
+        if acquired is None:
+            _LOGGER.warning(
+                "Combat fence busy for %.1f s; superseding without it", _COMBAT_WAIT_SECONDS
+            )
+        supersede_invocations(kind)
 
 
 def request_lifecycle_turn_supersession(kind, operation_id=None, owner=False):
@@ -1398,11 +1414,7 @@ def request_lifecycle_turn_supersession(kind, operation_id=None, owner=False):
         # Never acquire the status lock while holding the scope registry or a
         # scope lock. Ready admission takes those locks in the other direction.
         _safe_emit(_emit_working, "Applying your requested game control...")
-        from core.combat.invocation import supersede_invocations
-        from core.managers.campaign_manager import _party_module_transition_lock
-
-        with _party_module_transition_lock():
-            supersede_invocations(kind)
+        _supersede_under_combat_fence(kind)
     return tuple(scopes), results
 
 

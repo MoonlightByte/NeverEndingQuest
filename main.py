@@ -7375,6 +7375,15 @@ def _safe_action_failure_result(result, message_id):
     }
 
 
+class ResponseFenceBusy(RuntimeError):
+    """S8 (fail-fast): the response fence stayed busy past its 5 s bound.
+
+    process_ai_response raises it instead of waiting on a holder without end,
+    and ends the response with the existing action failure line. Handlers on
+    the way let it pass, as they do ReadOnlySaveStop.
+    """
+
+
 def _handle_ordinary_action_failure(
     result,
     response,
@@ -7888,12 +7897,31 @@ def process_ai_response(
         from core.managers.campaign_manager import (
             _party_module_transition_lock,
         )
+        from core.managers.combat_transaction import (
+            _COMBAT_WAIT_SECONDS,
+            combat_busy_since,
+        )
+
+        def enter_response_fence(timeout_seconds=_COMBAT_WAIT_SECONDS):
+            """Take the response fence, waiting for a holder 5 s at most (S8).
+
+            Past the bound a Load, Reset or Exit that owns the turn unwinds it
+            as before; otherwise the response ends with the existing failure
+            line (ResponseFenceBusy) and nothing more from it is applied.
+            """
+            fence = _party_module_transition_lock(timeout_seconds=timeout_seconds)
+            if response_fences.enter_context(fence) is None:
+                if _lifecycle_owns_supersession(invocation_claim):
+                    raise InvocationSupersededError("Turn processing was superseded")
+                raise ResponseFenceBusy(
+                    "The response fence stayed busy for %.1f s" % timeout_seconds
+                )
 
         # Preserve the legacy response-wide fence for ordinary responses.
         # Travel has its own checkpoint-v2 transaction and must release every
         # mutation lock before T016/T015/T013/T063/T064 provider work.
         if not is_travel_workflow:
-            response_fences.enter_context(_party_module_transition_lock())
+            enter_response_fence()
 
         if invocation_claim is not None:
             from core.combat.invocation import invocation_is_current
@@ -7912,11 +7940,16 @@ def process_ai_response(
             re-entered only for the ordinary-response path that held it.
             """
             response_fences.close()
+            outside_started = time.monotonic()
             try:
                 return callback(*args, **kwargs)
             finally:
+                # S8: a combat store in this work that just gave up on a holder
+                # (even one the action handler caught) already cost the turn
+                # its 5 s, so the fence gets one try and the line comes near 5 s.
+                combat_busy = combat_busy_since(outside_started)
                 if not is_travel_workflow:
-                    response_fences.enter_context(_party_module_transition_lock())
+                    enter_response_fence(0.0 if combat_busy else _COMBAT_WAIT_SECONDS)
                 if invocation_claim is not None:
                     require_current_invocation(invocation_claim)
         caller_projection = _party_transition_projection(party_tracker_data)
@@ -7957,6 +7990,8 @@ def process_ai_response(
                     "stale_response_context", completion_outcome=drain_outcome,
                 )
         except (LiveProviderSuperseded, InvocationSupersededError):
+            raise
+        except ResponseFenceBusy:
             raise
         except Exception as drain_exc:
             error(
@@ -8100,6 +8135,8 @@ def process_ai_response(
                             "status": "superseded_invocation",
                             "retryable": False,
                         }
+                    except ResponseFenceBusy:
+                        raise
                     except Exception as action_error:
                         error(
                             "FAILURE: Level-up action handler raised unexpectedly",
@@ -8644,7 +8681,7 @@ def process_ai_response(
                     "status": "superseded_invocation",
                     "retryable": False,
                 }
-            except ReadOnlySaveStop:
+            except (ReadOnlySaveStop, ResponseFenceBusy):
                 raise
             except Exception as action_error:
                 error(
@@ -8789,6 +8826,8 @@ def process_ai_response(
                             "completion_outcome": completion_outcome,
                         }
                 except (LiveProviderSuperseded, InvocationSupersededError):
+                    raise
+                except ResponseFenceBusy:
                     raise
                 except Exception as completion_exc:
                     error(
@@ -9012,6 +9051,8 @@ def process_ai_response(
                     
             except (LiveProviderSuperseded, InvocationSupersededError):
                 raise
+            except ResponseFenceBusy:
+                raise
             except Exception as e:
                 print(f"ERROR: Failed to process delayed archive: {str(e)}")
                 print(f"ERROR: Module name was: {pending_archive_info.get('from_module', 'UNKNOWN')}")
@@ -9027,6 +9068,20 @@ def process_ai_response(
             "status": "superseded_invocation",
             "retryable": False,
         }
+    except ResponseFenceBusy as busy:
+        # S8 (fail-fast): the fence stayed busy past its bound. Nothing more
+        # from this response is applied; the existing failure line says so.
+        error(
+            "FAILURE: The response fence stayed busy; the response ends",
+            exception=busy,
+            category="action_processing",
+        )
+        return _handle_ordinary_action_failure(
+            {"status": "error", "success": False},
+            response,
+            None,
+            conversation_history,
+        )
     except LiveProviderCompletedError as refused:
         # #442: a follow-up call (post-combat narration, a needs_response
         # answer) was refused after the response was applied. The turn ends
@@ -11188,7 +11243,8 @@ def _resume_active_combat(
     None when the game loop goes on, else the loop returns it.
     """
     from core.combat.invocation import InvocationSupersededError, require_current_invocation
-    from utils.capture.live_provider_call import LiveProviderCompletedError
+    from core.managers.combat_transaction import CombatLeaseBusy
+    from utils.capture.live_provider_call import LiveProviderCompletedError, LiveProviderSuperseded
 
     show_player_notice(f"Active combat encounter '{active_encounter_id}' detected. Resuming combat...", color="yellow")
     
@@ -11231,6 +11287,13 @@ def _resume_active_combat(
         refusal = classify_provider_error(refused)
         combat_ceiling = refusal["category"] == "turn_call_ceiling"
         combat_refusal_line = provider_refusal_line(refusal, "combat")
+    except CombatLeaseBusy as busy:
+        # S8: a busy combat store outside a round leaves the fight saved and
+        # active, as a refusal does. A Load, Reset or Exit waiting on the
+        # same lock owns it instead: the supersede is checked first.
+        if _lifecycle_owns_supersession(claim):
+            raise LiveProviderSuperseded("combat entry was superseded") from busy
+        combat_result = None
     dialogue_summary = (
         combat_result[0]
         if isinstance(combat_result, tuple) and combat_result

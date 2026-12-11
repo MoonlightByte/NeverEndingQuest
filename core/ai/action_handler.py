@@ -6724,7 +6724,8 @@ def process_action(
                     debug("STATE_CHANGE: Status updated to combat in progress", category="combat_processing")
                 except Exception as e:
                     error(f"FAILURE: Could not update status for combat start", exception=e, category="combat_processing")
-                
+
+                from core.managers.combat_transaction import CombatLeaseBusy
                 try:
                     combat_result = run_combat_simulation(
                         encounter_id,
@@ -6748,6 +6749,16 @@ def process_action(
                         "provider_refusal_moment": "combat",
                         "active_encounter": encounter_id,
                     })
+                except CombatLeaseBusy as busy:
+                    # S8: a Load, Reset or Exit waiting on the same lock owns
+                    # a busy combat store (supersede first). Otherwise the
+                    # action failure path ends the turn as before; the fight
+                    # stays saved and active.
+                    from core.managers.combat_manager import _lifecycle_owns_supersession
+
+                    if _lifecycle_owns_supersession(invocation_claim):
+                        raise LiveProviderSuperseded("combat entry was superseded") from busy
+                    raise
 
                 authoritative_party = safe_json_load("party_tracker.json")
                 active_after_combat = (
