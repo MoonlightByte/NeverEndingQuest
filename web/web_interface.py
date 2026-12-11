@@ -5615,6 +5615,9 @@ TTS_MAX_PIECES = 8
 # most TTS_FIRST_PIECE_LIMIT, so its first sound comes after one short speech call.
 TTS_SHORT_FIRST_FROM = 2000
 TTS_FIRST_PIECE_LIMIT = 1000
+# #325-P1: seconds one piece's speech fetch may take in all: the connect, all the bytes
+# and the one counted reissue. Past it the reply is speech_unavailable, not permanent.
+TTS_FETCH_DEADLINE = 30.0
 _SENTENCE_ENDS = ".!?"
 # Layer III bitrates (kbit/s) by bitrate index, and sample rates (Hz) by rate index.
 _MP3_BITRATES = {1: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
@@ -5688,6 +5691,31 @@ def _speech_plan(text):
 
 class _UnreadSpeech(Exception):
     """#325 H1: a speech clip the join does not read; the whole clip is refused."""
+
+
+class _SpeechDeadline(Exception):
+    """#325-P1: a piece's speech fetch that did not end within TTS_FETCH_DEADLINE."""
+
+
+def _read_speech_by(response, deadline):
+    """#325-P1: the bytes of a streamed speech response, read whole by ``deadline``
+    (time.monotonic()). A break in the body, or the deadline passing while it comes, raises
+    the SDK's own error for it, as when the SDK reads the body itself, so the counted
+    reissue and the spend count treat it as before."""
+    import httpx
+    import openai
+
+    parts = []
+    try:
+        for chunk in response.iter_bytes():
+            parts.append(chunk)
+            if time.monotonic() > deadline:
+                raise openai.APITimeoutError(request=response.http_request)
+    except httpx.TimeoutException as exc:
+        raise openai.APITimeoutError(request=response.http_request) from exc
+    except httpx.RequestError as exc:
+        raise openai.APIConnectionError(request=response.http_request) from exc
+    return b"".join(parts)
 
 
 def _mp3_frame_size(header):
@@ -5823,19 +5851,45 @@ def generate_tts():
         from utils.session_spend import record_other
 
         def speak(piece):
-            # Generate speech (#1994: one counted reissue, only on a short wait;
-            # a longer one returns speech_unavailable so the button can retry)
-            spoken = call_with_counted_reissue(
-                lambda: client.audio.speech.create(
+            # #325-P1: one deadline for the whole fetch of this piece: the connect, all
+            # the bytes and the one counted reissue. It runs on a worker, so this reply
+            # is never later than the deadline; past it the reply is speech_unavailable,
+            # not permanent, and a press asks again. No call starts after the deadline.
+            deadline = time.monotonic() + TTS_FETCH_DEADLINE
+
+            def attempt():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _SpeechDeadline("no speech call starts after the deadline")
+                with client.audio.speech.with_streaming_response.create(
                     model=selected_model,
                     voice=selected_voice,
                     input=piece,
-                    speed=TTS_SPEED
-                ),
-                "speech", max_delay=5.0,
-            )
-            record_other("voice")  # #1388: billed per character, counted, not priced
-            return spoken
+                    speed=TTS_SPEED,
+                    timeout=remaining,
+                ) as response:
+                    return _read_speech_by(response, deadline)
+
+            fetched = {}
+            done = threading.Event()
+
+            def fetch():
+                try:
+                    # Generate speech (#1994: one counted reissue, only on a short wait;
+                    # a longer one returns speech_unavailable so the button can retry)
+                    fetched['clip'] = call_with_counted_reissue(attempt, "speech", max_delay=5.0)
+                    record_other("voice")  # #1388: billed per character, counted, not priced
+                except Exception as exc:
+                    fetched['error'] = exc
+                finally:
+                    done.set()
+
+            threading.Thread(target=fetch, name="speech-fetch", daemon=True).start()
+            if not done.wait(max(0.0, deadline - time.monotonic())):
+                raise _SpeechDeadline("speech piece not fetched within %.0f s" % TTS_FETCH_DEADLINE)
+            if 'clip' not in fetched:
+                raise fetched.get('error') or RuntimeError("the speech fetch ended without a clip")
+            return fetched['clip']
 
         # #325: text over the service's limit is read in pieces, every piece
         # fetched before the first byte, so a failed piece fails the whole clip.
@@ -5850,7 +5904,7 @@ def generate_tts():
             raise ValueError("Text needs %d pieces, over %d" % (len(pieces), TTS_MAX_PIECES))
         if len(pieces) > 1:
             # #325 H1: one piece at a time, each checked as it comes (a generator).
-            clips = (speak(piece).read() for piece in pieces)
+            clips = (speak(piece) for piece in pieces)
             return Response(
                 _joined_speech(clips),
                 mimetype='audio/mpeg',
@@ -5859,11 +5913,9 @@ def generate_tts():
                     'Cache-Control': 'no-cache'
                 }
             )
-        response = speak(pieces[0])
-        
-        # Return audio as streaming response
+        # #325-P1: the clip, read whole within the deadline
         return Response(
-            response.iter_bytes(),
+            speak(pieces[0]),
             mimetype='audio/mpeg',
             headers={
                 'Content-Type': 'audio/mpeg',
