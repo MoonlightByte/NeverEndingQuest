@@ -79,7 +79,9 @@ def module_refresh_lock(max_wait_seconds: float = 5.0, poll_seconds: float = 0.0
 
 
 @contextmanager
-def wait_for_module_refresh(message, on_wait=None):
+def wait_for_module_refresh(
+    message, on_wait=None, *, scope_lookup=None, status_emit=None
+):
     """Hold module refresh, waiting while it is busy instead of refusing.
 
     Busy means wait, never refuse (#193 B2-ii, issues #637 and #708). Short
@@ -90,12 +92,16 @@ def wait_for_module_refresh(message, on_wait=None):
     every beat, and may raise to end the wait (a module build's progress
     callback raises when the operator cancels). Yields True, like
     ``module_refresh_lock``.
+
+    Build callers can supply their own ``scope_lookup`` and ``status_emit``
+    for working status. The ``on_wait`` callback still runs on every beat.
     """
     from utils.capture.live_provider_call import (
         _interruptible_wait,
         get_live_provider_scope,
     )
 
+    scope_lookup = scope_lookup if scope_lookup is not None else get_live_provider_scope
     wait_started = time.monotonic()
     while True:
         with module_refresh_lock(max_wait_seconds=0.25) as refresh_acquired:
@@ -106,6 +112,7 @@ def wait_for_module_refresh(message, on_wait=None):
             on_wait(message(int(time.monotonic() - wait_started)))
         _interruptible_wait(
             0.25,
-            get_live_provider_scope(),
+            scope_lookup(),
             lambda: message(int(time.monotonic() - wait_started)),
+            emit=status_emit,
         )
