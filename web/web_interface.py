@@ -473,7 +473,21 @@ def _finish_web_restore(manager, outcome, owner_id=None):
                 try:
                     socketio.sleep(1)
                 finally:
+                    _flush_learned_record()
                     os._exit(0)
+
+
+def _flush_learned_record():
+    """#1981 S3 (d), the auditor's R1: the game's own exits end the process
+    with os._exit, which skips atexit; write the learned record's last tries
+    first, waiting at most response_times.EXIT_FLUSH_SECONDS (1 s). Never
+    raises, so the exit always follows."""
+    try:
+        from utils import response_times
+
+        response_times.flush_before_exit()
+    except BaseException:
+        pass
 
 
 def _answer_web_quit_first(kind, operation_id):
@@ -4000,6 +4014,7 @@ def handle_action(data, _operation_id=None):
                         release_lifecycle_owner(_operation_id, restarting=True)
                         socketio.sleep(1)
                         print("INFO: Campaign reset complete. Server is shutting down for restart.")
+                        _flush_learned_record()
                         os._exit(0)
                     else:
                         from updates.save_game_manager import RestoreOutcome
@@ -4046,6 +4061,7 @@ def handle_action(data, _operation_id=None):
             release_lifecycle_owner(_operation_id, restarting=True)
             socketio.sleep(1)
             print("INFO: Campaign reset complete. Server is shutting down for restart.")
+            _flush_learned_record()
             os._exit(0)
         except Exception as e:
             if manager is None:
@@ -8321,6 +8337,7 @@ def shutdown():
         print("INFO: Shutdown requested by the launcher; the game is quiet. Exiting.")
         sys.stdout.flush()
         sys.stderr.flush()
+        _flush_learned_record()
         os._exit(0)
 
     threading.Thread(target=stop_when_quiet, name="neq-shutdown", daemon=True).start()

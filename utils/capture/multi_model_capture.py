@@ -913,7 +913,7 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
         and provider is not None
     ):
         deadline = live.class_deadline(
-            provider, chars, base_url, kwargs.get("reasoning_effort")
+            provider, chars, base_url, kwargs.get("reasoning_effort"), model=kwargs.get("model")
         )
         if provider == "gemini":
             kwargs = dict(kwargs, _sdk_timeout=deadline)
@@ -963,7 +963,10 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
             if base_url is not None and kwargs.get("timeout") is None:
                 # No phase stream in process: the whole call's time is an upper
                 # bound of the time to the first chunk, so the deadline errs long.
-                live.record_local_answer(base_url, time.monotonic() - started, chars)
+                live.record_local_answer(
+                    base_url, time.monotonic() - started, chars, model=spend_model,
+                    turn_key=getattr(spend_scope, "operation_id", None),
+                )
             _route_p_record_spend(spend_scope, spend_model, provider, response=response,
                                   child_seq=child_seq)
             return response
