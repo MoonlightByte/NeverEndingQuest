@@ -19,8 +19,9 @@ vi.mock('socket.io-client', () => ({
 }))
 
 import { emitC } from './socket'
-import { useDialogs, useLog, useSession } from '../stores'
+import { useDialogs, useLog, useSession, useSettings } from '../stores'
 import { useRulesRoll } from '../stores/rulesRoll'
+import { useSceneImages } from '../stores/sceneImages'
 
 const initialSession = useSession.getState()
 
@@ -226,5 +227,21 @@ describe('socket reconnect synchronization', () => {
     expect(useLog.getState().messages).toEqual([])
     useLog.getState().append({ type: 'narration', content: 'A new game begins.' })
     expect(useLog.getState().messages.map((m) => m.content)).toEqual(['A new game begins.'])
+  })
+
+  it('greys scene images on every page but pops the notice only where AI Images is on', () => {
+    const off = {
+      available: false, reason: 'unsupported', tooltip: 'Scene images are not available on this account.',
+      notify: true, message: 'Scene images are not available. Your OpenAI account does not support image generation.',
+    }
+    useSceneImages.setState({ available: true, tooltip: null, notice: null })
+    useSettings.setState({ aiImages: false })
+    socketMock.handlers.get('scene_images_state')?.(off)
+    expect(useSceneImages.getState()).toMatchObject({ available: false, notice: null })
+
+    useSceneImages.setState({ available: true, tooltip: null, notice: null })
+    useSettings.setState({ aiImages: true })
+    socketMock.handlers.get('scene_images_state')?.(off)
+    expect(useSceneImages.getState()).toMatchObject({ available: false, notice: off.message })
   })
 })

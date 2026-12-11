@@ -971,6 +971,14 @@ COMPRESSION_MAX_WORKERS = 4                              # Number of parallel wo
 TTS_MODEL = "tts-1"                                       # OpenAI TTS model (tts-1 or tts-1-hd for higher quality)
 TTS_VOICE = "fable"                                       # Voice: alloy, echo, fable, onyx, nova, shimmer (fable is good for narration)
 TTS_SPEED = 1.0                                           # Speed: 0.25 to 4.0 (1.0 is normal)
+
+# --- Scene Image Configuration ---
+# One Responses call per scene image: the director model calls the
+# image_generation tool with the image model (ported from the hosted
+# version; reasoning effort low, store false, quality low). No
+# output-token parameter is sent. The hosted gateway base_url applies.
+SCENE_IMAGE_DIRECTOR_MODEL = "gpt-6-sol"
+SCENE_IMAGE_MODEL = "gpt-image-2"
 # --- Multi-Model Capture Settings ---
 MULTI_MODEL_CAPTURE = False  # Set True to enable parallel cloud model testing (gpt-4.1, gpt-5.2, Gemini 3)
                              # Captures outputs to model_captures/ for comparison.

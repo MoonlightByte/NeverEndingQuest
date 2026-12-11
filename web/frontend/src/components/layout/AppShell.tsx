@@ -28,6 +28,7 @@ import { DiceStrip, useDiceRolls, type TrayDie } from '../log/DiceStrip'
 import { AdventureBox, InitiativeTracker, PartyStrip } from '../party'
 import { RightPanelTabs } from '../sheet/RightPanelTabs'
 import { SaveDialog } from '../dialogs/SaveDialog'
+import { SceneImagesNotice } from '../dialogs/SceneImagesNotice'
 import { LoadDialog } from '../dialogs/LoadDialog'
 import { ResetDialog } from '../dialogs/ResetDialog'
 import { JournalModal } from '../dialogs/JournalModal'
@@ -187,6 +188,7 @@ export function AppShell() {
       <JournalModal />
       <StorageModal />
       <UpdateDialog />
+      <SceneImagesNotice />
       {/* Compression banner drives itself from compression_* events. */}
       <CompressionOverlay />
       <ExitOverlay />

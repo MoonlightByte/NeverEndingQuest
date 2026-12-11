@@ -3,6 +3,7 @@ import { useRulesRoll } from '../stores/rulesRoll'
 import { useInputSuggestion } from '../stores/inputSuggestion'
 import { useUnsentLine } from '../stores/unsentLine'
 import { useAllowance } from '../stores/allowance'
+import { useSceneImages } from '../stores/sceneImages'
 /**
  * services/socket.ts -- the ONLY module in src/ allowed to import socket.io-client.
  * It owns the connection to the Flask-SocketIO server (:8357, default /socket.io
@@ -14,7 +15,7 @@ import { useAllowance } from '../stores/allowance'
 import { io, Socket } from 'socket.io-client'
 import type { ClientEvents, ServerEvents } from '../contract/events'
 import { CLIENT_EVENT_ARITY } from '../contract/events'
-import { useSession, useLog, useWorld, usePlayer, useDialogs } from '../stores'
+import { useSession, useLog, useWorld, usePlayer, useDialogs, useSettings } from '../stores'
 import { shouldAcceptSnapshot } from '../stores/session'
 import {
   HydrationCoordinator,
@@ -272,6 +273,10 @@ on('play_allowance', (p) => {
 })
 on('image_generated', (p) => useLog.getState().addImage(p))
 on('image_generation_error', (p) => useLog.getState().imageFailed(p))
+// Scene images on or off for this session (sent on connect and when it changes).
+// A page with AI Images off greys nothing it shows and gets no popup.
+on('scene_images_state', (p) =>
+  useSceneImages.getState().receive(useSettings.getState().aiImages ? p : { ...p, notify: false }))
 
 // ---------- world ----------
 on('location_data_response', (p) => {
