@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refreshed artwork for eight Thornwood Watch and Keep of Doom portraits and creatures; their old animations are removed until new ones are made.
 - Refreshed artwork for ten more Thornwood Watch and Keep of Doom portraits and creatures, including first portraits for Scout Neris and Off-Duty Militiaman Garrick and a portrait of his own for the final boss of Keep of Doom; their old animations are removed until new ones are made.
 - Refreshed artwork for Scout Elen and twelve Thornwood Watch portraits and creatures, including Thorn-Touched Dryad Sylara's first portrait the game can find; their old animations are removed until new ones are made, and an unused folder of old monster animations is gone.
+- New animations for 21 Thornwood Watch and Keep of Doom characters and creatures, replacing the old ones where they existed; Spirit-Touched Hermit Maelo's portrait is now found by the game.
 
 ## [1.2.22] - 2026-12-10
 
