@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- In a saved Keep of Doom game, a find that is already a listed item is no longer named again in the room's loot text after the party leaves and comes back (#2394).
 - Pressing Cancel in the module toolkit as a build finishes now stops it before the adventure is added; a Cancel that comes after the adventure was added no longer reports it as cancelled (#204).
 - A new place being built during play is no longer added to the game folder after another copy of the game on that folder loaded or reset it, or started its own new place; the build ends as any failed build does (#204).
 - When a second pick-up or hand-over is refused in the same turn, the turn now ends at once, with the plain line saying why when there is one, instead of asking the Dungeon Master again and again (#2394).

@@ -486,7 +486,9 @@ def bridged_location(location: Any, module: Any, *, wait=None) -> Any:
     At a place already left, a row applies only when each row it adds has a
     typed take receipt from this place on a campaign sheet (R1), so a find
     taken as a bridged row stays a row, with remaining 0, after the party
-    leaves. Returns a new dict when a row applies, else ``location`` itself;
+    leaves; a row that adds none (its finds already saved) applies there too
+    (N1), so its string does not name a listed find again. Returns a new dict
+    when a row applies, else ``location`` itself;
     nothing is written. Stops propagate; any other failure returns
     ``location`` with one warning."""
     if not isinstance(location, dict):
@@ -509,9 +511,7 @@ def bridged_location(location: Any, module: Any, *, wait=None) -> Any:
             if row["replaces"] not in new_table:
                 continue
             fresh = [i for i in row["lootItems"] if i["itemKey"] not in held]
-            if left:
-                if not fresh:
-                    continue
+            if left and fresh:
                 if taken is None:
                     from core.managers.item_acquisition import location_receipt_ids
                     taken = location_receipt_ids(location_id, wait=wait)
