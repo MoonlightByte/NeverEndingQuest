@@ -5261,7 +5261,11 @@ This is narration only. Do not advance the round or apply any combat action."""
        # #2402: an unreadable encounter takes its own path before the sync and
        # the history refresh. No earlier snapshot drives a write or a turn: the
        # fight stays active and the caller's existing pause applies.
-       if not isinstance(safe_json_load(json_file_path), dict):
+       try:
+           loop_top_read = safe_json_load(json_file_path)
+       except Exception:
+           loop_top_read = None
+       if not isinstance(loop_top_read, dict):
            error(f"FAILURE: Failed to reload encounter file {json_file_path}", category="file_operations")
            return None, None
        sync_active_encounter()
