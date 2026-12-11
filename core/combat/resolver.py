@@ -868,16 +868,45 @@ def attack_target_rejection(encounter, characters, actor, intent, *, strict):
         ordinary = _stated_save_spec(save_row(sheet, intent["abilityRow"], actor["combatantId"])) is None
     target_id = intent.get("targetId")
     rejection = _attack_target_rejection(encounter, actor, target_id, strict or ordinary)
-    targets = intent.get("targets")
-    if rejection is not None or not ordinary or not isinstance(targets, list):
+    if rejection is not None or not ordinary:
         return rejection
-    damage_ids = [row.get("combatantId") for row in targets if isinstance(row, dict) and declared_heal(row) < 0]
+    targets = intent.get("targets")
+    damage_ids = [row.get("combatantId") for row in targets
+                  if isinstance(row, dict) and declared_heal(row) < 0] if isinstance(targets, list) else []
     for actual_id in damage_ids:
         if actual_id != target_id:
             rejection = _attack_target_rejection(encounter, actor, actual_id, True)
             return rejection or Rejection(
                 reason=("Change the combatantId of the attack's damage row from %r "
                         "to the selected targetId %r.") % (actual_id, target_id),
+                legalTargets=_living_opponent_ids(encounter, actor),
+                retryable=True,
+            )
+    return _effect_recipient_rejection(encounter, actor, intent.get("effects"))
+
+
+def _effect_recipient_rejection(encounter, actor, effects):
+    """#2419: an ordinary automatic attack's effect rows go only to creatures in
+    the fight; an ally may receive one. The recipient is the op's combatantId,
+    or every roster creature its owner names; the actor itself is not checked."""
+    if not isinstance(effects, list):
+        return None
+    eligible = initiative_eligible_ids(encounter)
+    for op in effects:
+        if not isinstance(op, dict):
+            continue
+        owner, combatant_id = op.get("owner"), op.get("combatantId")
+        for creature in encounter.get("creatures") or []:
+            if not isinstance(creature, dict):
+                continue
+            creature_id = creature.get("combatantId")
+            named = (isinstance(combatant_id, str) and combatant_id and creature_id == combatant_id) or (
+                isinstance(owner, str) and owner and creature.get("name") == owner)
+            if not named or creature_id == actor.get("combatantId") or creature_id in eligible:
+                continue
+            return Rejection(
+                reason=("The attack's effect row names %s, which is not in the fight; "
+                        "give the effect to the attack's target or leave it out.") % creature_id,
                 legalTargets=_living_opponent_ids(encounter, actor),
                 retryable=True,
             )
