@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 
@@ -84,10 +85,28 @@ class CombatTransactionError(RuntimeError):
     """The turn could not be safely persisted without risking state drift."""
 
 
+# S8: when a combat store on this thread last gave up on a holder.
+_BUSY_NOTE = threading.local()
+
+
 class CombatLeaseBusy(CombatTransactionError):
     """A combat participant is busy; retry without entering recovery mode."""
 
     retryable = True
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        # S8: every raise follows a bounded wait on a holder. Note it on this
+        # thread, so a caller whose handler caught it can keep its own wait
+        # for the same holder inside the same 5 s.
+        _BUSY_NOTE.at = time.monotonic()
+
+
+def combat_busy_since(started):
+    """True when a combat store on this thread gave up on a holder after
+    `started` (a time.monotonic() value) and less than the bound ago (S8)."""
+    at = getattr(_BUSY_NOTE, "at", None)
+    return at is not None and at >= started and time.monotonic() - at < _COMBAT_WAIT_SECONDS
 
 
 class CombatPreconditionChanged(CombatTransactionError):
