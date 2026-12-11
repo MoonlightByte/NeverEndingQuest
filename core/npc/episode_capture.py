@@ -708,6 +708,7 @@ def capture_combat_episode(
     rel_store: Optional[RelationshipStore] = None,
     json_loader: Callable[[str], Any] = safe_json_load,
     advisory_scope: Any = None,
+    call_authority_check: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     """W2: capture one combat episode from the raw combat transcript at combat exit,
     BEFORE the transcript is archived/cleared. Presence + near-death come from the
@@ -744,6 +745,9 @@ def capture_combat_episode(
         result = extract_episode(
             scene, present, player_name=player_name, provider=provider,
             capture_fn=capture_and_fanout, advisory_scope=advisory_scope,
+            # #2430: observed by the transport during this call only.
+            **({"call_authority_check": call_authority_check}
+               if call_authority_check is not None else {}),
         )
         if result is None:
             return None
@@ -778,9 +782,49 @@ def capture_combat_episode(
             path_manager=path_manager,
             json_loader=json_loader,
         )
+    except (LiveProviderSuperseded, InvocationSupersededError):
+        # #2430: a Load, Reset or Exit (or the inline limit) reaches the caller.
+        raise
     except Exception as error:  # noqa: BLE001 - fail-open; capture never breaks combat exit
         _LOGGER.debug("combat episode capture failed: %r", error)
         return None
+
+
+def capture_fight_episode(turn_scope, **kwargs: Any):
+    """#2430: the capture at a fight's end (T108), inline under the live turn
+    with the inline-capture total limit.
+
+    In the background it ran as an advisory child of the turn, which the
+    turn's close seals, so a fight whose turn ended first lost its memory
+    with no record. Returns (episodeId or None, limit_reached). Under a live
+    turn the call runs on the turn's own scope and the transport also
+    observes this call's limit: past it the call ends as any superseded call
+    does, nothing is stored and a fight_capture_total_limit record names the
+    encounter. A Load, Reset or Exit of the turn still raises. Without a live
+    turn the background capture is unchanged."""
+    if turn_scope is None:
+        capture_combat_episode_async(**kwargs)
+        return None, False
+    deadline = time.monotonic() + _INLINE_CAPTURE_TOTAL_SECONDS
+    limit_reached = threading.Event()
+
+    def within_limit():
+        if time.monotonic() < deadline:
+            return True
+        limit_reached.set()
+        return False
+
+    try:
+        return capture_combat_episode(**kwargs, call_authority_check=within_limit), False
+    except LiveProviderSuperseded:
+        if limit_reached.is_set() and not turn_scope.is_superseded():
+            encounter = kwargs.get("encounter_data")
+            record_store_health(
+                "fight_capture_total_limit",
+                detail=str(encounter.get("encounterId") or "") if isinstance(encounter, Mapping) else "",
+            )
+            return None, True
+        raise
 
 
 def _submit_episode_capture(worker, beat_id: str, kwargs: Mapping[str, Any]):
