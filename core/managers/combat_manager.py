@@ -5247,17 +5247,48 @@ This is narration only. Do not advance the round or apply any combat action."""
        _require_current_combat_invocation(invocation_claim)
        if _lifecycle_owns_supersession(invocation_claim):
            raise LiveProviderSuperseded("combat entry was superseded")
+       return True
 
-   def retry_encounter_active():
+   def retry_window_status():
+       """Return same, changed, or unknown without normalizing missing evidence."""
+       from core.managers.combat_state import active_encounter_is_live
+
        try:
            tracker = safe_json_load("party_tracker.json", quiet=True)
+           world = tracker.get("worldConditions") if isinstance(tracker, dict) else None
+           active = world.get("activeCombatEncounter") if isinstance(world, dict) else None
+           if not isinstance(active, str) or not active.strip():
+               return "unknown"
+           snapshot = safe_json_load(f"modules/encounters/encounter_{active}.json", quiet=True)
+           state = snapshot.get("combatState") if isinstance(snapshot, dict) else None
+           roster = snapshot.get("creatures") if isinstance(snapshot, dict) else None
+           if not isinstance(state, dict) or not isinstance(roster, list) or not roster:
+               return "unknown"
+           if not all(isinstance(row, dict) and row.get("combatantId") for row in roster):
+               return "unknown"
+           if not all(type(state.get(key)) is int for key in ("revision", "turnCursor", "round")):
+               return "unknown"
+           if not isinstance(state.get("initiativeOrder"), list) or not all(
+               key in state for key in ("pendingTurn", "pendingDelivery", "phase")
+           ):
+               return "unknown"
+           if active != encounter_id:
+               return "changed" if active_encounter_is_live(snapshot) else "unknown"
+           if state.get("pipelineMode") == "legacy":
+               return "changed"
+           if state.get("pipelineMode") != "agentic":
+               return "unknown"
+           ids, automatic = _agentic_actor_window(snapshot)
+           key = _automatic_retry_window(
+               encounter_id, snapshot, recovery_action(snapshot)["action"], ids, automatic
+           )
+           return "same" if key == retry_window else "changed"
        except ReadOnlySaveStop:
            raise
-       except (OSError, ValueError):
-           tracker = None
-       require_retry_authority()
-       world = tracker.get("worldConditions") if isinstance(tracker, dict) else None
-       return isinstance(world, dict) and world.get("activeCombatEncounter") == encounter_id
+       except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+           return "unknown"
+       finally:
+           require_retry_authority()
 
    # A downed human gets one control boundary per round in this invocation.
    last_boundary_round = None
@@ -5279,42 +5310,27 @@ This is narration only. Do not advance the round or apply any combat action."""
 
        if retry_cutoff:
            try:
-               snapshot = safe_json_load(json_file_path, quiet=True)
-           except ReadOnlySaveStop:
-               raise
-           except (OSError, ValueError):
-               snapshot = None
-           unchanged = True
-           state = snapshot.get("combatState") if isinstance(snapshot, dict) else None
-           if isinstance(state, dict) and isinstance(snapshot.get("creatures"), list):
-               if state.get("pipelineMode") == "legacy":
-                   unchanged = False
-               elif state.get("pipelineMode") == "agentic":
-                   ids, automatic = _agentic_actor_window(snapshot)
-                   unchanged = retry_window == _automatic_retry_window(
-                       encounter_id, snapshot, recovery_action(snapshot)["action"], ids, automatic
-                   )
-           if not retry_encounter_active():
-               return None, None
-           if unchanged:
-               _display_combat_notice(COMBAT_CONTINUATION_RECEIPT)
-               roll_prompt.mark_free_read(True)
-               try:
-                   consent = read_combat_continuation("User: ", available=retry_encounter_active)
-               except EOFError:
-                   break
-               finally:
-                   roll_prompt.mark_free_read(False)
-               if not consent or not retry_encounter_active():
-                   return None, None
-               from utils.capture.live_provider_call import get_live_turn_scope
+               status = retry_window_status()
+               while status != "changed":
+                   _display_combat_notice(COMBAT_CONTINUATION_RECEIPT)
+                   roll_prompt.mark_free_read(True)
+                   try:
+                       read_combat_continuation("User: ", available=require_retry_authority)
+                   finally:
+                       roll_prompt.mark_free_read(False)
+                   status = retry_window_status()
+                   if status == "same":
+                       from utils.capture.live_provider_call import get_live_turn_scope
 
-               retry_scope = get_live_turn_scope()
-               if retry_scope is not None:
-                   with retry_scope.lock:
-                       if retry_scope.is_superseded():
-                           raise LiveProviderSuperseded("combat entry was superseded")
-                       retry_scope.renew_generation_budget("combat_input")
+                       retry_scope = get_live_turn_scope()
+                       if retry_scope is not None:
+                           with retry_scope.lock:
+                               if retry_scope.is_superseded():
+                                   raise LiveProviderSuperseded("combat entry was superseded")
+                               retry_scope.renew_generation_budget("combat_input")
+                       break
+           except EOFError:
+               break
            retry_window = None
 
        # Ensure all character data is synced to the encounter
