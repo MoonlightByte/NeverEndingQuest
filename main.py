@@ -2016,6 +2016,9 @@ def _spawn_welcome_worker(conversation_history, note_message,
     lifecycle.live_rulebook = main_rulebook
     from utils.narration_prompt import is_opening_scene
     lifecycle.kind = "opening_scene" if is_opening_scene(conversation_history) else "resume"
+    # #214: a provider tick on the welcome channel shows the welcome's own line
+    # (_welcome_status turns it into the opening-scene line for a new game).
+    scope.tick_line = _RECALLING_STATUS
     global _welcome_lifecycle
     _welcome_lifecycle = lifecycle
     with lifecycle.lock:

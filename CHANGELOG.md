@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New animations for 21 Thornwood Watch and Keep of Doom characters and creatures, replacing the old ones where they existed; Spirit-Touched Hermit Maelo's portrait is now found by the game.
 - Scene images use a current OpenAI image model and keep the party, companions, people present and revealed foes recognizable from their portraits on one reference sheet; when the account cannot make them, the button greys out with a notice instead of stalling.
 - New artwork and animations for the Thornwood Watch Bandit Warrior, Bandit Sentry and Corrupted Owlbear, replacing the Bandit Sentry's old animation.
+- While the Dungeon Master recalls your journey or sets the opening scene, the page and the headless mode keep showing that line instead of a wait line that said the AI service "has your turn" and counted tries while you could already act. A wait line no longer counts tries for a call that has only one, and the note on what Load, Reset and Save do during a slow turn is shown once per turn instead of once for each AI call in it (#1981, #214).
 
 ## [1.2.22] - 2026-12-10
 
