@@ -95,14 +95,29 @@ class CombatLeaseBusy(CombatTransactionError):
     retryable = True
 
 
+def note_fence_busy():
+    """S8: a store or a bounded take of the transition fence on this thread
+    gave up on a holder past its bound. Later bounded takes on this thread
+    within the bound get one try (fence_wait_seconds), so one holder costs a
+    turn about 5 s, not 5 s for each step that meets it."""
+    _BUSY_NOTE.at = time.monotonic()
+
+
 def _store_gave_up():
     """S8: a combat store gave up on a holder past its bound. Note it on this
     thread, so a caller whose handler caught the error can keep its own wait
     for the same holder inside the same 5 s, and return the error to raise.
     Only a store that gives up notes it: a wait that later got the lock (a
     fenced completion step's 0.25 s slices) leaves no note (R9)."""
-    _BUSY_NOTE.at = time.monotonic()
+    note_fence_busy()
     return CombatLeaseBusy("Combat state is busy; retry the preserved action")
+
+
+def fence_wait_seconds():
+    """S8 R7: how long a bounded take of the transition fence on this thread
+    may wait for a holder: one try (0 s) when a store or take on this thread
+    gave up on a holder less than the bound ago, else the bound."""
+    return 0.0 if combat_busy_since(0.0) else _COMBAT_WAIT_SECONDS
 
 
 def combat_busy_since(started):

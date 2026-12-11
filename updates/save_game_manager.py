@@ -1143,8 +1143,12 @@ class SaveGameManager:
         save_folder: Optional[str] = None,
         auto_checkpoint: Optional[str] = None,
         auto_backup: Optional[str] = None,
+        bounded: bool = False,
     ) -> Tuple[bool, str]:
-        """Settle completion outside snapshot locks; recheck at the boundary."""
+        """Settle completion outside snapshot locks; recheck at the boundary.
+        With ``bounded`` (S8 R7, the checkpoint before a fight) the transition
+        fence is waited for at most the fail-fast bound; a busy fence makes no
+        save, and says so."""
         from core.managers.campaign_manager import (
             CampaignManager, _CampaignCompletionActive, _settle_campaign_completion_work,
         )
@@ -1161,8 +1165,10 @@ class SaveGameManager:
             while True:
                 try:
                     outcome = CampaignManager(wait_callback=wait_reporter).drain_module_completion_intents(
-                        wait_callback=wait_reporter,
+                        wait_callback=wait_reporter, bounded=bounded,
                     )
+                    if outcome.get("busy"):
+                        return False, "Not saved: the game's files stayed busy"
                     if outcome["failed"]:
                         return False, "Cannot save: module completion could not be reconciled"
                     settled = _settle_campaign_completion_work(
@@ -1178,6 +1184,7 @@ class SaveGameManager:
                         return self._create_save_at_boundary(
                             description, save_mode, save_folder=save_folder,
                             auto_checkpoint=auto_checkpoint, auto_backup=auto_backup,
+                            bounded=bounded,
                         )
                 except _CampaignCompletionActive:
                     # New work appeared after settlement. Release and follow it.
@@ -1203,6 +1210,7 @@ class SaveGameManager:
         save_folder: Optional[str] = None,
         auto_checkpoint: Optional[str] = None,
         auto_backup: Optional[str] = None,
+        bounded: bool = False,
     ) -> Tuple[bool, str]:
         """Take one verified snapshot, or release its locks for settlement."""
         from core.managers.campaign_manager import _CampaignCompletionActive
@@ -1210,6 +1218,7 @@ class SaveGameManager:
         try:
             from core.managers.campaign_manager import (
                 _assert_no_active_campaign_completion,
+                _bounded_transition_lock,
                 _campaign_transaction_lock,
                 _party_module_transition_lock,
             )
@@ -1218,7 +1227,10 @@ class SaveGameManager:
             # module refresh -> campaign. Combat completion itself acquires
             # combat before module refresh, so this preserves that ordering.
             wait_reporter = _lifecycle_wait_reporter("Save")
-            with _party_module_transition_lock(wait_callback=wait_reporter):
+            with (_bounded_transition_lock() if bounded
+                  else _party_module_transition_lock(wait_callback=wait_reporter)) as fence_held:
+                if fence_held is None:
+                    return False, "Not saved: the game's files stayed busy"
                 from core.nql.event_xp import recover_locked
 
                 recover_locked()
@@ -1975,6 +1987,7 @@ class SaveGameManager:
                 description, "essential",
                 save_folder=datetime.now().strftime("save_%Y%m%d_%H%M%S_%f"),
                 auto_checkpoint=AUTO_CHECKPOINT_KIND,
+                bounded=True,
             )
         except LiveProviderSuperseded:
             raise

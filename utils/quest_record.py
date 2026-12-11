@@ -960,7 +960,10 @@ def apply_typed_completions(module, *, root=".", journal=True) -> List[str]:
     closed: List[str] = []
     try:
         blocks = _typed_blocks(played_plot(root, module), module)
-        response = occupants.request(view=_completion_places(blocks, module), root=root) if blocks else None
+        # S8 R7: a busy fence gives None here; nothing closes on this pass,
+        # and the next pass reads again.
+        response = (occupants.request(view=_completion_places(blocks, module), root=root, bounded=True)
+                    if blocks else None)
         if response and response.get("ok"):
             places = {}
             for place in response.get("locations") or []:
@@ -978,7 +981,9 @@ def apply_typed_completions(module, *, root=".", journal=True) -> List[str]:
                     continue
                 impact, _ = clean(block.get("impact"))
                 line = "complete quest %s impact %s;" % (q(quest_id(module, ident)), q(impact or ""))
-                answer = occupants.request(line, request_id, root=root)
+                # S8 R7: a busy fence leaves it unrecorded; the next turn
+                # sends it again under the same request id, so it lands once.
+                answer = occupants.request(line, request_id, root=root, bounded=True)
                 if not answer or not answer.get("ok"):
                     warning("QUESTS: typed completion of %s not recorded (%s)"
                             % (ident, (answer or {}).get("fault")), category="plot_updates")

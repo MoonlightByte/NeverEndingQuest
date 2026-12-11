@@ -285,7 +285,9 @@ def request(actions: Optional[str] = None, request_id: Optional[str] = None, *,
             create: bool = True, actor: Optional[str] = None,
             align: bool = True, map_view: Tuple[str, ...] = (),
             joins: Tuple[Tuple[str, str, int], ...] = (),
-            journal_view: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+            journal_view: Optional[Dict[str, Any]] = None,
+            bounded: bool = False,
+            busy_raises: Optional[type] = None) -> Optional[Dict[str, Any]]:
     """One engine call on the document. Returns the response (ok or a refusal
     of the actions, which the caller reconciles), or None when the engine is
     unavailable or the document could not be made. Writes the next document
@@ -297,12 +299,33 @@ def request(actions: Optional[str] = None, request_id: Optional[str] = None, *,
     align=False is travel's own call. `map_view` asks for the map view of
     these characters (C10b). `joins` are cross-module routes declared for
     this call only (C12: a module switch's view and trip). `journal_view`
-    is a journal view filter (J2, core/nql/journal.py)."""
+    is a journal view filter (J2, core/nql/journal.py).
+
+    S8 R7: a call waits for the transition fence as before unless the
+    caller passes ``bounded=True``. Then it waits at most the fail-fast
+    bound, and when the fence stays busy the call is None, or, with
+    ``busy_raises`` (an exception class), that exception is raised. Only a
+    caller that loses nothing passes the bound: a pass that runs again
+    (None), or a step that then stops cleanly (busy_raises). A read that
+    guards or starts a commit, such as a fight's end or a DM action, keeps
+    the wait (H1)."""
     from core.nql.event_xp import recover_locked
 
+    if bounded:
+        from core.managers.campaign_manager import _bounded_transition_lock
+
+        fence = _bounded_transition_lock(game_clock._tracker_path(root))
+    else:
+        fence = game_clock._lock(root)
     # The adapter can write even on a view. Hold the same boundary as the
     # clock, travel, and event XP through the document read and projection.
-    with game_clock._lock(root):
+    with fence as held:
+        if held is None:
+            warning("OCCUPANTS: the transition lock stayed busy; no engine call this time",
+                    category="location_transitions")
+            if busy_raises is not None:
+                raise busy_raises("The transition fence stayed busy; no engine call this time")
+            return None
         recover_locked(root)
         return _request_locked(
             actions, request_id, view=view, quests=quests, root=root,
@@ -707,7 +730,8 @@ def declare_encounter(encounter_id: str, *, root: str = ".") -> Optional[Dict[st
     created for the free name in one request. Writes the stamped IDs into
     the encounter file. Never stops the fight: an unknown ID is dropped and
     settled like a free name; an engine refusal leaves the enemy to the
-    combat-end type match."""
+    combat-end type match. The one stop (S8 R7): a transition lock busy past
+    the fail-fast bound raises CombatLeaseBusy, so the fight does not start."""
     try:
         path = os.path.join(root, "modules", "encounters", "encounter_%s.json" % encounter_id)
         encounter = safe_read_json(path)
@@ -717,7 +741,11 @@ def declare_encounter(encounter_id: str, *, root: str = ".") -> Optional[Dict[st
         module = tracker.get("module") or ""
         location_id = str(encounter.get("encounterId") or encounter_id).rsplit("-E", 1)[0]
         place = place_id(module, location_id)
-        current = request(view=(place,), root=root)
+        # S8 R7: a busy fence stops the fight's start (the existing failure
+        # line), never a fight with enemies the engine was not told of.
+        from core.managers.combat_transaction import CombatLeaseBusy
+
+        current = request(view=(place,), root=root, bounded=True, busy_raises=CombatLeaseBusy)
         if not current or not current.get("ok"):
             return current
         live = current.get("live_state") or _load(root) or {}
@@ -780,6 +808,10 @@ def declare_encounter(encounter_id: str, *, root: str = ".") -> Optional[Dict[st
                     % encounter_id, category="location_transitions")
         return current
     except Exception as exc:  # fail forward
+        from core.managers.combat_transaction import CombatLeaseBusy
+
+        if isinstance(exc, CombatLeaseBusy):
+            raise
         warning("OCCUPANTS: declaration for %s skipped (%s)" % (encounter_id, exc),
                 category="location_transitions")
         return None
@@ -861,19 +893,22 @@ def _recorded_defeated(occupant: Dict[str, Any]) -> bool:
     return any(isinstance(e, dict) and e.get("outcome") == "defeated" for e in occupant.get("tally") or [])
 
 
-def downed_at_place(tracker: Dict[str, Any], *, root: str = ".") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def downed_at_place(tracker: Dict[str, Any], *, root: str = ".",
+                    busy_raises: Optional[type] = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """#1837: who may lie at 0 HP at the party's current place, from the
     engine view: (persons, marked creatures). Persons are the person
     occupants present (count above 0) or recorded defeated there; marked
     creatures are creature occupants the area data marks a person
     (``authored_person``) that a fight recorded defeated there. Empty when
-    the engine or the document is unavailable."""
+    the engine or the document is unavailable. With ``busy_raises`` the read
+    is bounded (S8 R7) and a fence busy past the bound raises it."""
     location_id = (tracker.get("worldConditions") or {}).get("currentLocationId") or ""
     if not location_id:
         return [], []
     module = tracker.get("module") or ""
     place = place_id(module, location_id)
-    response = request(view=(place,), root=root, create=False)
+    response = request(view=(place,), root=root, create=False,
+                       bounded=busy_raises is not None, busy_raises=busy_raises)
     if not response or not response.get("ok"):
         return [], []
     here = [o for o in (response.get("live_state") or {}).get("occupants") or []
@@ -1423,16 +1458,21 @@ def person_identity(module: str, occupant_id: str, *, root: str = ".") -> Option
 # answers the typed reads and sends the planned lines.
 
 def party_world(module: str, location_id: str, *, create: bool = True,
-                root: str = ".") -> Optional[Dict[str, Any]]:
+                root: str = ".", busy_raises: Optional[type] = None) -> Optional[Dict[str, Any]]:
     """The document a party change is planned on (occupants with id, kind,
     location, count and tally): the engine's answer, else live_state.json
     as it stands when the engine is unavailable, else None. With
-    create=False a missing document is never made."""
+    create=False a missing document is never made. With ``busy_raises`` the
+    read is bounded (S8 R7) and a fence busy past the bound raises it; the
+    file on disk is not used in its place."""
     try:
-        response = request(view=(place_id(module, location_id),), root=root, create=create)
+        response = request(view=(place_id(module, location_id),), root=root, create=create,
+                           bounded=busy_raises is not None, busy_raises=busy_raises)
         if response and response.get("ok") and isinstance(response.get("live_state"), dict):
             return response["live_state"]
     except Exception as exc:  # fail forward: the file on disk, or nothing
+        if busy_raises is not None and isinstance(exc, busy_raises):
+            raise
         warning("OCCUPANTS: the party world read failed (%s)" % exc, category="location_transitions")
     return _load(root)
 

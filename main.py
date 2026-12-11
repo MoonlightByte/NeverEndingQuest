@@ -2487,7 +2487,7 @@ def _welcome_history(frozen_history):
         return frozen_history
 
 
-def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=True):
+def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=True, bounded=False):
     """The party fields of a Dungeon Master Note, and whether anyone travels
     with the player: (text, company). The text is "Party members: ...",
     the player character, "Party NPCs: <rows>." (each companion with its
@@ -2498,7 +2498,9 @@ def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=T
     (episode_capture, voice_context). Each turn's note (record=True keeps
     its roster for the turn's slots) and the welcome's resume note
     (record=False, orphans=False) take them from here (#1969): one roster.
-    company is True when a party NPC or an escort is listed."""
+    company is True when a party NPC or an escort is listed. With
+    ``bounded`` (the turn's note, S8 R7) the place's read waits at most the
+    fail-fast bound, and a fence busy past it raises TransitionFenceBusy."""
     party_members_list = party_tracker_data.get('partyMembers', [])
     party_members_str = ", ".join(party_members_list) if party_members_list else "None"
     # The player is partyMembers[0] (#189): name them so narration
@@ -2507,6 +2509,7 @@ def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=T
         f"Player character: {party_members_list[0]} (narrate to them as \"you\"; "
         f"narrate everyone else in third person). "
     ) if party_members_list else ""
+    from core.managers.campaign_manager import TransitionFenceBusy
     from core.nql import occupants as _note_occupants
 
     world_conditions = party_tracker_data.get("worldConditions") or {}
@@ -2514,6 +2517,7 @@ def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=T
         str(party_tracker_data.get("module") or ""),
         str(world_conditions.get("currentLocationId") or ""),
         create=False,
+        busy_raises=TransitionFenceBusy if bounded else None,
     )
     party_npcs_span, party_orphan_sentence = action_handler.party_note_lines(
         party_tracker_data,
@@ -4505,14 +4509,17 @@ def _lost_words_offer_due(status, words, last_offered):
     A provider give-up (the connection notice) gives them back every time, so
     the player never retypes them (#1981 S3 (c) review N2, 2026-12-11): every
     resend is the player's own action (Send, or Enter on a terminal), so
-    nothing resends by itself. A review that gave up (review_exhausted) offers
-    the same words only once with no accepted turn between: a blind resend of
-    words the review could not carry costs at most one more paid turn."""
-    if status not in ("review_exhausted", "provider_error"):
+    nothing resends by itself. A busy engine that stopped the turn before any
+    call (fence_busy, the fail-fast class 2 stop) follows the same rule: the
+    owner's ruling is that the words come back on every give-up. A review that
+    gave up (review_exhausted) offers the same words only once with no
+    accepted turn between: a blind resend of words the review could not carry
+    costs at most one more paid turn."""
+    if status not in ("review_exhausted", "provider_error", "fence_busy"):
         return False
     if not (isinstance(words, str) and words.strip()):
         return False
-    return status == "provider_error" or words != last_offered
+    return status in ("provider_error", "fence_busy") or words != last_offered
 
 
 def _offer_lost_words(text):
@@ -5509,6 +5516,7 @@ def validate_ai_response(
     turn_roster=None,
     event_origin=None,
     travel_second_opinion_scope=None,
+    bounded_fence=False,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -5614,9 +5622,16 @@ def validate_ai_response(
     # #1469: the validator sees the same present-persons elements the DM does;
     # #1894: those unconscious above 0 HP under their own header.
     from core.combat.down_scene import present_elements
+    from core.managers.campaign_manager import TransitionFenceBusy
 
+    # S8 R7: in the player turn's review a fence busy past the bound stops
+    # the review (TransitionFenceBusy), never a review on a partial view.
+    review_busy = TransitionFenceBusy if bounded_fence else None
     try:
-        present_down, present_asleep = present_elements(party_tracker_data, path_manager)
+        present_down, present_asleep = present_elements(
+            party_tracker_data, path_manager, busy_raises=review_busy)
+    except TransitionFenceBusy:
+        raise
     except Exception:
         present_down, present_asleep = None, None
     if present_down:
@@ -5646,6 +5661,7 @@ def validate_ai_response(
             str(party_tracker_data.get('module') or ''),
             str(party_tracker_data.get('worldConditions', {}).get('currentLocationId') or ''),
             create=False,
+            busy_raises=review_busy,
         )
         party_span, orphan_sentence = action_handler.party_note_lines(
             party_tracker_data,
@@ -5667,6 +5683,8 @@ def validate_ai_response(
             party_span=party_span,
             orphan_sentence=orphan_sentence,
         )
+    except TransitionFenceBusy:
+        raise
     except Exception as e:
         print(f"ERROR: Failed to build NPC context: {e}")
         import traceback
@@ -6824,8 +6842,12 @@ def extract_json_from_codeblock(text):
 def retry_staged_module_completions(
     pending_archive_info=None,
     conversation_history=None,
+    bounded=False,
 ):
-    """Drain durable transition intents; failures remain queued for retry."""
+    """Drain durable transition intents; failures remain queued for retry.
+    With ``bounded`` (S8 R7) the drain's queue read waits for the transition
+    fence at most the fail-fast bound; a busy fence gives an outcome with
+    "busy": True, every intent kept for the next drain."""
     from core.managers.campaign_manager import CampaignManager
     from utils.transient_filesystem import is_transient_filesystem_error
     from utils.capture.live_provider_call import (
@@ -6843,7 +6865,7 @@ def retry_staged_module_completions(
                     pending_archive_info["completion_id"],
                     conversation_history=conversation_history,
                 )
-            outcome = manager.drain_module_completion_intents()
+            outcome = manager.drain_module_completion_intents(bounded=bounded)
             return targeted_result, outcome
         except OSError as exc:
             if not is_transient_filesystem_error(exc):
@@ -6851,9 +6873,14 @@ def retry_staged_module_completions(
             _interruptible_wait(0.25, scope, "Checking the campaign record...")
 
 
-def require_staged_module_completions_drained():
-    """Fail closed before building context or requesting new narration."""
-    _targeted, outcome = retry_staged_module_completions()
+def require_staged_module_completions_drained(bounded=False):
+    """Fail closed before building context or requesting new narration.
+    With ``bounded`` a busy transition fence raises TransitionFenceBusy (S8 R7)."""
+    _targeted, outcome = retry_staged_module_completions(bounded=bounded)
+    if outcome.get("busy"):
+        from core.managers.campaign_manager import TransitionFenceBusy
+
+        raise TransitionFenceBusy("The transition fence stayed busy before the drain")
     if outcome["failed"] or outcome["blocked"]:
         raise RuntimeError(
             "Module completion recovery remains active: "
@@ -7197,20 +7224,26 @@ def _show_read_only_save_stop(path):
 
 
 
-def prepare_conversation_for_ai_request(conversation_history):
+def prepare_conversation_for_ai_request(conversation_history, bounded=False):
     """Close queued transitions and rebuild context before any DM request.
 
     P2b: the per-turn publication-receipt recovery is gone -- module creation
     publishes atomically and narrates in the same turn, so there is nothing to
     recover here.
+
+    S8 R7: with ``bounded`` (the player turn's T067) the drain and the
+    snapshot wait for the transition fence at most the fail-fast bound and
+    raise TransitionFenceBusy when it stays busy; nothing is changed then.
     """
-    outcome = require_staged_module_completions_drained()
+    outcome = require_staged_module_completions_drained(bounded=bounded)
     if outcome["completed"] or outcome["cancelled"]:
         rebuild_conversation_for_current_party(conversation_history)
     # Ordinary turns do not drain a completion. Refresh the advisory atlas
     # here too, before compression, rather than retaining the previous area's
     # labels. The returned snapshot is request-local, not persisted authority.
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import (
+        TransitionFenceBusy, _bounded_transition_lock, _party_module_transition_lock,
+    )
     from core.ai.atlas_builder import (
         atlas_cache_stamps, cached_atlas_for_module, format_atlas_for_conversation,
         format_installed_module_references,
@@ -7220,7 +7253,10 @@ def prepare_conversation_for_ai_request(conversation_history):
 
     while True:
         try:
-            with _party_module_transition_lock():
+            with (_bounded_transition_lock() if bounded
+                  else _party_module_transition_lock()) as fence_held:
+                if fence_held is None:
+                    raise TransitionFenceBusy("The transition fence stayed busy before the request")
                 party = load_json_file("party_tracker.json")
                 module_name = party.get("module", "")
                 # C4: stamps before the read, so a cache entry rendered from
@@ -7943,21 +7979,28 @@ def process_ai_response(
             _party_module_transition_lock,
         )
         from core.managers.combat_transaction import (
-            _COMBAT_WAIT_SECONDS,
             combat_busy_since,
+            fence_wait_seconds,
+            note_fence_busy,
         )
 
-        def enter_response_fence(timeout_seconds=_COMBAT_WAIT_SECONDS):
+        def enter_response_fence(timeout_seconds=None):
             """Take the response fence, waiting for a holder 5 s at most (S8).
 
             Past the bound a Load, Reset or Exit that owns the turn unwinds it
             as before; otherwise the response ends with the existing failure
             line (ResponseFenceBusy) and nothing more from it is applied.
+            S8 R7: one try when this thread gave up on a holder less than the
+            bound ago (fence_wait_seconds); a give-up here is noted, so the
+            main loop's next steps do not wait for the same holder again.
             """
+            if timeout_seconds is None:
+                timeout_seconds = fence_wait_seconds()
             fence = _party_module_transition_lock(timeout_seconds=timeout_seconds)
             if response_fences.enter_context(fence) is None:
                 if _lifecycle_owns_supersession(invocation_claim):
                     raise InvocationSupersededError("Turn processing was superseded")
+                note_fence_busy()
                 raise ResponseFenceBusy(
                     "The response fence stayed busy for %.1f s" % timeout_seconds
                 )
@@ -7999,7 +8042,7 @@ def process_ai_response(
                 combat_busy = combat_busy_since(outside_started)
                 try:
                     if not is_travel_workflow:
-                        enter_response_fence(0.0 if combat_busy else _COMBAT_WAIT_SECONDS)
+                        enter_response_fence(0.0 if combat_busy else fence_wait_seconds())
                 except ResponseFenceBusy as busy:
                     # F3: a busy fence does not replace the work's own error.
                     # A stop, supersede, interrupt or control transfer goes on
@@ -8029,8 +8072,12 @@ def process_ai_response(
         # later-module conversation into the archived visit.
         try:
             _targeted, drain_outcome = run_outside_response_fence(
-                retry_staged_module_completions,
+                retry_staged_module_completions, bounded=True,
             )
+            if drain_outcome.get("busy"):
+                # S8 R7: the drain met a holder past the bound; nothing of
+                # this response is applied (the existing failure line).
+                raise ResponseFenceBusy("The transition fence stayed busy before the drain")
             if drain_outcome["failed"] or drain_outcome["blocked"]:
                 error(
                     "FAILURE: Refusing to process a new response while an "
@@ -12715,6 +12762,9 @@ def _main_game_loop(startup_authority, turn_authority):
         # #602: this turn's campaign-end prompt, if any; also the validator's fact.
         module_creation_prompt = ""
         module_creation_prompt_in_note = False
+        from core.managers.campaign_manager import TransitionFenceBusy
+
+        party_note_busy = False
         if party_members_stats:
             world_conditions = party_tracker_data["worldConditions"]
             # Use enhanced time formatting with context
@@ -12829,9 +12879,16 @@ def _main_game_loop(startup_authority, turn_authority):
             # and the last move's escorts (#1969: the one builder the welcome's
             # resume note shares). The roster rendered here numbers this
             # turn's slots (record=True).
-            party_fields, _party_company = _party_note_fields(
-                party_tracker_data, party_stats_str, record=True
-            )
+            try:
+                party_fields, _party_company = _party_note_fields(
+                    party_tracker_data, party_stats_str, record=True, bounded=True
+                )
+            except TransitionFenceBusy:
+                # S8 R7 (class 2): the note's read stayed busy past the
+                # bound. The turn ends at the history save below, before
+                # any provider call, with nothing saved.
+                party_note_busy = True
+                party_fields, _party_company = "", False
         
             # C3: hubs are told once, by WORLD STATE CONTEXT.
 
@@ -12921,7 +12978,7 @@ def _main_game_loop(startup_authority, turn_authority):
             complete_invocation,
             invocation_is_current,
         )
-        from core.managers.campaign_manager import _party_module_transition_lock
+        from core.managers.campaign_manager import TransitionFenceBusy, _bounded_transition_lock
 
         t067_claim = begin_invocation(
             "T067",
@@ -12936,10 +12993,25 @@ def _main_game_loop(startup_authority, turn_authority):
         turn_authority.callback(complete_invocation, t067_claim)
 
         def persist_t067_history_if_current(history):
-            with _party_module_transition_lock():
+            # S8 R7: at most the fail-fast bound for a holder of the fence;
+            # past it TransitionFenceBusy, and nothing is saved.
+            with _bounded_transition_lock() as fence_held:
+                if fence_held is None:
+                    raise TransitionFenceBusy("The transition fence stayed busy at the history save")
                 if not invocation_is_current(t067_claim):
                     return False
                 save_conversation_history(history)
+                return True
+
+        def restore_t067_history(history):
+            """S8 R7: the pre-turn history back on disk after the turn ended
+            before its reply was applied. False when superseded. A fence still
+            busy leaves the file as it is; the next turn saves the history whole."""
+            try:
+                return persist_t067_history_if_current(history)
+            except TransitionFenceBusy:
+                warning("History not put back: the transition lock stayed busy; "
+                        "the next turn's save covers it", category="ai_validation")
                 return True
 
         # The player's durable turn input belongs to the same serialized
@@ -12956,9 +13028,20 @@ def _main_game_loop(startup_authority, turn_authority):
         if module_creation_prompt_in_note:
             turn_message[hm.MODULE_CREATION_FIELD] = True
         conversation_history.append(turn_message)
-        initial_history_persisted = persist_t067_history_if_current(
-            conversation_history
-        )
+        # S8 R7 (class 2): a fence busy past the bound ends the turn here,
+        # before any provider call, with nothing saved.
+        turn_fence_busy = party_note_busy
+        if not turn_fence_busy:
+            try:
+                initial_history_persisted = persist_t067_history_if_current(
+                    conversation_history
+                )
+            except TransitionFenceBusy:
+                turn_fence_busy = True
+        if turn_fence_busy:
+            initial_history_persisted = False
+            conversation_history[:] = pre_turn_accepted_history
+            main_rulebook = pre_turn_snapshot.get("main_rulebook")
 
         # Run T105 once per substantive player beat after the durable player
         # input is claimed. The accepted advisory is request-local and reused
@@ -12986,16 +13069,16 @@ def _main_game_loop(startup_authority, turn_authority):
         validation_prefix_length = len(conversation_history)
 
         valid_response_received = False
-        invocation_superseded = not initial_history_persisted
+        invocation_superseded = not initial_history_persisted and not turn_fence_busy
         review_failure_message = None
-        review_failure_status = None
+        review_failure_status = "fence_busy" if turn_fence_busy else None
         ai_response_content = None
         approved_transition_plan = None
-        while not valid_response_received and not invocation_superseded:
+        while not valid_response_received and not invocation_superseded and not turn_fence_busy:
             from utils.capture.live_provider_call import LiveProviderSuperseded
             try:
                 require_current_invocation(t067_claim)
-                prepared_context = prepare_conversation_for_ai_request(conversation_history)
+                prepared_context = prepare_conversation_for_ai_request(conversation_history, bounded=True)
                 party_tracker_data = prepared_context["party_tracker_data"]
                 module_snapshot = prepared_context["module_snapshot"]
                 path_manager = ModulePathManager(module_snapshot["module_name"])
@@ -13015,6 +13098,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     installed_module_references=prepared_context["installed_module_references"],
                     atlas_stamps=prepared_context.get("atlas_stamps"),
                     campaign_end=bool(module_creation_prompt),
+                    bounded_fence=True,
                 )
                 require_current_invocation(t067_claim)
                 if live_turn_scope.is_superseded():
@@ -13023,6 +13107,17 @@ def _main_game_loop(startup_authority, turn_authority):
                 invocation_superseded = True
                 conversation_history[:] = pre_turn_accepted_history
                 main_rulebook = pre_turn_snapshot.get("main_rulebook")
+                break
+            except TransitionFenceBusy:
+                # S8 R7 (class 2): the drain, the request's snapshot or the
+                # draft's event snapshot met a holder past the bound, before
+                # the provider call; nothing of the turn is kept.
+                review_failure_status = "fence_busy"
+                review_failure_message = None
+                conversation_history[:] = pre_turn_accepted_history
+                main_rulebook = pre_turn_snapshot.get("main_rulebook")
+                if not restore_t067_history(conversation_history):
+                    invocation_superseded = True
                 break
             if review_result["status"] != "accepted":
                 review_failure_message = review_result["player_message"]
@@ -13041,7 +13136,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     )
                 conversation_history[:] = pre_turn_accepted_history
                 main_rulebook = pre_turn_snapshot.get("main_rulebook")
-                if not persist_t067_history_if_current(conversation_history):
+                if not restore_t067_history(conversation_history):
                     invocation_superseded = True
                 break
             ai_response_content = review_result["candidate"]
@@ -13067,10 +13162,25 @@ def _main_game_loop(startup_authority, turn_authority):
                     validation_prefix_length,
                     ai_response_content,
                 )
-            if not travel_candidate and not persist_t067_history_if_current(conversation_history):
-                invocation_superseded = True
-                valid_response_received = False
-                break
+            if not travel_candidate:
+                try:
+                    accepted_saved = persist_t067_history_if_current(conversation_history)
+                except TransitionFenceBusy:
+                    # S8 R7 (class 2): the accepted reply is not saved inside
+                    # the bound, so none of it is applied; the turn ends as
+                    # one that changed nothing.
+                    review_failure_status = "fence_busy"
+                    review_failure_message = None
+                    valid_response_received = False
+                    conversation_history[:] = pre_turn_accepted_history
+                    main_rulebook = pre_turn_snapshot.get("main_rulebook")
+                    if not restore_t067_history(conversation_history):
+                        invocation_superseded = True
+                    break
+                if not accepted_saved:
+                    invocation_superseded = True
+                    valid_response_received = False
+                    break
 
             # Commit T105 sidecar effects only after this exact T067
             # response and its durable history are accepted.
@@ -13303,6 +13413,10 @@ def _main_game_loop(startup_authority, turn_authority):
                 if review_failure_status == "travel_content_unavailable":
                     warning("Travel records unavailable; proposed move not applied.",
                             category="module_management")
+                elif review_failure_status == "fence_busy":
+                    warning("FAILURE: The transition lock stayed busy past the bound; the "
+                            "turn ended before its reply was applied. No game state was changed.",
+                            category="ai_validation")
                 elif damage_rows:
                     warning("The draft was not applied.", category="ai_validation")
                 elif review_failure_status == "review_exhausted":
@@ -13321,9 +13435,10 @@ def _main_game_loop(startup_authority, turn_authority):
                     "call could not be completed. Try that action again; "
                     "if it keeps happening, Load your last save."
                 )
-                if review_failure_status == "provider_error":
+                if review_failure_status in ("provider_error", "fence_busy"):
                     # #1981: a provider give-up is a system notice, never
                     # the Dungeon Master; the D-COST-4 line stays narration.
+                    # S8 R7: so is a turn the transition lock ended.
                     show_player_notice(review_failure_line)
                 else:
                     display_dm_narration(review_failure_line)
@@ -13332,7 +13447,8 @@ def _main_game_loop(startup_authority, turn_authority):
                 # or a line that settled a waiting roll (it answered the roll),
                 # not for travel records unavailable; after a review that gave
                 # up, not the same words twice with no accepted turn between
-                # (a provider give-up gives them back every time).
+                # (a provider give-up or a busy engine gives them back every
+                # time).
                 lost_words = turn_message.get(hm.PLAYER_INPUT_FIELD)
                 if (
                     _lost_words_offer_due(review_failure_status, lost_words, last_offered_words)
@@ -14111,6 +14227,7 @@ def _review_dm_candidate_body(
     atlas_stamps=None,
     review_feedback=None, correction_reason=None, campaign_end,
     turn_roster=None, hosted_drops=None, main_rulebook=None, resume_request: bool = False,
+    bounded_fence: bool = False,
 ):
     """One detached correction owner (#193 D-NPC-PARTY-2..4).
 
@@ -14122,6 +14239,7 @@ def _review_dm_candidate_body(
     )
     from core.npc.party_guardian import review_party_membership
     from core.nql import event_xp
+    from core.managers.campaign_manager import TransitionFenceBusy
     from utils.capture.live_provider_call import LiveProviderSuperseded, LiveTurnScope
     from utils.transient_filesystem import ReadOnlySaveStop
 
@@ -14207,7 +14325,12 @@ def _review_dm_candidate_body(
 
     require_current()
     # An externally generated draft had no pre-generation event authority.
-    event_origin = event_xp.freeze(party) if initial_candidate is None or correction_reason else None
+    # S8 R7: on the player turn (bounded_fence) a busy fence ends the turn
+    # here (TransitionFenceBusy), before the draft's provider call.
+    event_origin = (
+        event_xp.freeze(party, bounded=bounded_fence)
+        if initial_candidate is None or correction_reason else None
+    )
     origin_without_reward_note = event_origin
     reward_note_keys = []
     if event_origin is not None and event_origin.puzzles:
@@ -15082,6 +15205,7 @@ def _review_dm_candidate_body(
                 campaign_end=campaign_end,
                 turn_roster=turn_roster,
                 travel_second_opinion_scope=travel_second_opinion_scope,
+                bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
             )
             require_current()
@@ -15189,7 +15313,8 @@ def _review_dm_candidate_body(
                     return {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}
                 result["event_xp_approval"] = event_xp.Approval(ai_response_content, event_origin)
             return result
-        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop, TransitionFenceBusy):
+            # S8 R7: a busy fence in the review ends the turn (class 2).
             raise
         except Exception as response_error:
             classification = classify_provider_error(response_error)

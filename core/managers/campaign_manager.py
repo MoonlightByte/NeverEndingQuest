@@ -611,6 +611,29 @@ def _party_module_transition_lock(
     )
 
 
+class TransitionFenceBusy(RuntimeError):
+    """S8 R7: a turn step's take of the transition fence stayed busy past its
+    bound before the turn's provider call; the turn ends with nothing saved."""
+
+
+@contextmanager
+def _bounded_transition_lock(party_tracker_file: str = "party_tracker.json"):
+    """S8 R7/R8: the transition fence for a step that must not wait on a
+    holder past the bound (combat_transaction.fence_wait_seconds: 5 s, or one
+    try after a give-up on this thread). Yields None when the fence stayed
+    busy, and notes it; the step then runs none of its body, and its caller
+    skips it, defers it or ends the turn. A re-entry on a thread that already
+    holds the fence never waits, as before."""
+    from core.managers.combat_transaction import fence_wait_seconds, note_fence_busy
+
+    with _party_module_transition_lock(
+        party_tracker_file, timeout_seconds=fence_wait_seconds(),
+    ) as held:
+        if held is None:
+            note_fence_busy()
+        yield held
+
+
 def _claim_completion_flight(key, campaign_file, expected_epoch):
     """Join current work, or claim after a superseded producer has stopped."""
     from utils.capture.live_provider_call import (
@@ -2912,8 +2935,13 @@ class CampaignManager:
             _durable_remove(intent_path)
         return result
 
-    def drain_module_completion_intents(self, *, wait_callback=None) -> Dict[str, Any]:
-        """Drain transitions oldest-first; stop before any failed boundary."""
+    def drain_module_completion_intents(self, *, wait_callback=None, bounded=False) -> Dict[str, Any]:
+        """Drain transitions oldest-first; stop before any failed boundary.
+
+        With ``bounded`` (S8 R7, a turn step) the queue read waits for the
+        transition fence at most the bound; when it stays busy the outcome
+        has "busy": True and nothing was read or started, so every intent
+        stays on disk for the next drain."""
         from utils.transient_filesystem import is_transient_filesystem_error
         outcome = {
             "completed": [],
@@ -2921,37 +2949,45 @@ class CampaignManager:
             "blocked": [],
             "failed": [],
         }
-        with _party_module_transition_lock(wait_callback=wait_callback), _campaign_transaction_lock(
-            self.campaign_file, wait_callback=wait_callback,
-        ):
-            try:
-                lifecycle_epoch = _load_campaign_lifecycle_epoch(self.campaign_file)
-                ordered_intents = _ordered_completion_intents(
-                    self.campaign_file,
-                    self.summaries_dir,
-                )
-            except LiveProviderSuperseded:
-                raise
-            except Exception as exc:
-                if is_transient_filesystem_error(exc):
-                    raise
-                outcome["failed"].append(
-                    {
-                        "path": os.path.join(
-                            _campaign_completion_metadata_dir(
-                                self.campaign_file
-                            ),
-                            "intents",
-                        ),
-                        "error": str(exc),
-                    }
-                )
-                error(
-                    "FAILURE: Could not load ordered module-completion queue",
-                    exception=exc,
-                    category="module_management",
-                )
+        with (
+            _bounded_transition_lock() if bounded
+            else _party_module_transition_lock(wait_callback=wait_callback)
+        ) as fence_held:
+            if fence_held is None:
+                # S8 R7: the fence stayed busy; nothing was read or started.
+                outcome["busy"] = True
                 return outcome
+            with _campaign_transaction_lock(
+                self.campaign_file, wait_callback=wait_callback,
+            ):
+                try:
+                    lifecycle_epoch = _load_campaign_lifecycle_epoch(self.campaign_file)
+                    ordered_intents = _ordered_completion_intents(
+                        self.campaign_file,
+                        self.summaries_dir,
+                    )
+                except LiveProviderSuperseded:
+                    raise
+                except Exception as exc:
+                    if is_transient_filesystem_error(exc):
+                        raise
+                    outcome["failed"].append(
+                        {
+                            "path": os.path.join(
+                                _campaign_completion_metadata_dir(
+                                    self.campaign_file
+                                ),
+                                "intents",
+                            ),
+                            "error": str(exc),
+                        }
+                    )
+                    error(
+                        "FAILURE: Could not load ordered module-completion queue",
+                        exception=exc,
+                        category="module_management",
+                    )
+                    return outcome
 
         # Each entry rechecks head-of-queue and captured timeline under its
         # prepare lock. Never keep the queue snapshot lock across generation.
