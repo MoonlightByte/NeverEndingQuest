@@ -184,6 +184,22 @@ def game_day_ordinal(world_conditions: Mapping[str, Any]) -> Optional[int]:
         return None
 
 
+def arrival_since_departure(events: Any, source_turn_id: Any) -> Optional[Dict[str, Any]]:
+    """The join or rejoin recorded from ``source_turn_id`` after the companion's
+    last departure, or None. A retried arrival (#2306) dedups on it even when
+    later events, such as a module change, came after it."""
+    if not source_turn_id or not isinstance(events, list):
+        return None
+    for event in reversed(events):
+        if not isinstance(event, dict):
+            continue
+        if event.get("kind") == "depart":
+            return None
+        if event.get("kind") in {"join", "rejoin"} and event.get("sourceTurnId") == source_turn_id:
+            return event
+    return None
+
+
 def _neutral() -> Dict[str, float]:
     return {name: 0.0 for name in DIMENSIONS}
 
@@ -456,11 +472,13 @@ class RelationshipStore:
         if self.read_only:
             self.write_failed = True
             return False, None
-        # Inside a turn, every try shares the turn's 5 s budget (floor 0.25 s).
+        # Inside a turn, every try shares the turn's 5 s budget (floor 0.25 s),
+        # and a file already found busy in the turn is tried without waiting.
         # Elsewhere one 5 s window per instance: once it found the file busy,
         # its later writes try once more without waiting again.
+        lock = memory_wait_budget.lock_key(self.path, ".npc-agent.lock")
         wait_seconds = (
-            memory_wait_budget.lock_wait(0 if self.lock_skipped else 5.0)
+            memory_wait_budget.lock_wait(0 if self.lock_skipped else 5.0, lock)
             if self._retry_writes
             else 0
         )
@@ -477,6 +495,7 @@ class RelationshipStore:
                         # D-2306-1: busy for one 5 s window = skip this one
                         # write with a typed record and carry on.
                         self.lock_skipped = True
+                        memory_wait_budget.found_busy(lock)
                         if outcome is not None:
                             outcome["lock_skipped"] = True
                         record_store_health(
@@ -1131,11 +1150,13 @@ class RelationshipStore:
             return False
         self._unresolved_reported.add(key)
         sidecar = self.path.parent / UNRESOLVED_LEGACY_FILE
+        lock = memory_wait_budget.lock_key(sidecar, ".lock")
         try:
             with path_transaction_lock(
-                sidecar, suffix=".lock", timeout_seconds=memory_wait_budget.lock_wait(5.0)
+                sidecar, suffix=".lock", timeout_seconds=memory_wait_budget.lock_wait(5.0, lock)
             ) as acquired:
                 if acquired is None:
+                    memory_wait_budget.found_busy(lock)
                     return True
                 try:
                     with sidecar.open("r", encoding="utf-8") as handle:
@@ -1424,14 +1445,9 @@ class RelationshipStore:
                 npc_id, {"status": "active", "events": []}
             )
             events = lifecycle_state["events"]
-            if (
-                source_turn_id
-                and events
-                and events[-1].get("kind") in {"join", "rejoin"}
-                and events[-1].get("sourceTurnId") == source_turn_id
-                and selected.get("active") is True
-            ):
-                return False, events[-1]["kind"]
+            landed = arrival_since_departure(events, source_turn_id)
+            if landed is not None and selected.get("active") is True:
+                return False, landed["kind"]
             prior_status = (
                 "inactive"
                 if selected.get("active") is False

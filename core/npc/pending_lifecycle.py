@@ -115,7 +115,11 @@ def has_pending(npc_file: Any, path: Path = PENDING_PATH) -> bool:
 
 
 def add(entry: Mapping[str, Any], path: Path = PENDING_PATH) -> bool:
-    """Append one record once; True when it is on disk."""
+    """Append one record once; True when it is on disk.
+
+    Records this timeline kept in memory, because the file lock refused them,
+    are older than ``entry``: they are written first, oldest first, so a newer
+    record never reaches the file ahead of an older one."""
     try:
         record = json.loads(json.dumps(dict(entry), ensure_ascii=True))
     except (TypeError, ValueError, RecursionError):
@@ -123,19 +127,30 @@ def add(entry: Mapping[str, Any], path: Path = PENDING_PATH) -> bool:
     if not valid_entry(record):
         record_store_health("pending_lifecycle_invalid", path=str(path), detail="add")
         return False
+    lock = memory_wait_budget.lock_key(path, LOCK_SUFFIX)
     try:
         with path_transaction_lock(
-            path, suffix=LOCK_SUFFIX, timeout_seconds=memory_wait_budget.lock_wait(LOCK_SECONDS)
+            path, suffix=LOCK_SUFFIX, timeout_seconds=memory_wait_budget.lock_wait(LOCK_SECONDS, lock)
         ) as held:
             if held is not None:
+                epoch = _epoch()
                 entries = _read_file(path)
-                if _entry_key(record) not in {_entry_key(item) for item in entries}:
-                    entries.append(record)
+                known = {_entry_key(item) for item in entries}
+                earlier = [item for item_epoch, item in _UNSAVED if item_epoch == epoch]
+                changed = False
+                for item in earlier + [record]:
+                    if _entry_key(item) not in known:
+                        entries.append(item)
+                        known.add(_entry_key(item))
+                        changed = True
+                if changed:
                     _write_file(path, entries)
+                _UNSAVED[:] = [item for item in _UNSAVED if item[0] != epoch]
                 record_store_health(
                     "pending_lifecycle_recorded", path=str(path), detail=record["operation"]
                 )
                 return True
+            memory_wait_budget.found_busy(lock)
     except Exception:
         pass
     _UNSAVED.append((_epoch(), record))
@@ -147,11 +162,13 @@ def remove(entry: Mapping[str, Any], path: Path = PENDING_PATH) -> None:
     """Drop one landed record; a refused lock leaves it for an idempotent retry."""
     key = _entry_key(entry)
     _UNSAVED[:] = [item for item in _UNSAVED if _entry_key(item[1]) != key]
+    lock = memory_wait_budget.lock_key(path, LOCK_SUFFIX)
     try:
         with path_transaction_lock(
-            path, suffix=LOCK_SUFFIX, timeout_seconds=memory_wait_budget.lock_wait(LOCK_SECONDS)
+            path, suffix=LOCK_SUFFIX, timeout_seconds=memory_wait_budget.lock_wait(LOCK_SECONDS, lock)
         ) as held:
             if held is None:
+                memory_wait_budget.found_busy(lock)
                 record_store_health("pending_lifecycle_lock_skipped", path=str(path), detail="remove")
                 return
             entries = _read_file(path)

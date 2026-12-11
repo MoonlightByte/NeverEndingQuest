@@ -398,10 +398,13 @@ class EpisodeStore:
             return "failed", None
         try:
             # Inside a turn, every try shares the turn's 5 s budget (floor
-            # 0.25 s). Elsewhere one 5 s window per instance: once it found the
-            # file busy, its later writes try once more without waiting again.
+            # 0.25 s), and a file already found busy in the turn is tried
+            # without waiting. Elsewhere one 5 s window per instance: once it
+            # found the file busy, its later writes try once more without
+            # waiting again.
+            lock = memory_wait_budget.lock_key(self.path, ".episode-ledger.lock")
             wait_seconds = (
-                memory_wait_budget.lock_wait(0 if self.lock_skipped else 5.0)
+                memory_wait_budget.lock_wait(0 if self.lock_skipped else 5.0, lock)
                 if self._retry_writes
                 else 0
             )
@@ -414,6 +417,7 @@ class EpisodeStore:
                         # D-2306-1: busy for one 5 s window = skip this one
                         # write with a typed record and carry on.
                         self.lock_skipped = True
+                        memory_wait_budget.found_busy(lock)
                         record_store_health(
                             "episode_lock_skipped", path=str(self.path), detail=operation
                         )

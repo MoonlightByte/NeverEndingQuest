@@ -2267,7 +2267,9 @@ def apply_current_transition_action(operation_id, action_index):
                 seed_profile=kind in ("join", "join_new"),
             )
             receipt["lifecycle_status"] = (
-                "committed" if lifecycle_ok else "attempted_unavailable"
+                "committed" if lifecycle_ok
+                else "queued" if lifecycle_ok is None
+                else "attempted_unavailable"
             )
         # The companion's occupant follows the roster (P4-e); best effort.
         # The lines are built again at the commit location from the
@@ -4500,7 +4502,7 @@ def _commit_party_npc_lifecycle(payload, *, seed_profile):
     Raises _LifecycleLockSkipped when any of its writes met a busy file; every
     write here is idempotent by its source turn, so a retry is safe."""
     from core.npc.profile_service import seed_profile_best_effort
-    from core.npc.relationship_store import RelationshipStore
+    from core.npc.relationship_store import RelationshipStore, arrival_since_departure
 
     operation = payload["operation"]
     npc_name = payload["npcName"]
@@ -4543,10 +4545,7 @@ def _commit_party_npc_lifecycle(payload, *, seed_profile):
             before_lifecycle = before_arrival["lifecycle"].get(npc_id, {})
             before_events = before_lifecycle.get("events", [])
             source_already_committed = bool(
-                source_turn_id
-                and before_events
-                and before_events[-1].get("kind") in {"join", "rejoin"}
-                and before_events[-1].get("sourceTurnId") == source_turn_id
+                arrival_since_departure(before_events, source_turn_id) is not None
                 and before_identity.get("active") is True
             )
             arrival = (
@@ -4624,13 +4623,11 @@ def _commit_party_npc_lifecycle(payload, *, seed_profile):
         identity = final["identities"].get(npc_id, {})
         events = final["lifecycle"].get(npc_id, {}).get("events", [])
         if operation == "add":
-            final_event = events[-1] if events else {}
             complete = (
                 identity.get("active") is True
                 and edge_key in final["relationships"]
                 and (npc_id in final["profiles"] or not seed_profile)
-                and final_event.get("kind") in {"join", "rejoin"}
-                and final_event.get("sourceTurnId") == source_turn_id
+                and arrival_since_departure(events, source_turn_id) is not None
                 and (
                     final["revision"] > starting_revision
                     or source_already_committed
@@ -4666,7 +4663,9 @@ def _apply_party_npc_lifecycle(
     """Best-effort post-commit lifecycle hook; never rolls back the roster.
     seed_profile=False (a heal: the row of a person who already joined) marks
     the arrival without seeding the T107 profile. D-2306-2: a write the busy
-    memory file skipped waits in the pending file for the next turn."""
+    memory file skipped waits in the pending file for the next turn.
+    Returns True when written, None when it waits for the next turn, and
+    False when it failed open."""
     try:
         from core.npc import pending_lifecycle
 
@@ -4687,7 +4686,7 @@ def _apply_party_npc_lifecycle(
         return _commit_party_npc_lifecycle(payload, seed_profile=seed_profile)
     except _LifecycleLockSkipped:
         pending_lifecycle.add(payload)
-        return False
+        return None
     except Exception as exc:
         warning(
             "T105 NPC lifecycle sidecar update failed open: %s: %s"
