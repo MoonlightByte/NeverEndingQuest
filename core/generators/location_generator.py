@@ -481,10 +481,15 @@ A planned fight remains avoidable."""
 
 
 _T026_LOOT_WORDS = (
-    "Use itemDefinitions for items the party must take and keep track of, such as quest items, "
-    "keys that open the way, and puzzle rewards. For each such pickup, add a lootPlacements row "
-    "with its locationId, itemKey, quantity, and the zero-based lootTableIndex of its own fallback "
-    "entry. Put access conditions in dmInstructions. Leave ordinary finds and flavor in lootTable, "
+    "Use itemDefinitions for every find the party can pick up and keep that is not coins or "
+    "standard gear: quest items, keys, letters, journals, maps, jewelry and other valuables, and "
+    "items with a magical or special effect. Standard gear is an ordinary item from the core "
+    "rules, such as a longbow, a longsword, arrows, a spyglass, a potion of healing or a spell "
+    "scroll. Weapons, armor and ammunition stay in lootTable even when they are special. For each "
+    "such pickup, add a lootPlacements row with its locationId, itemKey, quantity, and the "
+    "zero-based lootTableIndex of its own fallback entry; type an item only when that entry "
+    "describes it alone, and leave an entry that also holds coins or another find in lootTable. "
+    "Put access conditions in dmInstructions. Leave coins, standard gear and flavor in lootTable, "
     "and use empty arrays when no item needs tracking."
 )
 
