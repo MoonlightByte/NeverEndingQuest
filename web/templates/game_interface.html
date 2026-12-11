@@ -5276,8 +5276,9 @@
                     const imageButton = document.createElement('button');
                     imageButton.className = 'image-generation-button';
                     imageButton.textContent = 'Generate Image';
+                    applySceneImagesState(imageButton);
                     imageButton.onclick = function() {
-                        generateImageForMessage(message.content, messageDiv);
+                        generateImageForMessage(message.content, messageDiv, message.message_id);
                     };
                     header.appendChild(imageButton);
                 }
@@ -5346,23 +5347,68 @@
         }
         
         // Image generation function
-        function generateImageForMessage(messageContent, messageDiv) {
-            // Find the button in this message and disable it
+        // Scene images on or off for this session, as the server last sent it.
+        // var, not let: addMessage may build a button before this line has run.
+        var sceneImagesState = { available: true, tooltip: null };
+        const SCENE_IMAGE_WAIT_MS = 210000;
+        const SCENE_IMAGE_LATE_MESSAGE = 'The scene image has not arrived. It may still finish; check your connection before trying again.';
+
+        function applySceneImagesState(button) {
+            if (button.classList.contains('loading-image')) return;
+            const state = sceneImagesState || { available: true, tooltip: null };
+            button.disabled = !state.available;
+            button.title = state.available
+                ? 'Generate an image for this scene'
+                : (state.tooltip || 'Scene images are not available on this account.');
+        }
+
+        function resetImageButton(button) {
+            if (!button) return;
+            clearTimeout(Number(button.dataset.imageTimer));
+            delete button.dataset.imageTimer;
+            delete button.dataset.imageRequest;
+            button.classList.remove('loading-image');
+            button.textContent = 'Generate Image';
+            applySceneImagesState(button);
+        }
+
+        // The button waiting for this answer: by its request id, else (an answer
+        // with no id) the one loading button, as before.
+        function imageButtonFor(data) {
+            const buttons = Array.from(document.querySelectorAll('.image-generation-button.loading-image'));
+            if (data && data.request_id) return buttons.find((b) => b.dataset.imageRequest === data.request_id) || null;
+            return buttons[0] || null;
+        }
+
+        function showSceneImagesNotice(text) {
+            document.getElementById('scene-images-notice-text').textContent = text;
+            document.getElementById('scene-images-notice-overlay').style.display = 'flex';
+        }
+
+        function closeSceneImagesNotice() {
+            document.getElementById('scene-images-notice-overlay').style.display = 'none';
+        }
+
+        function generateImageForMessage(messageContent, messageDiv, messageId) {
             const button = messageDiv.querySelector('.image-generation-button');
+            if ((sceneImagesState && !sceneImagesState.available) || (button && button.classList.contains('loading-image'))) return;
+            const requestId = 'img-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
             if (button) {
                 button.disabled = true;
                 button.classList.add('loading-image');
                 button.textContent = 'Generating...';
-                
-                // Store the message div reference in the button for later retrieval
-                button.dataset.messageDiv = 'true';
+                button.title = 'Image generation in progress';
+                button.dataset.imageRequest = requestId;
+                // Never stuck: give up after the page's wait, with a notice.
+                button.dataset.imageTimer = String(setTimeout(() => {
+                    if (button.dataset.imageRequest !== requestId) return;
+                    resetImageButton(button);
+                    addMessage('game-output', { type: 'error', content: SCENE_IMAGE_LATE_MESSAGE });
+                }, SCENE_IMAGE_WAIT_MS));
             }
-            
-            // Create a high-quality prompt based on the message content
-            const prompt = `Epic fantasy RPG scene: ${messageContent}. Medieval style, darker lighting, highly detailed fantasy art style, professional digital painting, atmospheric depth.`;
-            
-            // Send the image generation request
-            socket.emit('generate_image', { prompt: prompt });
+            const layout = window.matchMedia && window.matchMedia('(max-width: 767px) and (orientation: portrait)').matches ? 'mobile' : 'desktop';
+            // The narration as it is: the server adds the style, the cast and their reference sheet.
+            socket.emit('generate_image', { prompt: messageContent, request_id: requestId, source_message_id: messageId, layout: layout });
         }
         
         // TTS playback function with caching
@@ -6078,12 +6124,10 @@
 
         // Image generation event handlers
         socket.on('image_generated', (data) => {
-            // Find the button that was marked as loading and re-enable it
-            const loadingButton = document.querySelector('.image-generation-button.loading-image');
+            // Find the button waiting for this answer and re-enable it
+            const loadingButton = imageButtonFor(data);
             if (loadingButton) {
-                loadingButton.disabled = false;
-                loadingButton.classList.remove('loading-image');
-                loadingButton.textContent = 'Generate Image';
+                resetImageButton(loadingButton);
                 
                 // Find the message that contains this button
                 const messageDiv = loadingButton.closest('.message.narration');
@@ -6101,7 +6145,7 @@
                     // Create and add the image
                     const img = document.createElement('img');
                     img.className = 'generated-image';
-                    img.src = data.image_url;
+                    img.src = data.local_url || data.image_url;
                     img.alt = 'Generated fantasy scene';
                     
                     imageContainer.innerHTML = '';
@@ -6114,16 +6158,20 @@
         });
         
         socket.on('image_generation_error', (data) => {
-            // Re-enable the button that was marked as loading
-            const loadingButton = document.querySelector('.image-generation-button.loading');
-            if (loadingButton) {
-                loadingButton.disabled = false;
-                loadingButton.classList.remove('loading');
-                loadingButton.textContent = 'Generate Image';
-            }
+            // Re-enable the button waiting for this answer
+            resetImageButton(imageButtonFor(data));
             
             // Show error message
             addMessage('game-output', { type: 'error', content: data.message });
+        });
+
+        // Scene images on or off for this session: sent on connect and when it
+        // changes; the popup shows only on the change itself.
+        socket.on('scene_images_state', (data) => {
+            sceneImagesState = { available: data.available !== false, tooltip: data.tooltip || null };
+            document.querySelectorAll('.image-generation-button').forEach(applySceneImagesState);
+            if (data.notify && data.available === false && data.message) showSceneImagesNotice(data.message);
+            if (data.available !== false) closeSceneImagesNotice();
         });
         
         socket.on('status_update', (data) => {
@@ -8549,6 +8597,16 @@
     </div>
 
     <!-- Update Dialog -->
+    <div id="scene-images-notice-overlay" class="save-dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="scene-images-notice-title">
+        <div class="save-dialog">
+            <h3 id="scene-images-notice-title">Scene images</h3>
+            <p id="scene-images-notice-text" role="alert"></p>
+            <div class="dialog-buttons">
+                <button class="dialog-button primary" onclick="closeSceneImagesNotice()">OK</button>
+            </div>
+        </div>
+    </div>
+
     <div id="update-dialog-overlay" class="save-dialog-overlay">
         <div class="save-dialog">
             <h3>🔄 Update Available</h3>

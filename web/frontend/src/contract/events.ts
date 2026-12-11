@@ -94,7 +94,7 @@ export interface ClientEvents {
   request_npc_skills: { npcName: string };
   request_npc_spells: { npcName: string };
   request_npc_inventory: { npcName: string };
-  generate_image: { prompt: string; request_id?: string; source_message_id?: string };
+  generate_image: { prompt: string; request_id?: string; source_message_id?: string; layout?: 'desktop' | 'mobile' };
   request_module_list: undefined;
   // --- local-edition operator settings (hidden when VITE_EDITION=hosted) ---
   get_companion_voices: undefined;
@@ -194,6 +194,18 @@ export interface PlayAllowancePeriod { used_fraction: number; minutes_left_estim
 /** #2072: the hosted play allowance, sent only by a gateway world. `unavailable` after a failed read;
  * `refused_input` only to the page whose line was refused; `refused_start` only to the page whose start was
  * refused (nothing is starting). */
+/** Why scene images are off for this session (typed; never the provider's text). */
+export type SceneImagesReason = 'unsupported' | 'error' | 'limit' | 'timeout' | 'network'
+/** Whether scene images can be made this session: sent on connect and when it changes. `notify` (with
+ * `message`) is set only on the change itself, so a page shows the popup once and a reload does not. */
+export interface SceneImagesStatePayload {
+  available: boolean
+  reason?: SceneImagesReason | null
+  tooltip?: string | null
+  notify?: boolean
+  message?: string
+}
+
 export interface PlayAllowancePayload {
   limited?: boolean
   state?: 'ok' | 'player_limit' | 'paused_for_everyone' | 'paused_for_account'
@@ -282,7 +294,8 @@ export interface ServerEvents {
   /** #1995: a hosted world refused a provider, key, endpoint, update or toolkit event. */
   settings_refused: { event: string; reason: 'hosted' };
   image_generated: { image_url: string; local_url?: string; prompt: string; request_id?: string; source_message_id?: string };
-  image_generation_error: { message: string; request_id?: string; source_message_id?: string };
+  image_generation_error: { message: string; request_id?: string; source_message_id?: string; reason?: SceneImagesReason };
+  scene_images_state: SceneImagesStatePayload;
   play_allowance: PlayAllowancePayload;
   token_update: {
     tpm: number; rpm: number; total_tokens: number;

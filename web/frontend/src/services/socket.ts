@@ -3,6 +3,7 @@ import { useRulesRoll } from '../stores/rulesRoll'
 import { useInputSuggestion } from '../stores/inputSuggestion'
 import { useUnsentLine } from '../stores/unsentLine'
 import { useAllowance } from '../stores/allowance'
+import { useSceneImages } from '../stores/sceneImages'
 /**
  * services/socket.ts -- the ONLY module in src/ allowed to import socket.io-client.
  * It owns the connection to the Flask-SocketIO server (:8357, default /socket.io
@@ -272,6 +273,8 @@ on('play_allowance', (p) => {
 })
 on('image_generated', (p) => useLog.getState().addImage(p))
 on('image_generation_error', (p) => useLog.getState().imageFailed(p))
+// Scene images on or off for this session (sent on connect and when it changes).
+on('scene_images_state', (p) => useSceneImages.getState().receive(p))
 
 // ---------- world ----------
 on('location_data_response', (p) => {

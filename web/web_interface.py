@@ -3437,6 +3437,9 @@ def handle_connect():
 
     # #2072: the play allowance for this page (gateway only; never waits).
     play_allowance.read_and_publish_async(to=request.sid)
+    # Scene images on or off for this session (greys the button on every page).
+    from web import scene_images
+    emit('scene_images_state', scene_images.availability())
     from utils.provider_gateway import browser_debug_allowed
     while not debug_output_queue.empty():
         msg = debug_output_queue.get()
@@ -5415,6 +5418,9 @@ def handle_set_openai_key(data):
             from utils.startup_provider_recovery import notify_configuration_saved
             notify_configuration_saved('legacy')
             notify_configuration_saved('openai')
+            from web import scene_images
+            if scene_images.reset_availability():  # a new key: try scene images again
+                socketio.emit('scene_images_state', scene_images.availability())
             debug("OpenAI API key updated via web UI", category="web_interface")
         emit('openai_key_check', {
             'result': check['result'],
@@ -5524,156 +5530,75 @@ def handle_test_local_endpoint(data):
 
 @socketio.on('generate_image')
 def handle_generate_image(data):
-    """Handle image generation requests"""
+    """A scene image (web/scene_images.py, ported from the hosted version): the
+    director model draws the narration with the typed cast and one character
+    reference sheet. Every outcome answers at once or within the call's 180 s
+    timeout, to every connection (#1396, #1640). An account or API failure, a
+    hosted play limit or a network failure turns scene images off for this
+    session: the pages grey the button (scene_images_state), and an account or
+    API failure shows a popup. The reason comes from typed fields only; the
+    provider's message text is never read, logged or shown."""
+    data = data if isinstance(data, dict) else {}
+    correlation = {'request_id': data.get('request_id'), 'source_message_id': data.get('source_message_id')}
+    prompt = data.get('prompt', '')
+    if not isinstance(prompt, str) or not prompt.strip():
+        emit('image_generation_error', dict(correlation, message='No prompt provided'))
+        return
+    from web import scene_images
+    if len(prompt) > scene_images.MAX_PROMPT_CHARS:
+        emit('image_generation_error', dict(correlation, message=scene_images.PROMPT_TOO_LONG_MESSAGE))
+        return
+    state = scene_images.availability()
+    if not state['available']:
+        # Off for this session: answer now, with no provider call.
+        emit('image_generation_error', dict(correlation, reason=state['reason'],
+                                            message=scene_images.failure_message(state['reason'])))
+        return
+    from utils.file_operations import safe_read_json
+    # The adventure as it is now: a switch during the call files nothing under the next one.
+    party = safe_read_json('party_tracker.json') or {}
+    layout = data.get('layout') if data.get('layout') in scene_images.SIZES else 'desktop'
     try:
-        prompt = data.get('prompt', '')
-        if not prompt:
-            emit('image_generation_error', {'message': 'No prompt provided', 'request_id': data.get('request_id'), 'source_message_id': data.get('source_message_id')})
-            return
-        
-        import config
-        import requests
-        from datetime import datetime
-        from utils.file_operations import safe_read_json, safe_write_json
-        
-        # Initialize the OpenAI client (#1399: base_url pinned to the OpenAI API)
-        from utils.openai_client import call_with_counted_reissue, openai_api_client
-        client = openai_api_client()
-        
-        # Try to generate image
-        try:
-            # Generate image using DALL-E 3 (#1994: one counted reissue on a
-            # brief failure; the client makes no hidden resends)
-            response = call_with_counted_reissue(
-                lambda: client.images.generate(
-                    model="dall-e-3",
-                    prompt=prompt,
-                    size="1024x1024",
-                    n=1,
-                ),
-                "image",
-            )
-            # Get the image URL
-            image_url = response.data[0].url
-        except Exception as dalle_error:
-            # A content-policy refusal, by the provider's typed error code (#855)
-            if getattr(dalle_error, "code", None) == "content_policy_violation":
-                # Rewrite (T089) and retry once
-                from utils.prompt_sanitizer import sanitize_prompt
-                sanitized_prompt = sanitize_prompt(prompt)
-                if sanitized_prompt is None:
-                    _emit_late_image_answer('image_generation_error', {
-                        'message': ("The image could not be made: the image service refused this "
-                                    "scene and no safer description could be written."),
-                        'request_id': data.get('request_id'),
-                        'source_message_id': data.get('source_message_id'),
-                    })
+        # The OpenAI client (#1399: base_url pinned to the OpenAI API or the hosted gateway)
+        from utils.openai_client import openai_api_client
+        with openai_api_client(timeout=scene_images.CALL_TIMEOUT, max_retries=0) as client:
+            try:
+                result = scene_images.generate_scene_image(client, prompt, party, layout=layout)
+            except Exception as first_error:
+                if scene_images.failure_reason(first_error) != 'refused':
+                    raise
+                # A content refusal, by the typed code (#855): rewrite (T089) and retry once
+                try:
+                    from utils.prompt_sanitizer import sanitize_prompt
+                    safer = sanitize_prompt(prompt)
+                except Exception:
+                    safer = None
+                if not safer:
+                    _emit_late_image_answer('image_generation_error',
+                                            dict(correlation, message=scene_images.REFUSED_MESSAGE))
                     return
-                
-                # Retry with sanitized prompt
-                response = call_with_counted_reissue(
-                    lambda: client.images.generate(
-                        model="dall-e-3",
-                        prompt=sanitized_prompt,
-                        size="1024x1024",
-                        n=1,
-                    ),
-                    "image",
-                )
-                image_url = response.data[0].url
-            else:
-                # Re-raise if it's not a content policy issue
-                raise dalle_error
-        from utils.session_spend import record_other
-        record_other("portrait")  # #1388: billed per image, counted, not priced
-        
-        local_url = None  # #1755: set once the local copy is written
-        # Save the image locally with metadata
-        try:
-            # Get current module and game state
-            party_data = safe_read_json("party_tracker.json")
-            current_module = party_data.get("module", "unknown_module")
-            world_conditions = party_data.get("worldConditions", {})
-            
-            # Get game time
-            game_year = world_conditions.get("year", 0)
-            game_month = world_conditions.get("month", "Unknown")
-            game_day = world_conditions.get("day", 0)
-            game_time = world_conditions.get("time", "00:00:00")
-            location_id = world_conditions.get("currentLocationId", "unknown")
-            location_name = world_conditions.get("currentLocation", "Unknown Location")
-            
-            # Create images directory for the module
-            images_dir = os.path.join("modules", current_module, "images")
-            os.makedirs(images_dir, exist_ok=True)
-            
-            # Generate filename with both timestamps
-            real_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            game_timestamp = f"{game_year}_{game_month}_{game_day}_{game_time.replace(':', '')}"
-            filename = f"img_{real_timestamp}_game_{game_timestamp}_{location_id}.png"
-            filepath = os.path.join(images_dir, filename)
-            
-            # Download and save the image
-            img_response = requests.get(image_url)
-            if img_response.status_code == 200:
-                with open(filepath, 'wb') as f:
-                    f.write(img_response.content)
-                print(f"Saved image to: {filepath}")
-                from urllib.parse import quote
-                from web.media_paths import GENERATED_IMAGE_NAME
-                if GENERATED_IMAGE_NAME.fullmatch(filename):
-                    local_url = f"/media/images/{quote(current_module, safe='')}/{quote(filename, safe='')}"
-                
-                # Save metadata
-                metadata_file = os.path.join(images_dir, "image_metadata.json")
-                metadata = safe_read_json(metadata_file) or {"images": []}
-                
-                metadata["images"].append({
-                    "filename": filename,
-                    "prompt": prompt,
-                    "real_world_time": datetime.now().isoformat(),
-                    "game_time": {
-                        "year": game_year,
-                        "month": game_month,
-                        "day": game_day,
-                        "time": game_time
-                    },
-                    "location": {
-                        "id": location_id,
-                        "name": location_name,
-                        "area": world_conditions.get("currentArea", "Unknown Area"),
-                        "area_id": world_conditions.get("currentAreaId", "unknown")
-                    },
-                    "module": current_module,
-                    "original_url": image_url
-                })
-                
-                safe_write_json(metadata_file, metadata)
-                print(f"Updated image metadata in: {metadata_file}")
-            
-        except Exception as save_error:
-            # Don't fail the whole operation if saving fails
-            print(f"Warning: Failed to save image locally: {save_error}")
-        
-        # Sent to every connection: a reconnect during the image call gets a new sid (#1396)
-        answer = {
-            'image_url': image_url,
-            'prompt': prompt,
-            'request_id': data.get('request_id'),
-            'source_message_id': data.get('source_message_id')
-        }
-        if local_url:
-            answer['local_url'] = local_url
-        _emit_late_image_answer('image_generated', answer)
-        
-    except Exception as e:
-        error_msg = _play_refusal_text(e, "Image generation failed") or f"Image generation failed: {str(e)}"
-        print(f"ERROR: {error_msg}")
-        _emit_late_image_answer('image_generation_error', {
-            'message': error_msg,
-            'request_id': data.get('request_id') if isinstance(data, dict) else None,
-            'source_message_id': data.get('source_message_id') if isinstance(data, dict) else None,
-        })
+                result = scene_images.generate_scene_image(client, safer, party, layout=layout)
+        from utils.session_spend import record_generation, record_other
+        record_other("portrait")  # #1388: the picture is counted, not priced
+        if result['usage'] is not None:
+            # The director's tokens at the catalog's list price; never the turn's.
+            record_generation(scene_images.models()[0], result['usage'], current_turn_only=True)
+        _emit_late_image_answer('image_generated', dict(
+            correlation, image_url=result['local_url'], local_url=result['local_url'], prompt=prompt))
+    except Exception as exc:
+        reason = scene_images.failure_reason(exc)
+        message = _play_refusal_text(exc, "Image generation failed") or scene_images.failure_message(reason)
+        warning("SCENE_IMAGE: failed (%s, HTTP %s, reason %s)" % (
+            type(exc).__name__, getattr(exc, 'status_code', None), reason), category="web_interface")
+        answer = dict(correlation, message=message)
+        if reason in scene_images.UNAVAILABLE_REASONS:
+            answer['reason'] = reason
+            if scene_images.mark_unavailable(reason):
+                change = scene_images.availability()
+                if reason in ('unsupported', 'error'):
+                    change.update(notify=True, message=message)
+                socketio.emit('scene_images_state', change)
+        _emit_late_image_answer('image_generation_error', answer)
 
 # REMOVED - Duplicate handler was here (lines 2725-2940)
 # The actual working implementation is in the second handle_generate_unified_assets function at line 4157

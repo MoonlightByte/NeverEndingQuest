@@ -13,18 +13,21 @@ import { MessageCard } from './MessageCard'
 import { InputBar } from './InputBar'
 import { DiceStrip, rollDie } from './DiceStrip'
 import { TtsButton } from './TtsButton'
-import { GenerateImageButton } from './GenerateImageButton'
+import { GenerateImageButton, IMAGE_LATE_MESSAGE, IMAGE_WAIT_MS } from './GenerateImageButton'
+import { useSceneImages } from '../../stores/sceneImages'
 
 vi.mock('../../services/socket', () => ({ emitC: vi.fn() }))
 
 const initialLog = useLog.getState()
 const initialSession = useSession.getState()
 const initialSettings = useSettings.getState()
+const initialSceneImages = useSceneImages.getState()
 
 beforeEach(() => {
   useLog.setState(initialLog, true)
   useSession.setState(initialSession, true)
   useSettings.setState(initialSettings, true)
+  useSceneImages.setState(initialSceneImages, true)
   useDialogs.setState({ actionResult: null })
   vi.clearAllMocks()
 })
@@ -317,12 +320,13 @@ describe('GenerateImageButton', () => {
     render(<GenerateImageButton content="The dragon roars." />)
     fireEvent.click(screen.getByText('Generate Image'))
     expect(emitC).toHaveBeenCalledWith('generate_image', {
-      prompt: 'Epic fantasy RPG scene: The dragon roars.. Medieval style, darker lighting, highly detailed fantasy art style, professional digital painting, atmospheric depth.',
+      prompt: 'The dragon roars.',
       source_message_id: undefined,
+      layout: 'desktop',
     })
     expect((screen.getByText('Generating...') as HTMLButtonElement).disabled).toBe(true)
     act(() => {
-      useLog.getState().addImage({ image_url: '/media/x.jpg', prompt: 'Epic fantasy RPG scene: The dragon roars.. Medieval style, darker lighting, highly detailed fantasy art style, professional digital painting, atmospheric depth.', request_id: 'image-request-1' })
+      useLog.getState().addImage({ image_url: '/media/x.jpg', prompt: 'The dragon roars.', request_id: 'image-request-1' })
     })
     expect(screen.getByText('Generate Image')).toBeTruthy()
   })
@@ -336,5 +340,39 @@ describe('GenerateImageButton', () => {
       useLog.getState().imageFailed({ message: 'Image generation failed.', request_id: 'image-request-2' })
     })
     expect(screen.getByText('Generate Image')).toBeTruthy()
+  })
+
+  it('gives up after the page wait with a notice, so the button is never stuck', () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(emitC).mockReturnValue('image-request-3')
+      render(<GenerateImageButton content="The bridge creaks." />)
+      fireEvent.click(screen.getByText('Generate Image'))
+      act(() => { vi.advanceTimersByTime(IMAGE_WAIT_MS - 1) })
+      expect(screen.getByText('Generating...')).toBeTruthy()
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(screen.getByText('Generate Image')).toBeTruthy()
+      expect(useLog.getState().messages.at(-1)).toMatchObject({ type: 'error', content: IMAGE_LATE_MESSAGE })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('is disabled with the server tooltip while scene images are off, and pops the notice once', () => {
+    render(<GenerateImageButton content="The bridge creaks." />)
+    act(() => {
+      useSceneImages.getState().receive({ available: false, reason: 'unsupported', tooltip: 'Scene images are not available on this account.', notify: true, message: 'Scene images are not available. Your OpenAI account does not support image generation.' })
+    })
+    const button = screen.getByText('Generate Image') as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(button.title).toBe('Scene images are not available on this account.')
+    fireEvent.click(button)
+    expect(emitC).not.toHaveBeenCalled()
+    expect(useSceneImages.getState().notice).toBe('Scene images are not available. Your OpenAI account does not support image generation.')
+    act(() => { useSceneImages.getState().dismissNotice() })
+    act(() => { useSceneImages.getState().receive({ available: false, reason: 'unsupported', tooltip: 'Scene images are not available on this account.' }) })
+    expect(useSceneImages.getState().notice).toBeNull()
+    act(() => { useSceneImages.getState().receive({ available: true }) })
+    expect((screen.getByText('Generate Image') as HTMLButtonElement).disabled).toBe(false)
   })
 })
