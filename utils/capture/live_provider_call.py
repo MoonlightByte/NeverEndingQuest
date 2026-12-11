@@ -269,7 +269,9 @@ class LiveProviderUnavailable(RuntimeError):
     def __init__(self, task_id, envelope=None):
         self.task_id = str(task_id)
         self.envelope = dict(envelope or {})
-        super().__init__("%s advisory provider attempt was unavailable" % self.task_id)
+        # #2280: words built from typed fields only, safe to pass on.
+        self.typed_summary = "%s advisory provider attempt was unavailable" % self.task_id
+        super().__init__(self.typed_summary)
 
 
 class LiveProviderCompletedError(RuntimeError):
@@ -286,11 +288,14 @@ class LiveProviderCompletedError(RuntimeError):
         self.envelope = dict(envelope or {})
         self.http_status = self.envelope.get("http_status")
         self.status_code = self.http_status
-        super().__init__(
+        # #2280: words built from typed envelope fields only (the child's
+        # disposition, exception class name and HTTP status), safe to pass on.
+        self.typed_summary = (
             "%s provider request completed with a %s error (%s, status %s)"
             % (self.task_id, self.envelope.get("disposition", "unknown"),
                self.envelope.get("error_class", "unknown"), self.http_status)
         )
+        super().__init__(self.typed_summary)
 
 
 def _can_promote_player_acted(existing, kind):

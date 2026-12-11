@@ -122,6 +122,25 @@ _PROVIDER_NAMES = {
 }
 
 
+def typed_failure_summary(exc):
+    """#2280 (D-FLAG-1): a failed request in words we own, for the correction
+    note sent with the next request. Our own error classes give a summary
+    built from typed fields only (typed_summary); any other error is named by
+    its bounded class names and HTTP status. The error's message text, which
+    can carry the provider's own words, is never read."""
+    own = getattr(exc, "typed_summary", None)
+    if isinstance(own, str) and own:
+        return own
+    from utils.provider_error_fields import OTHER, error_fields
+
+    fields = error_fields(exc)
+    detail = [fields["cause_class"]] if fields["cause_class"] else []
+    if fields["http_status"]:
+        detail.append("status %s" % fields["http_status"])
+    name = fields["error_class"] or OTHER
+    return "%s (%s)" % (name, ", ".join(detail)) if detail else name
+
+
 def provider_display_name(provider):
     """Player-facing name for a provider id; unknown ids read as 'the AI provider'."""
     return _PROVIDER_NAMES.get(str(provider or "").lower(), "the AI provider")

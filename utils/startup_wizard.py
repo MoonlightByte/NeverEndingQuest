@@ -1303,6 +1303,15 @@ class StartupReplyCut(ValueError):
     """A reply whose typed finish reason is "length": cut at the provider's limit, never shown or kept (#2090)."""
 
 
+class StartupNoUsableReply(ValueError):
+    """A reply with no usable text; its words are our own (#2280)."""
+
+    typed_summary = "Provider returned no usable startup response"
+
+    def __init__(self):
+        super().__init__(self.typed_summary)
+
+
 class StartupScopeRefusal(ValueError):
     """A scoped response's picks the engine refuses (typed; no reviewer call)."""
 
@@ -3614,7 +3623,7 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
                     raise StartupReplyCut("The provider's reply was cut at its length limit")
                 content = response.choices[0].message.content
                 if not isinstance(content, str) or not content.strip():
-                    raise ValueError("Provider returned no usable startup response")
+                    raise StartupNoUsableReply()
                 content = content.strip()
                 if scope.is_superseded():
                     raise LiveProviderSuperseded("startup response superseded")
@@ -3639,8 +3648,11 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
                     _emit_startup_phase(startup_phase)
                     status_processing_ai()
                     continue
+                from utils.provider_errors import typed_failure_summary
+
+                # #2280: the failure's typed summary, never the error's own text.
                 error_note = [{"role": "system", "content": (
-                    f"The previous startup request did not complete correctly: {exc}. "
+                    f"The previous startup request did not complete correctly: {typed_failure_summary(exc)}. "
                     "Retain the player choices and return the requested response."
                 )}]
                 failures = _startup_provider_failure(
@@ -3827,8 +3839,11 @@ def get_ai_starting_location(module, request_provider=None, *, live_scope=None):
                     _emit_startup_phase("startup_location")
                     status_processing_ai()
                     continue
+                from utils.provider_errors import typed_failure_summary
+
+                # #2280: the failure's typed summary, never the error's own text.
                 error_note = [{"role": "system", "content": (
-                    f"The last location request failed: {exc}. Retain the task and "
+                    f"The last location request failed: {typed_failure_summary(exc)}. Retain the task and "
                     "return a complete grounded proposal."
                 )}]
                 failures = _startup_provider_failure(
