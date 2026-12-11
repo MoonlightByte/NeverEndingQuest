@@ -8871,6 +8871,25 @@ def process_ai_response(
                         note["content"] += _SHOWN_NARRATION_FACT
                     save_conversation_history(conversation_history)
 
+                    # #2394 D2/D3 (fail fast): a second take or give the engine refused
+                    # in this turn ends the turn; no further follow-up is asked for. The
+                    # line is the refusal's approved one (D2), else today's fail-forward
+                    # line, the one a follow-up's review exhaustion shows (D3). The
+                    # refusal note stays in the history.
+                    if isinstance(action, dict) and action.get("action") in (
+                        action_handler.ACTION_ACQUIRE_ITEM, action_handler.ACTION_TRANSFER_ITEM,
+                    ) and action_handler.TurnRefusal.repeats(action_handler.turn_key(invocation_claim)):
+                        warning("A take or give was refused twice in one turn; the turn ends.",
+                                category="ai_validation")
+                        repeated_line = action_handler.TurnRefusal.repeated_line(
+                            action_handler.turn_key(invocation_claim)
+                        )
+                        if repeated_line:
+                            return {"status": "review_exhausted", "player_message": repeated_line,
+                                    "refusal_line": repeated_line, "refusal_stop": True}
+                        return {"status": "review_exhausted", "player_message": _dm_fail_forward_line(),
+                                "refusal_stop": True}
+
                     # Now reload and get the new AI response
                     conversation_history = load_json_file("modules/conversation_history/conversation_history.json") or []
                     conversation_history, party_tracker_data = rebuild_conversation_for_current_party(
@@ -13318,6 +13337,8 @@ def _review_fresh_membership_candidate(
         record["candidate"], party, turn_roster=turn_roster,
     ):
         # Preserve the existing nonmembership path, including its original bytes.
+        # #2394 D: an accepted draft answers the turn's last commit refusal.
+        action_handler.TurnRefusal.answered()
         return {"status": "accepted", "candidate": response,
                 "approved_transition_plan": None}
     # Unparseable proposals cannot establish nonmembership. The same review
@@ -13578,8 +13599,9 @@ def _followup_failure_message(result):
     """The line a failed follow-up result shows the player (#735)."""
     if result.get("status") == "review_exhausted":
         # D-COST-4: the authored in-character line, which claims nothing
-        # about earlier beats, so it is true on a follow-up too.
-        return _dm_fail_forward_line()
+        # about earlier beats, so it is true on a follow-up too. #2394 D: a
+        # refused take or give keeps its approved line, true on a follow-up too.
+        return result.get("refusal_line") or _dm_fail_forward_line()
     if result.get("status") == "provider_error" and result.get("category") != "local_fault":
         # #1342: a review refusal carries the turn moment ("Nothing in your
         # game was changed"), false here: the parent beat already committed.
@@ -13710,16 +13732,31 @@ def _origin_loot_incomplete(party, wait):
     return not item_catalog.loot_resolution(location, module, wait=wait)[1]
 
 
+def _refusal_line(pass_refusal, invocation_claim):
+    """#2394 D: the approved player line for a review that gives up, or None.
+    ``pass_refusal`` is the typed refusal of the acquire or transfer pre-check
+    that rejected the last draft ({} when it had no code), or None when the last
+    draft was rejected elsewhere; then the line comes from a commit refusal of
+    this turn that the follow-up answers (action_handler.TurnRefusal)."""
+    from core.managers.refusal_lines import player_line
+
+    if pass_refusal is None:
+        pass_refusal = action_handler.TurnRefusal.get(action_handler.turn_key(invocation_claim))
+    return player_line(pass_refusal)
+
+
 def _acquire_catalog_refusal(actions, party, wait):
     """#878: the engine's reason a draft's acquireItem would be refused before
     any sheet or purse is read (an unknown catalog name, a quantity that is not
     a whole lot, a charged item bought more than one at a time), or None. Only
     the action's typed itemName, quantity, price and kind are read.
 
-    Returns (text, listing): listing is None for an itemName refusal and the
-    current location's resolved lootItems for a catalogId one (P3a), whose
-    check reads the area through ``party`` with ``wait``."""
+    Returns (text, listing, refusal): listing is None for an itemName refusal
+    and the current location's resolved lootItems for a catalogId one (P3a),
+    whose check reads the area through ``party`` with ``wait``; refusal is the
+    check's typed code and names (#2394 D), {} without a code."""
     from core.managers.item_acquisition import catalog_check
+    from core.managers.refusal_lines import typed
 
     for action in actions:
         if not isinstance(action, dict) or action.get("action") != action_handler.ACTION_ACQUIRE_ITEM:
@@ -13739,10 +13776,10 @@ def _acquire_catalog_refusal(actions, party, wait):
             if "listing" in checked:
                 return "acquireItem %s: %s" % (
                     json.dumps(parameters.get("catalogId")), checked["error"],
-                ), checked["listing"]
+                ), checked["listing"], typed(checked)
             return "acquireItem %s: %s" % (
                 json.dumps(parameters.get("itemName", "")), checked["error"],
-            ), None
+            ), None, typed(checked)
     return None
 
 
@@ -13754,13 +13791,14 @@ _SHEET_NEUTRAL_ACTIONS = frozenset((
 ))
 
 
-def _transfer_refusal(actions, party, last_attempt, event_origin=None):
+def _transfer_refusal(actions, party, last_attempt, event_origin=None, refusal=None):
     """#360: the engine's reason a draft's transferItem would be refused, before
     anything is shown, or None. The sheets and the engine are consulted only
     for a transferItem no earlier action of the reply could change a sheet
     for; after one, only the sheet-free checks run. On the last attempt the
     draft passes, so the turn never fails on it. A corrupt sheet or an
-    unavailable engine leaves the outcome to the commit, as #1329 does."""
+    unavailable engine leaves the outcome to the commit, as #1329 does.
+    #2394 D: a refusal with a typed cause fills ``refusal`` (when given)."""
     from core.managers.item_acquisition import _stops
     from core.managers.item_transfer import transfer_check
     from core.nql.event_xp import is_settlement
@@ -13787,6 +13825,7 @@ def _transfer_refusal(actions, party, last_attempt, event_origin=None):
                 parameters.get("quantity", 1),
                 party,
                 sheets=sheets,
+                refusal=refusal,
             )
         except _stops():
             raise
@@ -13910,6 +13949,9 @@ def _review_dm_candidate(initial_candidate, **kwargs):
         and result.get("status") == "accepted"
     ):
         result["dropped_hosted"] = True
+    if isinstance(result, dict) and result.get("status") == "accepted":
+        # #2394 D: an accepted draft answers the turn's last commit refusal.
+        action_handler.TurnRefusal.answered()
     return result
 
 
@@ -14072,6 +14114,9 @@ def _review_dm_candidate_body(
     unusable_guardian_verdicts = 0
     # #2127: the typed category of the last T065 rejection.
     last_verdict_category = None
+    # #2394 D: the typed refusal of the pre-check that rejected the last pass's
+    # draft ({} without a code), None when that draft was rejected elsewhere.
+    pass_refusal = None
     approved_transition_plan = None
     first_semantic_repair = False
     while True:
@@ -14111,12 +14156,18 @@ def _review_dm_candidate_body(
                     "status": "review_exhausted",
                     "player_message": narration or "The move didn't go through. You're still where you were.",
                 }
+            # #2394 D: a take or give the engine refused shows its approved line.
+            refusal_line = _refusal_line(pass_refusal, invocation_claim)
+            if refusal_line:
+                return {"status": "review_exhausted", "player_message": refusal_line,
+                        "refusal_line": refusal_line}
             return {
                 "status": "review_exhausted",
                 # D-COST-4: the same in-character fail-forward line as T065.
                 "player_message": _dm_fail_forward_line(last_category),
             }
         approved_transition_plan = None
+        pass_refusal = None
         if module_snapshot is None:
             # Internal entrants have no ordinary preparation result. Read only
             # a request-local view; never rebuild or persist their frozen base.
@@ -14299,8 +14350,12 @@ def _review_dm_candidate_body(
                     retry_count += 1
                     transition_check_passed = False
                     rejected_candidate = ai_response_content
-                    acquire_text, acquire_listing = acquire_refusal
+                    acquire_text, acquire_listing, pass_refusal = acquire_refusal
                     if _origin_loot_incomplete(party, area_wait):
+                        from core.managers.refusal_lines import NOT_LISTED, UNRESOLVED
+                        if pass_refusal.get("code") == NOT_LISTED:
+                            # #2394 D: a row the incomplete listing could not match is unresolved.
+                            pass_refusal = {"code": UNRESOLVED}
                         # #2394 C: the origin's typed loot did not all resolve;
                         # a confirmed row within its remaining, or defer the take.
                         retry_correction = (
@@ -14336,12 +14391,15 @@ def _review_dm_candidate_body(
 
                 # #360: a handoff the sheets cannot support is corrected here,
                 # so it is never shown and then contradicted.
+                transfer_typed = {}
                 transfer_refusal = (
                     _transfer_refusal(
-                        actions, party, rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1, event_origin)
+                        actions, party, rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1, event_origin,
+                        transfer_typed)
                     if transition_check_passed else None
                 )
                 if transfer_refusal:
+                    pass_refusal = transfer_typed
                     retry_count += 1
                     transition_check_passed = False
                     rejected_candidate = ai_response_content
