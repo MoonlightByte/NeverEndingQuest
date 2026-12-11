@@ -622,6 +622,141 @@
               ]
             }
           ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A01",
+          "rows": [
+            {
+              "replaces": "Handwritten map of local trails (contains a clue about a haunted ruin)",
+              "lootItems": [
+                {
+                  "itemKey": "local_trails_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Old bronze key marked with a faded raven sigil",
+              "lootItems": [
+                {
+                  "itemKey": "raven_sigil_bronze_key",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A02",
+          "rows": [
+            {
+              "replaces": "Wooden whistle carved in the shape of a raven",
+              "lootItems": [
+                {
+                  "itemKey": "raven_carved_whistle",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Small tin amulet of protection (nonmagical, but rumored to ward off evil)",
+              "lootItems": [
+                {
+                  "itemKey": "tin_protection_amulet",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A03",
+          "rows": [
+            {
+              "replaces": "Town patrol schedule (handwritten, with notes about recent disturbances near the keep)",
+              "lootItems": [
+                {
+                  "itemKey": "town_patrol_schedule",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A04",
+          "rows": [
+            {
+              "replaces": "Militia uniform (common clothing)",
+              "lootItems": [
+                {
+                  "itemKey": "militia_uniform",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map of local wilds annotated with hunting blinds and secret trails",
+              "lootItems": [
+                {
+                  "itemKey": "annotated_wilds_map",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A05",
+          "rows": [
+            {
+              "replaces": "Set of bone dice (left in a booth)",
+              "lootItems": [
+                {
+                  "itemKey": "bone_dice_set",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Silver earring (lost under a table)",
+              "lootItems": [
+                {
+                  "itemKey": "lost_silver_earring",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Charm against the evil eye (hanging near the bar)",
+              "lootItems": [
+                {
+                  "itemKey": "evil_eye_charm",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "HH001",
+          "locationId": "A06",
+          "rows": [
+            {
+              "replaces": "Torn piece of Scout Elen's blue cloak",
+              "lootItems": [
+                {
+                  "itemKey": "elens_blue_cloak_scrap",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
         }
       ]
     }

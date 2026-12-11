@@ -533,6 +533,105 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "local_trails_map",
+      "name": "Handwritten map of local trails",
+      "description": "A handwritten map of local trails, with a clue about a haunted ruin.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "raven_sigil_bronze_key",
+      "name": "Old bronze key",
+      "description": "An old bronze key marked with a faded raven sigil.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "raven_carved_whistle",
+      "name": "Wooden raven whistle",
+      "description": "A wooden whistle carved in the shape of a raven.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "tin_protection_amulet",
+      "name": "Small tin amulet",
+      "description": "A small tin amulet of protection. It is nonmagical, but rumored to ward off evil.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "town_patrol_schedule",
+      "name": "Town patrol schedule",
+      "description": "A handwritten town patrol schedule, with notes about recent disturbances near the keep.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "militia_uniform",
+      "name": "Militia uniform",
+      "description": "A militia uniform (common clothing).",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "annotated_wilds_map",
+      "name": "Map of local wilds",
+      "description": "A map of local wilds annotated with hunting blinds and secret trails.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "bone_dice_set",
+      "name": "Set of bone dice",
+      "description": "A set of bone dice, left in a booth.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "lost_silver_earring",
+      "name": "Silver earring",
+      "description": "A silver earring, lost under a table.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "evil_eye_charm",
+      "name": "Charm against the evil eye",
+      "description": "A charm against the evil eye, found hanging near the bar.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "elens_blue_cloak_scrap",
+      "name": "Torn piece of Scout Elen's blue cloak",
+      "description": "A torn piece of Scout Elen's blue cloak.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
     }
   ]
 }
