@@ -478,12 +478,14 @@ def loot_resolution(location: Any, module: Any, *, wait=None) -> Tuple[List[Dict
 def bridged_location(location: Any, module: Any, *, wait=None) -> Any:
     """#2394: ``location`` as the loot readers see it. At a place the party has
     never left (_place_left), each bridge row whose ``replaces`` string is an
-    element of the saved lootTable (exact equality), whose itemKeys the saved
-    lootItems do not hold and which all resolve in this world's pack is shown
-    typed: its rows follow the saved lootItems, and that element is left out of
-    lootTable, or replaced by the row's ``keeps``. Returns a new dict when a row
-    applies, else ``location`` itself; nothing is written. Stops propagate; any
-    other failure returns ``location`` with one warning."""
+    element of the saved lootTable (exact equality) and whose itemKeys either
+    resolve in this world's pack or are already in the saved lootItems is
+    applied: that element is left out of lootTable, or replaced by the row's
+    ``keeps``, and its rows not yet saved follow the saved lootItems (a row
+    already saved is not repeated, and its find is not named again in prose).
+    Returns a new dict when a row applies, else ``location`` itself; nothing is
+    written. Stops propagate; any other failure returns ``location`` with one
+    warning."""
     if not isinstance(location, dict):
         return location
     location_id = location.get("locationId")
@@ -498,14 +500,15 @@ def bridged_location(location: Any, module: Any, *, wait=None) -> Any:
             return location
         held = {i.get("itemKey") for i in existing or [] if isinstance(i, dict)}
         known = _module_pack(wait=wait)["by_module"].get(folder, {})
-        new_table, added = list(table), []
+        new_table, added, applied = list(table), [], False
         for row in rows:
-            keys = [i["itemKey"] for i in row["lootItems"]]
-            if row["replaces"] not in new_table or held.intersection(keys):
+            if row["replaces"] not in new_table:
                 continue
-            if not all(key in known for key in keys):
-                _loot_warn((location_id, "bridge", tuple(keys)),
-                           f"location {location_id}: shipped rows {keys} are not items of {folder} here; "
+            fresh = [i for i in row["lootItems"] if i["itemKey"] not in held]
+            missing = [i["itemKey"] for i in fresh if i["itemKey"] not in known]
+            if missing:
+                _loot_warn((location_id, "bridge", tuple(missing)),
+                           f"location {location_id}: shipped rows {missing} are not items of {folder} here; "
                            "the lootTable entry stays")
                 continue
             at = new_table.index(row["replaces"])
@@ -513,9 +516,10 @@ def bridged_location(location: Any, module: Any, *, wait=None) -> Any:
                 del new_table[at]
             else:
                 new_table[at] = row["keeps"]
-            added += [dict(i) for i in row["lootItems"]]
-            held.update(keys)
-        if not added:
+            added += [dict(i) for i in fresh]
+            held.update(i["itemKey"] for i in fresh)
+            applied = True
+        if not applied:
             return location
         view = dict(location)
         view["lootTable"] = new_table
