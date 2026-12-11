@@ -5669,10 +5669,11 @@ def _split_speech_text(text, limit=TTS_INPUT_LIMIT, first_limit=None):
 def _speech_plan(text):
     """#325-P: the pieces a client fetches one at a time, in order, each one ordinary
     /api/tts request on its one-piece path. Over TTS_SHORT_FIRST_FROM characters the
-    first is at most TTS_FIRST_PIECE_LIMIT, but only when that makes no more pieces than
-    head's split: a narration never costs more speech requests than one /api/tts call
-    with the whole text. Silent (whitespace-only) pieces are left out. None when /api/tts
-    would refuse the whole text for TTS_MAX_PIECES (#325 H2)."""
+    first is at most TTS_FIRST_PIECE_LIMIT, so the first sound comes after one short
+    call, even when that costs one more speech request than one /api/tts call with the
+    whole text (the owner's choice); where it would make more than TTS_MAX_PIECES
+    pieces, the plain split is kept. Silent (whitespace-only) pieces are left out. None
+    when /api/tts would refuse the whole text for TTS_MAX_PIECES (#325 H2)."""
     if len(text) > TTS_MAX_PIECES * TTS_INPUT_LIMIT:
         return None
     pieces = [piece for piece in _split_speech_text(text) if piece.strip()]
@@ -5680,7 +5681,7 @@ def _speech_plan(text):
         return None
     if len(text) > TTS_SHORT_FIRST_FROM:
         short_first = [piece for piece in _split_speech_text(text, TTS_INPUT_LIMIT, TTS_FIRST_PIECE_LIMIT) if piece.strip()]
-        if len(short_first) <= len(pieces):
+        if len(short_first) <= TTS_MAX_PIECES:
             pieces = short_first
     return pieces
 
