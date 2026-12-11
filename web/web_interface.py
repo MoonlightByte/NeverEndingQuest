@@ -5712,7 +5712,8 @@ def _mp3_without_lead(data, drop_tag):
     frame that is a Xing/Info header (it describes this clip alone) are left out. #325 H1:
     None unless the bytes after the tag are whole Layer III frames to the last byte, so an
     empty clip, other audio, a trailing tag or a clip cut short is never joined. #325 N5:
-    a 128-byte ID3v1 tag that starts where the frames end is left out too."""
+    a 128-byte ID3v1 tag that starts where the frames end is left out too. #325 N6: None
+    for a clip whose only frame is a Xing/Info header (no audio frame at all)."""
     start = 0
     if len(data) >= 10 and data[:3] == b"ID3" and all(byte < 0x80 for byte in data[6:10]):
         size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
@@ -5739,6 +5740,8 @@ def _mp3_without_lead(data, drop_tag):
     side = (17 if mono else 32) if version == 3 else (9 if mono else 17)
     tag_at = start + 4 + (0 if header[1] & 0x01 else 2) + side
     if data[tag_at:tag_at + 4] in (b"Xing", b"Info"):
+        if start + frame >= end:
+            return None  # #325 N6: nothing to hear once the Info frame is left out
         return kept + data[start + frame:end]
     return kept + data[start:end]
 
