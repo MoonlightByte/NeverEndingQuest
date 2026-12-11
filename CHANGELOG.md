@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When an adventure is built, its letters, journals, maps, jewelry, other valuables and magic finds are now listed items the party can pick up as themselves, as keys and quest items already were; coins, standard gear from the core rules (such as a potion of healing or a spyglass), and weapons, armor and ammunition stay in the room's loot (#2394).
 - Pressing Cancel in the module toolkit as a build finishes now stops it before the adventure is added; a Cancel that comes after the adventure was added no longer reports it as cancelled (#204).
 - A new place being built during play is no longer added to the game folder after another copy of the game on that folder loaded or reset it, or started its own new place; the build ends as any failed build does (#204).
 - When a second pick-up or hand-over is refused in the same turn, the turn now ends at once, with the plain line saying why when there is one, instead of asking the Dungeon Master again and again (#2394).
