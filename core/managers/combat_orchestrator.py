@@ -78,6 +78,7 @@ from core.managers.combat_transaction import (
     CombatTransactionError,
     WorldFocusProofChanged,
     append_pending_player_input,
+    ask_occurrence,
     mark_rider_reask,
     live_exchanges,
     mark_pending_game_roll,
@@ -678,7 +679,9 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
             # changed on disk since it was loaded: T096 rules again from it too,
             # never from this ruling made without the dice.
             faces = _roll_terms(terms)
-            if mark_pending_game_roll(encounter_path, pending.get("turnId"), last.get("playerInput"), faces):
+            if mark_pending_game_roll(encounter_path, pending.get("turnId"), last.get("playerInput"), faces,
+                                      invocation_claim=(reply or {}).get("invocation_claim"),
+                                      expected_ask=ask_occurrence(pending, answered=True)):
                 _show_game_roll(previous, faces)
             return _GAME_ROLL_RERULE
         faces = roll.get("faces") if isinstance(roll, dict) else None
@@ -2193,19 +2196,27 @@ def _tray_term_faces(text, terms):
     return "invalid" if dice else faces
 
 
-def _rider_game_rolls(encounter_path, pending, last, offer, terms, line, spoken=None):
+def _rider_game_rolls(encounter_path, pending, last, offer, terms, line, spoken=None, receipt=None,
+                      invocation_claim=None):
     """The game rolls the open rider ask's dice, main and rider. The player's card
-    shows all of them; the stored request, which T096 reads, keeps the main dice."""
+    shows all of them; the stored request, which T096 reads, keeps the main dice.
+    #2399: the roll is stored only for the ask it was drawn for, and the
+    ``receipt`` line and the card are shown only when it is stored."""
+    from core.managers.checks_runtime import _show_check_receipt
+
     riders = offer["riders"]
     main = _roll_terms(terms)
     rolled = _roll_terms([_roll_die_terms(rider["die"])[0] for rider in riders])
     answers = [dict(rider, faces=faces, source="game") for rider, faces in zip(riders, rolled)]
-    if mark_pending_game_roll(encounter_path, pending.get("turnId"), line, main, spoken=spoken, rider_answers=answers):
+    if mark_pending_game_roll(encounter_path, pending.get("turnId"), line, main, spoken=spoken, rider_answers=answers,
+                              invocation_claim=invocation_claim, expected_ask=ask_occurrence(pending)):
+        if receipt:
+            _show_check_receipt(receipt)
         dice = ["%dd%d" % term for term in terms] + [rider["die"] for rider in riders]
         _show_game_roll(dict(last, requestedRoll="+".join(dice)), main + rolled)
 
 
-def _answer_rider_offer(encounter_path, encounter, pending, text):
+def _answer_rider_offer(encounter_path, encounter, pending, text, invocation_claim=None):
     """#1666: take the answer to an open rider ask before T096 runs, so T096 gets
     the main faces and never the rider's. True when the line is answered, False
     when there is no open offer or the line goes to T096 as today; a line that
@@ -2214,7 +2225,6 @@ def _answer_rider_offer(encounter_path, encounter, pending, text):
     so: the player is never left at the ask, and the unread words stay away from
     T096, which could read the rider's face in them."""
     from core.ai.roll_answer import read_roll_answer, request_payload
-    from core.managers.checks_runtime import _show_check_receipt
 
     opened = _open_rider_offer(pending)
     if opened is None:
@@ -2224,7 +2234,7 @@ def _answer_rider_offer(encounter_path, encounter, pending, text):
     all_terms = list(terms) + [_roll_die_terms(rider["die"])[0] for rider in riders]
     text = text if isinstance(text, str) else ""
     if not text.strip() or _lets_the_game_roll(text):
-        _rider_game_rolls(encounter_path, pending, last, offer, terms, text)
+        _rider_game_rolls(encounter_path, pending, last, offer, terms, text, invocation_claim=invocation_claim)
         return True
     if _FACE_LIST.match(text):
         faces = _faces_by_term([int(value) for value in re.findall(r"\d+", text)], all_terms)
@@ -2238,13 +2248,17 @@ def _answer_rider_offer(encounter_path, encounter, pending, text):
         if answer.get("readerUnavailable"):
             _phase_diagnostic(encounter, pending, "T126", answer["readerUnavailable"])
             if last.get("riderReasked") is True:
-                _show_check_receipt("I couldn't read your roll, so I rolled it for you.")
-                _rider_game_rolls(encounter_path, pending, last, offer, terms, "", spoken=text)
+                _rider_game_rolls(encounter_path, pending, last, offer, terms, "", spoken=text,
+                                  receipt="I couldn't read your roll, so I rolled it for you.",
+                                  invocation_claim=invocation_claim)
                 return True
-            mark_rider_reask(encounter_path, pending.get("turnId"))
+            if not mark_rider_reask(encounter_path, pending.get("turnId"), invocation_claim=invocation_claim,
+                                    expected_ask=ask_occurrence(pending)):
+                # #2399: the ask changed since it was read; the line takes the ordinary path.
+                return False
             faces = "invalid"
         elif answer.get("kind") == "let_game_roll":
-            _rider_game_rolls(encounter_path, pending, last, offer, terms, text)
+            _rider_game_rolls(encounter_path, pending, last, offer, terms, text, invocation_claim=invocation_claim)
             return True
         elif answer.get("kind") == "faces":
             values = answer.get("values") or []
@@ -2259,6 +2273,7 @@ def _answer_rider_offer(encounter_path, encounter, pending, text):
         encounter_path, pending.get("turnId"),
         " ".join(str(face) for group in faces[:len(terms)] for face in group),
         timeout_seconds=None, spoken=text, rider_answers=answers,
+        invocation_claim=invocation_claim, expected_ask=ask_occurrence(pending),
     )
     return True
 
@@ -4221,12 +4236,15 @@ def execute_agentic_turn(
                 if _saved_attack_binding(exchanges[-1]).get("kind") == "unproved":
                     _pause_attack_choice(encounter_path, pending, invocation_claim=invocation_claim)
             rider_line = weapon_roll_text if weapon_roll_text is not None else player_input
-            if not _answer_rider_offer(encounter_path, encounter, pending, rider_line):
+            if not _answer_rider_offer(encounter_path, encounter, pending, rider_line,
+                                       invocation_claim=invocation_claim):
                 game_roll = _game_roll_answer(pending, player_input)
                 if isinstance(game_roll, list):
                     # #877: the open typed request decides that this line
                     # answers it; the game rolls its full dice.
-                    if mark_pending_game_roll(encounter_path, pending.get("turnId"), player_input, game_roll):
+                    if mark_pending_game_roll(encounter_path, pending.get("turnId"), player_input, game_roll,
+                                              invocation_claim=invocation_claim,
+                                              expected_ask=ask_occurrence(pending)):
                         asked = live_exchanges(pending)[-1]
                         _show_game_roll(asked, game_roll)
                 elif game_roll is None:
@@ -4235,6 +4253,8 @@ def execute_agentic_turn(
                         pending.get("turnId"),
                         player_input,
                         timeout_seconds=None,
+                        invocation_claim=invocation_claim,
+                        expected_ask=ask_occurrence(pending),
                     )
             encounter = safe_json_load(encounter_path)
             pending = deepcopy((encounter.get("combatState") or {}).get("pendingTurn"))

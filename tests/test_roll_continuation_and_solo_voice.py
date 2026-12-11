@@ -109,3 +109,121 @@ def test_accepted_roll_is_a_natural_player_reply_once(check_world, monkeypatch, 
     # the web shows the player's own line, or the panel's dice, when it is sent.
     assert [m["content"] for m in sent if m["type"] == "system"] == ["Resolved check"]
     assert len(sent) == 1
+
+# #2399: a new ask carries none of an earlier ask's keys, and a game roll or an answer is stored
+# only for the ask it was read against (step a, then step d).
+_ACTOR = "cmb-player-sable-1"
+_OLD_ASK = {"dmRequest": "Roll 1d8+1d6 for damage.", "requestedDie": "1d8", "requestedPhase": "damage",
+            "requestedRoll": "1d8+1d6", "requestedSlotLevel": 2, "requestedDc": 13, "riderReasked": True,
+            "riderOffer": {"riders": [{"label": "Mark", "die": "1d6", "damageType": "force"}]},
+            "attackBinding": {"kind": "rowless"}}
+_ANSWER = {"playerInput": "15", "rolledBy": "game", "rolledFaces": [[15]]}
+
+def _pending_file(tmp_path, exchanges):
+    import json
+    path = tmp_path / "encounter.json"
+    path.write_text(json.dumps({"encounterId": "e", "creatures": [
+        {"name": "Sable", "type": "player", "combatantId": _ACTOR, "initiative": 15, "currentHitPoints": 20,
+         "maxHitPoints": 20, "status": "alive"}], "combatState": {"pendingTurn": {
+        "turnId": "t", "stage": "intent_pending", "actorIds": [_ACTOR], "playerExchanges": exchanges}}}))
+    return path
+
+def _exchanges(path):
+    import json
+    return json.loads(path.read_text())["combatState"]["pendingTurn"]["playerExchanges"]
+
+@pytest.mark.parametrize("writer", ["code", "words"])
+def test_new_ask_drops_an_earlier_asks_keys(tmp_path, writer):
+    from core.managers import combat_transaction as ct
+    path = _pending_file(tmp_path, [dict(_ANSWER, **_OLD_ASK)])
+    if writer == "code":
+        ct.write_weapon_attack(str(path), "t", {"phase": "attack"}, player_message="Roll a d20.",
+                               requested_die="1d20", requested_phase="attack", timeout_seconds=None)
+        expected = dict(_ANSWER, dmRequest="Roll a d20.", requestedDie="1d20", requestedPhase="attack")
+    else:
+        ct.record_pending_player_request(str(path), "t", "What do you do instead?", timeout_seconds=None)
+        expected = dict(_ANSWER, dmRequest="What do you do instead?")
+    assert _exchanges(path) == [expected]
+
+def test_game_roll_and_answer_only_for_the_ask_they_were_read_against(tmp_path):
+    from core.managers import combat_transaction as ct
+    ask = {"playerInput": "I punch it", "dmRequest": "Roll a d20.", "requestedRoll": "1d20", "requestedPhase": "attack"}
+    path = _pending_file(tmp_path, [ask])
+    read = {"playerExchanges": [ask]}
+    # The ask is replaced at the same place (same shape, new words): nothing is stored for the old one.
+    ct.record_pending_player_request(str(path), "t", "Roll a d20 again.", requested_roll="1d20",
+                                     requested_phase="attack", timeout_seconds=None)
+    replaced = _exchanges(path)
+    assert ct.mark_pending_game_roll(str(path), "t", "roll", [[12]], expected_ask=ct.ask_occurrence(read)) is None
+    assert ct.append_pending_player_input(str(path), "t", "15", timeout_seconds=None,
+                                          expected_ask=ct.ask_occurrence(read)) is False
+    assert ct.mark_rider_reask(str(path), "t", expected_ask=ct.ask_occurrence(read)) is False
+    assert _exchanges(path) == replaced
+    # Read against the live ask, the roll is stored once; a resumed turn re-reading it stores nothing.
+    live = {"playerExchanges": replaced}
+    assert ct.mark_pending_game_roll(str(path), "t", "roll", [[12]], expected_ask=ct.ask_occurrence(live)) == "appended"
+    assert _exchanges(path)[-1] == {"playerInput": "roll", "rolledBy": "game", "rolledFaces": [[12]]}
+    again = {"playerExchanges": _exchanges(path)}
+    assert ct.mark_pending_game_roll(str(path), "t", "roll", [[3]],
+                                     expected_ask=ct.ask_occurrence(again, answered=True)) is None
+    assert _exchanges(path) == again["playerExchanges"]
+
+def test_game_roll_marks_the_answer_that_follows_its_ask(tmp_path):
+    from core.managers import combat_transaction as ct
+    ask = {"playerInput": "I punch it", "dmRequest": "Roll a d20.", "requestedRoll": "1d20", "requestedPhase": "attack"}
+    path = _pending_file(tmp_path, [ask, {"playerInput": "you roll"}])
+    read = {"playerExchanges": _exchanges(path)}
+    assert ct.mark_pending_game_roll(str(path), "t", "you roll", [[9]],
+                                     expected_ask=ct.ask_occurrence(read, answered=True)) == "marked"
+    assert _exchanges(path)[-1] == {"playerInput": "you roll", "rolledBy": "game", "rolledFaces": [[9]]}
+
+def test_superseded_claim_stores_no_game_roll(tmp_path, monkeypatch):
+    from core.combat import invocation
+    from core.managers import combat_transaction as ct
+    monkeypatch.chdir(tmp_path)
+    ask = {"playerInput": "I punch it", "dmRequest": "Roll a d20.", "requestedRoll": "1d20", "requestedPhase": "attack"}
+    path = _pending_file(tmp_path, [ask])
+    invocation.reset_invocation_authority_for_tests()
+    try:
+        claim = invocation.begin_invocation("test-2399")
+        invocation.supersede_invocations("load")
+        with pytest.raises(ct.CombatPreconditionChanged):
+            ct.mark_pending_game_roll(str(path), "t", "roll", [[12]], invocation_claim=claim,
+                                      expected_ask=ct.ask_occurrence({"playerExchanges": [ask]}))
+    finally:
+        invocation.reset_invocation_authority_for_tests()
+    assert _exchanges(path) == [ask]
+
+def test_an_ask_is_its_place_and_its_request_keys(tmp_path):
+    import json
+    from core.managers import combat_transaction as ct
+    for name in ("again", "reasked", "replaced"):
+        (tmp_path / name).mkdir()
+    # The same words asked again on a new row are a new ask: the chain is longer.
+    path = _pending_file(tmp_path / "again", [{"playerInput": "I punch it"}])
+    ct.record_pending_player_request(str(path), "t", "Roll a d20.", requested_roll="1d20", requested_phase="attack",
+                                     timeout_seconds=None)
+    read = {"playerExchanges": _exchanges(path)}
+    ct.append_pending_player_input(str(path), "t", "15", timeout_seconds=None)
+    ct.record_pending_player_request(str(path), "t", "Roll a d20.", requested_roll="1d20", requested_phase="attack",
+                                     timeout_seconds=None)
+    assert ct.mark_pending_game_roll(str(path), "t", "roll", [[12]], expected_ask=ct.ask_occurrence(read)) is None
+    # A re-ask of the same request is still that ask.
+    path = _pending_file(tmp_path / "reasked", [{"playerInput": "I swing"}])
+    ct.record_pending_player_request(str(path), "t", "Roll 1d8 for damage.", requested_roll="1d8",
+                                     requested_phase="damage", rider_offer=_OLD_ASK["riderOffer"], timeout_seconds=None)
+    read = {"playerExchanges": _exchanges(path)}
+    assert ct.mark_rider_reask(str(path), "t") is True
+    assert ct.mark_pending_game_roll(str(path), "t", "roll", [[3]], expected_ask=ct.ask_occurrence(read)) == "appended"
+    # The turn's file replaced under the same turn id (as a Load of an older save would) with another ask before
+    # the same line: the line's ask is the one before it.
+    ask = {"playerInput": "I punch it", "dmRequest": "Roll a d20.", "requestedRoll": "1d20", "requestedPhase": "attack"}
+    path = _pending_file(tmp_path / "replaced", [ask, {"playerInput": "you roll"}])
+    read = {"playerExchanges": _exchanges(path)}
+    other = dict(ask, dmRequest="Roll 1d8 for damage.", requestedRoll="1d8", requestedPhase="damage")
+    encounter = json.loads(path.read_text())
+    encounter["combatState"]["pendingTurn"]["playerExchanges"] = [other, {"playerInput": "you roll"}]
+    path.write_text(json.dumps(encounter))
+    assert ct.mark_pending_game_roll(str(path), "t", "you roll", [[9]],
+                                     expected_ask=ct.ask_occurrence(read, answered=True)) is None
+    assert _exchanges(path) == [other, {"playerInput": "you roll"}]
