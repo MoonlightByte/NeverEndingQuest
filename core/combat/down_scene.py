@@ -116,20 +116,25 @@ class CombatContinuationControl(BaseException):
 
 
 def confirm_terminal_reset():
-    return input('Reset the campaign? Type RESET to confirm: ').strip() == 'RESET'
+    from core.npc import memory_wait_budget
+
+    with memory_wait_budget.player_prompt():
+        return input('Reset the campaign? Type RESET to confirm: ').strip() == 'RESET'
 
 
 def read_combat_continuation(prompt, *, available=None):
     """Read consent without passing story text on to the combat engine."""
     import sys
 
+    from core.npc import memory_wait_budget
     from utils import play_allowance
     from utils.player_notice import show_player_notice
     from utils.transient_filesystem import raise_if_save_stopped
 
     while available is None or available():
         raise_if_save_stopped()
-        line = input(prompt)
+        with memory_wait_budget.player_prompt():
+            line = input(prompt)
         play_allowance.take_read_note()
         if is_go_on(line):
             return True

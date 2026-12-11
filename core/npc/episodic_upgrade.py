@@ -25,6 +25,7 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,6 +55,8 @@ _LOGGER = logging.getLogger(__name__)
 _owed_projection_repairs = set()
 
 MARKER_PATH = "data/companion_memories/episodic_upgrade.json"
+# #2306: the Load repair and the first-run file creation wait at most this long.
+_REPAIR_LOCK_SECONDS = 5.0
 UPGRADE_VERSION = 1
 JOURNAL_PATH = "journal.json"
 SUMMARIES_DIR = os.path.join("modules", "campaign_summaries")
@@ -191,18 +194,30 @@ def _load_summaries(summaries_dir: str, json_loader) -> List[Dict[str, Any]]:
     return out
 
 
-def _ensure_empty_canonical_files() -> None:
-    """Create only absent canonical stores; the completion marker lands last."""
+def _ensure_empty_canonical_files() -> bool:
+    """Create only absent canonical stores; the completion marker lands last.
+
+    False when a busy lock (one 5 s budget, #2306) kept an absent store from
+    being created: the caller then writes no marker and the check reruns."""
     from utils.path_transaction_lock import path_transaction_lock
 
+    deadline = time.monotonic() + _REPAIR_LOCK_SECONDS
     for path, suffix, document in (
         (EpisodeStore().path, ".episode-ledger.lock", new_ledger_document()),
         (RelationshipStore().path, ".npc-agent.lock", new_state_document()),
     ):
-        with path_transaction_lock(path, suffix=suffix):
+        with path_transaction_lock(
+            path, suffix=suffix, timeout_seconds=max(0.0, deadline - time.monotonic())
+        ) as held:
+            if held is None:
+                if path.exists():
+                    continue
+                record_store_health("episode_upgrade_deferred", path=str(path))
+                return False
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 safe_json_dump(document, str(path), ensure_ascii=True)
+    return True
 
 
 # ---- orchestration --------------------------------------------------------
@@ -437,7 +452,8 @@ def check_and_run_episode_upgrade(
         if not game_has_history():
             # Fresh game -> mark complete so detection never re-runs; memory accrues
             # forward from live capture.
-            _ensure_empty_canonical_files()
+            if not _ensure_empty_canonical_files():
+                return {"status": "deferred"}
             _write_marker(
                 {"version": UPGRADE_VERSION, "status": "complete",
                  "journalNextIndex": 0, "summariesDone": True, "committed": 0},
@@ -649,21 +665,31 @@ def repair_or_resume_canonical_memory(
         if relationship_valid and marker_valid and is_complete(marker):
             return repaired
 
-    for path, suffix, valid in (
-        (episode_store.path, ".episode-ledger.lock", episode_valid),
-        (relationship_store.path, ".npc-agent.lock", relationship_valid),
-    ):
-        if valid:
-            continue
-        with path_transaction_lock(path, suffix=suffix):
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+    removals = [
+        (path, suffix)
+        for path, suffix, valid in (
+            (episode_store.path, ".episode-ledger.lock", episode_valid),
+            (relationship_store.path, ".npc-agent.lock", relationship_valid),
+        )
+        if not valid
+    ]
     if not marker_valid or not (episode_valid and relationship_valid):
-        with path_transaction_lock(MARKER_PATH, suffix=".upgrade.lock"):
+        removals.append((Path(MARKER_PATH), ".upgrade.lock"))
+    # #2306: every lock this repair needs is held together, inside one 5 s
+    # budget, before any file is removed. A busy lock defers the whole repair:
+    # no file changes and no T113 build; the next Load checks again.
+    deadline = time.monotonic() + _REPAIR_LOCK_SECONDS
+    with ExitStack() as locks:
+        for path, suffix in removals:
+            held = locks.enter_context(path_transaction_lock(
+                path, suffix=suffix, timeout_seconds=max(0.0, deadline - time.monotonic())
+            ))
+            if held is None:
+                record_store_health("episode_repair_deferred", path=str(path))
+                return {"status": "deferred"}
+        for path, _suffix in removals:
             try:
-                os.remove(MARKER_PATH)
+                os.remove(path)
             except FileNotFoundError:
                 pass
 

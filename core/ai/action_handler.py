@@ -2267,7 +2267,9 @@ def apply_current_transition_action(operation_id, action_index):
                 seed_profile=kind in ("join", "join_new"),
             )
             receipt["lifecycle_status"] = (
-                "committed" if lifecycle_ok else "attempted_unavailable"
+                "committed" if lifecycle_ok
+                else "queued" if lifecycle_ok is None
+                else "attempted_unavailable"
             )
         # The companion's occupant follows the roster (P4-e); best effort.
         # The lines are built again at the commit location from the
@@ -4449,40 +4451,71 @@ def _adapt_party_receipt(receipt, party, record_index, checkpoint_operation_id=N
     return True
 
 
-def _apply_party_npc_lifecycle(
+class _LifecycleLockSkipped(RuntimeError):
+    """A join or leave met a busy companion memory file (D-2306-2)."""
+
+
+def _party_npc_lifecycle_payload(
     party_tracker_data,
     operation,
     npc_name,
     npc_file,
     lifecycle_context,
     source_turn_id,
-    *,
-    seed_profile=True,
 ):
-    """Best-effort post-commit lifecycle hook; never rolls back the roster.
-    seed_profile=False (a heal: the row of a person who already joined) marks
-    the arrival without seeding the T107 profile."""
-    try:
-        from core.npc.profile_service import seed_profile_best_effort
-        from core.npc.relationship_store import RelationshipStore, game_day_ordinal
+    """Freeze every input of one lifecycle write, so a retry replays it exactly."""
+    from core.npc.relationship_store import game_day_ordinal
 
-        context = lifecycle_context if isinstance(lifecycle_context, dict) else {}
-        module = str(party_tracker_data.get("module") or "")
-        world = party_tracker_data.get("worldConditions", {})
-        world = world if isinstance(world, dict) else {}
-        location_id = str(world.get("currentLocationId") or "")
-        game_day = game_day_ordinal(world)
-        player_names = party_tracker_data.get("partyMembers", [])
-        player_name = (
-            str(player_names[0]).strip()
-            if isinstance(player_names, list) and player_names
-            else ""
-        )
-        if not player_name or not npc_name or not npc_file:
-            raise ValueError("lifecycle hook is missing a committed identity path")
-        path_manager = ModulePathManager(module.replace(" ", "_"))
-        player_file = path_manager.get_character_path(player_name)
-        store = RelationshipStore()
+    context = lifecycle_context if isinstance(lifecycle_context, dict) else {}
+    module = str(party_tracker_data.get("module") or "")
+    world = party_tracker_data.get("worldConditions", {})
+    world = world if isinstance(world, dict) else {}
+    location_id = str(world.get("currentLocationId") or "")
+    game_day = game_day_ordinal(world)
+    player_names = party_tracker_data.get("partyMembers", [])
+    player_name = (
+        str(player_names[0]).strip()
+        if isinstance(player_names, list) and player_names
+        else ""
+    )
+    if not player_name or not npc_name or not npc_file:
+        raise ValueError("lifecycle hook is missing a committed identity path")
+    path_manager = ModulePathManager(module.replace(" ", "_"))
+    player_file = path_manager.get_character_path(player_name)
+    return {
+        "operation": operation,
+        "npcName": npc_name,
+        "npcFile": npc_file,
+        "lifecycleContext": context,
+        "sourceTurnId": source_turn_id,
+        "module": module,
+        "locationId": location_id,
+        "gameDay": game_day,
+        "playerName": player_name,
+        "playerFile": player_file,
+    }
+
+
+def _commit_party_npc_lifecycle(payload, *, seed_profile):
+    """Write one frozen lifecycle payload to the companion memory file.
+
+    Raises _LifecycleLockSkipped when any of its writes met a busy file; every
+    write here is idempotent by its source turn, so a retry is safe."""
+    from core.npc.profile_service import seed_profile_best_effort
+    from core.npc.relationship_store import RelationshipStore, arrival_since_departure
+
+    operation = payload["operation"]
+    npc_name = payload["npcName"]
+    npc_file = payload["npcFile"]
+    context = payload["lifecycleContext"]
+    source_turn_id = payload["sourceTurnId"]
+    module = payload["module"]
+    location_id = payload["locationId"]
+    game_day = payload["gameDay"]
+    player_name = payload["playerName"]
+    player_file = payload["playerFile"]
+    store = RelationshipStore()
+    try:
         if store.read_only:
             raise RuntimeError(
                 "sidecar opened read-only: %s"
@@ -4512,10 +4545,7 @@ def _apply_party_npc_lifecycle(
             before_lifecycle = before_arrival["lifecycle"].get(npc_id, {})
             before_events = before_lifecycle.get("events", [])
             source_already_committed = bool(
-                source_turn_id
-                and before_events
-                and before_events[-1].get("kind") in {"join", "rejoin"}
-                and before_events[-1].get("sourceTurnId") == source_turn_id
+                arrival_since_departure(before_events, source_turn_id) is not None
                 and before_identity.get("active") is True
             )
             arrival = (
@@ -4533,6 +4563,10 @@ def _apply_party_npc_lifecycle(
                 source_turn_id=source_turn_id,
                 lifecycle_context=context,
             )
+            if store.lock_skipped:
+                # No T107 profile for an arrival that did not land; the
+                # retry lands it and the next packet seeds the profile.
+                raise _LifecycleLockSkipped("arrival")
             sheet = safe_json_load(npc_file)
             if not isinstance(sheet, dict):
                 raise ValueError("committed NPC sheet became unreadable")
@@ -4589,13 +4623,11 @@ def _apply_party_npc_lifecycle(
         identity = final["identities"].get(npc_id, {})
         events = final["lifecycle"].get(npc_id, {}).get("events", [])
         if operation == "add":
-            final_event = events[-1] if events else {}
             complete = (
                 identity.get("active") is True
                 and edge_key in final["relationships"]
                 and (npc_id in final["profiles"] or not seed_profile)
-                and final_event.get("kind") in {"join", "rejoin"}
-                and final_event.get("sourceTurnId") == source_turn_id
+                and arrival_since_departure(events, source_turn_id) is not None
                 and (
                     final["revision"] > starting_revision
                     or source_already_committed
@@ -4610,6 +4642,51 @@ def _apply_party_npc_lifecycle(
         if not complete:
             raise RuntimeError("sidecar lifecycle update did not commit completely")
         return True
+    except _LifecycleLockSkipped:
+        raise
+    except Exception as exc:
+        if store.lock_skipped:
+            raise _LifecycleLockSkipped(type(exc).__name__) from exc
+        raise
+
+
+def _apply_party_npc_lifecycle(
+    party_tracker_data,
+    operation,
+    npc_name,
+    npc_file,
+    lifecycle_context,
+    source_turn_id,
+    *,
+    seed_profile=True,
+):
+    """Best-effort post-commit lifecycle hook; never rolls back the roster.
+    seed_profile=False (a heal: the row of a person who already joined) marks
+    the arrival without seeding the T107 profile. D-2306-2: a write the busy
+    memory file skipped waits in the pending file for the next turn.
+    Returns True when written, None when it waits for the next turn, and
+    False when it failed open."""
+    try:
+        from core.npc import pending_lifecycle
+
+        payload = _party_npc_lifecycle_payload(
+            party_tracker_data,
+            operation,
+            npc_name,
+            npc_file,
+            lifecycle_context,
+            source_turn_id,
+        )
+        if pending_lifecycle.has_pending(npc_file):
+            # One companion's joins and leaves land in order, so an older
+            # leave never lands over a newer rejoin.
+            drain_pending_party_npc_lifecycle(npc_file=npc_file)
+            if pending_lifecycle.has_pending(npc_file):
+                raise _LifecycleLockSkipped("queued")
+        return _commit_party_npc_lifecycle(payload, seed_profile=seed_profile)
+    except _LifecycleLockSkipped:
+        pending_lifecycle.add(payload)
+        return None
     except Exception as exc:
         warning(
             "T105 NPC lifecycle sidecar update failed open: %s: %s"
@@ -4617,6 +4694,43 @@ def _apply_party_npc_lifecycle(
             category="character_updates",
         )
         return False
+
+
+def drain_pending_party_npc_lifecycle(*, npc_file=None):
+    """Retry waiting join and leave writes, oldest first per companion.
+
+    Called at a turn start (D-2306-2) and before a companion's next lifecycle
+    write. It writes only the companion memory file: the roster is never
+    changed and no profile is seeded, so no model call is made."""
+    from core.npc import pending_lifecycle
+    from core.npc.relationship_store import record_store_health
+
+    try:
+        pending_lifecycle.flush_unsaved()
+        wanted = None if npc_file is None else pending_lifecycle.companion_key(npc_file)
+        blocked = set()
+        for entry in pending_lifecycle.read_entries():
+            key = pending_lifecycle.companion_key(entry["npcFile"])
+            if (wanted is not None and key != wanted) or key in blocked:
+                continue
+            try:
+                _commit_party_npc_lifecycle(entry, seed_profile=False)
+            except _LifecycleLockSkipped:
+                blocked.add(key)
+                continue
+            except Exception as exc:
+                # The same fail-open outcome the first attempt would have had.
+                warning(
+                    "T105 NPC lifecycle sidecar update failed open: %s: %s"
+                    % (type(exc).__name__, str(exc)),
+                    category="character_updates",
+                )
+                record_store_health(
+                    "pending_lifecycle_dropped", detail=type(exc).__name__
+                )
+            pending_lifecycle.remove(entry)
+    except Exception as exc:
+        record_store_health("pending_lifecycle_drain_failed", detail=type(exc).__name__)
 
 
 def run_combat_simulation(

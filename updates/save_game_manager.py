@@ -977,6 +977,8 @@ class SaveGameManager:
         # W5: the one-time episodic-upgrade resume marker travels with save/restore so
         # a mid-upgrade save resumes correctly; skipped-if-absent keeps old saves valid.
         "data/companion_memories/episodic_upgrade.json",
+        # #2306 (D-2306-2): joins and leaves still waiting for a busy memory file.
+        "data/companion_memories/pending_lifecycle.json",
     )
 
     @staticmethod

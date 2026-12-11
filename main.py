@@ -163,6 +163,7 @@ from core.managers.current_location import current_location_data
 from core.ai import history_markers as hm
 from utils.location_path_finder import LocationGraph
 from core.ai import action_handler
+from core.npc import memory_wait_budget
 from core.ai.cumulative_summary import (
     compact_with_accepted_departure_summary,
     enhance_location_summary,
@@ -11029,6 +11030,9 @@ def _main_game_loop_outer():
                 # Convert the input-pump transfer to a normal return BEFORE
                 # owned contexts close, so accepted Saves drain, not abort.
                 result = transfer.request
+            finally:
+                # #2306: a turn's memory wait budget ends with the loop too.
+                memory_wait_budget.end_turn()
             scope = get_live_turn_scope()
         if _is_restore_request(result) and scope is not None:
             # #270 C5: the model's Load owns the lifecycle from before the
@@ -12207,6 +12211,8 @@ def _main_game_loop(startup_authority, turn_authority):
         # publishing that panel, so no ready status is sent here.
         # #2021 J1b-2 (and #2028): the pumps that run while the input waits
         # write to the list bound here, after every rebind above.
+        # #2306: back at the prompt, memory locks use their own limits again.
+        memory_wait_budget.end_turn()
         _bind_input_live_history(conversation_history)
         # #2072: every path back to the prompt (a finished or ended turn, the
         # loop's start) reads the play allowance for the pages; never waits.
@@ -12233,6 +12239,10 @@ def _main_game_loop(startup_authority, turn_authority):
                 roll_prompt.mark_free_read(False)
             if not consent:
                 continue
+            # #2306: this turn's memory lock tries share one 5 s budget.
+            memory_wait_budget.begin_turn()
+            # D-2306-2: a join or leave the busy memory file skipped retries here.
+            action_handler.drain_pending_party_npc_lifecycle()
             with combat_execution_authority() as resume_claim:
                 party_tracker_data = load_json_file("party_tracker.json")
                 if not _combat_continuation_available(party_tracker_data, encounter_id):
@@ -12347,12 +12357,17 @@ def _main_game_loop(startup_authority, turn_authority):
         # #214 CR-1: the player acted. A still-pending welcome is superseded
         # and its handback (discard + note removal) completes BEFORE this
         # input is processed, so two assistant turns can never interleave.
+        # #2306: this turn's memory lock tries share one 5 s budget.
+        memory_wait_budget.begin_turn()
         finalize_welcome_before_player_turn()
         # #2021 J1b-2: the list the input-poll pumps wrote to; then a due or
         # running announcement is applied before this input is written.
         if _input_live_history is not None:
             conversation_history = _input_live_history
         service_build_due(conversation_history, turn_start=True)
+        # D-2306-2: a join or leave the busy memory file skipped retries
+        # before this turn builds any companion packet.
+        action_handler.drain_pending_party_npc_lifecycle()
         # A queued line can settle welcome before the idle poll sees handback.
         # Keep that accepted line for dispatch after the deferred pass.
         companion_advancement.run(conversation_history)
@@ -13045,7 +13060,8 @@ def _main_game_loop(startup_authority, turn_authority):
                     # ask for an answer that could not be saved (issue #654).
                     raise_if_save_stopped()
                     try:
-                        level_up_input = input(f"{player_name_display} (Leveling Up): ")
+                        with memory_wait_budget.player_prompt():
+                            level_up_input = input(f"{player_name_display} (Leveling Up): ")
                     except EOFError:
                         warning("LEVELUP: Input stream ended during level up. Aborting session.", category="level_up")
                         level_up_session.summary = (

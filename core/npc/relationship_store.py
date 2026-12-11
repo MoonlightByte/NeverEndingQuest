@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 from jsonschema import Draft202012Validator
 
 from core.effects.clock import SECONDS_PER_DAY, scalar_from_calendar
+from core.npc import memory_wait_budget
 from core.npc.relationship_rules import (
     DIMENSIONS,
     EVENT_DELTAS,
@@ -52,6 +54,50 @@ UNRESOLVED_TYPES = frozenset({"abandon", "betray", "rescue"})
 # Store-health evidence makes corrupt/unmigratable state loud to callers.
 STORE_HEALTH_EVENTS: list[dict] = []
 _MAX_HEALTH_EVENTS = 100
+
+
+class StandingUnavailable(RuntimeError):
+    """#2306: the memory file is busy and unreadable and nothing was read this
+    session for the pair, so that companion has no voice for this one beat."""
+
+
+# #2306: the last state document this session read or wrote, per memory file,
+# for this timeline (game epoch). Never mutated once stored; copied on use.
+_REMEMBERED_GUARD = threading.Lock()
+_REMEMBERED: Dict[str, Dict[str, Any]] = {}
+_REMEMBERED_EPOCH: list = [None]
+
+
+def _standing_epoch() -> Optional[int]:
+    try:
+        from utils.capture.live_provider_call import game_epoch
+
+        return game_epoch()
+    except Exception:
+        return None
+
+
+def _remember_document(path: Path, document: Dict[str, Any]) -> None:
+    """Keep ``document`` (a private object nobody mutates later) for ``path``."""
+    epoch = _standing_epoch()
+    if epoch is None:
+        return
+    key = os.path.abspath(os.fspath(path))
+    with _REMEMBERED_GUARD:
+        if _REMEMBERED_EPOCH[0] != epoch:
+            _REMEMBERED.clear()
+            _REMEMBERED_EPOCH[0] = epoch
+        _REMEMBERED[key] = document
+
+
+def _remembered_document(path: Path) -> Optional[Dict[str, Any]]:
+    epoch = _standing_epoch()
+    key = os.path.abspath(os.fspath(path))
+    with _REMEMBERED_GUARD:
+        if epoch is None or _REMEMBERED_EPOCH[0] != epoch or key not in _REMEMBERED:
+            return None
+        document = _REMEMBERED[key]
+    return copy.deepcopy(document)
 
 
 def record_store_health(
@@ -136,6 +182,22 @@ def game_day_ordinal(world_conditions: Mapping[str, Any]) -> Optional[int]:
         return scalar_from_calendar(dict(world_conditions)) // SECONDS_PER_DAY
     except (TypeError, ValueError):
         return None
+
+
+def arrival_since_departure(events: Any, source_turn_id: Any) -> Optional[Dict[str, Any]]:
+    """The join or rejoin recorded from ``source_turn_id`` after the companion's
+    last departure, or None. A retried arrival (#2306) dedups on it even when
+    later events, such as a module change, came after it."""
+    if not source_turn_id or not isinstance(events, list):
+        return None
+    for event in reversed(events):
+        if not isinstance(event, dict):
+            continue
+        if event.get("kind") == "depart":
+            return None
+        if event.get("kind") in {"join", "rejoin"} and event.get("sourceTurnId") == source_turn_id:
+            return event
+    return None
 
 
 def _neutral() -> Dict[str, float]:
@@ -352,6 +414,8 @@ class RelationshipStore:
         self._retry_writes = retry_writes
         self._private = private
         self.write_failed = False
+        # D-2306-1: set once any write on this instance was skipped on a busy lock.
+        self.lock_skipped = False
         self.schema_path = Path(schema_path)
         schema = json.loads(self.schema_path.read_text(encoding="ascii"))
         self._validator = Draft202012Validator(schema)
@@ -401,58 +465,77 @@ class RelationshipStore:
     def _mutate(
         self,
         callback: Callable[[Dict[str, Any]], Tuple[bool, Any]],
+        *,
+        operation: str = "",
+        outcome: Optional[Dict[str, bool]] = None,
     ) -> Tuple[bool, Any]:
         if self.read_only:
             self.write_failed = True
             return False, None
+        # Inside a turn, every try shares the turn's 5 s budget (floor 0.25 s),
+        # and a file already found busy in the turn is tried without waiting.
+        # Elsewhere one 5 s window per instance: once it found the file busy,
+        # its later writes try once more without waiting again.
+        lock = memory_wait_budget.lock_key(self.path, ".npc-agent.lock")
+        wait_seconds = (
+            memory_wait_budget.lock_wait(0 if self.lock_skipped else 5.0, lock)
+            if self._retry_writes
+            else 0
+        )
         try:
-            while True:
-                guard = nullcontext(True) if self._private else path_transaction_lock(
-                    self.path,
-                    suffix=".npc-agent.lock",
-                    timeout_seconds=5.0 if self._retry_writes else 0,
-                )
-                with guard as acquired:
-                    if acquired is None:
-                        if not self._retry_writes:
-                            self.write_failed = True
-                            return False, None
-                        # B2-ii: busy = WAIT, never a dropped write (see episode_store).
+            guard = nullcontext(True) if self._private else path_transaction_lock(
+                self.path,
+                suffix=".npc-agent.lock",
+                timeout_seconds=wait_seconds,
+            )
+            with guard as acquired:
+                if acquired is None:
+                    self.write_failed = True
+                    if self._retry_writes:
+                        # D-2306-1: busy for one 5 s window = skip this one
+                        # write with a typed record and carry on.
+                        self.lock_skipped = True
+                        memory_wait_budget.found_busy(lock)
+                        if outcome is not None:
+                            outcome["lock_skipped"] = True
                         record_store_health(
-                            "relationship_lock_waiting", path=str(self.path)
+                            "relationship_lock_skipped", path=str(self.path), detail=operation
                         )
-                        continue
-                    if self.path.exists():
-                        current = self._read_existing()
-                        if current is None:
-                            self.write_failed = True
-                            self._latch_read_only("corrupt_or_unsupported")
-                            return False, None
+                    return False, None
+                if self.path.exists():
+                    current = self._read_existing()
+                    if current is None:
+                        self.write_failed = True
+                        self._latch_read_only("corrupt_or_unsupported")
+                        return False, None
+                else:
+                    current = new_state_document()
+                candidate = copy.deepcopy(current)
+                changed, result = callback(candidate)
+                if not changed:
+                    _remember_document(self.path, current)
+                    return False, result
+                candidate["revision"] = current["revision"] + 1
+                if not self._validate(candidate):
+                    self.write_failed = True
+                    record_store_health(
+                        "relationship_schema_rejected", path=str(self.path)
+                    )
+                    _remember_document(self.path, current)
+                    return False, result
+                try:
+                    if self._retry_writes:
+                        safe_json_dump(candidate, self.path, ensure_ascii=True)
                     else:
-                        current = new_state_document()
-                    candidate = copy.deepcopy(current)
-                    changed, result = callback(candidate)
-                    if not changed:
-                        return False, result
-                    candidate["revision"] = current["revision"] + 1
-                    if not self._validate(candidate):
-                        self.write_failed = True
-                        record_store_health(
-                            "relationship_schema_rejected", path=str(self.path)
-                        )
-                        return False, result
-                    try:
-                        if self._retry_writes:
-                            safe_json_dump(candidate, self.path, ensure_ascii=True)
-                        else:
-                            safe_json_dump(candidate, self.path, ensure_ascii=True,
-                                           retry_replace=False, on_read_only="raise",
-                                           preserve_metadata=True)
-                    except Exception:
-                        self.write_failed = True
-                        record_store_health("relationship_write_failed", path=str(self.path))
-                        return False, result
-                    return True, result
+                        safe_json_dump(candidate, self.path, ensure_ascii=True,
+                                       retry_replace=False, on_read_only="raise",
+                                       preserve_metadata=True)
+                except Exception:
+                    self.write_failed = True
+                    record_store_health("relationship_write_failed", path=str(self.path))
+                    return False, result
+                _remember_document(self.path, copy.deepcopy(candidate))
+                return True, result
         except Exception:
             self.write_failed = True
             record_store_health("relationship_mutate_failed", path=str(self.path))
@@ -578,7 +661,7 @@ class RelationshipStore:
                     lifecycle_changed = lifecycle["status"] != prior_lifecycle_status
             return before != identity or lifecycle_changed, selected_id
 
-        _changed, actual_id = self._mutate(update)
+        _changed, actual_id = self._mutate(update, operation="ensure_identity")
         return actual_id or identity_id
 
     def _ensure_edge(
@@ -644,7 +727,37 @@ class RelationshipStore:
             return copy.deepcopy(
                 edge or _new_relationship(subject_id, counterparty_id, game_day)
             )
-        self._mutate(update)
+        outcome: Dict[str, bool] = {}
+        self._mutate(update, operation="get_relationship", outcome=outcome)
+        if "edge" not in holder and outcome.get("lock_skipped"):
+            # D-2306-1: a skipped persist still returns what the free-lock
+            # path returns for the same file, read without the lock, so a
+            # busy beat never shows a neutral over a stored standing.
+            current = (
+                self._read_existing() if self.path.exists() else new_state_document()
+            )
+            if current is not None:
+                _remember_document(self.path, current)
+                try:
+                    update(copy.deepcopy(current))
+                except Exception:
+                    pass
+            else:
+                # Busy and unreadable: the pair's standing in the last state
+                # this session read or wrote, else no voice for this companion
+                # this beat (never a neutral).
+                remembered = _remembered_document(self.path)
+                if remembered is not None and _relationship_key(
+                    subject_id, counterparty_id
+                ) in remembered.get("relationships", {}):
+                    try:
+                        update(remembered)
+                    except Exception:
+                        pass
+                if "edge" not in holder:
+                    record_store_health("relationship_standing_unavailable", path=str(self.path))
+                    raise StandingUnavailable("companion standing unavailable this beat")
+                record_store_health("relationship_standing_remembered", path=str(self.path))
         return holder.get(
             "edge", _new_relationship(subject_id, counterparty_id, game_day)
         )
@@ -667,7 +780,7 @@ class RelationshipStore:
             document["profiles"][npc_id] = candidate
             return True, None
 
-        mutated, _ = self._mutate(update)
+        mutated, _ = self._mutate(update, operation="store_profile")
         return mutated
 
     def _event_id(
@@ -914,7 +1027,7 @@ class RelationshipStore:
             changed = self._set_working(document, subject_id, working) or changed
             return changed or before != edge["current"], event_id
 
-        mutated, _result = self._mutate(update)
+        mutated, _result = self._mutate(update, operation="apply_event")
         return EventApplication(
             event_id,
             mutated,
@@ -951,7 +1064,7 @@ class RelationshipStore:
                 return False, None
             return self._set_working(document, npc_id, working), None
 
-        mutated, _ = self._mutate(update)
+        mutated, _ = self._mutate(update, operation="update_working")
         return mutated
 
     def get_working(
@@ -979,7 +1092,7 @@ class RelationshipStore:
         def clear(document: Dict[str, Any]) -> Tuple[bool, None]:
             return document["working"].pop(npc_id, None) is not None, None
 
-        self._mutate(clear)
+        self._mutate(clear, operation="get_working")
         return {}
 
     def retrieve_evidence(
@@ -1037,9 +1150,13 @@ class RelationshipStore:
             return False
         self._unresolved_reported.add(key)
         sidecar = self.path.parent / UNRESOLVED_LEGACY_FILE
+        lock = memory_wait_budget.lock_key(sidecar, ".lock")
         try:
-            with path_transaction_lock(sidecar, suffix=".lock", timeout_seconds=5.0) as acquired:
+            with path_transaction_lock(
+                sidecar, suffix=".lock", timeout_seconds=memory_wait_budget.lock_wait(5.0, lock)
+            ) as acquired:
                 if acquired is None:
+                    memory_wait_budget.found_busy(lock)
                     return True
                 try:
                     with sidecar.open("r", encoding="utf-8") as handle:
@@ -1238,7 +1355,7 @@ class RelationshipStore:
             }
             return True, None
 
-        mutated, _ = self._mutate(update)
+        mutated, _ = self._mutate(update, operation="migrate_legacy_identity")
         return mutated
 
     def _lifecycle_event(
@@ -1328,14 +1445,9 @@ class RelationshipStore:
                 npc_id, {"status": "active", "events": []}
             )
             events = lifecycle_state["events"]
-            if (
-                source_turn_id
-                and events
-                and events[-1].get("kind") in {"join", "rejoin"}
-                and events[-1].get("sourceTurnId") == source_turn_id
-                and selected.get("active") is True
-            ):
-                return False, events[-1]["kind"]
+            landed = arrival_since_departure(events, source_turn_id)
+            if landed is not None and selected.get("active") is True:
+                return False, landed["kind"]
             prior_status = (
                 "inactive"
                 if selected.get("active") is False
@@ -1374,7 +1486,7 @@ class RelationshipStore:
                 document["working"].pop(npc_id, None)
             return True, kind
 
-        _mutated, result = self._mutate(update)
+        _mutated, result = self._mutate(update, operation="mark_arrived")
         return result or "join"
 
     def mark_departed(
@@ -1441,7 +1553,7 @@ class RelationshipStore:
             document["working"].pop(npc_id, None)
             return True, None
 
-        mutated, _ = self._mutate(update)
+        mutated, _ = self._mutate(update, operation="mark_departed")
         return mutated
 
     def mark_module_transition(
@@ -1484,7 +1596,7 @@ class RelationshipStore:
                     changed = True
             return changed, None
 
-        mutated, _ = self._mutate(update)
+        mutated, _ = self._mutate(update, operation="mark_module_transition")
         return mutated
 
     def mark_rejoined(
@@ -1527,7 +1639,7 @@ class RelationshipStore:
         def update(document: Dict[str, Any]) -> Tuple[bool, None]:
             return _merge_pov(document, npc_id, sanitized), None
 
-        changed, _ = self._mutate(update)
+        changed, _ = self._mutate(update, operation="upsert_pov_episodes")
         return changed
 
     def reinforce_baseline_from_pov(
@@ -1573,5 +1685,5 @@ class RelationshipStore:
             edge["baseline"] = combined
             return True, None
 
-        changed, _ = self._mutate(update)
+        changed, _ = self._mutate(update, operation="reinforce_baseline_from_pov")
         return changed
