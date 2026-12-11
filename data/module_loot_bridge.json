@@ -1046,6 +1046,292 @@
               ]
             }
           ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E01",
+          "rows": [
+            {
+              "replaces": "Jailer's key ring (opens cell doors in The Gaol)",
+              "lootItems": [
+                {
+                  "itemKey": "jailers_key_ring",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Moldering prisoner ledger with names of those who disappeared",
+              "lootItems": [
+                {
+                  "itemKey": "prisoner_ledger",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E02",
+          "rows": [
+            {
+              "replaces": "Prisoner's journal detailing the keep's fall from a different perspective",
+              "lootItems": [
+                {
+                  "itemKey": "gaol_prisoners_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Echo crystal (can replay sounds it has absorbed when activated)",
+              "lootItems": [
+                {
+                  "itemKey": "echo_crystal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Scout Elen's identification tag torn from her cloak",
+              "lootItems": [
+                {
+                  "itemKey": "elens_identification_tag",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E03",
+          "rows": [
+            {
+              "replaces": "Enchanted manacles (when used on undead, prevent them from using special abilities)",
+              "lootItems": [
+                {
+                  "itemKey": "enchanted_manacles",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Torturer's journal detailing interrogation of rebels who opposed Sir Garran's use of the relic",
+              "lootItems": [
+                {
+                  "itemKey": "torturers_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of ghostfire (can be thrown as a bomb, dealing 3d6 fire damage to incorporeal undead)",
+              "lootItems": [
+                {
+                  "itemKey": "vial_of_ghostfire",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Bloodstained silver key (opens a secret compartment containing evidence)",
+              "lootItems": [
+                {
+                  "itemKey": "bloodstained_silver_key",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ornate dagger owned by Sir Garran (used in shadow magic rituals)",
+              "lootItems": [
+                {
+                  "itemKey": "garrans_ornate_dagger",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E04",
+          "rows": [
+            {
+              "replaces": "Potion of Heroism (hidden in a hollow shrine base; drink it as a Bonus Action to gain 10 temporary hit points and the effect of the Bless spell, both for 1 hour, no Concentration required)",
+              "lootItems": [
+                {
+                  "itemKey": "potion_of_heroism",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Duty roster with notes about the 'special prisoner' (the shadow relic) in the lowest chamber",
+              "lootItems": [
+                {
+                  "itemKey": "special_prisoner_roster",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ring of keys (opens various storage lockers in this room)",
+              "lootItems": [
+                {
+                  "itemKey": "storage_locker_keys",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Antique silver flask of potent spirits (heals 2d4+2 HP and grants advantage on fear saves for 1 hour)",
+              "lootItems": [
+                {
+                  "itemKey": "antique_silver_flask",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E05",
+          "rows": [
+            {
+              "replaces": "Alchemist's supplies (complete kit in good condition)",
+              "lootItems": [
+                {
+                  "itemKey": "alchemists_supplies",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Potion of Necrotic Resistance (cloudy purple liquid in a lead vial; drink it as a Bonus Action to have Resistance to Necrotic damage for 1 hour)",
+              "lootItems": [
+                {
+                  "itemKey": "potion_of_necrotic_resistance",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Journal detailing shadow magic experiments conducted in the dungeons",
+              "lootItems": [
+                {
+                  "itemKey": "dungeon_experiments_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Masterwork thieves' tools (+1 to lockpicking attempts)",
+              "lootItems": [
+                {
+                  "itemKey": "masterwork_thieves_tools",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E06",
+          "rows": [
+            {
+              "replaces": "Staff of Speaking with Dead (3 charges, regains 1d3 at midnight)",
+              "lootItems": [
+                {
+                  "itemKey": "staff_of_speaking_with_dead",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient funerary mask (advantage on saves against fear while worn)",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_funerary_mask",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Spell Scroll of Gentle Repose (level 2; only a reader who has the spell on their spell list can use it; read it to cast the spell: a corpse you touch is protected from decay and can't become Undead for 10 days; a reader who can't yet cast level 2 spells first makes a DC 12 spellcasting ability check, and on a failure the spell is lost; the scroll crumbles to dust once cast)",
+              "lootItems": [
+                {
+                  "itemKey": "spell_scroll_of_gentle_repose",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of blessed silver dust (single use: as an action, scatter it over a 10-foot cube within 5 feet of you; each Undead, and each creature of living shadow such as a Shadow Mastiff or Shadow Hound, in it makes a DC 13 Dexterity saving throw, taking 2d6 Radiant damage on a failed save or half as much on a success)",
+              "lootItems": [
+                {
+                  "itemKey": "blessed_silver_dust",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Cryptic map showing the Relic Chamber's vulnerabilities and features",
+              "lootItems": [
+                {
+                  "itemKey": "relic_chamber_map",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TCD001",
+          "locationId": "E07",
+          "rows": [
+            {
+              "replaces": "Shadow essence (can be used to craft shadow-resistant items)",
+              "lootItems": [
+                {
+                  "itemKey": "shadow_essence",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient scrolls describing the relic's creation and purpose",
+              "lootItems": [
+                {
+                  "itemKey": "relic_creation_scrolls",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Amulet of protection against shadow magic",
+              "lootItems": [
+                {
+                  "itemKey": "amulet_against_shadow_magic",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Chest containing 5d20 gp, 3d6 gemstones, and a deed to the keep",
+              "lootItems": [
+                {
+                  "itemKey": "deed_to_shadowfall_keep",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Chest containing 5d20 gp and 3d6 gemstones"
+            }
+          ]
         }
       ]
     }

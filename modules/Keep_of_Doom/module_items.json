@@ -884,6 +884,240 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "jailers_key_ring",
+      "name": "Jailer's key ring",
+      "description": "A key ring that opens the cell doors in The Gaol.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "prisoner_ledger",
+      "name": "Moldering prisoner ledger",
+      "description": "A moldering ledger with the names of those who disappeared.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "gaol_prisoners_journal",
+      "name": "Prisoner's journal",
+      "description": "A prisoner's journal detailing the keep's fall from a different perspective.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "echo_crystal",
+      "name": "Echo crystal",
+      "description": "A crystal that can replay sounds it has absorbed when activated.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_identification_tag",
+      "name": "Scout Elen's identification tag",
+      "description": "Scout Elen's identification tag, torn from her cloak.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "enchanted_manacles",
+      "name": "Enchanted manacles",
+      "description": "When used on undead, they prevent them from using special abilities.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "torturers_journal",
+      "name": "Torturer's journal",
+      "description": "A torturer's journal detailing the interrogation of rebels who opposed Sir Garran's use of the relic.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "vial_of_ghostfire",
+      "name": "Vial of ghostfire",
+      "description": "Can be thrown as a bomb, dealing 3d6 fire damage to incorporeal undead.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "bloodstained_silver_key",
+      "name": "Bloodstained silver key",
+      "description": "A bloodstained silver key that opens a secret compartment containing evidence.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "garrans_ornate_dagger",
+      "name": "Sir Garran's ornate dagger",
+      "description": "An ornate dagger owned by Sir Garran, used in shadow magic rituals.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "potion_of_heroism",
+      "name": "Potion of Heroism",
+      "description": "Found hidden in a hollow shrine base. Drink it as a Bonus Action to gain 10 temporary hit points and the effect of the Bless spell, both for 1 hour, no Concentration required.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "special_prisoner_roster",
+      "name": "Duty roster",
+      "description": "A duty roster with notes about the 'special prisoner' in the lowest chamber.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "storage_locker_keys",
+      "name": "Ring of keys",
+      "description": "A ring of keys that opens various storage lockers in the Guard Post.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "antique_silver_flask",
+      "name": "Antique silver flask",
+      "description": "A flask of potent spirits: it heals 2d4+2 HP and grants advantage on fear saves for 1 hour.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "alchemists_supplies",
+      "name": "Alchemist's supplies",
+      "description": "A complete alchemist's kit in good condition.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "potion_of_necrotic_resistance",
+      "name": "Potion of Necrotic Resistance",
+      "description": "Cloudy purple liquid in a lead vial. Drink it as a Bonus Action to have Resistance to Necrotic damage for 1 hour.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "dungeon_experiments_journal",
+      "name": "Journal of shadow experiments",
+      "description": "A journal detailing shadow magic experiments conducted in the dungeons.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "masterwork_thieves_tools",
+      "name": "Masterwork thieves' tools",
+      "description": "Masterwork thieves' tools (+1 to lockpicking attempts).",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "staff_of_speaking_with_dead",
+      "name": "Staff of Speaking with Dead",
+      "description": "It has 3 charges and regains 1d3 at midnight.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ancient_funerary_mask",
+      "name": "Ancient funerary mask",
+      "description": "Grants advantage on saves against fear while worn.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "spell_scroll_of_gentle_repose",
+      "name": "Spell Scroll of Gentle Repose",
+      "description": "Level 2. Only a reader who has the spell on their spell list can use it; read it to cast the spell: a corpse you touch is protected from decay and can't become Undead for 10 days. A reader who can't yet cast level 2 spells first makes a DC 12 spellcasting ability check, and on a failure the spell is lost. The scroll crumbles to dust once cast.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "blessed_silver_dust",
+      "name": "Vial of blessed silver dust",
+      "description": "Single use: as an action, scatter it over a 10-foot cube within 5 feet of you; each Undead, and each creature of living shadow such as a Shadow Mastiff or Shadow Hound, in it makes a DC 13 Dexterity saving throw, taking 2d6 Radiant damage on a failed save or half as much on a success.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "relic_chamber_map",
+      "name": "Cryptic map",
+      "description": "A cryptic map showing the Relic Chamber's vulnerabilities and features.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "shadow_essence",
+      "name": "Shadow essence",
+      "description": "Can be used to craft shadow-resistant items.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "relic_creation_scrolls",
+      "name": "Ancient scrolls",
+      "description": "Ancient scrolls describing the relic's creation and purpose.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "amulet_against_shadow_magic",
+      "name": "Amulet of protection against shadow magic",
+      "description": "An amulet of protection against shadow magic.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
     }
   ]
 }
