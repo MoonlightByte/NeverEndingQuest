@@ -255,8 +255,12 @@ def _save_combat_json_under_invocation(
     invocation_claim, path, value, label
 ):
     from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.combat_transaction import _COMBAT_WAIT_SECONDS
 
-    with _party_module_transition_lock():
+    # S8: the history save waits for the fence at most the owner's bound.
+    with _party_module_transition_lock(timeout_seconds=_COMBAT_WAIT_SECONDS) as acquired:
+        if acquired is None:
+            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
         _require_current_combat_invocation(invocation_claim)
         if not safe_write_json(path, value):
             raise CombatTurnPaused("Could not persist %s safely" % label)
@@ -271,6 +275,7 @@ def _save_combat_history_under_invocation(invocation_claim, history):
     )
 from core.managers.combat_transaction import (
     acknowledge_delivery,
+    CombatLeaseBusy,
     CombatTransactionError,
     completion_lease,
     mark_encounter_awaiting_actor,
@@ -5956,6 +5961,9 @@ This is narration only. Do not advance the round or apply any combat action."""
        # Use combat_round as primary, fall back to current_round
        current_round = encounter_data.get('combat_round', encounter_data.get('current_round', 1))
        cached_round = encounter_data.get('preroll_cache', {}).get('round', 0)
+       # S8: a busy preroll store is raised at the top of this round's try,
+       # so it takes the same pause as the round's own stores.
+       preroll_busy = None
        
        if current_round > cached_round:
            # Generate fresh prerolls for new round
@@ -5971,11 +5979,14 @@ This is narration only. Do not advance the round or apply any combat action."""
                ],
            }
            if combat_provenance(encounter_data) == "typed":
-               encounter_data = store_agentic_preroll_cache(
-                   json_file_path,
-                   preroll_cache,
-                   invocation_claim=invocation_claim,
-               )
+               try:
+                   encounter_data = store_agentic_preroll_cache(
+                       json_file_path,
+                       preroll_cache,
+                       invocation_claim=invocation_claim,
+                   )
+               except CombatLeaseBusy as busy:
+                   preroll_busy = busy
            else:
                encounter_data['preroll_cache'] = preroll_cache
                save_json_file(json_file_path, encounter_data)
@@ -6000,15 +6011,20 @@ This is narration only. Do not advance the round or apply any combat action."""
                    ],
                }
                if combat_provenance(encounter_data) == "typed":
-                   encounter_data = store_agentic_preroll_cache(
-                       json_file_path,
-                       preroll_cache,
-                       invocation_claim=invocation_claim,
-                   )
+                   try:
+                       encounter_data = store_agentic_preroll_cache(
+                           json_file_path,
+                           preroll_cache,
+                           invocation_claim=invocation_claim,
+                       )
+                   except CombatLeaseBusy as busy:
+                       preroll_busy = busy
                else:
                    encounter_data['preroll_cache'] = preroll_cache
                    save_json_file(json_file_path, encounter_data)
                debug(f"STATE_CHANGE: Generated fallback prerolls for round {current_round}", category="combat_events")
+       if preroll_busy is not None and not agentic_mode:
+           raise preroll_busy
 
        # The agentic path replaces the legacy initiative/model/update block as
        # one vertical slice. It chooses intents first, commits deterministic
@@ -6030,6 +6046,7 @@ This is narration only. Do not advance the round or apply any combat action."""
            if (
                agentic_recovery["action"] == "continue"
                and not automatic_initiative_step
+               and preroll_busy is None
            ):
                # #351: acknowledge the accepted input before the synchronous
                # companion packet and profile work below.
@@ -6128,6 +6145,8 @@ This is narration only. Do not advance the round or apply any combat action."""
                    )
 
            try:
+               if preroll_busy is not None:
+                   raise preroll_busy
                try:
                    from core.managers.status_manager import status_manager
                    pending_delivery = (
@@ -6171,7 +6190,15 @@ This is narration only. Do not advance the round or apply any combat action."""
                    _warn_unowned_supersession(exc, json_file_path)
                    raise CombatTurnPaused("unowned supersession") from exc
            except (CombatTurnPaused, CombatTransactionError) as exc:
+               # S8: a Load, Reset or Exit waiting on the same lock owns a
+               # busy store; unwind as the supersede, with no pause line.
+               if isinstance(exc, CombatLeaseBusy) and _lifecycle_owns_supersession(invocation_claim):
+                   raise LiveProviderSuperseded("combat entry was superseded") from exc
                kind = getattr(exc, "start_failure", None)
+               if kind is None and isinstance(exc, CombatLeaseBusy):
+                   # S8 (Q2): a busy store counts in an automatic window, so
+                   # the existing 'go on' read ends the repeats.
+                   kind = ("busy", CombatLeaseBusy)
                if retry_window is not None and kind is not None:
                    retry_total += 1
                    retry_streak = retry_streak + 1 if kind == retry_kind else 1
@@ -6224,9 +6251,19 @@ This is narration only. Do not advance the round or apply any combat action."""
                            ),
                        }
                    )
-               _save_combat_history_under_invocation(
-                   invocation_claim, conversation_history
-               )
+               try:
+                   _save_combat_history_under_invocation(
+                       invocation_claim, conversation_history
+                   )
+               except CombatLeaseBusy as busy:
+                   # S8: the turn is kept in pendingTurn; the pause line is
+                   # saved with the next history save. Play goes on.
+                   if _lifecycle_owns_supersession(invocation_claim):
+                       raise LiveProviderSuperseded("combat entry was superseded") from busy
+                   warning(
+                       "AGENTIC_COMBAT: pause history save skipped: %s" % busy,
+                       category="combat_events",
+                   )
                if pause_narration:
                    if getattr(exc, "player_message", None):
                        _display_combat_narration(pause_narration)

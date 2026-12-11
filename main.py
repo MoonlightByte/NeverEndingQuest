@@ -11188,7 +11188,8 @@ def _resume_active_combat(
     None when the game loop goes on, else the loop returns it.
     """
     from core.combat.invocation import InvocationSupersededError, require_current_invocation
-    from utils.capture.live_provider_call import LiveProviderCompletedError
+    from core.managers.combat_transaction import CombatLeaseBusy
+    from utils.capture.live_provider_call import LiveProviderCompletedError, LiveProviderSuperseded
 
     show_player_notice(f"Active combat encounter '{active_encounter_id}' detected. Resuming combat...", color="yellow")
     
@@ -11231,6 +11232,13 @@ def _resume_active_combat(
         refusal = classify_provider_error(refused)
         combat_ceiling = refusal["category"] == "turn_call_ceiling"
         combat_refusal_line = provider_refusal_line(refusal, "combat")
+    except CombatLeaseBusy as busy:
+        # S8: a busy combat store outside a round leaves the fight saved and
+        # active, as a refusal does. A Load, Reset or Exit waiting on the
+        # same lock owns it instead: the supersede is checked first.
+        if _lifecycle_owns_supersession(claim):
+            raise LiveProviderSuperseded("combat entry was superseded") from busy
+        combat_result = None
     dialogue_summary = (
         combat_result[0]
         if isinstance(combat_result, tuple) and combat_result
