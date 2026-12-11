@@ -7,9 +7,10 @@ Ported from the hosted scene context (owner-approved server-to-public flow,
   (the player; a picture only from an uploaded avatar) and partyNPCs, the
   engine's person occupants present at this place minus hostiles and this
   move's escorts, and in a fight the enemies of the typed initiative
-  projection (the initiative bar's own list, so a hidden or unaware
-  combatant never appears). The narration is sent as the scene, but no text
-  in it decides who is drawn.
+  projection (the initiative bar's own list) under the bar's names. In a
+  typed fight anyone whose participation is hidden, unaware or departed is
+  left out. The narration is sent as the scene, but no text in it decides
+  who is drawn.
 - Portraits are found under the page's own file names (party/media.ts)
   through web.media_paths, so module art and the shipped art are both found.
 - Every portrait goes on one labelled reference sheet (owner, 2026-12-10)
@@ -168,7 +169,9 @@ def _load_portrait(path):
     try:
         if os.path.getsize(path) > PORTRAIT_MAX_BYTES:
             return None
-        with Image.open(path) as image:
+        # Only the two formats the game's art uses: a file named .jpg cannot
+        # bring in another decoder (an EPS file would run Ghostscript).
+        with Image.open(path, formats=('PNG', 'JPEG')) as image:
             if image.width * image.height > PORTRAIT_MAX_PIXELS:
                 return None
             image = image.convert('RGB')
@@ -198,12 +201,38 @@ def _present_people(party, root):
         return []
 
 
-def _revealed_enemies(world, root):
-    """The enemies the initiative bar shows now: the typed projection only."""
+# A typed fight's participation (sceneFacts.participants) that the player
+# cannot see: such a person or enemy is never drawn, even while present.
+UNSEEN_PARTICIPATION = ('hidden', 'unaware', 'departed')
+
+
+def _active_encounter(world, root):
+    """The active encounter record, or {} (no fight, or unreadable)."""
     encounter_id = world.get('activeCombatEncounter')
     if not isinstance(encounter_id, str) or not safe_name('encounter_' + encounter_id + '.json'):
-        return []
-    encounter = read_object(root, 'modules/encounters/encounter_' + encounter_id + '.json')
+        return {}
+    return read_object(root, 'modules/encounters/encounter_' + encounter_id + '.json')
+
+
+def _unseen(encounter):
+    """(combatant ids, occupant ids) whose typed participation is hidden,
+    unaware or departed: sceneFacts.participants by combatantId, and each
+    such creature's occupantId. Empty for a legacy fight (no participation)."""
+    scene = encounter.get('sceneFacts')
+    rows = scene.get('participants') if isinstance(scene, dict) else None
+    combatants = {row['combatantId'] for row in rows if isinstance(row, dict)
+                  and isinstance(row.get('combatantId'), str)
+                  and row.get('participation') in UNSEEN_PARTICIPATION} if isinstance(rows, list) else set()
+    creatures = encounter.get('creatures')
+    occupants = {creature['occupantId'] for creature in creatures if isinstance(creature, dict)
+                 and creature.get('combatantId') in combatants
+                 and isinstance(creature.get('occupantId'), str)} if isinstance(creatures, list) else set()
+    return combatants, occupants
+
+
+def _revealed_enemies(encounter, unseen_combatants):
+    """The enemies the initiative bar shows now (the typed projection), less
+    any whose participation is hidden, unaware or departed."""
     if not encounter:
         return []
     try:
@@ -214,40 +243,48 @@ def _revealed_enemies(world, root):
     if not isinstance(combatants, list):
         return []
     return [actor for actor in combatants
-            if isinstance(actor, dict) and actor.get('name') and actor.get('type') in ('monster', 'enemy')]
+            if isinstance(actor, dict) and isinstance(actor.get('name'), str) and actor['name'].strip()
+            and actor.get('type') in ('monster', 'enemy') and actor.get('combatantId') not in unseen_combatants]
 
 
 def typed_people(party, root):
-    """(name, role, sheet stems, fallback record) in priority order: the
-    player, companions, people present (not hostile, not this move's
-    escorts), then the fight's revealed enemies. Nothing here reads prose."""
+    """(name, role, sheet stems, fallback record, art name) in priority
+    order: the player, companions, people present (not hostile, not this
+    move's escorts, not hidden, unaware or departed in a typed fight), then
+    the fight's revealed enemies under the name the initiative bar shows
+    (their art is found by monster type). Nothing here reads prose."""
     people = []
     for name in party.get('partyMembers') or []:
         if isinstance(name, str) and name.strip():
-            people.append((name, ROLE_PLAYER, (), {}))
+            people.append((name, ROLE_PLAYER, (), {}, name))
     companion_ids = set()
     for npc in party.get('partyNPCs') or []:
         npc = {'name': npc} if isinstance(npc, str) else npc
         if isinstance(npc, dict) and isinstance(npc.get('name'), str) and npc['name'].strip():
             if isinstance(npc.get('occupantId'), str):
                 companion_ids.add(npc['occupantId'])
-            people.append((npc['name'], ROLE_COMPANION, (), npc))
+            people.append((npc['name'], ROLE_COMPANION, (), npc, npc['name']))
+    world = party.get('worldConditions') or {}
+    encounter = _active_encounter(world, root)
+    unseen_combatants, unseen_occupants = _unseen(encounter)
     escorts = _escort_ids()
     for occupant in _present_people(party, root):
         occupant_id = occupant.get('id')
         name = occupant.get('name')
         if not isinstance(name, str) or not name.strip() or occupant.get('attitude') == 'hostile':
             continue
-        if occupant_id in escorts or occupant_id in companion_ids:
+        if occupant_id in escorts or occupant_id in companion_ids or occupant_id in unseen_occupants:
             continue
         id_stem = str(occupant_id or '').rsplit('/', 1)[-1]
-        people.append((name, ROLE_PRESENT, (id_stem,) if id_stem else (), {'name': name}))
-    for actor in _revealed_enemies(party.get('worldConditions') or {}, root):
-        people.append((actor.get('monsterType') or actor['name'], ROLE_ENEMY, (), actor))
+        people.append((name, ROLE_PRESENT, (id_stem,) if id_stem else (), {'name': name}, name))
+    for actor in _revealed_enemies(encounter, unseen_combatants):
+        monster_type = actor.get('monsterType')
+        art = monster_type if isinstance(monster_type, str) and monster_type.strip() else actor['name']
+        people.append((actor['name'], ROLE_ENEMY, (), actor, art))
     return people
 
 
-def _sheet_record(root, module_dir, name, role, stems):
+def _sheet_record(root, module_dir, name, role, stems, art):
     from utils.encoding_utils import normalize_character_name
     for sheet_stem in _unique(list(stems) + [normalize_character_name(name)]):
         if safe_name(sheet_stem + '.json'):
@@ -255,7 +292,7 @@ def _sheet_record(root, module_dir, name, role, stems):
             if sheet:
                 return sheet
     if role == ROLE_ENEMY and module_dir:
-        return read_object(module_dir, 'monsters/' + stem(name) + '.json')
+        return read_object(module_dir, 'monsters/' + stem(art) + '.json')
     return {}
 
 
@@ -328,7 +365,7 @@ def build_scene_context(party, root='.'):
     module_dir = os.path.join(root, 'modules', module_name)
     world = party.get('worldConditions') or {}
     cast, pictures, left_off, seen = [], [], [], set()
-    for name, role, stems, fallback in typed_people(party, root):
+    for name, role, stems, fallback, art in typed_people(party, root):
         name = display_name(name)
         if not name or name.casefold() in seen:
             continue
@@ -336,9 +373,9 @@ def build_scene_context(party, root='.'):
         if len(cast) >= CAST_MAX:
             left_off.append({'name': name, 'role': role, 'why': 'cast_limit'})
             continue
-        sheet = _sheet_record(root, module_dir, name, role, stems)
+        sheet = _sheet_record(root, module_dir, name, role, stems, art)
         item = {**visual(sheet or fallback), 'name': name, 'role': role}
-        path = portrait_path(root, module_name, name, role)
+        path = portrait_path(root, module_name, art, role)
         picture = _load_portrait(path) if path else None
         if path and picture is None:
             left_off.append({'name': name, 'role': role, 'why': 'portrait_unreadable'})

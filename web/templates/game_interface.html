@@ -5352,6 +5352,8 @@
         var sceneImagesState = { available: true, tooltip: null };
         const SCENE_IMAGE_WAIT_MS = 210000;
         const SCENE_IMAGE_LATE_MESSAGE = 'The scene image has not arrived. It may still finish; check your connection before trying again.';
+        // Buttons whose wait ran out, by request id: a late image still shows under its narration.
+        const lateImageButtons = new Map();
 
         function applySceneImagesState(button) {
             if (button.classList.contains('loading-image')) return;
@@ -5402,6 +5404,7 @@
                 // Never stuck: give up after the page's wait, with a notice.
                 button.dataset.imageTimer = String(setTimeout(() => {
                     if (button.dataset.imageRequest !== requestId) return;
+                    lateImageButtons.set(requestId, button);
                     resetImageButton(button);
                     addMessage('game-output', { type: 'error', content: SCENE_IMAGE_LATE_MESSAGE });
                 }, SCENE_IMAGE_WAIT_MS));
@@ -6124,10 +6127,14 @@
 
         // Image generation event handlers
         socket.on('image_generated', (data) => {
-            // Find the button waiting for this answer and re-enable it
-            const loadingButton = imageButtonFor(data);
+            // Find the button waiting for this answer and re-enable it; an
+            // answer that comes after the page gave up still shows its image.
+            const waitingButton = imageButtonFor(data);
+            const lateButton = !waitingButton && data && data.request_id ? lateImageButtons.get(data.request_id) : null;
+            if (data && data.request_id) lateImageButtons.delete(data.request_id);
+            const loadingButton = waitingButton || lateButton;
             if (loadingButton) {
-                resetImageButton(loadingButton);
+                if (waitingButton) resetImageButton(waitingButton);
                 
                 // Find the message that contains this button
                 const messageDiv = loadingButton.closest('.message.narration');
@@ -6160,6 +6167,7 @@
         socket.on('image_generation_error', (data) => {
             // Re-enable the button waiting for this answer
             resetImageButton(imageButtonFor(data));
+            if (data && data.request_id) lateImageButtons.delete(data.request_id);
             
             // Show error message
             addMessage('game-output', { type: 'error', content: data.message });
@@ -6170,7 +6178,9 @@
         socket.on('scene_images_state', (data) => {
             sceneImagesState = { available: data.available !== false, tooltip: data.tooltip || null };
             document.querySelectorAll('.image-generation-button').forEach(applySceneImagesState);
-            if (data.notify && data.available === false && data.message) showSceneImagesNotice(data.message);
+            // The popup only where AI Images is on: a page with it off shows no image buttons.
+            const imagesToggle = document.getElementById('image-generation-toggle');
+            if (data.notify && data.available === false && data.message && imagesToggle && imagesToggle.checked) showSceneImagesNotice(data.message);
             if (data.available !== false) closeSceneImagesNotice();
         });
         

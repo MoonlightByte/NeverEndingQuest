@@ -14,9 +14,10 @@ failure_reason() names why a call failed from typed fields only: the SDK's
 exception class, the HTTP status and the error's code and param. The
 provider's message text is never read, logged or shown.
 
-Availability is per session (memory only): an account or API failure, a
-hosted play limit or a network failure turns scene images off until the
-game is started again or the OpenAI key is changed.
+Availability is per session (memory only). Only an account the API refuses
+(typed: see failure_reason) or no answer at all (timeout, network) turns
+scene images off, until the game is started again or the OpenAI key is
+changed. Any other failure answers once and leaves the button usable.
 """
 import base64
 import json
@@ -34,12 +35,15 @@ SIZES = {'desktop': '1536x864', 'mobile': '864x1536'}
 CALL_TIMEOUT = 180.0  # seconds; the page's own wait is 210 s
 CONTENT_REFUSAL_CODES = ('content_policy_violation', 'moderation_blocked')
 
-# Why scene images are off for the session. 'unsupported': the account or
-# key cannot use the models (401/403/404, model_not_found, a model or tool
-# param). 'error': any other API error, or a reply with no usable image.
-# 'limit': the hosted play allowance refused it. 'timeout' / 'network': no
-# answer; tried again on the next launch.
-UNAVAILABLE_REASONS = ('unsupported', 'error', 'limit', 'timeout', 'network')
+# Why scene images are off for the session (Orchestration ruling O1,
+# 2026-12-10). 'unsupported': the account or key cannot use the models
+# (401/403/404, model_not_found, a model or tools param, insufficient_quota);
+# greyed with the popup. 'timeout' / 'network': no answer; greyed, tried
+# again on the next launch. Not here, so the button stays usable: 'error'
+# (a rate limit, 5xx, any other API error, a reply with no usable image),
+# 'limit' (the hosted play allowance: its own notice), 'refused', 'local'.
+UNAVAILABLE_REASONS = ('unsupported', 'timeout', 'network')
+UNSUPPORTED_CODES = ('model_not_found', 'insufficient_quota')
 
 UNSUPPORTED_MESSAGE = ('Scene images are not available. '
                        'Your OpenAI account does not support image generation.')
@@ -233,9 +237,10 @@ def generate_scene_image(client, prompt, party, *, layout='desktop', root='.'):
 
 def failure_reason(exc):
     """Why a scene image failed, from typed fields only: 'limit', 'timeout',
-    'network', 'refused' (content), 'unsupported', 'error' (any other API
-    error or an unusable reply), or 'local' (not the API: no adventure, a
-    file that could not be written)."""
+    'network', 'refused' (content), 'unsupported' (the account: 401/403/404,
+    model_not_found, insufficient_quota, a model or tools param), 'error'
+    (any other API error, a rate limit, 5xx, or an unusable reply), or
+    'local' (not the API: no adventure, a file that could not be written)."""
     import openai
     from utils.provider_errors import gateway_play_refusal
     if gateway_play_refusal(exc):
@@ -255,14 +260,14 @@ def failure_reason(exc):
     param = getattr(exc, 'param', None)
     if code in CONTENT_REFUSAL_CODES:
         return 'refused'
-    if (status in (401, 403, 404) or code == 'model_not_found' or param == 'model'
+    if (status in (401, 403, 404) or code in UNSUPPORTED_CODES or param == 'model'
             or (isinstance(param, str) and param.startswith('tools'))):
         return 'unsupported'
     return 'error'
 
 
 def failure_message(reason):
-    if reason in ('unsupported', 'error'):
+    if reason == 'unsupported':
         return UNSUPPORTED_MESSAGE
     if reason in ('timeout', 'network'):
         return NO_ANSWER_MESSAGE
@@ -275,6 +280,11 @@ def failure_message(reason):
 
 def tooltip(reason):
     return NO_ANSWER_TOOLTIP if reason in ('timeout', 'network') else ACCOUNT_TOOLTIP
+
+
+def notifies(reason):
+    """Whether turning scene images off for this reason shows the popup."""
+    return reason == 'unsupported'
 
 
 _STATE_LOCK = threading.Lock()

@@ -5533,11 +5533,12 @@ def handle_generate_image(data):
     """A scene image (web/scene_images.py, ported from the hosted version): the
     director model draws the narration with the typed cast and one character
     reference sheet. Every outcome answers at once or within the call's 180 s
-    timeout, to every connection (#1396, #1640). An account or API failure, a
-    hosted play limit or a network failure turns scene images off for this
-    session: the pages grey the button (scene_images_state), and an account or
-    API failure shows a popup. The reason comes from typed fields only; the
-    provider's message text is never read, logged or shown."""
+    timeout, to every connection (#1396, #1640). Only an account the API
+    refuses, or no answer at all, turns scene images off for this session:
+    the pages grey the button (scene_images_state), and an account refusal
+    shows a popup. Any other failure answers once and leaves the button
+    usable. The reason comes from typed fields only; the provider's message
+    text is never read, logged or shown."""
     data = data if isinstance(data, dict) else {}
     correlation = {'request_id': data.get('request_id'), 'source_message_id': data.get('source_message_id')}
     prompt = data.get('prompt', '')
@@ -5595,7 +5596,7 @@ def handle_generate_image(data):
             answer['reason'] = reason
             if scene_images.mark_unavailable(reason):
                 change = scene_images.availability()
-                if reason in ('unsupported', 'error'):
+                if scene_images.notifies(reason):
                     change.update(notify=True, message=message)
                 socketio.emit('scene_images_state', change)
         _emit_late_image_answer('image_generation_error', answer)
