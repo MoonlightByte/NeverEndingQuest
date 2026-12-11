@@ -234,9 +234,14 @@ def _active_combat_recovery(party_tracker):
     )
     if not encounter_id:
         return None
-    encounter = safe_json_load(
-        os.path.join("modules", "encounters", f"encounter_{encounter_id}.json")
-    )
+    try:
+        encounter = safe_json_load(
+            os.path.join("modules", "encounters", f"encounter_{encounter_id}.json")
+        )
+    except (OSError, ValueError):
+        # #2412: an unreadable file states no recovery, as a missing one; the
+        # turn router re-enters the fight and the fight's own reads keep it.
+        return None
     if not isinstance(encounter, dict):
         return None
     state = encounter.get("combatState") or {}
@@ -262,20 +267,30 @@ def _active_combat_recovery(party_tracker):
 def _live_active_encounter(party_tracker):
     """Return the tracker's active encounter id while that fight is live (#230).
 
-    The turn router's read: combat_state.live_encounter_id, strict (an
-    unreadable encounter file raises, as before)."""
+    The turn router's read: combat_state.live_encounter_id, strict. An active
+    encounter whose file cannot be read (corrupt JSON, an OS error) counts as
+    live (#2412): the line re-enters the fight, whose own reads keep it, and is
+    never handed to the DM. A missing file is not live, as before."""
     if not isinstance(party_tracker, dict):
         return None
     from core.managers.combat_state import live_encounter_id
 
-    return live_encounter_id(party_tracker, strict=True)
+    try:
+        return live_encounter_id(party_tracker, strict=True)
+    except (OSError, ValueError):
+        return party_tracker["worldConditions"]["activeCombatEncounter"]
 
 
 def _allowance_fight_live():
     """#2072 (D-TURN-1): the play allowance's one live-fight read, used by the
     loop gate, the web handlers, start_game and the page payload. It raises on
     an unreadable encounter; play_allowance.fight_live() counts that as no fight."""
-    return _live_active_encounter(load_json_file("party_tracker.json")) is not None
+    from core.managers.combat_state import live_encounter_id
+
+    party_tracker = load_json_file("party_tracker.json")
+    if not isinstance(party_tracker, dict):
+        return False
+    return live_encounter_id(party_tracker, strict=True) is not None
 
 
 from utils import play_allowance as _play_allowance  # noqa: E402
