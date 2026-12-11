@@ -5258,6 +5258,9 @@ This is narration only. Do not advance the round or apply any combat action."""
    retry_kind = None
    retry_streak = retry_total = 0
    retry_cutoff = False
+   # S8: the last pass ended on a busy store, so the next history refresh
+   # gets one try and the prompt comes back at once.
+   busy_pause = False
 
    def require_retry_authority():
        raise_if_save_stopped()
@@ -5501,9 +5504,22 @@ This is narration only. Do not advance the round or apply any combat action."""
        
        # Save updated conversation history
        if agentic_mode:
-           _save_combat_history_under_invocation(
-               invocation_claim, conversation_history
-           )
+           try:
+               _save_combat_history_under_invocation(
+                   invocation_claim,
+                   conversation_history,
+                   timeout_seconds=0.0 if busy_pause else None,
+               )
+           except CombatLeaseBusy as busy:
+               # S8: a refresh only; the next history save stores it. A busy
+               # refresh gives the prompt back instead of ending the fight.
+               if _lifecycle_owns_supersession(invocation_claim):
+                   raise LiveProviderSuperseded("combat entry was superseded") from busy
+               warning(
+                   "AGENTIC_COMBAT: history refresh save skipped: %s" % busy,
+                   category="combat_events",
+               )
+           busy_pause = False
        else:
            save_json_file(conversation_history_file, conversation_history)
        
@@ -6198,6 +6214,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                # busy store; unwind as the supersede, with no pause line.
                if isinstance(exc, CombatLeaseBusy) and _lifecycle_owns_supersession(invocation_claim):
                    raise LiveProviderSuperseded("combat entry was superseded") from exc
+               busy_pause = isinstance(exc, CombatLeaseBusy)
                kind = getattr(exc, "start_failure", None)
                if kind is None and isinstance(exc, CombatLeaseBusy):
                    # S8 (Q2): a busy store counts in an automatic window, so
