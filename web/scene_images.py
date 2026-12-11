@@ -73,6 +73,16 @@ def models():
             getattr(model_config, 'SCENE_IMAGE_MODEL', 'gpt-image-2'))
 
 
+def sheet_entries(record):
+    """Each cell of the reference sheet as the instruction line names it: its
+    label, and for a cell numbered copies share, every name it stands for
+    ("Goblin (Goblin, Goblin_2)")."""
+    labels = record.get('on_sheet') or []
+    names = record.get('cell_names') or [[label] for label in labels]
+    return [label if cell == [label] else '%s (%s)' % (label, ', '.join(cell))
+            for label, cell in zip(labels, names)]
+
+
 def instructions_for(layout, on_sheet):
     """The server's instruction text, unchanged, then one sentence naming the
     cast on the reference sheet in its order (owner, 2026-12-10)."""
@@ -110,7 +120,7 @@ def build_request(prompt, party, *, layout='desktop', root='.'):
     director, image_model = models()
     request = dict(
         model=director, reasoning={'effort': 'low'}, store=False,
-        instructions=instructions_for(layout, cast_record['on_sheet']),
+        instructions=instructions_for(layout, sheet_entries(cast_record)),
         input=[{'role': 'user', 'content': [
             {'type': 'input_text', 'text': json.dumps({'scene': prompt, 'visual_context': context}, ensure_ascii=False)},
             *references]}],
@@ -266,9 +276,18 @@ def failure_reason(exc):
     return 'error'
 
 
-def failure_message(reason):
+def via_gateway():
+    """Whether this world's OpenAI calls go through the hosted gateway: the
+    --provider-gateway URL that openai_api_client sends to (#1682)."""
+    from utils.provider_gateway import gateway
+    return bool(gateway())
+
+
+def failure_message(reason, hosted=False):
+    """The line for a failed scene image. Through the hosted gateway the key
+    is not the player's, so a refusal of the account is not called theirs."""
     if reason == 'unsupported':
-        return UNSUPPORTED_MESSAGE
+        return LIMIT_MESSAGE if hosted else UNSUPPORTED_MESSAGE
     if reason in ('timeout', 'network'):
         return NO_ANSWER_MESSAGE
     if reason == 'refused':
@@ -282,9 +301,10 @@ def tooltip(reason):
     return NO_ANSWER_TOOLTIP if reason in ('timeout', 'network') else ACCOUNT_TOOLTIP
 
 
-def notifies(reason):
-    """Whether turning scene images off for this reason shows the popup."""
-    return reason == 'unsupported'
+def notifies(reason, hosted=False):
+    """Whether turning scene images off for this reason shows the popup: an
+    account refusal only, and never through the hosted gateway."""
+    return reason == 'unsupported' and not hosted
 
 
 _STATE_LOCK = threading.Lock()
