@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 from jsonschema import Draft202012Validator
 
 from core.effects.clock import SECONDS_PER_DAY, scalar_from_calendar
+from core.npc import memory_wait_budget
 from core.npc.relationship_rules import (
     DIMENSIONS,
     EVENT_DELTAS,
@@ -52,6 +54,50 @@ UNRESOLVED_TYPES = frozenset({"abandon", "betray", "rescue"})
 # Store-health evidence makes corrupt/unmigratable state loud to callers.
 STORE_HEALTH_EVENTS: list[dict] = []
 _MAX_HEALTH_EVENTS = 100
+
+
+class StandingUnavailable(RuntimeError):
+    """#2306: the memory file is busy and unreadable and nothing was read this
+    session for the pair, so that companion has no voice for this one beat."""
+
+
+# #2306: the last state document this session read or wrote, per memory file,
+# for this timeline (game epoch). Never mutated once stored; copied on use.
+_REMEMBERED_GUARD = threading.Lock()
+_REMEMBERED: Dict[str, Dict[str, Any]] = {}
+_REMEMBERED_EPOCH: list = [None]
+
+
+def _standing_epoch() -> Optional[int]:
+    try:
+        from utils.capture.live_provider_call import game_epoch
+
+        return game_epoch()
+    except Exception:
+        return None
+
+
+def _remember_document(path: Path, document: Dict[str, Any]) -> None:
+    """Keep ``document`` (a private object nobody mutates later) for ``path``."""
+    epoch = _standing_epoch()
+    if epoch is None:
+        return
+    key = os.path.abspath(os.fspath(path))
+    with _REMEMBERED_GUARD:
+        if _REMEMBERED_EPOCH[0] != epoch:
+            _REMEMBERED.clear()
+            _REMEMBERED_EPOCH[0] = epoch
+        _REMEMBERED[key] = document
+
+
+def _remembered_document(path: Path) -> Optional[Dict[str, Any]]:
+    epoch = _standing_epoch()
+    key = os.path.abspath(os.fspath(path))
+    with _REMEMBERED_GUARD:
+        if epoch is None or _REMEMBERED_EPOCH[0] != epoch or key not in _REMEMBERED:
+            return None
+        document = _REMEMBERED[key]
+    return copy.deepcopy(document)
 
 
 def record_store_health(
@@ -406,15 +452,18 @@ class RelationshipStore:
         *,
         operation: str = "",
         outcome: Optional[Dict[str, bool]] = None,
-        wait_seconds: Optional[float] = None,
     ) -> Tuple[bool, Any]:
         if self.read_only:
             self.write_failed = True
             return False, None
-        if wait_seconds is None:
-            # One 5 s window per instance: once it found the file busy, its
-            # later writes try once more without waiting again.
-            wait_seconds = 5.0 if self._retry_writes and not self.lock_skipped else 0
+        # Inside a turn, every try shares the turn's 5 s budget (floor 0.25 s).
+        # Elsewhere one 5 s window per instance: once it found the file busy,
+        # its later writes try once more without waiting again.
+        wait_seconds = (
+            memory_wait_budget.lock_wait(0 if self.lock_skipped else 5.0)
+            if self._retry_writes
+            else 0
+        )
         try:
             guard = nullcontext(True) if self._private else path_transaction_lock(
                 self.path,
@@ -445,6 +494,7 @@ class RelationshipStore:
                 candidate = copy.deepcopy(current)
                 changed, result = callback(candidate)
                 if not changed:
+                    _remember_document(self.path, current)
                     return False, result
                 candidate["revision"] = current["revision"] + 1
                 if not self._validate(candidate):
@@ -452,6 +502,7 @@ class RelationshipStore:
                     record_store_health(
                         "relationship_schema_rejected", path=str(self.path)
                     )
+                    _remember_document(self.path, current)
                     return False, result
                 try:
                     if self._retry_writes:
@@ -464,6 +515,7 @@ class RelationshipStore:
                     self.write_failed = True
                     record_store_health("relationship_write_failed", path=str(self.path))
                     return False, result
+                _remember_document(self.path, copy.deepcopy(candidate))
                 return True, result
         except Exception:
             self.write_failed = True
@@ -658,7 +710,7 @@ class RelationshipStore:
             )
         outcome: Dict[str, bool] = {}
         self._mutate(update, operation="get_relationship", outcome=outcome)
-        while "edge" not in holder and outcome.get("lock_skipped"):
+        if "edge" not in holder and outcome.get("lock_skipped"):
             # D-2306-1: a skipped persist still returns what the free-lock
             # path returns for the same file, read without the lock, so a
             # busy beat never shows a neutral over a stored standing.
@@ -666,17 +718,27 @@ class RelationshipStore:
                 self._read_existing() if self.path.exists() else new_state_document()
             )
             if current is not None:
+                _remember_document(self.path, current)
                 try:
                     update(copy.deepcopy(current))
                 except Exception:
                     pass
-                break
-            # Busy and unreadable: wait as before #2306 rather than invent one.
-            record_store_health("relationship_standing_waiting", path=str(self.path))
-            outcome.clear()
-            self._mutate(
-                update, operation="get_relationship", outcome=outcome, wait_seconds=5.0
-            )
+            else:
+                # Busy and unreadable: the pair's standing in the last state
+                # this session read or wrote, else no voice for this companion
+                # this beat (never a neutral).
+                remembered = _remembered_document(self.path)
+                if remembered is not None and _relationship_key(
+                    subject_id, counterparty_id
+                ) in remembered.get("relationships", {}):
+                    try:
+                        update(remembered)
+                    except Exception:
+                        pass
+                if "edge" not in holder:
+                    record_store_health("relationship_standing_unavailable", path=str(self.path))
+                    raise StandingUnavailable("companion standing unavailable this beat")
+                record_store_health("relationship_standing_remembered", path=str(self.path))
         return holder.get(
             "edge", _new_relationship(subject_id, counterparty_id, game_day)
         )
@@ -1070,7 +1132,9 @@ class RelationshipStore:
         self._unresolved_reported.add(key)
         sidecar = self.path.parent / UNRESOLVED_LEGACY_FILE
         try:
-            with path_transaction_lock(sidecar, suffix=".lock", timeout_seconds=5.0) as acquired:
+            with path_transaction_lock(
+                sidecar, suffix=".lock", timeout_seconds=memory_wait_budget.lock_wait(5.0)
+            ) as acquired:
                 if acquired is None:
                     return True
                 try:

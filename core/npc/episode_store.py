@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from jsonschema import Draft202012Validator
 
+from core.npc import memory_wait_budget
 from core.npc.relationship_store import record_store_health
 from utils.encoding_utils import safe_json_dump
 from utils.path_transaction_lock import path_transaction_lock
@@ -396,9 +397,14 @@ class EpisodeStore:
         if self.read_only:
             return "failed", None
         try:
-            # One 5 s window per instance: once it found the file busy, its
-            # later writes try once more without waiting again.
-            wait_seconds = 5.0 if self._retry_writes and not self.lock_skipped else 0
+            # Inside a turn, every try shares the turn's 5 s budget (floor
+            # 0.25 s). Elsewhere one 5 s window per instance: once it found the
+            # file busy, its later writes try once more without waiting again.
+            wait_seconds = (
+                memory_wait_budget.lock_wait(0 if self.lock_skipped else 5.0)
+                if self._retry_writes
+                else 0
+            )
             guard = nullcontext(True) if self._private else path_transaction_lock(
                 self.path, suffix=".episode-ledger.lock", timeout_seconds=wait_seconds
             )

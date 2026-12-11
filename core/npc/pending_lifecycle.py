@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Tuple
 
+from core.npc import memory_wait_budget
 from core.npc.relationship_store import normalize_identity_seed, record_store_health
 from utils.encoding_utils import safe_json_dump
 from utils.path_transaction_lock import path_transaction_lock
@@ -123,7 +124,9 @@ def add(entry: Mapping[str, Any], path: Path = PENDING_PATH) -> bool:
         record_store_health("pending_lifecycle_invalid", path=str(path), detail="add")
         return False
     try:
-        with path_transaction_lock(path, suffix=LOCK_SUFFIX, timeout_seconds=LOCK_SECONDS) as held:
+        with path_transaction_lock(
+            path, suffix=LOCK_SUFFIX, timeout_seconds=memory_wait_budget.lock_wait(LOCK_SECONDS)
+        ) as held:
             if held is not None:
                 entries = _read_file(path)
                 if _entry_key(record) not in {_entry_key(item) for item in entries}:
@@ -145,7 +148,9 @@ def remove(entry: Mapping[str, Any], path: Path = PENDING_PATH) -> None:
     key = _entry_key(entry)
     _UNSAVED[:] = [item for item in _UNSAVED if _entry_key(item[1]) != key]
     try:
-        with path_transaction_lock(path, suffix=LOCK_SUFFIX, timeout_seconds=LOCK_SECONDS) as held:
+        with path_transaction_lock(
+            path, suffix=LOCK_SUFFIX, timeout_seconds=memory_wait_budget.lock_wait(LOCK_SECONDS)
+        ) as held:
             if held is None:
                 record_store_health("pending_lifecycle_lock_skipped", path=str(path), detail="remove")
                 return

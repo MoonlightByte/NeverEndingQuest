@@ -16,6 +16,7 @@ from core.npc.voice_packets import compose_out_of_combat_packet
 from core.npc.voice_packets import compose_combat_packet
 from core.npc.relationship_store import (
     RelationshipStore,
+    StandingUnavailable,
     game_day_ordinal,
     normalize_identity_seed,
 )
@@ -1394,7 +1395,11 @@ def build_combat_packets_for_window(
             active=None,
         )
         store.migrate_legacy_identity(npc_id, player_id, game_day=game_day)
-        relationship = store.get_relationship(npc_id, player_id, game_day=game_day)
+        try:
+            relationship = store.get_relationship(npc_id, player_id, game_day=game_day)
+        except StandingUnavailable:
+            # #2306: no voice for this companion this beat; the others go on.
+            continue
         retrieved = store.retrieve_evidence(
             npc_id,
             player_id,

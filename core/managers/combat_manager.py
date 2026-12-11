@@ -116,6 +116,7 @@ import json
 import os
 import time
 import re
+from core.npc import memory_wait_budget
 import random
 import subprocess
 from model_config import USE_COMPRESSED_COMBAT
@@ -5570,13 +5571,14 @@ This is narration only. Do not advance the round or apply any combat action."""
                )
                raise_if_save_stopped()
                try:
-                   boundary_line = input(
-                       f"{stats_display} "
-                       + COMBAT_DOWN_BANNER.format(
-                           name=player_name_display, token=GO_ON_TOKEN
+                   with memory_wait_budget.player_prompt():
+                       boundary_line = input(
+                           f"{stats_display} "
+                           + COMBAT_DOWN_BANNER.format(
+                               name=player_name_display, token=GO_ON_TOKEN
+                           )
+                           + " "
                        )
-                       + " "
-                   )
                except EOFError:
                    error("FAILURE: EOF at the down-scene boundary", category="combat_events")
                    print("DEBUG: [COMBAT_LOOP] EOF at the down boundary, breaking loop")
@@ -5777,7 +5779,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                    _offer_opening_action(opening_action)
                with roll_prompt.reading_line(
                    _open_line_roll(json_file_path) if agentic_mode else None
-               ):
+               ), memory_wait_budget.player_prompt():
                    user_input_text = input(
                        weapon_roll_prompt or f"{stats_display} {player_name_display}: "
                    )
