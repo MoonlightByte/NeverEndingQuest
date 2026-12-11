@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new place being built during play is no longer added to the game folder after another copy of the game on that folder loaded or reset it, or started its own new place; the build ends as any failed build does (#204).
 - In Keep of Doom's Shadowfall Keep, keys, letters, journals, jewelry and the other unique finds are now listed items that can be picked up as themselves, and a saved game gets them in every room the party has not yet left (#2394).
 - A monster slot that names a companion on an older roster is refused too, as for a newer roster (#2027).
+- Reading a long narration aloud with OpenAI voices no longer stops partway: text over the voice service's 4096-character limit is read in parts, joined into one clip (#325).
 - A retry after an unknown item name now points to the found item's row or a sheet update instead of a substitute, and when a place's listed loot cannot all be read, the Dungeon Master keeps to the rows that were read or leaves that pickup for later (#2394).
 - In combat, an enemy or companion whose attack the AI rules can no longer use an ability that is still recharging, or a ranged weapon with no ammunition left (#2419).
 - A companion memory reply with no headline, or with a field of the wrong type (such as a tag list sent as one piece of text or a weight sent as text), is no longer saved; the turn goes on without that memory, and memory files saved by older versions still load (#2307).
