@@ -3507,34 +3507,61 @@ class TurnRoster:
 
 
 class TurnRefusal:
-    """#2394 D: the last take or give the engine refused at commit in a turn, as
-    one (turn key, typed refusal) pair. The turn's needs_response follow-up
-    shows the refusal's approved player line when its review gives up. A
-    refusal without a typed code replaces the pair with none; nothing is kept
-    under an empty key; an accepted review clears it."""
+    """#2394 D: the takes and gives the engine refused at commit in a turn, as
+    one (turn key, last typed refusal, count) entry. The turn's needs_response
+    follow-up shows the last refusal's approved player line when its review
+    gives up; a second refusal in the turn ends the turn with its line (D2,
+    fail fast). A refusal without a typed code leaves no line but counts; a new
+    turn key starts a new count; nothing is kept under an empty key. An
+    accepted draft answers the last refusal and keeps the count."""
 
     _lock = threading.Lock()
-    _pair = None
+    _entry = None
 
     @classmethod
     def record(cls, key, result):
+        """Count one commit refusal of this turn; returns the turn's count (0 without a key)."""
         from core.managers.refusal_lines import typed
 
-        refusal = typed(result)
+        refusal = typed(result) or None
         with cls._lock:
-            cls._pair = (key, refusal) if key and refusal else None
+            if not key:
+                cls._entry = None
+                return 0
+            count = cls._entry[2] + 1 if cls._entry is not None and cls._entry[0] == key else 1
+            cls._entry = (key, refusal, count)
+            return count
 
     @classmethod
     def get(cls, key):
+        """The turn's last refusal not yet answered, or None."""
         with cls._lock:
-            if key and cls._pair is not None and cls._pair[0] == key:
-                return dict(cls._pair[1])
+            if key and cls._entry is not None and cls._entry[0] == key and cls._entry[1]:
+                return dict(cls._entry[1])
             return None
+
+    @classmethod
+    def repeated_line(cls, key):
+        """D2: the approved line of this turn's second or later commit refusal, or None."""
+        from core.managers.refusal_lines import player_line
+
+        with cls._lock:
+            entry = cls._entry
+        if not key or entry is None or entry[0] != key or entry[2] < 2:
+            return None
+        return player_line(entry[1])
+
+    @classmethod
+    def answered(cls):
+        """An accepted draft answers the last refusal; the turn's count stays."""
+        with cls._lock:
+            if cls._entry is not None:
+                cls._entry = (cls._entry[0], None, cls._entry[2])
 
     @classmethod
     def clear(cls):
         with cls._lock:
-            cls._pair = None
+            cls._entry = None
 
 
 def _row_id(entry):

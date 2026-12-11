@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Pressing Cancel in the module toolkit as a build finishes now stops it before the adventure is added; a Cancel that comes after the adventure was added no longer reports it as cancelled (#204).
 - A new place being built during play is no longer added to the game folder after another copy of the game on that folder loaded or reset it, or started its own new place; the build ends as any failed build does (#204).
+- A pick-up or a hand-over that is refused a second time in the same turn now ends the turn at once with the plain line saying why, instead of asking the Dungeon Master again and again (#2394).
 - When a pick-up or a hand-over still cannot happen after the Dungeon Master's retries, the game now says why in one plain line (the item isn't here, it was already taken, not that many are left, the adventure's records don't have it, a character can't pay, or a character isn't carrying it) instead of a general line (#2394).
 - In a saved Keep of Doom game, a find picked up as a listed item stays listed as taken in that room after the party leaves and comes back, so it is not offered again (#2394).
 - In the rest of Keep of Doom (Gloamwood, Harrow's Hollow, the Blighted Marches and the Cursed Dungeons), keys, letters, journals, maps, trinkets and magic finds are now listed items too, a saved game gets them in every room the party has not yet left, and a find that is already listed is no longer named a second time in a room's loot (#2394).

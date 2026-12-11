@@ -8871,6 +8871,21 @@ def process_ai_response(
                         note["content"] += _SHOWN_NARRATION_FACT
                     save_conversation_history(conversation_history)
 
+                    # #2394 D2 (fail fast): a second take or give the engine refused
+                    # in this turn ends the turn with its approved line; no further
+                    # follow-up is asked for. The refusal note stays in the history.
+                    if isinstance(action, dict) and action.get("action") in (
+                        action_handler.ACTION_ACQUIRE_ITEM, action_handler.ACTION_TRANSFER_ITEM,
+                    ):
+                        repeated_line = action_handler.TurnRefusal.repeated_line(
+                            action_handler.turn_key(invocation_claim)
+                        )
+                        if repeated_line:
+                            warning("A take or give was refused twice in one turn; the turn ends with "
+                                    "its line.", category="ai_validation")
+                            return {"status": "review_exhausted", "player_message": repeated_line,
+                                    "refusal_line": repeated_line, "refusal_stop": True}
+
                     # Now reload and get the new AI response
                     conversation_history = load_json_file("modules/conversation_history/conversation_history.json") or []
                     conversation_history, party_tracker_data = rebuild_conversation_for_current_party(
@@ -13319,7 +13334,7 @@ def _review_fresh_membership_candidate(
     ):
         # Preserve the existing nonmembership path, including its original bytes.
         # #2394 D: an accepted draft answers the turn's last commit refusal.
-        action_handler.TurnRefusal.clear()
+        action_handler.TurnRefusal.answered()
         return {"status": "accepted", "candidate": response,
                 "approved_transition_plan": None}
     # Unparseable proposals cannot establish nonmembership. The same review
@@ -13932,7 +13947,7 @@ def _review_dm_candidate(initial_candidate, **kwargs):
         result["dropped_hosted"] = True
     if isinstance(result, dict) and result.get("status") == "accepted":
         # #2394 D: an accepted draft answers the turn's last commit refusal.
-        action_handler.TurnRefusal.clear()
+        action_handler.TurnRefusal.answered()
     return result
 
 
