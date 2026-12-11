@@ -1046,6 +1046,18 @@ def connection_retry_line(cls, provider, minutes=0):
     return template % {"P": provider_display_name(provider)} if template else None
 
 
+def ladder_retry_line(provider_name, waited, window, attempt, sends):
+    """#1981 S3: the card after a try the provider was silent through, the
+    owner's words (2026-12-11). ``provider_name`` is the wait line's name
+    (status_provider_name: "OpenAI", or "the game's AI service" when hosted);
+    ``waited`` is the window (or wall) the try had, ``window`` the next one."""
+    return (
+        "Connection problem: %s didn't respond within %d s. Trying again and "
+        "waiting up to %d s this time (try %d of %d). Your turn is safe."
+        % (provider_name, int(waited), int(window), attempt, sends)
+    )
+
+
 def connection_give_up_line(cls, provider):
     """The line a connection class ends on, before its tail, or None."""
     if _through_gateway(provider):

@@ -7,6 +7,7 @@ fully reaps that child before returning or reissuing.
 
 import copy
 import logging
+import math
 import os
 import pickle
 import random
@@ -123,11 +124,41 @@ _REMOTE_REASONING_SILENCE_SECONDS = 120.0
 _LONG_REASONING_EFFORTS = frozenset({"medium", "high", "xhigh"})
 # #1981 S3: any stream event is a sign of life for the silence clock, so a
 # try that keeps sending events (keepalive, in_progress) but never finishes
-# is never silent; this per-try wall ends it, and the ending counts as a
-# silence step. Remote streamed providers only (the owner's number,
-# 2026-12-11); Gemini's deadline is already total time, Local is S7's.
+# is never silent; this per-try wall ends it, and with it the call: it is
+# not a ladder step and is never sent again (owner, 2026-12-11). Remote
+# streamed providers only (the owner's number, 2026-12-11); Gemini's
+# deadline is already total time, Local is S7's.
 _TRY_WALL_SECONDS = 120.0
 _TRY_WALL_PROVIDERS = frozenset({"openai", "legacy"})
+# #1981 S3: the silent-provider ladder (plan-fail-fast.md section 12, the
+# owner's answers of 2026-12-11). A window is the longest silence a try may
+# have (from the request's delivery to the first stream event, then between
+# events); a try cut by it is sent again at once with the next window, up to
+# five sends. Window 1 per call kind is the 95th percentile of the archived
+# OpenAI plays (an estimate until the install has its own record); each next
+# window is 1.5 times the one before, rounded up to the second. Remote
+# streamed providers only; setup, level-up, the creator check and one-shot
+# calls keep their own clocks.
+_LADDER_PROVIDERS = frozenset({"openai", "legacy"})
+_LADDER_FIRST_WINDOW = {
+    "T067": 5,
+    "T065": 9,
+    "T096": 7,
+    "T040": 6, "T041": 6, "T042": 6, "T043": 6, "T044": 6,
+    "T097": 3,
+    "T013": 3, "T021": 3, "T063": 3, "T064": 3,
+    "T105": 3,
+    "T108": 3,
+}
+_LADDER_DEFAULT_FIRST_WINDOW = 5
+_LADDER_STEP = (3, 2)
+_LADDER_SENDS = 5
+# Optional pieces get fewer windows, then the turn goes on without them:
+# a companion voice 3 and 5 s, a fight or departure memory 3, 5 and 7 s.
+_LADDER_WINDOW_COUNT = {"T105": 2, "T108": 3}
+# A reasoning model at effort medium or above thinks in silence (the game
+# asks for no reasoning summary): one window, no ladder.
+_LADDER_REASONING_WINDOW = 60
 _GEMINI_TOTAL_SECONDS = 180.0
 _LOCAL_MAX_SECONDS = 600.0
 _LOCAL_MIN_SECONDS = 120.0
@@ -191,6 +222,27 @@ def class_deadline(provider, chars, base_url=None, reasoning_effort=None):
     return _REMOTE_SILENCE_SECONDS
 
 
+def ladder_windows(task_id, provider, reasoning_effort=None):
+    """#1981 S3: a call's silence windows in seconds, one per try, or None
+    when the call is not on the ladder (its provider keeps its own clock).
+    ``reasoning_effort`` is the request's own ``reasoning_effort`` keyword."""
+    if provider not in _LADDER_PROVIDERS:
+        return None
+    if str(reasoning_effort or "").lower() in _LONG_REASONING_EFFORTS:
+        return (_LADDER_REASONING_WINDOW,)
+    first = _LADDER_FIRST_WINDOW.get(task_id, _LADDER_DEFAULT_FIRST_WINDOW)
+    count = _LADDER_WINDOW_COUNT.get(task_id, _LADDER_SENDS)
+    num, den = _LADDER_STEP
+    # Exact: ceil(first * 1.5 ** k), with no float rounding.
+    return tuple(-(-first * num ** k // den ** k) for k in range(count))
+
+
+def ladder_sends(task_id):
+    """#1981 S3: the sends one call on the ladder may make, silences and
+    errors together."""
+    return _LADDER_WINDOW_COUNT.get(task_id, _LADDER_SENDS)
+
+
 def local_base_url(request_kwargs):
     """The Local/Custom endpoint a request goes to, as its rate's key."""
     endpoint = request_kwargs.get("_request_local_endpoint")
@@ -252,6 +304,13 @@ _PHASE_NAMES = (
 # terminal (#193 B2-iii), and it never fires once work is acknowledged.
 _PRE_ACK_PHASES = frozenset({"sent"})
 _ACK_BACKSTOP_SECONDS = 30.0
+# #1981 S3: an optional (advisory) call on the ladder never makes the player
+# wait longer than before the ladder: with no answer arriving, its tries end
+# this long after the call began, the quickest an unanswered one-try optional
+# call gave up before (the pre-acknowledgement backstop above). A try whose
+# answer or reasoning is still arriving (progress at most 10 s old) is not
+# cut by it; its window and the per-try wall still are.
+_OPTIONAL_LADDER_TOTAL_SECONDS = _ACK_BACKSTOP_SECONDS
 _ACK_ENDPOINTS = frozenset({"responses"})
 # httpcore trace events -> transport phases (the child observes them through
 # the library's own logging trace; nothing is patched).
@@ -2228,7 +2287,20 @@ def phase_status_line(provider_name, attempt, state, elapsed, generation_elapsed
         else "try %d" % attempt
     )
     current = state.get("current") if state else None
-    if current in _AFTER_SEND_STATUS_PHASES:
+    progress = state.get("last_progress") if state else None
+    if (
+        current in _WORKING_STATUS_PHASES
+        and progress is not None
+        and generation_elapsed is not None
+        and generation_elapsed - float(progress) <= _WORKING_LINE_SECONDS
+    ):
+        # #1981 S3 (W2): the model is writing or thinking out loud, which
+        # tells a streaming provider from a silent one.
+        line = "%s is working on your turn (%s)." % (
+            provider_name, shown if count is None else "%s, %s" % (shown, count),
+        )
+        line = line[:1].upper() + line[1:]
+    elif current in _AFTER_SEND_STATUS_PHASES:
         line = "%s has your turn; waiting for its reply (%s)." % (
             provider_name, shown if count is None else "%s, %s" % (shown, count),
         )
@@ -2241,6 +2313,10 @@ def phase_status_line(provider_name, attempt, state, elapsed, generation_elapsed
 
 
 _AFTER_SEND_STATUS_PHASES = frozenset({"sent", "acknowledged", "working", "receiving", "done"})
+# #1981 S3 (W2): progress within this many seconds shows "is working on your
+# turn" (the heartbeat's own period).
+_WORKING_STATUS_PHASES = frozenset({"working", "receiving"})
+_WORKING_LINE_SECONDS = 10.0
 
 
 def _safe_emit(emit, message):
@@ -2393,6 +2469,21 @@ _DEADLINE_ERROR_CLASSES = frozenset(
     {"ProviderChildGenerationBackstop", "ProviderChildAcknowledgeBackstop"}
 )
 _DEADLINE_CAUSE_CLASSES = frozenset({"APITimeoutError", "ReadTimeout"})
+
+
+def _is_ladder_silence(envelope):
+    """#1981 S3: a failed try the ladder counts as a silence: the parent cut
+    it (its window or the per-try wall), the stream ended with no terminal
+    event, or the child's own read timeout ran out after the request was
+    delivered. Typed fields only."""
+    if envelope.get("error_class") in _DEADLINE_ERROR_CLASSES:
+        return True
+    if str(envelope.get("error_code") or "").lower() == _STREAM_ENDED_CODE:
+        return True
+    return (
+        envelope.get("cause_class") in _DEADLINE_CAUSE_CLASSES
+        and _billing_phase(envelope) in _AFTER_SEND_STATUS_PHASES
+    )
 
 
 def _is_stalled_failure(envelope):
@@ -2811,9 +2902,37 @@ def _call_live_provider(
     last_bucket = {"kind": None}
     logical_started = time.monotonic()
     notices_shown = set()
-    # #1981: a call that is never reissued after a failed try.
+    # #1981 S3: the silent-provider ladder: this call's windows, the sends it
+    # may make, and the silences met so far (the window index).
+    windows = (
+        None if (wizard_task or level_up_task or creator_check or single_attempt)
+        else ladder_windows(task_id, request_provider, frozen_kwargs.get("reasoning_effort"))
+    )
+    optional_deadline = None
+    if windows is not None and policy == "advisory":
+        # An optional call: only the windows that start inside its bound, so
+        # the try count it shows is one it can reach.
+        optional_deadline = logical_started + _OPTIONAL_LADDER_TOTAL_SECONDS
+        kept, start = [], 0
+        for each in windows:
+            if start >= _OPTIONAL_LADDER_TOTAL_SECONDS:
+                break
+            kept.append(each)
+            start += each
+        windows = tuple(kept)
+    sends_cap = (
+        None if windows is None
+        else len(windows) if policy == "advisory"
+        else ladder_sends(task_id)
+    )
+    silence_steps = 0
+    # The card shown after a silence, also the wait line until that try's
+    # first stream event.
+    ladder_line = {"text": None, "attempt": None}
+    # #1981: a call that is never reissued after a failed try. #1981 S3: an
+    # optional call on the ladder is sent again after a silence.
     one_try = creator_check or single_attempt or (
-        policy == "advisory" and not completion_required
+        policy == "advisory" and not completion_required and windows is None
     )
     # #221: the player was told a provider failure is being retried; the
     # attempt that answers says so once.
@@ -2834,6 +2953,16 @@ def _call_live_provider(
         attempt = failure_count + 1
         reader = current_reader["reader"]
         state = reader.snapshot() if reader is not None else None
+        if (
+            ladder_line["text"] is not None
+            and ladder_line["attempt"] == attempt
+            and (state is None or state.get("last_activity") is None)
+        ):
+            # #1981 S3: after a silence, the card is the wait line until the
+            # new try's first stream event. Only for the try it names: any
+            # other failure since (an error, a declined answer, no child)
+            # moves the try on, and the wait line is that try's own.
+            return ladder_line["text"]
         now = time.monotonic()
         generation_elapsed = (
             now - current_reader["started"]
@@ -2841,7 +2970,10 @@ def _call_live_provider(
         )
         return phase_status_line(
             provider_name, attempt, state, now - logical_started,
-            generation_elapsed, attempt_bound(state),
+            generation_elapsed,
+            # #1981 S3: try 1 on the ladder shows no count: nothing has gone
+            # wrong yet.
+            1 if windows is not None and failure_count == 0 else attempt_bound(state),
         )
 
     def attempt_bound(state=None):
@@ -2852,6 +2984,11 @@ def _call_live_provider(
             # #1981: no reissue is coming, so the bound is the tries so far
             # (1, or more only after an authority observation retry).
             return failure_count + 1
+        if windows is not None:
+            # #1981 S3: the ladder's sends, silences and errors together. A
+            # quiet retry (#2046) is outside them, so a call can make a sixth
+            # (or seventh) send: then that is the bound shown.
+            return max(sends_cap, failure_count + 1)
         if state is None:
             reader = current_reader["reader"]
             state = reader.snapshot() if reader is not None else None
@@ -2902,9 +3039,9 @@ def _call_live_provider(
         state = reader.snapshot() if reader is not None else {}
         attempt, left = failure_count + 1, wait
         if wait is None:
-            # #1981 S3: the clock that ends the try (any event), so the
-            # countdown never runs out while events keep it alive.
-            since = state.get("last_activity")
+            # #1981 S3: setup is off the ladder, so its try ends on
+            # progress alone (as before); the countdown reads that clock.
+            since = state.get("last_progress")
             limit = _WIZARD_READ_INACTIVITY_SECONDS
             if since is None:
                 since = (state.get("phases") or {}).get("sent")
@@ -2984,6 +3121,49 @@ def _call_live_provider(
             seconds, scope, message,
             lambda text: emit_status(text, retry_until), authority_check,
         )
+
+    def ladder_retry(envelope, cut_by):
+        """#1981 S3: after a silence on the ladder, the attempt card; the next
+        try is sent at once. A try the game cut (its window, or the wall)
+        names the wait it had and the next one; a stream that ended part-way
+        keeps today's line for its class."""
+        nonlocal failure_announced
+        from utils.provider_errors import (
+            connection_class,
+            connection_retry_line,
+            ladder_retry_line,
+            player_exits_notice,
+        )
+
+        next_window = windows[min(silence_steps, len(windows) - 1)]
+        if optional_deadline is not None:
+            # The wait the next try can really have before the bound.
+            next_window = min(
+                next_window, max(1, math.ceil(optional_deadline - time.monotonic())),
+            )
+        _provider_debug(
+            "LIVE_PROVIDER_LADDER_RETRY task=%s silences=%d send=%d window=%d cut_by=%s operation=%s"
+            % (task_id, silence_steps, failure_count + 1, next_window, cut_by, operation_id)
+        )
+        notify_player_once("exits", player_exits_notice())
+        if cut_by is not None:
+            line = ladder_retry_line(
+                provider_name, cut_by, next_window, failure_count + 1, sends_cap,
+            )
+            notify_player_once("ladder:%d" % failure_count, line)
+            ladder_line["text"] = line
+            ladder_line["attempt"] = failure_count + 1
+            emit_status(line)
+        else:
+            failed_class = connection_class(envelope)
+            reason = connection_retry_line(
+                failed_class, request_provider,
+                (time.monotonic() - logical_started) // 60,
+            )
+            if reason is not None:
+                notify_player_once("class:%s" % failed_class, reason)
+            ladder_line["text"] = None
+        failure_announced = True
 
     if publish_wait:
         # Elapsed time from 0 s, without a new text line (headless unchanged).
@@ -3167,6 +3347,13 @@ def _call_live_provider(
             if request_provider in _TRY_WALL_PROVIDERS and not creator_check
             else None
         )
+        # #1981 S3: this try's window on the ladder (the next one after each
+        # silence; an error's resend keeps it).
+        window = windows[min(silence_steps, len(windows) - 1)] if windows is not None else None
+        cut_by = None
+        # #1981 S3 (owner, 2026-12-11): a try cut by the per-try wall ends the
+        # call: it is not a ladder step and is never sent again.
+        wall_cut = False
         # The request is written by its own thread on a pipe that communicate()
         # never sees. communicate(input=..., timeout=...) registers stdin for
         # writing only on the call that carries `input`; once the 250 ms poll
@@ -3225,9 +3412,12 @@ def _call_live_provider(
                 state = reader.snapshot()
                 now = time.monotonic()
                 if (
-                    state["endpoint"] in _ACK_ENDPOINTS
+                    # #1981 S3 (owner, 2026-12-11): off the ladder, today's
+                    # backstop exactly (an event before the acknowledgement
+                    # does not hold it off); on the ladder the window rules.
+                    window is None
+                    and state["endpoint"] in _ACK_ENDPOINTS
                     and state["current"] in _PRE_ACK_PHASES
-                    and state["last_activity"] is None
                     and now - started - state["phases"][state["current"]]
                     >= _ACK_BACKSTOP_SECONDS
                 ):
@@ -3239,18 +3429,63 @@ def _call_live_provider(
                         % (task_id, try_wall, state["current"], operation_id)
                     )
                     backstop_exhausted = True
+                    cut_by = try_wall
+                    wall_cut = True
+                    break
+                if window is not None and (
+                    state["last_activity"] is not None or "sent" in state["phases"]
+                ):
+                    # #1981 S3: the longest silence this try may have, from
+                    # the request's delivery to the first stream event (any
+                    # kind), then between events. Before delivery the window
+                    # does not run (a slow connection is not a silent
+                    # provider): the child's connect bound and the generation
+                    # backstop below bound that time, as before the ladder.
+                    quiet_since = state["last_activity"]
+                    if quiet_since is None:
+                        quiet_since = state["phases"]["sent"]
+                    if now - started - float(quiet_since) >= window:
+                        _provider_debug(
+                            "LIVE_PROVIDER_LADDER_SILENCE task=%s window=%d step=%d phase=%s operation=%s"
+                            % (task_id, window, silence_steps + 1, state["current"], operation_id)
+                        )
+                        backstop_exhausted = True
+                        cut_by = window
+                        break
+                if (
+                    optional_deadline is not None
+                    and now >= optional_deadline
+                    and not (
+                        # Spared while the player is told it is working: a
+                        # working or receiving try whose last progress is at
+                        # most 10 s old (the same test as that line).
+                        state["current"] in _WORKING_STATUS_PHASES
+                        and state["last_progress"] is not None
+                        and now - started - float(state["last_progress"])
+                        <= _WORKING_LINE_SECONDS
+                    )
+                ):
+                    _provider_debug(
+                        "LIVE_PROVIDER_OPTIONAL_TOTAL task=%s total=%.0f step=%d phase=%s operation=%s"
+                        % (task_id, _OPTIONAL_LADDER_TOTAL_SECONDS, silence_steps + 1,
+                           state["current"], operation_id)
+                    )
+                    backstop_exhausted = True
                     break
                 # Once the provider has acknowledged the request, the
                 # generation backstop measures INACTIVITY since the last
                 # stream event, never total time (D-PROVIDER-LIVENESS
-                # clarification; review finding 1). #1981 S3: an event of any
-                # kind (keepalive, in_progress) is a sign of life here; only
-                # the per-try wall above bounds a try that keeps sending them.
-                # Endpoints without an acknowledgment signal keep today's
-                # behaviour (bound from generation start), a documented
-                # limitation, not a healthy signal.
-                if state["last_activity"] is not None:
-                    idle_reference = started + float(state["last_activity"])
+                # clarification; review finding 1). #1981 S3: on the ladder an
+                # event of any kind (keepalive, in_progress) is a sign of
+                # life; only the per-try wall above bounds a try that keeps
+                # sending them. Off the ladder (owner, 2026-12-11: nothing may
+                # wait longer than it does today) the clock counts progress
+                # only, as before. Endpoints without an acknowledgment signal
+                # keep today's behaviour (bound from generation start), a
+                # documented limitation, not a healthy signal.
+                life = state["last_activity"] if window is not None else state["last_progress"]
+                if life is not None:
+                    idle_reference = started + float(life)
                 else:
                     idle_reference = started
                 silence_limit = (
@@ -3537,6 +3772,9 @@ def _call_live_provider(
             # billed bound too; on a chat endpoint (no acknowledgment event)
             # the provider may have been working, so it may also be billed.
             stalled = _is_stalled_failure(envelope)
+            # #1981 S3: a silence on the ladder (cut by its window or the
+            # wall, a stream with no ending, the child's own read timeout).
+            ladder_silence = windows is not None and _is_ladder_silence(envelope)
             # #2090: typed by the absence of a first chunk, never by text.
             last_silent = (
                 local_silent_task
@@ -3544,7 +3782,23 @@ def _call_live_provider(
                 and envelope.get("error_class") == "ProviderChildGenerationBackstop"
                 and phase_state.get("last_progress") is None
             )
-            if last_silent:
+            if ladder_silence:
+                silence_steps += 1
+                last_bucket["kind"] = "silence"
+                from utils.session_spend import record_possibly_billed
+
+                possibly_billed = _is_billed_failure(envelope) or (
+                    phase_state.get("endpoint") not in _ACK_ENDPOINTS
+                    # A request that was never delivered cannot be billed
+                    # (a try cut before "sent", by the optional bound).
+                    and _billing_phase(envelope) in _AFTER_SEND_STATUS_PHASES
+                )
+                if possibly_billed and not spend_recorded:  # already counted as an unused generation
+                    record_possibly_billed(turn_key=operation_id, build=spend_build, current_turn_only=background_capture)
+                exhausted = silence_steps >= len(windows) or (
+                    optional_deadline is not None and time.monotonic() >= optional_deadline
+                )
+            elif last_silent:
                 silent_reissues += 1
                 last_bucket["kind"] = "silent"
                 _provider_debug(
@@ -3574,11 +3828,20 @@ def _call_live_provider(
                 outage_class = _outage_class(envelope)
                 outage_tries += outage_class is not None
                 exhausted = free_reissues > _FREE_REISSUE_LIMIT
+            if sends_cap is not None and failure_count >= sends_cap:
+                # #1981 S3: the ladder's sends are spent (silences and
+                # errors together).
+                exhausted = True
+            if wall_cut:
+                # #1981 S3 (owner, 2026-12-11): the per-try wall ends the call
+                # on every route it covers; never 5 x 120 s.
+                exhausted = True
             if exhausted:
                 _provider_debug(
-                    "LIVE_PROVIDER_REISSUE_LIMIT task=%s billed=%d free=%d last=%s"
+                    "LIVE_PROVIDER_REISSUE_LIMIT task=%s billed=%d free=%d silences=%s sends=%d wall=%s last=%s"
                     % (task_id, billed_reissues, free_reissues,
-                       envelope.get("error_class"))
+                       silence_steps if windows is not None else "n/a", failure_count,
+                       wall_cut, envelope.get("error_class"))
                 )
                 limit = _limit_envelope("reissue_limit", task_id, frozen_kwargs)
                 limit["http_status"] = envelope.get("http_status")
@@ -3591,6 +3854,11 @@ def _call_live_provider(
                 if policy == "advisory" and not completion_required:
                     raise LiveProviderUnavailable(task_id, limit)
                 raise LiveProviderCompletedError(task_id, limit)
+            if ladder_silence:
+                # #1981 S3: sent again at once with the next window; the
+                # player sees the attempt.
+                ladder_retry(envelope, cut_by)
+                continue
         if (
             policy == "advisory"
             and completion_required
