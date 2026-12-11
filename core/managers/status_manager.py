@@ -114,7 +114,7 @@ class StatusManager:
 
     def update_status(self, message: str, is_processing: bool = True,
                       at_input_boundary: bool = False, owner_scope=None, wait=None,
-                      *, expected_sequence=None):
+                      *, expected_sequence=None, toolkit_wait=False):
         """Update the current status message
 
         Args:
@@ -137,10 +137,18 @@ class StatusManager:
             wait: Optional typed record of the model call that owns this
                 processing status (#1271); dropped when not processing.
             expected_sequence: Replace only this publication if it is still current.
+            toolkit_wait: A detached module build's wait line (#2015). It is
+                omitted while Load or Reset owns the game, and after one hands
+                this process over to a restart.
         """
         with self._lock:
             if expected_sequence is not None and self._published[3] != expected_sequence:
                 return False
+            if toolkit_wait:
+                from utils.capture.live_provider_call import build_status_withheld
+
+                if build_status_withheld():
+                    return False
             if owner_scope is not None and owner_scope.is_superseded():
                 return False
             if not is_processing:

@@ -461,17 +461,17 @@ def _route_p_reissue_delay(exc, reissue):
     return _delay_for_error({"retry_after": None}, reissue)
 
 
-def _route_p_wait(seconds):
-    """Wait before a reissue, ending at once on Load, Reset or a save stop."""
+def _route_p_wait(seconds, explicit_scope=None):
+    """Wait before a reissue, checking the caller's authority and save stops."""
     from utils.capture.live_provider_call import (
         _check_live_authority,
-        get_live_provider_scope,
+        get_module_build_wait_scope,
     )
 
     deadline = time.monotonic() + max(0.0, float(seconds))
     while True:
         raise_if_save_stopped()
-        _check_live_authority(get_live_provider_scope())
+        _check_live_authority(get_module_build_wait_scope(explicit_scope))
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
@@ -587,7 +587,7 @@ def _fire_primary_with_retry(primary_fn, messages, kwargs, task_id,
     try:
         return _fire_primary_attempts(
             primary_fn, messages, kwargs, task_id, max_attempts, base_delay,
-            provider, build_state, spend_scope=spend_scope,
+            provider, build_state, explicit_scope=spend_scope,
         )
     except BaseException as exc:
         if build_state is not None:
@@ -844,7 +844,7 @@ def _route_p_log_error_fields(exc, task_id):
 
 
 def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
-                           base_delay, provider, build_state, spend_scope=None):
+                           base_delay, provider, build_state, explicit_scope=None):
     """_fire_primary_with_retry's attempts (#1963), unchanged."""
     from core.ai import api_client
     from core.ai.api_client import ProviderCallError, ProviderEmptyResponse
@@ -890,6 +890,7 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
     # #2036: a scope the caller named (_detached_scope: the welcome, the
     # announcement, an NPC advisory scope) is that call's owner, not whatever
     # turn is open globally.
+    spend_scope = explicit_scope
     if spend_scope is None:
         spend_scope = live.get_live_provider_scope()
     spend_model = kwargs.get("model")
@@ -952,7 +953,7 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
                     second_quiet = True
                     from utils.provider_errors import SECOND_QUIET_RETRY_PAUSE_SECONDS
 
-                    _route_p_wait(SECOND_QUIET_RETRY_PAUSE_SECONDS)
+                    _route_p_wait(SECOND_QUIET_RETRY_PAUSE_SECONDS, explicit_scope)
                     if not _route_p_claim_build_generation():
                         raise
                     from utils.enhanced_logger import file_only
@@ -999,7 +1000,7 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
                     build_state, exc, provider, reissues + 1,
                     1 + live._BILLED_REISSUE_LIMIT,
                 )
-            _route_p_wait(delay)
+            _route_p_wait(delay, explicit_scope)
 
 
 def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
