@@ -94,12 +94,15 @@ class CombatLeaseBusy(CombatTransactionError):
 
     retryable = True
 
-    def __init__(self, *args):
-        super().__init__(*args)
-        # S8: every raise follows a bounded wait on a holder. Note it on this
-        # thread, so a caller whose handler caught it can keep its own wait
-        # for the same holder inside the same 5 s.
-        _BUSY_NOTE.at = time.monotonic()
+
+def _store_gave_up():
+    """S8: a combat store gave up on a holder past its bound. Note it on this
+    thread, so a caller whose handler caught the error can keep its own wait
+    for the same holder inside the same 5 s, and return the error to raise.
+    Only a store that gives up notes it: a wait that later got the lock (a
+    fenced completion step's 0.25 s slices) leaves no note (R9)."""
+    _BUSY_NOTE.at = time.monotonic()
+    return CombatLeaseBusy("Combat state is busy; retry the preserved action")
 
 
 def combat_busy_since(started):
@@ -176,6 +179,7 @@ def _combat_leases(
     character_paths,
     timeout_seconds,
     fence=None,
+    note_busy=True,
 ):
     if fence is not None:
         # #202: a completion step waits in fenced slices; see completion_lease.
@@ -189,6 +193,7 @@ def _combat_leases(
                     encounter_path,
                     character_paths,
                     _COMPLETION_LEASE_SLICE,
+                    note_busy=False,
                 ):
                     entered = True
                     yield
@@ -210,9 +215,11 @@ def _combat_leases(
         ):
             yield
     except TransactionBusyError as exc:
-        raise CombatLeaseBusy(
+        # A refused slice of a fenced step is not a store giving up (R9).
+        busy = _store_gave_up() if note_busy else CombatLeaseBusy(
             "Combat state is busy; retry the preserved action"
-        ) from exc
+        )
+        raise busy from exc
 
 
 def _json_fingerprint(value):
@@ -519,7 +526,7 @@ def completion_lease(encounter_path, timeout_seconds=None, fence=None):
             timeout_seconds=timeout_seconds,
         ) as acquired:
             if acquired is None:
-                raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+                raise _store_gave_up()
             encounter = _load_object(encounter_path, "encounter")
             ensure_combat_state(encounter)
             yield encounter
@@ -577,7 +584,7 @@ def _invocation_commit_authority(invocation_claim, deadline=None):
         deadline = _store_deadline(None)
     with _party_module_transition_lock(timeout_seconds=_time_left(deadline)) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         if not invocation_is_current(invocation_claim):
             raise CombatPreconditionChanged(
                 "The combat invocation was superseded before mutation"
@@ -937,7 +944,7 @@ def mark_encounter_awaiting_actor(
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         _require_active_typed_encounter(encounter, state)
@@ -961,7 +968,7 @@ def store_agentic_preroll_cache(
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         _require_active_typed_encounter(encounter, state)
@@ -1066,7 +1073,7 @@ def claim_turn(
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         pending = begin_turn(
@@ -1172,7 +1179,7 @@ def append_pending_player_input(
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         pending = state.get("pendingTurn")
@@ -1226,7 +1233,7 @@ def mark_pending_game_roll(
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         pending = state.get("pendingTurn")
@@ -1268,7 +1275,7 @@ def mark_rider_reask(encounter_path, turn_id, timeout_seconds=None, invocation_c
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         pending = ensure_combat_state(encounter).get("pendingTurn")
         if not isinstance(pending, dict) or pending.get("turnId") != turn_id:
@@ -1301,7 +1308,7 @@ def _player_attack_write_lock(encounter_path, timeout_seconds, invocation_claim,
             encounter_path, suffix=".combat.lock", timeout_seconds=_time_left(deadline),
         ) as acquired:
             if acquired is None:
-                raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+                raise _store_gave_up()
             yield
         return
     with _invocation_commit_authority(invocation_claim, deadline), _combat_leases(
@@ -1473,7 +1480,7 @@ def write_pending_stats(
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         pending = state.get("pendingTurn")
@@ -1711,7 +1718,7 @@ def stage_events(
 
     with _invocation_commit_authority(invocation_claim, deadline), lease() as acquired:
         if character_paths is None and acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         durable_encounter = None
         if target_ac_baselines is None:
             encounter = _load_object(encounter_path, "encounter")
@@ -1882,7 +1889,7 @@ def record_delivery_narration(
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         delivery = state.get("pendingDelivery")
@@ -1946,7 +1953,7 @@ def record_narration_attempt(
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         delivery = state.get("pendingDelivery")
@@ -1997,7 +2004,7 @@ def acknowledge_delivery(
         timeout_seconds=_time_left(deadline),
     ) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         encounter = _load_object(encounter_path, "encounter")
         state = ensure_combat_state(encounter)
         delivery_id = str(delivery_id)
