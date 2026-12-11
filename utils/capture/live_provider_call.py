@@ -335,6 +335,20 @@ class LiveTurnScope:
     # #2090: the provider-unavailable line of the last setup call, or None.
     outage_line: str = None
     travel_second_opinion_used: bool = False
+    # #1981: the cards already shown in this player turn. The exits card is
+    # shown once per turn, not once per call; each player combat input is a turn.
+    turn_notices: set = field(default_factory=set)
+    # #214: the line a caller-owned status sink shows on every provider tick of
+    # this scope in place of the provider's wait line (the welcome's), or None.
+    tick_line: str = None
+
+    def claim_turn_notice(self, key):
+        """#1981: test-and-set of a card shown once per player turn."""
+        with self.lock:
+            if key in self.turn_notices:
+                return False
+            self.turn_notices.add(key)
+            return True
 
     def claim_travel_second_opinion(self):
         """Claim the one optional second verdict for this logical turn."""
@@ -394,6 +408,12 @@ class LiveTurnScope:
             self.provider_generations = 0
             self.accepted = False
             self.past_ceiling_logged = False
+            if reason in ("combat_input", "down_boundary", "stalled_round", "startup_pause"):
+                # #1981: a player read inside a turn (a fight's action, down
+                # boundary line or stalled round's "go on"; the answer to
+                # setup's "Send any message to try again") is a new turn for
+                # the cards.
+                self.turn_notices.clear()
 
     def request_supersession(self, kind, operation_id=None, owner=False):
         with self.lock:
@@ -2166,15 +2186,20 @@ def phase_status_line(provider_name, attempt, state, elapsed, generation_elapsed
     """
     seconds = max(1, int(elapsed))
     shown = "%d min" % (seconds // 60) if seconds >= 120 else "%d s" % seconds
+    # #1981: a call with one try shows no count ("try 1 of 1" says nothing).
     count = (
-        "try %d of %d" % (attempt, max_attempts) if max_attempts else "try %d" % attempt
+        None if max_attempts == 1
+        else "try %d of %d" % (attempt, max_attempts) if max_attempts
+        else "try %d" % attempt
     )
     current = state.get("current") if state else None
     if current in _AFTER_SEND_STATUS_PHASES:
-        line = "%s has your turn; waiting for its reply (%s, %s)." % (
-            provider_name, shown, count,
+        line = "%s has your turn; waiting for its reply (%s)." % (
+            provider_name, shown if count is None else "%s, %s" % (shown, count),
         )
         line = line[:1].upper() + line[1:]
+    elif count is None:
+        line = "Waiting for %s, %s." % (provider_name, shown)
     else:
         line = "Waiting for %s, %s (%s)." % (provider_name, shown, count)
     return line + " Your turn is safe."
@@ -2635,6 +2660,13 @@ def _call_live_provider(
         # The request-local batch owns player-facing progress. Per-child transport
         # details remain developer-only so parallel workers cannot race narration.
         emit = lambda _message: None
+    tick_line = getattr(scope, "tick_line", None)
+    if tick_line and status_emit is not None:
+        # #214: the welcome channel keeps its own line on every tick; the
+        # provider's wait line (it "has your turn", a try count) is not shown
+        # where the player can already act. A clear ("") passes as it is.
+        owned_sink = emit
+        emit = lambda message: owned_sink(tick_line if message else message)
     operation_id = scope.operation_id if scope is not None else str(uuid4())
     spend_build = _spend_is_build(scope)
     frozen_messages = copy.deepcopy(messages)
@@ -2744,6 +2776,10 @@ def _call_live_provider(
     last_bucket = {"kind": None}
     logical_started = time.monotonic()
     notices_shown = set()
+    # #1981: a call that is never reissued after a failed try.
+    one_try = creator_check or single_attempt or (
+        policy == "advisory" and not completion_required
+    )
     # #221: the player was told a provider failure is being retried; the
     # attempt that answers says so once.
     failure_announced = False
@@ -2777,6 +2813,10 @@ def _call_live_provider(
         """#1981: the tries this call can reach. Between tries, the bucket
         the last failure was counted in; during a try, the one its phase
         would fall in (delivered: the billed bound, 3; before: the free, 7)."""
+        if one_try:
+            # #1981: no reissue is coming, so the bound is the tries so far
+            # (1, or more only after an authority observation retry).
+            return failure_count + 1
         if state is None:
             reader = current_reader["reader"]
             state = reader.snapshot() if reader is not None else None
@@ -2798,10 +2838,13 @@ def _call_live_provider(
         return failure_count + 1 + max(0, remaining)
 
     def notify_player_once(key, text):
-        """One system-channel card per class per turn (never the status line)."""
+        """One system-channel card per class per call, and the exits card once
+        per player turn (#1981) (never the status line)."""
         if not player_turn or completion_required or key in notices_shown:
             return
         notices_shown.add(key)
+        if key == "exits" and not scope.claim_turn_notice(key):
+            return
 
         def deliver(_message):
             from utils.player_notice import show_player_notice
