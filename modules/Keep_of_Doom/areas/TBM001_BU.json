@@ -187,11 +187,25 @@
         }
       ],
       "lootTable": [
-        "Ancient officer's medallion (grants safe passage past spectral soldiers)",
-        "Weatherproof satchel containing preserved maps of the region before corruption",
-        "Enchanted compass that points toward the nearest safe path rather than north",
-        "Antitoxin (a vial clutched in a long-dead traveler's hand; drink it as a Bonus Action for Advantage on saving throws to avoid or end the Poisoned condition for 1 hour)",
-        "Pilgrim's token showing the keep before its fall (worth 25 gp to collectors)"
+        "Antitoxin (a vial clutched in a long-dead traveler's hand; drink it as a Bonus Action for Advantage on saving throws to avoid or end the Poisoned condition for 1 hour)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "ancient_officers_medallion",
+          "quantity": 1
+        },
+        {
+          "itemKey": "preserved_region_maps",
+          "quantity": 1
+        },
+        {
+          "itemKey": "safe_path_compass",
+          "quantity": 1
+        },
+        {
+          "itemKey": "pilgrims_token",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The maps in the satchel show a settlement where the Black Banner Encampment now stands, suggesting the cultists deliberately chose a site of former power.",
@@ -283,11 +297,28 @@
         }
       ],
       "lootTable": [
-        "Boots of water walking (3 charges, regain 1d3 at dawn)",
-        "Staff of holding (allows testing ground stability at a distance)",
-        "Preserved journal describing safe paths through the mire (now partly outdated)",
-        "Vial of swamp luminescence (creates light that reveals hidden dangers for 1 hour)",
-        "Amber amulet that dampens the echoing voices (advantage on concentration saves)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "boots_of_water_walking",
+          "quantity": 1
+        },
+        {
+          "itemKey": "staff_of_holding",
+          "quantity": 1
+        },
+        {
+          "itemKey": "mire_paths_journal",
+          "quantity": 1
+        },
+        {
+          "itemKey": "swamp_luminescence_vial",
+          "quantity": 1
+        },
+        {
+          "itemKey": "amber_echo_amulet",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The echoes occasionally repeat fragments of Sir Garran's original plan to contain the shadow relic in the barrow, suggesting it held some special property.",
@@ -390,11 +421,29 @@
         }
       ],
       "lootTable": [
-        "Spyglass of true seeing (reveals illusions within its field of view, 3 charges)",
-        "Tower commander's journal documenting the spread of the shadow influence",
-        "Map case containing detailed charts of the standing stones' astronomical alignments",
-        "Enchanted raven figurine that can be animated once to deliver a message anywhere",
-        "Chest containing 4d10 gp, 2d6 gemstones, and a writ of ownership for the tower"
+        "Chest containing 4d10 gp and 2d6 gemstones"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "spyglass_of_true_seeing",
+          "quantity": 1
+        },
+        {
+          "itemKey": "tower_commanders_journal",
+          "quantity": 1
+        },
+        {
+          "itemKey": "standing_stones_charts",
+          "quantity": 1
+        },
+        {
+          "itemKey": "enchanted_raven_figurine",
+          "quantity": 1
+        },
+        {
+          "itemKey": "watchtower_writ",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Watcher Morven explains he was once Sir Garran's court astronomer and has spent decades studying the shadow relic's connection to celestial events.",
@@ -536,11 +585,25 @@
         }
       ],
       "lootTable": [
-        "Black Banner research journal detailing shadow magic experiments",
-        "Medallion of shadow resistance (advantage on saves against necrotic damage)",
-        "Map showing locations of other Black Banner operations in the region",
-        "Vial of distilled shadow essence (drink it as a Bonus Action to gain Darkvision out to 60 feet and Advantage on Dexterity (Stealth) checks made in dim light or darkness, both for 1 hour)",
         "Key to the captives' cages (attached to the guard captain's belt)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "black_banner_research_journal",
+          "quantity": 1
+        },
+        {
+          "itemKey": "medallion_of_shadow_resistance",
+          "quantity": 1
+        },
+        {
+          "itemKey": "black_banner_operations_map",
+          "quantity": 1
+        },
+        {
+          "itemKey": "distilled_shadow_essence",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The research journal reveals the Black Banner has been studying Sir Garran and the shadow relic for decades, and believes the upcoming lunar alignment will allow them to extract the relic's power without its corrupting influence.",
@@ -643,11 +706,28 @@
         }
       ],
       "lootTable": [
-        "Ritual dagger made from stone matching the monoliths (advantage on rituals performed within the circle)",
-        "Ancient manual describing proper ceremonial use of the standing stones",
-        "Vial of liquid starlight (temporarily counteracts shadow corruption)",
-        "Set of runestones used for divination regarding shadow magic",
-        "Stone amulet that pulses when near sources of strong magical energy"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "monolith_stone_dagger",
+          "quantity": 1
+        },
+        {
+          "itemKey": "standing_stones_manual",
+          "quantity": 1
+        },
+        {
+          "itemKey": "liquid_starlight_vial",
+          "quantity": 1
+        },
+        {
+          "itemKey": "divination_runestones",
+          "quantity": 1
+        },
+        {
+          "itemKey": "pulsing_stone_amulet",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The ritual manual reveals the standing stones were created specifically to counter the type of shadow magic contained in the relic, potentially offering a method to cleanse or destroy it completely.",
@@ -725,11 +805,28 @@
         }
       ],
       "lootTable": [
-        "Ancient binding staff (can temporarily immobilize shadow creatures)",
-        "Scroll describing the original containment ritual used on the Entity",
-        "Vial of purified earth from the innermost chamber (negates shadow corruption in a small area)",
-        "Amulet of the Barrow Guardians (grants their non-interference if worn)",
-        "Ritual components specifically designed for shadow containment"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "ancient_binding_staff",
+          "quantity": 1
+        },
+        {
+          "itemKey": "containment_ritual_scroll",
+          "quantity": 1
+        },
+        {
+          "itemKey": "purified_earth_vial",
+          "quantity": 1
+        },
+        {
+          "itemKey": "amulet_of_the_barrow_guardians",
+          "quantity": 1
+        },
+        {
+          "itemKey": "shadow_containment_components",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The containment ritual scroll reveals the barrow was designed to imprison an ancient entity of pure shadow that predates even the keep\u2014the very entity that the shadow relic accidentally drew power from.",

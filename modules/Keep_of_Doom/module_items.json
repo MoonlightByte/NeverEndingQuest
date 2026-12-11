@@ -632,6 +632,258 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "ancient_officers_medallion",
+      "name": "Ancient officer's medallion",
+      "description": "An ancient officer's medallion that grants safe passage past spectral soldiers.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "preserved_region_maps",
+      "name": "Weatherproof satchel of maps",
+      "description": "A weatherproof satchel containing preserved maps of the region before the corruption.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "safe_path_compass",
+      "name": "Enchanted compass",
+      "description": "An enchanted compass that points toward the nearest safe path rather than north.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "pilgrims_token",
+      "name": "Pilgrim's token",
+      "description": "A pilgrim's token showing the keep before its fall, worth 25 gp to collectors.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "boots_of_water_walking",
+      "name": "Boots of water walking",
+      "description": "Boots of water walking with 3 charges; they regain 1d3 at dawn.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "staff_of_holding",
+      "name": "Staff of holding",
+      "description": "A staff for testing ground stability at a distance.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "mire_paths_journal",
+      "name": "Preserved journal",
+      "description": "A preserved journal describing safe paths through the mire, now partly outdated.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "swamp_luminescence_vial",
+      "name": "Vial of swamp luminescence",
+      "description": "Creates light that reveals hidden dangers for 1 hour.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "amber_echo_amulet",
+      "name": "Amber amulet",
+      "description": "An amber amulet that dampens the echoing voices (advantage on concentration saves).",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "spyglass_of_true_seeing",
+      "name": "Spyglass of true seeing",
+      "description": "Reveals illusions within its field of view. It has 3 charges.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "tower_commanders_journal",
+      "name": "Tower commander's journal",
+      "description": "A tower commander's journal documenting the spread of the shadow influence.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "standing_stones_charts",
+      "name": "Map case of star charts",
+      "description": "A map case containing detailed charts of the standing stones' astronomical alignments.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "enchanted_raven_figurine",
+      "name": "Enchanted raven figurine",
+      "description": "A raven figurine that can be animated once to deliver a message anywhere.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "watchtower_writ",
+      "name": "Writ of ownership for the tower",
+      "description": "A writ of ownership for the abandoned watchtower.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "black_banner_research_journal",
+      "name": "Black Banner research journal",
+      "description": "A Black Banner research journal detailing shadow magic experiments.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "medallion_of_shadow_resistance",
+      "name": "Medallion of shadow resistance",
+      "description": "Grants advantage on saves against necrotic damage.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "black_banner_operations_map",
+      "name": "Map of Black Banner operations",
+      "description": "A map showing the locations of other Black Banner operations in the region.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "distilled_shadow_essence",
+      "name": "Vial of distilled shadow essence",
+      "description": "Drink it as a Bonus Action to gain Darkvision out to 60 feet and Advantage on Dexterity (Stealth) checks made in dim light or darkness, both for 1 hour.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "monolith_stone_dagger",
+      "name": "Stone ritual dagger",
+      "description": "A ritual dagger made from stone matching the monoliths (advantage on rituals performed within the circle).",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "standing_stones_manual",
+      "name": "Ancient manual",
+      "description": "An ancient manual describing proper ceremonial use of the standing stones.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "liquid_starlight_vial",
+      "name": "Vial of liquid starlight",
+      "description": "Temporarily counteracts shadow corruption.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "divination_runestones",
+      "name": "Set of runestones",
+      "description": "A set of runestones used for divination regarding shadow magic.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "pulsing_stone_amulet",
+      "name": "Stone amulet",
+      "description": "A stone amulet that pulses when near sources of strong magical energy.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "ancient_binding_staff",
+      "name": "Ancient binding staff",
+      "description": "Can temporarily immobilize shadow creatures.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "containment_ritual_scroll",
+      "name": "Scroll of the containment ritual",
+      "description": "A scroll describing the original containment ritual used on the Entity.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "purified_earth_vial",
+      "name": "Vial of purified earth",
+      "description": "Earth from the barrow's innermost chamber; it negates shadow corruption in a small area.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "amulet_of_the_barrow_guardians",
+      "name": "Amulet of the Barrow Guardians",
+      "description": "Grants the Barrow Guardians' non-interference if worn.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "shadow_containment_components",
+      "name": "Shadow containment components",
+      "description": "Ritual components specifically designed for shadow containment.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
     }
   ]
 }
