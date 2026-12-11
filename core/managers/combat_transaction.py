@@ -1106,15 +1106,20 @@ def append_pending_player_input(
     timeout_seconds=5.0,
     spoken=None,
     rider_answers=None,
+    invocation_claim=None,
+    expected_ask=None,
 ):
     """Durably add one clarification/roll to an unresolved player turn.
     #1666: a split rider answer stores the main faces as ``player_input``, the
     player's whole line as ``spoken`` and the rider's dice as ``rider_answers``;
-    T096 reads only ``playerInput``."""
+    T096 reads only ``playerInput``. #2399: ``expected_ask`` (ask_occurrence of
+    the turn the line was read against) writes nothing once the live chain has
+    moved; ``invocation_claim`` fences the write against Load/Reset. True when
+    the line is stored."""
     rendered = _player_text(player_input)
     if not rendered:
-        return
-    with path_transaction_lock(
+        return False
+    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
         timeout_seconds=timeout_seconds,
@@ -1128,6 +1133,8 @@ def append_pending_player_input(
             raise CombatTransactionError("The pending player turn changed")
         if pending.get("stage") != "intent_pending":
             raise CombatTransactionError("The pending player turn is already staged")
+        if expected_ask is not None and ask_occurrence(pending) != expected_ask:
+            return False
         exchanges = pending.get("playerExchanges")
         if not isinstance(exchanges, list):
             exchanges = []
@@ -1139,6 +1146,7 @@ def append_pending_player_input(
             exchanges.append(_answer_exchange(rendered, spoken, rider_answers))
         pending["playerExchanges"] = exchanges
         _write_object(encounter_path, encounter, "pending player clarification")
+        return True
 
 
 def mark_pending_game_roll(
@@ -1149,6 +1157,8 @@ def mark_pending_game_roll(
     timeout_seconds=None,
     spoken=None,
     rider_answers=None,
+    invocation_claim=None,
+    expected_ask=None,
 ):
     """#1118: the writer of the game's roll for an open typed roll
     request: ``rolledBy`` "game" and the faces per die term, beside the
@@ -1157,9 +1167,12 @@ def mark_pending_game_roll(
     "appended" when the last exchange is the DM's request (the line answers
     it), "marked" when the last exchange is this line with no roll yet (the
     line was appended by append_pending_player_input), or None (a resumed
-    turn re-reading its own line: nothing is written)."""
+    turn re-reading its own line: nothing is written). #2399: with
+    ``expected_ask`` (ask_occurrence of the turn the dice were drawn for; for
+    "marked", with the line after the ask) it is also None once the live chain
+    has moved; ``invocation_claim`` fences the write against Load/Reset."""
     rendered = _player_text(player_input)
-    with path_transaction_lock(
+    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
         timeout_seconds=timeout_seconds,
@@ -1176,6 +1189,10 @@ def mark_pending_game_roll(
         exchanges = pending.get("playerExchanges")
         exchanges = [item for item in exchanges if isinstance(item, dict)] if isinstance(exchanges, list) else []
         last = exchanges[-1] if exchanges and exchanges[-1].get("withdrawn") is not True else None
+        if expected_ask is not None and ask_occurrence(
+            pending, answered=not (last is not None and last.get("dmRequest"))
+        ) != expected_ask:
+            return None
         if last is not None and last.get("dmRequest"):
             exchanges.append(dict(_answer_exchange(rendered, spoken, rider_answers),
                                   rolledBy="game", rolledFaces=deepcopy(faces)))
@@ -1191,10 +1208,12 @@ def mark_pending_game_roll(
         return branch
 
 
-def mark_rider_reask(encounter_path, turn_id, timeout_seconds=None):
+def mark_rider_reask(encounter_path, turn_id, timeout_seconds=None, invocation_claim=None, expected_ask=None):
     """#1666: an answer to the open rider ask could not be read and the player
-    was asked again; the next unread answer is not asked again."""
-    with path_transaction_lock(
+    was asked again; the next unread answer is not asked again. #2399: True
+    when marked; with ``expected_ask`` nothing is written once the live chain
+    has moved, and ``invocation_claim`` fences the write against Load/Reset."""
+    with _invocation_commit_authority(invocation_claim), path_transaction_lock(
         encounter_path,
         suffix=".combat.lock",
         timeout_seconds=timeout_seconds,
@@ -1205,10 +1224,14 @@ def mark_rider_reask(encounter_path, turn_id, timeout_seconds=None):
         pending = ensure_combat_state(encounter).get("pendingTurn")
         if not isinstance(pending, dict) or pending.get("turnId") != turn_id:
             raise CombatTransactionError("The pending player turn changed")
+        if expected_ask is not None and ask_occurrence(pending) != expected_ask:
+            return False
         exchanges = live_exchanges(pending)
         if exchanges and exchanges[-1].get("dmRequest"):
             exchanges[-1]["riderReasked"] = True
             _write_object(encounter_path, encounter, "rider re-ask")
+            return True
+        return False
 
 
 def _check_pending_attack_snapshot(pending, expected):
@@ -1276,6 +1299,18 @@ _ASK_FIELDS = ("dmRequest", "requestedDie", "requestedPhase", "requestedRoll", "
 def _clear_ask_fields(exchange):
     for key in _ASK_FIELDS:
         exchange.pop(key, None)
+
+
+def ask_occurrence(pending, answered=False):
+    """#2399: the open ask a line or a game roll is meant for, as its writer
+    checks it under the lock: the live chain's length and the ask's own keys,
+    the last exchange's (or, ``answered``, the one before the player's line).
+    riderReasked is left out: it marks a re-ask of the same request."""
+    live = live_exchanges(pending)
+    position = len(live) - (2 if answered else 1)
+    ask = live[position] if position >= 0 else {}
+    return {"count": len(live),
+            "ask": {key: deepcopy(ask[key]) for key in _ASK_FIELDS if key in ask and key != "riderReasked"}}
 
 
 def record_pending_player_request(
