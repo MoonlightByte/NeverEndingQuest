@@ -1334,6 +1334,192 @@
           ]
         }
       ]
+    },
+    "The_Thornwood_Watch": {
+      "namespace": "thornwood_watch",
+      "places": [
+        {
+          "areaId": "TW001",
+          "locationId": "TW01",
+          "rows": [
+            {
+              "replaces": "Broken bandit weapon with distinctive markings",
+              "lootItems": [
+                {
+                  "itemKey": "broken_bandit_weapon",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW02",
+          "rows": [
+            {
+              "replaces": "Bandit signal horn (the call Gorvek answers)",
+              "lootItems": [
+                {
+                  "itemKey": "signal_horn",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW03",
+          "rows": [
+            {
+              "replaces": "Torn map showing bandit patrol routes",
+              "lootItems": [
+                {
+                  "itemKey": "torn_patrol_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Abandoned prisoner belongings with clues to other captives",
+              "lootItems": [
+                {
+                  "itemKey": "prisoner_belongings",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Half-burned bandit journal with ritual notes",
+              "lootItems": [
+                {
+                  "itemKey": "half_burned_bandit_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map fragment showing Bandit Trail and Grove connection",
+              "lootItems": [
+                {
+                  "itemKey": "trail_map_fragment",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW04",
+          "rows": [
+            {
+              "replaces": "Ancient tome describing the corruption from the north",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_corruption_tome",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Maelo's Iron Charm (given once the spring runs clean)",
+              "lootItems": [
+                {
+                  "itemKey": "iron_charm",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Flask of purified spring water (Maelo fills it once the spring runs clean)",
+              "lootItems": [
+                {
+                  "itemKey": "purified_water",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW05",
+          "rows": [
+            {
+              "replaces": "Chest containing stolen merchant goods worth 150 gold pieces",
+              "lootItems": [
+                {
+                  "itemKey": "chest_of_stolen_goods",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Mysterious supplies marked with corruption symbols",
+              "lootItems": [
+                {
+                  "itemKey": "corruption_marked_supplies",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map showing planned attacks on trade routes",
+              "lootItems": [
+                {
+                  "itemKey": "planned_attacks_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Strongbox key (on Gorvek's belt; taken when he is beaten or captured)",
+              "lootItems": [
+                {
+                  "itemKey": "strongbox_key",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Stronghold Gate Key (carried by the sentry at the gate)",
+              "lootItems": [
+                {
+                  "itemKey": "gate_key",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW06",
+          "rows": [
+            {
+              "replaces": "Partial map of bandit patrols (Gareth's intelligence)",
+              "lootItems": [
+                {
+                  "itemKey": "gareths_patrol_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Fallen ranger's gear under the debris: a weathered longbow, a quiver of 12 arrows, and a northern patrol badge (the outpost will want it back)",
+              "lootItems": [
+                {
+                  "itemKey": "patrol_badge",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Fallen ranger's gear under the debris: a weathered longbow and a quiver of 12 arrows"
+            }
+          ]
+        }
+      ]
     }
   }
 }

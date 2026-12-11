@@ -83,6 +83,96 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "broken_bandit_weapon",
+      "name": "Broken bandit weapon",
+      "description": "A broken bandit weapon with distinctive markings.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "torn_patrol_map",
+      "name": "Torn map of bandit patrol routes",
+      "description": "A torn map showing bandit patrol routes.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "prisoner_belongings",
+      "name": "Abandoned prisoner belongings",
+      "description": "Belongings abandoned by prisoners, with clues to other captives.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "half_burned_bandit_journal",
+      "name": "Half-burned bandit journal",
+      "description": "A half-burned bandit journal with ritual notes.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "trail_map_fragment",
+      "name": "Trail map fragment",
+      "description": "A map fragment showing the Bandit Trail and its connection to the Grove.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ancient_corruption_tome",
+      "name": "Ancient tome",
+      "description": "An ancient tome describing the corruption from the north.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "chest_of_stolen_goods",
+      "name": "Chest of stolen merchant goods",
+      "description": "A chest containing stolen merchant goods worth 150 gold pieces.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "corruption_marked_supplies",
+      "name": "Supplies marked with corruption symbols",
+      "description": "Mysterious supplies marked with corruption symbols.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "planned_attacks_map",
+      "name": "Map of planned attacks",
+      "description": "A map showing planned attacks on trade routes.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "gareths_patrol_map",
+      "name": "Partial map of bandit patrols",
+      "description": "A partial map of bandit patrols: Gareth's intelligence.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
     }
   ]
 }

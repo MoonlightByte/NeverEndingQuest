@@ -138,8 +138,13 @@
       "monsters": [],
       "lootTable": [
         "Scattered merchant goods from the attacked caravan",
-        "Broken bandit weapon with distinctive markings",
         "Trail rations and medical supplies from overturned wagon"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "broken_bandit_weapon",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Tracks at the site show bandits taking captives to their camp at the Bandit Stronghold",
@@ -229,7 +234,6 @@
         }
       ],
       "lootTable": [
-        "Bandit signal horn (the call Gorvek answers)",
         "Ambushers' purse with 12 gold pieces"
       ],
       "lootItems": [
@@ -354,12 +358,26 @@
       ],
       "lootTable": [
         "Merchant's concealed coin purse",
-        "Torn map showing bandit patrol routes",
-        "Abandoned prisoner belongings with clues to other captives",
-        "Half-burned bandit journal with ritual notes",
         "Alchemist's Fire (a flask left in the abandoned camp; thrown at a creature within 20 feet, which must succeed on a Dexterity saving throw (DC 8 plus the thrower's Dexterity modifier and Proficiency Bonus) or take 1d4 Fire damage and start burning)",
-        "Map fragment showing Bandit Trail and Grove connection",
         "8-12 gold pieces from bandit's hidden pouch"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "torn_patrol_map",
+          "quantity": 1
+        },
+        {
+          "itemKey": "prisoner_belongings",
+          "quantity": 1
+        },
+        {
+          "itemKey": "half_burned_bandit_journal",
+          "quantity": 1
+        },
+        {
+          "itemKey": "trail_map_fragment",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Evidence suggests captives were recently moved to other locations",
@@ -462,10 +480,7 @@
       ],
       "lootTable": [
         "Potion of Healing (an herbal brew from the hermit Maelo; restores 2d4 + 2 hit points)",
-        "Ward stones that protect against supernatural influence",
-        "Ancient tome describing the corruption from the north",
-        "Maelo's Iron Charm (given once the spring runs clean)",
-        "Flask of purified spring water (Maelo fills it once the spring runs clean)"
+        "Ward stones that protect against supernatural influence"
       ],
       "lootItems": [
         {
@@ -474,6 +489,10 @@
         },
         {
           "itemKey": "purified_water",
+          "quantity": 1
+        },
+        {
+          "itemKey": "ancient_corruption_tome",
           "quantity": 1
         }
       ],
@@ -592,12 +611,7 @@
         }
       ],
       "lootTable": [
-        "Chest containing stolen merchant goods worth 150 gold pieces",
-        "Cache of weapons and armor taken from defeated travelers",
-        "Mysterious supplies marked with corruption symbols",
-        "Map showing planned attacks on trade routes",
-        "Strongbox key (on Gorvek's belt; taken when he is beaten or captured)",
-        "Stronghold Gate Key (carried by the sentry at the gate)"
+        "Cache of weapons and armor taken from defeated travelers"
       ],
       "lootItems": [
         {
@@ -606,6 +620,18 @@
         },
         {
           "itemKey": "gate_key",
+          "quantity": 1
+        },
+        {
+          "itemKey": "chest_of_stolen_goods",
+          "quantity": 1
+        },
+        {
+          "itemKey": "corruption_marked_supplies",
+          "quantity": 1
+        },
+        {
+          "itemKey": "planned_attacks_map",
           "quantity": 1
         }
       ],
@@ -749,15 +775,18 @@
         }
       ],
       "lootTable": [
-        "Partial map of bandit patrols (Gareth's intelligence)",
         "Pouch with 20 gold pieces (Kael's emergency funds, which he offers the party as thanks)",
         "Healer's kit dropped by fleeing bandits",
         "Evidence of Malarok's corruption affecting local wildlife",
-        "Fallen ranger's gear under the debris: a weathered longbow, a quiver of 12 arrows, and a northern patrol badge (the outpost will want it back)"
+        "Fallen ranger's gear under the debris: a weathered longbow and a quiver of 12 arrows"
       ],
       "lootItems": [
         {
           "itemKey": "patrol_badge",
+          "quantity": 1
+        },
+        {
+          "itemKey": "gareths_patrol_map",
           "quantity": 1
         }
       ],
