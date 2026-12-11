@@ -858,9 +858,15 @@ _RETRY_LINES_LOCAL = {
     "no_connection": "Connection problem: the game can't reach your local model server. Check that it's running. Trying again.",
     "no_answer": "Connection problem: your local model server hasn't replied for %(N)d minutes. Trying again.",
 }
+# #1981 S3 (owner, 2026-12-11; plan-fail-fast.md 12.4): the notice a call
+# ends on when the provider stopped responding. "Not a problem on your end"
+# is said only where it is true: a call that never reached the provider says
+# "couldn't reach" and points at the player's own connection (the owner's
+# line, 2026-12-11), and a Local/Custom server is one the player set up, so it
+# has its own words.
 _GIVE_UP_LINES = {
-    "no_connection": "Connection problem: the game couldn't reach %(P)s. Check that you're online.",
-    "no_answer": "Connection problem: %(P)s didn't reply in time.",
+    "no_connection": "Couldn't reach %(P)s. Check your internet connection, then try again.",
+    "no_answer": "%(P)s isn't responding right now. This isn't a problem on your end. Please wait and try again in a bit.",
     "service_error": "Connection problem: %(P)s is having trouble right now. This is not a problem with your game. Wait a few minutes.",
     "rate_limited": "Connection problem: %(P)s is still asking the game to slow down. Wait a minute. If this happens often, your %(P)s account may have a low usage limit.",
     "out_of_quota": "Account problem: your %(P)s account has run out of credit or reached its spending limit. Add credit on the %(P)s website.",
@@ -868,7 +874,7 @@ _GIVE_UP_LINES = {
 }
 _GIVE_UP_LINES_LOCAL = {
     "no_connection": "Connection problem: the game couldn't reach your local model server. Start it, or check its address in Settings > Local/Custom.",
-    "no_answer": "Connection problem: your local model server didn't reply in time. Check that it's still running and not busy with something else.",
+    "no_answer": "Your local model server isn't responding right now. Check that it's still running and not busy with something else, then try again.",
     "rate_limited": "Connection problem: your local model server is still asking the game to slow down. Wait a minute.",
     "bad_key": "Account problem: your local or custom model server didn't accept its API key. Check the key in Settings > Local/Custom.",
     "out_of_quota": "Account problem: your custom model server says its account has run out of credit or reached its spending limit. Check that account with whoever runs the server.",
@@ -888,7 +894,7 @@ _RETRY_LINES_HOSTED = {
 }
 _GIVE_UP_LINES_HOSTED = {
     "no_connection": "Connection problem: the game server couldn't reach its AI service. This is on the host's side, not yours. Wait a few minutes.",
-    "no_answer": "Connection problem: the game server's AI service didn't reply in time. This is on the host's side, not yours. Wait a few minutes.",
+    "no_answer": "The game's AI service isn't responding right now. This isn't a problem on your end. Please wait and try again in a bit.",
     "service_error": "Connection problem: the game server's AI service is having trouble right now. This is on the host's side, not yours. Wait a few minutes.",
     "rate_limited": "Connection problem: the game server's AI service is still too busy. Wait a few minutes. If this keeps happening, let the host know.",
 }
@@ -950,7 +956,14 @@ def _envelope_class(envelope):
     if isinstance(status, int):
         return None
     if error_class in _BACKSTOP_CLASSES:
-        return "no_answer"
+        # #1981 S3 (c) review F1: the generation backstop and the per-try
+        # wall fire in any phase, so the phase reached decides, as for a
+        # timeout: a request that never got out did not reach the provider
+        # ("couldn't reach", never "not a problem on your end"), and a child
+        # that never spoke to the network is not a connection class.
+        if reached in _CHILD_INTERNAL_PHASES:
+            return None
+        return "no_answer" if reached in _AFTER_SEND_PHASES else "no_connection"
     if error_class in _CHILD_START_CLASSES and reached in _CHILD_INTERNAL_PHASES:
         return None
     disposition = envelope.get("disposition")
@@ -1068,7 +1081,8 @@ def connection_give_up_line(cls, provider):
     if _is_local(provider) and cls in _GIVE_UP_LINES_LOCAL:
         return _GIVE_UP_LINES_LOCAL[cls]
     template = _GIVE_UP_LINES.get(cls)
-    return template % {"P": provider_display_name(provider)} if template else None
+    # The notice opens with the name ("the AI provider" for an unknown id).
+    return _sentence(template % {"P": provider_display_name(provider)}) if template else None
 
 
 def outage_line(cls, provider):
@@ -1080,7 +1094,11 @@ def outage_line(cls, provider):
         return _sentence("%s is unavailable because of a problem on its side. "
                          "This is not your fault." % status_provider_name(provider))
     if cls == "no_connection":
-        return connection_give_up_line(cls, provider).replace(" Wait a few minutes.", "")
+        # The setup line goes on "The game will retry in N seconds.", so the
+        # give-up line's own "then try again" would contradict it (#1981 S3
+        # (c) review N1); the give-up line itself keeps the owner's words.
+        return (connection_give_up_line(cls, provider).replace(" Wait a few minutes.", "")
+                .replace(", then try again.", "."))
     if cls == "no_answer":
         return _sentence("%s isn't responding. This is not the game's fault or yours."
                          % status_provider_name(provider))
@@ -1094,6 +1112,12 @@ def connection_notice(cls, provider, moment):
     if cls in ("bad_key", "out_of_quota") and moment in _ACCOUNT_CLASS_TAILS:
         tail = _ACCOUNT_CLASS_TAILS[moment]
     line = connection_give_up_line(cls, provider) if tail else None
+    if line and moment == "turn" and cls in ("no_answer", "no_connection"):
+        # #1981 S3 (owner, 2026-12-11; plan-fail-fast.md 12.10 answer 6): at
+        # a turn the notice stands alone, without "Nothing in your game
+        # changed"; the turn loop gives the player's words back (#1960).
+        # Both lines already end by asking the player to try again.
+        return line
     return "%s %s" % (line, tail) if line else None
 
 

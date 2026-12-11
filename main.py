@@ -4486,6 +4486,22 @@ def _dm_fail_forward_line(category=None):
     return random.choice(lines) if lines else _DM_FAIL_FORWARD_FALLBACK
 
 
+def _lost_words_offer_due(status, words, last_offered):
+    """#1960 (OWNER D-1960-1): whether the words of a given-up turn come back.
+
+    A provider give-up (the connection notice) gives them back every time, so
+    the player never retypes them (#1981 S3 (c) review N2, 2026-12-11): every
+    resend is the player's own action (Send, or Enter on a terminal), so
+    nothing resends by itself. A review that gave up (review_exhausted) offers
+    the same words only once with no accepted turn between: a blind resend of
+    words the review could not carry costs at most one more paid turn."""
+    if status not in ("review_exhausted", "provider_error"):
+        return False
+    if not (isinstance(words, str) and words.strip()):
+        return False
+    return status == "provider_error" or words != last_offered
+
+
 def _offer_lost_words(text):
     """#1960 (OWNER D-1960-1): give back the words of a player turn the game
     could not carry out, exactly as the game received them, by #882's route.
@@ -12114,9 +12130,10 @@ def _main_game_loop(startup_authority, turn_authority):
                 elif failure_line:
                     display_dm_narration(failure_line)
 
-    # #1960: the words offered at the last give-up (the repeat guard: the same
-    # words are not offered twice with no accepted turn between), and a
-    # terminal's held offer, which an empty Enter at the next read sends.
+    # #1960: the words offered at the last give-up (the repeat guard: after a
+    # review that gave up, the same words are not offered twice with no
+    # accepted turn between; see _lost_words_offer_due), and a terminal's held
+    # offer, which an empty Enter at the next read sends.
     last_offered_words = None
     held_offer = None
 
@@ -13247,14 +13264,13 @@ def _main_game_loop(startup_authority, turn_authority):
                 # #1960 (OWNER D-1960-1): nothing changed, so the player's own
                 # words come back exactly as typed. Not for a check continuation
                 # or a line that settled a waiting roll (it answered the roll),
-                # not for travel records unavailable, and not the same words
-                # twice with no accepted turn between.
+                # not for travel records unavailable; after a review that gave
+                # up, not the same words twice with no accepted turn between
+                # (a provider give-up gives them back every time).
                 lost_words = turn_message.get(hm.PLAYER_INPUT_FIELD)
                 if (
-                    review_failure_status in ("review_exhausted", "provider_error")
-                    and isinstance(lost_words, str) and lost_words.strip()
+                    _lost_words_offer_due(review_failure_status, lost_words, last_offered_words)
                     and not roll_settle.get("settled")
-                    and lost_words != last_offered_words
                 ):
                     last_offered_words = lost_words
                     held_offer = lost_words if _offer_lost_words(lost_words) else None
