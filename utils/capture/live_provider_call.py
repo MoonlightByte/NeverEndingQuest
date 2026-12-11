@@ -121,6 +121,13 @@ _REMOTE_SILENCE_SECONDS = 90.0
 # 120 s, the owner's direction (2026-11-13), until a capture sizes it.
 _REMOTE_REASONING_SILENCE_SECONDS = 120.0
 _LONG_REASONING_EFFORTS = frozenset({"medium", "high", "xhigh"})
+# #1981 S3: any stream event is a sign of life for the silence clock, so a
+# try that keeps sending events (keepalive, in_progress) but never finishes
+# is never silent; this per-try wall ends it, and the ending counts as a
+# silence step. Remote streamed providers only (the owner's number,
+# 2026-12-11); Gemini's deadline is already total time, Local is S7's.
+_TRY_WALL_SECONDS = 120.0
+_TRY_WALL_PROVIDERS = frozenset({"openai", "legacy"})
 _GEMINI_TOTAL_SECONDS = 180.0
 _LOCAL_MAX_SECONDS = 600.0
 _LOCAL_MIN_SECONDS = 120.0
@@ -251,6 +258,9 @@ _ACK_ENDPOINTS = frozenset({"responses"})
 # "runaway_output": the stream consumer abandoned a whitespace-only runaway
 # (core/ai/api_client.RUNAWAY_STREAM_CODE); reissued like a provider fault.
 _RETRYABLE_STREAM_ERROR_CODES = frozenset({"server_error", "rate_limit_exceeded", "runaway_output"})
+# #1981 S3: the stream ended with no terminal event (core/ai/api_client
+# STREAM_ENDED_CODE); retried as a silence (retryable_transport).
+_STREAM_ENDED_CODE = "stream_ended"
 _HTTPCORE_PHASES = (
     ("connect_tcp.started", "connecting"),
     ("connect_tcp.complete", "connected"),
@@ -1782,6 +1792,12 @@ def _error_disposition(exc, original, status, error_code=None):
         # carries its structured code in the terminal event instead of an
         # HTTP status; the same classes a status would make retryable.
         return "retryable_http"
+    if isinstance(error_code, str) and error_code.lower() == _STREAM_ENDED_CODE:
+        # #1981 S3: a stream that ended with no terminal event (Responses) or
+        # no finish_reason (Chat) carries no answer: the provider went quiet
+        # part-way, so it is retried as a silence is, never handed back as a
+        # deterministic refusal.
+        return "retryable_transport"
     cause = original if original is not None else exc
     cause_types = {base.__name__ for base in type(cause).__mro__}
     if cause_types.intersection(
@@ -1984,6 +2000,10 @@ class _GenerationReader(threading.Thread):
         # #2090: the last stream event that is not progress (its kind and
         # offset), so a try that hangs on one names it.
         self.last_event = None
+        # #1981 S3: the offset of the last event of any kind (progress or
+        # not). Any typed event is a sign of life for the silence clock;
+        # only progress moves the player's "working" line.
+        self.last_activity = None
         self.detail = None
         self.endpoint = None
         self.output = None
@@ -2007,6 +2027,7 @@ class _GenerationReader(threading.Thread):
                 return
             if name == "event":
                 self.last_event = {"kind": event.get("detail"), "t": offset}
+                self.last_activity = offset
                 return
             self.phases.setdefault(name, offset)
             self.current = name
@@ -2015,6 +2036,7 @@ class _GenerationReader(threading.Thread):
             self.detail = event.get("detail")
             if name in ("acknowledged", "working", "receiving"):
                 self.last_progress = offset
+                self.last_activity = offset
 
     def snapshot(self):
         with self._lock:
@@ -2024,6 +2046,7 @@ class _GenerationReader(threading.Thread):
                 "reached": self.reached,
                 "last_progress": self.last_progress,
                 "last_event": self.last_event,
+                "last_activity": self.last_activity,
                 "detail": self.detail,
                 "endpoint": self.endpoint,
             }
@@ -2867,7 +2890,9 @@ def _call_live_provider(
         state = reader.snapshot() if reader is not None else {}
         attempt, left = failure_count + 1, wait
         if wait is None:
-            since = state.get("last_progress")
+            # #1981 S3: the clock that ends the try (any event), so the
+            # countdown never runs out while events keep it alive.
+            since = state.get("last_activity")
             limit = _WIZARD_READ_INACTIVITY_SECONDS
             if since is None:
                 since = (state.get("phases") or {}).get("sent")
@@ -3125,6 +3150,11 @@ def _call_live_provider(
             if last_silent and silent_reissues < _LOCAL_SILENT_REISSUE_LIMIT
             else generation_limit
         )
+        try_wall = (
+            _TRY_WALL_SECONDS
+            if request_provider in _TRY_WALL_PROVIDERS and not creator_check
+            else None
+        )
         # The request is written by its own thread on a pipe that communicate()
         # never sees. communicate(input=..., timeout=...) registers stdin for
         # writing only on the call that carries `input`; once the 250 ms poll
@@ -3185,21 +3215,30 @@ def _call_live_provider(
                 if (
                     state["endpoint"] in _ACK_ENDPOINTS
                     and state["current"] in _PRE_ACK_PHASES
+                    and state["last_activity"] is None
                     and now - started - state["phases"][state["current"]]
                     >= _ACK_BACKSTOP_SECONDS
                 ):
                     ack_backstop_exhausted = True
                     break
-                # Once the provider has acknowledged the request and reported
-                # progress, the generation backstop measures INACTIVITY since
-                # the last progress event, never total time: a request that
-                # keeps emitting events is never killed for being long
-                # (D-PROVIDER-LIVENESS clarification; review finding 1).
+                if try_wall is not None and now - started >= try_wall:
+                    _provider_debug(
+                        "LIVE_PROVIDER_TRY_WALL task=%s wall=%.0f phase=%s operation=%s"
+                        % (task_id, try_wall, state["current"], operation_id)
+                    )
+                    backstop_exhausted = True
+                    break
+                # Once the provider has acknowledged the request, the
+                # generation backstop measures INACTIVITY since the last
+                # stream event, never total time (D-PROVIDER-LIVENESS
+                # clarification; review finding 1). #1981 S3: an event of any
+                # kind (keepalive, in_progress) is a sign of life here; only
+                # the per-try wall above bounds a try that keeps sending them.
                 # Endpoints without an acknowledgment signal keep today's
                 # behaviour (bound from generation start), a documented
                 # limitation, not a healthy signal.
-                if state["last_progress"] is not None:
-                    idle_reference = started + float(state["last_progress"])
+                if state["last_activity"] is not None:
+                    idle_reference = started + float(state["last_activity"])
                 else:
                     idle_reference = started
                 silence_limit = (

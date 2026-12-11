@@ -414,6 +414,26 @@ def _route_p_retry_after(headers):
         return None
 
 
+def _route_p_stream_ended(original):
+    """#1981 S3: True for the game's typed stream_ended failure (no terminal
+    event on Responses, no finish_reason on Chat). Typed code only."""
+    from core.ai.api_client import STREAM_ENDED_CODE, ResponsesStreamFailed
+
+    code = getattr(original, "code", None)
+    return (
+        isinstance(original, ResponsesStreamFailed)
+        and isinstance(code, str) and code.lower() == STREAM_ENDED_CODE
+    )
+
+
+def _route_p_broken_off(original):
+    """#1981 S3: a stream_ended failure after at least one event or chunk: a
+    generation was started and broke off, so the try is possibly billed, as
+    the live route counts it once the provider acknowledged. A 200 with no
+    event at all stays uncounted."""
+    return _route_p_stream_ended(original) and bool(getattr(original, "streamed", False))
+
+
 def _route_p_reissue_delay(exc, reissue):
     """Seconds to wait before reissue number ``reissue``, or None when the
     library would not have resent this failure. Typed fields only."""
@@ -453,7 +473,9 @@ def _route_p_reissue_delay(exc, reissue):
             return None
         if should_retry != "true" and envelope.get("disposition") != "retryable_http":
             return None
-    elif not isinstance(original, openai.APIConnectionError):
+    elif not isinstance(original, openai.APIConnectionError) and not _route_p_stream_ended(original):
+        # #1981 S3: a stream that ended with no terminal event (or no
+        # finish_reason) is a silence and is reissued as a broken connection is.
         return None
     if (retry_after is not None and math.isfinite(retry_after)
             and 0 < retry_after <= RETRY_AFTER_CAP):
@@ -476,6 +498,29 @@ def _route_p_wait(seconds, explicit_scope=None):
         if remaining <= 0:
             return
         time.sleep(min(_ROUTE_P_POLL_SECONDS, remaining))
+
+
+def _route_p_stop_check(explicit_scope=None):
+    """#1981 S3: the in-process stream's stop check: True once the caller's
+    authority is superseded (Reset, Load) or the save stopped, the same two
+    stops _route_p_wait honours. Gap row D3: without it, the answer was read
+    to its end after a Reset."""
+    from utils.capture.live_provider_call import (
+        LiveProviderSuperseded,
+        _check_live_authority,
+        get_module_build_wait_scope,
+    )
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    def stopped():
+        try:
+            raise_if_save_stopped()
+            _check_live_authority(get_module_build_wait_scope(explicit_scope))
+        except (LiveProviderSuperseded, ReadOnlySaveStop):
+            return True
+        return False
+
+    return stopped
 
 
 def _route_p_quiet_category(exc):
@@ -544,6 +589,7 @@ def _route_p_child_end(seq, model, provider, response, billed_error, empty):
             original = getattr(billed_error, "original_error", None) or billed_error
             phase = "possibly_billed" if (
                 _possibly_billed(original) or _route_p_quiet_category(billed_error)
+                or _route_p_broken_off(original)
             ) else "failed"
             session_spend.child_end(seq, phase, model, kind)
         else:
@@ -807,7 +853,9 @@ def _route_p_record_spend(scope, model, provider, response=None, billed_error=No
 
             original = getattr(billed_error, "original_error", None) or billed_error
             # #2046: a declined or unanswered generation is possibly billed too.
-            if _possibly_billed(original) or _route_p_quiet_category(billed_error):
+            # #1981 S3: so is a stream that broke off after it started.
+            if (_possibly_billed(original) or _route_p_quiet_category(billed_error)
+                    or _route_p_broken_off(original)):
                 record_possibly_billed(turn_key=turn_key, build=build)
             return
         record_generation(
@@ -876,6 +924,10 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
                 kwargs,
                 _sdk_timeout=httpx.Timeout(deadline, connect=live._CONNECT_SECONDS),
             )
+    if primary_fn is api_client.create_completion and "_stop_check" not in kwargs:
+        # #1981 S3: a streamed answer stops being read once the caller is
+        # superseded or the save stops (never sent to a provider).
+        kwargs = dict(kwargs, _stop_check=_route_p_stop_check(explicit_scope))
     attempt = 1
     reissues = 0
     # #2046: the one quiet retry, its own count (not an empty-answer attempt
@@ -933,6 +985,15 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
             time.sleep(base_delay * attempt)
             attempt += 1
         except ProviderCallError as exc:
+            if isinstance(getattr(exc, "original_error", None),
+                          api_client.ProviderStreamAbandoned):
+                # #1981 S3: stopped part-way by a Reset/Load or a save stop:
+                # possibly billed, as an empty answer is (#1435), and never
+                # reissued; the caller's own stop is raised.
+                _route_p_record_spend(spend_scope, spend_model, provider, empty=True,
+                                      child_seq=child_seq)
+                _route_p_wait(0, explicit_scope)
+                raise
             _route_p_log_error_fields(exc, task_id)
             _route_p_record_spend(spend_scope, spend_model, provider, billed_error=exc,
                                   child_seq=child_seq)
