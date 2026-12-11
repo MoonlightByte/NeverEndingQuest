@@ -17,6 +17,12 @@ Load and a Reset remove it. A record that cannot be read is no record.
 Every write and removal is fail-forward: a failure is logged and the build
 and the game carry on (a missing record only means a crash cannot be
 carried on, as before J3c).
+
+#204 (D-204-1): the record is also the build's authority at publication. A
+build whose record was written publishes only while the record still names
+it (record_names, read under module refresh): a Load or Reset in any process
+on this folder removes it, and a newer in-game build replaces it. A record
+that is there but cannot be read gives no answer and the build goes on.
 """
 
 from __future__ import annotations
@@ -121,6 +127,46 @@ def read_record() -> Optional[Dict[str, Any]]:
             category="module_management")
     _remove_file(path)
     return None
+
+
+def record_names(build_id: str) -> Optional[bool]:
+    """#204 (D-204-1): whether the record still names build_id, read once
+    with no lock and no wait, and nothing removed. The caller holds module
+    refresh, under which a Load or Reset removes the record; a newer in-game
+    build replaces it whole (os.replace), so the read sees one record or none.
+
+    True: the record names build_id. False: there is no record (a Load or
+    Reset took the folder) or it names another build (a newer build took
+    it). None: a file is there but cannot be used (unreadable, not a
+    regular file, not JSON, another version or shape): no answer, so the
+    caller goes on as before #204 (fail-forward)."""
+    path = record_path()
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        warning("Build record unreadable at publication (%s); not checked" % type(exc).__name__,
+                category="module_management")
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        warning("Build record is not a regular file at publication; not checked",
+                category="module_management")
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        warning("Build record unreadable at publication (%s); not checked" % type(exc).__name__,
+                category="module_management")
+        return None
+    if not _valid(data):
+        warning("Build record could not be used at publication; not checked",
+                category="module_management")
+        return None
+    return data.get("build_id") == str(build_id)
 
 
 def _remove_file(path: str) -> None:

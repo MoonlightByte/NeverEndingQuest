@@ -8084,7 +8084,11 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     # (no key, URL or party names in it; fail-forward).
                     from utils import build_record
 
-                    build_record.create_record(build_id, parameters, job_inputs)
+                    if build_record.create_record(build_id, parameters, job_inputs):
+                        # #204 (D-204-1): the record is this build's authority
+                        # at publication; with no record written, none is
+                        # checked (fail-forward, as before).
+                        claimed_fence.record_build_id = build_id
                     # Q-J1: on a local model a player turn waits for the
                     # job's send in flight; on a remote one they overlap.
                     claimed_fence.local_wait = job_inputs.provider == "lmstudio"
