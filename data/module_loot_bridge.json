@@ -1518,6 +1518,186 @@
               "keeps": "Fallen ranger's gear under the debris: a weathered longbow and a quiver of 12 arrows"
             }
           ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO01",
+          "rows": [
+            {
+              "replaces": "Detailed regional map marking bandit activity",
+              "lootItems": [
+                {
+                  "itemKey": "regional_bandit_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Pouch of silver signal bells",
+              "lootItems": [
+                {
+                  "itemKey": "silver_signal_bells",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ranger's field guide to local threats",
+              "lootItems": [
+                {
+                  "itemKey": "rangers_field_guide",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO02",
+          "rows": [
+            {
+              "replaces": "Waterproof supply manifest showing recent shortages",
+              "lootItems": [
+                {
+                  "itemKey": "waterproof_supply_manifest",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Spare harmonic crystal (Brann keeps the only one in the locked stores; he gives it for the West Tower once the party has proved itself)",
+              "lootItems": [
+                {
+                  "itemKey": "harmonic_crystal",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO03",
+          "rows": [
+            {
+              "replaces": "Merchant's ledger detailing recent attacks",
+              "lootItems": [
+                {
+                  "itemKey": "merchants_ledger",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map of regional trade routes with danger markings",
+              "lootItems": [
+                {
+                  "itemKey": "trade_routes_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Parchment with Malarok's sigil - a twisted tree surrounded by dark energy",
+              "lootItems": [
+                {
+                  "itemKey": "malarok_sigil_parchment",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO04",
+          "rows": [
+            {
+              "replaces": "Detailed wilderness maps with recent annotations",
+              "lootItems": [
+                {
+                  "itemKey": "annotated_wilderness_maps",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO05",
+          "rows": [
+            {
+              "replaces": "Coded correspondence revealing next targets",
+              "lootItems": [
+                {
+                  "itemKey": "coded_correspondence",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Maps marking vulnerable points in the silver bell network",
+              "lootItems": [
+                {
+                  "itemKey": "bell_network_maps",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Schedule showing caravan routes and ritual timing for Malarok",
+              "lootItems": [
+                {
+                  "itemKey": "caravan_and_ritual_schedule",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Fragment of Malarok's spellbook containing corruption magic",
+              "lootItems": [
+                {
+                  "itemKey": "malarok_spellbook_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Black-water scrying bowl (break it to end the leak)",
+              "lootItems": [
+                {
+                  "itemKey": "black_water_scrying_bowl",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO06",
+          "rows": [
+            {
+              "replaces": "Missing silver bell clapper (hidden near tower base)",
+              "lootItems": [
+                {
+                  "itemKey": "silver_bell_clapper",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Bandit surveillance notes detailing ranger patrol schedules",
+              "lootItems": [
+                {
+                  "itemKey": "bandit_surveillance_notes",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
         }
       ]
     }

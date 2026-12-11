@@ -173,6 +173,141 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "regional_bandit_map",
+      "name": "Regional map of bandit activity",
+      "description": "A detailed regional map marking bandit activity.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "silver_signal_bells",
+      "name": "Pouch of silver signal bells",
+      "description": "A pouch of silver signal bells.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "rangers_field_guide",
+      "name": "Ranger's field guide",
+      "description": "A ranger's field guide to local threats.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "waterproof_supply_manifest",
+      "name": "Waterproof supply manifest",
+      "description": "A waterproof supply manifest showing recent shortages.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "merchants_ledger",
+      "name": "Merchant's ledger",
+      "description": "A merchant's ledger detailing recent attacks.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "trade_routes_map",
+      "name": "Map of regional trade routes",
+      "description": "A map of regional trade routes with danger markings.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "malarok_sigil_parchment",
+      "name": "Parchment with Malarok's sigil",
+      "description": "A parchment bearing Malarok's sigil: a twisted tree surrounded by dark energy.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "annotated_wilderness_maps",
+      "name": "Annotated wilderness maps",
+      "description": "Detailed wilderness maps with recent annotations.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "coded_correspondence",
+      "name": "Coded correspondence",
+      "description": "Coded correspondence revealing the next targets.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "bell_network_maps",
+      "name": "Maps of the silver bell network",
+      "description": "Maps marking vulnerable points in the silver bell network.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "caravan_and_ritual_schedule",
+      "name": "Caravan and ritual schedule",
+      "description": "A schedule showing caravan routes and ritual timing for Malarok.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "malarok_spellbook_fragment",
+      "name": "Fragment of Malarok's spellbook",
+      "description": "A fragment of Malarok's spellbook containing corruption magic.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "black_water_scrying_bowl",
+      "name": "Black-water scrying bowl",
+      "description": "A scrying bowl of black water. Breaking it ends the leak.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "silver_bell_clapper",
+      "name": "Silver bell clapper",
+      "description": "The missing silver bell clapper, hidden near the tower base.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "bandit_surveillance_notes",
+      "name": "Bandit surveillance notes",
+      "description": "Bandit surveillance notes detailing ranger patrol schedules.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
     }
   ]
 }
