@@ -429,11 +429,23 @@ def _build_refresh_wait(on_wait=None):
     build's progress callback; that callback raising (an operator cancel)
     ends the wait.
     """
+    from functools import partial
+
+    from core.managers.status_manager import status_manager
+    from utils.capture.live_provider_call import get_module_build_wait_scope
     from utils.module_refresh_lock import wait_for_module_refresh
+    from utils.openai_usage_tracker import get_module_build_usage_context
+
+    status_emit = None
+    if get_module_build_usage_context() is not None and get_module_build_wait_scope() is None:
+        # #2015: a detached build's wait line, withheld across a restart handoff.
+        status_emit = partial(status_manager.update_status, toolkit_wait=True)
 
     return wait_for_module_refresh(
         lambda seconds: _BUILD_REFRESH_WAIT_LINE % seconds,
         on_wait=on_wait,
+        scope_lookup=get_module_build_wait_scope,
+        status_emit=status_emit,
     )
 
 

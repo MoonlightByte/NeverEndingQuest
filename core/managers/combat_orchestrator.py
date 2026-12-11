@@ -2715,6 +2715,26 @@ def _bound_second_wind(bonus, actor_id):
     return target.get("combatantId") == actor_id and type(rolled) is int and 1 <= rolled <= 10
 
 
+def _unrolled_second_wind(bonus, actor_id):
+    """#2400: the Second Wind the model declares beside its d20 ask before the
+    player rolls the d10: for the actor alone, with no face and no heal yet."""
+    return (isinstance(bonus, dict) and set(bonus) <= {"featureName", "targets", "description"}
+            and bonus.get("featureName") == SECOND_WIND
+            and bonus.get("targets") == [{"combatantId": actor_id}]
+            and isinstance(bonus.get("description", ""), str))
+
+
+def _second_wind_kept(at_open, bonus, actor_id, asked=False):
+    """#2400: ``bonus``, the swing's bonusAction now, keeps the one bound at the
+    ask (``at_open``): the same completed Second Wind, or none; at the ask
+    (``asked``) the same unrolled one; after the answer, the unrolled one with
+    the answer's own d10 face for the same actor."""
+    if bonus == at_open:
+        return (bonus is None or _bound_second_wind(bonus, actor_id)
+                or asked and _unrolled_second_wind(bonus, actor_id))
+    return not asked and _unrolled_second_wind(at_open, actor_id) and _bound_second_wind(bonus, actor_id)
+
+
 def _attack_binding_at_ask(encounter, characters, pending, batch, actor_id, request):
     """Bind a listed single swing when the model's own d20 ask is shown."""
     if not isinstance(request, dict) or request.get("phase") != "attack" or not _typed_roll(request):
@@ -2758,11 +2778,13 @@ def _attack_binding_at_ask(encounter, characters, pending, batch, actor_id, requ
         swing["description"] = intent["description"]
     if bonus is not None:
         sheet = characters.get(actor.get("name"))
-        if not _bound_second_wind(bonus, actor_id):
+        unrolled = _unrolled_second_wind(bonus, actor_id)
+        if not unrolled and not _bound_second_wind(bonus, actor_id):
             return {"kind": "other"}
         pool = second_wind_pool(sheet)
+        # An unrolled Second Wind is checked as asking: its heal comes with the answer.
         if pool is None or pool[1] < 1 or bonus_action_problem(
-            sheet, bonus, intent=intent, encounter=encounter, actor_id=actor_id,
+            sheet, bonus, intent=intent, encounter=encounter, actor_id=actor_id, asking=unrolled,
         ):
             return {"kind": "other"}
         swing["bonusAction"] = deepcopy(bonus)
@@ -2824,8 +2846,7 @@ def _saved_bound_intent(record, ask=None):
         or not isinstance(entry.get("name"), str) or entry["name"] != record.get("ability")
         or intent.get("action") != "attack" or intent.get("mode") != "adjudicated"
         or any(intent.get(key) for key in ("targets", "effects", "resources", "handOver", "requiresPlayerInput"))
-        or bonus != record.get("bonusAtOpen")
-        or bonus is not None and not _bound_second_wind(bonus, actor_id)
+        or not _second_wind_kept(record.get("bonusAtOpen"), bonus, actor_id, asked=ask is not None)
         or any(key in record and not isinstance(record[key], str)
                for key in ("lead", "card", "cardShown", "cardId", "prompt"))
         or "greatWeapon" in record and type(record["greatWeapon"]) is not bool
@@ -2972,11 +2993,11 @@ def _bound_attack_entry(encounter, characters, record, intent):
     if any(record.get(key) != intent.get(key) for key in ("actorId", "abilityRow", "targetId")):
         return None
     bonus = intent.get("bonusAction")
-    if bonus != record.get("bonusAtOpen"):
+    at_open = record.get("bonusAtOpen")
+    if not (_second_wind_kept(at_open, bonus, record.get("actorId"), asked=True)
+            or _second_wind_kept(at_open, bonus, record.get("actorId"))):
         return None
     if bonus is not None:
-        if not _bound_second_wind(bonus, record.get("actorId")):
-            return None
         pool = second_wind_pool(characters.get(actor.get("name")))
         if pool is None or pool[1] < 1:
             return None
@@ -4165,6 +4186,12 @@ def execute_agentic_turn(
         open_attack = pending.get("weaponAttack")
         saved_asks = [exchange for exchange in live_exchanges(pending) if "attackBinding" in exchange]
         binding = _saved_attack_binding(saved_asks[-1]) if saved_asks else None
+        if (binding is not None and binding.get("kind") == "weapon" and isinstance(open_attack, dict)
+                and "boundRequest" not in open_attack
+                and _unrolled_second_wind(binding["record"].get("bonusAtOpen"), binding["record"].get("actorId"))):
+            # #2400: the answer dropped the Second Wind asked with the d20, so
+            # main's path took the swing over unbound; read the ask as main does.
+            binding = {"kind": "other"}
         tagged = "weaponAttack" in pending and (
             isinstance(open_attack, dict) and "boundRequest" in open_attack
             or binding is not None and binding.get("kind") not in ("rowless", "other")
@@ -4562,7 +4589,17 @@ def execute_agentic_turn(
                     _pause_attack_choice(encounter_path, pending, record, invocation_claim)
                 intents = _ordered_intents(batch, (encounter.get("combatState") or {}).get("revision"))
                 original_answer = _intent_for_actor(intents, 0, record["actorId"])
-                swing = deepcopy(binding["intent"])
+                bound_intent = binding["intent"]
+                if _unrolled_second_wind(record.get("bonusAtOpen"), record["actorId"]):
+                    # #2400: the Second Wind asked with the d20 takes the answer's
+                    # own d10 face; an answer without one takes main's path.
+                    rolled = original_answer.get("bonusAction")
+                    if _second_wind_kept(record["bonusAtOpen"], rolled, record["actorId"]):
+                        bound_intent = dict(bound_intent, bonusAction=deepcopy(rolled))
+                    else:
+                        binding, bound = None, False
+            if bound:
+                swing = deepcopy(bound_intent)
                 if "playerRoll" in original_answer:
                     swing["playerRoll"] = original_answer["playerRoll"]
                 intents[0] = swing
@@ -4630,7 +4667,7 @@ def execute_agentic_turn(
                 if groups is not None:
                     record["faces"]["attack"] = list(groups[0])
                     record["sources"]["attack"] = "game" if answer.get("rolledBy") == "game" else "player"
-                entry = _bound_attack_entry(encounter, characters, record, binding["intent"])
+                entry = _bound_attack_entry(encounter, characters, record, bound_intent)
                 if entry is None or _roll_die_terms(request.get("requestedRoll")) != [
                     player_weapon_attack_dice(record, entry)
                 ]:
@@ -4645,7 +4682,7 @@ def execute_agentic_turn(
                         character_paths=character_paths,
                     )
                     raise CombatTurnPaused("Bound attack awaits its faces", player_message=message)
-                intents[0] = deepcopy(binding["intent"])
+                intents[0] = deepcopy(bound_intent)
                 record["batch"] = deepcopy(batch)
                 _finish_weapon_roll(encounter, characters, record, entry, "attack")
                 takeover = record, entry
@@ -4653,7 +4690,7 @@ def execute_agentic_turn(
                     "expected_pending": pending,
                     "invocation_claim": invocation_claim,
                     "character_paths": character_paths,
-                    "bound_proof": (record, binding["intent"]),
+                    "bound_proof": (record, bound_intent),
                 }
             else:
                 takeover = _player_weapon_takeover(encounter, characters, pending, batch)

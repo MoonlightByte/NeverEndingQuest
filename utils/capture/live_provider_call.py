@@ -947,6 +947,9 @@ class LifecycleOwner:
 
 _owner_guard = threading.Lock()
 _lifecycle_owner = None
+# #2015: the kind of the Load or Reset owner released to restart this
+# process; set once, never cleared (the process ends next).
+_restart_handoff = None
 _model_owner_id = None
 _LIFECYCLE_LABELS = {"restore": "Load", "reset": "Reset", "save": "Save"}
 
@@ -980,6 +983,20 @@ def claim_lifecycle_owner(kind, operation_id):
 def lifecycle_owner_ahead(operation_id):
     """The owner another id holds, or None; nothing is claimed."""
     return _hold_lifecycle_owner(None, str(operation_id), False)
+
+
+def build_status_withheld():
+    """#2015: whether a detached build's wait line is withheld from the game.
+
+    It is while Load or Reset owns the lifecycle, and once one has released
+    it to restart this process (``_restart_handoff``). An inline Reset (the
+    one character setup runs) claims no owner and hands nothing over, so the
+    game goes on with the line shown, as before.
+    """
+    # No lifecycle lock under the status lock: read the owner first, then the
+    # handoff, which release_lifecycle_owner sets before it clears the owner.
+    owner = _lifecycle_owner
+    return (owner is not None and owner.kind in ("restore", "reset")) or _restart_handoff is not None
 
 
 def claim_model_restore_owner(scope=None):
@@ -1027,7 +1044,7 @@ def release_lifecycle_owner(operation_id, restarting=False, cause="restart",
     answers every follower before ``terminal`` is set; otherwise the
     followers run again.
     """
-    global _lifecycle_owner
+    global _lifecycle_owner, _restart_handoff
     if operation_id is None:
         return False
     with _owner_guard:
@@ -1037,6 +1054,8 @@ def release_lifecycle_owner(operation_id, restarting=False, cause="restart",
             or (keep_queued and owner.queued)
         ):
             return False
+        if restarting and owner.kind in ("restore", "reset"):
+            _restart_handoff = owner.kind
         _lifecycle_owner = None
         followers = list(owner.followers)
         del owner.followers[:]
@@ -1121,6 +1140,19 @@ def get_live_turn_scope():
 def get_live_provider_scope():
     """Accepted callback authority takes precedence only in its execution context."""
     return _executing_control_scope.get() or get_live_turn_scope()
+
+
+def get_module_build_wait_scope(explicit_scope=None):
+    """Use local build authority for the two waits in module generation."""
+    from utils.openai_usage_tracker import get_module_build_usage_context
+
+    for scope in (explicit_scope, _executing_control_scope.get()):
+        build = scope.parent if isinstance(scope, AdvisoryProviderScope) else scope
+        if isinstance(build, BuildProviderScope):
+            return scope
+    if get_module_build_usage_context() is not None:
+        return None
+    return get_live_provider_scope()
 
 
 def _counting_scope():
