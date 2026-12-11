@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Refreshed artwork for eight Thornwood Watch and Keep of Doom portraits and creatures; their old animations are removed until new ones are made.
+
 ## [1.2.22] - 2026-12-10
 
 - Restore missing Second Wind pools for older Fighters and offer the action when a use remains (#2385).
