@@ -1784,7 +1784,14 @@ def person_monster_rows(encounter_data, response, location_id):
     (its slug is no compendium key and no compendium name's slug) and is the
     exact name of a person here, or of none here and exactly one elsewhere
     (D-1936-3's tie, the engine's own equality). A compendium monster is a
-    kind of creature and never identifies a person. Each row is {"slot",
+    kind of creature and never identifies a person. #2027: a companion whose
+    party row has no occupantId and whose record is in another adventure (the
+    one live person that row's stored name binds, bound by no other row) is
+    found by "id" when occupantIds[monster:N] is that record's id, else by
+    "name" when no route above matched, the slot has no occupantIds entry,
+    monsters[N] is not a compendium monster and names exactly one such
+    companion. The row of a party companion (such a one, or a record a roster
+    occupantId names) carries "partyCompanion": True. Each row is {"slot",
     "name", "route", "key", "occupantId", "recordName", "location", "here"};
     None when the document is unread, [] when no slot names a person."""
     from core.combat.monster_keys import _compendium
@@ -1869,16 +1876,32 @@ def person_monster_rows(encounter_data, response, location_id):
         legacy_match = record is None and isinstance(declared, str) and declared in legacy
         if legacy_match:
             record, route = legacy[declared], "id"
+        legacy_name = (record is None and declared is None and isinstance(name, str) and name.strip()
+                       and slug(name) not in generic)
+        if legacy_name:
+            # #2027: the companion of a party row with no id, recorded in another
+            # adventure. The slot's name only picks among those typed records, as
+            # the name route does for a roster companion with an id; the routes
+            # above go first, and anything but exactly one match changes nothing.
+            named = [o for o in legacy.values() if occupants._person_matches(o, slug(name))]
+            legacy_name = len(named) == 1
+            if legacy_name:
+                record, route = named[0], "name"
         if record is None:
             continue
         row = {"slot": slot, "name": name, "route": route, "key": key if route == "key" else None,
                "occupantId": record["id"], "recordName": record.get("name"),
                "location": record.get("location"), "here": is_here(record)}
-        if legacy_match:
+        # #2027: a roster companion with an id is a party companion too, so the
+        # correction is the companion one; their row's own name finds their seat.
+        roster_name = legacy_roster_names.get(record["id"]) if legacy_match or legacy_name else next(
+            (entry["name"].strip().casefold() for entry in roster
+             if entry.get("occupantId") == record["id"] and isinstance(entry.get("name"), str)), None)
+        if roster_name is not None:
             row["partyCompanion"] = True
             row["here"] = True
             npc_slots = [f"npc:{i}" for i, npc in enumerate(encounter_data.get("npcs") or [])
-                         if isinstance(npc, str) and npc.strip().casefold() == legacy_roster_names[record["id"]]
+                         if isinstance(npc, str) and npc.strip().casefold() == roster_name
                          and declared_ids.get(f"npc:{i}", record["id"]) == record["id"]]
             scene = encounter_data.get("scene")
             proposals = scene.get("participants") if isinstance(scene, dict) else None
