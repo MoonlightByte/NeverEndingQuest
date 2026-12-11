@@ -153,10 +153,19 @@ def after_swing(sheet: Dict[str, Any], row_name: str, *, binary: Optional[str] =
     return record
 
 
+_MODULE_DEFINITION = "gear:module/"
+
+
 def light_melee_definition(definition: Any) -> bool:
-    """Whether the engine definition (gear:srd/<slug>) is a catalog Melee weapon
-    with the Light property (typed catalog data)."""
-    for entry in item_catalog.weapon_entries():
+    """Whether the engine definition is a catalog Melee weapon with the Light
+    property (typed catalog data): an SRD weapon (gear:srd/<slug>), or a module
+    weapon (gear:module/<namespace>/<itemKey>, #2394), whose entry carries its
+    base's weapon block."""
+    candidates = item_catalog.weapon_entries()
+    if isinstance(definition, str) and definition.startswith(_MODULE_DEFINITION):
+        found = item_catalog.entry(item_catalog.MODULE_ID_PREFIX + definition[len(_MODULE_DEFINITION):])
+        candidates = [found] if isinstance(found, dict) and found.get("kind") == "weapon" else []
+    for entry in candidates:
         if entry.get("equipment") == definition:
             weapon = entry["weapon"]
             return weapon.get("kind") == "Melee" and any(

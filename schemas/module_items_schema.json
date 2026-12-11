@@ -15,12 +15,36 @@
           "itemKey": { "type": "string", "pattern": "^[a-z0-9_]+$" },
           "name": { "type": "string", "minLength": 1 },
           "description": { "type": "string" },
-          "kind": { "enum": ["equipment", "consumable", "miscellaneous"] },
+          "kind": { "enum": ["equipment", "consumable", "miscellaneous", "weapon"] },
           "magical": { "type": "boolean" },
           "consumable": { "type": "boolean" },
-          "equipment": { "enum": ["gear:worn", null] }
+          "equipment": { "enum": ["gear:worn", null] },
+          "weaponBase": { "type": "string", "pattern": "^itemdef:srd/[a-z0-9-]+$" },
+          "magicBonus": {
+            "type": "object",
+            "properties": {
+              "attack": { "type": "integer", "minimum": 0, "maximum": 3 },
+              "damage": { "type": "integer", "minimum": 0, "maximum": 3 }
+            },
+            "required": ["attack", "damage"],
+            "additionalProperties": false,
+            "anyOf": [
+              { "properties": { "attack": { "minimum": 1 } } },
+              { "properties": { "damage": { "minimum": 1 } } }
+            ]
+          }
         },
-        "required": ["itemKey", "name", "kind", "magical", "consumable", "equipment"]
+        "required": ["itemKey", "name", "kind", "magical", "consumable", "equipment"],
+        "allOf": [
+          {
+            "if": { "properties": { "kind": { "const": "weapon" } }, "required": ["kind"] },
+            "then": {
+              "properties": { "equipment": { "const": null }, "consumable": { "const": false } },
+              "required": ["weaponBase", "magicBonus"]
+            },
+            "else": { "not": { "anyOf": [{ "required": ["weaponBase"] }, { "required": ["magicBonus"] }] } }
+          }
+        ]
       }
     }
   },

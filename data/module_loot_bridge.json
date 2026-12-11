@@ -145,6 +145,15 @@
                   "quantity": 1
                 }
               ]
+            },
+            {
+              "replaces": "Masterwork longsword (weathered but exceptional quality, +1 to attack rolls)",
+              "lootItems": [
+                {
+                  "itemKey": "masterwork_longsword",
+                  "quantity": 1
+                }
+              ]
             }
           ]
         },
@@ -1191,6 +1200,15 @@
               "lootItems": [
                 {
                   "itemKey": "antique_silver_flask",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Guard captain's enchanted crossbow (+1 to hit and damage)",
+              "lootItems": [
+                {
+                  "itemKey": "guard_captains_enchanted_crossbow",
                   "quantity": 1
                 }
               ]

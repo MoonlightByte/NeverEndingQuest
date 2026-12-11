@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- An adventure can now list a special weapon that keeps its bonus when it is picked up and used. In Keep of Doom, the masterwork longsword in the Fallen Barracks (+1 to attack rolls) and the guard captain's enchanted crossbow at the Guard Post (+1 to hit and damage) are now listed items (#2394).
+- In a saved Keep of Doom game, a find that is already a listed item is no longer named again in the room's loot text after the party leaves and comes back (#2394).
 - When an adventure is built, its letters, journals, maps, jewelry, other valuables and magic finds are now listed items the party can pick up as themselves, as keys and quest items already were; coins, standard gear from the core rules (such as a potion of healing or a spyglass), and weapons, armor and ammunition stay in the room's loot (#2394).
 - A find that a new adventure names exactly as an item from the core rules, such as a Ring of Evasion or a potion of healing, now stays in the room's loot instead of becoming the adventure's own item (#2394).
 - Pressing Cancel in the module toolkit as a build finishes now stops it before the adventure is added; a Cancel that comes after the adventure was added no longer reports it as cancelled (#204).

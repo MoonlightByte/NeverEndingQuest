@@ -614,7 +614,6 @@
         }
       ],
       "lootTable": [
-        "Masterwork longsword (weathered but exceptional quality, +1 to attack rolls)",
         "Soldier's lockbox containing 4d10 gp"
       ],
       "lootItems": [
@@ -632,6 +631,10 @@
         },
         {
           "itemKey": "commanders_horn",
+          "quantity": 1
+        },
+        {
+          "itemKey": "masterwork_longsword",
           "quantity": 1
         }
       ],
