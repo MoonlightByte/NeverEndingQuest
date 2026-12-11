@@ -5258,6 +5258,12 @@ This is narration only. Do not advance the round or apply any combat action."""
            status_manager.update_status("", is_processing=False)
        except Exception as e:
            debug(f"Could not clear status: {e}", category="status")
+       # #2402: an unreadable encounter takes its own path before the sync and
+       # the history refresh. No earlier snapshot drives a write or a turn: the
+       # fight stays active and the caller's existing pause applies.
+       if not isinstance(safe_json_load(json_file_path), dict):
+           error(f"FAILURE: Failed to reload encounter file {json_file_path}", category="file_operations")
+           return None, None
        sync_active_encounter()
        
        # REFRESH CONVERSATION HISTORY WITH LATEST DATA
@@ -5281,6 +5287,7 @@ This is narration only. Do not advance the round or apply any combat action."""
        
        # Reload encounter data
        json_file_path = f"modules/encounters/encounter_{encounter_id}.json"
+       encounter_data = None
        try:
            encounter_data = safe_json_load(json_file_path)
            if encounter_data:
@@ -5291,6 +5298,9 @@ This is narration only. Do not advance the round or apply any combat action."""
                        break
        except Exception as e:
            error(f"FAILURE: Failed to reload encounter file {json_file_path}", exception=e, category="file_operations")
+       if not isinstance(encounter_data, dict):
+           error(f"FAILURE: Failed to reload encounter file {json_file_path}", category="file_operations")
+           return None, None
 
        agentic_mode = (
            (encounter_data.get("combatState") or {}).get("pipelineMode")
