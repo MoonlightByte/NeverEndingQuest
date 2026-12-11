@@ -7409,8 +7409,24 @@ class ResponseFenceBusy(RuntimeError):
 
     process_ai_response raises it instead of waiting on a holder without end,
     and ends the response with the existing action failure line. Handlers on
-    the way let it pass, as they do ReadOnlySaveStop.
+    the way let it pass, as they do ReadOnlySaveStop. ``callback_error`` is
+    the error the outside work raised before the fence was found busy, if any.
     """
+
+    callback_error = None
+
+
+def _keeps_own_exit(exc):
+    """F3: an error that leaves process_ai_response its own way (a stop, a
+    supersede, an interrupt or a control transfer). It is never replaced by a
+    busy fence; it saves nothing on its way out."""
+    from core.combat.invocation import InvocationSupersededError
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    return not isinstance(exc, Exception) or isinstance(
+        exc, (ReadOnlySaveStop, LiveProviderSuperseded, InvocationSupersededError)
+    )
 
 
 def _handle_ordinary_action_failure(
@@ -7970,15 +7986,30 @@ def process_ai_response(
             """
             response_fences.close()
             outside_started = time.monotonic()
+            callback_error = None
             try:
                 return callback(*args, **kwargs)
+            except BaseException as exc:
+                callback_error = exc
+                raise
             finally:
                 # S8: a combat store in this work that just gave up on a holder
                 # (even one the action handler caught) already cost the turn
                 # its 5 s, so the fence gets one try and the line comes near 5 s.
                 combat_busy = combat_busy_since(outside_started)
-                if not is_travel_workflow:
-                    enter_response_fence(0.0 if combat_busy else _COMBAT_WAIT_SECONDS)
+                try:
+                    if not is_travel_workflow:
+                        enter_response_fence(0.0 if combat_busy else _COMBAT_WAIT_SECONDS)
+                except ResponseFenceBusy as busy:
+                    # F3: a busy fence does not replace the work's own error.
+                    # A stop, supersede, interrupt or control transfer goes on
+                    # its own way (it saves nothing); any other error rides
+                    # on the busy stop, so its own line can still be shown.
+                    if callback_error is None:
+                        raise
+                    if not _keeps_own_exit(callback_error):
+                        busy.callback_error = callback_error
+                        raise
                 if invocation_claim is not None:
                     require_current_invocation(invocation_claim)
         caller_projection = _party_transition_projection(party_tracker_data)
@@ -9105,12 +9136,34 @@ def process_ai_response(
             exception=busy,
             category="action_processing",
         )
-        return _handle_ordinary_action_failure(
-            {"status": "error", "success": False},
-            response,
-            None,
-            conversation_history,
-        )
+        if isinstance(busy.callback_error, LiveProviderCompletedError):
+            # F3: a refused follow-up keeps its own line (#442); it saves
+            # nothing, as on the path with the fence.
+            return _provider_refusal_followup(busy.callback_error)
+        # F4: this path holds no fence. The failure line's history is saved
+        # under the turn scope's lock, where a Load marks its supersede, and
+        # only while the turn is current, so a Load that came first keeps
+        # its own files.
+        from core.combat.invocation import invocation_is_current
+        from utils.capture.live_provider_call import get_live_provider_scope
+
+        busy_scope = get_live_provider_scope()
+        scope_lock = getattr(busy_scope, "lock", None)
+        with scope_lock if scope_lock is not None else nullcontext():
+            if (busy_scope is not None and busy_scope.is_superseded()) or (
+                invocation_claim is not None
+                and not invocation_is_current(invocation_claim)
+            ):
+                return {
+                    "status": "superseded_invocation",
+                    "retryable": False,
+                }
+            return _handle_ordinary_action_failure(
+                {"status": "error", "success": False},
+                response,
+                None,
+                conversation_history,
+            )
     except LiveProviderCompletedError as refused:
         # #442: a follow-up call (post-combat narration, a needs_response
         # answer) was refused after the response was applied. The turn ends
