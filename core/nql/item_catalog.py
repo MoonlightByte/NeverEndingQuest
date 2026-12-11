@@ -151,6 +151,8 @@ BRIDGE_PATH = os.path.join(_INSTALL_ROOT, "data", "module_loot_bridge.json")
 _BRIDGE: Dict[str, Any] = {"stamp": None, "doc": {}}
 # Per module folder: (stamp, result) from the last read of the install's module_items.json.
 _BRIDGE_FILES: Dict[str, Tuple[Any, Tuple]] = {}
+# #2394 W: each module weapon's view, by the item's content and the SRD pack's stamps.
+_WEAPON_VIEWS: Dict[Tuple[str, Any], Dict[str, Any]] = {}
 
 
 def _loot_warn(key: Any, message: str) -> None:
@@ -253,14 +255,34 @@ def _module_item(item: Dict[str, Any], warn: bool = True) -> Dict[str, Any]:
     and its own definition ``gear:module/<namespace>/<itemKey>``, which genesis
     declares for a world whose rows name it. A weaponBase that is not a plain
     SRD weapon with its own definition here (unknown, a magic weapon, no pack)
-    gives a plain miscellaneous item, with one advisory. Other kinds unchanged."""
+    gives a plain miscellaneous item, with one advisory. Other kinds unchanged.
+    A weapon's view is built once per item content and SRD pack, then shared
+    like every other entry (readers never change an entry)."""
     if item.get("kind") != "weapon":
         return item
-    view = {k: v for k, v in item.items() if k not in ("weaponBase", "magicBonus")}
-    base = entries().get(item.get("weaponBase"))
+    srd = entries()
+    key = (json.dumps(item, sort_keys=True), _CACHE.get("stamps"))
+    view = _WEAPON_VIEWS.get(key)
+    if view is None:
+        view = _weapon_view(item, srd)
+        if len(_WEAPON_VIEWS) >= 256:
+            _WEAPON_VIEWS.clear()
+        _WEAPON_VIEWS[key] = view
+    if warn and view["kind"] != "weapon":
+        _loot_warn((item["id"], "weaponBase", _CACHE.get("stamps")),
+                   f"module item {item['id']}: weaponBase {item.get('weaponBase')!r} is not a plain SRD "
+                   "weapon here; listed as a plain item")
+    return view
+
+
+def _weapon_view(item: Dict[str, Any], srd: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """The view ``_module_item`` keeps for one weapon item: the weapon, or the
+    plain item it falls back to, without any part of a weapon block."""
+    plain = {k: v for k, v in item.items() if k not in ("weaponBase", "magicBonus")}
+    base = srd.get(item.get("weaponBase"))
     if (base is not None and _weapon_definition_ref(base) and not base.get("weapon_base")
             and not base.get("magic_bonus")):
-        view.update(equipment=f"gear:module/{item['namespace']}/{item['itemKey']}",
+        view = dict(plain, equipment=f"gear:module/{item['namespace']}/{item['itemKey']}",
                     weapon=copy.deepcopy(base["weapon"]), weapon_base=base["id"],
                     magic_bonus=dict(item["magicBonus"]))
         try:
@@ -269,12 +291,7 @@ def _module_item(item: Dict[str, Any], warn: bool = True) -> Dict[str, Any]:
             return view
         except (KeyError, TypeError, ValueError):
             pass
-    if warn:
-        _loot_warn((item["id"], "weaponBase", _CACHE.get("stamps")),
-                   f"module item {item['id']}: weaponBase {item.get('weaponBase')!r} is not a plain SRD "
-                   "weapon here; listed as a plain item")
-    view.update(kind="miscellaneous", equipment=None)
-    return view
+    return dict(plain, kind="miscellaneous", equipment=None)
 
 
 def _read_module_file(path: str, stamp: Any, wait) -> Optional[Tuple]:
