@@ -28,6 +28,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _REQUIRED_TASK_IDS = frozenset(
     {
+        "T012",  # Cross-module start pick, #1523 (required: retries and cards as other turn calls).
         "T015",
         "T016",
         "T021",
