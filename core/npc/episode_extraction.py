@@ -18,6 +18,7 @@ Design rules honored:
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 import model_config
@@ -145,6 +146,53 @@ def _completion_kwargs(provider: str, config: Mapping[str, Any]) -> Dict[str, An
     return kwargs
 
 
+def _finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer too large for a float
+        return False
+
+
+def _fact_shape_ok(raw: Any) -> bool:
+    if not isinstance(raw, Mapping):
+        return False
+    if not all(isinstance(raw.get(key), str) for key in ("npc", "kind", "oneLine")):
+        return False
+    label = raw.get("objectLabel")
+    return label is None or isinstance(label, str)
+
+
+def reply_shape_problem(payload: Mapping[str, Any]) -> Optional[str]:
+    """#2307: the first field of a decoded reply whose shape the game cannot use,
+    else None. Typed checks only, before any field is read for storage.
+
+    The headline must be non-blank text. A field the game reads that is present
+    and not null must have the extraction shape: text for canonicalSummary, a
+    finite number for intensity, a list of text for entityTags, and a list of
+    facts each with text npc, kind and oneLine and an objectLabel that is text
+    or null. A missing or null optional field keeps its default and a key the
+    game does not read is ignored, as before. Which facts are kept (a present
+    companion, a listed kind, a non-blank line) is still decided below."""
+    headline = payload.get("headline")
+    if not isinstance(headline, str) or not headline.strip():
+        return "headline"
+    summary = payload.get("canonicalSummary")
+    if summary is not None and not isinstance(summary, str):
+        return "canonicalSummary"
+    intensity = payload.get("intensity")
+    if intensity is not None and not _finite_number(intensity):
+        return "intensity"
+    tags = payload.get("entityTags")
+    if tags is not None and (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)):
+        return "entityTags"
+    facts = payload.get("salientFacts")
+    if facts is not None and (not isinstance(facts, list) or not all(_fact_shape_ok(f) for f in facts)):
+        return "salientFacts"
+    return None
+
+
 def extract_episode(
     scene_text: str,
     present_companions: Sequence[Mapping[str, str]],
@@ -187,6 +235,12 @@ def extract_episode(
         return None
     if not isinstance(payload, Mapping):
         record_store_health("episode_extraction_invalid", detail="response is not an object")
+        return None
+    # #2307: a reply of the wrong shape is a failed extraction: nothing of it
+    # is stored and the caller goes on without this memory.
+    problem = reply_shape_problem(payload)
+    if problem is not None:
+        record_store_health("episode_extraction_invalid", detail="unusable field: %s" % problem)
         return None
 
     # Reconcile by code: keep only facts for PRESENT companions, map name -> id.
