@@ -5711,7 +5711,8 @@ def _mp3_without_lead(data, drop_tag):
     binary headers only: an ID3v2 tag at the start (``drop_tag``) and a first Layer III
     frame that is a Xing/Info header (it describes this clip alone) are left out. #325 H1:
     None unless the bytes after the tag are whole Layer III frames to the last byte, so an
-    empty clip, other audio, a trailing tag or a clip cut short is never joined."""
+    empty clip, other audio, a trailing tag or a clip cut short is never joined. #325 N5:
+    a 128-byte ID3v1 tag that starts where the frames end is left out too."""
     start = 0
     if len(data) >= 10 and data[:3] == b"ID3" and all(byte < 0x80 for byte in data[6:10]):
         size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
@@ -5721,9 +5722,13 @@ def _mp3_without_lead(data, drop_tag):
     kept = b"" if drop_tag else data[:start]
     frame = _mp3_frame_size(data[start:start + 4])
     at = start
-    while at < len(data):
+    end = len(data)
+    while at < end:
+        if at == end - 128 and data[at:at + 3] == b"TAG":
+            end = at  # #325 N5: an ID3v1 tag after the last frame describes this clip alone
+            break
         size = _mp3_frame_size(data[at:at + 4])
-        if size is None or at + size > len(data):
+        if size is None or at + size > end:
             return None
         at += size
     if frame is None:
@@ -5734,8 +5739,8 @@ def _mp3_without_lead(data, drop_tag):
     side = (17 if mono else 32) if version == 3 else (9 if mono else 17)
     tag_at = start + 4 + (0 if header[1] & 0x01 else 2) + side
     if data[tag_at:tag_at + 4] in (b"Xing", b"Info"):
-        return kept + data[start + frame:]
-    return kept + data[start:]
+        return kept + data[start + frame:end]
+    return kept + data[start:end]
 
 
 def _joined_speech(clips):
