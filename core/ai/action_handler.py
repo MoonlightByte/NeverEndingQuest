@@ -6577,17 +6577,22 @@ def process_action(
                 )
                 if active_after_combat:
                     encounter_id = active_after_combat
-                active_after_data = (
-                    safe_json_load(
-                        os.path.join(
-                            "modules",
-                            "encounters",
-                            f"encounter_{active_after_combat}.json",
+                try:
+                    active_after_data = (
+                        safe_json_load(
+                            os.path.join(
+                                "modules",
+                                "encounters",
+                                f"encounter_{active_after_combat}.json",
+                            )
                         )
+                        if active_after_combat
+                        else None
                     )
-                    if active_after_combat
-                    else None
-                )
+                except (OSError, ValueError):
+                    # #2412: an unreadable fight states no pause here; the
+                    # tracker keeps it and the checks below end the turn.
+                    active_after_data = None
                 active_after_state = (
                     active_after_data.get("combatState")
                     if isinstance(active_after_data, dict)
