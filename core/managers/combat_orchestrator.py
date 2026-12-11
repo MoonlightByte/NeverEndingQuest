@@ -97,7 +97,7 @@ from core.managers.combat_transaction import (
     write_weapon_attack,
 )
 from utils.encoding_utils import normalize_typography_deep, safe_json_load
-from utils.capture.live_provider_call import LiveProviderCompletedError, _limit_envelope
+from utils.capture.live_provider_call import LiveProviderCompletedError, LiveProviderSuperseded, _limit_envelope
 from utils.transient_filesystem import ReadOnlySaveStop
 
 
@@ -4036,7 +4036,9 @@ def execute_agentic_turn(
     # combat_manager's persisted-mode guard.
     encounter = safe_json_load(encounter_path)
     if not isinstance(encounter, dict):
-        raise CombatTurnPaused("Could not load the combat encounter")
+        pause = CombatTurnPaused("Could not load the combat encounter")
+        pause.start_failure = ("preflight", type(pause))
+        raise pause
     ensure_combat_state(encounter)
     if (encounter.get("combatState") or {}).get("pipelineMode") != "agentic":
         raise CombatTurnPaused("Cannot run the agentic pipeline on a legacy combat encounter")
@@ -4057,12 +4059,20 @@ def execute_agentic_turn(
                 combat_now_scalar,
             )
             encounter = safe_json_load(encounter_path)
+    except (InvocationSupersededError, ReadOnlySaveStop, LiveProviderCompletedError, LiveProviderSuperseded):
+        raise
     except Exception as exc:
-        raise CombatTurnPaused(
+        pause = CombatTurnPaused(
             "Could not establish the recoverable combat effect clock: %s" % exc
-        ) from exc
+        )
+        pause.start_failure = ("effect_clock", type(exc))
+        raise pause from exc
 
-    recovery = inspect_recovery(encounter_path)
+    try:
+        recovery = inspect_recovery(encounter_path)
+    except CombatTransactionError as exc:
+        exc.start_failure = ("inspect", type(exc))
+        raise
     if recovery["action"] == "pause_invalid_delivery":
         raise CombatTurnPaused(
             "Combat recovery is paused because the committed narration "
@@ -4247,12 +4257,17 @@ def execute_agentic_turn(
             raise
         except CombatTransactionError as exc:
             _LOGGER.warning("Second Wind pool repair skipped: %s", exc)
-        encounter, pending = claim_turn(
-            encounter_path,
-            actor_ids,
-            player_input=initial_player_input,
-            invocation_claim=invocation_claim,
-        )
+        try:
+            encounter, pending = claim_turn(
+                encounter_path,
+                actor_ids,
+                player_input=initial_player_input,
+                invocation_claim=invocation_claim,
+            )
+        except CombatTransactionError as exc:
+            if recovery["action"] == "continue":
+                exc.start_failure = ("claim", type(exc))
+            raise
 
     characters = _load_characters(character_paths, context_sheets)
     persisted_context = (
