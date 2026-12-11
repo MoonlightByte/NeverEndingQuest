@@ -252,13 +252,16 @@ def _warn_unowned_supersession(exc, encounter_path):
 
 
 def _save_combat_json_under_invocation(
-    invocation_claim, path, value, label
+    invocation_claim, path, value, label, timeout_seconds=None
 ):
     from core.managers.campaign_manager import _party_module_transition_lock
     from core.managers.combat_transaction import _COMBAT_WAIT_SECONDS
 
-    # S8: the history save waits for the fence at most the owner's bound.
-    with _party_module_transition_lock(timeout_seconds=_COMBAT_WAIT_SECONDS) as acquired:
+    # S8: the history save waits for the fence at most the owner's bound,
+    # or ``timeout_seconds`` (0 is one try).
+    if timeout_seconds is None:
+        timeout_seconds = _COMBAT_WAIT_SECONDS
+    with _party_module_transition_lock(timeout_seconds=timeout_seconds) as acquired:
         if acquired is None:
             raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
         _require_current_combat_invocation(invocation_claim)
@@ -266,12 +269,13 @@ def _save_combat_json_under_invocation(
             raise CombatTurnPaused("Could not persist %s safely" % label)
 
 
-def _save_combat_history_under_invocation(invocation_claim, history):
+def _save_combat_history_under_invocation(invocation_claim, history, timeout_seconds=None):
     _save_combat_json_under_invocation(
         invocation_claim,
         conversation_history_file,
         history,
         "combat history",
+        timeout_seconds=timeout_seconds,
     )
 from core.managers.combat_transaction import (
     acknowledge_delivery,
@@ -6252,8 +6256,13 @@ This is narration only. Do not advance the round or apply any combat action."""
                        }
                    )
                try:
+                   # S8: a busy store raised at its deadline, so this save
+                   # gets what is left of it: one try. The pause line then
+                   # comes about _COMBAT_WAIT_SECONDS after the store began.
                    _save_combat_history_under_invocation(
-                       invocation_claim, conversation_history
+                       invocation_claim,
+                       conversation_history,
+                       timeout_seconds=0.0 if isinstance(exc, CombatLeaseBusy) else None,
                    )
                except CombatLeaseBusy as busy:
                    # S8: the turn is kept in pendingTurn; the pause line is
