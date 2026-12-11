@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Character setup no longer passes a provider's own error text to the model with the next request; the retry note names the failure by its type and status only (#2280).
 - If a fight's encounter file is missing or corrupt when combat comes back for the next action, the fight is kept and pauses safely instead of stopping the game (#2402).
 - Headless play still sends the prompt when the party tracker has a field of the wrong type; its state snapshot is marked incomplete (#2404).
 - Pause for player consent after repeated failures to start the same automatic combat turn (#2391).
