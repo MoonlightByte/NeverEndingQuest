@@ -39,7 +39,12 @@ def _normalize_name(name):
 
 
 def build_snapshot():
-    """Build a state snapshot from the current working directory's game files."""
+    """Build a state snapshot from the current working directory's game files.
+
+    #2404: a tracker field of the wrong type (e.g. worldConditions is a list)
+    leaves the sections not yet filled as None and marks the snapshot
+    "incomplete": True, so the prompt it goes with is still sent.
+    """
     tracker = _load_json("party_tracker.json")
     snapshot = {
         "party_tracker": None,
@@ -51,8 +56,16 @@ def build_snapshot():
             "party_tracker": _mtime("party_tracker.json"),
         },
     }
+    try:
+        _fill_snapshot(snapshot, tracker)
+    except Exception:
+        snapshot["incomplete"] = True
+    return snapshot
+
+
+def _fill_snapshot(snapshot, tracker):
     if not isinstance(tracker, dict):
-        return snapshot
+        return
 
     world = tracker.get("worldConditions") or {}
     snapshot["party_tracker"] = {
@@ -146,5 +159,3 @@ def build_snapshot():
                 if paused:
                     combat["recovery"]["reason"] = combat_state["pauseReason"]
         snapshot["combat"] = combat
-
-    return snapshot

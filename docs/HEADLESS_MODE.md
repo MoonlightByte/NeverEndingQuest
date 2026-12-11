@@ -241,6 +241,9 @@ when the engine is idle at a prompt, i.e. after its post-turn saves:
 an encounter is live. A fight that needs Load or Reset adds
 `"recovery": {"required": true, "message": "...", "actions": ["load", "reset"]}`,
 with `reason` (for example `party_defeated`) when the fight is paused on disk.
+A tracker field of the wrong type (for example `worldConditions` as a list) leaves
+the sections it could not fill `null` and adds `"incomplete": true`; the prompt is
+still sent.
 
 ## Character seeding (skipping the wizard)
 
