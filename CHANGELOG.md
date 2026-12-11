@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When the game's save files stay busy, a combat round no longer waits for them without end. A combat step that cannot save within 5 seconds pauses the turn with the usual line, so the action can be tried again; an enemy's or companion's turn that keeps meeting busy files asks for "go on" on the third try. A Load waits at most 5 seconds for a fight to let go of the files, and a Dungeon Master reply that cannot reach them within 5 seconds ends with the usual line that the action could not be completed (#1981).
 - An adventure can now list a special weapon that keeps its bonus when it is picked up and used. In Keep of Doom, the masterwork longsword in the Fallen Barracks (+1 to attack rolls) and the guard captain's enchanted crossbow at the Guard Post (+1 to hit and damage) are now listed items (#2394).
 - In a saved Keep of Doom game, a find that is already a listed item is no longer named again in the room's loot text after the party leaves and comes back (#2394).
 - When an adventure is built, its letters, journals, maps, jewelry, other valuables and magic finds are now listed items the party can pick up as themselves, as keys and quest items already were; coins, standard gear from the core rules (such as a potion of healing or a spyglass), and weapons, armor and ammunition stay in the room's loot (#2394).
