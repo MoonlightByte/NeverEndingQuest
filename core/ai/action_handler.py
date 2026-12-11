@@ -3511,7 +3511,8 @@ class TurnRefusal:
     one (turn key, last typed refusal, count) entry. The turn's needs_response
     follow-up shows the last refusal's approved player line when its review
     gives up; a second refusal in the turn ends the turn with its line (D2,
-    fail fast). A refusal without a typed code leaves no line but counts; a new
+    fail fast), or with today's fail-forward line when it has none (D3). A
+    refusal without a typed code leaves no line but counts; a new
     turn key starts a new count; nothing is kept under an empty key. An
     accepted draft answers the last refusal and keeps the count."""
 
@@ -3539,6 +3540,13 @@ class TurnRefusal:
             if key and cls._entry is not None and cls._entry[0] == key and cls._entry[1]:
                 return dict(cls._entry[1])
             return None
+
+    @classmethod
+    def repeats(cls, key):
+        """D3: True from this turn's second commit refusal on."""
+        with cls._lock:
+            entry = cls._entry
+        return bool(key) and entry is not None and entry[0] == key and entry[2] >= 2
 
     @classmethod
     def repeated_line(cls, key):

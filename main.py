@@ -8871,20 +8871,24 @@ def process_ai_response(
                         note["content"] += _SHOWN_NARRATION_FACT
                     save_conversation_history(conversation_history)
 
-                    # #2394 D2 (fail fast): a second take or give the engine refused
-                    # in this turn ends the turn with its approved line; no further
-                    # follow-up is asked for. The refusal note stays in the history.
+                    # #2394 D2/D3 (fail fast): a second take or give the engine refused
+                    # in this turn ends the turn; no further follow-up is asked for. The
+                    # line is the refusal's approved one (D2), else today's fail-forward
+                    # line, the one a follow-up's review exhaustion shows (D3). The
+                    # refusal note stays in the history.
                     if isinstance(action, dict) and action.get("action") in (
                         action_handler.ACTION_ACQUIRE_ITEM, action_handler.ACTION_TRANSFER_ITEM,
-                    ):
+                    ) and action_handler.TurnRefusal.repeats(action_handler.turn_key(invocation_claim)):
+                        warning("A take or give was refused twice in one turn; the turn ends.",
+                                category="ai_validation")
                         repeated_line = action_handler.TurnRefusal.repeated_line(
                             action_handler.turn_key(invocation_claim)
                         )
                         if repeated_line:
-                            warning("A take or give was refused twice in one turn; the turn ends with "
-                                    "its line.", category="ai_validation")
                             return {"status": "review_exhausted", "player_message": repeated_line,
                                     "refusal_line": repeated_line, "refusal_stop": True}
+                        return {"status": "review_exhausted", "player_message": _dm_fail_forward_line(),
+                                "refusal_stop": True}
 
                     # Now reload and get the new AI response
                     conversation_history = load_json_file("modules/conversation_history/conversation_history.json") or []
