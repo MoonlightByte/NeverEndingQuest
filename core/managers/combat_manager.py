@@ -5261,6 +5261,9 @@ This is narration only. Do not advance the round or apply any combat action."""
    # S8: the last pass ended on a busy store, so the next history refresh
    # gets one try and the prompt comes back at once.
    busy_pause = False
+   # S8 (Q2): busy stores in a row, by the automatic turn they hold.
+   busy_window = busy_window_now = None
+   busy_streak = 0
 
    def require_retry_authority():
        raise_if_save_stopped()
@@ -5327,6 +5330,7 @@ This is narration only. Do not advance the round or apply any combat action."""
        # Close it before the next prompt. Fresh combat reuses its caller's outer
        # scope, so the state remains empty and caller authority is never closed.
        _finish_owned_combat_round_scope(owned_round_scope)
+       busy_window_now = None
 
        if retry_cutoff:
            try:
@@ -5643,6 +5647,14 @@ This is narration only. Do not advance the round or apply any combat action."""
                retry_window = current_window
                retry_total = retry_streak = 0
                retry_kind = None
+           # S8 (Q2): once a turn is claimed its retry has no window key above,
+           # so a busy store is also counted by the turn it holds.
+           busy_state = encounter_data.get("combatState") or {}
+           if automatic_initiative_step and agentic_actor_ids:
+               busy_window_now = (
+                   encounter_id, busy_state.get("round"),
+                   busy_state.get("turnCursor"), tuple(agentic_actor_ids),
+               )
            if agentic_recovery["action"] == "pause_recovery_conflict":
                recovery_message = (
                    (agentic_recovery.get("recoveryConflict") or {}).get(
@@ -6220,6 +6232,15 @@ This is narration only. Do not advance the round or apply any combat action."""
                    # S8 (Q2): a busy store counts in an automatic window, so
                    # the existing 'go on' read ends the repeats.
                    kind = ("busy", CombatLeaseBusy)
+               if busy_pause and busy_window_now is not None:
+                   busy_streak = busy_streak + 1 if busy_window_now == busy_window else 1
+                   busy_window = busy_window_now
+                   if busy_streak >= 3:
+                       busy_window, busy_streak = None, 0
+                       retry_cutoff = True
+                       continue
+               else:
+                   busy_window, busy_streak = None, 0
                if retry_window is not None and kind is not None:
                    retry_total += 1
                    retry_streak = retry_streak + 1 if kind == retry_kind else 1
