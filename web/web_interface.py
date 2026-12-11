@@ -5536,7 +5536,8 @@ def handle_generate_image(data):
     timeout, to every connection (#1396, #1640). Only an account the API
     refuses, or no answer at all, turns scene images off for this session:
     the pages grey the button (scene_images_state), and an account refusal
-    shows a popup. Any other failure answers once and leaves the button
+    shows a popup, except through the hosted gateway, whose key is not the
+    player's. Any other failure answers once and leaves the button
     usable. The reason comes from typed fields only; the provider's message
     text is never read, logged or shown."""
     data = data if isinstance(data, dict) else {}
@@ -5553,7 +5554,7 @@ def handle_generate_image(data):
     if not state['available']:
         # Off for this session: answer now, with no provider call.
         emit('image_generation_error', dict(correlation, reason=state['reason'],
-                                            message=scene_images.failure_message(state['reason'])))
+                                            message=scene_images.failure_message(state['reason'], scene_images.via_gateway())))
         return
     from utils.file_operations import safe_read_json
     # The adventure as it is now: a switch during the call files nothing under the next one.
@@ -5588,7 +5589,8 @@ def handle_generate_image(data):
             correlation, image_url=result['local_url'], local_url=result['local_url'], prompt=prompt))
     except Exception as exc:
         reason = scene_images.failure_reason(exc)
-        message = _play_refusal_text(exc, "Image generation failed") or scene_images.failure_message(reason)
+        hosted = scene_images.via_gateway()  # the gateway's key is not the player's account
+        message = _play_refusal_text(exc, "Image generation failed") or scene_images.failure_message(reason, hosted)
         warning("SCENE_IMAGE: failed (%s, HTTP %s, reason %s)" % (
             type(exc).__name__, getattr(exc, 'status_code', None), reason), category="web_interface")
         answer = dict(correlation, message=message)
@@ -5596,7 +5598,7 @@ def handle_generate_image(data):
             answer['reason'] = reason
             if scene_images.mark_unavailable(reason):
                 change = scene_images.availability()
-                if scene_images.notifies(reason):
+                if scene_images.notifies(reason, hosted):
                     change.update(notify=True, message=message)
                 socketio.emit('scene_images_state', change)
         _emit_late_image_answer('image_generation_error', answer)
