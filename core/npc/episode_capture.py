@@ -55,6 +55,12 @@ _rolling_executor = None
 _ROLLING_CHILDREN = {}
 _ROLLING_WORK = {}
 _CAPTURE_SECONDS = 120.0
+# #2305, #2430: the total time an inline companion memory capture (the
+# departure capture of a location transition, the capture at a fight's end)
+# may take from its start, silent or streaming; past it play goes on without
+# that memory. The value is the owner's to approve (proposed 20 s; the
+# slowest of 90 answered calls in an archived OpenAI play took 7.8 s).
+_INLINE_CAPTURE_TOTAL_SECONDS = 20.0
 _PUBLISH_SECONDS = 0.5
 _PUBLISH_POLL_SECONDS = 0.02
 
@@ -398,6 +404,7 @@ def capture_location_episode(
     advisory_scope: Any = None,
     authority_check: Optional[Callable[[], bool]] = None,
     covered_turns: Optional[Sequence[str]] = None,
+    call_authority_check: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     """Synchronous, testable core. Returns the committed episodeId or None.
     Never mutates conversation history; never raises."""
@@ -438,6 +445,9 @@ def capture_location_episode(
         result = extract_episode(
             scene, present, player_name=player_name, provider=provider,
             capture_fn=capture_and_fanout, advisory_scope=advisory_scope,
+            # #2305: observed by the transport during this call only.
+            **({"call_authority_check": call_authority_check}
+               if call_authority_check is not None else {}),
         )
         if authority_check is not None:
             _wait_for_live_authority(advisory_scope, authority_check)
@@ -469,6 +479,38 @@ def capture_location_episode(
     except Exception as error:  # noqa: BLE001 - fail-open; capture never breaks a turn
         record_store_health("location_episode_capture_failed", detail=str(error))
         return None
+
+
+def capture_departure_episode(turn_scope, **kwargs: Any):
+    """#2305: the inline departure capture (T108) with a total limit.
+
+    The transport ends a call only after a silence, so a reply that keeps
+    streaming held the transition after the arrival was shown. Returns
+    (episodeId or None, limit_reached). Under a live turn the call stays on
+    the turn's own scope and the transport also observes this call's limit:
+    past it the call ends as any superseded call does (what was streamed is
+    recorded as spent, #1435) and nothing is stored. A Load, Reset or Exit of
+    the turn still raises as before. Without a live turn nothing changes."""
+    if turn_scope is None:
+        return capture_location_episode(**kwargs), False
+    deadline = time.monotonic() + _INLINE_CAPTURE_TOTAL_SECONDS
+    limit_reached = threading.Event()
+
+    def within_limit():
+        if time.monotonic() < deadline:
+            return True
+        limit_reached.set()
+        return False
+
+    try:
+        return capture_location_episode(**kwargs, call_authority_check=within_limit), False
+    except LiveProviderSuperseded:
+        if limit_reached.is_set() and not turn_scope.is_superseded():
+            record_store_health(
+                "departure_capture_total_limit", detail=str(kwargs.get("boundary_turn_id") or ""),
+            )
+            return None, True
+        raise
 
 
 def _commit_and_overlay(

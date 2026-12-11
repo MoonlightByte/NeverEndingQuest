@@ -4036,7 +4036,7 @@ def _resume_v2_location_transition(
             try:
                 from core.npc.episode_capture import (
                     boundary_turn_id_for_position,
-                    capture_location_episode,
+                    capture_departure_episode,
                 )
 
                 boundary_turn_id = boundary_turn_id_for_position(
@@ -4049,7 +4049,9 @@ def _resume_v2_location_transition(
                     + 1
                 )
                 episode["boundary_turn_id"] = boundary_turn_id
-                episode_id = capture_location_episode(
+                # #2305: this optional call has a total limit; past it the turn goes on.
+                episode_id, limit_reached = capture_departure_episode(
+                    scope,
                     leaving_location_name=checkpoint["origin_location_name"],
                     leaving_location_id=checkpoint["origin_location_id"],
                     segment_messages=episode["source_entries_before"],
@@ -4061,6 +4063,11 @@ def _resume_v2_location_transition(
                 _check_live_authority(scope)
                 episode["episode_id"] = episode_id
                 episode["status"] = "committed" if episode_id else "attempted_unavailable"
+                if limit_reached:
+                    warning(
+                        "T108 episode reached its total limit during transition resume",
+                        category="conversation_management",
+                    )
             except (LiveProviderSuperseded, InvocationSupersededError):
                 raise
             except Exception as exc:
