@@ -1266,6 +1266,18 @@ def _recheck_bound_attack(encounter_path, encounter, pending, proof, character_p
     raise _attack_choice_pause()
 
 
+# #2399: the keys of an open ask. A new ask on an exchange replaces all of
+# them, so no key of an earlier ask there can stand for the new one; the
+# answer's own keys (playerInput, rolledBy, rolledFaces, ...) stay.
+_ASK_FIELDS = ("dmRequest", "requestedDie", "requestedPhase", "requestedRoll", "requestedSlotLevel",
+               "requestedDc", "riderOffer", "riderReasked", "attackBinding")
+
+
+def _clear_ask_fields(exchange):
+    for key in _ASK_FIELDS:
+        exchange.pop(key, None)
+
+
 def record_pending_player_request(
     encounter_path,
     turn_id,
@@ -1309,6 +1321,7 @@ def record_pending_player_request(
         if not isinstance(exchanges[-1], dict) or exchanges[-1].get("withdrawn") is True:
             # A new ask never lands on a withdrawn exchange (#1118 r4).
             exchanges.append({"playerInput": ""})
+        _clear_ask_fields(exchanges[-1])
         exchanges[-1]["dmRequest"] = rendered
         die = str(requested_die or "").strip().lower()
         if re.fullmatch(r"(?:\d+)?d(?:4|6|8|10|12|20|100)", die):
@@ -1322,11 +1335,8 @@ def record_pending_player_request(
             exchanges[-1]["requestedSlotLevel"] = requested_slot_level
         if type(requested_dc) is int and requested_dc > 0:
             exchanges[-1]["requestedDc"] = requested_dc
-        exchanges[-1].pop("riderOffer", None)
-        exchanges[-1].pop("riderReasked", None)
         if rider_offer:
             exchanges[-1]["riderOffer"] = deepcopy(rider_offer)
-        exchanges[-1].pop("attackBinding", None)
         if attack_binding is not None:
             exchanges[-1]["attackBinding"] = deepcopy(attack_binding)
         pending["playerExchanges"] = exchanges
@@ -1481,6 +1491,7 @@ def write_weapon_attack(
             # A new ask never lands on a withdrawn exchange (#1118 r4).
             exchanges.append({"playerInput": ""})
         if player_message is not None:
+            _clear_ask_fields(exchanges[-1])
             exchanges[-1]["dmRequest"] = _player_text(player_message)
             die = str(requested_die or "").strip().lower()
             if re.fullmatch(r"(?:\d+)?d(?:4|6|8|10|12|20|100)", die):
