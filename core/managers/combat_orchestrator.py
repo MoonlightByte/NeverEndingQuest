@@ -4186,6 +4186,12 @@ def execute_agentic_turn(
         open_attack = pending.get("weaponAttack")
         saved_asks = [exchange for exchange in live_exchanges(pending) if "attackBinding" in exchange]
         binding = _saved_attack_binding(saved_asks[-1]) if saved_asks else None
+        if (binding is not None and binding.get("kind") == "weapon" and isinstance(open_attack, dict)
+                and "boundRequest" not in open_attack
+                and _unrolled_second_wind(binding["record"].get("bonusAtOpen"), binding["record"].get("actorId"))):
+            # #2400: the answer dropped the Second Wind asked with the d20, so
+            # main's path took the swing over unbound; read the ask as main does.
+            binding = {"kind": "other"}
         tagged = "weaponAttack" in pending and (
             isinstance(open_attack, dict) and "boundRequest" in open_attack
             or binding is not None and binding.get("kind") not in ("rowless", "other")
