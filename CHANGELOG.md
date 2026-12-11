@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Pressing Cancel in the module toolkit as a build finishes now stops it before the adventure is added; a Cancel that comes after the adventure was added no longer reports it as cancelled (#204).
 - A new place being built during play is no longer added to the game folder after another copy of the game on that folder loaded or reset it, or started its own new place; the build ends as any failed build does (#204).
+- In Keep of Doom's Shadowfall Keep, keys, letters, journals, jewelry and the other unique finds are now listed items that can be picked up as themselves, and a saved game gets them in every room the party has not yet left (#2394).
+- A monster slot that names a companion on an older roster is refused too, as for a newer roster (#2027).
 - A retry after an unknown item name now points to the found item's row or a sheet update instead of a substitute, and when a place's listed loot cannot all be read, the Dungeon Master keeps to the rows that were read or leaves that pickup for later (#2394).
 - In combat, an enemy or companion whose attack the AI rules can no longer use an ability that is still recharging, or a ranged weapon with no ammunition left (#2419).
 - A companion memory reply with no headline, or with a field of the wrong type (such as a tag list sent as one piece of text or a weight sent as text), is no longer saved; the turn goes on without that memory, and memory files saved by older versions still load (#2307).
@@ -21,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In combat, an enemy or companion can no longer put an effect on a bystander who is not in the fight (#2419).
 - Score answered listed attacks from the chosen row, target, and roll mode (#2387).
 - Score an answered attack from its row when the model asks for one d20 while a condition gives advantage or disadvantage (#2400).
+- Score an answered attack from its row when the model asks for the d20 before the Second Wind d10, and heal from the d10 in the answer (#2400).
 - Refreshed artwork for eight Thornwood Watch and Keep of Doom portraits and creatures; their old animations are removed until new ones are made.
 - Refreshed artwork for ten more Thornwood Watch and Keep of Doom portraits and creatures, including first portraits for Scout Neris and Off-Duty Militiaman Garrick and a portrait of his own for the final boss of Keep of Doom; their old animations are removed until new ones are made.
 - Refreshed artwork for Scout Elen and twelve Thornwood Watch portraits and creatures, including Thorn-Touched Dryad Sylara's first portrait the game can find; their old animations are removed until new ones are made, and an unused folder of old monster animations is gone.

@@ -285,6 +285,8 @@ def _loot_check(item_name: Any, catalog_id: str, quantity: Any, price: Any, part
         item_catalog._loot_warn((_turn_location_id(party), "area"),
                                 f"location {_turn_location_id(party)}: the area could not be read ({error})")
         record = None
+    if record is not None:
+        record = item_catalog.bridged_location(record, party.get("module"), wait=wait)
     listing = item_catalog.resolve_loot(record, party.get("module"), wait=wait) if record is not None else []
     cid = json.dumps(catalog_id)
     if _present(item_name):

@@ -20,6 +20,267 @@
       "magical": true,
       "consumable": false,
       "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "tarnished_silver_medallion",
+      "name": "Tarnished silver medallion",
+      "description": "A knight's insignia in tarnished silver, worth 10 gp.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "rusted_key_ring",
+      "name": "Rusted key ring",
+      "description": "A rusted ring with 1d4 keys that fit various doors in the keep.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "knights_broken_sword",
+      "name": "Knight's broken sword",
+      "description": "A knight's broken sword. It can be reforged as a magic weapon with proper materials.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "captains_badge",
+      "name": "Captain's Badge",
+      "description": "A silver badge with onyx inlay, worth 15 gp.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "folded_love_letter",
+      "name": "Folded love letter",
+      "description": "A folded love letter, found in a guard's coinpurse.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "gatehouse_key",
+      "name": "Gatehouse key",
+      "description": "A key that unlocks any remaining doors in the gatehouse.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "silver_holy_symbol",
+      "name": "Silver holy symbol",
+      "description": "A silver holy symbol. Once, it grants advantage on a saving throw against the shadow relic's influence.",
+      "kind": "equipment",
+      "magical": true,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "chaplains_journal",
+      "name": "Chaplain's journal",
+      "description": "A journal describing the shadow relic's arrival and early influence.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "small_silver_key",
+      "name": "Small silver key",
+      "description": "A small silver key that opens a secret compartment beneath the altar.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "soldiers_silver_ring",
+      "name": "Silver ring",
+      "description": "A silver ring worth 25 gp, found in a soldier's lockbox.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "weatherproof_cloak",
+      "name": "Weatherproof cloak",
+      "description": "A weatherproof cloak that gives advantage on saving throws against extreme weather.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "map_of_the_keep",
+      "name": "Map of the keep",
+      "description": "A map of the keep showing secret passages, some now collapsed.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "commanders_horn",
+      "name": "Commander's horn",
+      "description": "Blown in dire need, it summons spectral allies. It works once only.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "lord_vaels_signet_ring",
+      "name": "Lord Vael's signet ring",
+      "description": "Lord Vael's signet ring, worth 50 gp. It is required for access to the study.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "enchanted_goblet",
+      "name": "Enchanted goblet",
+      "description": "A goblet that detects poison when liquid is poured into it.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "jeweled_dagger",
+      "name": "Jeweled dagger",
+      "description": "A ceremonial jeweled dagger worth 30 gp.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "vael_family_chronicle",
+      "name": "Vael family chronicle",
+      "description": "A family chronicle detailing the Vael lineage and Sir Garran's early life.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "scribes_journal_pages",
+      "name": "Scribe's incomplete journal pages",
+      "description": "Incomplete journal pages left by a scribe, found scattered across the Great Hall floor.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "guard_captains_journal",
+      "name": "Guard captain's journal",
+      "description": "A guard captain's weathered journal with observations about unusual stars.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "celestial_map",
+      "name": "Celestial map",
+      "description": "A map of the constellations important to the shadow relic's power.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "brass_observatory_key",
+      "name": "Brass observatory key",
+      "description": "A brass key to the observatory cabinet, which holds star charts and ritual components.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "sir_garrans_journal",
+      "name": "Sir Garran's personal journal",
+      "description": "Sir Garran's journal, detailing his corruption and his attempts to resist it.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ornate_dungeon_key",
+      "name": "Ornate dungeon key",
+      "description": "An ornate iron key to the dungeons below, set with shadow-absorbing black gems.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "shadow_ritual_dagger",
+      "name": "Ritual dagger",
+      "description": "A ritual dagger used in shadow magic: a corrupt but powerful arcane focus.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "garrans_locket",
+      "name": "Portrait locket",
+      "description": "A locket holding a portrait of Sir Garran's lost love. It gives insight into his humanity.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "chest_of_rare_components",
+      "name": "Chest of rare components",
+      "description": "A small chest of rare components worth 100 gp, useful for the ritual against the relic.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "elens_torn_cloak_piece",
+      "name": "Scout Elen's torn cloak piece",
+      "description": "A torn piece of Scout Elen's cloak that gives a scent for tracking.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "luminescent_moss_vial",
+      "name": "Vial of luminescent moss",
+      "description": "A small vial of luminescent moss that sheds dim light for 1 hour.",
+      "kind": "consumable",
+      "magical": false,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "weathered_map_fragment",
+      "name": "Weathered map fragment",
+      "description": "A partially illegible map fragment showing other hidden entrances.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
     }
   ]
 }

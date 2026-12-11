@@ -593,9 +593,10 @@ def build_companion_memory_message(
         return None
 
 def _loot_for_view(location, party_tracker_data):
-    """P3a: the location's lootItems as the DM sees them, with the remaining
-    count, and whether they all resolved (#2394); read with the turn's (or the
-    welcome's) control-scope wait."""
+    """P3a: (the location with its shipped rows bridged (#2394,
+    item_catalog.bridged_location), its lootItems as the DM sees them with the
+    remaining count or None when it has none, whether they all resolved
+    (#2394)); read with the turn's (or the welcome's) control-scope wait."""
     from core.managers.item_acquisition import loot_view_status
     from utils.capture.live_provider_call import (
         _interruptible_wait, get_active_welcome_scope, get_live_provider_scope,
@@ -605,8 +606,14 @@ def _loot_for_view(location, party_tracker_data):
         _interruptible_wait(0.25, get_live_provider_scope() or get_active_welcome_scope(),
                             "Reading the module's items...")
 
+    from core.nql import item_catalog
+
     party = party_tracker_data if isinstance(party_tracker_data, dict) else {}
-    return loot_view_status(location, party.get("module"), party, wait=wait)
+    location = item_catalog.bridged_location(location, party.get("module"), wait=wait)
+    if not location.get("lootItems"):
+        return location, None, True
+    loot, complete = loot_view_status(location, party.get("module"), party, wait=wait)
+    return location, loot, complete
 
 
 def update_conversation_history(
@@ -919,8 +926,7 @@ def update_conversation_history(
     if current_area_id and current_location_id:
         current_location = current_location_data(party_tracker_data, consumer="update_conversation_history")
         if current_location is not None:
-            if current_location.get("lootItems"):
-                loot, loot_complete = _loot_for_view(current_location, party_tracker_data)
+            current_location, loot, loot_complete = _loot_for_view(current_location, party_tracker_data)
             current_location = sanitize_dict(current_location)
 
     # Insert the most recent location information
