@@ -408,9 +408,11 @@ class LiveTurnScope:
             self.provider_generations = 0
             self.accepted = False
             self.past_ceiling_logged = False
-            if reason in ("combat_input", "down_boundary", "stalled_round"):
-                # #1981: a player read in a fight (an action, a down boundary
-                # line, a stalled round's "go on") is a new turn for the cards.
+            if reason in ("combat_input", "down_boundary", "stalled_round", "startup_pause"):
+                # #1981: a player read inside a turn (a fight's action, down
+                # boundary line or stalled round's "go on"; the answer to
+                # setup's "Send any message to try again") is a new turn for
+                # the cards.
                 self.turn_notices.clear()
 
     def request_supersession(self, kind, operation_id=None, owner=False):
