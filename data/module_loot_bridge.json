@@ -1698,6 +1698,190 @@
               ]
             }
           ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC01",
+          "rows": [
+            {
+              "replaces": "Vial of concentrated corruption essence",
+              "lootItems": [
+                {
+                  "itemKey": "corruption_essence_vial",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Cave fisher chitin plates warped by dark magic",
+              "lootItems": [
+                {
+                  "itemKey": "warped_chitin_plates",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient warning tablets carved in Common and Sylvan",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_warning_tablets",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ranger cache: Potion of Healing (restores 2d4 + 2 hit points), 50 feet of rope, Thane's note",
+              "lootItems": [
+                {
+                  "itemKey": "thanes_note",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Ranger cache: Potion of Healing (restores 2d4 + 2 hit points), 50 feet of rope"
+            }
+          ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC02",
+          "rows": [
+            {
+              "replaces": "Uncorrupted heartwood staff (Sylara yields it when reached, or a search of the oldest oak's hollow finds it)",
+              "lootItems": [
+                {
+                  "itemKey": "heartwood_staff",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of dryad tears with purification properties",
+              "lootItems": [
+                {
+                  "itemKey": "dryad_tears",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient druidic tome describing the corruption's origin",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_druidic_tome",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC03",
+          "rows": [
+            {
+              "replaces": "Antler fragment with purification magic",
+              "lootItems": [
+                {
+                  "itemKey": "antler_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of Hart's tears (a powerful healing draught; drink it as a Bonus Action to regain 4d4 + 4 hit points)",
+              "lootItems": [
+                {
+                  "itemKey": "harts_tears_vial",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map to the corruption's source carved in ancient stone",
+              "lootItems": [
+                {
+                  "itemKey": "stone_carved_source_map",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC04",
+          "rows": [
+            {
+              "replaces": "Ranger's journal detailing the corruption's rapid spread",
+              "lootItems": [
+                {
+                  "itemKey": "rangers_corruption_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map marking the epicenter of the corruption",
+              "lootItems": [
+                {
+                  "itemKey": "corruption_epicenter_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Thane's family locket (uncorrupted, emotionally significant)",
+              "lootItems": [
+                {
+                  "itemKey": "thanes_family_locket",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC05",
+          "rows": [
+            {
+              "replaces": "Fragment of the Voidstone Shard (dangerous but valuable to scholars)",
+              "lootItems": [
+                {
+                  "itemKey": "voidstone_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Splinters of dead, inert voidstone",
+              "lootItems": [
+                {
+                  "itemKey": "inert_voidstone_splinters",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Crystal containing trapped souls of corruption victims (the souls are released when the shard breaks)",
+              "lootItems": [
+                {
+                  "itemKey": "crystal_of_trapped_souls",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient ritual components for purification magic",
+              "lootItems": [
+                {
+                  "itemKey": "purification_ritual_components",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
         }
       ]
     }
