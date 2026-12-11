@@ -360,6 +360,7 @@ def _run_managed_module_build(
                 return publish_reserved(
                     reservation,
                     prepare_registry_fn=prepare_registry_fn,
+                    stop_check=_publish_stop_check(),
                 )
         except BaseException:
             discard_reservation(reservation)
@@ -412,6 +413,16 @@ def _run_managed_module_build(
     # publish helpers only ASSERT ownership). Reentrant: a caller that still
     # holds the lock nests safely, but then generates under it.
     return _build_and_publish()
+
+
+def _publish_stop_check():
+    """#204: the build's own stop hook, read once here (the build's thread):
+    the toolkit's Cancel (web_interface and module_builder_web set it to
+    raise on Cancel). The in-game job clears it and a headless build sets
+    none, so for them there is nothing to call (None)."""
+    from core.nql.apply import engine_stop_check
+
+    return engine_stop_check.get()
 
 
 _BUILD_REFRESH_WAIT_LINE = (
@@ -4015,17 +4026,27 @@ def _ai_driven_module_creation_impl(
         )
 
         if progress_callback:
-            progress_callback(
-                {
-                    "stage": 8,
-                    "total_stages": 9,
-                    "stage_name": "Published",
-                    "percentage": 88,
-                    "status": "running",
-                    "terminal": False,
-                    "message": f"Module {module_name} published successfully.",
-                }
-            )
+            try:
+                progress_callback(
+                    {
+                        "stage": 8,
+                        "total_stages": 9,
+                        "stage_name": "Published",
+                        "percentage": 88,
+                        "status": "running",
+                        "terminal": False,
+                        "message": f"Module {module_name} published successfully.",
+                    }
+                )
+            except Exception as late_stop:
+                # #204: the module is already live (the rename landed). A
+                # Cancel or stop raised now cannot undo that, and reporting a
+                # failure would invite a retry that builds a duplicate.
+                warning(
+                    f"Module '{module_name}' is live; a stop after publication was "
+                    f"not applied ({type(late_stop).__name__})",
+                    category="module_creation",
+                )
 
         return True, module_name
 

@@ -625,6 +625,16 @@ def raise_if_build_superseded():
         raise LiveProviderSuperseded("live player turn superseded")
 
 
+def current_build_record_id():
+    """#204: the build id the running in-game build's record was written with
+    (its fence's record_build_id), else None: no in-game build here, or its
+    record was never written. Only the in-game build's own scope is read."""
+    scope = get_live_provider_scope()
+    if not isinstance(scope, BuildProviderScope):
+        return None
+    return getattr(scope.parent, "record_build_id", None)
+
+
 def claim_build_generation():
     """#2011: a Route P call claims one generation on the in-game build's
     scope, once per logical call; refused at the bound, nothing is sent."""
@@ -716,6 +726,10 @@ class BuildFence:
         self.build_yield = None
         self.attempt_in_flight = False
         self.local_wait = False
+        # #204 (D-204-1): the build id the game folder's build record was
+        # written with, set only when that write succeeded. None: no record
+        # was written, so publication checks no owner (as before #204).
+        self.record_build_id = None
 
     @property
     def operation_id(self):
