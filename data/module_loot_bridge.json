@@ -1334,6 +1334,556 @@
           ]
         }
       ]
+    },
+    "The_Thornwood_Watch": {
+      "namespace": "thornwood_watch",
+      "places": [
+        {
+          "areaId": "TW001",
+          "locationId": "TW01",
+          "rows": [
+            {
+              "replaces": "Broken bandit weapon with distinctive markings",
+              "lootItems": [
+                {
+                  "itemKey": "broken_bandit_weapon",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW02",
+          "rows": [
+            {
+              "replaces": "Bandit signal horn (the call Gorvek answers)",
+              "lootItems": [
+                {
+                  "itemKey": "signal_horn",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW03",
+          "rows": [
+            {
+              "replaces": "Torn map showing bandit patrol routes",
+              "lootItems": [
+                {
+                  "itemKey": "torn_patrol_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Abandoned prisoner belongings with clues to other captives",
+              "lootItems": [
+                {
+                  "itemKey": "prisoner_belongings",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Half-burned bandit journal with ritual notes",
+              "lootItems": [
+                {
+                  "itemKey": "half_burned_bandit_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map fragment showing Bandit Trail and Grove connection",
+              "lootItems": [
+                {
+                  "itemKey": "trail_map_fragment",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW04",
+          "rows": [
+            {
+              "replaces": "Ancient tome describing the corruption from the north",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_corruption_tome",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Maelo's Iron Charm (given once the spring runs clean)",
+              "lootItems": [
+                {
+                  "itemKey": "iron_charm",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Flask of purified spring water (Maelo fills it once the spring runs clean)",
+              "lootItems": [
+                {
+                  "itemKey": "purified_water",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW05",
+          "rows": [
+            {
+              "replaces": "Chest containing stolen merchant goods worth 150 gold pieces",
+              "lootItems": [
+                {
+                  "itemKey": "chest_of_stolen_goods",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Mysterious supplies marked with corruption symbols",
+              "lootItems": [
+                {
+                  "itemKey": "corruption_marked_supplies",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map showing planned attacks on trade routes",
+              "lootItems": [
+                {
+                  "itemKey": "planned_attacks_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Strongbox key (on Gorvek's belt; taken when he is beaten or captured)",
+              "lootItems": [
+                {
+                  "itemKey": "strongbox_key",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Stronghold Gate Key (carried by the sentry at the gate)",
+              "lootItems": [
+                {
+                  "itemKey": "gate_key",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "TW001",
+          "locationId": "TW06",
+          "rows": [
+            {
+              "replaces": "Partial map of bandit patrols (Gareth's intelligence)",
+              "lootItems": [
+                {
+                  "itemKey": "gareths_patrol_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Fallen ranger's gear under the debris: a weathered longbow, a quiver of 12 arrows, and a northern patrol badge (the outpost will want it back)",
+              "lootItems": [
+                {
+                  "itemKey": "patrol_badge",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Fallen ranger's gear under the debris: a weathered longbow and a quiver of 12 arrows"
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO01",
+          "rows": [
+            {
+              "replaces": "Detailed regional map marking bandit activity",
+              "lootItems": [
+                {
+                  "itemKey": "regional_bandit_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Pouch of silver signal bells",
+              "lootItems": [
+                {
+                  "itemKey": "silver_signal_bells",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ranger's field guide to local threats",
+              "lootItems": [
+                {
+                  "itemKey": "rangers_field_guide",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO02",
+          "rows": [
+            {
+              "replaces": "Waterproof supply manifest showing recent shortages",
+              "lootItems": [
+                {
+                  "itemKey": "waterproof_supply_manifest",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Spare harmonic crystal (Brann keeps the only one in the locked stores; he gives it for the West Tower once the party has proved itself)",
+              "lootItems": [
+                {
+                  "itemKey": "harmonic_crystal",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO03",
+          "rows": [
+            {
+              "replaces": "Merchant's ledger detailing recent attacks",
+              "lootItems": [
+                {
+                  "itemKey": "merchants_ledger",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map of regional trade routes with danger markings",
+              "lootItems": [
+                {
+                  "itemKey": "trade_routes_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Parchment with Malarok's sigil - a twisted tree surrounded by dark energy",
+              "lootItems": [
+                {
+                  "itemKey": "malarok_sigil_parchment",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO04",
+          "rows": [
+            {
+              "replaces": "Detailed wilderness maps with recent annotations",
+              "lootItems": [
+                {
+                  "itemKey": "annotated_wilderness_maps",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO05",
+          "rows": [
+            {
+              "replaces": "Coded correspondence revealing next targets",
+              "lootItems": [
+                {
+                  "itemKey": "coded_correspondence",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Maps marking vulnerable points in the silver bell network",
+              "lootItems": [
+                {
+                  "itemKey": "bell_network_maps",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Schedule showing caravan routes and ritual timing for Malarok",
+              "lootItems": [
+                {
+                  "itemKey": "caravan_and_ritual_schedule",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Fragment of Malarok's spellbook containing corruption magic",
+              "lootItems": [
+                {
+                  "itemKey": "malarok_spellbook_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Black-water scrying bowl (break it to end the leak)",
+              "lootItems": [
+                {
+                  "itemKey": "black_water_scrying_bowl",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "RO001",
+          "locationId": "RO06",
+          "rows": [
+            {
+              "replaces": "Missing silver bell clapper (hidden near tower base)",
+              "lootItems": [
+                {
+                  "itemKey": "silver_bell_clapper",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Bandit surveillance notes detailing ranger patrol schedules",
+              "lootItems": [
+                {
+                  "itemKey": "bandit_surveillance_notes",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC01",
+          "rows": [
+            {
+              "replaces": "Vial of concentrated corruption essence",
+              "lootItems": [
+                {
+                  "itemKey": "corruption_essence_vial",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Cave fisher chitin plates warped by dark magic",
+              "lootItems": [
+                {
+                  "itemKey": "warped_chitin_plates",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient warning tablets carved in Common and Sylvan",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_warning_tablets",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ranger cache: Potion of Healing (restores 2d4 + 2 hit points), 50 feet of rope, Thane's note",
+              "lootItems": [
+                {
+                  "itemKey": "thanes_note",
+                  "quantity": 1
+                }
+              ],
+              "keeps": "Ranger cache: Potion of Healing (restores 2d4 + 2 hit points), 50 feet of rope"
+            }
+          ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC02",
+          "rows": [
+            {
+              "replaces": "Uncorrupted heartwood staff (Sylara yields it when reached, or a search of the oldest oak's hollow finds it)",
+              "lootItems": [
+                {
+                  "itemKey": "heartwood_staff",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of dryad tears with purification properties",
+              "lootItems": [
+                {
+                  "itemKey": "dryad_tears",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient druidic tome describing the corruption's origin",
+              "lootItems": [
+                {
+                  "itemKey": "ancient_druidic_tome",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC03",
+          "rows": [
+            {
+              "replaces": "Antler fragment with purification magic",
+              "lootItems": [
+                {
+                  "itemKey": "antler_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Vial of Hart's tears (a powerful healing draught; drink it as a Bonus Action to regain 4d4 + 4 hit points)",
+              "lootItems": [
+                {
+                  "itemKey": "harts_tears_vial",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map to the corruption's source carved in ancient stone",
+              "lootItems": [
+                {
+                  "itemKey": "stone_carved_source_map",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC04",
+          "rows": [
+            {
+              "replaces": "Ranger's journal detailing the corruption's rapid spread",
+              "lootItems": [
+                {
+                  "itemKey": "rangers_corruption_journal",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Map marking the epicenter of the corruption",
+              "lootItems": [
+                {
+                  "itemKey": "corruption_epicenter_map",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Thane's family locket (uncorrupted, emotionally significant)",
+              "lootItems": [
+                {
+                  "itemKey": "thanes_family_locket",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "areaId": "NCW001",
+          "locationId": "NC05",
+          "rows": [
+            {
+              "replaces": "Fragment of the Voidstone Shard (dangerous but valuable to scholars)",
+              "lootItems": [
+                {
+                  "itemKey": "voidstone_fragment",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Splinters of dead, inert voidstone",
+              "lootItems": [
+                {
+                  "itemKey": "inert_voidstone_splinters",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Crystal containing trapped souls of corruption victims (the souls are released when the shard breaks)",
+              "lootItems": [
+                {
+                  "itemKey": "crystal_of_trapped_souls",
+                  "quantity": 1
+                }
+              ]
+            },
+            {
+              "replaces": "Ancient ritual components for purification magic",
+              "lootItems": [
+                {
+                  "itemKey": "purification_ritual_components",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   }
 }

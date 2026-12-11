@@ -166,10 +166,25 @@
         }
       ],
       "lootTable": [
-        "Vial of concentrated corruption essence",
-        "Cave fisher chitin plates warped by dark magic",
-        "Ancient warning tablets carved in Common and Sylvan",
-        "Ranger cache: Potion of Healing (restores 2d4 + 2 hit points), 50 feet of rope, Thane's note"
+        "Ranger cache: Potion of Healing (restores 2d4 + 2 hit points), 50 feet of rope"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "corruption_essence_vial",
+          "quantity": 1
+        },
+        {
+          "itemKey": "warped_chitin_plates",
+          "quantity": 1
+        },
+        {
+          "itemKey": "ancient_warning_tablets",
+          "quantity": 1
+        },
+        {
+          "itemKey": "thanes_note",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Ancient warning tablets describe the spread of corruption from Malarok's rituals in the ruins",
@@ -296,11 +311,7 @@
           "strategy": "CR 1/4 wolves that only appear if Sylara becomes hostile, defending her with supernatural ferocity."
         }
       ],
-      "lootTable": [
-        "Uncorrupted heartwood staff (Sylara yields it when reached, or a search of the oldest oak's hollow finds it)",
-        "Vial of dryad tears with purification properties",
-        "Ancient druidic tome describing the corruption's origin"
-      ],
+      "lootTable": [],
       "lootItems": [
         {
           "itemKey": "dryad_tears",
@@ -308,6 +319,10 @@
         },
         {
           "itemKey": "heartwood_staff",
+          "quantity": 1
+        },
+        {
+          "itemKey": "ancient_druidic_tome",
           "quantity": 1
         }
       ],
@@ -428,10 +443,21 @@
         }
       ],
       "lootTable": [
-        "Antler fragment with purification magic",
-        "Vial of Hart's tears (a powerful healing draught; drink it as a Bonus Action to regain 4d4 + 4 hit points)",
-        "Map to the corruption's source carved in ancient stone",
         "Blessing of the Forest Guardian (permanent boon)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "antler_fragment",
+          "quantity": 1
+        },
+        {
+          "itemKey": "harts_tears_vial",
+          "quantity": 1
+        },
+        {
+          "itemKey": "stone_carved_source_map",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The Withered Hart knows the exact source of the corruption and can guide the party to it",
@@ -530,10 +556,21 @@
         }
       ],
       "lootTable": [
-        "Ranger's journal detailing the corruption's rapid spread",
-        "Potion of Healing (2 vials the explorers left behind, clouded by the corruption but still potent; each restores 2d4 + 2 hit points)",
-        "Map marking the epicenter of the corruption",
-        "Thane's family locket (uncorrupted, emotionally significant)"
+        "Potion of Healing (2 vials the explorers left behind, clouded by the corruption but still potent; each restores 2d4 + 2 hit points)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "rangers_corruption_journal",
+          "quantity": 1
+        },
+        {
+          "itemKey": "corruption_epicenter_map",
+          "quantity": 1
+        },
+        {
+          "itemKey": "thanes_family_locket",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Thane's journal reveals the corruption's accelerating timeline and growing intelligence",
@@ -630,11 +667,24 @@
           "strategy": "CR 1/4 wolves twisted by the sorcerer's power, their eyes glowing with void energy as they savage intruders."
         }
       ],
-      "lootTable": [
-        "Fragment of the Voidstone Shard (dangerous but valuable to scholars)",
-        "Splinters of dead, inert voidstone",
-        "Crystal containing trapped souls of corruption victims (the souls are released when the shard breaks)",
-        "Ancient ritual components for purification magic"
+      "lootTable": [],
+      "lootItems": [
+        {
+          "itemKey": "voidstone_fragment",
+          "quantity": 1
+        },
+        {
+          "itemKey": "inert_voidstone_splinters",
+          "quantity": 1
+        },
+        {
+          "itemKey": "crystal_of_trapped_souls",
+          "quantity": 1
+        },
+        {
+          "itemKey": "purification_ritual_components",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The Voidstone Shard is the source of all corruption in the region and must be destroyed",

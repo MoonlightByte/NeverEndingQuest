@@ -154,10 +154,21 @@
       ],
       "monsters": [],
       "lootTable": [
-        "Detailed regional map marking bandit activity",
-        "Pouch of silver signal bells",
-        "Ranger's field guide to local threats",
         "Horse and provisions for upcoming mission"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "regional_bandit_map",
+          "quantity": 1
+        },
+        {
+          "itemKey": "silver_signal_bells",
+          "quantity": 1
+        },
+        {
+          "itemKey": "rangers_field_guide",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "PRIMARY CRISIS: Elen urgently recruits the party - three caravans destroyed in five days with unnatural precision",
@@ -250,13 +261,15 @@
       "monsters": [],
       "lootTable": [
         "Rope and climbing gear",
-        "Trail rations for 3 days",
-        "Waterproof supply manifest showing recent shortages",
-        "Spare harmonic crystal (Brann keeps the only one in the locked stores; he gives it for the West Tower once the party has proved itself)"
+        "Trail rations for 3 days"
       ],
       "lootItems": [
         {
           "itemKey": "harmonic_crystal",
+          "quantity": 1
+        },
+        {
+          "itemKey": "waterproof_supply_manifest",
           "quantity": 1
         }
       ],
@@ -367,10 +380,21 @@
       "monsters": [],
       "lootTable": [
         "Assorted trade goods from various regions",
-        "Merchant's ledger detailing recent attacks",
-        "Map of regional trade routes with danger markings",
-        "Parchment with Malarok's sigil - a twisted tree surrounded by dark energy",
         "Potion of Healing (one for each party member, Sila's thanks when her chest comes back; each restores 2d4 + 2 hit points)"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "merchants_ledger",
+          "quantity": 1
+        },
+        {
+          "itemKey": "trade_routes_map",
+          "quantity": 1
+        },
+        {
+          "itemKey": "malarok_sigil_parchment",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Evidence of Malarok's magical corruption affecting the trading post",
@@ -450,8 +474,13 @@
       ],
       "lootTable": [
         "Spyglass with exceptional range",
-        "Detailed wilderness maps with recent annotations",
         "Signal mirror for long-distance communication"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "annotated_wilderness_maps",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Neris has observed dark energy and unnatural corruption spreading from the northern forest",
@@ -574,12 +603,29 @@
         }
       ],
       "lootTable": [
-        "Crow's Hand supply cache with sabotage tools",
-        "Coded correspondence revealing next targets",
-        "Maps marking vulnerable points in the silver bell network",
-        "Schedule showing caravan routes and ritual timing for Malarok",
-        "Fragment of Malarok's spellbook containing corruption magic",
-        "Black-water scrying bowl (break it to end the leak)"
+        "Crow's Hand supply cache with sabotage tools"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "coded_correspondence",
+          "quantity": 1
+        },
+        {
+          "itemKey": "bell_network_maps",
+          "quantity": 1
+        },
+        {
+          "itemKey": "caravan_and_ritual_schedule",
+          "quantity": 1
+        },
+        {
+          "itemKey": "malarok_spellbook_fragment",
+          "quantity": 1
+        },
+        {
+          "itemKey": "black_water_scrying_bowl",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "Fresh drag marks lead to a concealed cache of magical components for Malarok's rituals",
@@ -674,10 +720,18 @@
         }
       ],
       "lootTable": [
-        "Missing silver bell clapper (hidden near tower base)",
-        "Bandit surveillance notes detailing ranger patrol schedules",
         "Rope and climbing gear left by saboteurs",
         "Small cache of rations and silver coins"
+      ],
+      "lootItems": [
+        {
+          "itemKey": "silver_bell_clapper",
+          "quantity": 1
+        },
+        {
+          "itemKey": "bandit_surveillance_notes",
+          "quantity": 1
+        }
       ],
       "plotHooks": [
         "The missing bell clapper is hidden in the undergrowth near the tower base",

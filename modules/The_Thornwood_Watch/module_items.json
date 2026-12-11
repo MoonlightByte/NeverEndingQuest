@@ -83,6 +83,366 @@
       "magical": false,
       "consumable": false,
       "equipment": null
+    },
+    {
+      "itemKey": "broken_bandit_weapon",
+      "name": "Broken bandit weapon",
+      "description": "A broken bandit weapon with distinctive markings.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "torn_patrol_map",
+      "name": "Torn map of bandit patrol routes",
+      "description": "A torn map showing bandit patrol routes.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "prisoner_belongings",
+      "name": "Abandoned prisoner belongings",
+      "description": "Belongings abandoned by prisoners, with clues to other captives.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "half_burned_bandit_journal",
+      "name": "Half-burned bandit journal",
+      "description": "A half-burned bandit journal with ritual notes.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "trail_map_fragment",
+      "name": "Trail map fragment",
+      "description": "A map fragment showing the Bandit Trail and its connection to the Grove.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ancient_corruption_tome",
+      "name": "Ancient tome",
+      "description": "An ancient tome describing the corruption from the north.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "chest_of_stolen_goods",
+      "name": "Chest of stolen merchant goods",
+      "description": "A chest containing stolen merchant goods worth 150 gold pieces.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "corruption_marked_supplies",
+      "name": "Supplies marked with corruption symbols",
+      "description": "Mysterious supplies marked with corruption symbols.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "planned_attacks_map",
+      "name": "Map of planned attacks",
+      "description": "A map showing planned attacks on trade routes.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "gareths_patrol_map",
+      "name": "Partial map of bandit patrols",
+      "description": "A partial map of bandit patrols: Gareth's intelligence.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "regional_bandit_map",
+      "name": "Regional map of bandit activity",
+      "description": "A detailed regional map marking bandit activity.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "silver_signal_bells",
+      "name": "Pouch of silver signal bells",
+      "description": "A pouch of silver signal bells.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "rangers_field_guide",
+      "name": "Ranger's field guide",
+      "description": "A ranger's field guide to local threats.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "waterproof_supply_manifest",
+      "name": "Waterproof supply manifest",
+      "description": "A waterproof supply manifest showing recent shortages.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "merchants_ledger",
+      "name": "Merchant's ledger",
+      "description": "A merchant's ledger detailing recent attacks.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "trade_routes_map",
+      "name": "Map of regional trade routes",
+      "description": "A map of regional trade routes with danger markings.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "malarok_sigil_parchment",
+      "name": "Parchment with Malarok's sigil",
+      "description": "A parchment bearing Malarok's sigil: a twisted tree surrounded by dark energy.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "annotated_wilderness_maps",
+      "name": "Annotated wilderness maps",
+      "description": "Detailed wilderness maps with recent annotations.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "coded_correspondence",
+      "name": "Coded correspondence",
+      "description": "Coded correspondence revealing the next targets.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "bell_network_maps",
+      "name": "Maps of the silver bell network",
+      "description": "Maps marking vulnerable points in the silver bell network.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "caravan_and_ritual_schedule",
+      "name": "Caravan and ritual schedule",
+      "description": "A schedule showing caravan routes and ritual timing for Malarok.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "malarok_spellbook_fragment",
+      "name": "Fragment of Malarok's spellbook",
+      "description": "A fragment of Malarok's spellbook containing corruption magic.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "black_water_scrying_bowl",
+      "name": "Black-water scrying bowl",
+      "description": "A scrying bowl of black water. Breaking it ends the leak.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "silver_bell_clapper",
+      "name": "Silver bell clapper",
+      "description": "The missing silver bell clapper, hidden near the tower base.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "bandit_surveillance_notes",
+      "name": "Bandit surveillance notes",
+      "description": "Bandit surveillance notes detailing ranger patrol schedules.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "corruption_essence_vial",
+      "name": "Vial of corruption essence",
+      "description": "A vial of concentrated corruption essence.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "warped_chitin_plates",
+      "name": "Warped chitin plates",
+      "description": "Cave fisher chitin plates warped by dark magic.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ancient_warning_tablets",
+      "name": "Ancient warning tablets",
+      "description": "Ancient warning tablets carved in Common and Sylvan.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "thanes_note",
+      "name": "Thane's note",
+      "description": "Thane's note, found in a ranger cache.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "ancient_druidic_tome",
+      "name": "Ancient druidic tome",
+      "description": "An ancient druidic tome describing the corruption's origin.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "antler_fragment",
+      "name": "Antler fragment",
+      "description": "An antler fragment with purification magic.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "harts_tears_vial",
+      "name": "Vial of Hart's tears",
+      "description": "A powerful healing draught. Drink it as a Bonus Action to regain 4d4 + 4 hit points.",
+      "kind": "consumable",
+      "magical": true,
+      "consumable": true,
+      "equipment": null
+    },
+    {
+      "itemKey": "stone_carved_source_map",
+      "name": "Map carved in ancient stone",
+      "description": "A map to the corruption's source, carved in ancient stone.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "rangers_corruption_journal",
+      "name": "Ranger's journal",
+      "description": "A ranger's journal detailing the corruption's rapid spread.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "corruption_epicenter_map",
+      "name": "Map of the corruption's epicenter",
+      "description": "A map marking the epicenter of the corruption.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "thanes_family_locket",
+      "name": "Thane's family locket",
+      "description": "Thane's family locket, uncorrupted and emotionally significant.",
+      "kind": "equipment",
+      "magical": false,
+      "consumable": false,
+      "equipment": "gear:worn"
+    },
+    {
+      "itemKey": "voidstone_fragment",
+      "name": "Fragment of the Voidstone Shard",
+      "description": "A fragment of the Voidstone Shard, dangerous but valuable to scholars.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "inert_voidstone_splinters",
+      "name": "Splinters of inert voidstone",
+      "description": "Splinters of dead, inert voidstone.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "crystal_of_trapped_souls",
+      "name": "Crystal of trapped souls",
+      "description": "A crystal containing the trapped souls of corruption victims. The souls are released when the shard breaks.",
+      "kind": "miscellaneous",
+      "magical": true,
+      "consumable": false,
+      "equipment": null
+    },
+    {
+      "itemKey": "purification_ritual_components",
+      "name": "Purification ritual components",
+      "description": "Ancient ritual components for purification magic.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
     }
   ]
 }
