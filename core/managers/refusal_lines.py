@@ -36,7 +36,7 @@ def player_line(refusal: Any) -> Optional[str]:
     if code == NOT_LISTED:
         return "That isn't here to take."
     if code == TAKEN and item:
-        return f"The {item} is already gone; it was taken earlier."
+        return f"{item} is already gone; it was taken earlier."
     if code == TOO_FEW and item:
         return f"There aren't that many {item} left here."
     if code == UNRESOLVED:
