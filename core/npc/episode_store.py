@@ -328,6 +328,8 @@ class EpisodeStore:
         self.path = Path(path)
         self._retry_writes = retry_writes
         self._private = private
+        # D-2306-1: set once any write on this instance was skipped on a busy lock.
+        self.lock_skipped = False
         self.schema_path = Path(schema_path)
         self._validator = _ledger_validator(self.schema_path)
         self._read_only_reason: Optional[str] = None
@@ -380,7 +382,10 @@ class EpisodeStore:
         return copy.deepcopy(value)
 
     def _mutate(
-        self, callback: Callable[[Dict[str, Any]], Tuple[bool, Any]]
+        self,
+        callback: Callable[[Dict[str, Any]], Tuple[bool, Any]],
+        *,
+        operation: str = "",
     ) -> Tuple[str, Any]:
         """Returns (outcome, result) where outcome is 'wrote' | 'noop' | 'failed'.
 
@@ -391,47 +396,49 @@ class EpisodeStore:
         if self.read_only:
             return "failed", None
         try:
-            while True:
-                guard = nullcontext(True) if self._private else path_transaction_lock(
-                    self.path, suffix=".episode-ledger.lock", timeout_seconds=5.0 if self._retry_writes else 0
-                )
-                with guard as acquired:
-                    if acquired is None:
-                        if not self._retry_writes:
-                            return "failed", None
-                        # B2-ii: busy = WAIT, never a dropped memory write. The 5s
-                        # acquire window is a heartbeat interval, not a give-up;
-                        # each pass logs loudly and retries. flock releases on
-                        # process death, so a stuck holder cannot orphan us.
-                        record_store_health("episode_lock_waiting", path=str(self.path))
-                        continue
-                    if self.path.exists():
-                        current = self._read_existing()
-                        if current is None:
-                            self._latch_read_only("corrupt_or_unsupported")
-                            return "failed", None
-                    else:
-                        current = new_ledger_document()
-                    candidate = copy.deepcopy(current)
-                    changed, result = callback(candidate)
-                    if not changed:
-                        return "noop", result
-                    candidate["revision"] = current["revision"] + 1
-                    if not self._validate(candidate):
+            # One 5 s window per instance: once it found the file busy, its
+            # later writes try once more without waiting again.
+            wait_seconds = 5.0 if self._retry_writes and not self.lock_skipped else 0
+            guard = nullcontext(True) if self._private else path_transaction_lock(
+                self.path, suffix=".episode-ledger.lock", timeout_seconds=wait_seconds
+            )
+            with guard as acquired:
+                if acquired is None:
+                    if self._retry_writes:
+                        # D-2306-1: busy for one 5 s window = skip this one
+                        # write with a typed record and carry on.
+                        self.lock_skipped = True
                         record_store_health(
-                            "episode_write_invalid", path=str(self.path), detail="schema"
+                            "episode_lock_skipped", path=str(self.path), detail=operation
                         )
-                        return "failed", result
-                    try:
-                        if self._retry_writes:
-                            safe_json_dump(candidate, self.path, ensure_ascii=True)
-                        else:
-                            safe_json_dump(candidate, self.path, ensure_ascii=True,
-                                           retry_replace=False, on_read_only="raise")
-                    except Exception:
-                        record_store_health("episode_write_failed", path=str(self.path))
-                        return "failed", result
-                    return "wrote", result
+                    return "failed", None
+                if self.path.exists():
+                    current = self._read_existing()
+                    if current is None:
+                        self._latch_read_only("corrupt_or_unsupported")
+                        return "failed", None
+                else:
+                    current = new_ledger_document()
+                candidate = copy.deepcopy(current)
+                changed, result = callback(candidate)
+                if not changed:
+                    return "noop", result
+                candidate["revision"] = current["revision"] + 1
+                if not self._validate(candidate):
+                    record_store_health(
+                        "episode_write_invalid", path=str(self.path), detail="schema"
+                    )
+                    return "failed", result
+                try:
+                    if self._retry_writes:
+                        safe_json_dump(candidate, self.path, ensure_ascii=True)
+                    else:
+                        safe_json_dump(candidate, self.path, ensure_ascii=True,
+                                       retry_replace=False, on_read_only="raise")
+                except Exception:
+                    record_store_health("episode_write_failed", path=str(self.path))
+                    return "failed", result
+                return "wrote", result
         except Exception:
             record_store_health("episode_mutate_failed", path=str(self.path))
             return "failed", None
@@ -507,7 +514,7 @@ class EpisodeStore:
             episodes[episode_id] = record
             return True, episode_id
 
-        outcome, result = self._mutate(update)
+        outcome, result = self._mutate(update, operation="commit_episode")
         # Honest success only: a real write or an idempotent no-op (row already
         # matches). 'failed' (read-only, lock timeout, schema reject, IO) returns
         # None so a caller never links to an episode that is not on disk.

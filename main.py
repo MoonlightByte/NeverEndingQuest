@@ -12228,6 +12228,8 @@ def _main_game_loop(startup_authority, turn_authority):
                 roll_prompt.mark_free_read(False)
             if not consent:
                 continue
+            # D-2306-2: a join or leave the busy memory file skipped retries here.
+            action_handler.drain_pending_party_npc_lifecycle()
             with combat_execution_authority() as resume_claim:
                 party_tracker_data = load_json_file("party_tracker.json")
                 if not _combat_continuation_available(party_tracker_data, encounter_id):
@@ -12348,6 +12350,9 @@ def _main_game_loop(startup_authority, turn_authority):
         if _input_live_history is not None:
             conversation_history = _input_live_history
         service_build_due(conversation_history, turn_start=True)
+        # D-2306-2: a join or leave the busy memory file skipped retries
+        # before this turn builds any companion packet.
+        action_handler.drain_pending_party_npc_lifecycle()
         # A queued line can settle welcome before the idle poll sees handback.
         # Keep that accepted line for dispatch after the deferred pass.
         companion_advancement.run(conversation_history)
