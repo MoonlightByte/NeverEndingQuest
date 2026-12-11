@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If a fight's encounter file stays unreadable after combat pauses for it, the game no longer stops at the next prompt: the next line goes back to the fight, which goes on if the file reads again and otherwise reaches the existing recovery pause, where Load or Reset continue (#2412).
 - Headless play still sends the prompt when the party tracker has a field of the wrong type; its state snapshot is marked incomplete (#2404).
 - Pause for player consent after repeated failures to start the same automatic combat turn (#2391).
+- In combat, an enemy or companion can no longer put an effect on a bystander who is not in the fight (#2419).
 - Score answered listed attacks from the chosen row, target, and roll mode (#2387).
 - Score an answered attack from its row when the model asks for one d20 while a condition gives advantage or disadvantage (#2400).
 - Refreshed artwork for eight Thornwood Watch and Keep of Doom portraits and creatures; their old animations are removed until new ones are made.
