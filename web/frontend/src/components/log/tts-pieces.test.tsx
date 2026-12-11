@@ -28,9 +28,9 @@ class FakeAudio {
   playing = false
   played: string[] = []
   unlocks = 0
-  // The press's unlock (a silent data: source) is counted apart from the pieces it plays.
+  // The press's unlock (the page's silent WAV, blob:unlock here) is counted apart from the pieces it plays.
   play = vi.fn(async () => {
-    if (this.src.startsWith('data:audio/wav;base64,')) { this.unlocks += 1; return }
+    if (this.src === 'blob:unlock') { this.unlocks += 1; return }
     this.playing = true
     this.played.push(this.src)
   })
@@ -57,7 +57,7 @@ beforeEach(() => {
     calls.push({ url, body: JSON.parse(init.body) as Call['body'], deliver: resolve })
   })))
   vi.stubGlobal('Audio', FakeAudio)
-  URL.createObjectURL = vi.fn(() => `blob:${++urls}`)
+  URL.createObjectURL = vi.fn((blob: Blob) => (blob.type === 'audio/wav' ? 'blob:unlock' : `blob:${++urls}`))
   URL.revokeObjectURL = vi.fn()
 })
 

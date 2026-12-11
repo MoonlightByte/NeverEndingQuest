@@ -5424,10 +5424,19 @@
         const ttsCache = new Map(); // Cache for OpenAI TTS: key = engine:voice:text, value = { pieces, urls, requests }
         let ttsPlayRun = 0; // moved on by every stop, so a stopped narration never goes on to its next piece
         let ttsWake = null; // ends the wait on the piece playing now when it is stopped
-        // #325-P: 10 ms of silence, played on a narration's element inside the press itself. A browser that
-        // lets an element play only when a press started it (Safari) then lets the pieces play on it, however
-        // long their fetches take. Main played a new element after one fetch instead.
-        const TTS_UNLOCK_SILENCE = 'data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        // #325-P: 10 ms of silence (a 204-byte WAV), played on a narration's element inside the press itself. A
+        // browser that lets an element play only when a press started it (Safari) then lets the pieces play on it,
+        // however long their fetches take. Main played a new element after one fetch instead. Its source is a blob:
+        // URL, made once per page and kept: the desktop app's CSP allows blob: media, not data:.
+        const TTS_UNLOCK_SILENCE_WAV = 'UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        let ttsUnlockSource = null;
+        function ttsUnlockSilence() {
+            if (!ttsUnlockSource) {
+                const bytes = Uint8Array.from(atob(TTS_UNLOCK_SILENCE_WAV), (c) => c.charCodeAt(0));
+                ttsUnlockSource = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+            }
+            return ttsUnlockSource;
+        }
         
         async function playTTS(text, button) {
             // Check if TTS is enabled
@@ -5598,9 +5607,14 @@
             const run = ttsPlayRun;
             const loading = !(narration.pieces && narration.urls[0]);
             // In the press, before any await: the narration's one element, unlocked; a stop pauses it.
-            const audio = new Audio(TTS_UNLOCK_SILENCE);
-            const unlocking = audio.play();
-            if (unlocking && unlocking.catch) unlocking.catch(() => {});
+            const audio = new Audio();
+            try {
+                audio.src = ttsUnlockSilence();
+                const unlocking = audio.play();
+                if (unlocking && unlocking.catch) unlocking.catch(() => {});
+            } catch (error) {
+                // no unlock: the pieces play as they did before it
+            }
             currentTTSAudio = audio;
             const quiet = () => {
                 if (currentTTSAudio === audio) {

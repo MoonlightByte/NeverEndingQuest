@@ -28,10 +28,19 @@ function tellVoiceLost(permanent: boolean): void {
   useLog.getState().append({ type: 'system', content: VOICE_LOST })
 }
 
-// #325-P: 10 ms of silence, played on a narration's element inside the press itself. A browser
-// that lets an element play only when a press started it (Safari) then lets the pieces play on
-// it, however long their fetches take. Main played a new element after one fetch instead.
-const UNLOCK_SILENCE = 'data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+// #325-P: 10 ms of silence (a 204-byte WAV), played on a narration's element inside the press itself. A
+// browser that lets an element play only when a press started it (Safari) then lets the pieces play
+// on it, however long their fetches take. Main played a new element after one fetch instead. Its
+// source is a blob: URL, made once per page and kept: the desktop app's CSP allows blob: media, not data:.
+const UNLOCK_SILENCE_WAV = 'UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+let unlockSource: string | null = null
+function unlockSilence(): string {
+  if (!unlockSource) {
+    const bytes = Uint8Array.from(atob(UNLOCK_SILENCE_WAV), (c) => c.charCodeAt(0))
+    unlockSource = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }))
+  }
+  return unlockSource
+}
 
 // #325-P: a narration plays piece by piece. The server's plan (/api/tts/plan) cuts it, and
 // each piece is one ordinary /api/tts request, fetched while the piece before it plays.
@@ -163,8 +172,10 @@ export function TtsButton({ content, autoplay = false }: { content: string; auto
         // #325-P: one element for the whole narration (its source moves to each piece), so
         // the press that started it covers every piece; a stop pauses it and wakes the loop.
         const audio = new Audio()
-        audio.src = UNLOCK_SILENCE
-        audio.play().catch(() => undefined) // in the press, before any await: the unlock
+        try {
+          audio.src = unlockSilence()
+          audio.play().catch(() => undefined) // in the press, before any await: the unlock
+        } catch { /* no unlock: the pieces play as they did before it */ }
         let stopped = false
         let wake: (() => void) | null = null
         const idle = () => { if (mounted.current) setState('idle') }
