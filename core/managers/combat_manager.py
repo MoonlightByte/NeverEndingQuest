@@ -2777,26 +2777,33 @@ def summarize_dialogue(
 
 
 def _capture_combat_episode_best_effort(conversation_history, encounter_data, party_tracker_data):
-    """W2 seam shared by both combat-exit paths (legacy + agentic). Offloaded
-    fire-and-forget; deepcopies transcript + encounter so the worker reads a
-    stable snapshot after the caller archives/clears live state.
-    Fail-open: any problem here never affects combat exit."""
+    """W2 seam shared by both combat-exit paths (legacy + agentic). #2430:
+    under a live turn it runs inline with the inline-capture total limit, so
+    the turn's close no longer cuts it; without one it is offloaded as before.
+    It deepcopies transcript + encounter so the capture reads a stable
+    snapshot after the caller archives/clears live state. Fail-open: any
+    problem here never affects combat exit, but a Load, Reset or Exit of the
+    turn still raises."""
     try:
         if not isinstance(encounter_data, dict) or not isinstance(party_tracker_data, dict):
             return
         import copy as _copy
-        from core.npc.episode_capture import capture_combat_episode_async
+        from core.npc.episode_capture import capture_fight_episode
+        from utils.capture.live_provider_call import get_live_provider_scope
         player_name = ""
         for creature in encounter_data.get("creatures", []) or []:
             if isinstance(creature, dict) and creature.get("type") == "player":
                 player_name = str(creature.get("name") or "")
                 break
-        capture_combat_episode_async(
+        capture_fight_episode(
+            get_live_provider_scope(),
             conversation_history=_copy.deepcopy(list(conversation_history or [])),
             encounter_data=_copy.deepcopy(encounter_data),
             party_tracker_data=_copy.deepcopy(party_tracker_data),
             player_name=player_name,
         )
+    except (LiveProviderSuperseded, InvocationSupersededError):
+        raise
     except Exception:
         pass
 
@@ -2818,7 +2825,7 @@ def _finalize_combat_exit(
     import copy
 
     # W2: capture a combat episode from the raw transcript BEFORE it is archived/
-    # cleared. Offloaded, gated, fail-open -- must never block or fail the exit.
+    # cleared. Inline with a short total limit (#2430), fail-open -- never fails the exit.
     _capture_combat_episode_best_effort(
         conversation_history, encounter_data, party_tracker_data
     )
@@ -3106,7 +3113,7 @@ def _complete_agentic_combat(
             completion["summaryPublished"] = True
 
     # W2: capture a combat episode from the raw transcript BEFORE it is archived.
-    # Offloaded, gated, fail-open -- never blocks or fails the agentic exit.
+    # Inline with a short total limit (#2430), fail-open -- never fails the agentic exit.
     _capture_combat_episode_best_effort(
         conversation_history, encounter_data, party_tracker_data
     )
