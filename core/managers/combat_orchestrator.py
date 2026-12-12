@@ -368,7 +368,7 @@ def _intent_correction(exc, batch=None):
         # K1: the row is named by its listed rowRef, never by its name.
         instruction = (
             "Return a corrected full ordered intent batch. For the rejected "
-            "known attack, set abilityRow to exactly one listed rowRef from "
+            "attack, set abilityRow to exactly one listed rowRef from "
             "legalRows (%s) and ability to that row's name; ability is display "
             "text, never an ability score or skill."
         ) % _rendered_rows(feedback.get("legalRows"))
