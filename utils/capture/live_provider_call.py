@@ -164,13 +164,31 @@ _LADDER_FIRST_WINDOW = {
     "T013": 3, "T021": 3, "T063": 3, "T064": 3,
     "T105": 3,
     "T108": 3,
+    # #1981 S3 (the owner, 2026-12-12, plan-failfast-remaining-windows.md):
+    # setup and level-up join the ladder. T092 from 6,131 archived OpenAI
+    # calls (whole call p95 6.8 s), T121 from 45 (p95 3.5 s); T093 and T124
+    # have no samples, so the default.
+    "T092": 7,
+    "T093": 5,
+    "T124": 5,
+    "T121": 4,
 }
 _LADDER_DEFAULT_FIRST_WINDOW = 5
 _LADDER_STEP = (3, 2)
 _LADDER_SENDS = 5
 # Optional pieces get fewer windows, then the turn goes on without them:
 # a companion voice 3 and 5 s, a fight or departure memory 3, 5 and 7 s.
-_LADDER_WINDOW_COUNT = {"T105": 2, "T108": 3}
+# #1981 S3 (2026-12-12): T092 has four windows (7, 11, 16, 31: about 65 s in
+# all), under today's worst case (3 tries of about 31 s, 93 s, measured).
+_LADDER_WINDOW_COUNT = {"T105": 2, "T108": 3, "T092": 4}
+# #1981 S3 (the auditor's review of setup, H1 and H2, 2026-12-12): setup and
+# level-up must never wait longer in all than today, so a learned window 1
+# never lengthens them (it is capped at the estimate above, as for optional
+# calls), and each one's last window is its own number here, the longest
+# silence its last try may wait. 31 s (the owner, 2026-12-12, the auditor's
+# H2): today each try waits about 31 s for a first word, so an answer that
+# arrives on today's ladder is never lost on this one.
+_LADDER_LAST_WINDOW = {"T092": 31, "T093": 31, "T124": 31, "T121": 31}
 # A reasoning model at effort medium or above thinks in silence (the game
 # asks for no reasoning summary): one window, no ladder.
 _LADDER_REASONING_WINDOW = 60
@@ -263,7 +281,8 @@ def ladder_windows(task_id, provider, reasoning_effort=None, model=None, advisor
     ``reasoning_effort`` is the request's own ``reasoning_effort`` keyword.
     An optional (advisory) call's learned window 1 is never longer than its
     estimate: the record may shorten an optional call, never lengthen it
-    (auditor review of (d), F2)."""
+    (auditor review of (d), F2). The same holds for setup and level-up, whose
+    last window is their own number (``_LADDER_LAST_WINDOW``)."""
     if provider not in _LADDER_PROVIDERS:
         return None
     if str(reasoning_effort or "").lower() in _LONG_REASONING_EFFORTS:
@@ -274,12 +293,16 @@ def ladder_windows(task_id, provider, reasoning_effort=None, model=None, advisor
     first = response_times.first_window(task_id, provider, model, reasoning_effort)
     if first is None:
         first = estimate
-    elif advisory:
+    elif advisory or task_id in _LADDER_LAST_WINDOW:
         first = min(first, estimate)
     count = _LADDER_WINDOW_COUNT.get(task_id, _LADDER_SENDS)
     num, den = _LADDER_STEP
     # Exact: ceil(first * 1.5 ** k), with no float rounding.
-    return tuple(-(-first * num ** k // den ** k) for k in range(count))
+    windows = tuple(-(-first * num ** k // den ** k) for k in range(count))
+    last = _LADDER_LAST_WINDOW.get(task_id)
+    if last is not None:
+        windows = windows[:-1] + (last,)
+    return windows
 
 
 def _verified_endpoint(provider, state, base_url=None):
@@ -3081,7 +3104,7 @@ def _call_live_provider(
     # #1981 S3: the silent-provider ladder: this call's windows, the sends it
     # may make, and the silences met so far (the window index).
     windows = (
-        None if (wizard_task or level_up_task or creator_check or single_attempt)
+        None if (creator_check or single_attempt)
         else ladder_windows(task_id, request_provider, frozen_kwargs.get("reasoning_effort"),
                             model=frozen_kwargs.get("model"), advisory=policy == "advisory")
     )
@@ -3206,17 +3229,37 @@ def _call_live_provider(
     # #2090: whether the last try failed without an answer; the line shown last.
     silence = {"failed": False, "line": None}
 
-    def silence_line(wait=None):
+    def silence_line(wait=None, next_window=None):
         """#2090: setup's status while OpenAI is silent, or None. ``wait`` is
-        the wait before the next try; without it a try is running."""
+        the wait before the next try; without it a try is running.
+        ``next_window`` (#1981 S3, setup on the ladder): a try was just cut
+        and the next is sent at once with this window."""
         if not wizard_task or completion_required or request_provider not in ("openai", "claude"):
             return None
         reader = current_reader["reader"]
         state = reader.snapshot() if reader is not None else {}
         attempt, left = failure_count + 1, wait
-        if wait is None:
-            # #1981 S3: setup is off the ladder, so its try ends on
-            # progress alone (as before); the countdown reads that clock.
+        if next_window is not None:
+            attempt, left = failure_count + 2, next_window
+        elif wait is None and windows is not None:
+            # #1981 S3 (the owner, 2026-12-12): setup on the ladder; the
+            # countdown reads the ladder's clock: this try's window, from the
+            # request's delivery or the last stream event of any kind.
+            since = state.get("last_activity")
+            if since is None:
+                since = (state.get("phases") or {}).get("sent")
+            limit = current_reader.get("window")
+            if since is None or limit is None or state.get("current") == "failed":
+                return None
+            quiet = time.monotonic() - current_reader["started"] - since
+            if quiet < _WIZARD_SILENCE_NOTICE_SECONDS and (
+                not silence["failed"] or state.get("current") == "receiving"
+            ):
+                return None
+            attempt, left = attempt + 1, limit - quiet
+        elif wait is None:
+            # Off the ladder (legacy endpoints never reach here: OpenAI only),
+            # the try ends on progress alone (as before).
             since = state.get("last_progress")
             limit = _WIZARD_READ_INACTIVITY_SECONDS
             if since is None:
@@ -3321,6 +3364,15 @@ def _call_live_provider(
             "LIVE_PROVIDER_LADDER_RETRY task=%s silences=%d send=%d window=%d cut_by=%s operation=%s"
             % (task_id, silence_steps, failure_count + 1, next_window, cut_by, operation_id)
         )
+        if wizard_task:
+            # #1981 S3: setup on the ladder keeps today's way of telling the
+            # player: its own status line only (no new words), counting the
+            # next try's window; no card, as for its other retries.
+            emit_status(
+                (silence_line(next_window=next_window) if cut_by is not None else None)
+                or wizard_heartbeat()
+            )
+            return
         notify_player_once("exits", player_exits_notice())
         if cut_by is not None:
             line = ladder_retry_line(
@@ -3563,6 +3615,7 @@ def _call_live_provider(
         reader.start()
         current_reader["reader"] = reader
         current_reader["started"] = started
+        current_reader["window"] = window
         next_heartbeat = started + _HEARTBEAT_SECONDS
         envelope = None
         superseded_error = None
