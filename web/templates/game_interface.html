@@ -6118,7 +6118,7 @@
 
         // #1388: the session cost line and its approved disclaimer (same text as the React SpendLine).
         function spendDisclaimer(pricedAt, providerKind) {
-            // #1289: the Claude form (pending the owner's approval of its words).
+            // #1289: the Claude form (the owner's words).
             if (providerKind === 'claude') {
                 return 'Estimate only: worked out from the token usage Claude reports with each response, at Claude\'s list prices dated ' + pricedAt + '. Your Claude Console bill is the authority.';
             }

@@ -165,22 +165,34 @@ def _error_fields(payload):
 # Request body
 # ---------------------------------------------------------------------------
 
+def _has_words(text):
+    """False for text the API refuses as a block (empty or whitespace only)."""
+    return isinstance(text, str) and bool(text.strip())
+
+
 def _text_blocks(content):
-    """A message's content as Messages API text blocks (same words)."""
+    """A message's content as Messages API text blocks (same words).
+
+    Text with no words (None, "", whitespace only) gives no block: OpenAI's
+    path sends such content as it is and it adds nothing to the request,
+    while Claude refuses an empty text block (400). A message left with no
+    block is not sent (build_messages)."""
     if isinstance(content, str):
-        return [{"type": "text", "text": content}]
+        return [{"type": "text", "text": content}] if _has_words(content) else []
     if content is None:
-        return [{"type": "text", "text": ""}]
+        return []
     if isinstance(content, list):
         blocks = []
         for part in content:
             if isinstance(part, str):
-                blocks.append({"type": "text", "text": part})
+                if _has_words(part):
+                    blocks.append({"type": "text", "text": part})
                 continue
             kind = part.get("type") if isinstance(part, dict) else None
             text = part.get("text") if isinstance(part, dict) else None
             if kind in ("text", "input_text", "output_text") and isinstance(text, str):
-                blocks.append({"type": "text", "text": text})
+                if _has_words(text):
+                    blocks.append({"type": "text", "text": text})
             else:
                 raise ClaudeRequestUnsupported(
                     "message content part of type %r cannot be sent to Claude" % (kind,))
@@ -209,15 +221,26 @@ def build_messages(messages):
       needs a user turn first).
     - A last assistant message is sent as the final user message (same words,
       its own text block; _TRAILING_ASSISTANT_AS_USER): Claude takes no prefill.
+    - A message with no words (None, "" or whitespace-only content) is not
+      sent: Claude refuses an empty text block (counted as empty_not_sent).
 
     ``placement`` counts each kind, for the stub rows' census.
     """
     placement = {
         "system_top": 0, "system_in_place": 0, "system_as_user": 0,
         "system_as_first_user": 0, "first_assistant": 0, "trailing_assistant": 0,
-        "trailing_assistant_as_user": 0,
+        "trailing_assistant_as_user": 0, "empty_not_sent": 0,
     }
-    items = [m for m in (messages or []) if isinstance(m, dict)]
+    items = []
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        if not _text_blocks(message.get("content")):
+            placement["empty_not_sent"] += 1
+            continue
+        items.append(message)
+    if not items:
+        raise ClaudeRequestUnsupported("the request has no text to send to Claude")
     lead = 0
     while lead < len(items) and _role(items[lead]) == "system":
         lead += 1
@@ -585,7 +608,8 @@ def claude_completion(messages, model, task_id=None, response_format=None, phase
             )
     elif stop_reason in ("end_turn", "stop_sequence"):
         finish_reason = "stop"
-    elif stop_reason == "max_tokens":
+    elif stop_reason in ("max_tokens", "model_context_window_exceeded"):
+        # Both are an answer cut short: incomplete, as OpenAI's "length".
         finish_reason = "length"
     elif isinstance(stop_reason, str):
         finish_reason = stop_reason
