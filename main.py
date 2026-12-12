@@ -7508,6 +7508,49 @@ def _keeps_own_exit(exc):
     )
 
 
+def _finishes_without_fence(busy, *, later_actions, after_work):
+    """S8 class 4 (H5): the response fence was busy when the reply's action
+    work came back. The turn ends as a finished one only when that work
+    returned normally with a plain result (no signal, no data for the loop),
+    no later action of the reply would run, and nothing after the loop needs
+    the fence. Otherwise the failure line stays, and it is true: something
+    from the reply was not applied."""
+    if not getattr(busy, "callback_finished", False) or later_actions or after_work:
+        return False
+    result = getattr(busy, "callback_result", None)
+    return (
+        isinstance(result, dict)
+        and result.get("status") == "continue"
+        and not result.get("response_data")
+        and set(result) <= {"status", "needs_update"}
+    )
+
+
+def _finish_turn_without_fence(response, conversation_history, invocation_claim):
+    """S8 class 4 (H5): STANDARD TURN COMPLETION for a reply whose last action
+    finished while the response fence was busy: the reply is stored and the
+    history saved, under the turn scope's lock and only while the turn is
+    current (as F4 saves a failure history). No line, no system message."""
+    from core.combat.invocation import invocation_is_current
+    from utils.capture.live_provider_call import get_live_provider_scope
+
+    turn_scope = get_live_provider_scope()
+    scope_lock = getattr(turn_scope, "lock", None)
+    with scope_lock if scope_lock is not None else nullcontext():
+        if (turn_scope is not None and turn_scope.is_superseded()) or (
+            invocation_claim is not None
+            and not invocation_is_current(invocation_claim)
+        ):
+            return {
+                "status": "superseded_invocation",
+                "retryable": False,
+            }
+        assistant_message = {"role": "assistant", "content": response}
+        conversation_history.append(assistant_message)
+        _strictly_persist_conversation_history(conversation_history)
+    return assistant_message
+
+
 def _handle_ordinary_action_failure(
     result,
     response,
@@ -8083,8 +8126,10 @@ def process_ai_response(
             response_fences.close()
             outside_started = time.monotonic()
             callback_error = None
+            returned = None
             try:
-                return callback(*args, **kwargs)
+                returned = callback(*args, **kwargs)
+                return returned
             except BaseException as exc:
                 callback_error = exc
                 raise
@@ -8102,6 +8147,11 @@ def process_ai_response(
                     # its own way (it saves nothing); any other error rides
                     # on the busy stop, so its own line can still be shown.
                     if callback_error is None:
+                        # S8 class 4 (H5): the work finished; its value
+                        # rides on the stop, so a last action can end the
+                        # turn as a finished one (_finishes_without_fence).
+                        busy.callback_finished = True
+                        busy.callback_result = returned
                         raise
                     if not _keeps_own_exit(callback_error):
                         busy.callback_error = callback_error
@@ -8841,7 +8891,31 @@ def process_ai_response(
                     "status": "superseded_invocation",
                     "retryable": False,
                 }
-            except (ReadOnlySaveStop, ResponseFenceBusy):
+            except ResponseFenceBusy as busy:
+                # S8 class 4 (H5): the reply's last action finished and
+                # nothing after it needs the fence, so the turn ends as a
+                # finished one, with no failure line.
+                if not _finishes_without_fence(
+                    busy,
+                    later_actions=any(
+                        playable(later, actions[later])
+                        for later in range(action_index + 1, len(actions))
+                    ),
+                    after_work=bool(
+                        pending_archive_info
+                        or build_started is not None
+                        or dropped_for_build is not None
+                        or hosted_build_dropped
+                        or (has_settlement and remaining_settlements)
+                        or party_helpers.tagged(party_tracker_data.get("partyNPCs"))
+                        or getattr(action_handler.process_action, "level_up_summaries", None)
+                    ),
+                ):
+                    raise
+                return _finish_turn_without_fence(
+                    response, conversation_history, invocation_claim
+                )
+            except ReadOnlySaveStop:
                 raise
             except Exception as action_error:
                 error(

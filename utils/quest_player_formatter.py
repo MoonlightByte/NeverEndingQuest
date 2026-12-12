@@ -54,8 +54,11 @@ def _path_identity(path):
     )
 
 
-def _capture_plot_source(module_dir, plot_path):
-    """Capture exact contained plot bytes plus stable path identities."""
+def _capture_plot_source(module_dir, plot_path, busy_raises=None):
+    """Capture exact contained plot bytes plus stable path identities.
+    S8 class 4 (H3): with ``busy_raises`` the engine read waits at most the
+    fail-fast bound and raises that class on a busy fence, never falling
+    back to the file's authored statuses."""
     canonical_module = os.path.abspath(os.path.normpath(os.fspath(module_dir)))
     canonical_plot = os.path.abspath(os.path.normpath(os.fspath(plot_path)))
     module_metadata = os.lstat(canonical_module)
@@ -128,7 +131,8 @@ def _capture_plot_source(module_dir, plot_path):
     # authored text. The digest is of what the formatter sees, so the
     # journal tracks the engine's record, not the file's bytes.
     from utils import quest_record
-    engine_payload = quest_record.module_plot(os.path.basename(canonical_module))
+    engine_payload = quest_record.module_plot(os.path.basename(canonical_module),
+                                              busy_raises=busy_raises)
     if isinstance(engine_payload, dict):
         payload = engine_payload
     return {
@@ -141,6 +145,24 @@ def _capture_plot_source(module_dir, plot_path):
         "digest": quest_record.plot_digest(payload),
         "payload": payload,
     }
+
+
+def mark_journal_refresh_owed(module_name):
+    """S8 class 4 (H3): record that this module's journal refresh is owed
+    (quest_record.JOURNAL_OWED_FIELD in the journal file). The next turn's
+    upkeep runs it until it succeeds."""
+    from utils.quest_record import JOURNAL_OWED_FIELD
+
+    path = os.path.join(
+        ModulePathManager(module_name).module_dir, f"player_quests_{module_name}.json",
+    )
+    with _quest_file_lock(path):
+        current = safe_read_json(path, quiet=True) if os.path.isfile(path) else None
+        data = dict(current) if isinstance(current, dict) else {}
+        if data.get(JOURNAL_OWED_FIELD) is True:
+            return True
+        data[JOURNAL_OWED_FIELD] = True
+        return bool(safe_write_json(path, data))
 
 
 def _plot_source_matches(snapshot):
@@ -361,6 +383,7 @@ def format_quests_for_player(module_name):
         bool: Success or failure
     """
     from core.combat.invocation import InvocationSupersededError
+    from core.managers.campaign_manager import TransitionFenceBusy
     from utils.capture.live_provider_call import LiveProviderSuperseded
     from utils.transient_filesystem import ReadOnlySaveStop
 
@@ -377,19 +400,32 @@ def format_quests_for_player(module_name):
         # the provider call. A standalone caller owns no lower-ranked lock, so
         # exiting this first scope releases refresh during the network wait.
         for source_attempt in range(SOURCE_RETRY_LIMIT):
-            # Busy refresh before any call is spent: skip; the next committed change runs T090 again (#1108).
+            # Busy refresh before any call is spent: skip (#1108). S8 class 4
+            # (H3): the refresh is then owed, and the next turn's upkeep runs
+            # it until it succeeds.
             with module_refresh_lock() as snapshot_acquired:
                 if not snapshot_acquired:
                     warning(
-                        "T090 skipped because module refresh is busy",
+                        "T090 skipped because module refresh is busy; the refresh is owed",
                         category="quest_formatting",
                     )
+                    mark_journal_refresh_owed(module_name)
                     return False
                 try:
                     source = _capture_plot_source(
                         path_manager.module_dir,
                         plot_path,
+                        busy_raises=TransitionFenceBusy,
                     )
+                except TransitionFenceBusy:
+                    # S8 class 4 (H3): the engine stayed busy; no T090, and
+                    # never the file's statuses. The refresh is owed.
+                    warning(
+                        "T090 skipped because the engine is busy; the refresh is owed",
+                        category="quest_formatting",
+                    )
+                    mark_journal_refresh_owed(module_name)
+                    return False
                 except (OSError, _QuestSourceDriftError) as exc:
                     error(
                         f"FAILURE: Could not snapshot plot data for {module_name}: {exc}",
