@@ -350,7 +350,7 @@ For "What's in our storage here?":
                 # HIGH-12 (#127): deferred import (read per call) so set_provider()
                 # changes propagate live -- never import MODEL_PROVIDER at module level.
                 from model_config import MODEL_PROVIDER
-                if MODEL_PROVIDER == "openai":
+                if MODEL_PROVIDER in ("openai", "claude"):
                     sp_cfg = config.STORAGE_PROCESSOR_T049_GPT5MINI
                 elif MODEL_PROVIDER == "gemini":
                     sp_cfg = config.STORAGE_PROCESSOR_T049_GEMINI_FLASHLITE_LOW

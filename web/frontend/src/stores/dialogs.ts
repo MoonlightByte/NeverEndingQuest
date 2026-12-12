@@ -69,6 +69,7 @@ export interface ProviderSettings {
   /** The last key check (#1399 G1). */
   keyCheck: ServerEvents['openai_key_check'] | null
   geminiHasKey: boolean | null
+  claudeHasKey: boolean | null
   endpointTest: ServerEvents['local_endpoint_test_result'] | null
 }
 
@@ -109,6 +110,7 @@ export interface DialogsState {
   setOpenaiKeyCheck: (payload: ServerEvents['openai_key_check'] | null) => void
   setKeyGate: (gate: 'start' | 'load' | null) => void
   setGeminiKeyStatus: (payload: ServerEvents['gemini_key_status']) => void
+  setClaudeKeyStatus: (payload: ServerEvents['claude_key_status']) => void
   setEndpointTestResult: (payload: ServerEvents['local_endpoint_test_result']) => void
   updateStarted: () => void
   updateLog: (payload: ServerEvents['update_log']) => void
@@ -146,6 +148,7 @@ export const useDialogs = create<DialogsState>((set) => ({
     openaiKeychain: null,
     keyCheck: null,
     geminiHasKey: null,
+    claudeHasKey: null,
     endpointTest: null,
   },
   keyGate: null,
@@ -243,6 +246,8 @@ export const useDialogs = create<DialogsState>((set) => ({
   setKeyGate: (keyGate) => set({ keyGate }),
   setGeminiKeyStatus: (payload) =>
     set((s) => ({ settings: { ...s.settings, geminiHasKey: payload.has_key } })),
+  setClaudeKeyStatus: (payload) =>
+    set((s) => ({ settings: { ...s.settings, claudeHasKey: payload.has_key } })),
   setEndpointTestResult: (payload) =>
     set((s) => ({ settings: { ...s.settings, endpointTest: payload } })),
   updateStarted: () => set({ update: { running: true, log: ['Starting update...'], error: null, complete: null } }),

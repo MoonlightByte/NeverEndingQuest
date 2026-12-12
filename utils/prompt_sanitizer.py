@@ -48,7 +48,7 @@ Original prompt: """ + prompt + """
 Return a JSON object with one field: {"prompt": "<the rewritten prompt>"}."""
 
     from model_config import MODEL_PROVIDER
-    if MODEL_PROVIDER == "openai":
+    if MODEL_PROVIDER in ("openai", "claude"):
         mini_cfg = config.MINI_UTIL_GPT54MINI_NONE
     elif MODEL_PROVIDER == "gemini":
         mini_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW

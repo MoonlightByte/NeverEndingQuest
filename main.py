@@ -2763,7 +2763,7 @@ def generate_transition_narration(transition_prompt, party_tracker_data, escorts
     try:
         from model_config import MODEL_PROVIDER
 
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             narration_config = config.DM_MAIN_GPT52_NONE
         elif MODEL_PROVIDER == "gemini":
             narration_config = config.DM_MAIN_GEMINI_PRO_LOW
@@ -2903,7 +2903,7 @@ def generate_arrival_narration(
 
     try:
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             narr_cfg = config.MINI_UTIL_GPT54MINI_NONE
         elif MODEL_PROVIDER == "gemini":
             narr_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW
@@ -3075,7 +3075,7 @@ Now, provide the rewritten, seamless narration.
 
     try:
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             narr_cfg = config.MINI_UTIL_GPT54MINI_NONE
         elif MODEL_PROVIDER == "gemini":
             narr_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW
@@ -4504,7 +4504,7 @@ _DM_FAIL_FORWARD_FALLBACK = "I lost the thread there for a moment. What were you
 def _t065_response_format(provider, validation_config):
     """The provider's transport form of the T065 verdict schema (transport only)."""
     config = dict(validation_config)
-    if provider in ("openai", "legacy"):
+    if provider in ("openai", "legacy", "claude"):
         config["response_format"] = {"type": "json_schema", "json_schema": {
             "name": "t065_verdict", "strict": True, "schema": _T065_VERDICT_SCHEMA}}
     elif provider == "gemini":
@@ -6252,7 +6252,7 @@ def validate_ai_response(
         warning(f"VALIDATION: debug export skipped: {export_error}", category="ai_validation")
     
     # Select per-provider validation model config
-    if _val_provider == "openai":
+    if _val_provider in ("openai", "claude"):
         validation_config = config.DM_VALIDATION_GPT52_LOW
     elif _val_provider == "gemini":
         validation_config = config.DM_VALIDATION_GEMINI_FLASH_LOW
@@ -10014,7 +10014,7 @@ def _get_ai_response_impl(
     from model_config import MODEL_PROVIDER
 
     # Select per-provider model config (model string + provider-specific params)
-    if MODEL_PROVIDER == "openai":
+    if MODEL_PROVIDER in ("openai", "claude"):
         full_config = config.DM_FULL_MODEL_GPT52_NONE
         mini_config = config.DM_MINI_MODEL_GPT5MINI_LOW
     elif MODEL_PROVIDER == "gemini":

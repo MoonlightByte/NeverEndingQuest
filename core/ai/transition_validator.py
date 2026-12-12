@@ -57,7 +57,7 @@ def load_transition_validation_prompt() -> str:
 
 def _transition_config() -> Dict[str, Any]:
     """Return the existing provider-specific T021 configuration."""
-    if model_config.MODEL_PROVIDER == "openai":
+    if model_config.MODEL_PROVIDER in ("openai", "claude"):
         return config.TRANSITION_VAL_GPT52_NONE
     if model_config.MODEL_PROVIDER == "gemini":
         return config.TRANSITION_VAL_GEMINI_FLASH_LOW

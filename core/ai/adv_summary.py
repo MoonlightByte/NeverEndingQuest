@@ -430,7 +430,7 @@ def update_location_json(adventure_summary, location_info, current_area_id_from_
         debug_print(f"Attempt {attempt + 1} to update location JSON")
         try:
             from model_config import MODEL_PROVIDER
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 adv_config = config.ADV_SUMM_GPT54MINI_NONE
             elif MODEL_PROVIDER == "gemini":
                 adv_config = config.ADV_SUMM_GEMINI_FLASH_LOW
@@ -699,7 +699,7 @@ Your writing should feel immersive, literary, and grounded -- like a historical 
 
     try:
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             adv_config = config.ADV_SUMM_GPT54MINI_NONE
         elif MODEL_PROVIDER == "gemini":
             adv_config = config.ADV_SUMM_GEMINI_FLASH_LOW

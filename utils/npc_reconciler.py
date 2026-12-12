@@ -313,7 +313,7 @@ class NpcReconciler:
             # #2018: the provider this build started on (live outside a build)
             from utils.build_inputs import build_provider
             MODEL_PROVIDER = build_provider()
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 mini_cfg = config.MINI_UTIL_GPT54MINI_NONE
             elif MODEL_PROVIDER == "gemini":
                 mini_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW

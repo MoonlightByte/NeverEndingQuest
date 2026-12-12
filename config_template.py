@@ -56,6 +56,12 @@ OPENAI_API_KEY = "your_openai_api_key_here"
 # Get your key at: https://aistudio.google.com/apikey
 GEMINI_API_KEY = "your_gemini_api_key_here"
 
+# CLAUDE_API_KEY (Optional): Used for the Claude provider (Claude Haiku 5.5 /
+# Claude Sonnet 5.5). Only needed if you choose Claude in Settings; you can
+# save the key there instead. Get a key in the Claude Console:
+# https://platform.claude.com (a Claude.ai subscription does not include API use)
+CLAUDE_API_KEY = "your_claude_api_key_here"
+
 # Local / OpenAI-compatible endpoint (optional): set it from the web UI instead --
 # Settings -> AI Provider -> Local / Custom Server. Non-secret endpoint choices
 # are stored in user_settings.json; credentials use the OS credential store.
@@ -92,6 +98,7 @@ try:
     import model_config as _mc
     _mc.apply_persisted_openai_key()
     _mc.apply_persisted_gemini_key()
+    _mc.apply_persisted_claude_key()
 except Exception:
     pass
 

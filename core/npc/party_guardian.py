@@ -130,7 +130,7 @@ def _parse_verdict(raw):
 
 def _consent_history(history, provider, main_rulebook):
     """Drop the authored rulebook only from the guardian's request copy."""
-    if type(main_rulebook) is not dict or provider not in ("openai", "lmstudio") or not isinstance(history, list):
+    if type(main_rulebook) is not dict or provider not in ("openai", "lmstudio", "claude") or not isinstance(history, list):
         return history
     rulebooks = [i for i, message in enumerate(history) if message is main_rulebook]
     if len(rulebooks) != 1:

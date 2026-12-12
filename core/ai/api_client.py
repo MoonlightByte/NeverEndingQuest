@@ -81,24 +81,31 @@ class _Usage:
     primitives, and without these two fields every call reads as uncached.
     """
     __slots__ = ("prompt_tokens", "completion_tokens", "total_tokens",
-                 "prompt_tokens_details", "completion_tokens_details")
+                 "prompt_tokens_details", "completion_tokens_details",
+                 "cache_write_tokens")
 
     def __init__(self, prompt_tokens=0, completion_tokens=0, total_tokens=0,
-                 cached_tokens=0, reasoning_tokens=0):
+                 cached_tokens=0, reasoning_tokens=0, cache_write_tokens=0):
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.total_tokens = total_tokens
         self.prompt_tokens_details = _TokenDetails(cached_tokens=cached_tokens)
         self.completion_tokens_details = _TokenDetails(reasoning_tokens=reasoning_tokens)
+        # #1289: prompt tokens written to Claude's prompt cache (billed at their
+        # own price); always 0 on every other provider.
+        self.cache_write_tokens = cache_write_tokens
 
     def model_dump(self):
-        return {
+        dumped = {
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
             "cached_tokens": self.prompt_tokens_details.cached_tokens,
             "reasoning_tokens": self.completion_tokens_details.reasoning_tokens,
         }
+        if self.cache_write_tokens:
+            dumped["cache_write_tokens"] = self.cache_write_tokens
+        return dumped
 
 
 def usage_detail_counts(usage):
@@ -106,6 +113,13 @@ def usage_detail_counts(usage):
     cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0)
     reasoning = getattr(getattr(usage, "completion_tokens_details", None), "reasoning_tokens", 0)
     return int(cached or 0), int(reasoning or 0)
+
+
+def usage_cache_write_count(usage):
+    """#1289: Claude's prompt-cache write tokens from a usage object or dict; 0 elsewhere."""
+    value = usage.get("cache_write_tokens", 0) if isinstance(usage, dict) else getattr(
+        usage, "cache_write_tokens", 0)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 class _Message:
@@ -170,6 +184,7 @@ class _NormalizedResponse:
             total_tokens=usage_dict.get("total_tokens", 0),
             cached_tokens=usage_dict.get("cached_tokens", 0) or 0,
             reasoning_tokens=usage_dict.get("reasoning_tokens", 0) or 0,
+            cache_write_tokens=usage_cache_write_count(usage_dict),
         )
         self.model = model
         self.id = response_id
@@ -272,6 +287,9 @@ def _normalize_provider_response(
         cached_tokens, reasoning_tokens = usage_detail_counts(usage)
         usage_dict["cached_tokens"] = cached_tokens
         usage_dict["reasoning_tokens"] = reasoning_tokens
+        cache_write_tokens = usage_cache_write_count(usage)
+        if cache_write_tokens:
+            usage_dict["cache_write_tokens"] = cache_write_tokens
     else:
         usage_meta = getattr(response, "usage_metadata", None)
         usage_dict = {
@@ -471,6 +489,23 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                     sent_format = None
                     continue
                 break
+        elif request_provider == "claude":
+            # #1289: the Messages API over the game's own httpx client. The
+            # OpenAI request policy the call site chose (format, effort) is
+            # translated there; temperature is never sent (the API refuses it).
+            from core.ai.claude_client import claude_completion
+
+            raw_response = claude_completion(
+                messages,
+                model,
+                task_id=task_id,
+                response_format=None if _response_format is _UNSET else _response_format,
+                phase_emit=_phase_emit,
+                stop_check=_stop_check,
+                sdk_timeout=_sdk_timeout,
+                require_terminal=creator_check,
+                **kwargs,
+            )
         else:  # gemini
             if _sdk_timeout is not None and kwargs.get("timeout") is None:
                 # One attempt per call (Gemini is not reissued, D-1963-1), so

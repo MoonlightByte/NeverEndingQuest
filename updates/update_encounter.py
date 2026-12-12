@@ -95,7 +95,7 @@ Remember to only update monster information and leave player and NPC data unchan
 
         # Select model config per provider
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             encounter_config = config.ENCOUNTER_UPD_GPT52_NONE
         elif MODEL_PROVIDER == "gemini":
             encounter_config = config.ENCOUNTER_UPD_GEMINI_FLASH_LOW

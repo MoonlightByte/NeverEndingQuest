@@ -4486,6 +4486,7 @@
                                     <option value="openai">OpenAI (GPT-5 and newer) - Recommended, tested per task</option>
                                     <option value="legacy">Legacy (GPT-4.1) - Older baseline</option>
                                     <option value="gemini">Gemini 3.1 - Alternative provider, tested per task</option>
+                                    <option value="claude">Claude (Haiku 5.5 / Sonnet 5.5) - Alternative provider, not yet tested in play</option>
                                     <option value="lmstudio">Local / Custom Server (LM Studio, Ollama, OpenRouter...)</option>
                                 </select>
                             </div>
@@ -4558,6 +4559,20 @@
                             <input class="settings-select" type="password" id="gemini-key-input"
                                    style="width:100%;" placeholder="AIza...">
                             <button class="settings-btn" id="gemini-key-save-btn">Save Key</button>
+                        </div>
+                    </div>
+
+                    <div class="settings-section" id="claude-key-settings" style="display:none;">
+                        <div class="settings-section-title">Claude API Key</div>
+                        <div class="settings-help">
+                            Needed for the Claude provider. Stored locally on this machine.
+                            Get a key in the Claude Console at https://platform.claude.com (a Claude.ai subscription does not include API use).
+                            <span id="claude-key-status-text"></span>
+                        </div>
+                        <div class="settings-item" style="flex-direction:column; align-items:stretch; gap:6px;">
+                            <input class="settings-select" type="password" id="claude-key-input"
+                                   aria-label="Claude API key" style="width:100%;" placeholder="sk-ant-...">
+                            <button class="settings-btn" id="claude-key-save-btn">Save Key</button>
                         </div>
                     </div>
                 </div>
@@ -6102,8 +6117,15 @@
         });
 
         // #1388: the session cost line and its approved disclaimer (same text as the React SpendLine).
-        function spendDisclaimer(pricedAt) {
+        function spendDisclaimer(pricedAt, providerKind) {
+            // #1289: the Claude form (pending the owner's approval of its words).
+            if (providerKind === 'claude') {
+                return 'Estimate only: worked out from the token usage Claude reports with each response, at Claude\'s list prices dated ' + pricedAt + '. Your Claude Console bill is the authority.';
+            }
             return 'Estimate only: worked out from the token usage OpenAI reports with each response, at OpenAI\'s list prices dated ' + pricedAt + '. Your OpenAI bill is the authority.';
+        }
+        function spendPriced(spend) {
+            return spend.provider_kind === 'openai' || spend.provider_kind === 'claude';
         }
         function spendDollars(usd) {
             return usd < 0.01 ? 'under $0.01' : 'about $' + usd.toFixed(2);
@@ -6114,13 +6136,13 @@
             let text;
             if (!spend.available) text = 'This session: estimate unavailable';
             else if (spend.provider_kind === 'local') text = calls + ', local model';
-            else if (spend.provider_kind !== 'openai') text = calls;
+            else if (!spendPriced(spend)) text = calls;
             else text = calls + ', ' + spendDollars(spend.usd) + ' for AI text' + (spend.portraits + spend.voice > 0 ? '; images and voice not included' : '');
-            const hover = ['This turn: ' + spend.turn_calls + ' AI ' + (spend.turn_calls === 1 ? 'call' : 'calls') + (spend.provider_kind === 'openai' ? ', ' + spendDollars(spend.turn_usd) : ''),
+            const hover = ['This turn: ' + spend.turn_calls + ' AI ' + (spend.turn_calls === 1 ? 'call' : 'calls') + (spendPriced(spend) ? ', ' + spendDollars(spend.turn_usd) : ''),
                 'Tokens: ' + spend.prompt.toLocaleString() + ' in (' + spend.cached.toLocaleString() + ' cached), ' + spend.completion.toLocaleString() + ' out'];
             if (spend.portraits + spend.voice > 0) hover.push('Images: ' + spend.portraits + ', voice clips: ' + spend.voice + ' (not priced)');
             if (spend.possibly_billed > 0) hover.push(spend.possibly_billed + ' ' + (spend.possibly_billed === 1 ? 'retry' : 'retries') + ' that failed part-way may also have been billed.');
-            if (spend.provider_kind === 'openai') hover.push(spendDisclaimer(spend.priced_at));
+            if (spendPriced(spend)) hover.push(spendDisclaimer(spend.priced_at, spend.provider_kind));
             line.textContent = text;
             line.title = hover.join('\n');
             line.style.display = '';
@@ -7744,6 +7766,7 @@
                 openai:   'OpenAI (GPT-5 and newer): recommended. Each task uses the model tested best for it. Uses your OpenAI API key.',
                 legacy:   'Legacy (GPT-4.1): the older single-model baseline. Uses your OpenAI API key.',
                 gemini:   'Gemini 3.1: alternative cloud provider, tested per task. Requires a Google API key.',
+                claude:   'Claude: alternative cloud provider. Each task uses Claude Haiku 5.5, or Claude Sonnet 5.5 where the game uses a stronger model. Requires an Anthropic API key.',
                 lmstudio: 'Local / Custom Server: point at any OpenAI-compatible server below. Zero cost when local.'
             };
             function updateProviderHint(p) {
@@ -7757,6 +7780,8 @@
             function toggleGeminiField(p) {
                 const box = document.getElementById('gemini-key-settings');
                 if (box) { box.style.display = (p === 'gemini') ? 'block' : 'none'; }
+                const claudeBox = document.getElementById('claude-key-settings');
+                if (claudeBox) { claudeBox.style.display = (p === 'claude') ? 'block' : 'none'; }
             }
 
             // Local/Custom endpoint load + save + test
@@ -7849,6 +7874,21 @@
                 if (b) b.addEventListener('click', function () {
                     var inp = document.getElementById('gemini-key-input');
                     socket.emit('set_gemini_key', { api_key: inp ? inp.value : '' });
+                    if (inp) inp.value = '';  // do not keep the secret in the field
+                });
+            })();
+
+            // #1289: Claude key save + status
+            socket.emit('get_claude_key');
+            socket.on('claude_key_status', function (d) {
+                var el = document.getElementById('claude-key-status-text');
+                if (el) { el.textContent = (d && d.has_key) ? ' (a key is set)' : ' (no key set)'; }
+            });
+            (function () {
+                var b = document.getElementById('claude-key-save-btn');
+                if (b) b.addEventListener('click', function () {
+                    var inp = document.getElementById('claude-key-input');
+                    socket.emit('set_claude_key', { api_key: inp ? inp.value : '' });
                     if (inp) inp.value = '';  // do not keep the secret in the field
                 });
             })();

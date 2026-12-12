@@ -129,14 +129,21 @@ def refuse_local_provider_on_gateway():
     import sys
     import model_config
 
-    if model_config.get_provider() != "lmstudio":
+    provider = model_config.get_provider()
+    if provider == "lmstudio":
+        chosen = 'Local/Custom (model_provider "lmstudio" in %s)'
+    elif provider == "claude":
+        # #1289: Claude goes to the Claude API with the player's own key; the
+        # gateway carries OpenAI and Gemini only.
+        chosen = 'Claude (model_provider "claude" in %s)'
+    else:
         return
     print(
         "[SETUP] This world was started with %s, but its saved settings choose "
-        "Local/Custom (model_provider \"lmstudio\" in %s). A hosted world must use "
+        "%s. A hosted world must use "
         "the gateway. Set model_provider to openai, legacy or gemini in that file, "
         "or remove it, then start the world again."
-        % (FLAG, model_config._USER_SETTINGS_FILE),
+        % (FLAG, chosen % model_config._USER_SETTINGS_FILE),
         file=sys.stderr,
     )
     sys.stderr.flush()

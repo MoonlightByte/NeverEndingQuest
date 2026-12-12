@@ -1288,7 +1288,7 @@ class AICharacterValidator:
 
         # Select model config per provider
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             validator_config = config.CHAR_VALIDATOR_GPT52_NONE
         elif MODEL_PROVIDER == "gemini":
             validator_config = config.CHAR_VALIDATOR_T051_GEMINI_FLASH_LOW
@@ -1499,7 +1499,7 @@ class AICharacterValidator:
 
                 # Select model config per provider
                 from model_config import MODEL_PROVIDER
-                if MODEL_PROVIDER == "openai":
+                if MODEL_PROVIDER in ("openai", "claude"):
                     inv_config = config.CHAR_VALIDATOR_GPT52_NONE
                 elif MODEL_PROVIDER == "gemini":
                     inv_config = config.CHAR_VALIDATOR_T052_GEMINI_FLASH_LOW
@@ -2155,7 +2155,7 @@ IMPORTANT: Return ONLY the rows that need their item_type corrected, by row numb
 
                 # Select model config per provider
                 from model_config import MODEL_PROVIDER
-                if MODEL_PROVIDER == "openai":
+                if MODEL_PROVIDER in ("openai", "claude"):
                     consol_config = config.CHAR_VALIDATOR_GPT52_NONE
                 elif MODEL_PROVIDER == "gemini":
                     consol_config = config.CHAR_VALIDATOR_T054_GEMINI_FLASH_LOW

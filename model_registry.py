@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 
-SUPPORTED_PROVIDERS = ("openai", "gemini", "legacy", "lmstudio")
+SUPPORTED_PROVIDERS = ("openai", "gemini", "legacy", "lmstudio", "claude")
 SUPPORTED_GPT56_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 EVALUATION_EFFORTS = ("none", "low", "medium", "high")
 
@@ -31,6 +31,15 @@ class ModelCatalogEntry:
     created_at: Optional[str]
     shutdown_at: Optional[str]
     owned_by: Optional[str]
+    # #1289: Claude bills a prompt-cache write (5-minute TTL) at its own price,
+    # and Claude Haiku 5.5 has a second rate card for prompts over 100K tokens.
+    # None for every OpenAI entry (cache writes are not modelled there).
+    cache_write_usd_per_million: Optional[float] = None
+    long_prompt_threshold_tokens: Optional[int] = None
+    long_input_usd_per_million: Optional[float] = None
+    long_cached_input_usd_per_million: Optional[float] = None
+    long_cache_write_usd_per_million: Optional[float] = None
+    long_output_usd_per_million: Optional[float] = None
 
 
 # Pricing snapshot: the gpt-5.6 entries from the model pages fetched directly on 2026-08-16;
@@ -130,6 +139,47 @@ MODEL_CATALOG: Mapping[str, ModelCatalogEntry] = MappingProxyType(
             shutdown_at=None,
             owned_by=None,
         ),
+        # #1289: Claude, from the claude-api skill's model table (cached
+        # 2026-11-03): cache reads 0.1x input on Haiku 5.5 and 0.05x on
+        # Sonnet 5.5, 5-minute cache writes 1.25x. Haiku 5.5's second card
+        # applies when the prompt is over 100K tokens.
+        "claude-haiku-5-5": ModelCatalogEntry(
+            model_id="claude-haiku-5-5",
+            family="claude-haiku-5-5",
+            supported_efforts=SUPPORTED_GPT56_EFFORTS,
+            input_usd_per_million=0.10,
+            cached_input_usd_per_million=0.01,
+            output_usd_per_million=0.50,
+            pricing_source_date="2026-11-03",
+            pricing_source_url="claude-api skill model table (cached 2026-11-03)",
+            available=True,
+            availability_checked_at="2026-11-03",
+            created_at=None,
+            shutdown_at=None,
+            owned_by=None,
+            cache_write_usd_per_million=0.125,
+            long_prompt_threshold_tokens=100_000,
+            long_input_usd_per_million=0.50,
+            long_cached_input_usd_per_million=0.05,
+            long_cache_write_usd_per_million=0.625,
+            long_output_usd_per_million=2.50,
+        ),
+        "claude-sonnet-5-5": ModelCatalogEntry(
+            model_id="claude-sonnet-5-5",
+            family="claude-sonnet-5-5",
+            supported_efforts=SUPPORTED_GPT56_EFFORTS,
+            input_usd_per_million=2.00,
+            cached_input_usd_per_million=0.10,
+            output_usd_per_million=10.00,
+            pricing_source_date="2026-11-03",
+            pricing_source_url="claude-api skill model table (cached 2026-11-03)",
+            available=True,
+            availability_checked_at="2026-11-03",
+            created_at=None,
+            shutdown_at=None,
+            owned_by=None,
+            cache_write_usd_per_million=2.50,
+        ),
     }
 )
 
@@ -143,6 +193,8 @@ class CallsiteBinding:
     legacy: Tuple[str, ...]
     lmstudio: Tuple[str, ...]
     note: str = ""
+    # #1289: derived from the openai ladder by _claude_ladder; never declared.
+    claude: Tuple[str, ...] = ()
 
     def profiles_for(self, provider: str) -> Tuple[str, ...]:
         if provider not in SUPPORTED_PROVIDERS:
@@ -151,12 +203,50 @@ class CallsiteBinding:
 
 
 def _profiles(openai, gemini, legacy, lmstudio):
-    return {
+    profiles = {
         "openai": (openai,) if isinstance(openai, str) else tuple(openai),
         "gemini": (gemini,) if isinstance(gemini, str) else tuple(gemini),
         "legacy": (legacy,) if isinstance(legacy, str) else tuple(legacy),
         "lmstudio": (lmstudio,) if isinstance(lmstudio, str) else tuple(lmstudio),
     }
+    profiles["claude"] = _claude_ladder(profiles["openai"])
+    return profiles
+
+
+# #1289: Claude follows the OpenAI ladder rung by rung. Each OpenAI profile
+# name maps to the Claude profile of the same effort: Claude Haiku 5.5 for the
+# small-model tiers (gpt-6-luna, gpt-5.6-luna, and gpt-5.2 on T046, kept there
+# as the incumbent only), Claude Sonnet 5.5 where OpenAI uses gpt-5.6-terra
+# (T040, T084, T099: the cheaper tier failed there). The profiles live in
+# model_config (CLAUDE_*). An OpenAI profile missing here fails the registry
+# check at import, so a new OpenAI ladder cannot leave Claude without one.
+CLAUDE_PROFILE_FOR_OPENAI = MappingProxyType({
+    "OPENAI_GPT56_LUNA_NONE": "CLAUDE_HAIKU_NONE",
+    "OPENAI_GPT56_LUNA_LOW": "CLAUDE_HAIKU_LOW",
+    "OPENAI_GPT56_LUNA_MEDIUM": "CLAUDE_HAIKU_MEDIUM",
+    "OPENAI_GPT56_LUNA_HIGH": "CLAUDE_HAIKU_HIGH",
+    "OPENAI_GPT56_TERRA_LOW": "CLAUDE_SONNET_LOW",
+    "COMBAT_VALID_TERRA_LOW": "CLAUDE_SONNET_LOW",
+    "STARTUP_REVIEW_T124_GPT_5_6_LUNA_LOW": "CLAUDE_HAIKU_LOW",
+    "INIT_TRACKER_GPT52_NONE": "CLAUDE_HAIKU_NONE",
+    "TRAVEL_REVIEW_T132_OPENAI_LUNA_NONE": "CLAUDE_HAIKU_NONE",
+    "TRAVEL_SECOND_OPINION_T133_OPENAI": "CLAUDE_HAIKU_LOW",
+    "NPC_TYPING_T122_GPT56LUNA_NONE": "CLAUDE_HAIKU_NONE",
+    "ROUTE_TIMING_T123_GPT56LUNA_NONE": "CLAUDE_HAIKU_NONE",
+    "NPC_VOICE_T105_OPENAI_LUNA_NONE": "CLAUDE_HAIKU_NONE",
+    "NPC_PROFILE_T107_OPENAI_LUNA_NONE": "CLAUDE_HAIKU_NONE",
+    "NPC_EPISODE_T108_OPENAI_LUNA_LOW": "CLAUDE_HAIKU_LOW",
+    "COMPANION_DIARY_T130_OPENAI_LUNA_LOW": "CLAUDE_HAIKU_LOW",
+    "NPC_RECALL_T112_OPENAI_LUNA_LOW": "CLAUDE_HAIKU_LOW",
+    "NPC_BACKFILL_T113_OPENAI_LUNA_LOW": "CLAUDE_HAIKU_LOW",
+})
+
+
+def _claude_ladder(openai_ladder):
+    return tuple(
+        CLAUDE_PROFILE_FOR_OPENAI.get(name, "UNMAPPED_OPENAI_PROFILE_" + name)
+        for name in openai_ladder
+    )
 
 
 _DECLARATIONS = []
@@ -654,7 +744,7 @@ _declare(
          "module at its integration. Bound like T104.",
 )
 CREATOR_MARK_TASK = "T129"
-CREATOR_MARK_PROVIDERS = frozenset({"openai", "legacy", "gemini"})
+CREATOR_MARK_PROVIDERS = frozenset({"openai", "legacy", "gemini", "claude"})
 
 _declare(
     CREATOR_MARK_TASK,

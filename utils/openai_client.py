@@ -187,13 +187,19 @@ _REISSUE_POLL_SECONDS = 0.25
 
 def _possibly_billed(exc):
     """A failure after the request was sent that the provider may bill: a
-    timeout, or a 5xx answer. A refused connection or a 4xx is not."""
+    timeout, or a 5xx answer. A refused connection or a 4xx is not.
+    #1289: and a 5xx (529 overloaded included) ClaudeStatusError. A raw httpx
+    timeout is not counted here: Gemini's client raises the same classes."""
     import openai
 
     if isinstance(exc, openai.APITimeoutError):
         return True
     status = getattr(exc, "status_code", None)
-    return isinstance(exc, openai.APIStatusError) and isinstance(status, int) and status >= 500
+    if isinstance(exc, openai.APIStatusError) and isinstance(status, int) and status >= 500:
+        return True
+    from core.ai.claude_client import ClaudeStatusError
+
+    return isinstance(exc, ClaudeStatusError) and isinstance(status, int) and status >= 500
 
 
 def _reissue_wait(seconds):
