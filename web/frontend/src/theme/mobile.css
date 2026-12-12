@@ -1361,9 +1361,45 @@ body[data-phone] .neq-inventory-tab {
   width: 48px;
   height: 48px;
   flex: none;
-  background: url('../assets/mobile/items.webp') 0 0/400% 400% no-repeat;
   box-shadow: 0 0 0 1px #af8743;
   border-radius: 8px;
+}
+i.mq-tile {
+  background: url('../assets/mobile/items.webp') 0 0/400% 400% no-repeat;
+}
+body[data-phone]
+  :is(
+    .mq-entry-label,
+    .neq-npc-modal-spell-item,
+    .neq-npc-inventory-item-header,
+    .neq-npc-details-item:has(.mq-tile)
+  ) {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+body[data-phone]
+  :is(.mq-entry-label, .neq-npc-modal-spell-item, .neq-npc-inventory-item-header, .neq-npc-details-item)
+  .mq-tile {
+  width: 38px;
+  height: 38px;
+}
+.mq-entry-label span,
+.neq-npc-details-item .mq-tile + div {
+  flex: 1;
+  min-width: 0;
+}
+.mq-entry-label small:empty {
+  display: none;
+}
+.mq-entry-label small {
+  max-width: 44%;
+  text-align: right;
+}
+.mq-entry-label strong {
+  white-space: nowrap;
+  color: var(--metal);
 }
 .mq-coins {
   order: -2;
@@ -1441,9 +1477,11 @@ body[data-phone] .mq-item summary {
   font: 16px/1.36 var(--book);
   list-style: none;
 }
+summary.mq-entry-label::-webkit-details-marker,
 .mq-item summary::-webkit-details-marker {
   display: none;
 }
+summary.mq-entry-label:after,
 .mq-item summary:after {
   content: '›' / '';
   display: grid;
@@ -1455,6 +1493,7 @@ body[data-phone] .mq-item summary {
   margin-left: auto;
   font-size: 22px;
 }
+details[open] > summary.mq-entry-label:after,
 .mq-item[open] summary:after {
   transform: rotate(90deg);
 }
@@ -1560,10 +1599,6 @@ body[data-phone]
 body[data-phone] .neq-npc-character-sheet {
   padding-top: 10px;
   border-bottom: 1px solid var(--rim);
-}
-body[data-phone] .neq-npc-abilities {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
 }
 body[data-phone] .neq-npc-header {
   display: flex;
@@ -1937,9 +1972,18 @@ body[data-phone] .neq-npc-header .mq-npc-thumb {
   width: 100%;
   object-fit: cover;
 }
-body[data-phone] :is(.neq-npc-header-xp, .neq-npc-header-currency) {
+.mq-npc-wealth {
   grid-column: 1/-1;
-  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  justify-content: space-between;
+}
+.mq-npc-wealth:empty {
+  display: none;
+}
+body[data-phone] :is(.neq-npc-header-xp, .neq-npc-header-currency) {
+  width: auto;
   display: flex;
   gap: 12px;
   color: var(--faded);
@@ -1984,24 +2028,65 @@ body[data-phone] .ember-npc-biography dd {
   margin: 0;
   text-align: right;
 }
+/* Keep the six ability scores together. Vitals sit alongside the portrait. */
 body[data-phone] .neq-npc-abilities {
-  gap: 10px;
-  margin: 10px 0;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin: 2px 0 14px;
+  padding: 0;
   text-align: center;
+  gap: 0;
 }
 body[data-phone] .neq-npc-ability-score {
-  padding: 2px 0;
+  min-width: 0;
+  padding: 0;
+  box-shadow: none;
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+}
+body[data-phone] .neq-npc-abilities > .neq-npc-ability-score + .neq-npc-ability-score {
+  border-left: 1px solid var(--hair);
 }
 body[data-phone] .neq-npc-ability-value {
-  font: 18px var(--book);
+  margin: 2px 0;
+  color: var(--paper);
+  font: 20px/1.25 var(--book);
 }
 body[data-phone] .neq-npc-ability-modifier {
+  display: block;
+  width: auto;
+  height: auto;
+  margin: 0;
+  border: 0;
+  background: none;
   color: var(--faded);
+  font: 16px/1.2 var(--sans);
+}
+.mq-npc-vitals {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px clamp(10px, 4vw, 24px);
+  margin-top: 6px;
+}
+.mq-npc-vitals .neq-npc-combat-stat {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+body[data-phone] .mq-npc-vitals .neq-npc-ability-value {
+  margin: 0;
+  font: 600 16px/1.25 var(--sans);
+}
+.mq-npc-vitals .neq-npc-hp-bar {
+  display: none;
 }
 body[data-phone] .neq-npc-detail-buttons {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
   margin: 12px 0;
 }
 body[data-phone] .neq-npc-detail-buttons .neq-npc-detail-button {
@@ -2027,6 +2112,51 @@ body[data-phone] .neq-npc-details-item {
 }
 body[data-phone] .neq-npc-details-bonus {
   color: var(--metal);
+  max-width: 36%;
+  text-align: right;
+}
+body[data-phone] .neq-npc-inventory-item,
+body[data-phone] .neq-npc-modal-spell-item {
+  border-bottom: 1px solid var(--hair);
+  padding: 10px 0;
+}
+body[data-phone] .neq-npc-inventory-item-header button,
+body[data-phone] .neq-npc-modal-spell-item button {
+  font: 16px/1.35 var(--book);
+  min-height: 44px;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+}
+body[data-phone] .neq-npc-inventory-item-quantity,
+body[data-phone] .neq-npc-modal-spell-item .ember-npc-prepared {
+  margin-left: auto;
+  color: var(--metal);
+}
+body[data-phone] .neq-npc-inventory-item-details,
+body[data-phone] .neq-npc-inventory-item-description {
+  padding-left: 49px;
+  color: var(--faded);
+  font: 15px/1.4 var(--sans);
+}
+body[data-phone] .neq-npc-inventory-item-description {
+  margin-top: 4px;
+  color: var(--paper);
+}
+body[data-phone] .neq-npc-modal-spell-stats,
+body[data-phone] .neq-npc-modal-spell-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--hair);
+  font-variant-numeric: tabular-nums;
+}
+body[data-phone] .neq-npc-modal-spell-header {
+  color: var(--metal);
+  font: 600 16px var(--book);
+  margin-top: 14px;
 }
 body[data-phone] .mq-menu .mq-list > img.mq-portrait {
   max-height: 28dvh;

@@ -132,7 +132,7 @@ export function InventoryTab({ expanded = false }: { expanded?: boolean } = {}) 
           {visible.length === 0 ? (
             <div className="neq-inventory-item"><span className="neq-feature-bullet">●</span><span className="neq-item-name">{items.length === 0 ? 'No equipment' : 'No items match the filter'}</span></div>
           ) : (
-            visible.map((item, i) => mobile ? <Item name={item.name} key={item.name+i} kind={item.type+' '+item.subtype}
+            visible.map((item, i) => mobile ? <Item name={item.name} key={item.name+i} type={item.type+' '+item.subtype}
               sub={[item.type,item.quantity>1?'× '+item.quantity:'',item.equipped?'Equipped':''].filter(Boolean).join(' · ')}>
               <EquipmentDetails item={item}/>
               {(item.subtype==='scroll'||/scroll/i.test(item.type))&&<SpellDetails detail={reference[spellKey(item.name.replace(/^scroll\s+(of\s+)?/i,''))]} fallbackName={item.name}/>}

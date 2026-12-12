@@ -1,3 +1,5 @@
+import { CatalogIcon } from '../mobile/CatalogIcon'
+import type { ArtKind } from '../mobile/artwork'
 import { usePhone } from '../mobile/phoneContext'
 import { DialogShell } from '../dialogs/DialogShell'
 import { skillBonus } from './characterData'
@@ -42,15 +44,18 @@ import { CharacterSheetIdentity } from './CharacterSheetIdentity'
 const PROFICIENT_DOT = '\u25CF'
 const UNPROFICIENT_DOT = '\u25CB'
 
-function SheetSection({ title, items, empty, accentItems = false, rightSuffix = false, splitSuffix = false, tooltips = true }: { title: string; items: Array<{ name: string; detail?: string; suffix?: string }>; empty?: string; accentItems?: boolean; rightSuffix?: boolean; splitSuffix?: boolean; tooltips?: boolean }) {
+function SheetSection({ title, items, iconKind, empty, accentItems = false, rightSuffix = false, splitSuffix = false, tooltips = true }: { title: string; iconKind?: ArtKind; items: Array<{ name: string; detail?: string; suffix?: string }>; empty?: string; accentItems?: boolean; rightSuffix?: boolean; splitSuffix?: boolean; tooltips?: boolean }) {
   const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const [hovered, setHovered] = useState<{ item: { name: string; detail?: string }; anchor: HTMLElement } | null>(null)
   if (mobile) return <section className="mq-features"><h4>{title}</h4>
     {!items.length && empty}
-    {items.map((item,i) => item.detail && tooltips
-      ? <details key={i}><summary>{item.name} <small>{item.suffix}</small></summary><p>{item.detail}</p></details>
-      : <p className="mq-inline" key={i}>{item.name}<small>{item.suffix}</small></p>)}
+    {items.map((item,i) => {
+      const label = <>{iconKind && <CatalogIcon kind={iconKind} name={item.name}/>}<span>{item.name}</span> <small>{item.suffix}</small></>
+      return item.detail && tooltips
+        ? <details key={i}><summary className="mq-entry-label">{label}</summary><p>{item.detail}</p></details>
+        : <p className="mq-entry-label" key={i}>{label}</p>
+    })}
   </section>
   return <>
     <section className="neq-sheet-section mt-1 rounded border border-card bg-panel">
@@ -304,8 +309,8 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
 
       </>}
       <div className="neq-weapons-grid grid grid-cols-2 gap-1">
-        <SheetSection title="Weapons & Attacks" items={attacks} empty="No weapons defined." accentItems />
-        <SheetSection title="Ammunition" items={ammunition} empty="No ammunition." accentItems splitSuffix tooltips={false} />
+        <SheetSection iconKind="item" title="Weapons & Attacks" items={attacks} empty="No weapons defined." accentItems />
+        <SheetSection iconKind="item" title="Ammunition" items={ammunition} empty="No ammunition." accentItems splitSuffix tooltips={false} />
       </div>
 
       {/* saving throws */}
@@ -338,12 +343,12 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
         </div>
       </div>}
       <div className="neq-abilities-grid">
-      <SheetSection title="Class Features" items={featureItems('classFeatures')} />
+      <SheetSection iconKind="feature" title="Class Features" items={featureItems('classFeatures')} />
       {arr(stats['temporaryEffects']).length > 0 && <SheetSection title="Active Effects" items={featureItems('temporaryEffects')} rightSuffix />}
-      {racialTraits.length > 0 && <SheetSection title="Racial Traits" items={racialTraits} />}
+      {racialTraits.length > 0 && <SheetSection iconKind="feature" title="Racial Traits" items={racialTraits} />}
       {languages.length > 0 && <SheetSection title="Languages" items={languages} tooltips={false} />}
-      {background?.['name'] !== undefined && <SheetSection title="Background" items={[{ name: str(background['name']), detail: str(background['description']) }]} />}
-      {arr(stats['feats']).length > 0 && <SheetSection title="Feats" items={featureItems('feats')} />}
+      {background?.['name'] !== undefined && <SheetSection iconKind="feature" title="Background" items={[{ name: str(background['name']), detail: str(background['description']) }]} />}
+      {arr(stats['feats']).length > 0 && <SheetSection iconKind="feature" title="Feats" items={featureItems('feats')} />}
       {expanded && (['personality_traits', 'ideals', 'bonds', 'flaws'] as const).some(key => str(stats[key])) && <section className="tcs-biography"><h4>Personality & bonds</h4><dl>{(['personality_traits', 'ideals', 'bonds', 'flaws'] as const).map(key => str(stats[key]) ? <div key={key}><dt>{capitalizeWords(key.replace(/_/g, ' '))}</dt><dd>{str(stats[key])}</dd></div> : null)}</dl></section>}
       </div>
       {ember && !expanded && <EmberCurrency currency={currency} />}

@@ -68,6 +68,21 @@ export function NpcsTab({ npcName }: { npcName?: string } = {}) {
         const hpRatio = hpPercent(hp, maxHp)
         const hpClass = hpRatio > 75 ? 'healthy' : hpRatio > 50 ? 'injured' : hpRatio > 25 ? 'bloodied' : 'critical'
         if (ember && npcName) return <NpcTabbedSheet key={npcIdentity(npc)} npc={npc} actions={actions.filter((action) => action.visible)} onSelect={(kind) => { window.dispatchEvent(new CustomEvent('neq:media-request')); setSelected({ identity: npcIdentity(npc), kind }) }} portrait={<CharacterChip name={name} displayName={name} variant="party-npc" stats={npc} thumbCandidates={npcThumbCandidates(name)} clickMedia={partyClickMedia(name, 'npc')} onOpenMedia={setMedia} />} />
+        const combatStats = npc['abilities'] !== undefined && (
+          <>
+              <div className="neq-npc-ability-score neq-npc-combat-stat"><div className="neq-npc-ability-name">HP</div><div className="neq-npc-ability-value">{`${hp}/${maxHp}`}</div><div className="neq-npc-hp-bar"><div className={`neq-npc-hp-fill ${hpClass}`} style={{ width: `${hpRatio}%` }} /></div></div>
+              <div className="neq-npc-ability-score neq-npc-combat-stat neq-npc-no-circle"><div className="neq-npc-ability-name">AC</div><div className="neq-npc-ability-value">{num(npc['armorClass'], 10)}</div></div>
+              <div className="neq-npc-ability-score neq-npc-combat-stat neq-npc-no-circle"><div className="neq-npc-ability-name">INIT</div><div className="neq-npc-ability-value">{formatModifier(num(npc['initiative']))}</div></div>
+          </>
+        )
+        const wealth = <>
+              {npc['experience_points'] !== undefined && npc['exp_required_for_next_level'] !== undefined && <div className="neq-npc-header-xp"><div className="neq-xp-label">XP</div><div className="neq-xp-value">{`${num(npc['experience_points'])} / ${num(npc['exp_required_for_next_level'])}`}</div></div>}
+              {npc['currency'] !== undefined && (ember ? <EmberCurrency currency={currency} /> : <div className="neq-npc-header-currency"><div className="neq-npc-currency-grid">{([['GP', currency.gold], ['SP', currency.silver], ['CP', currency.copper]] as const).map(([label, value]) => <div key={label} className="neq-npc-currency-item"><span className="neq-npc-currency-amount">{value}</span><span className="neq-npc-currency-type">{label}</span></div>)}</div></div>)}
+        </>
+        const abilityStats = npc['abilities'] !== undefined && <div className="neq-npc-abilities">
+              {!mobile && combatStats}
+              {ABILITIES.map((ability) => <div key={ability} className="neq-npc-ability-score"><div className="neq-npc-ability-name">{ability.slice(0, 3).toUpperCase()}</div><div className="neq-npc-ability-value">{scores[ability]}</div><div className="neq-npc-ability-modifier">{formatModifier(abilityModifier(scores[ability]))}</div></div>)}
+            </div>
         return (
           <section key={npcIdentity(npc)} className="neq-npc-character-sheet">
             <div className="neq-npc-header">
@@ -75,17 +90,13 @@ export function NpcsTab({ npcName }: { npcName?: string } = {}) {
               <div className="neq-npc-header-main">
                 <h3 className="neq-npc-name">{name}</h3>
                 <p className="neq-npc-details">{`${str(npc['race'])} ${str(npc['class'])} • Level ${num(npc['level'], 1)} • ${capitalizeWords(str(npc['alignment']))}`}</p>
+                {mobile && combatStats && <div className="mq-npc-vitals">{combatStats}</div>}
               </div>
-              {npc['experience_points'] !== undefined && npc['exp_required_for_next_level'] !== undefined && <div className="neq-npc-header-xp"><div className="neq-xp-label">XP</div><div className="neq-xp-value">{`${num(npc['experience_points'])} / ${num(npc['exp_required_for_next_level'])}`}</div></div>}
-              {npc['currency'] !== undefined && (ember ? <EmberCurrency currency={currency} /> : <div className="neq-npc-header-currency"><div className="neq-npc-currency-grid">{([['GP', currency.gold], ['SP', currency.silver], ['CP', currency.copper]] as const).map(([label, value]) => <div key={label} className="neq-npc-currency-item"><span className="neq-npc-currency-amount">{value}</span><span className="neq-npc-currency-type">{label}</span></div>)}</div></div>)}
+              {mobile ? <div className="mq-npc-wealth">{wealth}</div> : wealth}
             </div>
+            {mobile && abilityStats}
             {(['personality_traits', 'ideals', 'bonds', 'flaws'] as const).some((key) => typeof npc[key] === 'string' && npc[key]) && <dl className="ember-npc-biography">{(['personality_traits', 'ideals', 'bonds', 'flaws'] as const).map((key) => typeof npc[key] === 'string' && npc[key] ? <div key={key}><dt>{capitalizeWords(key.replace(/_/g, ' '))}</dt><dd>{str(npc[key])}</dd></div> : null)}</dl>}
-            {npc['abilities'] !== undefined && <div className="neq-npc-abilities">
-              <div className="neq-npc-ability-score neq-npc-combat-stat"><div className="neq-npc-ability-name">HP</div><div className="neq-npc-ability-value">{`${hp}/${maxHp}`}</div><div className="neq-npc-hp-bar"><div className={`neq-npc-hp-fill ${hpClass}`} style={{ width: `${hpRatio}%` }} /></div></div>
-              <div className="neq-npc-ability-score neq-npc-combat-stat neq-npc-no-circle"><div className="neq-npc-ability-name">AC</div><div className="neq-npc-ability-value">{num(npc['armorClass'], 10)}</div></div>
-              <div className="neq-npc-ability-score neq-npc-combat-stat neq-npc-no-circle"><div className="neq-npc-ability-name">INIT</div><div className="neq-npc-ability-value">{formatModifier(num(npc['initiative']))}</div></div>
-              {ABILITIES.map((ability) => <div key={ability} className="neq-npc-ability-score"><div className="neq-npc-ability-name">{ability.slice(0, 3).toUpperCase()}</div><div className="neq-npc-ability-value">{scores[ability]}</div><div className="neq-npc-ability-modifier">{formatModifier(abilityModifier(scores[ability]))}</div></div>)}
-            </div>}
+            {!mobile && abilityStats}
             <div className="neq-npc-detail-buttons">
               {actions.filter((action) => action.visible).map((action) => <button key={action.kind} type="button" className="neq-npc-detail-button" onClick={() => { window.dispatchEvent(new CustomEvent('neq:media-request')); setSelected({ identity: npcIdentity(npc), kind: action.kind }) }}>{action.label}</button>)}
               <button type="button" disabled aria-hidden="true" className="neq-npc-detail-button neq-npc-detail-spacer" />

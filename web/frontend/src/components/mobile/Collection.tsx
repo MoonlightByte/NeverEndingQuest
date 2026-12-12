@@ -1,15 +1,9 @@
 import type { ReactNode } from 'react'
 import { currencyOf, arr, rec, str, num } from '../sheet/characterData'
 
-function Tile({ id }: { id: number }) {
-  return (
-    <i
-      className="mq-tile"
-      aria-hidden="true"
-      style={{ backgroundPosition: ((id % 4) * 100) / 3 + '% ' + (Math.floor(id / 4) * 100) / 3 + '%' }}
-    />
-  )
-}
+import { CatalogIcon, Tile } from './CatalogIcon'
+import type { ArtKind } from './artwork'
+
 export function Coins({ data }: { data: Record<string, unknown> }) {
   const currency = currencyOf(data)
   return (
@@ -32,40 +26,18 @@ export function Item({
   kind,
   sub,
   children,
-  magic,
+  type,
 }: {
   name: string
-  kind: string
+  kind?: ArtKind
   sub?: string
   children: ReactNode
-  magic?: boolean
+  type?: string
 }) {
-  const t = kind.toLowerCase()
-  const art = magic
-    ? /heal|cure/i.test(name)
-      ? 9
-      : /mark/i.test(name)
-        ? 8
-        : /feature/.test(t)
-          ? 10
-          : 11
-    : /armor/.test(t)
-      ? 0
-      : /cloak/i.test(name)
-        ? 1
-        : /rope/i.test(name)
-          ? 3
-          : /torch/i.test(name)
-            ? 4
-            : /potion|consumable/.test(t)
-              ? 2
-              : /scroll|magic/.test(t)
-                ? 11
-                : 5
   return (
     <details className="mq-item">
       <summary>
-        <Tile id={art} />
+        <CatalogIcon name={name} kind={kind} type={type} />
         <span>
           {name}
           {sub && <small>{sub}</small>}
@@ -95,7 +67,6 @@ export function Features({ data }: { data: Record<string, unknown> }) {
             key={i}
             name={str(f.name, 'Class feature')}
             kind="feature"
-            magic
             sub={[...count, str(f.duration)].filter(Boolean).join(' · ')}
           >
             {str(f.description, 'No description available.')}

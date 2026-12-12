@@ -1,3 +1,4 @@
+import { CatalogIcon } from '../mobile/CatalogIcon'
 import { usePhone } from '../mobile/phoneContext'
 import { useEffect } from 'react'
 import { emitC } from '../../services/socket'
@@ -63,7 +64,7 @@ function StorageModalBody() {
         <h4>{place || 'Storage'}</h4>
         {containers.filter(c=>c.location===place).map((c,i)=><details key={i}><summary>{c.name} · {c.contents.length}</summary>
           {!c.contents.length && <p>Empty container</p>}
-          {c.contents.map((item,j)=><p className="mq-inline" key={j}>{item.name} <strong>× {item.quantity}</strong></p>)}
+          {c.contents.map((item,j)=><p className="mq-entry-label" key={j}><CatalogIcon name={item.name}/><span>{item.name}</span> <strong>× {item.quantity}</strong></p>)}
         </details>)}
       </section>)}</div>
     } else if (!success || containers.length === 0) {

@@ -55,7 +55,7 @@ function SpellRow({
     setPosition({ left, top })
   }, [detail, hovered])
 
-  if (mobile) return <Item name={spell} kind="spell" magic sub={group.levelName+(prepared?' · Prepared':'')}>
+  if (mobile) return <Item name={spell} kind="spell" sub={group.levelName+(prepared?' · Prepared':'')}>
     <SpellDetails detail={detail} fallbackName={spell}/></Item>
   return (
     <div
@@ -95,7 +95,7 @@ function MagicCategory({ title, items }: { title: string; items: EquipmentItem[]
   const ember = useEmberDesktop()
   const { data } = useSpellReference()
   if (items.length === 0) return null
-  return <section className="neq-magic-category"><h4>{title}</h4>{items.map((item, index) => mobile ? <Item key={index} name={item.name} kind={item.type} sub={'× '+item.quantity}>
+  return <section className="neq-magic-category"><h4>{title}</h4>{items.map((item, index) => mobile ? <Item key={index} name={item.name} type={item.type+' '+item.subtype} sub={'× '+item.quantity}>
     <EquipmentDetails item={item}/>{title==='Scrolls'&&<SpellDetails detail={data[emberSpellKey(item.name.replace(/^scroll\s+(of\s+)?/i,''))]} fallbackName={item.name}/>}
   </Item> : <div key={`${item.name}-${index}`} title={ember ? undefined : item.description || 'No description available.'} className="neq-magic-item">
     <span className="neq-magic-item-name">{ember ? <EmberInspection label={item.name}><EquipmentDetails item={item} />{(item.subtype === 'scroll' || /scroll/i.test(item.type)) && <SpellDetails detail={data[emberSpellKey(item.name.replace(/^scroll\s+(of\s+)?/i, ''))]} fallbackName={item.name} />}</EmberInspection> : item.name}</span>

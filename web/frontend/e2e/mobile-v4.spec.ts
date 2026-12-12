@@ -204,3 +204,57 @@ test('current versions give information without offering an update', async ({ pa
   await button(page, 'Done').click()
   await expect(draft(page)).toBeEnabled()
 })
+
+test('People keeps the six scores together and stacks the detail actions on phones', async ({ page }) => {
+  await menu(page, 'Party & nearby')
+  const sheet = page.locator('.neq-npc-character-sheet').first()
+  for (const [width, height] of [
+    [320, 568],
+    [390, 844],
+    [568, 320],
+    [844, 390],
+  ]) {
+    await page.setViewportSize({ width, height })
+    const scores = sheet.locator('.neq-npc-abilities .neq-npc-ability-score')
+    await expect(scores).toHaveCount(6)
+    const positions = await scores.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top))
+    expect(new Set(positions).size).toBe(1)
+    expect(await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    const links = sheet.locator('.neq-npc-detail-button:visible')
+    expect(
+      new Set(await links.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().left))).size,
+    ).toBe(1)
+  }
+})
+
+test('Pack, character sheet and companions share the same art as Spells and abilities', async ({ page }) => {
+  const icon = async (selector: string, name: string) => {
+    const img = page.locator(selector).filter({ hasText: name }).first().locator('img.mq-tile')
+    await img.scrollIntoViewIfNeeded()
+    await expect.poll(() => img.evaluate((e: HTMLImageElement) => e.naturalWidth)).toBe(128)
+    return img.getAttribute('src')
+  }
+  await button(page, 'Pack').click()
+  const maul = await icon('.mq-item summary', 'Maul')
+  const potion = await icon('.mq-item summary', 'Potion of Healing')
+  const compass = await icon('.mq-item summary', 'Moonlit Compass')
+  const berry = await icon('.mq-item summary', 'Goodberry')
+  const arrow = await icon('.mq-item summary', 'Acid Arrow')
+  expect(new Set([maul, potion, compass, berry, arrow]).size).toBe(5)
+  await button(page, 'Spells').click()
+  const rage = await icon('.mq-item summary', 'Rage')
+  expect(await icon('.mq-item summary', 'Unarmored Defense')).not.toBe(rage)
+  expect(await icon('.mq-item summary', 'Potion of Healing')).toBe(potion)
+  expect(await icon('.mq-item summary', 'Moonlit Compass')).toBe(compass)
+  await button(page, 'Character').click()
+  expect(await icon('.mq-entry-label', 'Maul')).toBe(maul)
+  expect(await icon('.mq-entry-label', 'Rage')).toBe(rage)
+  await menu(page, 'Party & nearby')
+  await page
+    .locator('.neq-npc-character-sheet')
+    .first()
+    .getByRole('button', { name: 'Spells', exact: true })
+    .click()
+  expect(await icon('.neq-npc-modal-spell-item', 'Goodberry')).toBe(berry)
+  expect(await icon('.neq-npc-modal-spell-item', 'Acid Arrow')).toBe(arrow)
+})
