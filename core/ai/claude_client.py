@@ -52,6 +52,14 @@ _THINKING_OFF = {
 _THINKING_OFF_EFFORT = "low"
 _EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
+# A request whose last message is an assistant turn (T065 reviews the DM's
+# candidate reply, which is the last message) is a prefill to Claude, which
+# every current model refuses. That last assistant message is sent as the
+# final user message instead: same words, its own text block, only the role
+# differs (ruling via Orchestration, 2026-12-12; a known difference from
+# OpenAI). It applies to every task, so no request is ever sent as a prefill.
+_TRAILING_ASSISTANT_AS_USER = True
+
 # Automatic tail caching (D7): only on tasks whose next request extends this
 # one. Every request also gets one explicit breakpoint on its last leading
 # system block.
@@ -199,12 +207,15 @@ def build_messages(messages):
     - When no user message follows the leading system messages, the last of
       them is sent as the first user message instead (same words; the API
       needs a user turn first).
+    - A last assistant message is sent as the final user message (same words,
+      its own text block; _TRAILING_ASSISTANT_AS_USER): Claude takes no prefill.
 
     ``placement`` counts each kind, for the stub rows' census.
     """
     placement = {
         "system_top": 0, "system_in_place": 0, "system_as_user": 0,
         "system_as_first_user": 0, "first_assistant": 0, "trailing_assistant": 0,
+        "trailing_assistant_as_user": 0,
     }
     items = [m for m in (messages or []) if isinstance(m, dict)]
     lead = 0
@@ -225,6 +236,9 @@ def build_messages(messages):
         blocks = _text_blocks(message.get("content"))
         if role == "system":
             following = _role(rest[index + 1]) if index + 1 < len(rest) else None
+            if (following == "assistant" and index + 2 == len(rest)
+                    and _TRAILING_ASSISTANT_AS_USER):
+                following = "user"  # that last assistant turn is sent as a user message
             after_user = bool(api_messages) and api_messages[-1]["role"] == "user" \
                 and _role(rest[index - 1]) == "user"
             if after_user and following in (None, "assistant"):
@@ -240,7 +254,11 @@ def build_messages(messages):
     if api_messages and api_messages[0]["role"] == "assistant":
         placement["first_assistant"] += 1
     if api_messages and api_messages[-1]["role"] == "assistant":
-        placement["trailing_assistant"] += 1
+        if _TRAILING_ASSISTANT_AS_USER:
+            api_messages[-1] = {"role": "user", "content": api_messages[-1]["content"]}
+            placement["trailing_assistant_as_user"] += 1
+        else:
+            placement["trailing_assistant"] += 1
     return system_blocks, api_messages, placement
 
 
