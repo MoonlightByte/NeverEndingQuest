@@ -1870,6 +1870,11 @@ def _primitive_usage(response):
     cache_write_tokens = usage_cache_write_count(usage)
     if cache_write_tokens:
         primitive["cache_write_tokens"] = cache_write_tokens
+    # Gemini's thinking and cached counts for the cost line; present only when
+    # non-zero, so no other provider's usage changes.
+    from core.ai.api_client import usage_gemini_pricing_counts
+
+    primitive.update(usage_gemini_pricing_counts(usage))
     return primitive
 
 

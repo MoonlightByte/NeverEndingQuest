@@ -80,7 +80,9 @@ def _price(model_id, prompt, cached, completion, cache_write=0):
     if threshold is not None and prompt > threshold:
         input_price = entry.long_input_usd_per_million
         cached_price = entry.long_cached_input_usd_per_million
-        write_price = entry.long_cache_write_usd_per_million
+        # An entry with a long card and no cache-write price (Gemini Pro)
+        # has no writes to price (cache_write is 0 above).
+        write_price = entry.long_cache_write_usd_per_million or 0.0
         output_price = entry.long_output_usd_per_million
     usd = (
         (prompt - cached - cache_write) * input_price
@@ -103,8 +105,10 @@ def _enter_turn(turn_key):
         _state["turn_usd"] = 0.0
 
 
-# #1289: the provider kinds the cost line prices (D10).
-_PRICED_PROVIDERS = ("openai", "claude")
+# #1289: the provider kinds the cost line prices (D10); Gemini since the
+# Gemini cost line (its dollars show only while every call was priced: the
+# web page reads ``unpriced``).
+_PRICED_PROVIDERS = ("openai", "claude", "gemini")
 
 
 def record_generation(request_model, usage, *, provider="openai", turn_key=None, build=False, current_turn_only=False):
@@ -124,11 +128,18 @@ def record_generation(request_model, usage, *, provider="openai", turn_key=None,
         cached = _count(usage.get("cached_tokens"))
         completion = _count(usage.get("completion_tokens"))
         cache_write = _count(usage.get("cache_write_tokens"))
+        price_cached, price_completion = cached, completion
+        if provider == "gemini":
+            # Gemini's own counts, for the price only: its thinking tokens are
+            # billed as output and its implicitly cached prompt part at the
+            # cached rate. The counts kept below are the ones shown, as before.
+            price_cached = _count(usage.get("gemini_cached_tokens"))
+            price_completion = completion + _count(usage.get("gemini_thinking_tokens"))
         usd, priced_at = (None, "")
         # #2033: usage the response did not carry (None, not a dict) is
         # unpriced, never $0. Route L always passes a dict.
         if provider in _PRICED_PROVIDERS and usage_known:
-            usd, priced_at = _price(request_model, prompt, cached, completion, cache_write)
+            usd, priced_at = _price(request_model, prompt, price_cached, price_completion, cache_write)
         with _LOCK:
             count_turn = not build and (not current_turn_only or turn_key == _turn_key)
             if build:
@@ -180,16 +191,23 @@ def record_other(kind):
         _failed = True
 
 
+def _catalog_family(model_id):
+    for prefix in ("claude", "gemini"):
+        if model_id.startswith(prefix + "-"):
+            return prefix
+    return "openai"
+
+
 def _catalog_date(provider_kind="openai"):
     """The newest list-price date in the catalog, for the disclaimer before
     the first priced call. #1289: only the session's own provider's entries
-    (the Claude entries' date never shows in the OpenAI disclaimer)."""
+    (the Claude and Gemini entries' dates never show in the OpenAI disclaimer)."""
     try:
         from model_registry import MODEL_CATALOG
 
-        claude = provider_kind == "claude"
+        family = provider_kind if provider_kind in ("claude", "gemini") else "openai"
         return max(entry.pricing_source_date for entry in MODEL_CATALOG.values()
-                   if entry.model_id.startswith("claude-") == claude)
+                   if _catalog_family(entry.model_id) == family)
     except Exception:
         return ""
 
@@ -240,8 +258,16 @@ _CHILD_USAGE_KEYS = (
 _CHILD_CLAUDE_USAGE_KEYS = _CHILD_USAGE_KEYS + ("cache_write_tokens",)
 
 
+# A Gemini line also carries the thinking and cached counts its price uses.
+_CHILD_GEMINI_USAGE_KEYS = _CHILD_USAGE_KEYS + ("gemini_thinking_tokens", "gemini_cached_tokens")
+
+
 def _child_usage_keys(provider):
-    return _CHILD_CLAUDE_USAGE_KEYS if provider == "claude" else _CHILD_USAGE_KEYS
+    if provider == "claude":
+        return _CHILD_CLAUDE_USAGE_KEYS
+    if provider == "gemini":
+        return _CHILD_GEMINI_USAGE_KEYS
+    return _CHILD_USAGE_KEYS
 _CHILD_TOKEN_CAP = 10_000_000
 _CHILD_MAX_BYTES = 1_000_000
 _CHILD_MAX_LINES = 10_000

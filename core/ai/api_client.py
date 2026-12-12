@@ -82,10 +82,11 @@ class _Usage:
     """
     __slots__ = ("prompt_tokens", "completion_tokens", "total_tokens",
                  "prompt_tokens_details", "completion_tokens_details",
-                 "cache_write_tokens")
+                 "cache_write_tokens", "gemini_thinking_tokens", "gemini_cached_tokens")
 
     def __init__(self, prompt_tokens=0, completion_tokens=0, total_tokens=0,
-                 cached_tokens=0, reasoning_tokens=0, cache_write_tokens=0):
+                 cached_tokens=0, reasoning_tokens=0, cache_write_tokens=0,
+                 gemini_thinking_tokens=0, gemini_cached_tokens=0):
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.total_tokens = total_tokens
@@ -94,6 +95,12 @@ class _Usage:
         # #1289: prompt tokens written to Claude's prompt cache (billed at their
         # own price); always 0 on every other provider.
         self.cache_write_tokens = cache_write_tokens
+        # Gemini only: the thinking tokens Google bills as output and the
+        # implicitly cached part of the prompt, read only by the session cost
+        # line (utils/session_spend). They are not in model_dump and never
+        # change the counts shown or tracked; 0 on every other provider.
+        self.gemini_thinking_tokens = gemini_thinking_tokens
+        self.gemini_cached_tokens = gemini_cached_tokens
 
     def model_dump(self):
         dumped = {
@@ -120,6 +127,21 @@ def usage_cache_write_count(usage):
     value = usage.get("cache_write_tokens", 0) if isinstance(usage, dict) else getattr(
         usage, "cache_write_tokens", 0)
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+GEMINI_PRICING_USAGE_KEYS = ("gemini_thinking_tokens", "gemini_cached_tokens")
+
+
+def usage_gemini_pricing_counts(usage):
+    """Gemini's thinking and cached token counts for pricing, as a dict holding
+    only the non-zero ones (empty for every other provider). Reads a usage
+    object or dict."""
+    counts = {}
+    for key in GEMINI_PRICING_USAGE_KEYS:
+        value = usage.get(key, 0) if isinstance(usage, dict) else getattr(usage, key, 0)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            counts[key] = value
+    return counts
 
 
 class _Message:
@@ -185,6 +207,7 @@ class _NormalizedResponse:
             cached_tokens=usage_dict.get("cached_tokens", 0) or 0,
             reasoning_tokens=usage_dict.get("reasoning_tokens", 0) or 0,
             cache_write_tokens=usage_cache_write_count(usage_dict),
+            **usage_gemini_pricing_counts(usage_dict),
         )
         self.model = model
         self.id = response_id
@@ -303,6 +326,14 @@ def _normalize_provider_response(
                 getattr(usage_meta, "total_token_count", 0)
             ),
         }
+        # Gemini cost line: thinking (billed as output) and the implicitly
+        # cached prompt part, carried for pricing only; the counts above, and
+        # so every count shown, tracked or captured, are as before.
+        for key, field in (("gemini_thinking_tokens", "thoughts_token_count"),
+                           ("gemini_cached_tokens", "cached_content_token_count")):
+            value = _integer_token_count(getattr(usage_meta, field, 0))
+            if value > 0:
+                usage_dict[key] = value
 
     reported_model = getattr(response, "model", None)
     if not isinstance(reported_model, str) or not reported_model:

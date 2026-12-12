@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - With Gemini as the provider, the tasks that used Gemini model names Google has retired now use their current models: gemini-3.1-flash-lite in place of gemini-3.1-flash-lite-preview, and gemini-3-flash-preview in place of gemini-3.1-flash-preview. Their settings are unchanged (#2467).
+- With Gemini as the provider, the session cost line now shows an estimate in dollars at Google's list prices, counting Gemini's thinking tokens and cached input as Google bills them. It shows dollars only while every call in the session could be priced; otherwise it shows the number of calls, as before.
 - With Claude as the provider, a message with no text is no longer sent as an empty block (which Claude refuses), and an answer cut off at the context limit is treated as incomplete, like one cut off at the length limit (#1289).
 - Claude can now be chosen as the AI provider in Settings, with its own API key. Each task uses Claude Haiku 5.5, or Claude Sonnet 5.5 where the game uses a stronger OpenAI model, and the session cost line prices it. It is never chosen for you, and a hosted world does not offer it (#1289).
 - When the game looks up which memories a companion recalls for something the player says, the request now lists the memories before the player's line, so the start of the request stays the same from turn to turn (#2459).
