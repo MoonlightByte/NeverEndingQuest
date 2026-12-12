@@ -38,15 +38,29 @@ TEMPERATURE = 0.6
 MAX_ATTEMPTS = 2
 # #2309: the transport ends a call after a SILENCE, so a stream that keeps
 # making progress without finishing is never cut there. Each optional
-# companion stage (these voices, and T112 recall in voice_context) gets this
-# long in total from its dispatch, then play goes on without it. The limit is
-# one clock from dispatch over everything in the stage (voices a server runs
-# one after another, thought plus classification, second attempts, transport
-# reissues), so it can cut a slow batch that is still streaming and would
-# finish on its own later.
-OPTIONAL_STAGE_TOTAL_SECONDS = 600.0
+# companion stage gets a total of its own from its dispatch, then play goes
+# on without it. The limit is one clock from dispatch over everything in the
+# stage (voices a server runs one after another, thought plus classification,
+# second attempts, transport reissues), so it can cut a slow batch that is
+# still streaming and would finish on its own later.
+# #1981 S2 (the owner, 2026-12-11): companion voices 45 s, T112 recall (in
+# voice_context) 20 s, on every provider, Local included (a slow computer may
+# lose some voices; the player is told, VOICES_SKIPPED). Was 600 s for both.
+VOICE_STAGE_SECONDS = 45.0
+RECALL_STAGE_SECONDS = 20.0
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _gave_up_silent(exc) -> bool:
+    """#1981 S2: the voice's call gave up because the provider stayed silent
+    (the ladder's give-up: connection class "no_answer", typed fields only)."""
+    try:
+        from utils.provider_errors import connection_class
+
+        return connection_class(exc) == "no_answer"
+    except Exception:
+        return False
 
 
 @dataclass(frozen=True)
@@ -1058,7 +1072,10 @@ class VoiceBatchHandle:
         self._completion_required = bool(completion_required)
         self._batch_mode = batch_mode
         self._finalized = False
-        self._deadline = time.monotonic() + OPTIONAL_STAGE_TOTAL_SECONDS
+        self._deadline = time.monotonic() + VOICE_STAGE_SECONDS
+        # #1981 S2: a voice was skipped because the AI was slow (cut at the
+        # stage's limit, or its call gave up on a silent provider).
+        self._skipped_slow = False
 
     def _abandon_pending(self) -> None:
         """#2309: the total limit passed; the beat goes on without these voices.
@@ -1069,6 +1086,7 @@ class VoiceBatchHandle:
             if npc_id in self._terminal_ids:
                 continue
             self._terminal_ids.add(npc_id)
+            self._skipped_slow = True
             scope = self._scopes.get(npc_id)
             if scope is not None:
                 scope.seal()
@@ -1116,6 +1134,8 @@ class VoiceBatchHandle:
             if isinstance(exc, LiveProviderSuperseded):
                 raise
             self._terminal_ids.add(npc_id)
+            if _gave_up_silent(exc):
+                self._skipped_slow = True
             return True
         if not self._authority_current():
             from utils.capture.live_provider_call import LiveProviderSuperseded
@@ -1132,7 +1152,27 @@ class VoiceBatchHandle:
         )
         return True
 
+    def _tell_skipped(self) -> None:
+        """#1981 S2 (W4): one line when a voice was skipped because the AI was
+        slow, once per player turn; never for a turn already superseded."""
+        if not self._skipped_slow:
+            return
+        self._skipped_slow = False
+        try:
+            scope = self._parent_scope
+            if scope is not None and scope.is_superseded():
+                return
+            if scope is not None and not scope.claim_turn_notice("voices_skipped"):
+                return
+            from utils.player_notice import show_player_notice
+            from utils.provider_errors import voices_skipped_line
+
+            show_player_notice(voices_skipped_line(self._provider))
+        except Exception as exc:
+            _LOGGER.warning("T105 skipped-voices line not shown: %s", type(exc).__name__)
+
     def _finalize(self) -> NpcVoiceBatch:
+        self._tell_skipped()
         for result in self._collected:
             if result.affinity_event is not None:
                 self._service._record(

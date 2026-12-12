@@ -29,7 +29,7 @@ from core.npc.voice_contracts import (
     validate_packet,
 )
 from core.npc.voice_service import (
-    OPTIONAL_STAGE_TOTAL_SECONDS,
+    RECALL_STAGE_SECONDS,
     NpcVoiceBatch,
     NpcVoiceService,
 )
@@ -172,7 +172,7 @@ class PreparedOocVoiceHandle:
             )
             return
         self._recall_scope = recall_scope
-        self._recall_deadline = time.monotonic() + OPTIONAL_STAGE_TOTAL_SECONDS
+        self._recall_deadline = time.monotonic() + RECALL_STAGE_SECONDS
         recall_thread = threading.Thread(
             target=self._run_recall,
             args=(raw_input, self._packets, *recall_input, current_module, recall_scope),
