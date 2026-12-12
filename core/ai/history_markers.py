@@ -36,8 +36,14 @@ MODULE_CREATION_FIELD = "nql_module_creation_prompt"
 # True on the newest message of a history the game rebuilt for a DM request
 # (#223): each request from it gets the current party state appended.
 CURRENT_STATE_FIELD = "nql_current_state_note"
+# S8 R7: on a context message (value "location", "atlas", "present" or "plot") the reply loop kept
+# from an earlier turn because the engine stayed busy. No DM request is sent
+# with it: conversation_utils.refresh_stale_context rebuilds it first. Saved
+# with the history, so a Load or a restart keeps it.
+CONTEXT_STALE_FIELD = "nql_context_stale"
 # The game's own fields on a history message; providers never receive them.
-GAME_FIELDS = (MARKER_FIELD, PLAYER_INPUT_FIELD, ROUND_FIELD, MODULE_CREATION_FIELD, CURRENT_STATE_FIELD)
+GAME_FIELDS = (MARKER_FIELD, PLAYER_INPUT_FIELD, ROUND_FIELD, MODULE_CREATION_FIELD, CURRENT_STATE_FIELD,
+               CONTEXT_STALE_FIELD)
 
 LOCATION_TRANSITION = "location_transition"
 MODULE_TRANSITION = "module_transition"

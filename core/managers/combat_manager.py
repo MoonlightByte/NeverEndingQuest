@@ -263,7 +263,7 @@ def _save_combat_json_under_invocation(
         timeout_seconds = _COMBAT_WAIT_SECONDS
     with _party_module_transition_lock(timeout_seconds=timeout_seconds) as acquired:
         if acquired is None:
-            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
+            raise _store_gave_up()
         _require_current_combat_invocation(invocation_claim)
         if not safe_write_json(path, value):
             raise CombatTurnPaused("Could not persist %s safely" % label)
@@ -285,6 +285,7 @@ from core.managers.combat_transaction import (
     mark_encounter_awaiting_actor,
     store_agentic_preroll_cache,
     take_opening_action,
+    _store_gave_up,
 )
 # Import safe JSON functions
 from utils.encoding_utils import safe_json_load, sanitize_dict

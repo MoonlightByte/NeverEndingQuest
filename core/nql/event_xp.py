@@ -572,13 +572,23 @@ def _origin(root, tracker, live, paid):
                   _puzzle_members(tracker, members) if puzzles else ())
 
 
-def freeze(tracker, root="."):
-    """Snapshot local authority before a draft, without creating game state."""
-    from core.managers.campaign_manager import _party_module_transition_lock
+def freeze(tracker, root=".", bounded=False):
+    """Snapshot local authority before a draft, without creating game state.
+    With ``bounded`` (S8 R7, the turn's draft) the transition fence is waited
+    for at most the fail-fast bound, and a busy fence raises
+    TransitionFenceBusy, so the turn ends before its draft instead of losing
+    the turn's event XP to an empty origin."""
+    from core.managers.campaign_manager import (
+        TransitionFenceBusy, _bounded_transition_lock, _party_module_transition_lock,
+    )
 
     module, place = _module_and_place(tracker)
+    tracker_path = os.path.join(root, "party_tracker.json")
     try:
-        with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
+        with (_bounded_transition_lock(tracker_path) if bounded
+              else _party_module_transition_lock(tracker_path)) as held:
+            if held is None:
+                raise TransitionFenceBusy("The transition fence stayed busy before the draft")
             recover_locked(root)
             coordinator = _coordinator(root)
             live = coordinator.read_snapshot(occupants.document_path(root))

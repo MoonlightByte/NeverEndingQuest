@@ -1003,7 +1003,7 @@ def activate_encounter(expected_tracker_value, encounter_id, history_marker):
     all three writes.  A competing active encounter wins without allowing this
     candidate to replace its history or tracker authority.
     """
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _bounded_transition_lock
     from utils.encoding_utils import safe_json_load
     from utils.file_operations import safe_write_json
 
@@ -1014,7 +1014,13 @@ def activate_encounter(expected_tracker_value, encounter_id, history_marker):
     encounter_path = "modules/encounters/encounter_%s.json" % encounter_id
     history_path = "modules/conversation_history/combat_conversation_history.json"
 
-    with _party_module_transition_lock():
+    # S8 R7: the fight's start waits for a holder at most the fail-fast bound;
+    # a busy fence stops the start with the existing failure line.
+    with _bounded_transition_lock() as held:
+        if held is None:
+            from core.managers.combat_transaction import CombatLeaseBusy
+
+            raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
         tracker = safe_json_load("party_tracker.json")
         encounter = safe_json_load(encounter_path)
         if not isinstance(tracker, dict) or not isinstance(encounter, dict):

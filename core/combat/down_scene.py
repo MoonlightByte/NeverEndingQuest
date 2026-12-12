@@ -262,22 +262,25 @@ def present_from_sheets(sheets, sheetless=()):
     return _join(_present_parts(sheets, sheetless))
 
 
-def present_elements(party_tracker_data, path_manager):
+def present_elements(party_tracker_data, path_manager, busy_raises=None):
     """(the 0-HP element, the above-0-HP element), each a str or None, for
-    the person occupants at the party's place (see present_down_text)."""
-    return _present_parts(*_present_sheets(party_tracker_data, path_manager))
+    the person occupants at the party's place (see present_down_text). With
+    ``busy_raises`` the place's read is bounded (S8 R7, the review's read)
+    and a fence busy past the bound raises it."""
+    return _present_parts(*_present_sheets(party_tracker_data, path_manager, busy_raises))
 
 
-def present_down_text(party_tracker_data, path_manager):
+def present_down_text(party_tracker_data, path_manager, busy_raises=None):
     """The entry for the person occupants at the party's place, present or
     recorded defeated there (#1837), who are outside the party and have a
     sheet at 0 HP or unconscious above 0 HP (#1894), and for the creatures
     the area marks a person that a fight left defeated there, or None. A
-    person with no sheet is skipped; no sheet is ever created here."""
-    return _join(present_elements(party_tracker_data, path_manager))
+    person with no sheet is skipped; no sheet is ever created here. S8 R7:
+    ``busy_raises`` bounds the place's read (present_elements)."""
+    return _join(present_elements(party_tracker_data, path_manager, busy_raises))
 
 
-def _present_sheets(party_tracker_data, path_manager):
+def _present_sheets(party_tracker_data, path_manager, busy_raises=None):
     import json
     import os
 
@@ -285,7 +288,7 @@ def _present_sheets(party_tracker_data, path_manager):
     from utils.npc_name_normalizer import normalize_npc_name_for_action
 
     sheets = []
-    persons, marked = downed_at_place(party_tracker_data or {})
+    persons, marked = downed_at_place(party_tracker_data or {}, busy_raises=busy_raises)
     for person in persons:
         name = person.get("name")
         if not isinstance(name, str) or not name.strip():

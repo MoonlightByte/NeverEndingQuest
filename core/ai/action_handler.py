@@ -6522,12 +6522,16 @@ def process_action(
                 )
 
         # #263: one automatic save point before the fight begins (never
-        # during combat). Fail-forward: a failed checkpoint never stops it.
+        # during combat). Fail-forward: a failed checkpoint never stops it,
+        # but a transition fence busy past the bound does (S8 R7, below).
         try:
             from core.managers.status_manager import status_manager
             status_manager.update_status("Saving a checkpoint before the fight...", is_processing=True)
         except Exception:
             pass
+        from time import monotonic
+        from core.managers.combat_transaction import CombatLeaseBusy, combat_busy_since
+        checkpoint_started = monotonic()
         try:
             from updates.save_game_manager import SaveGameManager
             SaveGameManager().create_combat_checkpoint(
@@ -6539,6 +6543,7 @@ def process_action(
             raise
         except Exception as e:
             warning(f"Combat checkpoint skipped: {e}", category="save_game")
+        checkpoint_busy = combat_busy_since(checkpoint_started)
 
         # Update status to lock input during encounter building
         try:
@@ -6554,6 +6559,11 @@ def process_action(
         down_hostiles = None
         returned_ids = ()
         try:
+            if checkpoint_busy:
+                # S8 R7 (class 3): the checkpoint gave up on a holder of the
+                # transition fence, which the fight's own steps would meet
+                # too; the fight does not start (the existing failure line).
+                raise CombatLeaseBusy("Combat state is busy; retry the preserved action")
             print("[DEBUG ACTION_HANDLER] Calling combat_builder.py...")
             debug(f"SUBPROCESS: Sending to combat_builder.py: {json.dumps(action)}", category="combat_processing")
             # Get the path to combat_builder.py relative to the project root
@@ -6673,7 +6683,8 @@ def process_action(
                 )
                 # Every enemy gets its engine occupant before the fight: the
                 # declared ID, the present group of its type at the place, or a
-                # new occupant created for a free name (P4-d). Never a stop.
+                # new occupant created for a free name (P4-d). Never a stop,
+                # but a transition lock busy past the bound (S8 R7).
                 from core.nql import occupants as _occupants
                 _occupants.declare_encounter(encounter_id)
 

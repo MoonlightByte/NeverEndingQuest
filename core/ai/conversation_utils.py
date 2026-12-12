@@ -616,6 +616,170 @@ def _loot_for_view(location, party_tracker_data):
     return location, loot, complete
 
 
+# S8 R7: the kinds of context message the reply loop may keep stale
+# (hm.CONTEXT_STALE_FIELD values).
+_STALE_LOCATION = "location"
+_STALE_ATLAS = "atlas"
+_STALE_PRESENT = "present"
+_STALE_PLOT = "plot"
+_PLOT_MARKER = "=== ADVENTURE PLOT STATUS ==="
+
+
+def _location_context_message(party_tracker_data, current_area_id, current_location_id, *, busy_raises=None):
+    """The "Current Location:" system message for the party's place, or None
+    when there is none to show. The current location comes from #448's one
+    reader, sanitized as this history always read it, with lootItems resolved
+    from the raw record. S8 R7: ``busy_raises`` bounds the engine read and
+    raises that class when the transition fence stays busy."""
+    current_location = None
+    loot = None
+    loot_complete = True
+    if current_area_id and current_location_id:
+        current_location = current_location_data(party_tracker_data, consumer="update_conversation_history")
+        if current_location is not None:
+            current_location, loot, loot_complete = _loot_for_view(current_location, party_tracker_data)
+            current_location = sanitize_dict(current_location)
+    if not current_location:
+        return None
+    # Create a filtered copy for conversation history, omitting adventureSummary to reduce tokens.
+    # C3: adjacency is told once, by the atlas; the connectivity fields are omitted here.
+    location_for_conversation = {k: v for k, v in current_location.items()
+                                 if k not in ('adventureSummary', 'connectivity', 'areaConnectivity', 'areaConnectivityId', 'lootItems')}
+    if loot is not None:
+        location_for_conversation["lootItems"] = loot
+        if not loot_complete:
+            # #2394 C: the authored lootItems did not all resolve.
+            location_for_conversation["lootItemsIncomplete"] = True
+    # The engine's record of what became of each group here replaces the
+    # per-fight encounter entries (the adventure summary keeps the story).
+    # Absent only while the engine or its document is unavailable.
+    try:
+        from core.nql import occupants as _occupants
+        _record = _occupants.location_record(
+            current_location_id, party_tracker_data.get("module", "") if party_tracker_data else "",
+            busy_raises=busy_raises,
+        )
+    except Exception as _exc:  # the context is never the reason a turn stops
+        if busy_raises is not None and isinstance(_exc, busy_raises):
+            raise
+        warning(f"[update_conversation_history] roster record unavailable: {_exc}",
+                category="conversation_history")
+        _record = None
+    if _record is not None:
+        # P4-f: who is here is the engine's view (`occupants`, with the
+        # authored description joined by id); the authored lists stay in
+        # the file, unread for state.
+        for _authored_list in ("encounters", "monsters", "npcs"):
+            location_for_conversation.pop(_authored_list, None)
+        location_for_conversation.update(_record)
+    return {
+        "role": "system",
+        "content": f"Current Location:\n{compress_json_data(location_for_conversation)}\n"
+    }
+
+
+def _is_location_message(message):
+    return (isinstance(message, dict) and message.get("role") == "system"
+            and str(message.get("content", "")).startswith("Current Location:"))
+
+
+def _is_atlas_message(message):
+    return (isinstance(message, dict) and message.get("role") == "system"
+            and "COMPLETE MODULE WORLD ATLAS" in str(message.get("content", "")))
+
+
+def _kept_location_message(conversation_history):
+    """S8 R7: the newest location message of this history, kept and marked
+    stale; with none, an empty one marked stale (rebuilt before any request)."""
+    for message in reversed(conversation_history):
+        if _is_location_message(message):
+            kept = dict(message)
+            kept[hm.CONTEXT_STALE_FIELD] = _STALE_LOCATION
+            return kept
+    return {"role": "system", "content": "Current Location:\n", hm.CONTEXT_STALE_FIELD: _STALE_LOCATION}
+
+
+def _marked_atlas(messages):
+    """S8 R7: the messages with each atlas message kept and marked stale."""
+    return [dict(m, **{hm.CONTEXT_STALE_FIELD: _STALE_ATLAS}) if _is_atlas_message(m) else m
+            for m in messages]
+
+
+def _atlas_context_message(party_tracker_data, *, busy_raises=None):
+    """The atlas system message for the party's module, or None."""
+    module = party_tracker_data.get("module", "").replace(" ", "_") if party_tracker_data else None
+    if not module:
+        return None
+    try:
+        atlas = cached_atlas_for_module(module, busy_raises=busy_raises)
+    except Exception as exc:
+        if busy_raises is not None and isinstance(exc, busy_raises):
+            raise
+        warning(f"Could not build atlas for {module}: {exc}")
+        return None
+    return {"role": "system", "content": format_atlas_for_conversation(atlas)} if atlas else None
+
+
+def _kept_plot_message(history):
+    """S8 R7: the newest plot status block, marked stale (an empty marked one
+    when there is none), for an update whose plot read stayed busy."""
+    for message in reversed(history or []):
+        if (isinstance(message, dict) and message.get("role") == "system"
+                and _PLOT_MARKER in str(message.get("content", ""))):
+            kept = dict(message)
+            kept[hm.CONTEXT_STALE_FIELD] = _STALE_PLOT
+            return kept
+    return {"role": "system", "content": _PLOT_MARKER + "\n", hm.CONTEXT_STALE_FIELD: _STALE_PLOT}
+
+
+def refresh_stale_context(conversation_history, *, busy_raises=None):
+    """S8 R7: rebuild the context messages the reply loop kept stale.
+
+    A message carrying hm.CONTEXT_STALE_FIELD was kept from an earlier turn
+    because the engine stayed busy (update_conversation_history(bounded=True)).
+    No DM request is sent with one: this rebuilds each kept kind from the
+    engine and the party tracker now and puts it in place of the kept one.
+    ``busy_raises`` bounds the engine reads and raises that class when the
+    transition fence stays busy; the history is not changed then. True when
+    something was rebuilt."""
+    kinds = {message.get(hm.CONTEXT_STALE_FIELD) for message in conversation_history
+             if isinstance(message, dict) and message.get(hm.CONTEXT_STALE_FIELD)}
+    if not kinds:
+        return False
+    party_tracker_data = safe_json_load("party_tracker.json")
+    world = (party_tracker_data or {}).get("worldConditions") or {}
+    fresh = {}
+    # Every read first: a busy read raises before the history changes.
+    if _STALE_LOCATION in kinds:
+        fresh[_STALE_LOCATION] = _location_context_message(
+            party_tracker_data, world.get("currentAreaId"), world.get("currentLocationId"),
+            busy_raises=busy_raises)
+    if _STALE_ATLAS in kinds:
+        fresh[_STALE_ATLAS] = _atlas_context_message(party_tracker_data, busy_raises=busy_raises)
+    if _STALE_PRESENT in kinds:
+        module = (party_tracker_data or {}).get("module", "").replace(" ", "_")
+        text = present_down_text(party_tracker_data, ModulePathManager(module), busy_raises=busy_raises)
+        fresh[_STALE_PRESENT] = {"role": "system", "content": text} if text else None
+    if _STALE_PLOT in kinds:
+        from utils import quest_record
+        module = (party_tracker_data or {}).get("module", "").replace(" ", "_")
+        plot = quest_record.module_plot(module, busy_raises=busy_raises)
+        fresh[_STALE_PLOT] = {"role": "system", "content": format_plot_for_ai(plot)} if plot else None
+    rebuilt, placed = [], set()
+    for message in conversation_history:
+        kind = message.get(hm.CONTEXT_STALE_FIELD) if isinstance(message, dict) else None
+        if not kind:
+            rebuilt.append(message)
+            continue
+        if kind not in placed and fresh.get(kind) is not None:
+            rebuilt.append(fresh[kind])
+        placed.add(kind)
+    conversation_history[:] = rebuilt
+    info("[refresh_stale_context] rebuilt the context kept stale: %s" % ", ".join(sorted(str(k) for k in kinds)),
+         category="conversation_history")
+    return True
+
+
 def update_conversation_history(
     conversation_history,
     party_tracker_data,
@@ -624,7 +788,21 @@ def update_conversation_history(
     *,
     prepared_recall_by_npc=None,
     retry_matching_fallback=True,
+    bounded=False,
+    plot_busy=False,
 ):
+    # S8 R7: with ``bounded`` (the reply loop's update after each reply) the
+    # engine reads for the atlas and the current location wait at most the
+    # fail-fast bound. On a busy fence the previous message is kept, marked
+    # stale (hm.CONTEXT_STALE_FIELD); no DM request is sent with it, as
+    # refresh_stale_context rebuilds it first. ``plot_busy``: the caller's
+    # bounded plot read (quest_record.module_plot) gave up, so the previous
+    # plot status block is kept the same way.
+    busy_raises = None
+    if bounded:
+        from core.managers.campaign_manager import TransitionFenceBusy
+        busy_raises = TransitionFenceBusy
+    busy_errors = (busy_raises,) if busy_raises is not None else ()
     # Read the actual system prompt to get the proper identifier
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "prompts", "system_prompt.txt"), "r", encoding="utf-8") as file:
         main_system_prompt_text = file.read().strip()
@@ -869,7 +1047,11 @@ def update_conversation_history(
 # Module transition detection now happens before system message removal above
 
     # Insert plot data with new formatting
-    if plot_data:
+    if plot_busy:
+        new_history.append(_kept_plot_message(conversation_history))
+        warning("[update_conversation_history] the plot read stayed busy; the previous plot status is kept, "
+                "marked stale", category="conversation_history")
+    elif plot_data:
         formatted_plot = format_plot_for_ai(plot_data)
         new_history.append({"role": "system", "content": formatted_plot})
 
@@ -899,11 +1081,16 @@ def update_conversation_history(
     current_module_name = party_tracker_data.get("module", "").replace(" ", "_") if party_tracker_data else None
     if current_module_name:
         try:
-            atlas = cached_atlas_for_module(current_module_name)
+            atlas = cached_atlas_for_module(current_module_name, busy_raises=busy_raises)
             if atlas:
                 atlas_message = format_atlas_for_conversation(atlas)
                 new_history.append({"role": "system", "content": atlas_message})
                 debug(f"Inserted atlas with {atlas['statistics']['total_areas']} areas")
+        except busy_errors:
+            # S8 R7: the engine stayed busy past the bound. The previous atlas
+            # stays where it is, marked stale (rebuilt before any request).
+            updated_history[:] = _marked_atlas(updated_history)
+            warning("Atlas engine read stayed busy; the previous atlas is kept, marked stale")
         except Exception as e:
             warning(f"Could not build atlas for {current_module_name}: {e}")
 
@@ -919,51 +1106,20 @@ def update_conversation_history(
     #         map_message += f"{map_data}\n"
     #         new_history.append({"role": "system", "content": map_message})
 
-    # The current location, from #448's one reader; sanitized, as this history always read it; lootItems resolved from the raw record
-    current_location = None
-    loot = None
-    loot_complete = True
+    # The current location (_location_context_message, from #448's one reader).
     if current_area_id and current_location_id:
-        current_location = current_location_data(party_tracker_data, consumer="update_conversation_history")
-        if current_location is not None:
-            current_location, loot, loot_complete = _loot_for_view(current_location, party_tracker_data)
-            current_location = sanitize_dict(current_location)
-
-    # Insert the most recent location information
-    if current_location:
-        # Create a filtered copy for conversation history, omitting adventureSummary to reduce tokens.
-        # C3: adjacency is told once, by the atlas; the connectivity fields are omitted here.
-        location_for_conversation = {k: v for k, v in current_location.items()
-                                     if k not in ('adventureSummary', 'connectivity', 'areaConnectivity', 'areaConnectivityId', 'lootItems')}
-        if loot is not None:
-            location_for_conversation["lootItems"] = loot
-            if not loot_complete:
-                # #2394 C: the authored lootItems did not all resolve.
-                location_for_conversation["lootItemsIncomplete"] = True
-        # The engine's record of what became of each group here replaces the
-        # per-fight encounter entries (the adventure summary keeps the story).
-        # Absent only while the engine or its document is unavailable.
         try:
-            from core.nql import occupants as _occupants
-            _record = _occupants.location_record(
-                current_location_id, party_tracker_data.get("module", "") if party_tracker_data else ""
-            )
-        except Exception as _exc:  # the context is never the reason a turn stops
-            warning(f"[update_conversation_history] roster record unavailable: {_exc}",
-                    category="conversation_history")
-            _record = None
-        if _record is not None:
-            # P4-f: who is here is the engine's view (`occupants`, with the
-            # authored description joined by id); the authored lists stay in
-            # the file, unread for state.
-            for _authored_list in ("encounters", "monsters", "npcs"):
-                location_for_conversation.pop(_authored_list, None)
-            location_for_conversation.update(_record)
-
-        new_history.append({
-            "role": "system",
-            "content": f"Current Location:\n{compress_json_data(location_for_conversation)}\n"
-        })
+            location_message = _location_context_message(
+                party_tracker_data, current_area_id, current_location_id, busy_raises=busy_raises)
+        except busy_errors:
+            # S8 R7: the engine stayed busy past the bound. The previous
+            # location message is kept, marked stale; no DM request is sent
+            # with it (refresh_stale_context rebuilds it first).
+            location_message = _kept_location_message(conversation_history)
+            warning("[update_conversation_history] the location record stayed busy; the previous "
+                    "location message is kept, marked stale", category="conversation_history")
+        if location_message is not None:
+            new_history.append(location_message)
 
     # COMMENTED OUT: Party tracker JSON insertion - redundant information now included in DM Note
     # The DM Note now contains all necessary information in a more readable format:
@@ -1060,7 +1216,17 @@ def _spell_guidance_message(sheet):
         return ""
 
 
-def update_character_data(conversation_history, party_tracker_data):
+def update_character_data(conversation_history, party_tracker_data, *, bounded=False):
+    # S8 R7: with ``bounded`` (the reply loop's update after each reply) the
+    # present persons' engine read waits at most the fail-fast bound; on a
+    # busy fence the previous entry is kept, marked stale, and
+    # refresh_stale_context rebuilds it before any DM request.
+    busy_errors = ()
+    busy_raises = None
+    if bounded:
+        from core.managers.campaign_manager import TransitionFenceBusy
+        busy_raises = TransitionFenceBusy
+        busy_errors = (TransitionFenceBusy,)
     updated_history = conversation_history.copy()
 
     # Remove old character data
@@ -1293,7 +1459,18 @@ FLAWS: {npc_data['flaws']}
             character_data.append({"role": "system", "content": down_rules})
         # #1469: present people outside the party at 0 HP, refreshed the same way.
         try:
-            present_down = present_down_text(party_tracker_data, path_manager)
+            present_down = present_down_text(party_tracker_data, path_manager, busy_raises=busy_raises)
+        except busy_errors:
+            # S8 R7: the engine stayed busy past the bound. The previous entry
+            # is kept, marked stale (an empty one when there was none).
+            present_down = None
+            kept = [dict(m, **{hm.CONTEXT_STALE_FIELD: _STALE_PRESENT}) for m in conversation_history
+                    if isinstance(m, dict) and m.get("role") == "system"
+                    and str(m.get("content", "")).startswith(PRESENT_MARKERS)]
+            character_data.extend(kept or [{"role": "system", "content": PRESENT_MARKERS[0],
+                                            hm.CONTEXT_STALE_FIELD: _STALE_PRESENT}])
+            warning("DOWN: the present persons' read stayed busy; the previous entry is kept, marked stale",
+                    category="conversation_management")
         except Exception as exc:  # fail forward: the turn goes on without it
             debug(f"DOWN: present persons unavailable ({exc})", category="conversation_management")
             present_down = None
