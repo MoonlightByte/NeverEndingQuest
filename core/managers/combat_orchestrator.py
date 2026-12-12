@@ -60,6 +60,8 @@ from core.combat.resolver import (
     is_attack_roll_action,
     spell_attack_violations,
     attack_row,
+    attack_row_refs,
+    json_ref,
     sent_row_lists,
     stale_row_refs,
     validate_intent,
@@ -1409,6 +1411,51 @@ def _validate_player_weapon_question(batch, encounter, characters):
             % weapon.strip(),
             intent.get("actorId"),
             {"retryable": True, "issue": "263", "weaponName": weapon.strip()},
+        )
+
+
+def _weapon_named_without_row(intent, encounter, characters):
+    """#2386: the actor's listed attack rows ([{rowRef, name}], every executable
+    row) when a human player's attack names a listed attack row in the typed
+    requiresPlayerInput.weaponName but carries no abilityRow; else None. Such a
+    reply is ruled on the model's own dice, so the planner is asked to point at
+    the row. The whole-name compare (case-folded, as #263 compares this field)
+    is owner-approved 2026-12-11 for #2386 only to decide whether to ask; the
+    row is never taken from the name, and the compare must not be widened."""
+    if not isinstance(intent, dict) or intent.get("action") != "attack" or intent.get("abilityRow") is not None:
+        return None
+    request = intent.get("requiresPlayerInput")
+    weapon = request.get("weaponName") if isinstance(request, dict) else None
+    if not isinstance(weapon, str) or not weapon.strip():
+        return None
+    actor = combatant_by_id(encounter, intent.get("actorId"))
+    if not isinstance(actor, dict) or actor.get("type") != "player" or not _is_human_controlled(encounter, actor):
+        return None
+    sheet = player_attack_view(encounter, actor, (characters or {}).get(actor.get("name")))
+    rows = attack_row_refs(sheet, actor.get("combatantId"))
+    wanted = weapon.strip().casefold()
+    if any(str(row.get("name") or "").strip().casefold() == wanted for row in rows):
+        return rows
+    return None
+
+
+def _validate_weapon_row_pointed(batch, encounter, characters):
+    """#2386: a player's attack that names a listed attack row only by
+    weaponName goes back to the model with the actor's listed rows (the K1
+    legal-rows correction), so the engine resolves the row. As #1606's ask,
+    it fires once per attempt loop (row_asked) and before the last attempt
+    only: the next batch stands as today, #1251 never counts the asked batch,
+    and this check never ends a turn."""
+    for intent in (batch or {}).get("intents", []) or []:
+        rows = _weapon_named_without_row(intent, encounter, characters)
+        if not rows:
+            continue
+        actor = combatant_by_id(encounter, intent.get("actorId"))
+        raise CombatIntentError(
+            "%s has no listed attack at abilityRow %s (ability %r)"
+            % (actor.get("name"), json_ref(intent.get("abilityRow")), intent.get("ability")),
+            intent.get("actorId"),
+            {"legalRows": rows, "retryable": True, "issue": "2386"},
         )
 
 
@@ -4429,6 +4476,7 @@ def execute_agentic_turn(
     asked_dc_corrected = set()
     damage_asked = False
     outcome_asked = False
+    row_asked = False
     window_kind = _window_kind(encounter, pending.get("actorIds", []))
     capability_count, rule_count = _diagnostic_context_counts(spell_references)
     attempt_number = 0
@@ -4747,6 +4795,8 @@ def execute_agentic_turn(
                 # The last attempt lets a genuine question through rather than
                 # leave the player's turn without an answer.
                 _validate_player_weapon_question(batch, encounter, characters)
+                if not row_asked:
+                    _validate_weapon_row_pointed(batch, encounter, characters)
                 _validate_flat_damage_request(batch, encounter, characters)
                 if not damage_asked:
                     _validate_unrolled_player_damage(batch, encounter, characters, pending, accepted_faces)
@@ -4967,12 +5017,15 @@ def execute_agentic_turn(
                 # Item 10: one correction per actor; then the engine scores the asked DC.
                 asked_dc_corrected.add(exc.actor_id)
             asked_issue = exc.feedback.get("issue") if isinstance(getattr(exc, "feedback", None), dict) else None
-            asked_again = asked_issue in ("1606", "1781")
+            asked_again = asked_issue in ("1606", "1781", "2386")
             if asked_issue == "1606":
                 # #1606: one correction per attempt loop; the next batch stands.
                 damage_asked = True
             elif asked_issue == "1781":
                 outcome_asked = True
+            elif asked_issue == "2386":
+                # #2386: as #1606, one ask per attempt loop; the next batch stands.
+                row_asked = True
             correction = _intent_correction(exc, batch=batch)
             failure_class = _resolution_failure_class(exc)
             rules_drift = (
@@ -5005,7 +5058,7 @@ def execute_agentic_turn(
                 rules_contract_key=rules_drift.get("contractKey"),
                 rules_contract_version=rules_drift.get("version"),
             )
-            # #1606, #1781: their ask is not a rejection, so #1251 never counts that batch.
+            # #1606, #1781, #2386: their ask is not a rejection, so #1251 never counts that batch.
             # A reused batch is already logged: only a provider's reply is new.
             logged = provider_batch is not None and not asked_again and reused_batch is None
             repeated = logged and provider_batch in rejected_batches
