@@ -154,7 +154,15 @@ function PaintedWorld({
   const labels = new Map<string, { left: number; top: number; width: number }>()
   const bounds = visible.map(({ x, y }) => ({ x, y, w: radius * 1.55, h: radius * 1.48 }))
   const branches = trailheads(frontier, visible, view, w, h, radius, data.currentLocationId)
-  for (const { x, y } of branches) bounds.push({ x, y, w: 25, h: 25 })
+  for (const { x, y, startX, startY } of branches) {
+    bounds.push({ x, y, w: 25, h: 25 })
+    bounds.push({ x: (x + startX) / 2, y: (y + startY) / 2, w: 12, h: 12 })
+  }
+  const lowerTools = across && branches.some((b) => b.x > w - 165 && b.y < 68)
+  const tools = across
+    ? { x: w - 79, y: lowerTools ? h - 35 : 29, w: 158, h: 62 }
+    : { x: w - 30, y: h - 84, w: 60, h: 168 }
+  bounds.push(tools)
   // Protect the current and selected names first. Dense encounters keep
   // full, operable names in Notes even where a caption won't fit.
   const priority = (id: string) => (id === focused ? 2 : id === data.currentLocationId ? 1 : 0)
@@ -170,11 +178,18 @@ function PaintedWorld({
     const height =
       (current ? (compact ? 44 : 55) : compact ? 21 : 28) +
       ((room.name?.length ?? 0) * (compact ? 7 : 10) > width ? 20 : 0)
-    const left = Math.max(3, Math.min(w - width - (across || y < h - 220 ? 4 : 64), x - width / 2))
+    const centered = Math.max(3, Math.min(w - width - (across || y < h - 220 ? 4 : 64), x - width / 2))
     const gap = current ? 18 : radius * 0.86
-    const choices = current && y < h * 0.6 ? [y - gap - height, y + gap] : [y + gap, y - gap - height]
+    const vertical = current && y < h * 0.6 ? [y - gap - height, y + gap] : [y + gap, y - gap - height]
+    const choices = vertical.map((top) => ({ top, left: centered }))
+    if (current && branches.length && w > 530) {
+      choices.unshift({ left: x + 24, top: y - height / 2 })
+      choices.push({ left: x - width - 24, top: y - height / 2 })
+    }
     const pos = choices.find(
-      (top) =>
+      ({ left, top }) =>
+        left >= 2 &&
+        left + width <= w - 2 &&
         top >= 2 &&
         top + height < h - 3 &&
         !bounds.some(
@@ -182,11 +197,10 @@ function PaintedWorld({
             Math.abs(left + width / 2 - b.x) < (width + b.w) / 2 &&
             Math.abs(top + height / 2 - b.y) < (height + b.h) / 2 &&
             !(b.x === x && b.y === y),
-        ) &&
-        !(across ? left + width > w - 150 && top < 58 : left + width > w - 58 && top + height > h - 160),
+        ),
     )
     if (pos === undefined && priority(room.id) === 0) continue
-    const top = pos ?? Math.max(1, Math.min(h - height - 2, choices[0]))
+    const { top, left } = pos ?? { top: Math.max(1, Math.min(h - height - 2, vertical[0])), left: centered }
     labels.set(room.id, { top, left, width })
     bounds.push({ x: left + width / 2, y: top + height / 2, w: width, h: height })
   }
@@ -200,6 +214,7 @@ function PaintedWorld({
       data-terrain={terrain(data.area)}
       data-across={across}
       data-move-compass={moveCompass}
+      data-lower-tools={lowerTools}
     >
       <div
         className="atlas-ground"

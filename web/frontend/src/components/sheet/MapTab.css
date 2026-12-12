@@ -238,10 +238,6 @@ body .atlas-surface .atlas-tools button:hover,
   font-family: var(--story);
   filter: drop-shadow(0 1px 2px #000);
 }
-[data-move-compass='true'] .atlas-compass {
-  top: auto;
-  bottom: 16px;
-}
 .atlas-trails {
   pointer-events: none;
   overflow: visible;
@@ -734,6 +730,14 @@ body[data-phone] .neq-map-tab .neq-notes-wrap:before {
   height: 45px;
   top: 7px;
   left: 7px;
+}
+.atlas-paint[data-lower-tools='true'] ~ .atlas-controls {
+  top: auto;
+  bottom: 12px;
+}
+.atlas-paint[data-move-compass='true'] .atlas-compass {
+  top: auto;
+  bottom: 16px;
 }
 .atlas-paint[data-across='true'] .atlas-beacon {
   width: 20px;
