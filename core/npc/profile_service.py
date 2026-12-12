@@ -338,6 +338,9 @@ class NpcProfileService:
             except Exception as exc:
                 last_error = exc
                 retry_reason = "provider_failure"
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                if api_client.is_wall_cut(exc):
+                    break
         raise NpcProfileUnavailable("T107 attempts exhausted") from last_error
 
 

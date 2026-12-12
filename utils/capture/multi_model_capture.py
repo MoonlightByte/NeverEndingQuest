@@ -688,8 +688,13 @@ def _fire_primary_with_retry(primary_fn, messages, kwargs, task_id,
 
             # A give-up after the game's reissue, or an account class, stops
             # the build; a transient failure without the reissue counts.
+            # #1981 S3 O1 (Orchestration, 2026-12-12): a wall cut is a request
+            # that was sent and got no whole answer in time, and it is not
+            # sent again: it stops the build as a no-answer give-up does, so
+            # the build ends on the provider's not-responding notice. (Every
+            # provider the wall covers has the reissue, so it stops at once.)
             build_state.record_failure(
-                connection_class(exc), provider,
+                "no_answer" if api_client.is_wall_cut(exc) else connection_class(exc), provider,
                 reissued=_route_p_reissue_on(primary_fn, provider, kwargs),
             )
         raise
