@@ -36,6 +36,7 @@ The document is created on the first call: through the conversion rules
 when the game has fights on record (the report lands in
 ``modules/logs/roster_conversion/``), else bare from the seeds.
 """
+import functools
 import glob
 import os
 import time
@@ -50,6 +51,30 @@ CONVERSION_DIR = os.path.join("modules", "logs", "roster_conversion")
 
 # A creature's typed end in the fight -> the occupant outcome.
 RESOLUTION_OUTCOME = {"fled": "fled", "yielded": "surrendered"}
+
+
+def _visible_step(key):
+    """S8 class 4: the function's engine requests wait visibly and can be
+    interrupted, under ``key``'s line (campaign_manager.default_visible_waits:
+    an outer step's line stays)."""
+    def wrap(function):
+        @functools.wraps(function)
+        def run(*args, **kwargs):
+            from core.managers.campaign_manager import default_visible_waits
+
+            with default_visible_waits(key):
+                return function(*args, **kwargs)
+        return run
+    return wrap
+
+
+def _interrupts():
+    """The interrupts a visible wait raises (S8 class 4): a fail-forward
+    catch lets them through."""
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    return (LiveProviderSuperseded, ReadOnlySaveStop)
 
 
 def document_path(root: str = ".") -> str:
@@ -659,6 +684,7 @@ def _room(occupant: Dict[str, Any], tally: Dict[str, int]) -> bool:
     return used < int(rng.get("max") or 1000000000)
 
 
+@_visible_step("fight_end")
 def resolve_combat(encounter_id: str, *, root: str = ".") -> Optional[Dict[str, Any]]:
     """Record a completed fight on the occupants of its place. Reads the
     encounter file's typed creature fields; never stops the game, except
@@ -820,6 +846,9 @@ def declare_encounter(encounter_id: str, *, root: str = ".") -> Optional[Dict[st
                     % encounter_id, category="location_transitions")
         return current
     except Exception as exc:  # fail forward
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
         from core.managers.combat_transaction import CombatLeaseBusy
 
         if isinstance(exc, CombatLeaseBusy):
@@ -1152,6 +1181,7 @@ def return_line(occupant_id: str, entry: Dict[str, Any]) -> str:
         q(occupant_id), entry["outcome"], " %s" % q(entry["reason"]) if entry.get("reason") else "")
 
 
+@_visible_step("what_happened")
 def wake_return(tracker: Dict[str, Any], name: Any, request_id: Optional[str], *,
                 root: str = ".") -> Optional[str]:
     """#1875 (D-1875-1): a person outside the party whom a committed heal has
@@ -1294,6 +1324,7 @@ def _beaten_return_ending(group: Dict[str, Any]) -> str:
     return "None of it left alive; narrate the scene without bringing the beaten back."
 
 
+@_visible_step("what_happened")
 def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: str,
                     location_id: str, *, root: str = ".",
                     companion_ids: frozenset = frozenset()) -> Dict[str, Any]:
@@ -1396,6 +1427,8 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
         if recorded is not None:
             return {"ok": False, "correction": correction(action_type, problem, None, recorded=recorded)}
         return {"ok": False, "correction": correction(action_type, problem, _here(root, place))}
+    except _interrupts():
+        raise
     except Exception as exc:  # fail forward
         warning("OCCUPANTS: %s skipped (%s)" % (action_type, exc), category="location_transitions")
         return {"ok": False, "correction": None}
@@ -1460,6 +1493,9 @@ def person_identity(module: str, occupant_id: str, *, root: str = ".") -> Option
                     if isinstance(authored.get(key), str) and authored[key].strip()}
         return identity or None
     except Exception as exc:  # fail forward: the NPC is built without it
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
         warning("OCCUPANTS: authored record for %s unavailable (%s)" % (occupant_id, exc),
                 category="location_transitions")
         return None
@@ -1486,6 +1522,9 @@ def party_world(module: str, location_id: str, *, create: bool = True,
         if response and response.get("ok") and isinstance(response.get("live_state"), dict):
             return response["live_state"]
     except Exception as exc:  # fail forward: the file on disk, or nothing
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
         if busy_raises is not None and isinstance(exc, busy_raises):
             raise
         warning("OCCUPANTS: the party world read failed (%s)" % exc, category="location_transitions")
@@ -1540,10 +1579,14 @@ def party_change(engine_lines: List[str], request_id: str, *, reason: Any = None
                     category="location_transitions")
         return response
     except Exception as exc:  # fail forward
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
         warning("OCCUPANTS: %s skipped (%s)" % (label, exc), category="location_transitions")
         return None
 
 
+@_visible_step("what_happened")
 def legacy_move(parameters: Any, module: str, location_id: str, *, root: str = ".") -> Dict[str, Any]:
     """The retired moveBackgroundNPC action: forwarded to moveOccupant when
     it names an occupant (by id, or a present person by name) and a
@@ -1567,6 +1610,8 @@ def legacy_move(parameters: Any, module: str, location_id: str, *, root: str = "
         if p.get("npcName") and not oid:
             problem = "no present occupant here is named %s; %s" % (p.get("npcName"), problem)
         return {"forward": None, "correction": correction("moveBackgroundNPC", problem, here)}
+    except _interrupts():
+        raise
     except Exception as exc:  # fail forward
         warning("OCCUPANTS: moveBackgroundNPC forwarding skipped (%s)" % exc, category="location_transitions")
         return {"forward": None, "correction": None}
@@ -1677,6 +1722,9 @@ def apply_travel_receipt(receipt: Dict[str, Any], module: str, *, root: str = ".
     try:
         response = request(line, request_id, view=(place,), root=root)
     except Exception as exc:  # fail forward
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
         warning("OCCUPANTS: travel %s skipped (%s)" % (receipt.get("kind"), exc), category="location_transitions")
         response = None
     if response is None:
@@ -1839,6 +1887,9 @@ def module_roster(module: str, *, root: str = ".",
         _ROSTER_CACHE[key] = (_stamp(root), out)
         return out
     except Exception as exc:  # fail forward
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
         if busy_raises is not None and isinstance(exc, busy_raises):
             raise
         warning("OCCUPANTS: module roster for %s unavailable (%s)" % (module, exc),
