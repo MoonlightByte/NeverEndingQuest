@@ -5730,23 +5730,6 @@ def validate_ai_response(
     validation_conversation = [
         {"role": "system", "content": validation_prompt_text},
         {"role": "system", "content": structure_validation_note},
-        (
-            {
-                "role": "system",
-                "content": (
-                    "Engine travel facts for this turn (JSON; the route is checked, "
-                    "whether the destination matches the player's stated goal "
-                    "is yours to judge): "
-                    + json.dumps(
-                        transition_facts,
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    )
-                ),
-            }
-            if transition_facts
-            else None
-        ),
         {"role": "system", "content": npc_validation_context},  # Always include, even if empty
         (
             {"role": "system", "content": validation_down_rules}
@@ -6195,6 +6178,28 @@ def validate_ai_response(
     validation_messages_to_send = party_helpers.model_context(
         party_helpers.private_history(validation_messages_to_send)
     )
+    # #2459: this turn's travel facts follow the stable context blocks and
+    # the history, still before the review feedback and the candidate. They
+    # join after model_context, which places its block before the last
+    # message, so every other block keeps its place.
+    if transition_facts:
+        validation_messages_to_send = list(validation_messages_to_send)
+        validation_messages_to_send.insert(
+            len(validation_messages_to_send) - (1 if review_feedback else 0),
+            {
+                "role": "system",
+                "content": (
+                    "Engine travel facts for this turn (JSON; the route is checked, "
+                    "whether the destination matches the player's stated goal "
+                    "is yours to judge): "
+                    + json.dumps(
+                        transition_facts,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                ),
+            },
+        )
     validation_messages_to_send = _assemble_validation_messages(
         validation_messages_to_send,
         user_input,
@@ -6368,7 +6373,9 @@ def validate_ai_response(
             # Log only failed validations to prompt_validation.json
             if not is_valid:
                 log_entry = {
-                    "prompt": validation_conversation,
+                    # #2459: the request as sent (private NPC guidance
+                    # redacted, as in the diagnostic export above).
+                    "prompt": validation_messages_for_diagnostics,
                     "response": validation_response,
                     "reason": reason,
                     "category": verdict_category
