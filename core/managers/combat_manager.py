@@ -6957,7 +6957,11 @@ Rules:
                raise
            except Exception as e:
                error(f"FAILURE: Failed to get or validate AI response (Attempt {attempt + 1}/{max_retries})", exception=e, category="combat_events")
-               if attempt < max_retries - 1:
+               # #1981 S3 O1 (Orchestration, 2026-12-12): a try cut by the
+               # in-process per-try wall is not called again: the loop ends as
+               # after its last failed try, never five 2-minute tries.
+               wall_cut = isinstance(getattr(e, "original_error", None), api_client.TryWallReached)
+               if attempt < max_retries - 1 and not wall_cut:
                    continue
                else:
                    warning("VALIDATION: Max retries exceeded. Skipping this response.", category="combat_validation")
