@@ -1147,7 +1147,7 @@ def validate_combat_response(response, encounter_data, user_input, conversation_
 
     # Select model config per provider
     from model_config import MODEL_PROVIDER
-    if MODEL_PROVIDER == "openai":
+    if MODEL_PROVIDER in ("openai", "claude"):
         validation_config = config.COMBAT_VALID_GPT54_NONE
     elif MODEL_PROVIDER == "gemini":
         validation_config = config.COMBAT_VALID_GEMINI_FLASH_LOW
@@ -2647,7 +2647,7 @@ def summarize_dialogue(
     try:
         # Generate dialogue summary -- select model config per provider.
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             summary_config = config.COMBAT_SUMMARY_GPT54MINI_NONE
         elif MODEL_PROVIDER == "gemini":
             summary_config = config.COMBAT_SUMMARY_GEMINI_FLASH_LOW
@@ -4215,7 +4215,7 @@ CRITICAL RULES:
 
         # Select model config per provider
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             mini_cfg = config.MINI_UTIL_GPT54MINI_NONE
         elif MODEL_PROVIDER == "gemini":
             mini_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW
@@ -4956,7 +4956,7 @@ This is narration only. Do not advance the round or apply any combat action."""
            # Use base temperature for re-engagement (no validation failures)
            # Select model config per provider
            from model_config import MODEL_PROVIDER
-           if MODEL_PROVIDER == "openai":
+           if MODEL_PROVIDER in ("openai", "claude"):
                combat_config = config.COMBAT_MAIN_GPT54_NONE
            elif MODEL_PROVIDER == "gemini":
                combat_config = config.COMBAT_MAIN_GEMINI_PRO_LOW
@@ -5116,7 +5116,7 @@ This is narration only. Do not advance the round or apply any combat action."""
 
        # Select model config per provider (before retry loop)
        from model_config import MODEL_PROVIDER
-       if MODEL_PROVIDER == "openai":
+       if MODEL_PROVIDER in ("openai", "claude"):
            combat_config = config.COMBAT_MAIN_GPT54_NONE
        elif MODEL_PROVIDER == "gemini":
            combat_config = config.COMBAT_MAIN_GEMINI_PRO_LOW
@@ -6771,7 +6771,7 @@ Rules:
                
                # Select model config per provider
                from model_config import MODEL_PROVIDER
-               if MODEL_PROVIDER == "openai":
+               if MODEL_PROVIDER in ("openai", "claude"):
                    combat_config = config.COMBAT_MAIN_GPT54_NONE
                elif MODEL_PROVIDER == "gemini":
                    combat_config = config.COMBAT_MAIN_GEMINI_PRO_LOW

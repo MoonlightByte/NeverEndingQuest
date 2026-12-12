@@ -5105,7 +5105,7 @@ Determine the most logical starting location based on adventure flow, area types
         # Route through the provider-aware router so MODEL_PROVIDER toggle
         # actually drives which provider/model handles the call.
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             locstart_cfg = config.DM_LOCSTART_T012_GPT5MINI
         elif MODEL_PROVIDER == "gemini":
             locstart_cfg = config.DM_LOCSTART_T012_GEMINI_FLASHLITE_LOW

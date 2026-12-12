@@ -4138,7 +4138,7 @@ Focus on story outcomes, character development, and decisions that will matter i
         
         try:
             from model_config import MODEL_PROVIDER
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 summ_config = config.DM_SUMM_GPT54MINI_NONE
             elif MODEL_PROVIDER == "gemini":
                 summ_config = config.DM_SUMM_GEMINI_FLASH_LOW
@@ -4236,7 +4236,7 @@ Focus on story outcomes, character development, and decisions that will matter i
             
             # T039: campaign export-data extraction (mini-tier JSON).
             # MODEL_PROVIDER already imported above for the T038 branch.
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 summ_cfg = config.DM_SUMM_T039_GPT5MINI
             elif MODEL_PROVIDER == "gemini":
                 summ_cfg = config.DM_SUMM_T039_GEMINI_FLASHLITE_LOW

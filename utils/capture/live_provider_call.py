@@ -132,7 +132,9 @@ _LONG_REASONING_EFFORTS = frozenset({"medium", "high", "xhigh"})
 # streamed providers only (the owner's number, 2026-12-11); Gemini's
 # deadline is already total time, Local is S7's.
 _TRY_WALL_SECONDS = 120.0
-_TRY_WALL_PROVIDERS = frozenset({"openai", "legacy"})
+# #1289: Claude is a remote streamed provider: the same wall (Orchestration,
+# 2026-12-12: the same ladder rules as OpenAI).
+_TRY_WALL_PROVIDERS = frozenset({"openai", "legacy", "claude"})
 # #1981 S3: the silent-provider ladder (plan-fail-fast.md section 12, the
 # owner's answers of 2026-12-11). A window is the longest silence a try may
 # have (from the request's delivery to the first stream event, then between
@@ -144,7 +146,9 @@ _TRY_WALL_PROVIDERS = frozenset({"openai", "legacy"})
 # each next window is 1.5 times the one before, rounded up to the second. Remote
 # streamed providers only; setup, level-up, the creator check and one-shot
 # calls keep their own clocks.
-_LADDER_PROVIDERS = frozenset({"openai", "legacy"})
+# #1289: Claude too; its window 1 is the same estimate until the learned
+# record holds its own tries (kept per provider, never OpenAI's).
+_LADDER_PROVIDERS = frozenset({"openai", "legacy", "claude"})
 _LADDER_FIRST_WINDOW = {
     "T067": 5,
     "T065": 9,
@@ -277,6 +281,9 @@ def _verified_endpoint(provider, state, base_url=None):
     provider endpoint through the game's own live route, so the learned record
     may learn from it. OpenAI: the try's TLS session was made for the pinned
     OpenAI host (utils.openai_client.OPENAI_API_BASE_URL) and completed.
+    Claude (#1289): the same, for the pinned Claude host
+    (core.ai.claude_client.CLAUDE_API_BASE_URL); the OpenAI host never
+    proves a Claude try, nor the Claude host an OpenAI one.
     Local: it connected to the player's own endpoint (its TLS name, or its TCP
     host when not TLS). A stub or shim transport writes none of these httpcore
     trace lines, so it is never learned from."""
@@ -284,6 +291,11 @@ def _verified_endpoint(provider, state, base_url=None):
         from urllib.parse import urlsplit
 
         peer = (state or {}).get("peer") or {}
+        if provider == "claude":
+            from core.ai.claude_client import CLAUDE_API_BASE_URL
+
+            return ("secured" in ((state or {}).get("phases") or {})
+                    and peer.get("tls") == urlsplit(CLAUDE_API_BASE_URL).hostname)
         if provider in _LADDER_PROVIDERS:
             from utils.openai_client import OPENAI_API_BASE_URL
 
@@ -373,7 +385,9 @@ _ACK_BACKSTOP_SECONDS = 30.0
 # answer or reasoning is still arriving (progress at most 10 s old) is not
 # cut by it; its window and the per-try wall still are.
 _OPTIONAL_LADDER_TOTAL_SECONDS = _ACK_BACKSTOP_SECONDS
-_ACK_ENDPOINTS = frozenset({"responses"})
+# #1289: the Messages API sends message_start before any output or thinking.
+# Not yet measured live for Claude (no calls were made for #1289).
+_ACK_ENDPOINTS = frozenset({"responses", "messages"})
 # httpcore trace events -> transport phases (the child observes them through
 # the library's own logging trace; nothing is patched).
 # "runaway_output": the stream consumer abandoned a whitespace-only runaway
@@ -1842,13 +1856,21 @@ def _primitive_usage(response):
 
     usage = getattr(response, "usage", None)
     cached_tokens, reasoning_tokens = usage_detail_counts(usage)
-    return {
+    primitive = {
         "prompt_tokens": int(getattr(usage, "prompt_tokens", 0) or 0),
         "completion_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
         "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
         "cached_tokens": cached_tokens,
         "reasoning_tokens": reasoning_tokens,
     }
+    # #1289: Claude's prompt-cache writes, priced on their own; the key is
+    # present only when there were some, so no other provider's usage changes.
+    from core.ai.api_client import usage_cache_write_count
+
+    cache_write_tokens = usage_cache_write_count(usage)
+    if cache_write_tokens:
+        primitive["cache_write_tokens"] = cache_write_tokens
+    return primitive
 
 
 def _success_envelope(response, request_kwargs):
@@ -2556,12 +2578,15 @@ def _spend_is_build(scope):
 
 
 def _spend_provider(request_provider):
-    """The session cost line's provider kind (#1388): only OpenAI is priced.
+    """The session cost line's provider kind (#1388): OpenAI and Claude are priced.
     Legacy runs on the OpenAI API with the same key, so it counts as openai."""
     if request_provider in ("openai", "legacy"):
         return "openai"
     if request_provider == "gemini":
         return "gemini"
+    if request_provider == "claude":
+        # #1289: priced from the catalog's Claude entries (D10).
+        return "claude"
     return "local"
 
 
@@ -2989,7 +3014,7 @@ def _call_live_provider(
         frozen_kwargs["timeout"] = httpx.Timeout(
             _LEVEL_UP_BACKSTOP_SECONDS, connect=_CONNECT_SECONDS
         )
-    elif wizard_task and not completion_required and request_provider == "openai":
+    elif wizard_task and not completion_required and request_provider in ("openai", "claude"):
         frozen_kwargs["timeout"] = httpx.Timeout(
             _WATCHDOG_SECONDS,
             read=_WIZARD_READ_INACTIVITY_SECONDS,
@@ -3169,7 +3194,7 @@ def _call_live_provider(
     def silence_line(wait=None):
         """#2090: setup's status while OpenAI is silent, or None. ``wait`` is
         the wait before the next try; without it a try is running."""
-        if not wizard_task or completion_required or request_provider != "openai":
+        if not wizard_task or completion_required or request_provider not in ("openai", "claude"):
             return None
         reader = current_reader["reader"]
         state = reader.snapshot() if reader is not None else {}
@@ -3466,7 +3491,7 @@ def _call_live_provider(
             _LEVEL_UP_BACKSTOP_SECONDS
             if level_up_task
             else _WIZARD_READ_INACTIVITY_SECONDS
-            if wizard_task and not completion_required and request_provider == "openai"
+            if wizard_task and not completion_required and request_provider in ("openai", "claude")
             else _WIZARD_BACKSTOP_SECONDS
             if wizard_task and not completion_required
             else request_deadline

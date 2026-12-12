@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Claude can now be chosen as the AI provider in Settings, with its own API key. Each task uses Claude Haiku 5.5, or Claude Sonnet 5.5 where the game uses a stronger OpenAI model, and the session cost line prices it. It is never chosen for you, and a hosted world does not offer it (#1289).
 - When the game looks up which memories a companion recalls for something the player says, the request now lists the memories before the player's line, so the start of the request stays the same from turn to turn (#2459).
 - On a travel turn, the travel facts given to the AI that reviews the Dungeon Master's reply now come after the history instead of near the top, so the unchanged start of the review request can be reused from turn to turn (#2459).
 - The spell notes the Dungeon Master gets with a spellcaster's sheet are now written the same way on every turn, so the AI service can reuse more of the previous request (#2459).

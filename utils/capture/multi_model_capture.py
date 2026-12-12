@@ -383,7 +383,8 @@ def _resolve_effective_callsite_kwargs(task_id, provider, kwargs, attempt=0):
 # resend at all; #1981 lowered the cap to 60 s, and #1981 S3 (e) to 5 s (the
 # owner, plan-fail-fast.md Q7). It is shared with the live child
 # (live_provider_call.RETRY_AFTER_CAP).
-_ROUTE_P_REISSUE_PROVIDERS = frozenset({"openai", "legacy", "lmstudio"})
+# #1289: Claude's adapter makes no hidden resends either; the game makes them.
+_ROUTE_P_REISSUE_PROVIDERS = frozenset({"openai", "legacy", "lmstudio", "claude"})
 _ROUTE_P_POLL_SECONDS = 0.25
 
 
@@ -427,6 +428,15 @@ def _route_p_stream_ended(original):
     )
 
 
+def _route_p_claude_transport(original):
+    """#1289: a transport failure on the Claude adapter's httpx client (the
+    connect, read, write and pool timeouts and network errors), which the game
+    resends as it resends an openai APIConnectionError. Typed class only."""
+    import httpx
+
+    return isinstance(original, httpx.TransportError)
+
+
 def _route_p_broken_off(original):
     """#1981 S3: a stream_ended failure after at least one event or chunk: a
     generation was started and broke off, so the try is possibly billed, as
@@ -449,7 +459,11 @@ def _route_p_reissue_delay(exc, reissue):
 
     original = getattr(exc, "original_error", None)
     retry_after = None
-    if isinstance(original, openai.APIStatusError):
+    # #1289: Claude's HTTP error answer is read as an APIStatusError is, and a
+    # transport failure on its httpx client as an APIConnectionError is.
+    from core.ai.claude_client import ClaudeStatusError
+
+    if isinstance(original, (openai.APIStatusError, ClaudeStatusError)):
         headers = getattr(getattr(original, "response", None), "headers", None)
         retry_after = _route_p_retry_after(headers)
         if (retry_after is not None and math.isfinite(retry_after)
@@ -474,7 +488,9 @@ def _route_p_reissue_delay(exc, reissue):
             return None
         if should_retry != "true" and envelope.get("disposition") != "retryable_http":
             return None
-    elif not isinstance(original, openai.APIConnectionError) and not _route_p_stream_ended(original):
+    elif (not isinstance(original, openai.APIConnectionError)
+          and not _route_p_claude_transport(original)
+          and not _route_p_stream_ended(original)):
         # #1981 S3: a stream that ended with no terminal event (or no
         # finish_reason) is a silence and is reissued as a broken connection is.
         return None

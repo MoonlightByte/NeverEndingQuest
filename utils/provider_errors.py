@@ -119,6 +119,7 @@ _PROVIDER_NAMES = {
     "legacy": "OpenAI",
     "gemini": "Gemini (Google AI)",
     "lmstudio": "your local model server",
+    "claude": "Claude",
 }
 
 
@@ -886,6 +887,13 @@ _GIVE_UP_LINES_LOCAL = {
     "bad_key": "Account problem: your local or custom model server didn't accept its API key. Check the key in Settings > Local/Custom.",
     "out_of_quota": "Account problem: your custom model server says its account has run out of credit or reached its spending limit. Check that account with whoever runs the server.",
 }
+# #1289: Claude's API account is a Claude Console account (a Claude.ai plan is
+# a different thing), so the two account-shaped lines name the Console
+# (Orchestration, 2026-12-12: the owner approves the exact words before merge).
+_GIVE_UP_LINES_CLAUDE = {
+    "rate_limited": "Connection problem: Claude is still asking the game to slow down. Wait a minute. If this happens often, your Claude Console account may have a low usage limit.",
+    "out_of_quota": "Account problem: your Claude Console account has run out of credit or reached its spending limit. Add credit in the Claude Console.",
+}
 # #1711: with the operator's gateway the host holds the account.
 _HOSTED_GIVE_UP_LINE = (
     "Account problem: the game's AI service refused the request. This is on the "
@@ -1097,6 +1105,8 @@ def connection_give_up_line(cls, provider):
             return _GIVE_UP_LINES_HOSTED[cls]
     if _is_local(provider) and cls in _GIVE_UP_LINES_LOCAL:
         return _GIVE_UP_LINES_LOCAL[cls]
+    if str(provider or "").lower() == "claude" and cls in _GIVE_UP_LINES_CLAUDE:
+        return _GIVE_UP_LINES_CLAUDE[cls]
     template = _GIVE_UP_LINES.get(cls)
     # The notice opens with the name ("the AI provider" for an unknown id).
     return _sentence(template % {"P": provider_display_name(provider)}) if template else None

@@ -483,7 +483,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
         # #2018: the provider this build started on (live outside a build)
         from utils.build_inputs import build_provider
         MODEL_PROVIDER = build_provider()
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             main_cfg = config.DM_MAIN_GPT52_NONE
         elif MODEL_PROVIDER == "gemini":
             main_cfg = config.DM_MAIN_GEMINI_PRO_LOW
@@ -598,7 +598,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
         # #2018: the provider this build started on (live outside a build)
         from utils.build_inputs import build_provider
         MODEL_PROVIDER = build_provider()
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             main_cfg = config.DM_MAIN_GPT52_NONE
         elif MODEL_PROVIDER == "gemini":
             main_cfg = config.DM_MAIN_GEMINI_PRO_LOW
@@ -616,7 +616,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             # D-COST-5: the location IDs are typed, so a dangling reference
             # cannot be produced. LM Studio keeps json_object and the prompt list.
             typed = self.plot_structure_schema(valid_location_ids)
-            if MODEL_PROVIDER in ("openai", "legacy"):
+            if MODEL_PROVIDER in ("openai", "legacy", "claude"):
                 response_format = {"type": "json_schema", "json_schema": {
                     "name": "t037_plot_structure", "strict": True,
                     "schema": _nullable_strict_schema(typed)}}

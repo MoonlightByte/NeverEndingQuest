@@ -186,7 +186,7 @@ Your output should read like a published game codex, narrative recap, or campaig
                 # #2018: the provider this build started on (live outside a build)
                 from utils.build_inputs import build_provider
                 MODEL_PROVIDER = build_provider()
-                if MODEL_PROVIDER == "openai":
+                if MODEL_PROVIDER in ("openai", "claude"):
                     summ_cfg = config.DM_SUMM_GPT54MINI_NONE
                 elif MODEL_PROVIDER == "gemini":
                     summ_cfg = config.DM_SUMM_GEMINI_FLASH_LOW

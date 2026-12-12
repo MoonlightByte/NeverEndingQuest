@@ -3020,7 +3020,7 @@ Character Role: {character_role}
     # The schema is auto-converted from schemas/char_schema.json at runtime and
     # passed via the config dict. purge_invalid_fields() strips spurious extra keys.
     from model_config import MODEL_PROVIDER
-    if MODEL_PROVIDER == "openai":
+    if MODEL_PROVIDER in ("openai", "claude"):
         char_update_config = config.CHAR_UPDATE_GPT5MINI_LOW
     elif MODEL_PROVIDER == "gemini":
         char_update_config = copy.deepcopy(

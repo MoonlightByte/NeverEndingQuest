@@ -288,7 +288,7 @@ Remove ALL role prefixes: "Kira" not "Scout_Kira", "Dorun" not "Elder_Dorun", "T
             
             # Select model config per provider
             from model_config import MODEL_PROVIDER
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 compress_config = config.LOC_COMPRESS_GPT52_NONE
             elif MODEL_PROVIDER == "gemini":
                 compress_config = config.LOC_COMPRESS_GEMINI_PRO_LOW

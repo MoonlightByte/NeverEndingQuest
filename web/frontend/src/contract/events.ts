@@ -100,13 +100,15 @@ export interface ClientEvents {
   get_companion_voices: undefined;
   set_companion_voices: { enabled: boolean };
   get_model_provider: undefined;
-  set_model_provider: { provider: 'legacy' | 'openai' | 'gemini' | 'lmstudio' };
+  set_model_provider: { provider: 'legacy' | 'openai' | 'gemini' | 'lmstudio' | 'claude' };
   get_local_endpoint: undefined;
   set_local_endpoint: { base_url: string; api_key?: string; model: string };
   get_openai_key: undefined;
   set_openai_key: { api_key: string };
   get_gemini_key: undefined;
   set_gemini_key: { api_key: string };
+  get_claude_key: undefined;
+  set_claude_key: { api_key: string };
   test_local_endpoint: { base_url: string; api_key?: string; model?: string };
   // --- operator/toolkit scope: NOT bound in the player app (toolkit page owns these) ---
   start_build: { module_name: string; narrative: string; num_areas: number; locations_per_area: number; per_area_locations?: number[] };
@@ -152,6 +154,8 @@ export const CLIENT_EVENT_ARITY = {
   set_openai_key: 1,
   get_gemini_key: 0,
   set_gemini_key: 1,
+  get_claude_key: 0,
+  set_claude_key: 1,
   test_local_endpoint: 1,
   start_build: 1,
   cancel_build: 0,
@@ -290,6 +294,7 @@ export interface ServerEvents {
     has_key?: boolean; wait_seconds?: number | null; restart_needed?: boolean;
   };
   gemini_key_status: { has_key: boolean };
+  claude_key_status: { has_key: boolean };
   local_endpoint_test_result: { ok: boolean; detail: string; reason?: 'hosted' };
   /** #1995: a hosted world refused a provider, key, endpoint, update or toolkit event. */
   settings_refused: { event: string; reason: 'hosted' };
@@ -306,7 +311,7 @@ export interface ServerEvents {
       portraits: number; voice: number; priced_at: string;
       /** #2033: what an in-game module build cost, already inside calls and usd. */
       build_calls: number; build_usd: number;
-      provider_kind: 'openai' | 'gemini' | 'local'; available: boolean;
+      provider_kind: 'openai' | 'gemini' | 'local' | 'claude'; available: boolean;
     };
   };
   /** #214 D-214-4=A: background startup-welcome liveness (never input-locking). */

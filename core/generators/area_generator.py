@@ -204,7 +204,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             # #2018: the provider this build started on (live outside a build)
             from utils.build_inputs import build_provider
             MODEL_PROVIDER = build_provider()
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 main_cfg = app_config.DM_MAIN_GPT52_NONE
             elif MODEL_PROVIDER == "gemini":
                 main_cfg = app_config.DM_MAIN_GEMINI_PRO_LOW
@@ -499,7 +499,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             # #2018: the provider this build started on (live outside a build)
             from utils.build_inputs import build_provider
             MODEL_PROVIDER = build_provider()
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 main_cfg = app_config.DM_MAIN_GPT52_NONE
             elif MODEL_PROVIDER == "gemini":
                 main_cfg = app_config.DM_MAIN_GEMINI_PRO_LOW

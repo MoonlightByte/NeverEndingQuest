@@ -35,7 +35,7 @@ _PROMPT_CONTRACT_VERSION = "first-name-only-v1"
 
 
 def _mini_config_for_provider(provider):
-    if provider == "openai":
+    if provider in ("openai", "claude"):
         return config.MINI_UTIL_GPT54MINI_NONE
     if provider == "gemini":
         return config.MINI_UTIL_GEMINI_FLASH_LOW
@@ -110,7 +110,7 @@ Return ONLY the first name, nothing else. No quotes, no explanation."""
         provider = request_provider or model_config.get_provider()
         # Keep provider-to-config assignments explicit here: the semantic
         # callsite inventory audits the exact four configs feeding T087.
-        if provider == "openai":
+        if provider in ("openai", "claude"):
             mini_cfg = config.MINI_UTIL_GPT54MINI_NONE
         elif provider == "gemini":
             mini_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW

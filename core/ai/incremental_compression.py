@@ -225,7 +225,7 @@ Format as a flowing narrative in 2-3 paragraphs. Focus on what happened, not met
         try:
             # Select model config per provider
             from model_config import MODEL_PROVIDER
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 compress_config = config.NARR_COMPRESS_GPT54MINI_NONE
             elif MODEL_PROVIDER == "gemini":
                 compress_config = config.NARR_COMPRESS_GEMINI_FLASH_LOW
