@@ -896,7 +896,8 @@ def _apply_welcome(lifecycle):
     def recovery_authority_current(review_context):
         # These are value fences owned by the existing welcome, not a new
         # approval. A child carries its own post-parent canonical party/base.
-        from core.managers.campaign_manager import _party_module_transition_lock
+        from core.managers.campaign_manager import _visible_transition_lock
+        from utils.capture.live_provider_call import LiveProviderSuperseded
         from utils.startup_handoff_state import STATE_FILE, _is_lease_active
         from utils.transient_filesystem import is_transient_filesystem_error, read_bytes_preserving_errors
         from utils.capture.live_provider_call import _interruptible_wait
@@ -910,7 +911,9 @@ def _apply_welcome(lifecycle):
                 ):
                     return False
             try:
-                with _party_module_transition_lock():
+                # S8 class 4: a held fence is waited for in visible tries; a
+                # Quit, Load or newer turn ends the welcome (False), as below.
+                with _visible_transition_lock("start", scope=lifecycle.scope):
                     # Observation must not invoke load_state's reset-on-error
                     # behavior. Preserve the existing lease's value semantics.
                     state = json.loads(read_bytes_preserving_errors(STATE_FILE).decode("utf-8-sig"))
@@ -926,6 +929,8 @@ def _apply_welcome(lifecycle):
                     if load_json_file("party_tracker.json") != review_context.get("party_snapshot"):
                         return False
                     return not lifecycle.scope.is_superseded()
+            except LiveProviderSuperseded:
+                return False
             except OSError as exc:
                 if not is_transient_filesystem_error(exc):
                     return False
@@ -1493,7 +1498,8 @@ def _apply_announcement(lifecycle, live_history):
     """Game thread: [note][reply][ready] into the live list, persisted, then
     shown. A stopped or stale announcement leaves nothing; a failed one leaves
     the ready note (the place stays live; fail-forward, as today)."""
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
+    from utils.capture.live_provider_call import LiveProviderSuperseded
 
     try:
         if (
@@ -1518,7 +1524,8 @@ def _apply_announcement(lifecycle, live_history):
             return False
         followup_id = "module-followup-%s" % lifecycle.record.build_id
         ready_id = "module-build-ready-%s" % lifecycle.record.build_id
-        with _party_module_transition_lock():
+        # S8 class 4: a held fence is waited for in visible tries.
+        with _visible_transition_lock("announce", scope=lifecycle.scope):
             if lifecycle.note_message is not None:
                 live_history.append(dict(lifecycle.note_message))
             if not any(
@@ -1552,6 +1559,15 @@ def _apply_announcement(lifecycle, live_history):
         # #2052 J3c: announced; the build record has done its work.
         _remove_build_record(lifecycle.record.build_id, "announced")
         return True
+    except LiveProviderSuperseded:
+        # S8 class 4: a Quit, Load or newer turn ended the wait; nothing was
+        # applied, as for a stopped announcement above.
+        info(
+            "Module announcement not applied (stopped); the module is live and "
+            "the game continues",
+            category="module_management",
+        )
+        return False
     except Exception as apply_error:
         error(
             "Published module creation narration could not be delivered; the "
@@ -1578,11 +1594,12 @@ def _record_build_ready(record, live_history):
     """The ready note for a published place whose announcement failed, once,
     under the transition lock; persisted fail-forward (the turn's end save
     covers a failed persist)."""
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
     ready_id = "module-build-ready-%s" % record.build_id
     try:
-        with _party_module_transition_lock():
+        # S8 class 4: a held fence is waited for in visible tries.
+        with _visible_transition_lock("announce"):
             if any(
                 isinstance(message, dict) and message.get("message_id") == ready_id
                 for message in live_history
@@ -6728,9 +6745,10 @@ def _apply_legacy_repair_checkpoint_unlocked(checkpoint, conversation_history):
 
 
 def _apply_legacy_repair_checkpoint(checkpoint, conversation_history):
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
-    with _party_module_transition_lock():
+    # S8 class 4: a held fence is waited for in visible tries.
+    with _visible_transition_lock("repair_save"):
         return _apply_legacy_repair_checkpoint_unlocked(
             checkpoint, conversation_history
         )
@@ -6896,11 +6914,12 @@ def rebuild_conversation_for_current_party(
     return_party=False,
 ):
     """Force system/campaign context to match the authoritative party state."""
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
     # Keep module identity stable across the initial path selection, the
     # updater's authoritative disk reload, and the strict raw persistence.
-    with _party_module_transition_lock():
+    # S8 class 4: a held fence is waited for in visible tries.
+    with _visible_transition_lock("story"):
         history, party = _rebuild_conversation_for_current_party_locked(
             conversation_history
         )
@@ -9442,7 +9461,10 @@ def resolve_retryable_ai_result(
                     main_rulebook = snapshot.get("main_rulebook")
                 else:
                     main_rulebook = None
-                prepared = prepare_conversation_for_ai_request(conversation_history)
+                # S8 class 4: its fence waits are visible and interruptible.
+                from core.managers.campaign_manager import visible_waits
+                with visible_waits("ask_dm"):
+                    prepared = prepare_conversation_for_ai_request(conversation_history)
                 party_tracker_data = prepared["party_tracker_data"]
             else:
                 # The owner checked this exact child base. Do not rebuild or
@@ -9740,15 +9762,17 @@ def _get_ai_response_impl(
     # the authoritative drain), skips T082 (no player action to classify),
     # routes all liveness through the non-input-locking status sink, and its
     # provider calls run under the caller-owned cancellable scope.
-    if prepare_history:
-        prepare_conversation_for_ai_request(conversation_history)
     # S8 R7: no DM request is sent with a context message the reply loop kept
     # stale. The detached workers (welcome, announcement) give up at the
     # fail-fast bound (TransitionFenceBusy, their failure path); every other
-    # caller waits as before.
+    # caller waits, and (S8 class 4) its fence waits are visible and
+    # interruptible.
     from core.ai.conversation_utils import refresh_stale_context
-    from core.managers.campaign_manager import TransitionFenceBusy as _FenceBusy
-    refresh_stale_context(conversation_history, busy_raises=_FenceBusy if detached_context else None)
+    from core.managers.campaign_manager import TransitionFenceBusy as _FenceBusy, visible_waits
+    with (nullcontext() if detached_context else visible_waits("ask_dm")):
+        if prepare_history:
+            prepare_conversation_for_ai_request(conversation_history)
+        refresh_stale_context(conversation_history, busy_raises=_FenceBusy if detached_context else None)
     conversation_history = party_helpers.private_history(conversation_history)
     if detached_context:
         detached_status = detached_context.get("status")
@@ -11631,7 +11655,10 @@ def _resume_active_combat(
         save_conversation_history(conversation_history)
         # The engine's location record for the resumed fight (P4-c).
         from core.nql import occupants as _occupants
-        settled = _occupants.resolve_combat(active_encounter_id)
+        from core.managers.campaign_manager import visible_waits as _visible_waits
+        # S8 class 4: its fence waits are visible and interruptible.
+        with _visible_waits("last_fight"):
+            settled = _occupants.resolve_combat(active_encounter_id)
         if isinstance(settled, dict) and settled.get("ok"):
             party_helpers.release(party_tracker_data)
 
@@ -11939,13 +11966,19 @@ def _main_game_loop(startup_authority, turn_authority):
         # enter through this loop). If recovery cannot finish, fail closed instead
         # of displaying a first response built from the stale campaign projection.
         try:
+            from core.managers.campaign_manager import visible_waits as _visible_waits
+
             if recovery_scope is None:
-                startup_drain = require_staged_module_completions_drained()
+                # S8 class 4: its fence waits are visible and interruptible.
+                with _visible_waits("finished_adventure_start"):
+                    startup_drain = require_staged_module_completions_drained()
             else:
                 from utils.capture.live_provider_call import _check_live_authority, _interruptible_wait
                 while True:
                     _check_live_authority(recovery_scope)
-                    _, startup_drain = retry_staged_module_completions()
+                    # S8 class 4: its fence waits are visible and interruptible.
+                    with _visible_waits("finished_adventure_start", scope=recovery_scope):
+                        _, startup_drain = retry_staged_module_completions()
                     if startup_drain["failed"]:
                         _wait_for_travel_control(recovery_scope)
                     if not startup_drain["blocked"]:
