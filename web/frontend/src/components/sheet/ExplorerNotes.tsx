@@ -7,6 +7,7 @@
  * Both the label and explicit reveal membership are required so a previous
  * name cannot light up a location after a campaign restore.
  */
+import { unexploredExits } from './atlasGeometry'
 import { Landmark } from './Atlas'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MapDataPayload, MapRoom } from '../../types/map'
@@ -45,6 +46,7 @@ export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant }: Ex
         .sort((a, b) => a.id.localeCompare(b.id)),
     [mapData],
   )
+  const exits = useMemo(() => unexploredExits(mapData), [mapData])
   const canSearch = discovered.length > 7
   const matches =
     canSearch && query.trim()
@@ -117,6 +119,7 @@ export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant }: Ex
               <p className="atlas-empty">{discovered.length ? 'No matching places.' : 'No discoveries yet.'}</p>
             )}
             {matches.map((room) => {
+              const count = exits.get(room.id)?.length ?? 0
               const isCurrent = room.id === mapData.currentLocationId
               const classes = ['neq-notes-row']
               if (isCurrent) classes.push('is-current')
@@ -134,6 +137,12 @@ export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant }: Ex
                   <span className="neq-notes-row-main">
                     {isCurrent && <span className="neq-notes-dot" aria-hidden="true" />}
                     <span className="neq-notes-row-name">{room.name}</span>
+                    {count > 0 && (
+                      <span className="atlas-exits">
+                        <span aria-hidden="true">?</span>
+                        {count} unexplored {count === 1 ? 'path' : 'paths'}
+                      </span>
+                    )}
                     {selected === room && linked.length > 0 && (
                       <span className="atlas-linked">Paths to {linked.map((r) => r.name).join(' · ')}</span>
                     )}

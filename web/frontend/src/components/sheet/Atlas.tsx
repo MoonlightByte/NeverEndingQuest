@@ -2,9 +2,26 @@ import { createPortal } from 'react-dom'
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { MapDataPayload, MapRoom } from '../../types/map'
 import { useSettings, type MapTheme } from '../../stores'
-import { landmark, mapSites, screenSites, terrain, trails } from './atlasGeometry'
+import { mapGeometry, trailheads, landmark, screenSites, terrain, trails } from './atlasGeometry'
 import { clampViewBox, FULL_VB, zoomPercent, type ViewBox } from './useMapPanZoom'
 import './MapTab.css'
+
+function MapArt({ file }: { file?: string }) {
+  const [ready, show] = useState<string | null>(null)
+  if (!file || !/^[0-9a-f]{64}\.webp$/.test(file)) return null
+  return (
+    <img
+      key={file}
+      alt=""
+      draggable={false}
+      className="atlas-custom"
+      data-ready={ready === file}
+      src={'/media/atlas/' + file}
+      onLoad={() => show(file)}
+      onError={() => show(null)}
+    />
+  )
+}
 
 export function Landmark({ room }: { room: MapRoom }) {
   const index = landmark(room)
@@ -13,7 +30,9 @@ export function Landmark({ room }: { room: MapRoom }) {
       aria-hidden="true"
       className="atlas-landmark"
       style={{ backgroundPosition: ((index % 4) * 100) / 3 + '% ' + (Math.floor(index / 4) * 100) / 3 + '%' }}
-    />
+    >
+      <MapArt file={room.art} />
+    </span>
   )
 }
 
@@ -119,7 +138,8 @@ function PaintedWorld({
     observer.observe(node)
     return () => observer.disconnect()
   }, [])
-  const sites = useMemo(() => mapSites(data, svg), [data, svg])
+  const frontier = useMemo(() => mapGeometry(data, svg), [data, svg])
+  const { sites } = frontier
   const pins = screenSites(sites, view, w, h)
   const roads = trails(pins)
   const compact = h < 330 || w < 340
@@ -133,6 +153,8 @@ function PaintedWorld({
   const party = visible.find((s) => s.room.id === data.currentLocationId)
   const labels = new Map<string, { left: number; top: number; width: number }>()
   const bounds = visible.map(({ x, y }) => ({ x, y, w: radius * 1.55, h: radius * 1.48 }))
+  const branches = trailheads(frontier, visible, view, w, h, radius, data.currentLocationId)
+  for (const { x, y } of branches) bounds.push({ x, y, w: 25, h: 25 })
   // Protect the current and selected names first. Dense encounters keep
   // full, operable names in Notes even where a caption won't fit.
   const priority = (id: string) => (id === focused ? 2 : id === data.currentLocationId ? 1 : 0)
@@ -168,10 +190,17 @@ function PaintedWorld({
     labels.set(room.id, { top, left, width })
     bounds.push({ x: left + width / 2, y: top + height / 2, w: width, h: height })
   }
+  const moveCompass = bounds.some((b) => b.x - b.w / 2 < 64 && b.y - b.h / 2 < 77)
   const paddingX = Math.max(120, -view.x, view.x + view.w - FULL_VB.w)
   const paddingY = Math.max(90, -view.y, view.y + view.h - FULL_VB.h)
   return (
-    <div ref={el} className="atlas-paint" data-terrain={terrain(data.area)} data-across={across}>
+    <div
+      ref={el}
+      className="atlas-paint"
+      data-terrain={terrain(data.area)}
+      data-across={across}
+      data-move-compass={moveCompass}
+    >
       <div
         className="atlas-ground"
         style={{
@@ -180,13 +209,35 @@ function PaintedWorld({
           left: (-100 * (view.x + paddingX)) / view.w + '%',
           top: (-100 * (view.y + paddingY)) / view.h + '%',
         }}
-      />
+      >
+        <MapArt file={data.area.art} />
+      </div>
       <div className="atlas-mist" />
       <svg className="atlas-trails" width="100%" height="100%" aria-hidden="true">
         {roads.map(({ key, line: path }) => (
           <g key={key}>
             <path className="atlas-under" d={path} />
             <path className="atlas-track" d={path} />
+          </g>
+        ))}
+        {branches.map(({ key, x, y, startX, startY, span }) => (
+          <g key={key} className="atlas-frontier">
+            {Array.from({ length: Math.max(1, Math.round((span - 10) / 8)) }, (_, i) => {
+              const t = ((i + 0.5) * 8) / span
+              return (
+                <circle
+                  key={i}
+                  cx={startX + (x - startX) * t}
+                  cy={startY + (y - startY) * t}
+                  r={2.6 - t}
+                  opacity={1 - 0.45 * t}
+                />
+              )
+            })}
+            <circle cx={x} cy={y} r="10" fill="#061922" stroke="#f8cf7c" strokeWidth="1.25" />
+            <text x={x} y={y + 5} textAnchor="middle">
+              ?
+            </text>
           </g>
         ))}
       </svg>

@@ -75,6 +75,9 @@ test('phone map can inspect, rotate, center and return to the unfinished turn', 
   const world = page.locator('.atlas-paint')
   await expect(world.locator('.atlas-pin')).toHaveCount(3)
   await expect(world.locator('.atlas-track')).toHaveCount(2)
+  await expect(world.locator('.atlas-frontier')).toHaveCount(4)
+  await expect(page.locator('.atlas-exits')).toHaveCount(2)
+  await expect(page.locator('.atlas-exits').first()).toContainText('2 unexplored paths')
   const here = world.locator('[aria-current=location]')
   await expect(here).toHaveAccessibleName(/Town Square/)
   await world.getByRole('button', { name: /Focus .*General Store/ }).click()
@@ -127,9 +130,35 @@ test('the desktop map and expanded view follow movement and lose re-fogged place
     with: { type: 'json' },
   })
   const group = page.locator('.atlas-paint [aria-current=location]')
+  const ok = 'a'.repeat(64) + '.webp'
+  const missing = 'b'.repeat(64) + '.webp'
+  await page.route('**/media/atlas/*', (route) =>
+    route.request().url().endsWith(ok)
+      ? route.fulfill({ path: 'src/assets/atlas/wood.webp', contentType: 'image/webp' })
+      : route.fulfill({ status: 404 }),
+  )
+  publish!({
+    ...original,
+    area: { ...original.area, art: ok },
+    map: {
+      ...original.map,
+      rooms: original.map.rooms.map((r) => ({
+        ...r,
+        art: r.id === 'A01' ? ok : r.id === 'A03' ? missing : undefined,
+      })),
+    },
+  })
+  await expect(page.locator('.atlas-ground .atlas-custom[data-ready=true]')).toHaveCount(2)
+  await expect(page.locator('.atlas-pin .atlas-custom[data-ready=true]')).toHaveCount(2)
+  await expect(page.locator('.atlas-pin .atlas-custom[data-ready=false]')).toHaveCount(2)
+  await expect(page.locator('.atlas-pin .atlas-landmark:has([data-ready=false])').first()).toHaveCSS(
+    'background-image',
+    /url/,
+  )
   const next = { ...original, currentLocationId: 'A03' }
   publish!(next)
   await expect(group).toHaveCount(2)
+  await expect(page.locator('.atlas-custom')).toHaveCount(0)
   await expect(group.first()).toHaveAccessibleName(/East Gate/)
   await expect(group.last()).toHaveAccessibleName(/East Gate/)
   const shrunk = {
@@ -159,4 +188,63 @@ test('the desktop map and expanded view follow movement and lose re-fogged place
   await expect(page.locator('.atlas-warning').filter({ hasText: 'Refresh interrupted' })).toHaveCount(0)
   await expect(page.locator('.atlas-warning').filter({ hasText: 'showing HH001' })).toHaveCount(2)
   await expect(page.locator('.atlas-pin')).toHaveCount(6)
+})
+
+test('in-play map art is optional, scoped to the active build and stoppable after publication', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const choices: unknown[] = []
+  let notify: ((payload: unknown) => void) | undefined
+  await page.routeWebSocket('**/socket.io/**', (socket) => {
+    const server = socket.connectToServer()
+    socket.onMessage((msg) => {
+      if (typeof msg === 'string' && msg.startsWith('42["set_build_art"')) {
+        choices.push(JSON.parse(msg.slice(2))[1])
+        return
+      }
+      server.send(msg)
+      if (msg === '5' || msg === '40')
+        notify = (payload) => socket.send('42' + JSON.stringify(['module_creation_progress', payload]))
+    })
+  })
+  await page.goto('/play/?ui=mobile')
+  await expect.poll(() => !!notify).toBe(true)
+  const build = {
+    build_id: 'fresh',
+    stage: 3,
+    total_stages: 9,
+    stage_name: 'Locations',
+    percentage: 32,
+    message: 'Preparing',
+    status: 'running',
+    terminal: false,
+    map_art: 'builtin',
+  }
+  notify!(build)
+  await page.getByText('Map art · Built-in').click()
+  const select = page.getByRole('combobox', { name: 'Map artwork for this adventure' })
+  await expect(select).toHaveValue('builtin')
+  expect(choices).toEqual([])
+  await select.selectOption('terrain')
+  await expect.poll(() => choices).toEqual([{ build_id: 'fresh', mode: 'terrain' }])
+  notify!({ ...build, map_art: 'terrain' })
+  await expect(select).toHaveValue('terrain')
+  const done = {
+    ...build,
+    percentage: 100,
+    status: 'published',
+    terminal: true,
+    success: true,
+    map_art: 'terrain',
+    art_status: 'Painting',
+  }
+  notify!(done)
+  await page.getByRole('button', { name: 'Stop art' }).click()
+  await expect.poll(() => choices.at(-1)).toEqual({ build_id: 'fresh', mode: 'builtin' })
+  notify!({ ...done, map_art: null, art_status: 'Remaining images skipped.' })
+  await expect(page.getByText('Remaining images skipped.')).toBeVisible()
+  notify!({ ...build, build_id: 'next' })
+  await expect(page.getByText('Map art · Built-in')).toBeVisible()
+  expect(choices).toHaveLength(2)
 })

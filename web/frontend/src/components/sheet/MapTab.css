@@ -238,6 +238,10 @@ body .atlas-surface .atlas-tools button:hover,
   font-family: var(--story);
   filter: drop-shadow(0 1px 2px #000);
 }
+[data-move-compass='true'] .atlas-compass {
+  top: auto;
+  bottom: 16px;
+}
 .atlas-trails {
   pointer-events: none;
   overflow: visible;
@@ -254,6 +258,45 @@ body .atlas-surface .atlas-tools button:hover,
   stroke: #ffcd65;
   stroke-width: 3px;
   stroke-dasharray: 6 7;
+}
+.atlas-frontier {
+  fill: #ffe09b;
+  font:
+    700 15px Georgia,
+    serif;
+  filter: drop-shadow(0 1px 2px #000);
+}
+.atlas-exits {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font: 13px/1.35 var(--label);
+  color: #f7d18c;
+}
+.atlas-exits > span {
+  width: 14px;
+  text-align: center;
+  font:
+    bold 11px/12px Georgia,
+    serif;
+  border: 1px solid;
+  border-radius: 50%;
+}
+.atlas-custom {
+  display: block;
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+  opacity: 0;
+}
+.atlas-custom[data-ready='true'] {
+  opacity: 1;
+}
+.atlas-landmark:has(> .atlas-custom[data-ready='true']) {
+  background-image: none;
+}
+.atlas-landmark .atlas-custom {
+  mask-image: radial-gradient(circle, black 49%, transparent 71%);
 }
 .atlas-landmark {
   display: inline-block;

@@ -6,7 +6,7 @@ import { readAnchor, type ViewBox } from './useMapPanZoom'
 // never prompts, player commands or hints about unrevealed ids.
 export function landmark(room: MapRoom) {
   const name = room.name?.toLowerCase() ?? ''
-  const kind = room.type?.toLowerCase() ?? ''
+  const kind = room.type?.trim().toLowerCase() ?? ''
   if (name === 'ambush site') return 2
   if (/stronghold|garrison|outpost|watchtower|command post|encampment/.test(name)) return 1
   if (/bridge|causeway/.test(name)) return 12
@@ -19,6 +19,8 @@ export function landmark(room: MapRoom) {
   switch (kind) {
     case 'campsite':
     case 'camp':
+    case 'encampment':
+    case 'clearing':
       return 0
     case 'fortress':
     case 'stronghold':
@@ -30,6 +32,8 @@ export function landmark(room: MapRoom) {
     case 'inn':
     case 'tavern':
     case 'cottage':
+    case 'village':
+    case 'hamlet':
     case 'house':
       return 4
     case 'gate':
@@ -41,11 +45,14 @@ export function landmark(room: MapRoom) {
     case 'square':
     case 'fountain':
       return 7
+    case 'cavern':
+    case 'mine':
     case 'cave':
     case 'tunnel':
     case 'entrance':
       return 8
     case 'courtyard':
+    case 'ruin':
     case 'ruins':
       return 9
     case 'tower':
@@ -81,27 +88,98 @@ export function landmark(room: MapRoom) {
 
 export function terrain(area: MapDataPayload['area']) {
   const key = [area.areaType, area.terrain].join(' ').toLowerCase()
-  if (/dungeon|underground|cavern|interior/.test(key)) return 'dungeon'
+  if (/dungeon|underground|cave|interior|catacomb|crypt|sewer|subterranean/.test(key)) return 'dungeon'
   if (/town|settlement|village|city|urban/.test(key)) return 'town'
   if (/ruin|fortress|castle/.test(key)) return 'ruins'
-  if (/moor|bog|swamp|blight/.test(key)) return 'marsh'
+  if (/moor|bog|swamp|blight|marsh|wetland/.test(key)) return 'marsh'
   return 'wood'
 }
 
 export type Site = { room: MapRoom; x: number; y: number }
-export function mapSites(data: MapDataPayload, svg: SVGSVGElement) {
-  const visible = new Set(data.revealed)
+// Only look one hop out from named, revealed origins. Two roads that
+// converge in the fog are still two different choices for the player.
+export function unexploredExits(data: MapDataPayload) {
+  const known = new Set(data.revealed)
+  const rooms = new Set(data.map.rooms.map((room) => room.id))
+  const exits = new Map<string, string[]>()
+  for (const room of data.map.rooms) {
+    if (!known.has(room.id) || !room.name) continue
+    const ids = [...new Set(room.connections)].filter((id) => rooms.has(id) && !known.has(id))
+    if (ids.length) exits.set(room.id, ids)
+  }
+  return exits
+}
+
+export function mapGeometry(data: MapDataPayload, svg: SVGSVGElement) {
+  const exits = unexploredExits(data)
   const anchors = new Map<string, { x: number; y: number }>()
+  const placed = new Set([
+    ...data.revealed,
+    ...data.map.rooms.filter((room) => room.coordinates).map((room) => room.id),
+  ])
   for (const group of svg.querySelectorAll('[data-room][data-anchor]')) {
     const id = group.getAttribute('data-room')
-    if (!id || !visible.has(id)) continue
+    if (!id || !placed.has(id)) continue
     const anchor = readAnchor([group])
     if (anchor) anchors.set(id, anchor)
   }
-  return data.map.rooms.flatMap((room) => {
+  const revealed = new Set(data.revealed)
+  const sites = data.map.rooms.flatMap((room) => {
     const anchor = anchors.get(room.id)
-    return anchor && room.name ? [{ room, ...anchor }] : []
+    return anchor && revealed.has(room.id) && room.name ? [{ room, ...anchor }] : []
   })
+  return { exits, anchors, sites }
+}
+
+// Project just the bearing. A question mark is a trailhead, never a
+// selectable destination. Stop well short of the hidden neighbour.
+export function trailheads(
+  frontier: ReturnType<typeof mapGeometry>,
+  pins: Site[],
+  view: ViewBox,
+  w: number,
+  h: number,
+  radius: number,
+  current: string | null,
+) {
+  const paths = []
+  for (const { room, x, y } of pins) {
+    const start = frontier.anchors.get(room.id)
+    if (!start) continue
+    for (const id of frontier.exits.get(room.id) ?? []) {
+      const end = frontier.anchors.get(id)
+      if (!end) continue
+      const dx = ((end.x - start.x) * w) / view.w
+      const dy = ((end.y - start.y) * h) / view.h
+      const distance = Math.hypot(dx, dy)
+      const inset = room.id === current ? 13 : radius * 0.65
+      if (!distance) continue
+      const u = dx / distance,
+        v = dy / distance
+      const edgeX = u === 0 ? Infinity : ((u > 0 ? w - 14 : 14) - x) / u
+      const edgeY = v === 0 ? Infinity : ((v > 0 ? h - 18 : 14) - y) / v
+      const length = Math.min(
+        edgeX,
+        edgeY,
+        distance * 0.68,
+        inset + (Math.min(w, h) < 350 ? 45 : w < 560 ? 60 : 79),
+      )
+      if (length < inset + 15) continue
+      paths.push({
+        key: JSON.stringify([room.id, id]),
+        span: length - inset,
+        x: x + length * u,
+        y: y + length * v,
+        startX: x + inset * u,
+        startY: y + inset * v,
+      })
+    }
+  }
+  return paths
+}
+
+export function mapSites(data: MapDataPayload, svg: SVGSVGElement) {
+  return mapGeometry(data, svg).sites
 }
 
 // Use the exact same room anchors and camera as the original chart. Keep

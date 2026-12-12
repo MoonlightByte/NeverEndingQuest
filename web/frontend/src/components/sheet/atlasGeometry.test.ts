@@ -2,7 +2,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { MapDataPayload } from '../../types/map'
 import fixture from './__fixtures__/mapDataMidReveal.json'
-import { frameDiscoveries, mapSites, screenSites, trails, terrain } from './atlasGeometry'
+import {
+  mapGeometry,
+  landmark,
+  trailheads,
+  unexploredExits,
+  frameDiscoveries,
+  mapSites,
+  screenSites,
+  trails,
+  terrain,
+} from './atlasGeometry'
 import { FULL_VB, structuralKey, wirePanZoom } from './useMapPanZoom'
 
 function chart() {
@@ -21,6 +31,26 @@ describe('shared illustrated map', () => {
     expect(pins.map((p) => p.room.id)).toEqual(['A01', 'A03'])
     expect(trails(pins)).toHaveLength(1)
     expect(trails(mapSites({ ...data, revealed: [] }, svg))).toEqual([])
+  })
+  it('counts distinct exits per origin, without naming a destination or following it further', () => {
+    const data = structuredClone(fixture)
+    data.map.rooms[0].connections.push('A04', 'absent')
+    data.map.rooms[3].connections.push('A06')
+    expect([...unexploredExits(data)]).toEqual([
+      ['A01', ['A04', 'A05']],
+      ['A03', ['A05', 'A06']],
+    ])
+    const svg = chart()
+    const bearings = () =>
+      trailheads(mapGeometry(data, svg), mapSites(data, svg), FULL_VB, 1200, 900, 42, 'A01')
+    expect(bearings()).toHaveLength(1)
+    expect(bearings()[0].x).toBeGreaterThan(610)
+    expect(bearings()[0].x).toBeLessThan(720)
+    expect(bearings()[0].y).toBeLessThan(410)
+    data.revealed.push('A04')
+    expect(bearings()).toHaveLength(0)
+    data.revealed = []
+    expect(unexploredExits(data).size).toBe(0)
   })
   it('keeps the chart frame and centers discovered places on different aspect ratios', () => {
     const svg = chart()
@@ -52,6 +82,11 @@ describe('shared illustrated map', () => {
       'ruins',
       'marsh',
     ])
+  })
+  it('chooses built-in landmark art by type when a generated place has no custom name match', () => {
+    const place = (type: string) =>
+      landmark({ id: 'R', name: 'Bracken', type, coordinates: 'X1Y1', connections: [] })
+    expect(['tower', 'shop', 'cavern', 'shrine', 'unknown'].map(place)).toEqual([10, 6, 8, 11, 3])
   })
   it('pinches around the midpoint and stops after cancellation', () => {
     const stage = document.createElement('div'),
