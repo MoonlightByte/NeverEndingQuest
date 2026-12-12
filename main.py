@@ -7234,7 +7234,12 @@ def prepare_conversation_for_ai_request(conversation_history, bounded=False):
     S8 R7: with ``bounded`` (the player turn's T067) the drain and the
     snapshot wait for the transition fence at most the fail-fast bound and
     raise TransitionFenceBusy when it stays busy; nothing is changed then.
+    A context message the reply loop kept stale is rebuilt first, under the
+    same bound.
     """
+    from core.ai.conversation_utils import refresh_stale_context
+    from core.managers.campaign_manager import TransitionFenceBusy as _FenceBusy
+    refresh_stale_context(conversation_history, busy_raises=_FenceBusy if bounded else None)
     outcome = require_staged_module_completions_drained(bounded=bounded)
     if outcome["completed"] or outcome["cancelled"]:
         rebuild_conversation_for_current_party(conversation_history)
@@ -9646,6 +9651,13 @@ def _get_ai_response_impl(
     # provider calls run under the caller-owned cancellable scope.
     if prepare_history:
         prepare_conversation_for_ai_request(conversation_history)
+    # S8 R7: no DM request is sent with a context message the reply loop kept
+    # stale. The detached workers (welcome, announcement) give up at the
+    # fail-fast bound (TransitionFenceBusy, their failure path); every other
+    # caller waits as before.
+    from core.ai.conversation_utils import refresh_stale_context
+    from core.managers.campaign_manager import TransitionFenceBusy as _FenceBusy
+    refresh_stale_context(conversation_history, busy_raises=_FenceBusy if detached_context else None)
     conversation_history = party_helpers.private_history(conversation_history)
     if detached_context:
         detached_status = detached_context.get("status")
@@ -13493,6 +13505,8 @@ def _main_game_loop(startup_authority, turn_authority):
         prepared_recall_by_npc = getattr(
             npc_voice_batch, "recalled_by_npc", None
         )
+        # S8 R7: bounded; a busy engine read keeps the previous context
+        # message, marked stale, and the next request rebuilds it first.
         conversation_history = update_conversation_history(
             conversation_history,
             party_tracker_data,
@@ -13500,9 +13514,10 @@ def _main_game_loop(startup_authority, turn_authority):
             module_data,
             prepared_recall_by_npc=prepared_recall_by_npc,
             retry_matching_fallback=False,
+            bounded=True,
         )
         debug(f"STATE_CHANGE: After AI response update_conversation_history - history has {len(conversation_history)} messages", category="conversation_management")
-        conversation_history = update_character_data(conversation_history, party_tracker_data)
+        conversation_history = update_character_data(conversation_history, party_tracker_data, bounded=True)
         conversation_history = ensure_main_system_prompt(conversation_history, main_system_prompt_text)
         main_rulebook = conversation_history[0]
 

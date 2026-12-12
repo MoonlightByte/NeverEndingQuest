@@ -304,7 +304,7 @@ def atlas_cache_stamps(module_name: str, modules_root: str = "modules"):
 
 
 def cached_atlas_for_module(module_name: str, modules_root: str = "modules", *,
-                            snapshot=None, stamps=None) -> Dict[str, Any]:
+                            snapshot=None, stamps=None, busy_raises=None) -> Dict[str, Any]:
     """The atlas dict for the module, built once per (module, engine
     revision, area-file stamps). Same value as build_atlas_for_module.
 
@@ -312,15 +312,19 @@ def cached_atlas_for_module(module_name: str, modules_root: str = "modules", *,
     review request, #303) passes it with the stamps it took before reading
     it: a miss then renders that snapshot (the same records as travel
     preflight, no second read) and caches it only when the stamps were taken
-    before the read. Without a snapshot the function reads once itself."""
+    before the read. Without a snapshot the function reads once itself.
+    S8 R7: ``busy_raises`` bounds the engine read (module_roster) and raises
+    that class when the transition fence stays busy."""
     module = str(module_name or "").replace(" ", "_")
     key = (os.path.abspath(modules_root), module)
     if snapshot is None:
         stamps = _area_file_stamps(module, modules_root)
     try:
         from core.nql import occupants as _occupants
-        roster = _occupants.module_roster(module)
-    except Exception:
+        roster = _occupants.module_roster(module, busy_raises=busy_raises)
+    except Exception as exc:
+        if busy_raises is not None and isinstance(exc, busy_raises):
+            raise
         roster = None
     hit = _ATLAS_CACHE.get(key)
     if (hit is not None and stamps is not None and roster is not None

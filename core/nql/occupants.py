@@ -970,13 +970,16 @@ def _record_line(occupant: Dict[str, Any]) -> str:
     return text
 
 
-def location_record(location_id: str, module: str, *, root: str = ".") -> Optional[Dict[str, Any]]:
+def location_record(location_id: str, module: str, *, root: str = ".",
+                    busy_raises: Optional[type] = None) -> Optional[Dict[str, Any]]:
     """What the engine records for this place, for the DM context: one line
     per group with a tally (resolved, or partly), and the module's groups at
     large (fled or departed elsewhere) when there are any. None when the
-    engine or the document is unavailable."""
+    engine or the document is unavailable. S8 R7: with ``busy_raises`` the
+    read waits at most the fail-fast bound and raises that class when the
+    transition fence stays busy."""
     place = place_id(module, location_id)
-    response = request(view=(place,), root=root)
+    response = request(view=(place,), root=root, bounded=busy_raises is not None, busy_raises=busy_raises)
     if not response or not response.get("ok"):
         return None
     views = response.get("locations") or []
@@ -1788,12 +1791,15 @@ def place_summary(place_view: Dict[str, Any], module: str, location_id: str, *, 
     }
 
 
-def module_roster(module: str, *, root: str = ".") -> Optional[Dict[str, Dict[str, Any]]]:
+def module_roster(module: str, *, root: str = ".",
+                  busy_raises: Optional[type] = None) -> Optional[Dict[str, Dict[str, Any]]]:
     """Every place of the module from one engine call: {location_id:
     {present, people, hostile, hostiles, rosterRecord}}. Cached until the
     document changes. None when the engine is unavailable or no document
     exists yet (a reader never creates it; callers then fall back to the
-    authored lists)."""
+    authored lists). S8 R7: with ``busy_raises`` the engine call waits at
+    most the fail-fast bound and raises that class when the transition fence
+    stays busy (never None for that)."""
     module = (module or "").replace(" ", "_")
     key = (os.path.abspath(root), module)
     stamp = _stamp(root)
@@ -1807,7 +1813,8 @@ def module_roster(module: str, *, root: str = ".") -> Optional[Dict[str, Dict[st
         mine = [p for p in mine if str(p).startswith(prefix)]
         if not mine:
             return None
-        response = request(view=tuple(mine), root=root, create=False)
+        response = request(view=tuple(mine), root=root, create=False,
+                           bounded=busy_raises is not None, busy_raises=busy_raises)
         if not response or not response.get("ok"):
             return None
         out: Dict[str, Dict[str, Any]] = {}
@@ -1820,6 +1827,8 @@ def module_roster(module: str, *, root: str = ".") -> Optional[Dict[str, Dict[st
         _ROSTER_CACHE[key] = (_stamp(root), out)
         return out
     except Exception as exc:  # fail forward
+        if busy_raises is not None and isinstance(exc, busy_raises):
+            raise
         warning("OCCUPANTS: module roster for %s unavailable (%s)" % (module, exc),
                 category="location_transitions")
         return None
