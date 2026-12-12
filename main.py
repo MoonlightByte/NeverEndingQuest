@@ -746,6 +746,10 @@ def _apply_welcome(lifecycle):
             # #2072: the host's play-allowance refusal answers a resend the
             # same way; its welcome line shows at once, with no second request.
             and lifecycle.refusal_category not in GATEWAY_PLAY_CODES
+            # #1981 S3 (owner, F-c1): a provider that stopped responding was
+            # already asked again on the ladder; a second welcome would only
+            # make the player wait a second ladder before the notice.
+            and lifecycle.refusal_class != "no_answer"
             and current.get("status") == "kickoff_failed"
             and try_consume_forced_recovery(
                 current.get("startup_attempt_id", "")
@@ -2043,6 +2047,8 @@ def _spawn_welcome_worker(conversation_history, note_message,
 
 # A refused opening call's welcome line, kept for after its one retry (#442).
 _kickoff_refusal_line = None
+# #1981 S3: its connection class; no_answer gets no forced retry (F-c1).
+_kickoff_refusal_class = None
 # #1228: a leg of this kickoff run applied a welcome beat before a follow-up failed.
 _kickoff_beat_kept = False
 
@@ -2055,7 +2061,7 @@ def _run_startup_kickoff_once(
     startup_state,
     precomputed_response=None, *, main_rulebook=None,
 ):
-    global _kickoff_refusal_line, _kickoff_beat_kept
+    global _kickoff_refusal_line, _kickoff_refusal_class, _kickoff_beat_kept
     from core.combat.invocation import InvocationSupersededError
     from utils.capture.live_provider_call import (
         LiveProviderCompletedError, LiveProviderSuperseded, clear_reply_accepted,
@@ -2129,6 +2135,7 @@ def _run_startup_kickoff_once(
             elif reviewed.get("connection_class"):
                 # #1981: told once, by the kickoff's caller (#442).
                 _kickoff_refusal_line = provider_refusal_line(reviewed, "welcome")
+                _kickoff_refusal_class = reviewed.get("connection_class")
             raise RuntimeError(reviewed["player_message"])
         initial_ai_response = reviewed["candidate"]
 
@@ -2247,6 +2254,7 @@ def _run_startup_kickoff_once(
             _kickoff_refusal_line = provider_refusal_line(
                 refusal, "followup" if _kickoff_beat_kept else "welcome"
             )
+            _kickoff_refusal_class = refusal["connection_class"]
         fail_result = mark_kickoff_failed(startup_attempt_id, lease_owner, str(exc))
         emit_startup_marker(
             "startup_kickoff_failed",
@@ -2268,8 +2276,9 @@ def run_startup_kickoff_with_recovery(
     precomputed_response=None, *, main_rulebook=None,
 ):
     """Run startup kickoff with exactly-once lease and one fallback recovery attempt."""
-    global _kickoff_refusal_line, _kickoff_beat_kept
+    global _kickoff_refusal_line, _kickoff_refusal_class, _kickoff_beat_kept
     _kickoff_refusal_line = None
+    _kickoff_refusal_class = None
     _kickoff_beat_kept = False
     startup_state = load_startup_state()
     result = _run_startup_kickoff_once(
@@ -2297,6 +2306,10 @@ def run_startup_kickoff_with_recovery(
     # Circuit breaker: allow one forced recovery per startup attempt.
     if current.get("status") != "kickoff_failed":
         return {"status": "pending", "reason": result}
+    if _kickoff_refusal_class == "no_answer":
+        # #1981 S3 (owner, F-c1): the ladder already asked again; no second
+        # kickoff, the notice now.
+        return {"status": "failed", "reason": result, "player_message": _kickoff_refusal_line}
 
     consumed = try_consume_forced_recovery(current.get("startup_attempt_id", ""))
     if consumed.get("status") != "consumed":
@@ -4484,6 +4497,22 @@ def _dm_fail_forward_line(category=None):
     except (OSError, ValueError, AttributeError):
         lines = []
     return random.choice(lines) if lines else _DM_FAIL_FORWARD_FALLBACK
+
+
+def _lost_words_offer_due(status, words, last_offered):
+    """#1960 (OWNER D-1960-1): whether the words of a given-up turn come back.
+
+    A provider give-up (the connection notice) gives them back every time, so
+    the player never retypes them (#1981 S3 (c) review N2, 2026-12-11): every
+    resend is the player's own action (Send, or Enter on a terminal), so
+    nothing resends by itself. A review that gave up (review_exhausted) offers
+    the same words only once with no accepted turn between: a blind resend of
+    words the review could not carry costs at most one more paid turn."""
+    if status not in ("review_exhausted", "provider_error"):
+        return False
+    if not (isinstance(words, str) and words.strip()):
+        return False
+    return status == "provider_error" or words != last_offered
 
 
 def _offer_lost_words(text):
@@ -12114,9 +12143,10 @@ def _main_game_loop(startup_authority, turn_authority):
                 elif failure_line:
                     display_dm_narration(failure_line)
 
-    # #1960: the words offered at the last give-up (the repeat guard: the same
-    # words are not offered twice with no accepted turn between), and a
-    # terminal's held offer, which an empty Enter at the next read sends.
+    # #1960: the words offered at the last give-up (the repeat guard: after a
+    # review that gave up, the same words are not offered twice with no
+    # accepted turn between; see _lost_words_offer_due), and a terminal's held
+    # offer, which an empty Enter at the next read sends.
     last_offered_words = None
     held_offer = None
 
@@ -13247,14 +13277,13 @@ def _main_game_loop(startup_authority, turn_authority):
                 # #1960 (OWNER D-1960-1): nothing changed, so the player's own
                 # words come back exactly as typed. Not for a check continuation
                 # or a line that settled a waiting roll (it answered the roll),
-                # not for travel records unavailable, and not the same words
-                # twice with no accepted turn between.
+                # not for travel records unavailable; after a review that gave
+                # up, not the same words twice with no accepted turn between
+                # (a provider give-up gives them back every time).
                 lost_words = turn_message.get(hm.PLAYER_INPUT_FIELD)
                 if (
-                    review_failure_status in ("review_exhausted", "provider_error")
-                    and isinstance(lost_words, str) and lost_words.strip()
+                    _lost_words_offer_due(review_failure_status, lost_words, last_offered_words)
                     and not roll_settle.get("settled")
-                    and lost_words != last_offered_words
                 ):
                     last_offered_words = lost_words
                     held_offer = lost_words if _offer_lost_words(lost_words) else None

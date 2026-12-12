@@ -2786,13 +2786,22 @@ def _call_live_provider(
         # The request-local batch owns player-facing progress. Per-child transport
         # details remain developer-only so parallel workers cannot race narration.
         emit = lambda _message: None
+    # The card shown after a silence, also the wait line until that try's
+    # first stream event.
+    ladder_line = {"text": None, "attempt": None}
     tick_line = getattr(scope, "tick_line", None)
     if tick_line and status_emit is not None:
         # #214: the welcome channel keeps its own line on every tick; the
         # provider's wait line (it "has your turn", a try count) is not shown
         # where the player can already act. A clear ("") passes as it is.
+        # #1981 S3 (owner, F-c5): the attempt card is the welcome's wait line
+        # too, so the player sees each new try there.
         owned_sink = emit
-        emit = lambda message: owned_sink(tick_line if message else message)
+
+        def emit(message):
+            if message and message == ladder_line["text"]:
+                return owned_sink(message)
+            return owned_sink(tick_line if message else message)
     operation_id = scope.operation_id if scope is not None else str(uuid4())
     spend_build = _spend_is_build(scope)
     frozen_messages = copy.deepcopy(messages)
@@ -2926,9 +2935,6 @@ def _call_live_provider(
         else ladder_sends(task_id)
     )
     silence_steps = 0
-    # The card shown after a silence, also the wait line until that try's
-    # first stream event.
-    ladder_line = {"text": None, "attempt": None}
     # #1981: a call that is never reissued after a failed try. #1981 S3: an
     # optional call on the ladder is sent again after a silence.
     one_try = creator_check or single_attempt or (
