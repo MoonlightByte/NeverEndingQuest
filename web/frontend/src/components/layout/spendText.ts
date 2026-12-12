@@ -4,7 +4,7 @@ import type { ServerEvents } from '../../contract/events'
 export type Spend = NonNullable<ServerEvents['token_update']['spend']>
 
 /** The approved disclaimer (#1388), verbatim; <priced_at> is the catalog's list-price date.
- * #1289: the Claude form names Claude and the Claude Console (pending the owner's approval). */
+ * #1289: the Claude form names Claude and the Claude Console (the owner's words). */
 export function spendDisclaimer(pricedAt: string, providerKind: Spend['provider_kind'] = 'openai'): string {
   if (providerKind === 'claude') {
     return `Estimate only: worked out from the token usage Claude reports with each response, at Claude's list prices dated ${pricedAt}. Your Claude Console bill is the authority.`
