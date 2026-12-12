@@ -167,7 +167,7 @@ DM_MINI_MODEL_GPT5MINI_LOW = {"model": "gpt-5-mini", "reasoning_effort": "low"}
 
 # Gemini (3.1 models - conservative params until capture data collected)
 DM_FULL_MODEL_GEMINI_PRO_LOW = {"model": "gemini-3.1-pro-preview", "thinking_level": "low"}
-DM_MINI_MODEL_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+DM_MINI_MODEL_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 
 # Legacy (no extra params)
 DM_FULL_MODEL_LEGACY = {"model": "gpt-4.1-2025-04-14"}
@@ -224,7 +224,7 @@ CHAR_UPDATE_GPT5MINI_LOW = {"model": "gpt-5-mini", "reasoning_effort": "low"}
 
 # Gemini (3.1 flash-lite with low thinking + request-scoped schema)
 CHAR_UPDATE_GEMINI_FLASHLITE_LOW = {
-    "model": "gemini-3.1-flash-lite-preview",
+    "model": "gemini-3.1-flash-lite",
     "thinking_level": "low",
     "response_schema": _CHAR_SCHEMA_GEMINI,
 }
@@ -663,7 +663,7 @@ DM_SUMM_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 # TODO: Run capture comparison vs DM_SUMM_GPT54MINI_NONE / DM_SUMM_GEMINI_FLASH_LOW.
 # The _T039_ segment disambiguates from T038's DM_SUMM_* group (different model/effort).
 DM_SUMM_T039_GPT5MINI = {"model": "gpt-5-mini"}
-DM_SUMM_T039_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+DM_SUMM_T039_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 DM_SUMM_T039_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 DM_SUMM_T039_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -694,7 +694,7 @@ _T012_STARTING_LOCATION_SCHEMA = {
     },
 }
 DM_LOCSTART_T012_GPT5MINI = {"model": "gpt-5-mini"}
-DM_LOCSTART_T012_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low", "response_schema": convert_to_gemini_schema(_T012_STARTING_LOCATION_SCHEMA)}
+DM_LOCSTART_T012_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low", "response_schema": convert_to_gemini_schema(_T012_STARTING_LOCATION_SCHEMA)}
 DM_LOCSTART_T012_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 DM_LOCSTART_T012_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -712,7 +712,7 @@ DM_LOCSTART_T012_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 # Initial selections mirror T012/T039 (other mini-tier JSON-extraction helpers).
 # TODO: Run capture comparison once telemetry is collected on this callsite.
 STORAGE_PROCESSOR_T049_GPT5MINI = {"model": "gpt-5-mini"}
-STORAGE_PROCESSOR_T049_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low", "response_schema": _STORAGE_ACTION_SCHEMA_GEMINI}
+STORAGE_PROCESSOR_T049_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low", "response_schema": _STORAGE_ACTION_SCHEMA_GEMINI}
 STORAGE_PROCESSOR_T049_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 STORAGE_PROCESSOR_T049_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -908,12 +908,12 @@ ROUTE_TIMING_T123_LMSTUDIO = copy.deepcopy(NPC_COHERENCE_T104_LMSTUDIO)
 # to avoid a model_config <-> core.npc import cycle). T105/T107 are distinct from
 # main's T104 (NPC cross-area coherence), a different feature.
 NPC_VOICE_T105_OPENAI_LUNA_NONE = copy.deepcopy(OPENAI_GPT56_LUNA_NONE)
-NPC_VOICE_T105_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+NPC_VOICE_T105_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 NPC_VOICE_T105_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_VOICE_T105_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
 NPC_PROFILE_T107_OPENAI_LUNA_NONE = copy.deepcopy(OPENAI_GPT56_LUNA_NONE)
-NPC_PROFILE_T107_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+NPC_PROFILE_T107_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 NPC_PROFILE_T107_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_PROFILE_T107_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -924,14 +924,14 @@ NPC_PROFILE_T107_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 # correct attribution + present-guard; low is the cost/quality balance). Final
 # effort pending a blind 3-reviewer eval in the fine-tuning pass (cf. T026).
 NPC_EPISODE_T108_OPENAI_LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
-NPC_EPISODE_T108_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-preview", "thinking_level": "low"}
+NPC_EPISODE_T108_GEMINI_FLASH_LOW = {"model": "gemini-3-flash-preview", "thinking_level": "low"}
 NPC_EPISODE_T108_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_EPISODE_T108_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
 # T130: companion diary writer (#1403), the T108 tier. On for players since 1.2.21; set False to switch it off.
 COMPANION_DIARY_ENABLED = True
 COMPANION_DIARY_T130_OPENAI_LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
-COMPANION_DIARY_T130_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-preview", "thinking_level": "low"}
+COMPANION_DIARY_T130_GEMINI_FLASH_LOW = {"model": "gemini-3-flash-preview", "thinking_level": "low"}
 COMPANION_DIARY_T130_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 COMPANION_DIARY_T130_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -940,7 +940,7 @@ COMPANION_DIARY_T130_LMSTUDIO = {"model": "local-model", "reasoning_effort": "no
 # selects the matching episodeIds from the NPC's own index (the model never sees or
 # selects episodes -> it cannot fabricate a memory). On-demand + cheap.
 NPC_RECALL_T112_OPENAI_LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
-NPC_RECALL_T112_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+NPC_RECALL_T112_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 NPC_RECALL_T112_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_RECALL_T112_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -950,7 +950,7 @@ NPC_RECALL_T112_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 # reconciled by code -- a name not in the roster is dropped) into attributed
 # backfilled episodes. Same luna tier as T108; runs behind the upgrade progress UI.
 NPC_BACKFILL_T113_OPENAI_LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
-NPC_BACKFILL_T113_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-preview", "thinking_level": "low"}
+NPC_BACKFILL_T113_GEMINI_FLASH_LOW = {"model": "gemini-3-flash-preview", "thinking_level": "low"}
 NPC_BACKFILL_T113_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_BACKFILL_T113_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -1027,7 +1027,7 @@ PROVIDER_MODELS = {
     },
     "gemini": {
         "full": "gemini-3.1-pro-preview",
-        "mini": "gemini-3.1-flash-lite-preview",
+        "mini": "gemini-3.1-flash-lite",
     },
     "lmstudio": {
         "full": "local-model",
