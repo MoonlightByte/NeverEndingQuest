@@ -64,3 +64,99 @@ test('theme toggle persists across reload and the expand view opens and closes',
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('button', { name: '⤢ expand' })).toBeFocused()
 })
+
+test('phone map can inspect, rotate, center and return to the unfinished turn', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/play/?ui=mobile')
+  const draft = page.getByRole('textbox', { name: 'Player input' })
+  await draft.fill('I check the map.')
+  await page.getByRole('button', { name: 'Adventure menu' }).click()
+  await page.locator('.mq-list').getByText('Map', { exact: true }).click()
+  const world = page.locator('.atlas-paint')
+  await expect(world.locator('.atlas-pin')).toHaveCount(3)
+  await expect(world.locator('.atlas-track')).toHaveCount(2)
+  const here = world.locator('[aria-current=location]')
+  await expect(here).toHaveAccessibleName(/Town Square/)
+  await world.getByRole('button', { name: /Focus .*General Store/ }).click()
+  await expect(page.locator('.neq-notes-row.is-focused')).toContainText('General Store')
+  await page.getByRole('button', { name: 'Center on party' }).click()
+  await expect(here).toBeInViewport()
+  const centered = await here.evaluate((el) => {
+    const marker = el.getBoundingClientRect()
+    const stage = el.parentElement!.getBoundingClientRect()
+    return Math.abs(marker.left + marker.width / 2 - stage.left - stage.width / 2)
+  })
+  expect(centered).toBeLessThan(1)
+  await page.getByTitle('Fit discoveries').click()
+  await page.setViewportSize({ width: 568, height: 320 })
+  await expect(page.locator('.atlas-controls:visible')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await page.getByRole('button', { name: 'Zoom out' }).click()
+  await page.getByRole('button', { name: 'Map options' }).click()
+  await page.getByTitle('Show original chart').click()
+  await expect(world).toHaveCount(0)
+  await expect(page.locator('svg[data-mapper]')).toBeVisible()
+  await page.getByRole('button', { name: 'Back to story' }).click()
+  await expect(draft).toHaveValue('I check the map.')
+})
+
+test('the desktop map and expanded view follow movement and lose re-fogged places together', async ({
+  page,
+}) => {
+  let publish: ((payload: unknown) => void) | undefined
+  await page.routeWebSocket('**/socket.io/**', (socket) => {
+    const server = socket.connectToServer()
+    socket.onMessage((msg) => {
+      server.send(msg)
+      if (msg === '5' || msg === '40') {
+        publish = (data) =>
+          socket.send(
+            '42' +
+              JSON.stringify(['map_data_response', { data, error: data ? undefined : 'Refresh interrupted' }]),
+          )
+      }
+    })
+  })
+  await page.goto('/play/')
+  await page.getByRole('tab', { name: 'Map' }).click()
+  await expect(page.locator('.atlas-pin')).toHaveCount(3)
+  await page.getByTitle('Expand map').click()
+  await expect(page.locator('.atlas-pin')).toHaveCount(6)
+  await expect.poll(() => !!publish).toBe(true)
+  const { default: original } = await import('../src/components/sheet/__fixtures__/mapDataMidReveal.json', {
+    with: { type: 'json' },
+  })
+  const group = page.locator('.atlas-paint [aria-current=location]')
+  const next = { ...original, currentLocationId: 'A03' }
+  publish!(next)
+  await expect(group).toHaveCount(2)
+  await expect(group.first()).toHaveAccessibleName(/East Gate/)
+  await expect(group.last()).toHaveAccessibleName(/East Gate/)
+  const shrunk = {
+    ...original,
+    revealed: ['A01'],
+    currentLocationId: 'A01',
+    undiscoveredCount: 5,
+    map: {
+      ...original.map,
+      rooms: original.map.rooms.map((r) => (r.id === 'A01' ? r : { ...r, name: undefined, type: undefined })),
+    },
+  }
+  publish!(shrunk)
+  await expect(page.locator('.atlas-pin')).toHaveCount(2)
+  await expect(page.locator('.atlas-track')).toHaveCount(0)
+  await expect(page.locator('.neq-notes-row')).toHaveCount(2)
+  await expect(page.locator('.neq-map-modal')).not.toContainText('Town Square')
+  publish!(null)
+  // As on desktop before the refactor, a failed read retains the last
+  // confirmed map. Both views must show the failure without restoring rooms.
+  await expect(page.locator('.atlas-warning')).toHaveCount(2)
+  await expect(page.locator('.neq-map-modal')).toContainText('Refresh interrupted')
+  await expect(page.locator('.atlas-pin')).toHaveCount(2)
+  publish!(next)
+  // The canned shell location is in a different area. Once the transport
+  // error clears, the more specific cross-area warning returns in both views.
+  await expect(page.locator('.atlas-warning').filter({ hasText: 'Refresh interrupted' })).toHaveCount(0)
+  await expect(page.locator('.atlas-warning').filter({ hasText: 'showing HH001' })).toHaveCount(2)
+  await expect(page.locator('.atlas-pin')).toHaveCount(6)
+})

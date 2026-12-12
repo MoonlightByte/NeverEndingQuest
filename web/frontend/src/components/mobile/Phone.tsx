@@ -114,6 +114,7 @@ export function PhoneHeader(a: Actions) {
           <small>{place?.currentArea || 'NeverEndingQuest'}</small>
           <span>{title}</span>
         </button>
+        {page === 'map' && <div id="mq-map-actions" />}
         {page === 'story' && (
           <button aria-label="Reading settings" onClick={() => show('read')}>
             Aa

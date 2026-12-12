@@ -1,177 +1,3 @@
-/* =========================================================================
-   Day / night palette tokens. The renderer paints the map SVG itself (see
-   createMap's `palette` option); these tokens theme everything React owns
-   around it -- stage backdrop, "you are here" marker/pill, and the
-   Explorer's Notes card -- so both halves change together on one attribute.
-   ========================================================================= */
-.neq-map-tab,
-.neq-map-modal {
-  --map-bg: #e7d6ac;
-  --notes-bg: #e7d6ac;
-  --notes-ink: #3b2b17;
-  --notes-rule: rgba(59, 43, 23, 0.35);
-  --notes-accent: #8e1f10;
-  --stage-shadow: rgba(0, 0, 0, 0.35);
-  --here: #8e1f10;
-}
-
-.neq-map-tab[data-map-theme='night'],
-.neq-map-modal[data-map-theme='night'] {
-  --map-bg: #0f1922;
-  --notes-bg: #0d141b;
-  --notes-ink: #e6dfc9;
-  --notes-rule: rgba(217, 162, 60, 0.18);
-  --notes-accent: #d9a23c;
-  --stage-shadow: rgba(0, 0, 0, 0.6);
-  --here: #50c878;
-}
-
-.neq-map-tab {
-  display: flex;
-  min-height: 0;
-  height: 100%;
-  flex-direction: column;
-  background: #1a1a1a;
-}
-
-.neq-map-toolbar {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  border-bottom: 1px solid #383838;
-  background: #232323;
-  padding: 4px 6px;
-}
-
-.neq-map-zoom {
-  margin-right: 2px;
-  color: #888;
-  font-variant-numeric: tabular-nums;
-  font-size: 10px;
-}
-
-.neq-map-btn {
-  border: 1px solid #555;
-  border-radius: 4px;
-  background: #333;
-  padding: 3px 7px;
-  color: #cfcfcf;
-  font: inherit;
-  font-size: 10.5px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.neq-map-btn:hover {
-  background: #3d3d3d;
-  color: #fff;
-}
-/* The day/night toggle reports the CURRENT theme, so its pressed state is
-   "night is on" rather than a transient press. */
-.neq-map-btn[aria-pressed='true'] {
-  border-color: #50c878;
-  color: #7fe3a3;
-}
-
-/* Pushed hard left (margin-right:auto) so it never crowds the buttons. */
-.neq-map-warn {
-  margin-right: auto;
-  color: #e0a030;
-  cursor: help;
-}
-
-/* Legend for the pulsing marker on the stage: the marker alone doesn't say
-   what it means, and the map SVG has no room for an inline label. */
-.neq-map-here-pill {
-  position: absolute;
-  bottom: 10px;
-  left: 10px;
-  display: inline-flex;
-  height: 24px;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--here);
-  border-radius: 999px;
-  background: var(--map-bg);
-  padding: 0 9px;
-  color: var(--here);
-  font: 600 9px/1 ui-sans-serif, system-ui, sans-serif;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  pointer-events: none;
-}
-.neq-map-here-pill i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--here);
-}
-
-/* Wraps the mapper-managed stage and the empty-state placeholder as
-   siblings (fix round 1, F5): `.neq-map-stage` is exclusively owned by
-   createMap()'s `container.innerHTML = ...`/`destroy()` -- React must never
-   render children into it, or the two DOM owners fight. The placeholder is
-   an absolutely-positioned overlay instead.
-
-   Letterboxed to the map's 4:3 aspect and does NOT grow to fill the rail --
-   the remaining vertical space belongs to the Explorer's Notes card
-   rendered below it. Ported from demo/neq-notes.html's .map-stage rule. */
-.neq-map-stage-wrap {
-  position: relative;
-  display: flex;
-  flex-shrink: 0;
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  overflow: hidden;
-}
-
-/* No mapData yet -- no notes card is rendered to claim the remaining rail
-   height, so fall back to filling it here instead of stranding the
-   placeholder above a dead void. */
-.neq-map-stage-wrap--empty {
-  flex: 1;
-  min-height: 0;
-  aspect-ratio: auto;
-}
-
-.neq-map-stage {
-  position: relative;
-  display: flex;
-  width: 100%;
-  align-items: flex-start;
-  justify-content: center;
-  overflow: hidden;
-  background: var(--map-bg);
-  box-shadow: inset 0 0 40px var(--stage-shadow);
-  touch-action: none;
-}
-
-/* Letterbox dead space belongs below the map, not split top/bottom:
-   height:auto (not 100%) sizes the SVG box to its own aspect ratio, and the
-   stage's align-items:flex-start pins that box to the top. Ported from
-   demo/neq-rail.html's .map-stage svg rule. */
-.neq-map-stage svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-height: 100%;
-}
-
-.neq-map-placeholder {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  color: #a89568;
-  font-family: 'IM Fell English', Georgia, serif;
-  font-size: 16px;
-  font-style: italic;
-  text-align: center;
-}
-
 /* Current-room pulse marker, ported from demo/neq-rail.html. */
 .neq-map-here-marker .neq-map-here-dot {
   fill: var(--here);
@@ -211,287 +37,788 @@
   }
 }
 
-/* =========================================================================
-   Explorer's Notes panel -- ported from demo/neq-notes.html/.js, the
-   approved mockup. Fills the rail height remaining below the letterboxed
-   map stage.
-   ========================================================================= */
-.neq-notes-wrap {
+/* The same world is visible in the desktop rail, full map and phone shell. */
+.neq-map-tab,
+.neq-map-modal {
+  --map-bg: #e7d6ac;
+  --here: #8e1f10;
+  --land: #041721;
+  --gold: #ffcf75;
+  --vellum: #fff0d8;
+  --sub: #c4beb1;
+  --water: #70e5dd;
+  --rule: #997d4b80;
+  --label: MQText, system-ui, sans-serif;
+  --story: MQSerif, Georgia, serif;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--vellum);
+  background: var(--land);
   display: flex;
+  flex-direction: column;
+  font: 16px/1.32 var(--label);
+}
+.neq-map-tab[data-map-theme='night'],
+.neq-map-modal[data-map-theme='night'] {
+  --map-bg: #101c25;
+  --here: #46e9de;
+}
+.atlas-surface {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: 10px;
-  background: #1a1a1a;
+  min-width: 0;
+  container-type: inline-size;
+  background: var(--land);
 }
-
+.atlas-tools,
+.atlas-controls {
+  display: flex;
+  align-items: center;
+  color: var(--gold);
+  background: var(--land);
+}
+.atlas-tools {
+  height: 45px;
+  flex: none;
+  padding: 0 6px;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--rule);
+}
+body .atlas-surface .atlas-tools button,
+.atlas-controls button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 39px;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  padding: 0 5px;
+  font: 600 15px/1 var(--label);
+  color: var(--gold);
+  cursor: pointer;
+}
+body .atlas-surface .atlas-tools button:hover,
+.atlas-controls button:hover {
+  color: white;
+  background: #cca15326;
+}
+.atlas-tools button[disabled],
+.atlas-controls button[disabled] {
+  opacity: 0.44;
+}
+.atlas-sr {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.atlas-zoom {
+  font-size: 14px;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--sub);
+  text-align: center;
+  flex: 1;
+}
+.atlas-warning {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 14px;
+  color: #ffd29e;
+  padding: 4px 8px;
+  text-align: center;
+  border-bottom: 1px solid var(--rule);
+}
+.atlas-window {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.atlas-window:active {
+  cursor: grabbing;
+}
+.neq-map-stage,
+.atlas-paint,
+.atlas-mist,
+.atlas-trails,
+.neq-map-placeholder {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.neq-map-stage {
+  display: flex;
+  background: var(--map-bg);
+}
+.neq-map-stage > svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.neq-map-placeholder {
+  background: var(--land);
+  display: grid;
+  place-items: center;
+  color: var(--sub);
+  font: italic 18px var(--story);
+}
+.neq-map-here-pill {
+  position: absolute;
+  bottom: 9px;
+  left: 10px;
+  padding: 5px 12px;
+  font-size: 14px;
+  color: var(--vellum);
+  background: #041721ec;
+  border-radius: 20px;
+}
+.neq-map-here-pill i,
+.neq-notes-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--water);
+  margin-right: 6px;
+}
+.atlas-paint {
+  background: #102c32;
+  container-type: size;
+}
+.atlas-ground {
+  position: absolute;
+  background: url('../../assets/atlas/wood.webp') center/cover;
+  pointer-events: none;
+  filter: brightness(0.77) saturate(0.98);
+}
+[data-terrain='marsh'] .atlas-ground {
+  background-image: url('../../assets/atlas/marsh.webp');
+}
+[data-terrain='dungeon'] .atlas-ground {
+  background-image: url('../../assets/atlas/dungeon.webp');
+}
+[data-terrain='ruins'] .atlas-ground {
+  background-image: url('../../assets/atlas/ruins.webp');
+}
+[data-terrain='town'] .atlas-ground {
+  background-image: url('../../assets/atlas/town.webp');
+  filter: brightness(0.67);
+}
+[data-map-theme='night'] .atlas-ground {
+  filter: brightness(0.51) saturate(0.85) hue-rotate(11deg);
+}
+.atlas-mist {
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at center, #00121a10 34%, #03151e59 74%, #041927b8 105%),
+    linear-gradient(#05121a60, transparent 21%, transparent 80%, #02142071);
+}
+.atlas-compass {
+  position: absolute;
+  top: 12px;
+  left: 13px;
+  pointer-events: none;
+  color: #f7c474;
+  font-family: var(--story);
+  filter: drop-shadow(0 1px 2px #000);
+}
+.atlas-trails {
+  pointer-events: none;
+  overflow: visible;
+}
+.atlas-trails path {
+  fill: none;
+  stroke-linecap: round;
+}
+.atlas-under {
+  stroke: #1b110eab;
+  stroke-width: 6px;
+}
+.atlas-track {
+  stroke: #ffcd65;
+  stroke-width: 3px;
+  stroke-dasharray: 6 7;
+}
+.atlas-landmark {
+  display: inline-block;
+  flex: none;
+  width: 100%;
+  height: 100%;
+  background: url('../../assets/atlas/sites.webp') no-repeat;
+  background-size: 400% 400%;
+  pointer-events: none;
+  filter: drop-shadow(0 3px 4px #020c11ab);
+}
+body .atlas-paint .atlas-pin {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font: 600 clamp(14px, 3.6cqw, 19px)/1.21 var(--story);
+  letter-spacing: 0;
+  color: var(--vellum);
+  touch-action: none;
+}
+.atlas-pin:before {
+  content: '';
+  position: absolute;
+  inset: -21%;
+  background: radial-gradient(#f9bc5544, transparent 68%);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.atlas-pin[aria-current],
+.atlas-pin[data-focused='true'],
+.atlas-pin:hover,
+.atlas-pin:focus-visible {
+  z-index: 2;
+}
+.atlas-pin[data-focused='true'] .atlas-landmark,
+.atlas-pin:hover .atlas-landmark,
+.atlas-pin:focus-visible .atlas-landmark {
+  filter: drop-shadow(0 1px 6px #ffcb60);
+}
+.atlas-pin .atlas-caption {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  text-shadow:
+    0 0 3px #000,
+    0 1px 5px #000,
+    0 0 9px black,
+    0 0 16px #050f14;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.atlas-caption > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding: 2px 1px;
+  max-width: 100%;
+}
+.atlas-caption:before {
+  content: '';
+  position: absolute;
+  inset: -8px -12px;
+  background: radial-gradient(ellipse, #031017eb 0%, #0614219c 44%, transparent 75%);
+  z-index: -1;
+}
+.atlas-pin[aria-current] .atlas-caption {
+  border: 1px solid var(--water);
+  background: linear-gradient(130deg, #061e28f5, #021820f7);
+  border-radius: 5px;
+  padding: 2px 4px 5px;
+  box-shadow: 0 3px 16px #010d15a6;
+}
+.atlas-caption em {
+  color: var(--water);
+  font: italic 400 0.9em var(--story);
+}
+.atlas-beacon {
+  position: absolute;
+  box-sizing: border-box;
+  width: 23px;
+  height: 23px;
+  background: #43f0ec;
+  border: 4px solid #08272f;
+  box-shadow:
+    0 0 0 2px #59f0ec,
+    0 0 12px 5px #0cbec699;
+  border-radius: 50%;
+}
+.atlas-beacon:before {
+  content: '';
+  position: absolute;
+  inset: -10px;
+  border: 1px solid #6bfff1;
+  border-radius: 50%;
+  animation: atlas-wave 2.4s infinite ease-out;
+}
+@keyframes atlas-wave {
+  from {
+    opacity: 0.9;
+    transform: scale(0.65);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atlas-beacon:before {
+    animation: none;
+  }
+}
+.atlas-controls {
+  position: absolute;
+  right: 10px;
+  bottom: 12px;
+  flex-direction: column;
+  z-index: 3;
+  background: none;
+  gap: 6px;
+}
+.atlas-controls button {
+  width: 41px;
+  height: 41px;
+  border-radius: 11px;
+  border: 1px solid #e5bd78c7;
+  background: #041721f5;
+  box-shadow: 0 2px 5px #0005;
+}
+.atlas-controls button:hover {
+  background: #17333a;
+}
+.atlas-controls button:disabled {
+  background: #091720;
+  opacity: 0.8;
+  color: #93866a;
+}
+.neq-notes-wrap {
+  flex: 0 0 37%;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--land);
+  container-type: inline-size;
+  border-top: 1px solid var(--rule);
+}
+.neq-notes-wrap[data-folded='true'] {
+  flex: 0 0 auto;
+}
 .neq-notes-card {
   display: flex;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   flex-direction: column;
   overflow: hidden;
-  border: 3px solid var(--notes-ink);
-  border-radius: 2px;
-  background: var(--notes-bg);
-  background-image:
-    radial-gradient(ellipse at top left, rgba(255, 255, 255, 0.1), transparent 55%),
-    radial-gradient(ellipse at bottom right, rgba(0, 0, 0, 0.08), transparent 55%);
-  box-shadow:
-    inset 0 0 0 6px var(--notes-bg),
-    inset 0 0 0 7px var(--notes-ink);
-  color: var(--notes-ink);
-  font-family: 'IM Fell English', Georgia, serif;
 }
-
 .neq-notes-header {
-  display: flex;
   flex: none;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  border-bottom: 1.5px solid var(--notes-rule);
-  padding: 12px 16px 7px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  min-height: 50px;
+  padding: 7px 4%;
+  background: none;
+  border: none;
+  color: var(--vellum);
+  cursor: pointer;
 }
-
 .neq-notes-title {
-  font-variant: small-caps;
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  color: var(--notes-ink);
-  white-space: nowrap;
+  font: 400 clamp(16px, 5cqw, 22px)/1.2 var(--story);
 }
-
 .neq-notes-progress {
-  color: var(--notes-accent);
-  font-size: 12px;
-  font-style: italic;
+  font: italic 14px/1.1 var(--label);
+  color: var(--gold);
+  margin-left: auto;
+  max-width: 43%;
   text-align: right;
-  white-space: nowrap;
 }
-
-/* Positioning context so a row's offsetTop is measured against this scroll
-   container, not some higher positioned ancestor -- see the auto-scroll
-   effect in ExplorerNotes.tsx for why scrollIntoView isn't used here
-   instead. */
+.atlas-fold {
+  border-bottom: 1.5px solid var(--gold);
+  border-right: 1.5px solid var(--gold);
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  margin-right: 4px;
+}
+[data-folded='true'] .atlas-fold {
+  transform: rotate(225deg);
+}
 .neq-notes-scroll {
-  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 16px 20px;
+  scrollbar-width: thin;
+  position: relative;
+  overscroll-behavior: contain;
+  padding: 0 4% 15px;
 }
-.neq-notes-scroll::-webkit-scrollbar {
-  width: 9px;
-}
-.neq-notes-scroll::-webkit-scrollbar-thumb {
-  border-radius: 5px;
-  background: var(--notes-rule);
-}
-.neq-notes-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.neq-notes-list {
-  display: flex;
-  flex-direction: column;
-}
-
 .neq-notes-row {
   display: flex;
+  align-items: center;
   width: 100%;
-  align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  border: none;
-  border-bottom: 1px dotted var(--notes-rule);
   background: none;
-  padding: 5px 4px;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-.neq-notes-row:last-child {
-  border-bottom: none;
-}
-.neq-notes-row:hover,
-.neq-notes-row:focus-visible {
-  background: color-mix(in srgb, var(--notes-ink) 8%, transparent);
-  outline: none;
-}
-.neq-notes-row:hover .neq-notes-row-name,
-.neq-notes-row:focus-visible .neq-notes-row-name {
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--notes-ink) 45%, transparent);
-}
-.neq-notes-row.is-focused {
-  background: color-mix(in srgb, var(--notes-accent) 9%, transparent);
-}
-
-.neq-notes-row-main {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 7px;
-}
-
-.neq-notes-row-name {
-  overflow: hidden;
-  font-size: 15px;
-  line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.neq-notes-row-type {
-  flex-shrink: 0;
-  color: var(--notes-accent);
-  font-size: 11px;
-  font-style: italic;
-  letter-spacing: 0.2px;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.neq-notes-row.is-current .neq-notes-row-name,
-.neq-notes-row.is-current .neq-notes-row-type {
-  font-weight: 700;
-}
-
-/* Small static pulse dot inline in the notes list -- CSS-only, independent
-   of the SVG marker on the map itself. */
-.neq-notes-dot {
-  position: relative;
-  flex-shrink: 0;
-  width: 9px;
-  height: 9px;
-}
-.neq-notes-dot::before,
-.neq-notes-dot::after {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  content: '';
-}
-.neq-notes-dot::before {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--notes-ink) 40%, transparent);
-  background: var(--notes-accent);
-}
-.neq-notes-dot::after {
-  border: 1.6px solid var(--notes-accent);
-  animation: neq-notes-dot-pulse 1.8s ease-out infinite;
-}
-@keyframes neq-notes-dot-pulse {
-  0% {
-    transform: scale(1);
-    opacity: 0.9;
-  }
-  75% {
-    transform: scale(3.2);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(3.2);
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .neq-notes-dot::after {
-    transform: scale(1.8);
-    opacity: 0.45;
-    animation: none;
-  }
-}
-
-.neq-notes-undiscovered {
-  margin-top: 8px;
-  color: color-mix(in srgb, var(--notes-ink) 62%, transparent);
-  font-size: 12.5px;
-  font-style: italic;
-}
-
-.neq-notes-excerpt-rule {
-  margin: 12px 0 8px;
   border: none;
-  border-top: 1px solid var(--notes-rule);
+  border-top: 1px solid #ae96636e;
+  text-align: left;
+  min-height: 52px;
+  cursor: pointer;
+  padding: 6px 4px;
+  color: var(--vellum);
+  line-height: 1.22;
 }
-
-.neq-notes-excerpt {
-  display: -webkit-box;
-  overflow: hidden;
-  color: color-mix(in srgb, var(--notes-ink) 80%, transparent);
-  font-size: 12.5px;
-  font-style: italic;
-  line-height: 1.5;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+.neq-notes-row .atlas-landmark {
+  width: 36px;
+  height: 36px;
 }
-
-/* Night ink drops the parchment conceits -- the embossed double border and
-   paper gradients read as damage rather than texture on a dark card. */
-.neq-map-tab[data-map-theme='night'] .neq-notes-card,
-.neq-map-modal[data-map-theme='night'] .neq-notes-card {
-  border-width: 1px;
-  border-radius: 0;
-  background-image: none;
-  box-shadow: none;
+.neq-notes-row:after {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-right: 1.5px solid var(--gold);
+  border-top: 1.5px solid var(--gold);
+  transform: rotate(45deg);
+  margin-right: 3px;
 }
-
-/* =========================================================================
-   Full-screen map (MapModal): the same stage and notes card, laid out side
-   by side inside the dialog body instead of stacked in the rail. The stage
-   drops the rail's 4:3 letterbox and grows to fill the dialog height, so the
-   SVG is sized by height here rather than width.
-   ========================================================================= */
-.neq-map-modal {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 12px;
-  /* Fits inside DialogShell's max-h-[85vh] card once its header and the
-     body's p-4 padding are accounted for -- otherwise the body scrolls and
-     the map's bottom edge (with it the "you are here" pill and the scale
-     bar) is clipped. 8rem, not the old 96px: 96px under-counted the header
-     plus both padding edges, so the card's last ~2rem fell outside the
-     viewport at 1280x800. */
-  height: min(820px, calc(85vh - 8rem));
-}
-
-.neq-map-modal-main {
-  display: flex;
+.neq-notes-row-main {
   min-width: 0;
-  /* min-height:0 lets the flex child actually shrink to the grid row's
-     height instead of being floored by the stage's content size; overflow
-     hidden keeps a stray overflow from scrolling the dialog body. */
-  min-height: 0;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.neq-map-modal .neq-map-stage-wrap {
   flex: 1;
-  min-height: 0;
-  aspect-ratio: auto;
+  font: 400 16px/1.35 var(--story);
+  overflow-wrap: anywhere;
 }
-
-.neq-map-modal .neq-map-stage svg {
-  height: 100%;
-  max-height: 100%;
+.neq-notes-row-type {
+  max-width: 32%;
+  color: #d6c9b2;
+  font: italic 15px/1.2 var(--label);
+  overflow-wrap: anywhere;
 }
-
-/* The dialog body already supplies the padding the rail's wrapper adds. */
-.neq-notes-wrap--modal {
+.neq-notes-row-type:first-letter {
+  text-transform: uppercase;
+}
+.neq-notes-row.is-current {
+  background: linear-gradient(to right, #0b575b77, transparent);
+  border-top-color: #4db9b2;
+}
+.neq-notes-row.is-current .neq-notes-row-type {
+  color: var(--water);
+}
+.neq-notes-row.is-focused,
+.neq-notes-row:hover {
+  background-color: #dcac4a18;
+  box-shadow: inset 2px 0 var(--gold);
+}
+.neq-notes-undiscovered,
+.atlas-empty,
+.atlas-area {
+  font: 15px/1.42 var(--label);
+  color: var(--sub);
+  padding: 10px 4px;
+  border-top: 1px solid var(--rule);
+}
+.atlas-area summary {
+  cursor: pointer;
+  color: var(--gold);
+}
+.neq-notes-excerpt {
+  padding-top: 8px;
+}
+.atlas-search {
+  margin: 0 4% 8px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  min-height: 36px;
+  background: #081f26;
+  padding: 4px 10px;
+  color: var(--vellum);
+}
+.neq-map-modal {
+  flex-direction: row;
+  height: min(820px, calc(85dvh - 8rem));
+}
+.neq-map-modal .neq-notes-wrap {
+  flex-basis: clamp(280px, 29%, 395px);
+  border-left: 1px solid var(--rule);
+}
+.neq-map-modal .neq-notes-wrap[data-folded='true'] {
+  flex-basis: 260px;
+}
+body .atlas-dialog.ember-dialog-card {
+  background: #041721;
+  border: 1px solid #887247;
+  color: #fff0d8;
+  border-radius: 12px;
+}
+body .atlas-dialog.ember-dialog-card .ember-dialog-heading {
+  background: #041721;
+  color: #fff0d8;
+  border-color: #887247;
+}
+body .atlas-dialog.ember-dialog-card .ember-dialog-heading h3 {
+  color: #fff0d8;
+  font:
+    400 22px MQSerif,
+    Georgia,
+    serif;
+}
+body .atlas-dialog.ember-dialog-card > div:last-child {
   padding: 0;
 }
-.neq-notes-wrap--modal .neq-notes-row {
-  padding: 8px 4px;
+body[data-phone] [data-page='map'] .mq-tabs {
+  display: none;
+}
+body[data-phone] [data-page='map'] .mq-banner {
+  background: var(--sea);
+}
+body[data-phone] .atlas-tools {
+  height: 44px;
+}
+body[data-phone] .atlas-tools button {
+  min-width: 44px;
+}
+body[data-phone] .atlas-controls button {
+  width: 44px;
+  height: 44px;
+}
+body[data-phone] .neq-map-tab .neq-notes-wrap {
+  border-top-color: #88b4bd;
+  border-radius: 21px 21px 0 0;
+  position: relative;
+  margin-top: -9px;
+  padding-top: 6px;
+}
+body[data-phone] .neq-map-tab .neq-notes-wrap:before {
+  content: '';
+  position: absolute;
+  left: 45%;
+  top: 6px;
+  width: 10%;
+  height: 3px;
+  background: #827668;
+  border-radius: 6px;
+}
+@container (max-width:315px) {
+  .atlas-zoom {
+    font-size: 12px;
+  }
+  body .atlas-surface .atlas-tools button {
+    min-width: 31px;
+    padding: 0 3px;
+    font-size: 13px;
+  }
+  .neq-notes-row-main {
+    font-size: 14px;
+  }
+}
+@container (max-height:325px) {
+  .atlas-compass {
+    width: 32px;
+    top: 2px;
+    left: 8px;
+  }
+  .atlas-pin .atlas-caption {
+    font-size: 13px;
+  }
+  .atlas-controls {
+    gap: 3px;
+    right: 6px;
+    bottom: 6px;
+  }
+}
+@media (max-width: 850px) and (orientation: portrait) {
+  .neq-map-modal {
+    flex-direction: column;
+    height: calc(88dvh - 65px);
+  }
+  .neq-map-modal .neq-notes-wrap {
+    flex-basis: 34%;
+  }
+  .neq-map-modal .neq-notes-wrap[data-folded='true'] {
+    flex-basis: auto;
+  }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  body[data-phone] .neq-map-tab,
+  .neq-map-modal {
+    flex-direction: row;
+  }
+  body[data-phone] .neq-map-tab .neq-notes-wrap,
+  .neq-map-modal .neq-notes-wrap {
+    flex-basis: 37%;
+    margin: 0;
+    border-radius: 0;
+    border: 0;
+    border-left: 1px solid var(--rule);
+    padding: 0;
+  }
+  body[data-phone] .neq-map-tab .neq-notes-wrap:before {
+    display: none;
+  }
+  .neq-notes-row {
+    gap: 5px;
+    min-height: 45px;
+  }
+  .neq-notes-row .atlas-landmark {
+    width: 27px;
+    height: 27px;
+  }
+  .neq-notes-row-type {
+    font-size: 13px;
+  }
+  .neq-map-modal {
+    height: calc(90dvh - 65px);
+  }
 }
 
-/* Too narrow for a side-by-side split: stack the notes under the map. */
-@media (max-width: 900px) {
-  .neq-map-modal {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) 220px;
+.atlas-paint[data-across='true'] ~ .atlas-controls {
+  top: 8px;
+  right: 8px;
+  bottom: auto;
+  flex-direction: row;
+  gap: 3px;
+}
+.atlas-paint[data-across='true'] .atlas-compass {
+  height: 45px;
+  top: 7px;
+  left: 7px;
+}
+.atlas-paint[data-across='true'] .atlas-beacon {
+  width: 20px;
+  height: 20px;
+}
+.atlas-pin .atlas-caption {
+  z-index: 1;
+}
+.atlas-linked {
+  display: block;
+  font: 14px/1.3 var(--label);
+  margin-top: 4px;
+  color: var(--sub);
+}
+@container (max-height:330px) {
+  .atlas-pin .atlas-caption {
+    font-size: 13px;
   }
+}
+@container (max-width:340px) {
+  .atlas-pin .atlas-caption {
+    font-size: 13px;
+  }
+}
+body[data-ember-desktop='true'] :is(.neq-map-tab, .neq-map-modal) {
+  --land: #171913;
+  --gold: var(--ember-brass);
+  --vellum: var(--ember-text);
+  --rule: var(--ember-rule);
+  --sub: var(--ember-muted);
+}
+body[data-ember-desktop='true'] .atlas-dialog.ember-dialog-card,
+body[data-ember-desktop='true'] .atlas-dialog.ember-dialog-card .ember-dialog-heading {
+  background: #171913;
+}
+body[data-ember-desktop='true'] .atlas-dialog.ember-dialog-card .ember-dialog-heading {
+  padding: 12px 22px;
+}
+body[data-ember-desktop='true'] .atlas-dialog.ember-dialog-card .ember-dialog-heading h3 {
+  font-size: 22px;
+}
+body[data-ember-desktop='true'] .atlas-surface .atlas-tools .neq-map-btn {
+  border: 0;
+  background: none;
+  color: var(--ember-brass);
+  padding: 0 5px;
+}
+body[data-ember-desktop='true'] .atlas-surface .atlas-tools button:hover {
+  background: #d2a65522;
+}
+body[data-ember-desktop='true'] .atlas-dialog .neq-notes-wrap {
+  background: linear-gradient(#24221c, var(--land));
+}
+
+#mq-map-actions {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+#mq-map-actions .atlas-controls {
+  display: none;
+}
+#mq-map-actions button {
+  min-width: 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+#mq-map-actions svg {
+  width: 22px;
+  height: 22px;
+}
+#mq-map-actions [aria-expanded='true'] {
+  background: #ffffff12;
+  border-radius: 8px;
+}
+body[data-phone] .atlas-controls {
+  gap: 6px;
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  #mq-map-actions .atlas-controls {
+    display: contents;
+  }
+  #mq-map-actions .atlas-controls button {
+    border: 0;
+    box-shadow: none;
+    background: none;
+  }
+  body[data-phone] .neq-map-tab .atlas-window .atlas-controls {
+    display: none;
+  }
+  body[data-phone] .neq-map-tab .neq-notes-wrap[data-folded='true'] {
+    flex: 0 0 45px;
+  }
+  body[data-phone] .neq-map-tab [data-folded='true'] .neq-notes-header {
+    writing-mode: vertical-rl;
+    padding: 16px 8px;
+  }
+  body[data-phone] .neq-map-tab [data-folded='true'] .neq-notes-progress {
+    display: none;
+  }
+}
+@media (min-width: 851px) {
+  .neq-map-modal .neq-notes-wrap[data-folded='true'] {
+    flex: 0 0 53px;
+  }
+  .neq-map-modal [data-folded='true'] .neq-notes-header {
+    writing-mode: vertical-rl;
+    padding: 16px;
+  }
+  .neq-map-modal [data-folded='true'] .neq-notes-progress {
+    display: none;
+  }
+}
+.neq-map-modal .neq-notes-excerpt {
+  font: 16px/1.55 var(--label);
+}
+.neq-map-modal .atlas-area {
+  padding-top: 16px;
+}
+.neq-map-modal .atlas-area summary {
+  font: 18px/1.5 var(--story);
+}
+.neq-map-modal .atlas-tools {
+  justify-content: start;
+  gap: 10px;
+}
+.neq-map-modal .atlas-zoom {
+  text-align: left;
+  padding-left: 20px;
 }

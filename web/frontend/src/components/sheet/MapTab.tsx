@@ -1,3 +1,5 @@
+import { frameDiscoveries } from './atlasGeometry'
+import { MapSurface } from './Atlas'
 /**
  * Map tab (plan Task 7): spoiler-safe fog-of-war map for the party's current
  * area, rendered by the vendored mapper library against the server's
@@ -26,17 +28,14 @@ import {
   setViewBox,
   structuralKey,
   wirePanZoom,
-  zoomPercent,
   type ViewBox,
 } from './useMapPanZoom'
-import './MapTab.css'
 
 export function MapTab() {
   const mapData = useWorld((s) => s.mapData)
   const mapDataError = useWorld((s) => s.mapDataError)
   const currentAreaId = useWorld((s) => s.location?.currentAreaId ?? null)
   const mapTheme = useSettings((s) => s.mapTheme)
-  const setMapTheme = useSettings((s) => s.setMapTheme)
 
   const stageRef = useRef<HTMLDivElement>(null)
   const handleRef = useRef<MapperHandle | null>(null)
@@ -47,7 +46,9 @@ export function MapTab() {
   // theme-only rebuild (animate nothing, the rooms are already revealed)
   // apart from a structural one (animate the newly revealed rooms).
   const prevThemeRef = useRef(mapTheme)
-  const [zoomPct, setZoomPct] = useState(zoomPercent(cache.viewBox))
+  const [drawing, setDrawing] = useState<SVGSVGElement | null>(null)
+  const [chart, setChart] = useState(cache.chart)
+  const [camera, setCamera] = useState(cache.viewBox)
   const [focusedRowId, setFocusedRowId] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
 
@@ -58,9 +59,7 @@ export function MapTab() {
   // guard it client-side too. Computed at render scope because the legend pill
   // is gated on exactly the same condition as the marker.
   const currentIsRevealed =
-    !!mapData &&
-    mapData.currentLocationId !== null &&
-    mapData.revealed.includes(mapData.currentLocationId)
+    !!mapData && mapData.currentLocationId !== null && mapData.revealed.includes(mapData.currentLocationId)
 
   // Toolbar warning glyph: a server-side map-data error takes precedence,
   // otherwise flag the "you have moved on but this map hasn't" case (the map
@@ -79,7 +78,7 @@ export function MapTab() {
     userTouchedRef.current = true
     cache.userTouched = true
     cache.viewBox = vb
-    setZoomPct(zoomPercent(vb))
+    setCamera(vb)
   }
 
   useEffect(() => {
@@ -96,7 +95,11 @@ export function MapTab() {
         handleRef.current.destroy()
         handleRef.current = null
       }
+      setDrawing(null)
+      setFocusedRowId(null)
+      setCamera(FULL_VB)
       keyRef.current = ''
+      cache.location = null
       cache.key = ''
       cache.revealed = []
       // N14: the modal renders off `expanded && mapData`, so leaving
@@ -162,7 +165,7 @@ export function MapTab() {
         // of silently reverting to full-map while the zoom indicator (seeded
         // from the same cache) claims otherwise.
         setViewBox(handleRef.current.svg, cache.viewBox)
-        setZoomPct(zoomPercent(cache.viewBox))
+        setCamera(cache.viewBox)
       }
     }
 
@@ -174,26 +177,44 @@ export function MapTab() {
     // detect it and hand the whole set to setRevealed (fog.js handles
     // hiding previously-shown rooms); otherwise animate just the additions.
     const currentRevealed = handle.revealed()
-    const shrunk = currentRevealed.some((id) => !mapData.revealed.includes(id))
+    const shrunk = [...currentRevealed, ...cache.revealed].some((id) => !mapData.revealed.includes(id))
     if (shrunk) {
       handle.setRevealed(mapData.revealed)
     } else {
       for (const id of diffReveals(currentRevealed, mapData.revealed)) handle.reveal(id)
     }
     cache.revealed = handle.revealed()
+    setDrawing(handle.svg)
+    if (shrunk) {
+      setFocusedRowId(null)
+      userTouchedRef.current = false
+      cache.userTouched = false
+    }
 
     applyCurrentMarker(handle.svg, currentIsRevealed ? mapData.currentLocationId : null)
 
+    const relocated = cache.location !== mapData.currentLocationId
+    cache.location = mapData.currentLocationId
+    if (relocated || cache.chart !== chart) setFocusedRowId(null)
+    if (cache.chart !== chart || relocated) {
+      cache.chart = chart
+      cache.userTouched = userTouchedRef.current = false
+    }
     if (!userTouchedRef.current) {
-      const fit = computeAutoFitViewBox(handle.svg, mapData.revealed)
+      const fit = frameDiscoveries(
+        mapData,
+        handle.svg,
+        computeAutoFitViewBox(handle.svg, mapData.revealed),
+        chart,
+      )
       cache.viewBox = fit
       setViewBox(handle.svg, fit)
-      setZoomPct(zoomPercent(fit))
+      setCamera(fit)
     }
 
     if (!panZoomCleanupRef.current) {
       panZoomCleanupRef.current = wirePanZoom(
-        el,
+        el.parentElement ?? el,
         () => handleRef.current?.svg ?? null,
         // N1(a) needs markTouched's cache.viewBox write: without it,
         // cache.viewBox only ever reflects the last auto-fit/reset/full-map
@@ -202,7 +223,7 @@ export function MapTab() {
         markTouched,
       )
     }
-  }, [mapData, mapTheme])
+  }, [mapData, mapTheme, chart, currentIsRevealed])
 
   // StrictMode-safe unmount: tears down pan/zoom listeners and the rendered
   // SVG so a remount never finds a dangling handle from a prior mount. Does
@@ -220,21 +241,23 @@ export function MapTab() {
   )
 
   function handleFit() {
+    setFocusedRowId(null)
     const svg = handleRef.current?.svg
     if (!svg || !mapData) return
     // F4: recompute fresh rather than trusting a cached fit, which only
     // reflects whatever was revealed the last time auto-fit ran -- stale if
     // the party explored more rooms while the user had manually panned/
     // zoomed (auto-fit is skipped while userTouchedRef is true).
-    const fit = computeAutoFitViewBox(svg, mapData.revealed)
+    const fit = frameDiscoveries(mapData, svg, computeAutoFitViewBox(svg, mapData.revealed), chart)
     cache.viewBox = fit
     userTouchedRef.current = false
     cache.userTouched = false
     setViewBox(svg, fit)
-    setZoomPct(zoomPercent(fit))
+    setCamera(fit)
   }
 
   function handleWhole() {
+    setFocusedRowId(null)
     const svg = handleRef.current?.svg
     if (!svg) return
     userTouchedRef.current = true
@@ -243,7 +266,7 @@ export function MapTab() {
     // same-area remount restores full-map, not the previous cached view.
     cache.viewBox = FULL_VB
     setViewBox(svg, FULL_VB)
-    setZoomPct(zoomPercent(FULL_VB))
+    setCamera(FULL_VB)
   }
 
   // Explorer's Notes row click: tight pan/zoom to that room (ported from
@@ -258,45 +281,45 @@ export function MapTab() {
 
   return (
     <div className="neq-map-tab" data-map-theme={mapTheme}>
-      <div className="neq-map-toolbar">
-        {warning && (
-          <span className="neq-map-warn" role="img" aria-label={warning} title={warning}>
-            ⚠
-          </span>
-        )}
-        <button
-          type="button"
-          className="neq-map-btn"
-          aria-pressed={mapTheme === 'night'}
-          title={mapTheme === 'night' ? 'Parchment' : 'Night ink'}
-          onClick={() => setMapTheme(mapTheme === 'night' ? 'day' : 'night')}
-        >
-          {mapTheme === 'night' ? '☾ night' : '☀ day'}
-        </button>
-        <span className="neq-map-zoom">{zoomPct}%</span>
-        <button type="button" className="neq-map-btn" disabled={!mapData} onClick={handleFit}>⊙ fit</button>
-        <button type="button" className="neq-map-btn" disabled={!mapData} onClick={handleWhole}>▭ whole</button>
-        <button type="button" className="neq-map-btn" disabled={!mapData} onClick={() => setExpanded(true)}>⤢ expand</button>
-      </div>
-      <div className={`neq-map-stage-wrap${mapData ? '' : ' neq-map-stage-wrap--empty'}`}>
-        <div ref={stageRef} className="neq-map-stage" />
-        {!mapData && <div className="neq-map-placeholder">The map is blank&hellip;</div>}
-        {/* Only honest when the marker it explains is actually on the map:
-            the marker is suppressed for an unrevealed current room (spoiler
-            guard), so the legend must be too. */}
-        {mapData && currentIsRevealed && (
-          <span className="neq-map-here-pill">
-            <i aria-hidden="true" />
-            You are here
-          </span>
-        )}
-      </div>
+      <MapSurface
+        data={mapData}
+        stage={stageRef}
+        svg={drawing}
+        view={camera}
+        onView={(vb) => {
+          if (handleRef.current) setViewBox(handleRef.current.svg, vb)
+          markTouched(vb)
+        }}
+        onFit={handleFit}
+        onWhole={handleWhole}
+        onToggle={() => setExpanded(true)}
+        onSelect={handleRowClick}
+        focused={focusedRowId}
+        warning={warning}
+        theme={mapTheme}
+        chart={chart}
+        onChart={setChart}
+      />
       {mapData && (
-        <ExplorerNotes mapData={mapData} focusedRowId={focusedRowId} onRowClick={handleRowClick} variant="rail" />
+        <ExplorerNotes
+          key={mapData.areaId}
+          mapData={mapData}
+          focusedRowId={focusedRowId}
+          onRowClick={handleRowClick}
+          variant="rail"
+        />
       )}
       {/* Independent second mapper instance (its own handle/pan-zoom/zoom%),
           portalled to document.body -- see MapModal. */}
-      {expanded && mapData && <MapModal mapData={mapData} theme={mapTheme} onClose={() => setExpanded(false)} />}
+      {expanded && mapData && (
+        <MapModal
+          mapData={mapData}
+          initialChart={chart}
+          warning={warning}
+          theme={mapTheme}
+          onClose={() => setExpanded(false)}
+        />
+      )}
     </div>
   )
 }
