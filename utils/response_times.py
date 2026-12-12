@@ -115,6 +115,11 @@ _enabled = False
 _loaded = False
 _record = {name: {} for name in _SECTIONS}
 _pending = {name: {} for name in _SECTIONS}
+# #1981 S3 L1: tries learned in memory only (a Local rate not proven sent to
+# the player's own endpoint, such as the in-process route's): never written,
+# and kept in memory across each write, which otherwise rebuilds the record
+# from the file.
+_memory_only = {name: {} for name in _SECTIONS}
 _written_turn = _NO_TURN
 _not_ours = None              # the stat of a newer version's file
 _writer = None                # the thread of the last turn's write
@@ -441,11 +446,13 @@ def _write(wait=False):
                         _merge_into(_pending[name], snapshot[name])
                         _merge_into(_pending[name], later)
                 else:
-                    # The file as written, plus what came in meanwhile.
+                    # The file as written, plus what came in meanwhile, plus
+                    # what is learned in memory only (L1).
                     for name in _SECTIONS:
                         merged = {}
                         _merge_into(merged, written[name])
                         _merge_into(merged, _pending[name])
+                        _merge_into(merged, _memory_only[name])
                         _record[name] = merged
     finally:
         _io_lock.release()
@@ -508,6 +515,7 @@ def _note(section, key, item, turn_key=None, persist=True):
         entry = _add(_record[section], key, item)
         learned = _learn(entry) if section == "remote" else None
         if not persist:
+            _add(_memory_only[section], key, item)
             return
         # A try proven sent to the real endpoint goes to the file at the next
         # write in play (Local learned before play waits for it).
