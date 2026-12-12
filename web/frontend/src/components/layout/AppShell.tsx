@@ -99,7 +99,7 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
     <div className="neq-main-panel flex min-h-0 flex-col">
       {!ember && <><div className="neq-game-panel-header flex shrink-0 items-center">
         {!mobile && awaitingInitiative && <span className="neq-panel-header-label">Game Output</span>}
-        <AdventureBox />
+        {!mobile && <AdventureBox />}
         <div className="neq-party-scroller min-w-0 flex-1">
           {/* Self-gating pair: PartyStrip out of combat, InitiativeTracker in. */}
           <PartyStrip />

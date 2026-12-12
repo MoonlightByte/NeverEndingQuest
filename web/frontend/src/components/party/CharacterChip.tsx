@@ -1,3 +1,4 @@
+import { CombatPortrait } from '../mobile/Combat'
 import { usePhone } from '../mobile/phoneContext'
 import { DialogShell } from '../dialogs/DialogShell'
 /**
@@ -75,6 +76,7 @@ export interface CharacterChipProps {
   down?: boolean | undefined
   onOpenMedia: (media: MediaSource) => void
   onOpenDetails?: (() => void) | undefined
+  turnScore?: number
   showVitals?: boolean
 }
 
@@ -91,6 +93,7 @@ export function CharacterChip({
   down,
   onOpenMedia,
   onOpenDetails,
+  turnScore,
   showVitals = false,
 }: CharacterChipProps) {
   const mobile = usePhone()?.active
@@ -202,15 +205,22 @@ export function CharacterChip({
     disabled={!clickMedia || mediaPending} ref={chipRef} onClick={handleClick}>
     {thumb ? <img src={thumb} alt=""/> : displayName[0]}
   </button>
+  const inOrder = mobile && variant.startsWith('init-')
+  const role = variant === 'init-enemy' ? 'Enemy' : variant === 'init-player' ? 'Player' : 'Ally'
+  const initiativeLabel = turnScore === undefined ? '' : 'Initiative ' + turnScore
   if (mobile && showVitals) return <>
     <button className="mq-member" ref={chipRef} onClick={() => setActions(true)}
-      aria-label={displayName + (isDown ? ', unconscious' : '')} aria-current={isActive ? 'step' : undefined}
+      aria-label={[displayName, inOrder && role, inOrder && initiativeLabel, isDown && 'unconscious'].filter(Boolean).join(', ')}
+      aria-current={isActive ? 'step' : undefined}
       data-down={isDown} data-chip={variant}>
-      <span className="mq-face">{thumb ? <img src={thumb} alt=""/> : displayName[0]}</span>
-      <span>{shortName}</span>
+      {inOrder ? <CombatPortrait name={shortName} thumb={thumb} stats={stats} score={turnScore} down={isDown}/> : <>
+        <span className="mq-face">{thumb ? <img src={thumb} alt=""/> : displayName[0]}</span>
+        <span>{shortName}</span>
+      </>}
     </button>
-    {actions && <DialogShell title={displayName} onClose={() => setActions(false)} className="mq-menu">
+    {actions && <DialogShell title={displayName} onClose={() => setActions(false)} className={inOrder ? 'mq-menu mq-turn-detail' : 'mq-menu'}>
       <div className="mq-list">
+        {inOrder && <div className="mq-turn-role">{role}{initiativeLabel && ' \u00b7 ' + initiativeLabel}</div>}
         {thumb && <img className="mq-portrait" src={thumb} alt=""/>}
         {isActive && <strong>Current turn</strong>}{downLabel}
         <PartyVitals stats={stats} down={isDown}/>

@@ -279,3 +279,107 @@ test('multi-die results clear the buttons when the phone turns sideways', async 
     expect(bottom).toBeLessThanOrEqual(top)
   }
 })
+
+test('combat follows the server order above Story and returns to the party without losing the draft', async ({
+  page,
+}) => {
+  let update: ((data: Record<string, unknown>) => void) | undefined
+  let roster: Record<string, unknown> = { active: false, combatants: [] }
+  await page.routeWebSocket('**/socket.io/**', (socket) => {
+    const server = socket.connectToServer()
+    server.onMessage((message) => {
+      if (typeof message === 'string' && message.startsWith('42')) {
+        const [event, payload] = JSON.parse(message.slice(2))
+        if (event === 'initiative_data_response')
+          message = '42' + JSON.stringify([event, { ...payload, ...roster }])
+      }
+      socket.send(message)
+    })
+    // A socket can open while Engine.IO is still receiving polling packets.
+    // Wait for the client to upgrade or connect directly before injecting turns.
+    socket.onMessage((message) => {
+      server.send(message)
+      if (message === '5' || message === '40') {
+        update = (data) => {
+          roster = data
+          socket.send('42' + JSON.stringify(['initiative_data_response', data]))
+        }
+      }
+    })
+  })
+  await page.reload()
+  await expect(draft(page)).toBeEnabled()
+  await expect.poll(() => !!update).toBe(true)
+  await draft(page).fill('I check on Kira.')
+  const party = [
+    { name: 'Smashing Jack', type: 'player', controller: 'human', initiative: 17, currentHp: 9, maxHp: 14 },
+    {
+      name: 'Scout Kira',
+      type: 'npc',
+      controller: 'actor_agent',
+      initiative: 18,
+      currentHp: 0,
+      maxHp: 12,
+      downed: true,
+    },
+    ...Array.from({ length: 6 }, (_, i) => ({
+      name: 'Wolf_' + (i + 1),
+      type: 'enemy',
+      monsterType: 'Wolf',
+      controller: 'actor_agent',
+      initiative: 15 - i,
+      currentHp: 6,
+      maxHp: 11,
+    })),
+  ]
+  const turn = (id: number) => ({
+    active: true,
+    round: 2,
+    combatants: party.map((actor, i) => ({ ...actor, combatantId: 'actor-' + i, isCurrent: id === i })),
+  })
+  await page.setViewportSize({ width: 320, height: 568 })
+  update!(turn(7))
+  const rail = page.getByLabel('Initiative order')
+  await expect(page.getByLabel('Combat, round 2')).toBeVisible()
+  await expect(rail.getByRole('button').first()).toHaveAccessibleName(/Smashing Jack/)
+  await expect(rail.getByRole('button').nth(1)).toHaveAccessibleName(/unconscious/)
+  await expect(page.getByText('6 enemies')).toBeVisible()
+  const active = rail.locator('[aria-current="step"]')
+  await expect(active).toHaveAccessibleName('Wolf 6, Enemy, Initiative 10')
+  await expect(active).toBeInViewport({ ratio: 0.98 })
+  await active.click()
+  const detail = page.getByRole('dialog', { name: 'Wolf 6' })
+  await expect(detail).toContainText('HP 6 / 11')
+  await expect(detail).toContainText('Current turn')
+  expect(
+    await detail.locator('.ember-dialog-card').evaluate((el) => el.clientHeight < innerHeight * 0.75),
+  ).toBe(true)
+  await button(page, 'Close').click()
+  update!(turn(0))
+  await expect(active).toHaveAccessibleName(/Smashing Jack/)
+  await expect(active).toBeInViewport({ ratio: 0.98 })
+  await expect(page.locator('.mq-turn-line')).toContainText('Your turn')
+  await page.setViewportSize({ width: 568, height: 320 })
+  await expect(draft(page)).toHaveValue('I check on Kira.')
+  expect(await page.locator('.mq-log-host').evaluate((e) => e.clientHeight)).toBeGreaterThan(70)
+  update!({
+    ...turn(2),
+    recovery: { required: true, message: 'Combat needs attention', actions: ['load', 'reset'] },
+  })
+  await expect(page.getByRole('alert').filter({ hasText: 'Combat needs attention' })).toBeVisible()
+  await expect(active).toHaveCount(0)
+  update!({
+    active: true,
+    round: 3,
+    combatants: [
+      { name: 'Smashing Jack', type: 'player' },
+      { name: 'Wraith', type: 'enemy' },
+    ],
+  })
+  await expect(active).toHaveAccessibleName('Smashing Jack, Player')
+  await expect(rail.locator('.mq-token b')).toHaveCount(0)
+  update!({ active: false, combatants: [] })
+  await expect(page.getByLabel('Party members')).toBeVisible()
+  await expect(rail).toHaveCount(0)
+  await expect(draft(page)).toHaveValue('I check on Kira.')
+})

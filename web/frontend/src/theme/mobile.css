@@ -415,17 +415,237 @@ body[data-phone] .mq-near {
 .mq-near b {
   font-weight: 400;
 }
-body[data-phone] .neq-combat-box {
-  width: 62px;
+/* Combat stays within Story. The game owns the order and the current turn. */
+.mq-battle {
+  --foe: #ff957a;
+  width: 100%;
+  min-width: 0;
+  background: linear-gradient(180deg, #261a18aa, transparent 78%);
+  border-bottom: 1px solid var(--rim);
+}
+.mq-turn-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 1px;
+  color: var(--faded);
+  font: 600 14px/1.3 var(--sans);
+  white-space: nowrap;
+}
+.mq-turn-line strong {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--metal);
+}
+.mq-turn-line [role='status'] {
+  color: var(--paper);
+  text-align: center;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mq-turn-line strong:after,
+.mq-turn-line > span:not([role]):last-child:before {
+  content: '';
+  display: inline-block;
+  height: 11px;
+  width: 1px;
+  margin: 0 3px;
+  background: var(--rim);
+}
+.mq-turn-line span:not([role]):last-child:before {
+  margin-right: 8px;
+}
+.mq-turn-line [data-enemy='true'] {
+  color: var(--foe);
+}
+body[data-phone] .mq-battle .neq-chip-scroller {
+  padding: 5px 4px 7px;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+.mq-battle .mq-member {
+  --actor: #baddbd;
+  position: relative;
+  flex: 1 0 clamp(63px, 19vw, 92px);
+  height: 66px;
+  min-width: 0;
+  gap: 3px;
+  color: var(--paper);
+  font-size: 13px;
+  letter-spacing: 0;
+}
+.mq-battle [data-chip='init-enemy'] {
+  --actor: var(--foe);
+}
+.mq-battle [data-chip='init-player'] {
+  --actor: var(--metal);
+}
+.mq-battle .mq-member[aria-current] {
+  background: linear-gradient(0deg, #dd992b21, transparent 74%);
+  box-shadow: none;
+}
+.mq-token {
+  position: relative;
+}
+.mq-token .mq-face {
+  border: 1.5px solid var(--actor);
+  width: 36px;
+  height: 36px;
+  color: var(--actor);
+  font: 600 17px var(--book);
+  background: radial-gradient(#46352a, #140f0d);
+}
+.mq-battle [aria-current] .mq-face {
+  border-color: #ffe2a2;
+  box-shadow:
+    0 0 0 2px #9f702b,
+    0 0 12px #ffb73a8a;
+}
+.mq-token b {
+  position: absolute;
+  right: -11px;
+  bottom: -1px;
+  border: 1px solid var(--actor);
+  background: #0b161d;
+  color: var(--paper);
+  border-radius: 12px;
+  min-width: 19px;
+  padding: 1px 3px;
+  font: 600 12px/1.1 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.mq-turn-name {
+  display: flex;
+  max-width: 100%;
+  white-space: pre;
+  line-height: 16px;
+}
+.mq-turn-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mq-battle [aria-current] .mq-turn-name {
+  color: var(--metal);
+}
+.mq-life {
+  width: min(80%, 54px);
+  height: 3px;
+  border-radius: 4px;
+  background: #43505a;
+  overflow: hidden;
+}
+.mq-life i {
+  display: block;
+  height: 100%;
+  background: var(--actor);
+}
+.mq-battle .mq-member[data-down='true'] {
+  opacity: 1;
+  filter: none;
+}
+.mq-battle [data-down='true'] .mq-face {
+  filter: grayscale(1);
+  opacity: 0.7;
+}
+.mq-battle .mq-member > .mq-downed {
+  color: var(--foe);
+  font-size: 11px;
+  line-height: 12px;
+  text-transform: uppercase;
+}
+body[data-phone] .ember-dialog-overlay:has(> .mq-turn-detail) {
+  background: #000b11a8 !important;
+  align-items: flex-end;
+}
+body[data-phone] .ember-dialog-card.mq-turn-detail {
   height: auto;
+  max-height: min(70dvh, 440px);
+  max-width: 480px !important;
+  border-top: 1px solid var(--rim);
+}
+body[data-phone] .mq-turn-detail .mq-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 3px 14px;
+}
+body[data-phone] .mq-turn-detail .mq-list > * {
+  grid-column: 2;
+  min-height: 0;
   padding: 2px 0;
-  background: none !important;
-  border: 0 !important;
-  box-shadow: none !important;
+  border: 0;
 }
-body[data-phone] .neq-combat-box .ember-combat-caption {
-  font-size: 10px !important;
+body[data-phone] .mq-turn-detail .mq-list > .mq-portrait {
+  grid-area: 1 / 1 / span 3;
+  width: 76px;
+  height: 76px;
+  object-fit: cover;
+  border: 1px solid var(--rim);
+  margin: 0;
 }
+body[data-phone] .mq-turn-detail .mq-list > button {
+  grid-column: 1 / -1;
+  min-height: 44px;
+  border-top: 1px solid var(--hair);
+  margin-top: 7px;
+}
+.mq-turn-role {
+  color: var(--metal);
+}
+.mq-turn-detail .ember-party-combat {
+  display: flex;
+  gap: 14px;
+}
+.mq-turn-detail .ember-vital-label {
+  color: var(--metal);
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  .mq-turn-line {
+    padding-block: 2px 0;
+    font-size: 13px;
+  }
+  body[data-phone] .mq-battle .neq-chip-scroller {
+    padding: 2px 4px 3px;
+  }
+  .mq-battle .mq-member {
+    height: 44px;
+    min-height: 44px;
+    flex-basis: 115px;
+    display: grid;
+    grid-template-columns: 38px minmax(0, 1fr);
+    grid-template-rows: 25px 12px;
+    gap: 0 8px;
+    padding-inline: 4px;
+    text-align: left;
+  }
+  .mq-turn-name {
+    align-self: end;
+  }
+  .mq-token .mq-face {
+    width: 32px;
+    height: 32px;
+  }
+  .mq-token b {
+    right: -3px;
+  }
+  .mq-token {
+    grid-row: 1/3;
+  }
+  .mq-life {
+    width: 100%;
+  }
+  body[data-phone] .ember-dialog-card.mq-turn-detail {
+    max-height: 85dvh;
+  }
+}
+
 body[data-phone] .neq-game-log {
   height: 100%;
   min-height: 0;
