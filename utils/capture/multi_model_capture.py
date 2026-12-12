@@ -380,8 +380,9 @@ def _resolve_effective_callsite_kwargs(task_id, provider, kwargs, attempt=0):
 # hidden resends off and the game makes them, counted, logged and stoppable.
 # Only the failures the library itself resends are eligible, in its order
 # (openai _base_client._should_retry). A Retry-After above the cap means no
-# resend at all; #1981 lowered the cap to 60 s and shares it with the live
-# child (live_provider_call.RETRY_AFTER_CAP).
+# resend at all; #1981 lowered the cap to 60 s, and #1981 S3 (e) to 5 s (the
+# owner, plan-fail-fast.md Q7). It is shared with the live child
+# (live_provider_call.RETRY_AFTER_CAP).
 _ROUTE_P_REISSUE_PROVIDERS = frozenset({"openai", "legacy", "lmstudio"})
 _ROUTE_P_POLL_SECONDS = 0.25
 

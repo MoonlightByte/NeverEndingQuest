@@ -46,12 +46,61 @@ def _provider_socket_options():
 PROVIDER_SOCKET_OPTIONS = tuple(_provider_socket_options())
 
 
+# #1981 S3 (e) H2: the live provider child's report of its request body going
+# out, piece by piece (set only in that child; None everywhere else). httpcore
+# traces the body's start and end only, so a slow upload that is still moving
+# and a stalled one would look the same to the parent's send bound.
+_UPLOAD_PROGRESS = None
+_UPLOAD_PIECE_BYTES = 16384
+
+
+def set_upload_progress(emit):
+    """Report each written piece of a request body to ``emit(bytes_so_far)``
+    (the live provider child only)."""
+    global _UPLOAD_PROGRESS
+    _UPLOAD_PROGRESS = emit
+
+
+def _upload_progress_hook(request):
+    """httpx request hook: send an in-memory body in pieces, reporting after
+    each piece is written. The bytes, their order and Content-Length are
+    unchanged; only the pieces the transport is handed are smaller."""
+    emit = _UPLOAD_PROGRESS
+    if emit is None:
+        return
+    import httpx
+
+    try:
+        body = request.content
+    except httpx.RequestNotRead:
+        return
+    if not body:
+        return
+
+    class _PiecewiseBody(httpx.SyncByteStream):
+        def __iter__(self):
+            written = 0
+            for start in range(0, len(body), _UPLOAD_PIECE_BYTES):
+                piece = body[start:start + _UPLOAD_PIECE_BYTES]
+                yield piece
+                # The transport asks for the next piece once this one is
+                # written to the connection.
+                written += len(piece)
+                try:
+                    emit(written)
+                except Exception:
+                    pass
+
+    request.stream = _PiecewiseBody()
+
+
 def _provider_http_client():
     """One httpx client shape for every OpenAI-compatible provider."""
     import httpx
 
     return httpx.Client(
         transport=httpx.HTTPTransport(socket_options=list(PROVIDER_SOCKET_OPTIONS)),
+        event_hooks={"request": [_upload_progress_hook]},
     )
 
 
