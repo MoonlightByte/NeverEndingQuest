@@ -440,6 +440,13 @@ def player_exits_notice():
     )
 
 
+def voices_skipped_line(provider):
+    """#1981 S2 (W4, the owner's words): companion voices were skipped this
+    turn because the provider was slow. The provider is named as the wait line
+    names it ("OpenAI", "your local model server", "the game's AI service")."""
+    return "Some companion voices were skipped this turn: %s was slow." % status_provider_name(provider)
+
+
 # #1224: the packages whose exceptions carry a provider's typed verdict. Only
 # their exceptions are read for a bare int `code`, a str `status` or a
 # transport class; the game's own exceptions never are.
