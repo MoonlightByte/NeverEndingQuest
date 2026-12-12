@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When the game looks up which memories a companion recalls for something the player says, the request now lists the memories before the player's line, so the start of the request stays the same from turn to turn (#2459).
 - The spell notes the Dungeon Master gets with a spellcaster's sheet are now written the same way on every turn, so the AI service can reuse more of the previous request (#2459).
 - In combat, when the AI names the player's unarmed strike (or another attack on the sheet) only by its name, it is now asked to point at the sheet's attack row and try again, so the strike is resolved from the sheet: an unarmed strike deals its flat damage and the target's resistance applies, instead of the AI's own damage die (#2386).
 - When the game's save files stay busy, a combat round no longer waits for them without end. A combat step that cannot save within 5 seconds pauses the turn with the usual line, so the action can be tried again; an enemy's or companion's turn that keeps meeting busy files asks for "go on" on the third try. A Load waits at most 5 seconds for a fight to let go of the files, and a Dungeon Master reply that cannot reach them within 5 seconds ends with the usual line that the action could not be completed (#1981).
