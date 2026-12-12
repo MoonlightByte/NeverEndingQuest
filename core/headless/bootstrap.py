@@ -39,6 +39,10 @@ _GAME_WRITTEN_STATIC = (
     "data/style_templates.json",
 )
 
+# #1981 S3 (d): the learned record of response times and its writes'
+# temporary files (data/response_times.json.<random>.tmp), this folder's own.
+_GAME_WRITTEN_PREFIXES = ("data/response_times.json",)
+
 _RUNTIME_DIRS = (
     # Mirrors the required_dirs list in main.main(), which headless (like
     # web mode) bypasses by calling main_game_loop() directly.
@@ -101,8 +105,9 @@ def ensure_runtime_dirs():
 
 
 def _game_written(rel_path):
-    return any(rel_path == path or rel_path.startswith(path + "/")
-               for path in _GAME_WRITTEN_STATIC)
+    return (any(rel_path == path or rel_path.startswith(path + "/")
+                for path in _GAME_WRITTEN_STATIC)
+            or rel_path.startswith(_GAME_WRITTEN_PREFIXES))
 
 
 def _same_bytes(path_a, path_b):
@@ -193,6 +198,10 @@ def prepare_game_dir(game_dir, repo_root, module=None):
             if name == "data":
                 def ignore_private_runtime(directory, names):
                     normalized = os.path.normpath(directory).replace("\\", "/")
+                    if normalized == os.path.normpath(src).replace("\\", "/"):
+                        # #1981 S3 (d): the repo's own learned record is not
+                        # this game's.
+                        return [value for value in names if value.startswith("response_times.json")]
                     if normalized.endswith("/data/companion_memories"):
                         return [
                             value

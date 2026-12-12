@@ -11,6 +11,7 @@ import math
 import os
 import pickle
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -111,10 +112,11 @@ _CONNECT_SECONDS = 5.0
 # whole call ever captured (T098, 31 s); a long answer that keeps streaming is
 # never cut. Gemini is not streamed (generate_content returns the whole
 # answer), so its deadline is TOTAL time. Local/Custom keeps 600 s until it
-# has answered once this session, then a per-request deadline from the
-# slowest observed rate, scaled to the request's prompt size (a slow machine
-# evaluates a long prompt for minutes before its first token). The rate is
-# kept in memory only: nothing is saved (no settings key).
+# has answered once, then a per-request deadline from its learned rate,
+# scaled to the request's prompt size (a slow machine evaluates a long prompt
+# for minutes before its first token). The rate is the 95th percentile of
+# the endpoint and model's answers (the slowest until there are 20), kept in
+# the learned record (utils/response_times.py, #1981 S3 (d)).
 _REMOTE_SILENCE_SECONDS = 90.0
 # A reasoning model asked to think at medium effort or above writes nothing on
 # the stream between its reasoning item's start and its first written token
@@ -135,8 +137,10 @@ _TRY_WALL_PROVIDERS = frozenset({"openai", "legacy"})
 # have (from the request's delivery to the first stream event, then between
 # events); a try cut by it is sent again at once with the next window, up to
 # five sends. Window 1 per call kind is the 95th percentile of the archived
-# OpenAI plays (an estimate until the install has its own record); each next
-# window is 1.5 times the one before, rounded up to the second. Remote
+# OpenAI plays (an estimate until the install has its own record: then the
+# 95th percentile of its own tries, 3 to 12 s, utils/response_times.py; an
+# optional call takes the smaller of that and its own estimate);
+# each next window is 1.5 times the one before, rounded up to the second. Remote
 # streamed providers only; setup, level-up, the creator check and one-shot
 # calls keep their own clocks.
 _LADDER_PROVIDERS = frozenset({"openai", "legacy"})
@@ -166,8 +170,6 @@ _LOCAL_RATE_FACTOR = 4.0
 # Retry-After the game waits before a reissue, on both routes. A longer one
 # means no reissue: the call gives up at once (rate_limited).
 RETRY_AFTER_CAP = 60.0
-_local_rates = {}
-_local_rates_lock = threading.Lock()
 
 
 def prompt_chars(messages):
@@ -189,28 +191,32 @@ def _prompt_kchars(chars):
     return max(1.0, float(chars) / 1000.0)
 
 
-def record_local_answer(base_url, first_chunk_seconds, chars):
+def record_local_answer(base_url, first_chunk_seconds, chars, model=None, turn_key=None, verified=False):
     """Learn a Local/Custom endpoint's rate from one answered call: seconds to
-    its first chunk per 1k prompt characters. The slowest sample is kept."""
+    its first chunk per 1k prompt characters (the learned record, #1981 S3).
+    It goes to the file only when ``verified`` (see _verified_endpoint)."""
     try:
         sample = float(first_chunk_seconds) / _prompt_kchars(chars)
     except (TypeError, ValueError):
         return
     if not (sample >= 0.0) or not base_url:
         return
-    with _local_rates_lock:
-        if sample > _local_rates.get(base_url, -1.0):
-            _local_rates[base_url] = sample
+    from utils import response_times
+
+    response_times.note_local_rate(base_url, model, sample, turn_key=turn_key, verified=verified)
 
 
-def class_deadline(provider, chars, base_url=None, reasoning_effort=None):
+def class_deadline(provider, chars, base_url=None, reasoning_effort=None, model=None):
     """Seconds for one generation of this connection class (#1981).
     ``reasoning_effort`` is the request's own ``reasoning_effort`` keyword."""
     if provider == "gemini":
         return _GEMINI_TOTAL_SECONDS
     if provider == "lmstudio":
-        with _local_rates_lock:
-            rate = _local_rates.get(base_url) if base_url else None
+        rate = None
+        if base_url:
+            from utils import response_times
+
+            rate = response_times.local_rate(base_url, model)
         if rate is None:
             return _LOCAL_MAX_SECONDS
         return min(
@@ -222,19 +228,54 @@ def class_deadline(provider, chars, base_url=None, reasoning_effort=None):
     return _REMOTE_SILENCE_SECONDS
 
 
-def ladder_windows(task_id, provider, reasoning_effort=None):
+def ladder_windows(task_id, provider, reasoning_effort=None, model=None, advisory=False):
     """#1981 S3: a call's silence windows in seconds, one per try, or None
     when the call is not on the ladder (its provider keeps its own clock).
-    ``reasoning_effort`` is the request's own ``reasoning_effort`` keyword."""
+    ``reasoning_effort`` is the request's own ``reasoning_effort`` keyword.
+    An optional (advisory) call's learned window 1 is never longer than its
+    estimate: the record may shorten an optional call, never lengthen it
+    (auditor review of (d), F2)."""
     if provider not in _LADDER_PROVIDERS:
         return None
     if str(reasoning_effort or "").lower() in _LONG_REASONING_EFFORTS:
         return (_LADDER_REASONING_WINDOW,)
-    first = _LADDER_FIRST_WINDOW.get(task_id, _LADDER_DEFAULT_FIRST_WINDOW)
+    from utils import response_times
+
+    estimate = _LADDER_FIRST_WINDOW.get(task_id, _LADDER_DEFAULT_FIRST_WINDOW)
+    first = response_times.first_window(task_id, provider, model, reasoning_effort)
+    if first is None:
+        first = estimate
+    elif advisory:
+        first = min(first, estimate)
     count = _LADDER_WINDOW_COUNT.get(task_id, _LADDER_SENDS)
     num, den = _LADDER_STEP
     # Exact: ceil(first * 1.5 ** k), with no float rounding.
     return tuple(-(-first * num ** k // den ** k) for k in range(count))
+
+
+def _verified_endpoint(provider, state, base_url=None):
+    """#1981 S3 (d), the auditor's ruling R2: whether this try went to the real
+    provider endpoint through the game's own live route, so the learned record
+    may learn from it. OpenAI: the try's TLS session was made for the pinned
+    OpenAI host (utils.openai_client.OPENAI_API_BASE_URL) and completed.
+    Local: it connected to the player's own endpoint (its TLS name, or its TCP
+    host when not TLS). A stub or shim transport writes none of these httpcore
+    trace lines, so it is never learned from."""
+    try:
+        from urllib.parse import urlsplit
+
+        peer = (state or {}).get("peer") or {}
+        if provider in _LADDER_PROVIDERS:
+            from utils.openai_client import OPENAI_API_BASE_URL
+
+            return ("secured" in ((state or {}).get("phases") or {})
+                    and peer.get("tls") == urlsplit(OPENAI_API_BASE_URL).hostname)
+        if provider == "lmstudio" and base_url:
+            host = urlsplit(str(base_url)).hostname
+            return bool(host) and (peer.get("tls") or peer.get("tcp")) == host
+    except Exception:
+        pass
+    return False
 
 
 def ladder_sends(task_id):
@@ -320,6 +361,13 @@ _RETRYABLE_STREAM_ERROR_CODES = frozenset({"server_error", "rate_limit_exceeded"
 # #1981 S3: the stream ended with no terminal event (core/ai/api_client
 # STREAM_ENDED_CODE); retried as a silence (retryable_transport).
 _STREAM_ENDED_CODE = "stream_ended"
+# #1981 S3 (d), the auditor's ruling R2: the host a try really connected to,
+# from the same trace lines: the TCP host, and the name its TLS session was
+# made and verified for. Only these prove a send went to the real endpoint.
+_HTTPCORE_PEERS = (
+    ("connect_tcp.started", "tcp", re.compile(r"\bhost='([^']*)'")),
+    ("start_tls.started", "tls", re.compile(r"\bserver_hostname='([^']*)'")),
+)
 _HTTPCORE_PHASES = (
     ("connect_tcp.started", "connecting"),
     ("connect_tcp.complete", "connected"),
@@ -1984,6 +2032,11 @@ class _HttpcoreTraceHandler(logging.Handler):
             message = record.getMessage()
         except Exception:
             return
+        for event, kind, pattern in _HTTPCORE_PEERS:
+            if message.startswith(event):
+                found = pattern.search(message)
+                if found:
+                    self._emit("peer", "%s:%s" % (kind, found.group(1)))
         for event, phase in _HTTPCORE_PHASES:
             if event in message:
                 self._emit(phase)
@@ -2075,8 +2128,14 @@ class _GenerationReader(threading.Thread):
         # not). Any typed event is a sign of life for the silence clock;
         # only progress moves the player's "working" line.
         self.last_activity = None
+        # #1981 S3 (d): the longest silence the window clock saw: from
+        # "sent" (or the first event) to each next event and to "done".
+        self.longest_silence = None
+        self._quiet_mark = None
         self.detail = None
         self.endpoint = None
+        # #1981 S3 (d) R2: the first TCP host and TLS name this try reached.
+        self.peer = {}
         self.output = None
         self.finished = False
 
@@ -2096,10 +2155,20 @@ class _GenerationReader(threading.Thread):
             if name == "endpoint":
                 self.endpoint = event.get("detail")
                 return
+            if name == "peer":
+                kind, _, host = str(event.get("detail") or "").partition(":")
+                if kind in ("tcp", "tls") and host:
+                    self.peer.setdefault(kind, host)
+                return
             if name == "event":
                 self.last_event = {"kind": event.get("detail"), "t": offset}
                 self.last_activity = offset
+                self._quiet(offset)
                 return
+            if name == "sent" and self._quiet_mark is None:
+                self._quiet_mark = offset
+            elif name in ("acknowledged", "working", "receiving", "done"):
+                self._quiet(offset)
             self.phases.setdefault(name, offset)
             self.current = name
             if name != "failed":
@@ -2108,6 +2177,13 @@ class _GenerationReader(threading.Thread):
             if name in ("acknowledged", "working", "receiving"):
                 self.last_progress = offset
                 self.last_activity = offset
+
+    def _quiet(self, offset):
+        if self._quiet_mark is not None:
+            gap = max(0.0, offset - self._quiet_mark)
+            if self.longest_silence is None or gap > self.longest_silence:
+                self.longest_silence = gap
+        self._quiet_mark = offset
 
     def snapshot(self):
         with self._lock:
@@ -2118,8 +2194,10 @@ class _GenerationReader(threading.Thread):
                 "last_progress": self.last_progress,
                 "last_event": self.last_event,
                 "last_activity": self.last_activity,
+                "longest_silence": self.longest_silence,
                 "detail": self.detail,
                 "endpoint": self.endpoint,
+                "peer": dict(self.peer),
             }
 
     def run(self):
@@ -2838,7 +2916,7 @@ def _call_live_provider(
     )
     request_deadline = class_deadline(
         request_provider, request_chars, request_base_url,
-        frozen_kwargs.get("reasoning_effort"),
+        frozen_kwargs.get("reasoning_effort"), model=frozen_kwargs.get("model"),
     )
     def check_creator_time():
         if not creator_check:
@@ -2915,7 +2993,8 @@ def _call_live_provider(
     # may make, and the silences met so far (the window index).
     windows = (
         None if (wizard_task or level_up_task or creator_check or single_attempt)
-        else ladder_windows(task_id, request_provider, frozen_kwargs.get("reasoning_effort"))
+        else ladder_windows(task_id, request_provider, frozen_kwargs.get("reasoning_effort"),
+                            model=frozen_kwargs.get("model"), advisory=policy == "advisory")
     )
     optional_deadline = None
     if windows is not None and policy == "advisory":
@@ -3357,6 +3436,9 @@ def _call_live_provider(
         # silence; an error's resend keeps it).
         window = windows[min(silence_steps, len(windows) - 1)] if windows is not None else None
         cut_by = None
+        # #1981 S3 (d): the silence a try had reached when it was cut while
+        # silent, for the learned record (a try still going at that time).
+        cut_silence = None
         # #1981 S3 (owner, 2026-12-11): a try cut by the per-try wall ends the
         # call: it is not a ladder step and is never sent again.
         wall_cut = False
@@ -3457,6 +3539,7 @@ def _call_live_provider(
                         )
                         backstop_exhausted = True
                         cut_by = window
+                        cut_silence = float(window)
                         break
                 if (
                     optional_deadline is not None
@@ -3477,6 +3560,11 @@ def _call_live_provider(
                            state["current"], operation_id)
                     )
                     backstop_exhausted = True
+                    quiet_since = state["last_activity"]
+                    if quiet_since is None:
+                        quiet_since = state["phases"].get("sent")
+                    if quiet_since is not None:
+                        cut_silence = max(0.0, now - started - float(quiet_since))
                     break
                 # Once the provider has acknowledged the request, the
                 # generation backstop measures INACTIVITY since the last
@@ -3632,8 +3720,20 @@ def _call_live_provider(
                 delivered = phase_state["phases"].get("sent", 0.0)
                 if answered is not None:
                     record_local_answer(
-                        request_base_url, max(0.0, answered - delivered), request_chars
+                        request_base_url, max(0.0, answered - delivered), request_chars,
+                        model=frozen_kwargs.get("model"), turn_key=operation_id,
+                        verified=_verified_endpoint(request_provider, phase_state, request_base_url),
                     )
+            if windows is not None and phase_state.get("longest_silence") is not None:
+                # #1981 S3 (d): an answered try on the ladder is a sample.
+                from utils import response_times
+
+                response_times.note_answer(
+                    task_id, request_provider, frozen_kwargs.get("model"),
+                    frozen_kwargs.get("reasoning_effort"), phase_state["longest_silence"],
+                    turn_key=operation_id,
+                    verified=_verified_endpoint(request_provider, phase_state),
+                )
             # #1388: the session cost line, priced by the requested catalog id.
             # Counted before the authority check: a dropped answer was still
             # billed (#1435).
@@ -3791,6 +3891,18 @@ def _call_live_provider(
             if ladder_silence:
                 silence_steps += 1
                 last_bucket["kind"] = "silence"
+                # #1981 S3 (d): a try cut while silent after delivery is in
+                # the record as still going at the silence it had reached (a
+                # censored try); a try cut otherwise (the wall, the backstop,
+                # a stream that ended) tells nothing about silence and is not.
+                if cut_silence is not None:
+                    from utils import response_times
+
+                    response_times.note_cut(
+                        task_id, request_provider, frozen_kwargs.get("model"),
+                        frozen_kwargs.get("reasoning_effort"), cut_silence,
+                        verified=_verified_endpoint(request_provider, phase_state),
+                    )
                 from utils.session_spend import record_possibly_billed
 
                 possibly_billed = _is_billed_failure(envelope) or (

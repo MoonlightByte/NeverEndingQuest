@@ -11232,6 +11232,11 @@ def main_game_loop():
     announcement at once, so the process does not wait for a whole build on
     its way out. A loop that returns to run a restore loses nothing: the
     restore stops the build by its epoch anyway."""
+    # #1981 S3 (d): the game's own play keeps the learned record of response
+    # times (data/response_times.json); tests and tools never use the file.
+    from utils import response_times
+
+    response_times.enable()
     crashed = True
     result = None
     try:

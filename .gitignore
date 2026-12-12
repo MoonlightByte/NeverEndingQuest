@@ -65,6 +65,9 @@ player_storage.json
 live_state.json
 live_state.json.bak
 live_state.json.refused-*
+# The learned record of response times (#1981 S3), written in play, and its
+# writes' temporary files
+data/response_times.json*
 # Character files - all should be local only
 characters/*.json
 characters/*.json.*
