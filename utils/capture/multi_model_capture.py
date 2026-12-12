@@ -386,6 +386,16 @@ def _resolve_effective_callsite_kwargs(task_id, provider, kwargs, attempt=0):
 # #1289: Claude's adapter makes no hidden resends either; the game makes them.
 _ROUTE_P_REISSUE_PROVIDERS = frozenset({"openai", "legacy", "lmstudio", "claude"})
 _ROUTE_P_POLL_SECONDS = 0.25
+# #1981 S3 O1 (the owner, 2026-12-11): a per-try wall on the in-process
+# route, as the live route has. A try still streaming at its wall is closed
+# and ends the call through the route's failure path, never reissued: the
+# live route's standing ruling for its wall and the owner's P-b1 (no second
+# billed long try). 120 s is the live route's number, for the calls a turn
+# makes in process; adventure building gets 180 s (T026 has a whole call of
+# 146.9 s on record). A silent try still ends on the SDK's read timeout and
+# is reissued, as before.
+_ROUTE_P_TURN_WALL_SECONDS = 120.0
+_ROUTE_P_BUILD_WALL_SECONDS = 180.0
 
 
 def _route_p_retry_after(headers):
@@ -498,6 +508,26 @@ def _route_p_reissue_delay(exc, reissue):
             and 0 < retry_after <= RETRY_AFTER_CAP):
         return retry_after
     return _delay_for_error({"retry_after": None}, reissue)
+
+
+def _route_p_try_wall(primary_fn, provider, kwargs):
+    """#1981 S3 O1: this call's per-try wall in seconds, or None. Only where
+    the game owns the reissue (no caller-owned timeout) and only for the
+    providers the live route's wall covers (OpenAI, legacy): Gemini's
+    deadline is already total time, and Local is S7's."""
+    from core.ai import api_client
+    from utils.capture import live_provider_call as live
+    from utils.openai_usage_tracker import get_module_build_usage_context
+
+    if (
+        primary_fn is not api_client.create_completion
+        or kwargs.get("timeout") is not None
+        or provider not in live._TRY_WALL_PROVIDERS
+    ):
+        return None
+    if get_module_build_usage_context() is not None:
+        return _ROUTE_P_BUILD_WALL_SECONDS
+    return _ROUTE_P_TURN_WALL_SECONDS
 
 
 def _route_p_wait(seconds, explicit_scope=None):
@@ -658,8 +688,13 @@ def _fire_primary_with_retry(primary_fn, messages, kwargs, task_id,
 
             # A give-up after the game's reissue, or an account class, stops
             # the build; a transient failure without the reissue counts.
+            # #1981 S3 O1 (Orchestration, 2026-12-12): a wall cut is a request
+            # that was sent and got no whole answer in time, and it is not
+            # sent again: it stops the build as a no-answer give-up does, so
+            # the build ends on the provider's not-responding notice. (Every
+            # provider the wall covers has the reissue, so it stops at once.)
             build_state.record_failure(
-                connection_class(exc), provider,
+                "no_answer" if api_client.is_wall_cut(exc) else connection_class(exc), provider,
                 reissued=_route_p_reissue_on(primary_fn, provider, kwargs),
             )
         raise
@@ -945,6 +980,7 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
         # #1981 S3: a streamed answer stops being read once the caller is
         # superseded or the save stops (never sent to a provider).
         kwargs = dict(kwargs, _stop_check=_route_p_stop_check(explicit_scope))
+    try_wall = _route_p_try_wall(primary_fn, provider, kwargs)
     attempt = 1
     reissues = 0
     # #2046: the one quiet retry, its own count (not an empty-answer attempt
@@ -973,8 +1009,11 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
             # #2036: in a fight's helper process (no live scope, a sink set)
             # the attempt is written as sent before it goes out.
             child_seq = _route_p_child_sent(spend_scope, spend_model, provider)
+            # #1981 S3 O1: each try's wall counts from that try's start.
+            try_kwargs = (kwargs if try_wall is None
+                          else dict(kwargs, _try_wall=(started + try_wall, try_wall)))
             try:
-                response = primary_fn(messages=messages, **kwargs)
+                response = primary_fn(messages=messages, **try_kwargs)
             finally:
                 live.end_build_attempt(build_attempt)
             if base_url is not None and kwargs.get("timeout") is None:
@@ -1018,6 +1057,18 @@ def _fire_primary_attempts(primary_fn, messages, kwargs, task_id, max_attempts,
             _route_p_record_spend(spend_scope, spend_model, provider, billed_error=exc,
                                   child_seq=child_seq)
             if single_attempt:
+                raise
+            if isinstance(getattr(exc, "original_error", None), api_client.TryWallReached):
+                # #1981 S3 O1 (Orchestration, 2026-12-12): a try cut by the
+                # per-try wall ends the call: no reissue and no quiet retry,
+                # as on the live route.
+                from utils.enhanced_logger import file_only
+
+                file_only(
+                    "PROVIDER_TRY_WALL: %s streamed past its %.0f s wall; the call ends."
+                    % (task_id, exc.original_error.wall_seconds),
+                    category="provider_retry",
+                )
                 raise
             quiet_category = _route_p_quiet_category(exc)
             if quiet_category is not None:

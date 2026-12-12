@@ -3647,6 +3647,9 @@ Return ONLY the JSON object, no explanations or additional text.""" % (
                     "missing or invalid. Add a valid key in Settings, then "
                     "try again."
                 ) from None
+            if api_client.is_wall_cut(e):
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                break
             if attempt < max_retries - 1:
                 backoff = 2**attempt
                 time.sleep(backoff)

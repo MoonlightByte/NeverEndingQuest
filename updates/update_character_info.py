@@ -3680,6 +3680,9 @@ Character Role: {character_role}
                 return True
             error(f"FAILURE: Error during update (attempt {attempt})", exception=e, category="character_updates")
             bounded_failure_count += 1
+            if api_client.is_wall_cut(e):
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the bound is reached.
+                bounded_failure_count = bounded_failure_limit
             
             # Update debug data with exception details
             if 'debug_data' in locals():

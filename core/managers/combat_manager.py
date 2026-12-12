@@ -397,7 +397,8 @@ def _finalize_t043_resume_exchange(
             raise
         except Exception as exc:
             parse_error = exc
-            response_content = ""
+            # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the fallback narration.
+            response_content = None if api_client.is_wall_cut(exc) else ""
 
     while response_content is not None:
         try:
@@ -420,7 +421,8 @@ def _finalize_t043_resume_exchange(
             raise
         except Exception as exc:
             parse_error = exc
-            response_content = ""
+            # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the fallback narration.
+            response_content = None if api_client.is_wall_cut(exc) else ""
 
     prompt_is_pending = bool(
         conversation_history
@@ -1297,6 +1299,9 @@ def validate_combat_response(response, encounter_data, user_input, conversation_
             raise
         except Exception as e:
             debug(f"VALIDATION: Validation error - {str(e)}", category="combat_validation")
+            if api_client.is_wall_cut(e):
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the review ends now, as on a repeat.
+                failures.add(("provider", type(e), str(e)))
             _end_repeated_t040_failure(
                 failures, "provider", e, invocation_claim, MODEL_PROVIDER, validation_config["model"]
             )
@@ -4946,6 +4951,7 @@ This is narration only. Do not advance the round or apply any combat action."""
        resume_response = None
        resume_response_content = None
        resume_stage_failed = False
+       resume_wall_cut = False
 
        # Stage 1: API call (model never responded -> API failure)
        fresh_player_data = None
@@ -4988,6 +4994,8 @@ This is narration only. Do not advance the round or apply any combat action."""
                # #1087: a typed resume never re-sends a refused call.
                raise
            resume_stage_failed = True
+           # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): no structural retry; the fallback narration.
+           resume_wall_cut = api_client.is_wall_cut(e)
            error("FAILURE: T043 re-engagement API call failed.", exception=e, category="combat_events")
            print(f"DEBUG: [RESUME] Error getting re-engagement: {str(e)}")
            debug(f"RESUME: Using fallback narration due to error: {str(e)}", category="combat_events")
@@ -5054,7 +5062,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                round_num,
                retry_provider=(
                    _retry_t043_resume
-                   if combat_provenance(encounter_data) == "typed"
+                   if combat_provenance(encounter_data) == "typed" and not resume_wall_cut
                    else None
                ),
                fallback_narration=resume_fallback,
@@ -5189,6 +5197,9 @@ This is narration only. Do not advance the round or apply any combat action."""
                raise
            except Exception as e:
                error(f"FAILURE: AI call for initial scene failed on attempt {attempt + 1}", exception=e, category="combat_events")
+               if api_client.is_wall_cut(e):
+                   # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the opening ends now, as on a repeat.
+                   opening_failures.add(("error", type(e), str(e)))
                _end_repeated_t044_failure(
                    opening_failures, ("error", type(e), str(e)), invocation_claim,
                    MODEL_PROVIDER, combat_config["model"], exc=e,
@@ -6957,7 +6968,11 @@ Rules:
                raise
            except Exception as e:
                error(f"FAILURE: Failed to get or validate AI response (Attempt {attempt + 1}/{max_retries})", exception=e, category="combat_events")
-               if attempt < max_retries - 1:
+               # #1981 S3 O1 (Orchestration, 2026-12-12): a try cut by the
+               # in-process per-try wall is not called again: the loop ends as
+               # after its last failed try, never five 2-minute tries.
+               wall_cut = api_client.is_wall_cut(e)
+               if attempt < max_retries - 1 and not wall_cut:
                    continue
                else:
                    warning("VALIDATION: Max retries exceeded. Skipping this response.", category="combat_validation")

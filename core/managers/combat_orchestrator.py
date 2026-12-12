@@ -3902,6 +3902,11 @@ def _deliver_committed_turn(
                         "reject": [failure_class],
                         "warnings": [],
                     }
+                    from core.ai.api_client import is_wall_cut
+
+                    if is_wall_cut(exc):
+                        # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): no narration try follows; the loop's fallback.
+                        break
                 if disposition != "completed_invalid":
                     record_combat_diagnostic(
                         record_type="call_attempt",
@@ -4581,7 +4586,10 @@ def execute_agentic_turn(
                 rule_references=rule_count,
             )
             failure = (failure_class, type(exc), str(exc))
-            if failure in window_failures:
+            from core.ai.api_client import is_wall_cut
+
+            # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the window ends now, as on a repeat.
+            if failure in window_failures or is_wall_cut(exc):
                 # #1945: a failure this window already had, with no batch past
                 # the provider since. Asking again cannot heal it: the window
                 # ends, the turn kept (#1251). #2069 (OWNER D-TURN-1a): as a

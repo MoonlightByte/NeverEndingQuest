@@ -89,6 +89,12 @@ _ADVISORY_TASK_IDS = frozenset(
 )
 _LIVE_TASK_IDS = _REQUIRED_TASK_IDS | _ADVISORY_TASK_IDS
 _HEARTBEAT_SECONDS = 10.0
+# #1981 S3 (reviewer's note on #1523 r2): how often a wait looks for a stop
+# (Load, Reset, a save stop). A stop can come from the turn's record, the
+# game epoch, a build fence or an authority file, so the wait checks them
+# all this often, as the in-process route's wait does (_ROUTE_P_POLL_SECONDS);
+# its status line still refreshes every _HEARTBEAT_SECONDS.
+_STOP_POLL_SECONDS = 0.25
 _WATCHDOG_SECONDS = 600.0
 # #2090: setup on OpenAI ends a try after this long without model progress
 # (the parent's clock, which the silence notice counts down); the child's read
@@ -2487,6 +2493,7 @@ def _interruptible_wait(seconds, scope, message, emit=None, authority_check=None
 
     emit = emit if emit is not None else _emit_working
     deadline = time.monotonic() + max(0.0, float(seconds))
+    next_emit = 0.0
     while True:
         # A wait that retries a save must not outlast a read-only save stop:
         # no save can succeed until the session ends (issue #654).
@@ -2500,12 +2507,15 @@ def _interruptible_wait(seconds, scope, message, emit=None, authority_check=None
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
-        rendered = message() if callable(message) else message
-        _safe_emit(emit, rendered)
         if isinstance(scope, AdvisoryProviderScope) and scope.capture_epoch is not None:
+            _safe_emit(emit, message() if callable(message) else message)
             scope.sealed.wait(min(0.05, remaining))
         else:
-            time.sleep(min(_HEARTBEAT_SECONDS, remaining))
+            now = time.monotonic()
+            if now >= next_emit:
+                _safe_emit(emit, message() if callable(message) else message)
+                next_emit = now + _HEARTBEAT_SECONDS
+            time.sleep(min(_STOP_POLL_SECONDS, remaining))
 
 
 def _wait_for_live_authority(scope, authority_check=None):

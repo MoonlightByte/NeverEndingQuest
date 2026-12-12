@@ -1407,7 +1407,8 @@ class AICharacterValidator:
                 self.logger.error(
                     f"AI validation failed (attempt {attempt}/{max_attempts}): {e}"
                 )
-                if attempt >= max_attempts:
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                if attempt >= max_attempts or api_client.is_wall_cut(e):
                     break
                 if ai_response is not None:
                     messages.extend([
@@ -1583,7 +1584,8 @@ class AICharacterValidator:
                     raise
                 self.logger.error(f"AI inventory validation attempt {attempt} failed: {str(e)}")
                 attempt += 1
-                if attempt > max_attempts:
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                if attempt > max_attempts or api_client.is_wall_cut(e):
                     self.logger.error(f"All {max_attempts} inventory validation attempts failed")
                     return _failed_validation_result(character_data, e)
         
@@ -2231,7 +2233,8 @@ IMPORTANT: Return ONLY the rows that need their item_type corrected, by row numb
                     raise
                 self.logger.error(f"AI currency consolidation attempt {attempt} failed: {str(e)}")
                 attempt += 1
-                if attempt > max_attempts:
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                if attempt > max_attempts or api_client.is_wall_cut(e):
                     self.logger.error(f"All {max_attempts} currency consolidation attempts failed")
                     return _failed_validation_result(character_data, e)
         

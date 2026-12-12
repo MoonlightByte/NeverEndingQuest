@@ -439,6 +439,10 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
     # once the caller was superseded (Reset, Load) or the save stopped; the
     # streamed answer is then closed at once. Never sent to a provider.
     _stop_check = kwargs.pop("_stop_check", None)
+    # #1981 S3 O1: set only by multi_model_capture's in-process attempts:
+    # (monotonic time, seconds), the try's wall; a stream still being read
+    # then is closed (TryWallReached). Never sent to a provider.
+    _try_wall = kwargs.pop("_try_wall", None)
     # #2090: set only by the live-provider parent on the last silent try of a Local/Custom interview: the reply
     # schema is left out, the rest of the request (the outline included) is the same. Never sent to a provider.
     _local_plain_reply = kwargs.pop("_local_plain_reply", False)
@@ -493,6 +497,7 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                         phase_emit=_phase_emit,
                         output_ceiling=_output_ceiling,
                         stop_check=_stop_check,
+                        try_wall=_try_wall,
                         sdk_max_retries=_sdk_max_retries,
                         sdk_timeout=_sdk_timeout,
                         **({"require_terminal": True} if creator_check else {}),
@@ -535,6 +540,7 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                 stop_check=_stop_check,
                 sdk_timeout=_sdk_timeout,
                 require_terminal=creator_check,
+                try_wall=_try_wall,
                 **kwargs,
             )
         else:  # gemini
@@ -951,6 +957,40 @@ RUNAWAY_STREAM_CODE = "runaway_output"
 STREAM_ENDED_CODE = "stream_ended"
 
 
+class TryWallReached(ResponsesStreamFailed):
+    """#1981 S3 O1: an in-process try that kept streaming past its per-try
+    wall (the owner's 120 s for a turn's calls, 180 s for adventure building)
+    was closed. It carries the stream_ended code, so every classifier treats
+    it as a stream that broke off: a silence, reissued, possibly billed."""
+
+    def __init__(self, wall_seconds):
+        super().__init__(
+            STREAM_ENDED_CODE,
+            "the per-try wall of %.0f s was reached" % wall_seconds,
+            streamed=True,
+        )
+        self.wall_seconds = wall_seconds
+
+
+def is_wall_cut(exc):
+    """#1981 S3 O1: whether ``exc``, or a failure it wraps (``original_error``,
+    its cause or context), is a try the in-process per-try wall cut. A caller
+    that sends again on failure stops on this: one long, possibly billed try
+    is the limit, and the call ends through the caller's own final-failure
+    path (Orchestration, 2026-12-12)."""
+    seen = set()
+    stack = [exc]
+    while stack:
+        item = stack.pop()
+        if not isinstance(item, BaseException) or id(item) in seen or len(seen) >= 32:
+            continue
+        seen.add(id(item))
+        if isinstance(item, TryWallReached):
+            return True
+        stack.extend((getattr(item, "original_error", None), item.__cause__, item.__context__))
+    return False
+
+
 class _RunawayGuard:
     """Counts the trailing run of whitespace-only output across stream deltas,
     and the total output against the callsite's ceiling.
@@ -996,35 +1036,51 @@ class ProviderStreamAbandoned(Exception):
     closed at once; the caller raises its own stop. Never reissued."""
 
 
+def _close_stream(stream):
+    close = getattr(stream, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
 class _StopGuard:
     """Asks the caller's stop check at most every 0.2 s while a stream is
-    read (the check may look at the save-stop file)."""
+    read (the check may look at the save-stop file). ``wall`` (#1981 S3 O1),
+    set only by the in-process route: (monotonic time, seconds); a stream
+    still being read at that time is closed and TryWallReached raised."""
 
     _EVERY_SECONDS = 0.2
 
-    def __init__(self, stop_check):
+    def __init__(self, stop_check, wall=None):
         self._check = stop_check
         self._next = 0.0
+        self._wall = wall
 
-    def check(self, stream):
+    def check(self, stream, answered=False):
+        """True when the reader should stop with what it has: the wall came
+        after the answer was complete (``answered``: the terminal event, or
+        Chat's finish chunk), so the answer is kept and nothing more is read
+        (the auditor's N1)."""
+        if self._wall is not None and time.monotonic() >= self._wall[0]:
+            _close_stream(stream)
+            if answered:
+                return True
+            raise TryWallReached(self._wall[1])
         if self._check is None:
-            return
+            return False
         now = time.monotonic()
         if now < self._next:
-            return
+            return False
         self._next = now + self._EVERY_SECONDS
         try:
             stop = bool(self._check())
         except Exception:
             stop = False
         if not stop:
-            return
-        close = getattr(stream, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception:
-                pass
+            return False
+        _close_stream(stream)
         raise ProviderStreamAbandoned("the caller stopped reading the answer")
 
 
@@ -1104,7 +1160,8 @@ def _final_answer_text(final):
 
 def _responses_stream_completion(client, messages, model, temperature, strip_temp,
                                  response_format, phase_emit, output_ceiling=None,
-                                 require_terminal=False, stop_check=None, **kwargs):
+                                 require_terminal=False, stop_check=None, try_wall=None,
+                                 **kwargs):
     """One streamed Responses request assembled into a ChatCompletion-shaped
     answer. The stream is consumed here only for liveness (D-PROVIDER-
     LIVENESS): nothing partial leaves this function.
@@ -1143,10 +1200,11 @@ def _responses_stream_completion(client, messages, model, temperature, strip_tem
     last_receiving = 0.0
     refused = False
     runaway = _RunawayGuard(ceiling=output_ceiling)
-    stop = _StopGuard(stop_check)
+    stop = _StopGuard(stop_check, try_wall)
     streamed = False
     for event in stream:
-        stop.check(stream)
+        if stop.check(stream, answered=final is not None):
+            break
         streamed = True
         kind = getattr(event, "type", "")
         if kind == "response.created":
@@ -1231,7 +1289,7 @@ def _responses_stream_completion(client, messages, model, temperature, strip_tem
 
 
 def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None, *,
-                            require_terminal=False, stop_check=None):
+                            require_terminal=False, stop_check=None, try_wall=None):
     """One streamed Chat Completions request (legacy OpenAI models, LM Studio
     and other OpenAI-compatible servers) assembled into the completed answer.
     The first chunk is the acknowledgment; content deltas are progress."""
@@ -1249,9 +1307,10 @@ def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None
     acknowledged = False
     last_receiving = 0.0
     runaway = _RunawayGuard(ceiling=output_ceiling)
-    stop = _StopGuard(stop_check)
+    stop = _StopGuard(stop_check, try_wall)
     for chunk in stream:
-        stop.check(stream)
+        if stop.check(stream, answered=finish_reason is not None):
+            break
         if not acknowledged:
             _phase(phase_emit, "acknowledged")
             acknowledged = True
@@ -1302,7 +1361,7 @@ def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None
 def _openai_completion(messages, model, temperature, provider, response_format=_UNSET,
                        phase_emit=None, output_ceiling=None, local_endpoint=None,
                        sdk_max_retries=None, sdk_timeout=None, require_terminal=False,
-                       stop_check=None, **kwargs):
+                       stop_check=None, try_wall=None, **kwargs):
     """Execute a completion via the OpenAI-compatible API."""
     if provider == "lmstudio" and local_endpoint is not None:
         client = get_openai_client(provider=provider, local_endpoint=local_endpoint)
@@ -1367,7 +1426,7 @@ def _openai_completion(messages, model, temperature, provider, response_format=_
         return _responses_stream_completion(
             client, messages, model, temperature, strip_temp, response_format,
             phase_emit, output_ceiling=output_ceiling, require_terminal=require_terminal,
-            stop_check=stop_check, **kwargs,
+            stop_check=stop_check, try_wall=try_wall, **kwargs,
         )
 
     # Chat Completions receives each history message as stored; the game's
@@ -1393,7 +1452,8 @@ def _openai_completion(messages, model, temperature, provider, response_format=_
     call_kwargs.update(kwargs)
 
     return _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=output_ceiling,
-                                   require_terminal=require_terminal, stop_check=stop_check)
+                                   require_terminal=require_terminal, stop_check=stop_check,
+                                   try_wall=try_wall)
 
 
 # ---------------------------------------------------------------------------

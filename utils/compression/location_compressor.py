@@ -354,7 +354,8 @@ Remove ALL role prefixes: "Kira" not "Scout_Kira", "Dorun" not "Elder_Dorun", "T
         except Exception as e:
             print(f"Error calling OpenAI: {e}")
             attempts += 1
-            if attempts > max_retries:
+            # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+            if attempts > max_retries or api_client.is_wall_cut(e):
                 return None
     
     return None
