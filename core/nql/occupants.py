@@ -311,12 +311,16 @@ def request(actions: Optional[str] = None, request_id: Optional[str] = None, *,
     the wait (H1)."""
     from core.nql.event_xp import recover_locked
 
+    from core.managers.campaign_manager import visible_wait_lock
+
     if bounded:
         from core.managers.campaign_manager import _bounded_transition_lock
 
         fence = _bounded_transition_lock(game_clock._tracker_path(root))
     else:
-        fence = game_clock._lock(root)
+        # S8 class 4: inside a visible_waits step the wait is shown and can
+        # be interrupted (Quit, Load, a newer turn, a save stop).
+        fence = visible_wait_lock(game_clock._tracker_path(root)) or game_clock._lock(root)
     # The adapter can write even on a view. Hold the same boundary as the
     # clock, travel, and event XP through the document read and projection.
     with fence as held:
@@ -657,7 +661,11 @@ def _room(occupant: Dict[str, Any], tally: Dict[str, int]) -> bool:
 
 def resolve_combat(encounter_id: str, *, root: str = ".") -> Optional[Dict[str, Any]]:
     """Record a completed fight on the occupants of its place. Reads the
-    encounter file's typed creature fields; never stops the game."""
+    encounter file's typed creature fields; never stops the game, except
+    that an interrupted visible wait (S8 class 4) ends the step."""
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
     try:
         encounter = safe_read_json(os.path.join(root, "modules", "encounters", "encounter_%s.json" % encounter_id))
         if not isinstance(encounter, dict):
@@ -707,6 +715,10 @@ def resolve_combat(encounter_id: str, *, root: str = ".") -> Optional[Dict[str, 
             info("OCCUPANTS: %s recorded: %s" % (request_id, actions.replace("\n", " ")),
                  category="location_transitions")
         return response
+    except (LiveProviderSuperseded, ReadOnlySaveStop):
+        # S8 class 4: an interrupted wait ends the step; the record is not
+        # skipped as if the engine were down.
+        raise
     except Exception as exc:  # fail forward
         warning("OCCUPANTS: combat record for %s skipped (%s)" % (encounter_id, exc),
                 category="location_transitions")

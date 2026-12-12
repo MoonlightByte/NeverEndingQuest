@@ -72,6 +72,7 @@ import hashlib
 import json
 import os
 import re
+import contextvars
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -599,10 +600,42 @@ def _campaign_transaction_lock(campaign_file: str, *, wait_callback=None):
     )
 
 
+# S8 class 4: (key, scope) of the step this thread is in (visible_waits).
+# Inside it, a take of the transition fence that would wait without a bound
+# and without its own reporter waits through _visible_transition_lock.
+_VISIBLE_WAIT = contextvars.ContextVar("nql_visible_wait", default=None)
+
+
+@contextmanager
+def visible_waits(key, scope=None):
+    """S8 class 4: within this block, this thread's unbounded takes of the
+    transition fence wait in visible, interruptible tries with ``key``'s
+    line (TRANSITION_WAIT_LABELS); ``scope`` is the turn scope whose
+    supersession interrupts them (default: the live scope). A nested
+    block wins inside it."""
+    token = _VISIBLE_WAIT.set((key, scope))
+    try:
+        yield
+    finally:
+        _VISIBLE_WAIT.reset(token)
+
+
+def visible_wait_lock(party_tracker_file: str = "party_tracker.json"):
+    """The visible lock of the current visible_waits step, or None outside one."""
+    step = _VISIBLE_WAIT.get()
+    if step is None:
+        return None
+    return _visible_transition_lock(step[0], party_tracker_file, scope=step[1])
+
+
 def _party_module_transition_lock(
     party_tracker_file: str = "party_tracker.json", *, wait_callback=None, timeout_seconds=None
 ):
     """Serialize fresh-check + party module publication across workers."""
+    if wait_callback is None and timeout_seconds is None:
+        visible = visible_wait_lock(party_tracker_file)
+        if visible is not None:
+            return visible
     return path_transaction_lock(
         party_tracker_file,
         suffix=".module-transition.lock",
@@ -638,10 +671,18 @@ def _bounded_transition_lock(party_tracker_file: str = "party_tracker.json"):
 # between tries it shows its line and checks the interrupts.
 VISIBLE_TRY_SECONDS = 5.0
 # The one form of the line, and its labels by key. The labels are player
-# text: none is added until the owner has approved its words, and a take
-# whose key has no label waits without a line.
-TRANSITION_WAIT_LINE = "Waiting for the game engine before %s (%d seconds)"
-TRANSITION_WAIT_LABELS: Dict[str, str] = {}
+# text in the owner's approved words; a take whose key has no label waits
+# without a line.
+TRANSITION_WAIT_LINE = "Waiting for the game before %s (%d seconds)"
+TRANSITION_WAIT_LABELS: Dict[str, str] = {
+    "start": "starting your game",
+    "last_fight": "finishing the last fight",
+    "finished_adventure_start": "recording the finished adventure",
+    "repair_save": "repairing your saved game",
+    "announce": "announcing your new adventure",
+    "story": "updating the story so far",
+    "ask_dm": "asking the Dungeon Master",
+}
 
 
 def _show_transition_wait(line):
