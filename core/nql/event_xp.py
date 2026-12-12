@@ -796,14 +796,14 @@ def _stage_terminal(root, live, origin, params, request):
 
 def commit(candidate, action, approval, *, current, root="."):
     """Apply one settlement at its reviewed action position before publication."""
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
     if approval is None or approval.candidate != candidate:
         raise SettlementChanged("Candidate has no event XP approval")
     actions = json.loads(candidate).get("actions", [])
     if not is_settlement(action, approval.origin) or action not in actions or problem(actions, approval.origin):
         raise SettlementChanged("Action has no event XP approval")
-    with _party_module_transition_lock(os.path.join(root, "party_tracker.json")):
+    with _visible_transition_lock("experience", os.path.join(root, "party_tracker.json")):
         current()
         recover_locked(root)
         coordinator = _coordinator(root)

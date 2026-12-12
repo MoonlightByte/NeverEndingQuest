@@ -289,6 +289,30 @@ def _roll_initiative(data, sheet_backed, mode=None):
 
 # #1529: the parent's stop file (beside --result-file); None when run alone.
 _STOP_FILE = None
+# S8 class 4: the file beside --result-file where this build leaves its fence
+# wait line for the parent to show; None when run alone.
+WAIT_LINE_NAME = "fence-wait.txt"
+_WAIT_LINE_FILE = None
+
+
+def _leave_wait_line(line):
+    """Leave the wait line for the parent (replaced whole, never partial)."""
+    if not _WAIT_LINE_FILE:
+        return
+    try:
+        with open(_WAIT_LINE_FILE + ".tmp", "w", encoding="utf-8") as handle:
+            print(line, end="", file=handle)
+        os.replace(_WAIT_LINE_FILE + ".tmp", _WAIT_LINE_FILE)
+    except OSError:
+        pass
+
+
+def _fight_build_waits():
+    """S8 class 4: the build's engine reads wait visibly; the parent shows
+    the line (fight_build) from the wait line file."""
+    from core.managers.campaign_manager import visible_waits
+
+    return visible_waits("fight_build", show=_leave_wait_line if _WAIT_LINE_FILE else None)
 
 
 def stop_requested():
@@ -515,7 +539,8 @@ def _occupant_read(location_id):
 
         tracker = load_json("party_tracker.json") or {}
         place = occupants.place_id(tracker.get("module") or "", location_id)
-        return occupants.request(view=(place,), create=False)
+        with _fight_build_waits():
+            return occupants.request(view=(place,), create=False)
     except Exception as exc:  # fail forward: the build reads for itself
         warning(f"MONSTER_KEY: occupants at {location_id} unavailable ({exc})", category="combat_builder")
         return _UNREAD
@@ -533,7 +558,8 @@ def _place_occupants(location_id, response=_UNREAD):
         tracker = load_json("party_tracker.json") or {}
         place = occupants.place_id(tracker.get("module") or "", location_id)
         if response is _UNREAD:
-            response = occupants.request(view=(place,), create=False)
+            with _fight_build_waits():
+                response = occupants.request(view=(place,), create=False)
         if not response or not response.get("ok"):
             return {}
         found = {
@@ -2043,8 +2069,10 @@ def _main(argv=None):
         held_allowed = [n for n in json.loads(parsed.held_allowed) if isinstance(n, str)] if parsed.held_allowed else []
     except (TypeError, ValueError):
         held_allowed = []
-    global _STOP_FILE
+    global _STOP_FILE, _WAIT_LINE_FILE
     _STOP_FILE = os.path.join(os.path.dirname(os.path.abspath(result_file)), "stop") if result_file else None
+    _WAIT_LINE_FILE = (os.path.join(os.path.dirname(os.path.abspath(result_file)), WAIT_LINE_NAME)
+                       if result_file else None)
     if result_file:
         # #2036: this process's (and the NPC builder's) provider attempts are
         # written to the result directory the game reads before removing it.

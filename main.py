@@ -1427,7 +1427,11 @@ def _start_announcement(record, live_history):
     """Game thread: refresh the context for the new place, then generate the
     announcement off-thread on a snapshot of the live list plus its note. A
     staged completion not yet drained raises RuntimeError (try again)."""
-    require_staged_module_completions_drained()
+    from core.managers.campaign_manager import visible_waits
+
+    # S8 class 4: its fence waits are visible and interruptible.
+    with visible_waits("announce"):
+        require_staged_module_completions_drained()
     try:
         return _start_announcement_drained(record, live_history)
     except _pump_transfers():
@@ -2564,6 +2568,10 @@ def _resume_party_note(party_tracker_data):
     sentence on joined people, which asks for state actions) and one sentence
     dated to the return. "" when the party cannot be read: the note is then
     the one it was before."""
+    from core.managers.campaign_manager import default_visible_waits
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
     try:
         if not isinstance(party_tracker_data, dict) or not party_tracker_data.get("partyMembers"):
             return ""
@@ -2573,7 +2581,11 @@ def _resume_party_note(party_tracker_data):
         if not party_members_stats:
             return ""
         stats = _party_stats_text(party, path_manager, party_members_stats)
-        fields, company = _party_note_fields(party, stats, record=False, orphans=False)
+        # S8 class 4: its engine read waits visibly and can be interrupted.
+        with default_visible_waits("start"):
+            fields, company = _party_note_fields(party, stats, record=False, orphans=False)
+    except (LiveProviderSuperseded, ReadOnlySaveStop):
+        raise
     except Exception as exc:
         warning(f"INITIALIZATION: resume note party fields skipped: {type(exc).__name__}", category="startup")
         return ""
@@ -3781,12 +3793,12 @@ def _append_transition_outcomes(narration, checkpoint, party):
 
 def _publish_transition_narration(checkpoint, scope, publish, publication):
     """Publish the retained text under its stable message ID, then settle delivery."""
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
     from core.managers.checks_state import acknowledge_damage_ids
     from utils.capture.live_provider_call import LiveProviderSuperseded, _check_live_authority
 
     check_ids = checkpoint["narration"].get("check_damage_receipts")
-    with _party_module_transition_lock() if check_ids else nullcontext():
+    with _visible_transition_lock("travel", scope=scope) if check_ids else nullcontext():
         if check_ids:
             # Load/Reset can take the party fence while a travel provider call
             # is out. Only the still-current checkpoint can deliver the IDs.
@@ -4777,11 +4789,14 @@ def _present_non_party(name, party_tracker_data):
     or a creature of the active encounter (its exact name or occupant id).
     #1875: also a person the down note lists, one a fight left recorded
     defeated here, when that sheet is readable and not dead."""
+    from core.managers.campaign_manager import default_visible_waits
     from core.nql.occupants import downed_at_place, is_present_person, present_people
 
-    if is_present_person(name, present_people(party_tracker_data)):
-        return True
-    persons, _marked = downed_at_place(party_tracker_data)
+    # S8 class 4: its engine reads wait visibly and can be interrupted.
+    with default_visible_waits("who_is_here"):
+        if is_present_person(name, present_people(party_tracker_data)):
+            return True
+        persons, _marked = downed_at_place(party_tracker_data)
     if is_present_person(name, persons) and _sheet_not_dead(name):
         return True
     encounter_id = (party_tracker_data.get("worldConditions") or {}).get("activeCombatEncounter")
@@ -6849,9 +6864,9 @@ def check_and_process_location_transitions(conversation_history, party_tracker_d
             "conversation_status": "pending",
         },
     }
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
-    with _party_module_transition_lock():
+    with _visible_transition_lock("travel"):
         if Path(action_handler.PENDING_LOCATION_TRANSITION_FILE).exists():
             return conversation_history
         action_handler._write_location_transition_checkpoint(checkpoint)
@@ -7689,7 +7704,7 @@ def _complete_committed_module_followup_in_scope(
     from core.combat.invocation import (
         InvocationSupersededError, require_current_invocation,
     )
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock, visible_waits
     from utils.capture.live_provider_call import (
         LiveProviderSuperseded, _check_live_authority,
     )
@@ -7697,7 +7712,7 @@ def _complete_committed_module_followup_in_scope(
     response_data = result.get("response_data", {})
     module_name = response_data.get("module_name")
     try:
-        with _party_module_transition_lock():
+        with _visible_transition_lock("new_adventure", scope=scope):
             _check_live_authority(scope)
             if invocation_claim is not None:
                 require_current_invocation(invocation_claim)
@@ -7724,8 +7739,9 @@ def _complete_committed_module_followup_in_scope(
 
         # Preparation can wait for T038/T039 or temporary file contention.
         # Only its history-writing rebuild belongs inside a mutation fence.
-        completion = require_staged_module_completions_drained()
-        with _party_module_transition_lock():
+        with visible_waits("new_adventure", scope=scope):
+            completion = require_staged_module_completions_drained()
+        with _visible_transition_lock("new_adventure", scope=scope):
             _check_live_authority(scope)
             if invocation_claim is not None:
                 require_current_invocation(invocation_claim)
@@ -7760,7 +7776,7 @@ def _complete_committed_module_followup_in_scope(
             for message in followup_history
         ):
             followup_history.append(followup_message)
-        with _party_module_transition_lock():
+        with _visible_transition_lock("new_adventure", scope=scope):
             _check_live_authority(scope)
             if invocation_claim is not None:
                 require_current_invocation(invocation_claim)

@@ -788,7 +788,7 @@ def stage_cross_module_root_checkpoint(
 ):
     """Stage canonical updatePartyTracker -> updateTime module travel."""
     from core.ai.rolling_turn_ids import checkpoint_turn_ids
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
     if not isinstance(action, dict) or action.get("action") != "updatePartyTracker":
         raise ValueError("cross-module travel must begin with updatePartyTracker")
@@ -875,7 +875,7 @@ def stage_cross_module_root_checkpoint(
         checkpoint["narration"]["check_damage_receipts"] = list(check_damage_receipts)
     checkpoint["narration"]["status"] = "deferred_to_module_handoff"
     checkpoint["phase"] = "narration_deferred"
-    with _party_module_transition_lock():
+    with _visible_transition_lock("travel"):
         existing = safe_json_load(PENDING_LOCATION_TRANSITION_FILE)
         if isinstance(existing, dict):
             raise RuntimeError("a prior location transition is awaiting recovery")
@@ -1637,9 +1637,9 @@ def _record_last_move_escorts(checkpoint):
         "locationId": destination,
         "occupantIds": _last_move_escort_ids(checkpoint),
     }
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
-    with _party_module_transition_lock():
+    with _visible_transition_lock("travel"):
         latest = safe_json_load("party_tracker.json")
         if not isinstance(latest, dict) or latest.get(LAST_MOVE_ESCORTS_KEY) == value:
             return
@@ -1800,7 +1800,7 @@ def apply_current_transition_action(operation_id, action_index):
             "deferred action family %s has no approved v2 receipt" % family
         )
 
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
     if family == "updatePlot":
         # QS: the quest record is the engine's. The prepared line is sent
@@ -2223,7 +2223,7 @@ def apply_current_transition_action(operation_id, action_index):
         ):
             raise RuntimeError("party roster is unavailable")
         if party["partyNPCs"] == receipt["roster_before"]:
-            with _party_module_transition_lock():
+            with _visible_transition_lock("travel"):
                 latest = safe_json_load("party_tracker.json")
                 if latest.get("partyNPCs") != receipt["roster_before"]:
                     outcome = "blocked_conflict"
@@ -2236,7 +2236,7 @@ def apply_current_transition_action(operation_id, action_index):
         elif "legacy_roster_after" in receipt and party["partyNPCs"] == receipt["legacy_roster_after"]:
             # The code before occupant ids already wrote its roster: the
             # adapted roster (the row with its id) replaces it.
-            with _party_module_transition_lock():
+            with _visible_transition_lock("travel"):
                 latest = safe_json_load("party_tracker.json")
                 if latest.get("partyNPCs") != receipt["legacy_roster_after"]:
                     outcome = "blocked_conflict"
@@ -2404,7 +2404,7 @@ def apply_current_transition_action(operation_id, action_index):
             "deferred action family %s has no approved v2 receipt" % family
         )
 
-    with _party_module_transition_lock():
+    with _visible_transition_lock("travel"):
         # #1420: the trip's arrival was committed when the engine trip
         # committed (commit_current_transition_arrival); the staged time is
         # reconciled to it and nothing is sent again.
@@ -2456,9 +2456,9 @@ def commit_current_transition_arrival(operation_id):
     loop later marks it committed without sending it again. Reloads the
     checkpoint under the transition lock (realign runs outside it). Returns
     the arrival tick, or None when the trip has no travel updateTime."""
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
-    with _party_module_transition_lock():
+    with _visible_transition_lock("travel"):
         checkpoint = load_current_transition_checkpoint(operation_id)
         if checkpoint is None:
             return None
@@ -5384,10 +5384,10 @@ def _retire_unmoved_transition_checkpoint(operation_id):
     rule recovery uses for a planned move), is removed; anything else is left
     to recovery, with one warning.
     """
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
     try:
-        with _party_module_transition_lock():
+        with _visible_transition_lock("travel"):
             checkpoint = safe_json_load(PENDING_LOCATION_TRANSITION_FILE)
             party = safe_json_load("party_tracker.json")
             world = party.get("worldConditions") if isinstance(party, dict) else None
@@ -6612,12 +6612,30 @@ def process_action(
                 failure, refused rows, the returns it asks for)."""
                 result_dir = tempfile.mkdtemp(prefix="combat_builder_")
                 result_path = os.path.join(result_dir, "result.json")
+                wait_line_path = os.path.join(result_dir, "fence-wait.txt")
+                shown = [None]
+
+                def stop_check_and_show():
+                    # S8 class 4: the build's fence wait line (fight_build),
+                    # which the child leaves in its result dir, is shown here.
+                    stop_check()
+                    try:
+                        with open(wait_line_path, encoding="utf-8") as handle:
+                            line = handle.read().strip()
+                    except OSError:
+                        return
+                    if line and line != shown[0]:
+                        shown[0] = line
+                        from core.managers.campaign_manager import _show_transition_wait
+
+                        _show_transition_wait(line)
+
                 try:
                     returncode, stdout, stderr = run_fenced(
                         child_argv([sys.executable, combat_builder_path, "--result-file", result_path]
                          + (["--held-allowed", json.dumps(held_allowed)] if held_allowed else [])
                          + (["--auto-returned"] if auto_returned else [])),
-                        input_text=json.dumps(builder_action), stop_check=stop_check,
+                        input_text=json.dumps(builder_action), stop_check=stop_check_and_show,
                         stop_file=os.path.join(result_dir, "stop"), env=utf8_child_env(),
                     )
                     run = subprocess.CompletedProcess([], returncode, stdout, stderr)
@@ -7141,10 +7159,10 @@ def process_action(
         # existing publication transaction instead.
         transition_checkpoint = None
         from core.managers.campaign_manager import (
-            _party_module_transition_lock,
+            _visible_transition_lock,
         )
 
-        with _party_module_transition_lock():
+        with _visible_transition_lock("travel"):
             existing_checkpoint = safe_json_load(
                 PENDING_LOCATION_TRANSITION_FILE
             )
@@ -7238,11 +7256,11 @@ def process_action(
             )
 
         from core.managers.campaign_manager import (
-            _party_module_transition_lock,
+            _visible_transition_lock,
         )
 
         while True:
-            with _party_module_transition_lock():
+            with _visible_transition_lock("travel"):
                 try:
                     locked_party = safe_json_load("party_tracker.json")
                     locked_valid, locked_error, _locked_context = (
@@ -7285,7 +7303,7 @@ def process_action(
         # party moved (#773).
         movement_committed = transition_context is not None
         if movement_committed:
-            with _party_module_transition_lock():
+            with _visible_transition_lock("travel"):
                 current_checkpoint = load_current_transition_checkpoint(
                     transition_id
                 )
@@ -8309,6 +8327,9 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                         # connection state); the turn's control scope and its
                         # engine stop hook are cleared, so job code outside
                         # the build's own scope never sees the closed turn.
+                        # So is a visible-wait step (S8 class 4): the job's
+                        # fence takes are its own, not the turn's step.
+                        from core.managers.campaign_manager import _VISIBLE_WAIT
                         from core.nql.apply import engine_stop_check
                         from utils.capture.live_provider_call import (
                             _executing_control_scope,
@@ -8316,6 +8337,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
 
                         _executing_control_scope.set(None)
                         engine_stop_check.set(None)
+                        _VISIBLE_WAIT.set(None)
                         build_job()
 
                     job = threading.Thread(

@@ -223,14 +223,14 @@ def release(party, *, ident=None, reason=None):
     result = ReleaseResult()
     if not tagged(party.get("partyNPCs")):
         return result
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
     from core.ai.action_handler import _apply_party_npc_lifecycle, build_lines
     from updates.update_character_info import find_character_file_fuzzy
 
     scope = get_live_provider_scope()
     try:
         # Also held across the tracker and world steps of a helper join.
-        with _party_module_transition_lock():
+        with _visible_transition_lock("party", scope=scope):
             before_party = TRACKER.read_bytes()
             current = json.loads(before_party)
             conditions = current["worldConditions"]
@@ -391,10 +391,10 @@ def without_helper_action(content):
 
 def commit_join(party, outcome, parameters):
     """Validate against the commit-time primary, then make the ordinary split."""
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
 
     try:
-        with _party_module_transition_lock():
+        with _visible_transition_lock("party"):
             scope = get_live_provider_scope()
             _check_live_authority(scope)
             old_tracker = TRACKER.read_bytes()
