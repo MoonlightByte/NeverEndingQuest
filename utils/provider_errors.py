@@ -1078,6 +1078,16 @@ def ladder_retry_line(provider_name, waited, window, attempt, sends):
     )
 
 
+def fast_retry_line(line, attempt, sends):
+    """#1981 S3 (e), plan-fail-fast.md 12.4: the card before a resend after a
+    fast error: its class's retry line with the try count, e.g. "Connection
+    problem: OpenAI is having trouble right now. Trying again (try 2 of 5).
+    Your turn is safe." ``line`` None stays None."""
+    if not line:
+        return line
+    return "%s (try %d of %d). Your turn is safe." % (line.rstrip().rstrip("."), attempt, sends)
+
+
 def connection_give_up_line(cls, provider):
     """The line a connection class ends on, before its tail, or None."""
     if _through_gateway(provider):

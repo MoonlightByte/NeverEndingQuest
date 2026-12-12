@@ -168,8 +168,26 @@ _LOCAL_MAX_SECONDS = 600.0
 _LOCAL_MIN_SECONDS = 120.0
 _LOCAL_RATE_FACTOR = 4.0
 # Retry-After the game waits before a reissue, on both routes. A longer one
-# means no reissue: the call gives up at once (rate_limited).
-RETRY_AFTER_CAP = 60.0
+# means no reissue: the call gives up at once (rate_limited). #1981 S3 (e):
+# 5 s (the owner, plan-fail-fast.md Q7), from 60 s.
+RETRY_AFTER_CAP = 5.0
+# #1981 S3 (e), plan-fail-fast.md 12.2: on the ladder a fast error (an HTTP
+# 5xx, 408, 409 or 429 within the Retry-After cap, the same codes on a
+# stream, or a connection refused or reset) is sent again quickly, at most
+# twice: after 1 s, then 2 s (or the provider's Retry-After when longer).
+# The third ends the call with the notice. They count in the five sends.
+_FAST_ERROR_DELAYS = (1.0, 2.0)
+# #1981 S3 (e), P-b1 (the owner, 2026-12-11): a try on the ladder that ran
+# this long and then ended part-way or with a retryable error ends the call,
+# as a wall cut does; it is not sent again. A shorter try keeps its resend.
+_LONG_TRY_SECONDS = 60.0
+# #1981 S3 (e), E1 (the owner, 2026-12-11): a try on the ladder whose
+# request has not finished going out, with no piece of it written for this
+# long (from the try's start or the last piece; the auditor's H2: a stuck
+# upload, never a moving one), is cut and counts as one of the five sends,
+# with the "couldn't reach" words. 822 archived tries took at most 2.6 s to
+# "sent"; the connect bound is 5 s per address.
+_SEND_BOUND_SECONDS = 20.0
 
 
 def prompt_chars(messages):
@@ -329,8 +347,10 @@ _TURN_GENERATION_CEILING = 24
 # runaway guard; the player is shown nothing new. Advisories keep the ceiling.
 _ACCEPTED_HARD_BOUND = 48
 # #1587 (#204): advisory calls leave a budget's last generations to the required
-# calls after them: a first try plus the billed reissues one call may spend.
-_REQUIRED_RESERVE = 1 + _BILLED_REISSUE_LIMIT
+# calls after them. #1981 S3 (e) ((b) review N1, Orchestration 2026-12-11):
+# the sends one required call on the ladder may make, so a required call late
+# in a busy turn keeps its whole ladder (it was 3, the old billed bound).
+_REQUIRED_RESERVE = _LADDER_SENDS
 # Transport phases the child reports, in the order a healthy generation
 # passes through them (#409 plan section 4). Evidence only: never authority.
 _PHASE_NAMES = (
@@ -2072,6 +2092,11 @@ def _child_main():
         from utils.provider_gateway import take_from_argv
         take_from_argv(sys.argv)
         apply_data_root_path()
+        # #1981 S3 (e) H2: each piece of the request body written, so the
+        # parent's send bound cuts a stalled upload, never a moving one.
+        from utils.openai_client import set_upload_progress
+
+        set_upload_progress(lambda written: phase("upload", written))
         from core.ai import api_client
 
         response = api_client.create_completion(
@@ -2131,6 +2156,8 @@ class _GenerationReader(threading.Thread):
         # #1981 S3 (d): the longest silence the window clock saw: from
         # "sent" (or the first event) to each next event and to "done".
         self.longest_silence = None
+        # #1981 S3 (e) H2: the offset of the last request-body piece written.
+        self.last_upload = None
         self._quiet_mark = None
         self.detail = None
         self.endpoint = None
@@ -2159,6 +2186,11 @@ class _GenerationReader(threading.Thread):
                 kind, _, host = str(event.get("detail") or "").partition(":")
                 if kind in ("tcp", "tls") and host:
                     self.peer.setdefault(kind, host)
+                return
+            if name == "upload":
+                # #1981 S3 (e) H2: a piece of the request body was written.
+                # Not a phase and not a sign of life from the provider.
+                self.last_upload = offset
                 return
             if name == "event":
                 self.last_event = {"kind": event.get("detail"), "t": offset}
@@ -2195,6 +2227,7 @@ class _GenerationReader(threading.Thread):
                 "last_event": self.last_event,
                 "last_activity": self.last_activity,
                 "longest_silence": self.longest_silence,
+                "last_upload": self.last_upload,
                 "detail": self.detail,
                 "endpoint": self.endpoint,
                 "peer": dict(self.peer),
@@ -2562,6 +2595,21 @@ def _is_ladder_silence(envelope):
         envelope.get("cause_class") in _DEADLINE_CAUSE_CLASSES
         and _billing_phase(envelope) in _AFTER_SEND_STATUS_PHASES
     )
+
+
+def _is_fast_error(envelope):
+    """#1981 S3 (e), plan 12.2: a failed try the ladder resends quickly: an
+    HTTP 5xx, 408, 409 or 429 (a Retry-After over the cap has already ended
+    the call), a failed stream with a server or rate-limit code, or a
+    connection the provider library could not make or keep (refused, reset).
+    Not a silence, not a runaway answer, not the game's own child failing.
+    Typed fields only."""
+    if _is_ladder_silence(envelope):
+        return False
+    disposition = envelope.get("disposition")
+    if disposition == "retryable_http":
+        return str(envelope.get("error_code") or "").lower() != "runaway_output"
+    return disposition == "retryable_transport" and bool(envelope.get("cause_class"))
 
 
 def _is_stalled_failure(envelope):
@@ -3014,6 +3062,8 @@ def _call_live_provider(
         else ladder_sends(task_id)
     )
     silence_steps = 0
+    # #1981 S3 (e): the fast errors this call has met on the ladder.
+    fast_errors = 0
     # #1981: a call that is never reissued after a failed try. #1981 S3: an
     # optional call on the ladder is sent again after a silence.
     one_try = creator_check or single_attempt or (
@@ -3520,6 +3570,23 @@ def _call_live_provider(
                     cut_by = try_wall
                     wall_cut = True
                     break
+                if (
+                    # #1981 S3 (e), E1: a request still not out (no "sent",
+                    # no stream event) with no piece of it written for this
+                    # long (H2: from the try's start, or the last piece). A
+                    # slow upload that keeps moving is bounded by the
+                    # generation backstop and the per-try wall, as before.
+                    window is not None
+                    and state["last_activity"] is None
+                    and "sent" not in state["phases"]
+                    and now - started - float(state["last_upload"] or 0.0) >= _SEND_BOUND_SECONDS
+                ):
+                    _provider_debug(
+                        "LIVE_PROVIDER_SEND_BOUND task=%s bound=%.0f phase=%s operation=%s"
+                        % (task_id, _SEND_BOUND_SECONDS, state["current"], operation_id)
+                    )
+                    backstop_exhausted = True
+                    break
                 if window is not None and (
                     state["last_activity"] is not None or "sent" in state["phases"]
                 ):
@@ -3857,6 +3924,12 @@ def _call_live_provider(
                     % (task_id, frozen_kwargs.get("_output_ceiling_chars"), runaway_trips)
                 )
                 frozen_kwargs.pop("_output_ceiling_chars", None)
+        # #1981 S3 (e): on the ladder, whether this failure was a fast error,
+        # whether P-b1 ended the call, and the wait before the next send (none
+        # after a silence: that is sent again at once).
+        fast_error = False
+        long_try = False
+        ladder_delay = None
         retry_after = envelope.get("retry_after")
         if (
             envelope.get("disposition") == "retryable_http"
@@ -3946,6 +4019,43 @@ def _call_live_provider(
                 outage_class = _outage_class(envelope)
                 outage_tries += outage_class is not None
                 exhausted = free_reissues > _FREE_REISSUE_LIMIT
+            fast_error = windows is not None and _is_fast_error(envelope)
+            if fast_error:
+                fast_errors += 1
+                if fast_errors > len(_FAST_ERROR_DELAYS):
+                    # Plan 12.2: the third fast error ends the call.
+                    exhausted = True
+                else:
+                    ladder_delay = max(
+                        _FAST_ERROR_DELAYS[fast_errors - 1],
+                        float(retry_after)
+                        if isinstance(retry_after, (int, float)) and retry_after > 0 else 0.0,
+                    )
+            elif windows is not None and not ladder_silence:
+                ladder_delay = _delay_for_error(envelope, failure_count)
+            if (
+                windows is not None
+                and not backstop_exhausted
+                and not authority_unavailable
+                and envelope.get("error_code") != "runaway_output"
+                and time.monotonic() - started >= _LONG_TRY_SECONDS
+            ):
+                # P-b1: a long try that ended by itself (part-way, or with a
+                # retryable error) ends the call; a try the game cut (window,
+                # wall, send bound, optional bound) is judged by its own rule.
+                # (e) N2 (the auditor's ruling): a runaway or output-ceiling
+                # cut keeps main's resend (the ceiling lifted after two
+                # trips): a recovery, not a failure.
+                long_try = True
+                exhausted = True
+            if (
+                optional_deadline is not None
+                and ladder_delay is not None
+                and time.monotonic() + ladder_delay >= optional_deadline
+            ):
+                # (b) review N3: an optional call's wait before a resend is
+                # held to its bound, as its silences are.
+                exhausted = True
             if sends_cap is not None and failure_count >= sends_cap:
                 # #1981 S3: the ladder's sends are spent (silences and
                 # errors together).
@@ -3956,10 +4066,10 @@ def _call_live_provider(
                 exhausted = True
             if exhausted:
                 _provider_debug(
-                    "LIVE_PROVIDER_REISSUE_LIMIT task=%s billed=%d free=%d silences=%s sends=%d wall=%s last=%s"
+                    "LIVE_PROVIDER_REISSUE_LIMIT task=%s billed=%d free=%d silences=%s sends=%d wall=%s fast=%d long=%s last=%s"
                     % (task_id, billed_reissues, free_reissues,
                        silence_steps if windows is not None else "n/a", failure_count,
-                       wall_cut, envelope.get("error_class"))
+                       wall_cut, fast_errors, long_try, envelope.get("error_class"))
                 )
                 limit = _limit_envelope("reissue_limit", task_id, frozen_kwargs)
                 limit["http_status"] = envelope.get("http_status")
@@ -3967,6 +4077,11 @@ def _call_live_provider(
 
                 # #1981: the give-up names what failed last, not the bound.
                 limit["connection_class"] = connection_class(envelope)
+                if windows is not None and limit["connection_class"] in ("service_error", "rate_limited"):
+                    # #1981 S3 (e), F-c3 (plan 12.4): a call the ladder ends
+                    # on provider errors ends on the notice, as a silent one
+                    # does. A Retry-After over the cap keeps its own line.
+                    limit["connection_class"] = "no_answer"
                 if outage_tries == claimed_tries:
                     limit["outage"] = True
                 if policy == "advisory" and not completion_required:
@@ -3994,7 +4109,11 @@ def _call_live_provider(
                    envelope.get("error_class", "transport_unavailable"),
                    envelope.get("http_status"))
             )
-            retry_wait(_delay_for_error(envelope, failure_count), "")
+            retry_wait(
+                ladder_delay if ladder_delay is not None
+                else _delay_for_error(envelope, failure_count),
+                "",
+            )
             continue
         if policy == "advisory":
             raise LiveProviderUnavailable(task_id, envelope)
@@ -4034,6 +4153,7 @@ def _call_live_provider(
             from utils.provider_errors import (
                 connection_class,
                 connection_retry_line,
+                fast_retry_line,
                 player_exits_notice,
                 reissue_notice,
             )
@@ -4053,9 +4173,15 @@ def _call_live_provider(
                     last_phase=envelope.get("last_phase"),
                 )
             notify_player_once("exits", player_exits_notice())
-            notify_player_once(
-                "class:%s" % (failed_class or envelope.get("disposition")), reason
-            )
+            if fast_error:
+                # #1981 S3 (e), plan 12.4: each resend after a fast error is
+                # a card, the class's line with the try count.
+                reason = fast_retry_line(reason, failure_count + 1, attempt_bound())
+                notify_player_once("fast:%d" % fast_errors, reason)
+            else:
+                notify_player_once(
+                    "class:%s" % (failed_class or envelope.get("disposition")), reason
+                )
             if player_turn and not completion_required:
                 # #1981: the card carries the reason; the status line keeps
                 # only the wait and the try count.
@@ -4063,7 +4189,8 @@ def _call_live_provider(
             else:
                 emit_status("%s %s" % (turn_heartbeat(generation), reason))
             failure_announced = True
-        delay = _delay_for_error(envelope, failure_count)
+        delay = (ladder_delay if ladder_delay is not None
+                 else _delay_for_error(envelope, failure_count))
         retry_wait(
             delay,
             (silence["failed"] and silence_line(delay) or wizard_heartbeat) if wizard_task else (
