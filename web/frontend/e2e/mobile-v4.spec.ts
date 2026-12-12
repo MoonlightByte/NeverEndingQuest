@@ -258,3 +258,24 @@ test('Pack, character sheet and companions share the same art as Spells and abil
   expect(await icon('.neq-npc-modal-spell-item', 'Goodberry')).toBe(berry)
   expect(await icon('.neq-npc-modal-spell-item', 'Acid Arrow')).toBe(arrow)
 })
+
+test('multi-die results clear the buttons when the phone turns sideways', async ({ page }) => {
+  await button(page, 'Dice').click()
+  await button(page, 'd6').click()
+  for (let i = 1; i < 6; i++) await button(page, 'Increase Number of dice').click()
+  await button(page, 'Roll 6d6').click()
+  const faces = page.locator('.mq-score > span')
+  await expect(faces).toContainText('d6')
+  const result = await faces.innerText()
+  for (const [width, height] of [
+    [568, 320],
+    [844, 390],
+    [320, 568],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await expect(faces).toHaveText(result)
+    const bottom = await faces.evaluate((el) => el.getBoundingClientRect().bottom)
+    const top = await button(page, 'Replace 6d6').evaluate((el) => el.getBoundingClientRect().top)
+    expect(bottom).toBeLessThanOrEqual(top)
+  }
+})

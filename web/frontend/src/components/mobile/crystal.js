@@ -132,7 +132,7 @@ function gem(ctx, s, value, x, y, r, t, slot, mini = false) {
       s === 6
         ? [-0.21, -0.27, 0.03]
         : s === 4
-          ? [-0.31, 0.63, -0.115]
+          ? [0.55, 0, 0]
           : s === 10
             ? [-0.22, 0.1, 0]
             : s === 8
@@ -254,24 +254,76 @@ function gem(ctx, s, value, x, y, r, t, slot, mini = false) {
     ctx.restore()
   }
   if (!mini && t > 0.8) {
-    let size =
+    const size =
       { 4: 0.625, 6: 0.82, 8: 0.65, 10: 0.56, 12: 0.61, 20: 0.715 }[s] * (String(value).length > 1 ? 0.82 : 1)
     ctx.globalAlpha = clamp((t - 0.8) / 0.14, 0, 1)
-    ctx.font = '600 ' + size * 100 + 'px MQSerif,Georgia'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.scale(0.01, 0.01)
-    ctx.shadowColor = '#000916'
-    ctx.shadowBlur = r * 0.07
-    ctx.fillStyle = stops(ctx.createLinearGradient(0, -35, 0, 30), ['#ffdd80', '#fff4cf', '#ffda84'])
-    let mid = mean(f[0].id.map((k) => xy[k]))
-    ctx.fillText(
+    resultNumber(
+      ctx,
+      f[0].id.map((k) => xy[k]),
       value,
-      s === 4 ? mid[0] * 100 : s === 10 ? mid[0] * 48 : 0,
-      s === 4 ? mid[1] * 100 + 2 : s === 10 ? mid[1] * 85 : 1,
+      size,
+      r,
     )
   }
   ctx.restore()
+}
+
+// Screen-space area centroid. Averaging the corners biases the kite on a d10
+// toward its short end. The die's origin also drifts off tilted faces.
+function faceCenter(points) {
+  let area = 0,
+    x = 0,
+    y = 0
+  for (let i = 0; i < points.length; i++) {
+    const [a, b] = points[i],
+      [c, d] = points[(i + 1) % points.length]
+    const w = a * d - b * c
+    area += w
+    x += (a + c) * w
+    y += (b + d) * w
+  }
+  // Skip a face which is facing away or still edge-on during the roll.
+  return area > 1e-6 ? [x / (3 * area), y / (3 * area)] : null
+}
+
+// Center visible ink rather than the advance width and font line box.
+function numberInk(ctx, label) {
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'alphabetic'
+  const {
+    actualBoundingBoxLeft: l,
+    actualBoundingBoxRight: r,
+    actualBoundingBoxAscent: a,
+    actualBoundingBoxDescent: d,
+  } = ctx.measureText(label)
+  return { x: (l - r) / 2, y: (a - d) / 2, halfWidth: (l + r) / 2, halfHeight: (a + d) / 2 }
+}
+
+function resultNumber(ctx, points, value, size, radius) {
+  const center = faceCenter(points)
+  if (!center) return
+  const [cx, cy] = center
+  ctx.translate(cx, cy)
+  ctx.scale(0.01, 0.01)
+  ctx.font = '600 ' + size * 100 + 'px MQSerif,Georgia'
+  const ink = numberInk(ctx, value)
+  // Fit wide results inside all edges, leaving the metal rim clear.
+  let scale = 1
+  for (let i = 0; i < points.length; i++) {
+    const [ax, ay] = points[i],
+      [bx, by] = points[(i + 1) % points.length]
+    const dx = bx - ax,
+      dy = by - ay
+    const room = 100 * (dx * (cy - ay) - dy * (cx - ax)) - 3.5 * Math.hypot(dx, dy)
+    const extent = Math.abs(dy) * ink.halfWidth + Math.abs(dx) * ink.halfHeight
+    if (extent > 0) scale = Math.min(scale, room / extent)
+  }
+  if (scale <= 0) return
+  ctx.scale(scale, scale)
+  ctx.shadowColor = '#000916'
+  ctx.shadowBlur = radius * 0.07
+  ctx.fillStyle = stops(ctx.createLinearGradient(0, -35, 0, 30), ['#ffdd80', '#fff4cf', '#ffda84'])
+  ctx.fillText(value, ink.x, ink.y)
 }
 
 function cutNumber(ctx, points, label, opacity) {
@@ -290,13 +342,12 @@ function cutNumber(ctx, points, label, opacity) {
   ctx.transform(ax, ay, bx, by, mid[0], mid[1])
   ctx.scale(0.01, 0.01)
   ctx.font = '600 41px MQSerif,serif'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
+  const ink = numberInk(ctx, label)
   ctx.lineWidth = 3
   ctx.strokeStyle = '#041830'
-  ctx.strokeText(label, 0, -2)
+  ctx.strokeText(label, ink.x, ink.y)
   ctx.fillStyle = '#fff0b6'
-  ctx.fillText(label, 0, -2)
+  ctx.fillText(label, ink.x, ink.y)
   ctx.restore()
 }
 export function paintRoll(canvas, pool, t = 1, newStart = 0) {
@@ -323,7 +374,7 @@ export function paintRoll(canvas, pool, t = 1, newStart = 0) {
       inrow = Math.min(cols, n - row * cols),
       slot = i % cols,
       endX = w / 2 + (slot - (inrow - 1) / 2) * ww,
-      endY = hh * (row + (s === 4 ? 0.544 : 0.49)),
+      endY = hh * (row + 0.49) + (s === 4 ? 0.2 * r : 0),
       z = i < newStart ? 1 : clamp((t - (i % 4) * 0.028) / 0.91, 0, 1),
       progress = 1 - (1 - z) ** 2.35
     let distance = (1 - progress) * (w * 0.86 + endX * 0.36),

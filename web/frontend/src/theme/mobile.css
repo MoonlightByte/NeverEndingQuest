@@ -2178,7 +2178,10 @@ body[data-phone] .mq-menu .mq-list > img.mq-portrait {
   }
   body[data-phone] .mq-dice > .mq-score {
     grid-row: 2;
-    min-height: 25px;
+    /* Let the grid row grow when the individual results wrap. */
+    min-height: auto;
+    display: flex;
+    flex-direction: column;
     margin: 0 0 4px;
   }
   body[data-phone] .mq-dice > .mq-pair {
