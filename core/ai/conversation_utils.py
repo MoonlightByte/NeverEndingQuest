@@ -82,7 +82,7 @@ import os
 import re
 from utils.module_path_manager import ModulePathManager
 from utils.return_points import module_key
-from utils.encoding_utils import safe_json_load, sanitize_dict
+from utils.encoding_utils import safe_json_load, sanitize_dict, sanitize_text
 from core.managers.current_location import current_location_data
 from utils.character_sheet_contract import normalize_for_runtime
 from utils.plot_formatting import format_plot_for_ai
@@ -1206,11 +1206,15 @@ def _spells_text(sheet):
 
 
 def _spell_guidance_message(sheet):
-    """r2 13b: the SRD entries of the spells on a player's sheet (never the words)."""
+    """r2 13b: the SRD entries of the spells on a player's sheet (never the words).
+
+    #2459: rendered as the saved conversation holds it (safe_json_dump folds
+    the SRD text's em dash to " -- "), so a turn that rebuilds the block sends
+    the same bytes as a turn that reads it back from the save."""
     try:
         from core.ai.srd_reference import sheet_spell_guidance
 
-        return sheet_spell_guidance(sheet.get("name"), sheet)
+        return sanitize_text(sheet_spell_guidance(sheet.get("name"), sheet))
     except Exception as exc:  # noqa: BLE001 - guidance is enrichment; the turn goes on
         warning(f"SRD spell guidance unavailable: {exc}", category="conversation_management")
         return ""
