@@ -9,11 +9,17 @@ export function spendDisclaimer(pricedAt: string, providerKind: Spend['provider_
   if (providerKind === 'claude') {
     return `Estimate only: worked out from the token usage Claude reports with each response, at Claude's list prices dated ${pricedAt}. Your Claude Console bill is the authority.`
   }
+  if (providerKind === 'gemini') {
+    return `Estimate only: worked out from the token usage Gemini reports with each response, at Gemini's list prices dated ${pricedAt}. Your Google AI Studio bill is the authority.`
+  }
   return `Estimate only: worked out from the token usage OpenAI reports with each response, at OpenAI's list prices dated ${pricedAt}. Your OpenAI bill is the authority.`
 }
 
-/** #1289: the provider kinds whose dollars are shown (OpenAI and Claude are priced). */
+/** #1289: the provider kinds whose dollars are shown (OpenAI and Claude are priced). Gemini's show only while
+ * every call this session was priced: some ids the game uses have no list price, and a sum without them would
+ * understate the cost. */
 function priced(spend: Spend): boolean {
+  if (spend.provider_kind === 'gemini') return spend.unpriced === 0
   return spend.provider_kind === 'openai' || spend.provider_kind === 'claude'
 }
 

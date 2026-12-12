@@ -6122,9 +6122,14 @@
             if (providerKind === 'claude') {
                 return 'Estimate only: worked out from the token usage Claude reports with each response, at Claude\'s list prices dated ' + pricedAt + '. Your Claude Console bill is the authority.';
             }
+            if (providerKind === 'gemini') {
+                return 'Estimate only: worked out from the token usage Gemini reports with each response, at Gemini\'s list prices dated ' + pricedAt + '. Your Google AI Studio bill is the authority.';
+            }
             return 'Estimate only: worked out from the token usage OpenAI reports with each response, at OpenAI\'s list prices dated ' + pricedAt + '. Your OpenAI bill is the authority.';
         }
         function spendPriced(spend) {
+            // Gemini: dollars only while every call this session was priced (some ids have no list price).
+            if (spend.provider_kind === 'gemini') return spend.unpriced === 0;
             return spend.provider_kind === 'openai' || spend.provider_kind === 'claude';
         }
         function spendDollars(usd) {

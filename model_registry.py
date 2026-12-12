@@ -180,6 +180,64 @@ MODEL_CATALOG: Mapping[str, ModelCatalogEntry] = MappingProxyType(
             owned_by=None,
             cache_write_usd_per_million=2.50,
         ),
+        # Gemini cost line: Google's list prices read 2026-12-12 (the page
+        # shows no date of its own), paid tier, Standard, text, USD per 1M
+        # tokens. Output includes thinking tokens. Cached input is the implicit
+        # cache's price; cache storage (billed per hour) is not estimated: the
+        # game creates no explicit caches. Gemini Pro has a second card above
+        # 200K prompt tokens. These are the three ids the game uses (#2467); any
+        # other Gemini id, such as a retired one, is not here and its calls stay
+        # unpriced, so the page shows the calls-only line.
+        # No efforts: Gemini ids are never evaluation candidates.
+        "gemini-3-flash-preview": ModelCatalogEntry(
+            model_id="gemini-3-flash-preview",
+            family="gemini-3-flash-preview",
+            supported_efforts=(),
+            input_usd_per_million=0.500,
+            cached_input_usd_per_million=0.050,
+            output_usd_per_million=3.00,
+            pricing_source_date="2026-12-12",
+            pricing_source_url="https://aistudio.google.com/docs/pricing (paid tier, Standard, text)",
+            available=True,
+            availability_checked_at="2026-12-12",
+            created_at=None,
+            shutdown_at=None,
+            owned_by=None,
+        ),
+        "gemini-3.1-flash-lite": ModelCatalogEntry(
+            model_id="gemini-3.1-flash-lite",
+            family="gemini-3.1-flash-lite",
+            supported_efforts=(),
+            input_usd_per_million=0.250,
+            cached_input_usd_per_million=0.025,
+            output_usd_per_million=1.50,
+            pricing_source_date="2026-12-12",
+            pricing_source_url="https://aistudio.google.com/docs/pricing (paid tier, Standard, text)",
+            available=True,
+            availability_checked_at="2026-12-12",
+            created_at=None,
+            shutdown_at=None,
+            owned_by=None,
+        ),
+        "gemini-3.1-pro-preview": ModelCatalogEntry(
+            model_id="gemini-3.1-pro-preview",
+            family="gemini-3.1-pro-preview",
+            supported_efforts=(),
+            input_usd_per_million=2.000,
+            cached_input_usd_per_million=0.200,
+            output_usd_per_million=12.00,
+            pricing_source_date="2026-12-12",
+            pricing_source_url="https://aistudio.google.com/docs/pricing (paid tier, Standard, text)",
+            available=True,
+            availability_checked_at="2026-12-12",
+            created_at=None,
+            shutdown_at=None,
+            owned_by=None,
+            long_prompt_threshold_tokens=200_000,
+            long_input_usd_per_million=4.00,
+            long_cached_input_usd_per_million=0.40,
+            long_output_usd_per_million=18.00,
+        ),
     }
 )
 
