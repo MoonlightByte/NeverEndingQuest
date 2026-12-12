@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 import { useRef, useState } from 'react'
 import { emitC } from '../../services/socket'
 import { useDialogs, useSession } from '../../stores'
@@ -43,7 +44,9 @@ const MODE_INFO: Record<SaveMode, ModeInfo> = {
 
 /** Body unmounts when the dialog closes, so each open starts with a fresh form. */
 function SaveDialogBody() {
-  const ember = useEmberViewport()
+  const mobile = usePhone()?.active
+  const wide = useEmberViewport()
+  const ember = mobile || wide
   const [description, setDescription] = useState('')
   const [saveMode, setSaveMode] = useState<SaveMode>('essential')
   const descriptionRef = useRef<HTMLTextAreaElement>(null)
@@ -90,8 +93,8 @@ function SaveDialogBody() {
               value={saveMode}
               onChange={(e) => setSaveMode(e.target.value as SaveMode)}
             >
-              <option value="essential">Game State - Complete Save (Recommended)</option>
-              <option value="full">Archive Edition - Includes Historical Data</option>
+              <option value="essential">{mobile ? 'Game state · Recommended' : 'Game State - Complete Save (Recommended)'}</option>
+              <option value="full">{mobile ? 'Archive edition' : 'Archive Edition - Includes Historical Data'}</option>
             </select>
 
             <div className="neq-save-mode-info-parity">

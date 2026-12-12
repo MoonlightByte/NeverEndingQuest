@@ -1,3 +1,6 @@
+import { usePhone } from '../mobile/phoneContext'
+import { Warning } from '../mobile/Warning'
+import { generateResetCode } from './ResetDialog'
 import { useEffect, useRef, useState } from 'react'
 import { emitC } from '../../services/socket'
 import { useDialogs, useLog, useSession } from '../../stores'
@@ -66,6 +69,7 @@ const pickParameters = (pick: SavePick) =>
 const saveExists = (pick: SavePick) => useDialogs.getState().saveList?.some(entry => samePick(toSaveEntry(entry), pick)) === true
 
 function LoadDialogBody() {
+  const mobile = usePhone()?.active
   const ember = useEmberViewport()
   const closeDialog = useDialogs((s) => s.closeDialog)
   const saveList = useDialogs((s) => s.saveList)
@@ -75,6 +79,8 @@ function LoadDialogBody() {
   const [restoreError, setRestoreError] = useState('')
   const connected = useSession((s) => s.connected)
   const [confirmation, setConfirmation] = useState<{ kind: 'load' | 'delete'; pick: SavePick } | null>(null)
+  const [code,setCode] = useState('')
+  const [typed,setTyped] = useState('')
   const operation = useRef(0)
   const busy = useRef(false)
   const cancelConfirmation = () => {
@@ -145,13 +151,46 @@ function LoadDialogBody() {
   const requestConfirmation = (kind: 'load' | 'delete') => {
     if (!selected || busy.current || !useSession.getState().connected || !saveExists(selected)) return
     setRestoreError('')
-    if (ember) setConfirmation({ kind, pick: selected })
+    if (kind === 'delete') { setCode(generateResetCode()); setTyped('') }
+    if (ember || mobile) setConfirmation({ kind, pick: selected })
     else if (window.confirm(kind === 'load' ? 'Load this save point? Anything that happened after it was saved will be lost.' : 'Delete this save? This cannot be undone.')) {
       if (kind === 'load') void performLoad(selected)
       else deleteSelected(selected)
     }
   }
 
+  if (mobile) {
+    const pick = entries.find(e => samePick(e,selected))
+    const backup = pick?.autoBackup === EFFECTS_BACKUP_KIND
+    const label = pick?.description.trim() || pick?.folder || ''
+    const subtitle = pick ? [pick.module.replaceAll('_',' '),pick.location,pick.date].join(' · ') : ''
+    if (pick && confirmation && samePick(confirmation.pick,pick)) {
+      if (confirmation.kind === 'delete') return <Warning name={label} subtitle={subtitle}
+        code={code} value={typed} edit={setTyped} locked={!connected || recoveryRequired}
+        cancel={cancelConfirmation} confirm={() => { if(code && typed===code)deleteSelected(confirmation.pick) }} />
+      return <DialogShell title="Load this game?" onClose={cancelConfirmation} className="mq-menu">
+        <h2>{label}</h2><p>{subtitle}</p>
+        <p>Anything that happened after this save will be lost.</p>
+        {backup && <p className="mq-warning">This backup predates the effects upgrade. Loading it restores the earlier module setup.</p>}
+        {restoreError && <p role="alert">{restoreError}</p>}
+        <div className="mq-pair"><button onClick={cancelConfirmation}>Cancel</button>
+          <button className="mq-gold" disabled={restoring || !connected} onClick={() => void performLoad(confirmation.pick)}>{restoring?'Loading…':'Load game'}</button></div>
+      </DialogShell>
+    }
+    return <DialogShell title="Load game" onClose={closeDialog} className="mq-saves">
+      <div className="mq-save-list">
+        {saveList===null?'Loading…':entries.length===0?'No save games found.':entries.map(e =>
+          <button key={JSON.stringify([e.saveModule,e.folder])} onClick={()=>setSelected(e)} aria-pressed={samePick(e,selected)}>
+            <i/><span>{e.description.trim()||e.folder}<small>{[e.location, e.autoBackup===EFFECTS_BACKUP_KIND ? 'Auto backup' : e.mode==='full' ? 'Archive' : ''].filter(Boolean).join(' · ')}</small></span><time>{e.date}</time>
+          </button>)}
+      </div>
+      <div className="mq-save-footer">
+        {pick ? <><small>{[pick.module.replaceAll('_',' '),backup?'Auto backup':pick.mode==='full'?'Archive':'Game state',pick.date].filter(Boolean).join(' · ')}</small><strong>{label}</strong></> : <span>Choose a save</span>}
+        <button className="mq-gold" disabled={!pick||!connected} onClick={()=>requestConfirmation('load')}>Load game</button>
+        <button className="mq-warning" disabled={!pick||!connected||recoveryRequired} onClick={()=>requestConfirmation('delete')}>Delete selected save</button>
+      </div>
+    </DialogShell>
+  }
   return (
     <DialogShell title="Load Saved Game" onClose={closeDialog} maxWidth="700px" legacy>
       <div>

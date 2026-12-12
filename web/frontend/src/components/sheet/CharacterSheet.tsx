@@ -1,3 +1,6 @@
+import { usePhone } from '../mobile/phoneContext'
+import { DialogShell } from '../dialogs/DialogShell'
+import { skillBonus } from './characterData'
 /**
  * Character tab (plan Task 4.4d): portrait, name / level / race / class / XP,
  * ability grid with hover skill tooltips, HP / AC / INIT, saving throws.
@@ -40,8 +43,15 @@ const PROFICIENT_DOT = '\u25CF'
 const UNPROFICIENT_DOT = '\u25CB'
 
 function SheetSection({ title, items, empty, accentItems = false, rightSuffix = false, splitSuffix = false, tooltips = true }: { title: string; items: Array<{ name: string; detail?: string; suffix?: string }>; empty?: string; accentItems?: boolean; rightSuffix?: boolean; splitSuffix?: boolean; tooltips?: boolean }) {
+  const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const [hovered, setHovered] = useState<{ item: { name: string; detail?: string }; anchor: HTMLElement } | null>(null)
+  if (mobile) return <section className="mq-features"><h4>{title}</h4>
+    {!items.length && empty}
+    {items.map((item,i) => item.detail && tooltips
+      ? <details key={i}><summary>{item.name} <small>{item.suffix}</small></summary><p>{item.detail}</p></details>
+      : <p className="mq-inline" key={i}>{item.name}<small>{item.suffix}</small></p>)}
+  </section>
   return <>
     <section className="neq-sheet-section mt-1 rounded border border-card bg-panel">
       <h4 className="border-b border-card px-2 py-1 font-display text-sm uppercase text-[#ffa500]">{title}</h4>
@@ -68,6 +78,8 @@ function SheetSection({ title, items, empty, accentItems = false, rightSuffix = 
 }
 
 export function Portrait({ name }: { name: string }) {
+  const mobile = usePhone()?.active
+  const [preview,show] = useState(false)
   const revision = useMediaRevision()
   const [failed, setFailed] = useState(false)
   const [cacheBust, setCacheBust] = useState('')
@@ -103,13 +115,16 @@ export function Portrait({ name }: { name: string }) {
   return (
     <div className="neq-character-portrait group relative h-[150px] w-[150px] shrink-0 overflow-hidden rounded border-2 border-card bg-page">
       <img src={src} alt={`Portrait of ${name}`} onError={() => setFailed(true)} className="h-full w-full object-cover" />
-      <button type="button" disabled={uploading} onClick={() => inputRef.current?.click()} className="absolute inset-0 flex cursor-pointer items-center justify-center border-0 bg-black/70 px-2 text-center text-sm font-bold text-white opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100">{uploading ? 'Uploading...' : 'Upload Portrait'}</button>
+      <button type="button" disabled={uploading} onClick={() => mobile ? show(true) : inputRef.current?.click()} className="absolute inset-0 flex cursor-pointer items-center justify-center border-0 bg-black/70 px-2 text-center text-sm font-bold text-white opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100">{uploading ? 'Uploading...' : mobile ? 'Portrait' : 'Upload Portrait'}</button>
+      {mobile && preview && <DialogShell title={name} onClose={()=>show(false)} className="mq-menu"><img src={src} alt={name} className="mq-large-portrait"/>
+        <button className="mq-gold" disabled={uploading} onClick={()=>{inputRef.current?.click();show(false)}}>Upload portrait</button></DialogShell>}
       <input ref={inputRef} type="file" accept="image/*" className="hidden" aria-label="Choose portrait image" onChange={(event) => void upload(event.target.files?.[0])} />
     </div>
   )
 }
 
 export function CharacterSheet({ expanded = false, hideIdentity = false }: { expanded?: boolean; hideIdentity?: boolean } = {}) {
+  const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const stats = usePlayer((s) => s.stats)
   const error = usePlayer((s) => s.dataErrors.stats)
@@ -117,16 +132,19 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
   const [skillHover, setSkillHover] = useState<{ ability: AbilityName; anchor: HTMLElement } | null>(null)
 
   if (error) {
-    return <p role={ember ? 'alert' : undefined} data-state="error" className="ember-sheet-status p-4 font-body text-sm text-red-400">{error}</p>
+    return <p role={ember || mobile ? 'alert' : undefined} data-state="error" className="ember-sheet-status p-4 font-body text-sm text-red-400">{error}</p>
   }
   if (notice) {
-    return <p role={ember ? 'status' : undefined} data-state="notice" className="ember-sheet-status p-4 font-body text-sm text-secondary">{notice}</p>
+    return <p role={ember || mobile ? 'status' : undefined} data-state="notice" className="ember-sheet-status p-4 font-body text-sm text-secondary">{notice}</p>
   }
   if (!stats) {
-    return <p role={ember ? 'status' : undefined} data-state="loading" className="ember-sheet-status neq-character-loading-parity">Loading character stats...</p>
+    return <p role={ember || mobile ? 'status' : undefined} data-state="loading" className="ember-sheet-status neq-character-loading-parity">Loading character stats...</p>
   }
 
   const name = str(stats['name'], 'Unknown Adventurer')
+  const conditions = str(stats.condition) || arr(stats.conditions)
+    .map((effect) => typeof effect === 'string' ? effect : str(rec(effect)?.name))
+    .filter(Boolean).join(', ')
   const scores = abilityScores(stats)
   const skills = proficientSkills(stats)
   const saves = saveRows(stats)
@@ -181,10 +199,29 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
               <span className="text-accent">Alignment:</span>{' '}
               {capitalizeWords(str(stats['alignment'], 'Neutral'))}
             </div>
+            {mobile && conditions && <p className="mq-condition">{conditions.toLowerCase() === 'none' ? 'No conditions' : conditions}</p>}
           </div>
         </div>
       </div>}
 
+      {mobile && <div className="mq-stats">
+        <div className="mq-vitals">
+          <div><h4>♥ Hit points</h4><strong>{hp}</strong> of {maxHp}<progress value={Math.max(0,hp)} max={Math.max(1,maxHp)}/></div>
+          <div><h4>◇ Armor class</h4><strong>{num(stats.armorClass,10)}</strong></div>
+        </div>
+        {typeof stats.experience_points==='number' && <><div className="mq-inline">Experience <span>{stats.experience_points}{num(stats.exp_required_for_next_level)>0 && ' / '+num(stats.exp_required_for_next_level)} XP</span></div>
+        {num(stats.exp_required_for_next_level)>0 && <progress value={stats.experience_points} max={num(stats.exp_required_for_next_level)}/>}</>}
+        <h4>Core stats</h4>
+        <div className="mq-inline">Initiative <b>{formatModifier(num(stats.initiative))}</b></div>
+        {typeof stats.speed==='number' && <div className="mq-inline">Speed <b>{stats.speed} ft</b></div>}
+        {typeof stats.proficiencyBonus==='number' && <div className="mq-inline">Proficiency <b>{formatModifier(stats.proficiencyBonus)}</b></div>}
+        {typeof stats.passivePerception==='number' && <div className="mq-inline">Passive Perception <b>{stats.passivePerception}</b></div>}
+        <details><summary>Attributes</summary>{ABILITIES.map(ability=><details key={ability}>
+          <summary>{capitalize(ability)}　{scores[ability]}　{formatModifier(abilityModifier(scores[ability]))}</summary>
+          {(SKILL_MAP[capitalize(ability)]??[]).map(skill=><div className="mq-inline" key={skill}>{skills.includes(skill)?'● ':''}{skill} <b>{formatModifier(skillBonus(skill,ability,stats))}</b></div>)}
+        </details>)}</details>
+      </div>}
+      {!mobile && <>
       {/* ability grid with hover skill tooltips */}
       <div className="neq-abilities-row mt-3 grid grid-cols-6 gap-1">
         {expanded && <h4 className="tps-section-label">Abilities</h4>}
@@ -265,6 +302,7 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
         ))}
       </div>
 
+      </>}
       <div className="neq-weapons-grid grid grid-cols-2 gap-1">
         <SheetSection title="Weapons & Attacks" items={attacks} empty="No weapons defined." accentItems />
         <SheetSection title="Ammunition" items={ammunition} empty="No ammunition." accentItems splitSuffix tooltips={false} />
@@ -286,7 +324,7 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
       </div>}
 
       {/* every skill with its bonus; proficient ones are marked */}
-      {!expanded && <div className="neq-saving-throws neq-skills mt-3 rounded border border-card bg-panel p-2">
+      {!expanded && !mobile && <div className="neq-saving-throws neq-skills mt-3 rounded border border-card bg-panel p-2">
         <h4 className="font-display text-xs text-[#ffa500]">Skills</h4>
         <div className="neq-saving-throws-grid neq-skills-grid mt-1 grid grid-cols-2 gap-x-4 gap-y-1">
           {allSkillRows(stats).map((skill) => (

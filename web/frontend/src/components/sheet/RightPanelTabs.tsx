@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 /**
  * Right panel tab rail (plan Task 4.4d): Character / Inventory / Spells /
  * NPCs / Debug. Activating a tab emits its backing data request through the
@@ -28,7 +29,10 @@ const isLocalEdition = (import.meta.env.VITE_EDITION ?? 'local') === 'local'
 
 export function RightPanelTabs() {
   const ember = useEmberDesktop()
-  const [active, setActive] = useState<SheetTab>('character')
+  const [chosen, setActive] = useState<SheetTab>('character')
+  const phone = usePhone()
+  const page = phone?.active ? phone.page : null
+  const active = page === 'story' || page === 'dice' ? 'character' : page ?? chosen
 
   useEffect(() => {
     requestTabData(active)

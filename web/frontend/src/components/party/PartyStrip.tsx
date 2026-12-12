@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 /**
  * PartyStrip (plan Task 4.4c) -- horizontal chip rail of world.party members
  * plus NPCs present at the location (party_data_response.members /
@@ -77,6 +78,9 @@ export function HorizontalChipRail({ label, itemCount, children }: HorizontalChi
 }
 
 export function PartyStrip() {
+  const phone = usePhone()
+  const mobile = phone?.active
+  const [near, setNear] = useState(false)
   const ember = useEmberDesktop()
   const party = useWorld((s) => s.party)
   const locationNpcs = useWorld((s) => s.locationNpcs)
@@ -90,6 +94,10 @@ export function PartyStrip() {
   const rosterIdentity = [...party, ...locationNpcs].map((entry) => asString(entry['name']) ?? '').sort().join('|')
   useEffect(() => { setMedia(null); setSelectedNpc(null); setSelectedPlayer(null) }, [combatActive, rosterIdentity, ember])
 
+  useEffect(() => {
+    if (!locationNpcs.length) setNear(false)
+  }, [locationNpcs.length])
+
   // InitiativeTracker replaces the strip while combat is active.
   if (combatActive) return null
   if (party.length === 0 && locationNpcs.length === 0) return null
@@ -97,6 +105,10 @@ export function PartyStrip() {
   const renderMember = (member: Record<string, unknown>, isLocationNpc: boolean) => {
     const name = asString(member['name'])
     if (!name) return null
+    const first = name.split(/[ _]+/)[0]
+    const repeated = mobile && (isLocationNpc ? locationNpcs : party).some((other) => (
+      other !== member && asString(other['name'])?.split(/[ _]+/)[0] === first
+    ))
     const kind = asString(member['type']) === 'player' ? ('player' as const) : ('npc' as const)
     const variant: ChipVariant = isLocationNpc
       ? 'location-npc'
@@ -108,10 +120,11 @@ export function PartyStrip() {
         key={`${isLocationNpc ? 'location' : 'party'}:${name}`}
         name={name}
         displayName={name}
+        shortName={repeated ? name.split(/[ _]+/).slice(1).join(' ') || name : first}
         variant={variant}
-        stats={ember ? partySummary(member, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : member}
+        stats={ember || mobile ? partySummary(member, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : member}
         showVitals
-        onOpenDetails={ember ? () => kind === 'player' ? setSelectedPlayer(name) : setSelectedNpc(name) : undefined}
+        onOpenDetails={ember || mobile ? () => kind === 'player' ? mobile ? phone.go('character') : setSelectedPlayer(name) : setSelectedNpc(name) : undefined}
         thumbCandidates={kind === 'player' ? playerThumbCandidates(name) : npcThumbCandidates(name)}
         clickMedia={partyClickMedia(name, kind)}
         onOpenMedia={setMedia}
@@ -121,12 +134,13 @@ export function PartyStrip() {
 
   return <>
     <HorizontalChipRail label="Party members" itemCount={party.length + locationNpcs.length}>
-      {party.map((member) => renderMember(member, false))}
+      {(!mobile || !near) && party.map((member) => renderMember(member, false))}
       {ember && locationNpcs.length > 0 && <div className="ember-nearby-label">Nearby</div>}
-      {locationNpcs.map((npc) => renderMember(npc, true))}
+      {(!mobile || near) && locationNpcs.map((npc) => renderMember(npc, true))}
     </HorizontalChipRail>
+    {mobile && <button className="mq-near" disabled={!near && !locationNpcs.length} onClick={() => setNear(!near)}>{near ? 'Party' : 'Nearby'}<b>{near ? party.length : locationNpcs.length}</b></button>}
     <MediaPopup media={media} onClose={() => setMedia(null)} />
-    {ember && selectedNpc && <NpcCardDialog name={selectedNpc} onClose={() => setSelectedNpc(null)} />}
-    {ember && selectedPlayer && <PlayerCardDialog name={selectedPlayer} onClose={() => setSelectedPlayer(null)} />}
+    {(ember || mobile) && selectedNpc && <NpcCardDialog name={selectedNpc} onClose={() => setSelectedNpc(null)} />}
+    {(ember || mobile) && selectedPlayer && <PlayerCardDialog name={selectedPlayer} onClose={() => setSelectedPlayer(null)} />}
   </>
 }

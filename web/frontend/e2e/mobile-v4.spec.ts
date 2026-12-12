@@ -1,0 +1,206 @@
+import { test, expect, type Page } from '@playwright/test'
+
+test.skip(process.env.NEQ_E2E_EMBER_VISUAL !== '1', 'Scripted preview fixture only')
+test.use({ viewport: { width: 360, height: 780 } })
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const draft = (page: Page) => page.getByRole('textbox', { name: 'Player input' })
+async function menu(page: Page, name: string) {
+  await button(page, 'Adventure menu').click()
+  await page.locator('.mq-list').getByText(name, { exact: true }).click()
+}
+async function ask(page: Page) {
+  await draft(page).fill('Inspect the gate for a check')
+  await button(page, 'Send').click()
+  await expect(button(page, 'Roll d20')).toBeEnabled()
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/play/')
+  await expect(draft(page)).toBeEnabled()
+})
+
+test('free rolls preserve the draft, exclude local arithmetic and travel across orientations', async ({
+  page,
+}) => {
+  await draft(page).fill('I look around.')
+  await button(page, 'Dice').click()
+  await button(page, 'Increase Modifier').click()
+  await button(page, 'Roll 1d20 + 1').click()
+  await button(page, 'd6').click()
+  await button(page, 'Add dice').click()
+  await button(page, 'd100').click()
+  await button(page, 'Roll d100').click()
+  await expect(button(page, 'Add to Story')).toHaveCount(0)
+  await page.setViewportSize({ width: 844, height: 390 })
+  await button(page, 'd20').click()
+  await button(page, 'Add to Story').click()
+  await expect(draft(page)).toHaveValue(/^I look around\. I rolled a \d+ on a d20 and a \d on a d6\.$/)
+  await page.setViewportSize({ width: 1366, height: 880 })
+  await expect(page.locator('.mq-tabs')).toHaveCount(0)
+  await expect(draft(page)).toHaveValue(/^I look around\./)
+})
+
+test('reroll stays local until accepted and submits the result on the face once', async ({ page }) => {
+  await ask(page)
+  await button(page, 'Roll d20').click()
+  await button(page, 'Reroll').click()
+  const result = await page.locator('.mq-result strong').innerText()
+  await expect(page.getByText(/Your submitted dice/)).toHaveCount(0)
+  await button(page, 'Use roll').click()
+  await expect(page.getByText('Your submitted dice (' + result + ') reveal the concealed door.')).toHaveCount(1)
+  await expect(page.locator('.mq-check')).toHaveCount(0)
+})
+
+test('manual rolls validate range, then an automatic check delegates to the game', async ({ page }) => {
+  await ask(page)
+  await page.locator('.mq-request').click()
+  await button(page, 'Use my dice').click()
+  await page.getByLabel('Die 1', { exact: true }).fill('21')
+  await expect(button(page, 'Submit')).toBeDisabled()
+  await page.getByLabel('Die 1', { exact: true }).fill('16')
+  await button(page, 'Submit').click()
+  await expect(page.getByText(/Your submitted dice \(16\)/)).toBeVisible()
+  await ask(page)
+  await page.locator('.mq-request').click()
+  await button(page, 'Roll for me').click()
+  await expect(page.getByText(/The engine rolled for you/)).toBeVisible()
+})
+
+test('journal and character navigation retain unsent text', async ({ page }) => {
+  await draft(page).fill('Can we ask about the gate?')
+  await page.locator('.mq-member').first().click()
+  await button(page, 'Character details').click()
+  await expect(page.locator('.mq-vitals')).toBeVisible()
+  await menu(page, 'Journal')
+  await page.getByLabel('Search journal').fill('Thornwood')
+  await page.locator('.mq-entry').first().click()
+  await page.locator('.mq-back').click()
+  await expect(page.getByLabel('Search journal')).toHaveValue('Thornwood')
+  await button(page, 'Close').click()
+  await button(page, 'Story').click()
+  await expect(draft(page)).toHaveValue('Can we ask about the gate?')
+})
+
+test('deleting a specific save and resetting a campaign each require their own typed confirmation', async ({
+  page,
+}) => {
+  await menu(page, 'Settings')
+  const provider = page.getByLabel('Provider', { exact: true })
+  await expect(provider).toBeEnabled()
+  const original = await provider.inputValue()
+  if (original !== 'lmstudio') await provider.selectOption('lmstudio')
+  await expect(provider).toBeEnabled()
+  await button(page, 'Done').click()
+  try {
+    await menu(page, 'Load game')
+    await expect(button(page, 'Delete selected save')).toBeDisabled()
+    await page.locator('.mq-save-list button').first().click()
+    await button(page, 'Load game').click()
+    await expect(page.getByText('Load this game?')).toBeVisible()
+    await button(page, 'Cancel').click()
+    await button(page, 'Delete selected save').click()
+    for (const action of ['Delete save', 'Reset campaign']) {
+      if (action === 'Reset campaign') {
+        await button(page, 'Close').click()
+        await menu(page, action)
+      }
+      const code = await page.locator('.mq-warn output').innerText()
+      const field = page.getByLabel('Type this code to confirm')
+      await expect(field).toHaveValue('')
+      await field.fill('00000')
+      await expect(button(page, action)).toBeDisabled()
+      await field.fill(code)
+      await expect(button(page, action)).toBeEnabled()
+      await button(page, 'Cancel').click()
+      await expect(page.locator('.mq-warn')).toHaveCount(0)
+    }
+  } finally {
+    if (original !== 'lmstudio') {
+      await page.reload()
+      await menu(page, 'Settings')
+      await provider.selectOption(original)
+      await expect(provider).toBeEnabled()
+    }
+  }
+})
+
+test('long party names, original DM text and a two-face check survive reformatting', async ({ page }, info) => {
+  const longName = 'Valandrielle Winterthorn of the Northern Marches'
+  const speaker = 'Seraphina Silverleaf'
+  const words = 'I can hear someone on the road.'
+  const narration =
+    'A riderless horse emerges from the fog.\n' +
+    speaker +
+    ' says, “' +
+    words +
+    '”\nFresh tracks lead north into the pines.'
+  // Change only the local sample data entering this test browser.
+  const adapt = (message: string) => {
+    if (message.startsWith('42')) {
+      const [event, payload] = JSON.parse(message.slice(2))
+      if (event === 'party_data_response') {
+        payload.members[0].name = longName
+        payload.members[1].name = speaker
+      }
+      if (event === 'game_output' && payload.message_id === 'ember-dm') payload.content = narration
+      if (event === 'roll_prompt' && payload.prompt) {
+        payload.prompt.faces = 2
+        payload.prompt.netMode = 'advantage'
+      }
+      message = '42' + JSON.stringify([event, payload])
+    }
+    return message
+  }
+  // The initial narration can arrive over polling before the WebSocket upgrade.
+  await page.route('**/socket.io/**', async (route) => {
+    if (route.request().method() !== 'GET' || !route.request().url().includes('transport=polling')) {
+      await route.continue()
+      return
+    }
+    const response = await route.fetch()
+    const body = (await response.text()).split('\x1e').map(adapt).join('\x1e')
+    await route.fulfill({ response, body })
+  })
+  await page.routeWebSocket('**/socket.io/**', (socket) => {
+    const server = socket.connectToServer()
+    server.onMessage((message) => socket.send(typeof message === 'string' ? adapt(message) : message))
+  })
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.reload()
+  const quote = page.locator('.mq-talk')
+  await expect(quote).toContainText(words)
+  await expect(quote).not.toContainText('“')
+  await expect(button(page, longName)).toBeVisible()
+  await button(page, longName).click()
+  await expect(page.getByRole('dialog')).toContainText(longName)
+  await button(page, 'Close').click()
+  await button(page, 'Reading settings').click()
+  await page.getByLabel('Original narration').check()
+  await button(page, 'Close').click()
+  await expect(page.locator('.neq-message-narration .neq-message-text')).toHaveText(narration)
+  await button(page, 'Reading settings').click()
+  await page.getByLabel('Original narration').uncheck()
+  await button(page, 'Close').click()
+  await draft(page).fill('Inspect the gate for a check')
+  await button(page, 'Send').click()
+  await button(page, 'Roll 2d20').click()
+  const result = await page.locator('.mq-result strong').innerText()
+  expect(result).toMatch(/^\d+ & \d+$/)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.screenshot({ path: info.outputPath('conversation.png') })
+  await button(page, 'Use rolls').click()
+  await expect(
+    page.getByText('Your submitted dice (' + result.replace(' & ', ', ') + ') reveal the concealed door.'),
+  ).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
+test('current versions give information without offering an update', async ({ page }) => {
+  await menu(page, 'Version & updates')
+  await expect(page.getByRole('dialog')).toContainText('Installed version')
+  await expect(button(page, 'Proceed with Update')).toHaveCount(0)
+  await button(page, 'Done').click()
+  await expect(draft(page)).toBeEnabled()
+})

@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 /**
  * GenerateImageButton -- per-narration "Generate Image" control (plan 4.4b).
  * Emits generate_image with the message content as the prompt (the server adds
@@ -32,7 +33,9 @@ const imageLayout = (): 'desktop' | 'mobile' =>
   window.matchMedia?.('(max-width: 767px) and (orientation: portrait)').matches ? 'mobile' : 'desktop'
 
 export function GenerateImageButton({ content, messageId }: { content: string; messageId?: string }) {
-  const ember = useEmberDesktop()
+  const mobile = usePhone()?.active
+  const wide = useEmberDesktop()
+  const ember = mobile || wide
   const [pending, setPending] = useState(false)
   const requestIdRef = useRef<string | undefined>(undefined)
   const images = useLog((s) => s.images)
@@ -92,6 +95,7 @@ export function GenerateImageButton({ content, messageId }: { content: string; m
       onClick={request}
       disabled={pending || !available}
       title={title}
+      aria-label={mobile ? title : undefined}
       className={ember ? 'ember-message-action' : buttonClass}
     >
       {ember && <EmberIcon name="image" />}{pending ? 'Generating...' : ember ? 'Generate image' : 'Generate Image'}

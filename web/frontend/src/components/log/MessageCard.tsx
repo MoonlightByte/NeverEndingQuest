@@ -1,3 +1,5 @@
+import { usePhone } from '../mobile/phoneContext'
+import { Glyph, quill } from '../mobile/Phone'
 /**
  * MessageCard -- one typed entry in the game log (plan Task 4.4b).
  * Renders per game_output type: narration gets the DM treatment (avatar,
@@ -41,8 +43,11 @@ function InlineImages({ images }: { images: GeneratedImage[] }) {
   )
 }
 
+import { StoryText } from '../mobile/Story'
+
 export function MessageCard({ message, images = [] }: MessageCardProps) {
   const ember = useEmberDesktop()
+  const mobile = usePhone()?.active
   const aiImages = useSettings((s) => s.aiImages)
   const autoplay = useSettings((s) => s.autoplay)
   // A presentation split only: the original complete text still goes to voice
@@ -59,9 +64,9 @@ export function MessageCard({ message, images = [] }: MessageCardProps) {
           <div className="neq-message-content min-w-0 flex-1">
             <div className="neq-message-header mb-1 flex items-center gap-2">
               <span className="neq-message-author text-base font-bold" style={{ color: '#ffb347' }}>
-                Dungeon Master
+                {mobile && <Glyph d={quill}/>}Dungeon Master
               </span>
-              {!ember && <span
+              {!ember && !mobile && <span
                 className="inline-flex h-[22px] items-center rounded px-1.5 font-chrome text-[11px] font-bold text-white"
                 style={{ backgroundColor: '#4a90e2' }}
               >
@@ -74,7 +79,7 @@ export function MessageCard({ message, images = [] }: MessageCardProps) {
               className="neq-message-text whitespace-pre-wrap [overflow-wrap:anywhere] font-log text-[17px] leading-snug"
               style={{ color: '#ffa500' }}
             >
-              <NarrationText text={message.content.slice(0, paragraphEnd?.index ?? splitAt)} />
+              {mobile ? <StoryText text={message.content}/> : <NarrationText text={message.content.slice(0, paragraphEnd?.index ?? splitAt)} />}
             </div>
             <InlineImages images={images} />
             {splitAt < message.content.length && <div className="neq-message-text ember-narration-continuation whitespace-pre-wrap [overflow-wrap:anywhere]"><NarrationText text={message.content.slice(splitAt)} /></div>}

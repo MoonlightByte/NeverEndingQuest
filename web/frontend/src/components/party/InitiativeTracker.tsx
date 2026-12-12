@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 /**
  * InitiativeTracker (plan Task 4.4c) -- combat replacement for the
  * PartyStrip. Renders one chip per combatant (typed player / npc / enemy,
@@ -33,6 +34,8 @@ import { NpcCardDialog } from './NpcCardDialog'
 import { PlayerCardDialog } from './PlayerCardDialog'
 
 export function InitiativeTracker() {
+  const phone = usePhone()
+  const mobile = phone?.active
   const ember = useEmberDesktop()
   const npcs = usePlayer((s) => s.npcs)
   const npcError = usePlayer((s) => s.dataErrors.npcs)
@@ -97,9 +100,9 @@ export function InitiativeTracker() {
         name={name}
         displayName={displayName}
         variant={variant}
-        stats={ember && kind !== 'enemy' ? partySummary(combatant, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : combatant}
+        stats={(ember || mobile) && kind !== 'enemy' ? partySummary(combatant, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : combatant}
         showVitals
-        onOpenDetails={ember && kind !== 'enemy' ? () => kind === 'player' ? setSelectedPlayer(name) : setSelectedNpc(name) : undefined}
+        onOpenDetails={(ember || mobile) && kind !== 'enemy' ? () => kind === 'player' ? mobile ? phone.go('character') : setSelectedPlayer(name) : setSelectedNpc(name) : undefined}
         thumbCandidates={thumbCandidates}
         thumbFallback={thumbFallback}
         clickMedia={clickMedia}
@@ -120,7 +123,7 @@ export function InitiativeTracker() {
       {initiative.combatants.map(renderCombatant)}
     </HorizontalChipRail>
     <MediaPopup media={media} onClose={() => setMedia(null)} />
-    {ember && selectedNpc && <NpcCardDialog name={selectedNpc} onClose={() => setSelectedNpc(null)} />}
-    {ember && selectedPlayer && <PlayerCardDialog name={selectedPlayer} onClose={() => setSelectedPlayer(null)} />}
+    {(ember || mobile) && selectedNpc && <NpcCardDialog name={selectedNpc} onClose={() => setSelectedNpc(null)} />}
+    {(ember || mobile) && selectedPlayer && <PlayerCardDialog name={selectedPlayer} onClose={() => setSelectedPlayer(null)} />}
   </>
 }

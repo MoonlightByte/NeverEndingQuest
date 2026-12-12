@@ -1,3 +1,5 @@
+import { usePhone } from '../mobile/phoneContext'
+import { DialogShell } from '../dialogs/DialogShell'
 /**
  * CharacterChip (plan Task 4.4c) -- one 60x60 portrait chip, shared by
  * PartyStrip (party member / location NPC variants) and InitiativeTracker
@@ -57,6 +59,7 @@ const VARIANT_STYLE: Record<ChipVariant, VariantStyle> = {
 export interface CharacterChipProps {
   name: string
   displayName: string
+  shortName?: string
   variant: ChipVariant
   /** Raw member / combatant record -- fed to the StatsTooltip. */
   stats: Record<string, unknown>
@@ -78,6 +81,7 @@ export interface CharacterChipProps {
 export function CharacterChip({
   name,
   displayName,
+  shortName = displayName,
   variant,
   stats,
   thumbCandidates,
@@ -89,6 +93,8 @@ export function CharacterChip({
   onOpenDetails,
   showVitals = false,
 }: CharacterChipProps) {
+  const mobile = usePhone()?.active
+  const [actions, setActions] = useState(false)
   const ember = useEmberDesktop()
   const mediaRevision = useMediaRevision()
   const requestId = useRef(0)
@@ -156,6 +162,7 @@ export function CharacterChip({
       if (media && id === requestId.current && chipRef.current?.isConnected) {
         const rect = chipRef.current?.getBoundingClientRect()
         const selection = { name, recipe: clickMedia, thumbnail: thumb }
+        setActions(false)
         onOpenMedia(rect ? {
           ...media,
           selection,
@@ -191,6 +198,28 @@ export function CharacterChip({
 
   // Roster cards have two sibling controls: a full-card biography target and
   // a portrait above it for media. Never nest a media button inside a bio button.
+  if (mobile && !showVitals) return <button className="mq-npc-thumb" aria-label={'View media for '+displayName}
+    disabled={!clickMedia || mediaPending} ref={chipRef} onClick={handleClick}>
+    {thumb ? <img src={thumb} alt=""/> : displayName[0]}
+  </button>
+  if (mobile && showVitals) return <>
+    <button className="mq-member" ref={chipRef} onClick={() => setActions(true)}
+      aria-label={displayName + (isDown ? ', unconscious' : '')} aria-current={isActive ? 'step' : undefined}
+      data-down={isDown} data-chip={variant}>
+      <span className="mq-face">{thumb ? <img src={thumb} alt=""/> : displayName[0]}</span>
+      <span>{shortName}</span>
+    </button>
+    {actions && <DialogShell title={displayName} onClose={() => setActions(false)} className="mq-menu">
+      <div className="mq-list">
+        {thumb && <img className="mq-portrait" src={thumb} alt=""/>}
+        {isActive && <strong>Current turn</strong>}{downLabel}
+        <PartyVitals stats={stats} down={isDown}/>
+        {onOpenDetails && <button onClick={() => { setActions(false); onOpenDetails() }}>Character details</button>}
+        {clickMedia && <button disabled={mediaPending} onClick={handleClick}>{mediaPending ? 'Loading…' : 'View media'}</button>}
+        {mediaMissing && <small>No media available</small>}
+      </div>
+    </DialogShell>}
+  </>
   if (ember && showVitals) {
     const openDetails = () => {
       window.dispatchEvent(new CustomEvent('neq:media-request'))

@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, FocusEventHandler, MouseEventHandler } from 'react'
 import { createPortal } from 'react-dom'
@@ -179,8 +180,11 @@ function SettingsDropdown({ desktop = false }: { desktop?: boolean }) {
   </div>
 }
 
+
 export function SettingsMenu() {
-  const desktop = useEmberViewport()
+  const phone = usePhone()
+  const wide = useEmberViewport()
+  const desktop = phone?.active || wide
   const [menuOpen, setMenuOpen] = useState(false)
   const dialogOpen = useDialogs((s) => s.open)
   const open = menuOpen || dialogOpen === 'settings'

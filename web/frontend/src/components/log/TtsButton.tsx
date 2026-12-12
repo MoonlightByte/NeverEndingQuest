@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 import { useEffect, useRef, useState } from 'react'
 import { useLog, useSettings } from '../../stores'
 import { useEmberDesktop } from '../layout/EmberPresentation'
@@ -116,7 +117,9 @@ function speechPiece(narration: Narration, index: number, voice: string, engine:
 }
 
 export function TtsButton({ content, autoplay = false }: { content: string; autoplay?: boolean }) {
-  const ember = useEmberDesktop()
+  const mobile = usePhone()?.active
+  const wide = useEmberDesktop()
+  const ember = mobile || wide
   const enabled = useSettings((s) => s.ttsEnabled)
   const engine = useSettings((s) => s.engine)
   const voice = useSettings((s) => s.voices[s.engine])
@@ -233,6 +236,6 @@ export function TtsButton({ content, autoplay = false }: { content: string; auto
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  if (ember) return <button type="button" onClick={() => void play()} title={state === 'playing' ? 'Stop playback' : idleTitle} className="ember-message-action"><EmberIcon name="sound" />{state === 'loading' ? 'Loading…' : state === 'playing' ? 'Stop' : 'Listen'}</button>
+  if (ember) return <button aria-pressed={mobile ? state !== 'idle' : undefined} type="button" onClick={() => void play()} title={state === 'playing' ? 'Stop playback' : idleTitle} className="ember-message-action"><EmberIcon name="sound" />{state === 'loading' ? 'Loading…' : state === 'playing' ? 'Stop' : 'Listen'}</button>
   return <button type="button" onClick={() => void play()} title={state === 'playing' ? 'Stop playback' : idleTitle} className={buttonClass} style={{ backgroundColor: state === 'playing' ? '#e74c3c' : state === 'loading' ? '#ffa500' : autoplay ? '#27ae60' : '#4a4a4a', color: '#ddd' }}>{state === 'loading' ? '...' : state === 'playing' ? '■' : '▶'}</button>
 }

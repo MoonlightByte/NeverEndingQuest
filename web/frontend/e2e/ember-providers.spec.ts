@@ -99,6 +99,8 @@ test('transport loss during provider selection unlocks for a confirmed retry', a
 
 test('Ember provider status text has readable contrast and preserves phone fallbacks', async ({ page }, testInfo) => {
   await page.getByLabel('Provider', { exact: true }).selectOption('lmstudio')
+  await expect(page.getByLabel('Provider', { exact:true })).toBeEnabled()
+  await expect(page.getByLabel('Server URL')).toHaveValue('http://localhost:1234/v1')
   for (const [port, tone] of [[9999, 'ok'], [9998, 'fail']] as const) {
     await page.getByLabel('Server URL').fill(`http://127.0.0.1:${port}/v1`)
     await page.getByRole('button', { name: 'Test Connection', exact: true }).click()
@@ -126,10 +128,12 @@ test('Ember provider status text has readable contrast and preserves phone fallb
   }
   await page.getByRole('button', { name: 'Done', exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: 'Adventure menu' }).click()
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByLabel('Server URL')).toHaveValue('http://localhost:1234/v1')
   await page.getByLabel('Server URL').fill('http://127.0.0.1:9999/v1')
   await page.getByRole('button', { name: 'Test Connection', exact: true }).click()
   const phoneStatus = page.locator('.neq-settings-status-parity[data-tone=ok]')
-  await expect(phoneStatus).toHaveCSS('color', 'rgb(46, 125, 50)')
-  await expect(phoneStatus).toHaveCSS('font-size', '12px')
+  await expect(phoneStatus).toHaveCSS('color', 'rgb(152, 221, 178)')
+  await expect(phoneStatus).toHaveCSS('font-size', '15px')
 })

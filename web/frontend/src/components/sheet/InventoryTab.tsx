@@ -1,3 +1,5 @@
+import { usePhone } from '../mobile/phoneContext'
+import { Coins, Item } from '../mobile/Collection'
 /**
  * Inventory tab (plan Task 4.4d): currency three-coin grid under a Cinzel
  * header, plus the equipment list with a sort dropdown and a text filter.
@@ -45,6 +47,7 @@ function InventorySearch({ query, onQuery, onClose }: { query: string; onQuery: 
 }
 
 export function InventoryTab({ expanded = false }: { expanded?: boolean } = {}) {
+  const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const inventory = usePlayer((s) => s.inventory)
   const error = usePlayer((s) => s.dataErrors.inventory)
@@ -75,22 +78,23 @@ export function InventoryTab({ expanded = false }: { expanded?: boolean } = {}) 
   }, [items, query, category, sort, sortTouched])
 
   if (error) {
-    return <p role={ember ? 'alert' : undefined} data-state="error" className="ember-sheet-status p-4 font-body text-sm text-red-400">{error}</p>
+    return <p role={ember || mobile ? 'alert' : undefined} data-state="error" className="ember-sheet-status p-4 font-body text-sm text-red-400">{error}</p>
   }
   if (notice) {
-    return <p role={ember ? 'status' : undefined} data-state="notice" className="ember-sheet-status p-4 font-body text-sm text-secondary">{notice}</p>
+    return <p role={ember || mobile ? 'status' : undefined} data-state="notice" className="ember-sheet-status p-4 font-body text-sm text-secondary">{notice}</p>
   }
   if (!inventory) {
-    return <p role={ember ? 'status' : undefined} data-state="loading" className="ember-sheet-status p-4 font-body text-sm text-secondary">Loading inventory...</p>
+    return <p role={ember || mobile ? 'status' : undefined} data-state="loading" className="ember-sheet-status p-4 font-body text-sm text-secondary">Loading inventory...</p>
   }
 
   const openStorage = () => {
-    emitC('request_storage_data', undefined)
+    if (!mobile) emitC('request_storage_data', undefined)
     useDialogs.getState().openDialog('storage')
   }
 
   return (
     <div className="neq-inventory-tab">
+      {mobile && <Coins data={inventory}/>}
       {!(ember && expanded) && <button
         type="button"
         onClick={openStorage}
@@ -100,23 +104,24 @@ export function InventoryTab({ expanded = false }: { expanded?: boolean } = {}) 
       </button>}
 
       <div className={ember && expanded ? 'tis-inventory-toolbar' : 'neq-inventory-controls'}>
-        {ember && expanded ? <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Find an item…" aria-label="Search items" /> : <button type="button" onClick={() => setSearchOpen(true)} className="neq-inventory-control">Search</button>}
+        {(mobile || ember && expanded) ? <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Find an item…" aria-label="Search items" /> : <button type="button" onClick={() => setSearchOpen(true)} className="neq-inventory-control">Search</button>}
         <select
-          value={sort}
+          value={mobile && !sortTouched ? '' : sort}
           onChange={(e) => { setSort(e.target.value as InventorySort); setSortTouched(true) }}
           aria-label="Sort inventory"
           className="neq-inventory-control neq-inventory-sort"
         >
+          {mobile && !sortTouched && <option value="" disabled>Sort</option>}
           {SORT_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
-              {opt.label}
+              {mobile ? ({ 'name-asc': 'A–Z', 'name-desc': 'Z–A', type: 'Type', quantity: 'Count' })[opt.value] : opt.label}
             </option>
           ))}
         </select>
         <select value={category} onChange={(event) => setCategory(event.target.value)} aria-label="Filter inventory" className="neq-inventory-control neq-filter-dropdown">
           <option value="">Filter</option><option value="weapon">Weapons</option><option value="armor">Armor</option><option value="consumable">Consumables</option><option value="magical">Magical</option><option value="equipped">Equipped</option>
         </select>
-        <button type="button" onClick={() => { setQuery(''); setCategory(''); setSort('name-asc'); setSortTouched(false) }} className="neq-inventory-control">Clear</button>
+        {(!mobile || query || category || sortTouched) && <button type="button" onClick={() => { setQuery(''); setCategory(''); setSort('name-asc'); setSortTouched(false) }} className="neq-inventory-control">Clear</button>}
         {ember && expanded && <button type="button" onClick={openStorage} className="neq-inventory-control">Player storage</button>}
       </div>
 
@@ -127,7 +132,11 @@ export function InventoryTab({ expanded = false }: { expanded?: boolean } = {}) 
           {visible.length === 0 ? (
             <div className="neq-inventory-item"><span className="neq-feature-bullet">●</span><span className="neq-item-name">{items.length === 0 ? 'No equipment' : 'No items match the filter'}</span></div>
           ) : (
-            visible.map((item, i) => (
+            visible.map((item, i) => mobile ? <Item name={item.name} key={item.name+i} kind={item.type+' '+item.subtype}
+              sub={[item.type,item.quantity>1?'× '+item.quantity:'',item.equipped?'Equipped':''].filter(Boolean).join(' · ')}>
+              <EquipmentDetails item={item}/>
+              {(item.subtype==='scroll'||/scroll/i.test(item.type))&&<SpellDetails detail={reference[spellKey(item.name.replace(/^scroll\s+(of\s+)?/i,''))]} fallbackName={item.name}/>}
+            </Item> : (
               <div
                 key={`${item.name}-${i}`}
                 className="neq-inventory-item group relative"

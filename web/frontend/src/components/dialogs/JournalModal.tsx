@@ -1,3 +1,6 @@
+import { usePhone } from '../mobile/phoneContext'
+import { Journal } from '../mobile/Journal'
+import { DialogShell } from './DialogShell'
 import { useEffect } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -113,6 +116,7 @@ function BlankJournalPages({ error = false }: { error?: boolean }) {
 }
 
 function JournalModalBody() {
+  const mobile = usePhone()?.active
   const ember = useEmberViewport()
   const closeDialog = useDialogs((s) => s.closeDialog)
   const plot = useWorld((s) => s.plot)
@@ -135,7 +139,7 @@ function JournalModalBody() {
     : null
 
   useEffect(() => {
-    if (ember) return
+    if (ember || mobile) return
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) closeDialog()
@@ -145,9 +149,16 @@ function JournalModalBody() {
       window.removeEventListener('keydown', onKeyDown)
       previousFocus?.focus()
     }
-  }, [closeDialog, ember])
+  }, [closeDialog, ember, mobile])
 
   const unavailable = !!plotError || plot === null
+  if (mobile) return <DialogShell className="mq-journal" title="Adventure Journal" onClose={closeDialog}>
+    {plotError ? <p role="alert">Could not load quest data. Close and reopen to retry.</p> : !plot ? <p>Fetching your journal…</p> :
+      <>{completeLine}<Journal entries={discovered.flatMap((p,i) => [
+        {id:String(i),title:p.title,description:p.description,done:p.status==='completed'},
+        ...toSideQuests(p.sideQuests).filter(q=>q.status!=='not started').map((q,j)=>({id:i+'-'+j,parent:String(i),title:q.title,description:q.description,done:q.status==='completed'}))
+      ])}/></>}
+  </DialogShell>
   if (ember) return <DesktopJournal onClose={closeDialog}>
     <JournalPage heading="Current Objectives" quests={unavailable ? [] : activeQuests} keyboardScrollable>
       {plotError ? <p role="alert">Could not load quest data. Close and reopen the journal to retry.</p> : plot === null ? <p role="status">Fetching your journal…</p> : discovered.length === 0 ? <p>No discovered quests have been recorded yet.</p> : null}

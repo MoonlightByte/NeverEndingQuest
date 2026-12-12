@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 import { useEffect, useState } from 'react'
 import { CharacterChip } from '../party/CharacterChip'
 import { MediaPopup } from '../party/MediaPopup'
@@ -29,6 +30,7 @@ interface Selection {
 
 export function NpcsTab({ npcName }: { npcName?: string } = {}) {
   const ember = useEmberDesktop()
+  const mobile = usePhone()?.active
   const npcs = usePlayer((state) => state.npcs)
   const error = usePlayer((state) => state.dataErrors.npcs)
   const focusedNpc = npcName ? matchingNpc(npcs, npcName) : undefined
@@ -40,12 +42,12 @@ export function NpcsTab({ npcName }: { npcName?: string } = {}) {
   const selectedNpc = selected ? npcs.find((npc) => npcIdentity(npc) === selected.identity) : undefined
   useEffect(() => { if (selected && !selectedNpc) setSelected(null) }, [selected, selectedNpc])
 
-  if (error) return <p role={ember ? 'alert' : undefined} data-state="error" className="ember-sheet-status p-4 font-body text-sm text-red-400">{error}</p>
+  if (error) return <p role={ember || mobile ? 'alert' : undefined} data-state="error" className="ember-sheet-status p-4 font-body text-sm text-red-400">{error}</p>
 
   return (
     <div className={`neq-npcs-content h-full overflow-y-auto${ember && npcName ? ' tcs-focused-npc' : ''}`}>
       {visibleNpcs.length === 0 ? (
-        <p role={ember ? 'status' : undefined} data-state="empty" className="ember-sheet-status text-sm italic text-secondary">{npcName ? 'Full character details are not available for this NPC.' : 'No NPC data available'}</p>
+        <p role={ember || mobile ? 'status' : undefined} data-state="empty" className="ember-sheet-status text-sm italic text-secondary">{npcName ? 'Full character details are not available for this NPC.' : 'No NPC data available'}</p>
       ) : visibleNpcs.map((npc) => {
         const name = str(npc['name'], 'Unknown NPC')
         const hp = num(npc['hitPoints'])

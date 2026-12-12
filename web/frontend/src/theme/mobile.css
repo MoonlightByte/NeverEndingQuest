@@ -1,0 +1,2203 @@
+/* The mobile UI is scoped to the phone shell, including portal dialogs.
+   No layout or palette selectors apply to the desktop app. */
+@font-face {
+  font-family: MQText;
+  src: url('../assets/mobile/source-sans-3-latin-400-normal.woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: MQText;
+  src: url('../assets/mobile/source-sans-3-latin-600-normal.woff2');
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: MQSerif;
+  src: url('../assets/mobile/noto-serif-latin-400-normal.woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: MQSerif;
+  src: url('../assets/mobile/noto-serif-latin-600-normal.woff2');
+  font-weight: 600;
+  font-display: swap;
+}
+body[data-phone] {
+  --sea: #031620;
+  --paper: #fff0d8;
+  --metal: #ffd174;
+  --hair: #34464b;
+  --rim: #857049;
+  --faded: #c6c1b3;
+  --sans: MQText, system-ui, sans-serif;
+  --book: MQSerif, Georgia, serif;
+  --font-log: var(--sans);
+  --font-chrome: var(--sans);
+  --font-body: var(--sans);
+  --font-display: var(--book);
+  --accent: var(--metal);
+  --primary: var(--paper);
+  --secondary: var(--faded);
+  --page: var(--sea);
+  color-scheme: dark;
+  overflow: hidden;
+  min-height: 0;
+  height: 100dvh;
+  background: var(--sea);
+  color: var(--paper);
+  font: 16px/1.4 var(--sans);
+}
+body[data-phone] #root {
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+body[data-phone] .neq-app-grid {
+  position: fixed;
+  inset: var(--mq-top, 0) 0 auto;
+  width: 100%;
+  margin: 0;
+  gap: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  height: var(--mq-height, 100dvh);
+  min-height: 0;
+  overflow: hidden;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'header' 'main' 'nav';
+  background: var(--sea);
+}
+body[data-phone] .neq-app-grid > header {
+  min-width: 0;
+  padding: 0;
+  display: block;
+}
+body[data-phone] :is(.neq-main-panel, .neq-main-area, .neq-rail-area, .neq-rail-panel) {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  box-shadow: none;
+  background: var(--sea);
+  height: 100%;
+  overflow: hidden;
+}
+body[data-phone] .neq-rail-area {
+  grid-area: main !important;
+}
+body[data-phone] .neq-app-grid:is([data-page='story'], [data-page='dice']) .neq-rail-area,
+body[data-phone] .neq-app-grid:not([data-page='story'], [data-page='dice']) .neq-main-area {
+  visibility: hidden;
+  pointer-events: none;
+}
+body[data-phone] .neq-rail-panel > .neq-tabs,
+body[data-phone] .neq-header-divider,
+body[data-phone] .neq-adventure-box,
+body[data-phone] .neq-settings-root-parity {
+  display: none;
+}
+body[data-phone] button {
+  touch-action: manipulation;
+  cursor: pointer;
+}
+body[data-phone] button:focus-visible,
+body[data-phone] summary:focus-visible {
+  outline: 2px solid var(--metal);
+  outline-offset: -2px;
+}
+body[data-phone] button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+body[data-phone] :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea) {
+  background: #071c24;
+  color: var(--paper);
+  border: 1px solid var(--rim);
+  border-radius: 8px;
+  max-width: 100%;
+  min-width: 0;
+  font: 16px/1.35 var(--sans);
+  padding: 8px 10px;
+}
+body[data-phone] :is(.mq-inline, .mq-pair, .mq-step) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  min-width: 0;
+}
+body[data-phone] .mq-pair > * {
+  flex: 1;
+  min-width: 0;
+}
+body[data-phone] :is(.mq-pair, .mq-check, .mq-list, .mq-menu, .mq-dice, .mq-start, .mq-save-footer) button {
+  min-height: 44px;
+  color: inherit;
+  border: 1px solid var(--rim);
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: transparent;
+  font: 16px/1.3 var(--book);
+}
+body[data-phone] button.mq-gold {
+  border: 1px solid #ffe3a2;
+  color: #221808;
+  font-weight: 600;
+  background: linear-gradient(165deg, #ffe59f, #dca141);
+}
+body[data-phone] .mq-warning {
+  color: #ffac92 !important;
+}
+body[data-phone]
+  :is(
+    .mq-dice,
+    .mq-check,
+    .mq-save-footer,
+    .mq-list,
+    .mq-member,
+    .mq-item,
+    .mq-coins,
+    .mq-features,
+    .mq-warn,
+    .mq-save-list,
+    .mq-pages
+  )
+  small {
+  display: block;
+  color: var(--faded);
+  font: 14px/1.3 var(--sans);
+  margin: 3px 0;
+}
+body[data-phone] .mq-banner {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 3px;
+  background:
+    linear-gradient(90deg, #031620 1%, #031620cf 34%, transparent 73%),
+    url('../assets/mobile/moon.webp') 69% 56% / cover;
+  border-bottom: 1px solid var(--rim);
+}
+.mq-banner button {
+  height: 48px;
+  background: none;
+  color: var(--paper);
+  min-width: 46px;
+  border: none;
+  font: 20px var(--book);
+  text-shadow: 1px 1px 3px #000;
+}
+.mq-banner svg {
+  width: 23px;
+  color: var(--metal);
+  margin: auto;
+}
+.mq-title {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.mq-title small,
+.mq-title span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mq-title small {
+  font: 600 10px var(--book);
+  color: var(--metal);
+  letter-spacing: 1.7px;
+  text-transform: uppercase;
+  margin-bottom: 1px;
+}
+.mq-start {
+  display: flex;
+  gap: 6px;
+  margin: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+body[data-phone] .mq-start button {
+  flex: 1 1 auto;
+  padding: 6px;
+  font-size: 14px;
+}
+.mq-tabs {
+  grid-area: nav;
+  display: grid;
+  grid-template-columns: 0.94fr 1.23fr 0.88fr 1fr 0.92fr;
+  border-top: 1px solid var(--rim);
+  background: var(--sea);
+}
+.mq-tabs button {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--paper);
+  padding: 6px 0 8px;
+  text-align: center;
+  font: 600 clamp(9px, 2.8vw, 12px) var(--book);
+  text-transform: uppercase;
+  position: relative;
+  min-height: 55px;
+}
+.mq-tabs svg {
+  width: 24px;
+  margin: auto auto 3px;
+}
+.mq-tabs button[aria-current] {
+  color: var(--metal);
+}
+.mq-tabs button[aria-current]:after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  left: 19%;
+  width: 62%;
+  height: 2px;
+  background: currentColor;
+}
+.mq-list,
+.mq-menu {
+  overflow-wrap: anywhere;
+}
+body[data-phone] .mq-menu .mq-list > * {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--hair);
+  padding: 8px 0;
+  border-radius: 0;
+  flex-wrap: wrap;
+}
+.mq-sample {
+  font: var(--mq-text)/var(--mq-leading) var(--sans);
+}
+body[data-phone] .mq-list > button:after {
+  content: '›' / '';
+  margin-left: auto;
+  color: var(--metal);
+}
+.mq-list .neq-connection {
+  display: flex;
+  gap: 8px;
+  color: var(--faded);
+}
+.mq-portrait,
+.mq-large-portrait {
+  display: block;
+  max-height: 50dvh;
+  width: 100%;
+  object-fit: contain;
+  margin: 8px auto;
+}
+.mq-large-portrait + button {
+  width: 100%;
+}
+
+/* Party and transcript */
+body[data-phone] .neq-game-panel-header {
+  height: auto;
+  min-height: 0;
+  border: 0;
+  padding: 0;
+  gap: 0;
+  background: none;
+  display: flex;
+  flex-wrap: nowrap;
+}
+body[data-phone] .neq-party-scroller {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+body[data-phone] .neq-chip-scroller-wrapper {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  height: auto;
+  position: relative;
+}
+body[data-phone] .neq-chip-scroller {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 0;
+  overflow: auto;
+  min-width: 0;
+  height: auto;
+  padding: 5px 3px;
+  border-bottom: 1px solid var(--hair);
+  scrollbar-width: none;
+}
+body[data-phone] .neq-chip-scroll-arrow {
+  position: static;
+  background: none;
+  color: var(--metal);
+  width: 20px;
+  min-width: 20px;
+  transform: none;
+  border: 0;
+  box-shadow: none;
+  height: 48px;
+}
+.mq-member,
+.mq-near {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  background: none;
+  border: none;
+  color: var(--paper);
+  font: 600 14px/1.25 var(--sans);
+  min-height: 46px;
+  padding: 0 3px;
+  flex: 1 0 auto;
+  min-width: 42px;
+}
+.mq-member > span:last-child {
+  max-width: 105px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mq-member[aria-current] {
+  color: var(--metal);
+  box-shadow: inset 0 -2px currentColor;
+}
+.mq-member[data-down='true'] {
+  filter: grayscale(1);
+  opacity: 0.68;
+}
+.mq-face {
+  display: grid;
+  place-items: center;
+  border: 1px solid #f6bf58;
+  overflow: hidden;
+  border-radius: 50%;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  background: radial-gradient(#254951, #0d252e);
+  color: var(--metal);
+}
+.mq-face img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+body[data-phone] .mq-near {
+  height: 44px;
+  min-width: 57px;
+  font-weight: 400;
+  border-left: 1px solid var(--rim);
+  flex: 0 0 auto;
+  opacity: 1;
+}
+.mq-near b {
+  font-weight: 400;
+}
+body[data-phone] .neq-combat-box {
+  width: 62px;
+  height: auto;
+  padding: 2px 0;
+  background: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+body[data-phone] .neq-combat-box .ember-combat-caption {
+  font-size: 10px !important;
+}
+body[data-phone] .neq-game-log {
+  height: 100%;
+  min-height: 0;
+  padding: 0 clamp(13px, 4.6vw, 26px) 10px;
+  background: none;
+  scrollbar-width: thin;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+body[data-phone] .neq-message {
+  display: block;
+  margin: 15px 0 11px;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+body[data-phone] :is(.neq-message-avatar, .neq-message-user .neq-message-header) {
+  display: none;
+}
+body[data-phone] .neq-message-text {
+  font: var(--mq-text)/var(--mq-leading) var(--sans);
+  color: var(--paper) !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+body[data-phone] .neq-message-user .neq-message-text {
+  background: #10393f;
+  padding: 8px 13px;
+  margin-left: auto;
+  width: fit-content;
+  max-width: 93%;
+  border-radius: 14px 14px 4px 14px;
+}
+body[data-phone] .neq-message-header {
+  min-height: 28px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 4px;
+}
+body[data-phone] .neq-message-author {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  font: 600 12px var(--book);
+  color: var(--metal) !important;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+body[data-phone] .neq-message-author svg {
+  width: 18px;
+}
+.mq-line {
+  display: block;
+}
+.mq-talk {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 11px 0 5px;
+}
+.mq-talk b {
+  display: block;
+  font-weight: 600;
+  color: #74d8cc;
+}
+body[data-phone] .neq-session-divider {
+  border: none;
+  background: none;
+  font: 600 11px var(--sans);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--metal);
+  margin: 8px auto;
+}
+body[data-phone] .neq-game-log [data-message-type]:not(.neq-message) > div {
+  background: transparent !important;
+  border: 0;
+  padding: 0;
+  color: var(--faded);
+  box-shadow: none;
+}
+body[data-phone] .neq-game-log [data-message-type='error'] > div {
+  color: #ffb599;
+}
+body[data-phone] .neq-input-container {
+  border: 0;
+  background: var(--sea);
+  padding: 6px 10px 8px;
+}
+body[data-phone] .neq-input-container > div.flex {
+  border: 1px solid #b7a784;
+  background: #061923;
+  border-radius: 11px;
+  min-height: 49px;
+  padding: 2px 3px 2px 0;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+body[data-phone] .neq-input-container textarea[aria-label] {
+  resize: none;
+  flex: 1;
+  min-width: 0;
+  min-height: 37px;
+  max-height: 108px;
+  border: 0;
+  outline: 0;
+  background: none;
+  padding: 7px 12px;
+  font: 16px/1.4 var(--sans);
+  color: var(--paper);
+}
+body[data-phone] .neq-input-container > div.flex:focus-within {
+  border-color: var(--metal);
+}
+body[data-phone] .neq-input-container .neq-send-button {
+  display: grid;
+  place-items: center;
+  border-radius: 0;
+  border-left: 1px solid var(--rim);
+  width: 46px;
+  min-width: 46px;
+  height: 44px;
+  padding: 0;
+  background: none;
+  color: var(--metal);
+}
+body[data-phone] .mq-log-host {
+  overflow: hidden;
+}
+body[data-phone] .neq-send-button svg {
+  width: 25px;
+}
+body[data-phone] .ember-welcome-banner {
+  font: 14px/1.3 var(--sans);
+  background: none;
+  color: var(--faded);
+  border-color: var(--rim);
+  max-height: 22dvh;
+  overflow-y: auto;
+}
+body[data-phone] .ember-welcome-banner button {
+  background: none;
+  color: var(--metal);
+}
+
+/* Requested check and free dice share the renderer, not game state. */
+.mq-check {
+  border-block: 1px solid var(--rim);
+  padding: 4px 11px;
+  flex: none;
+  max-height: 44dvh;
+  overflow: auto;
+  background: linear-gradient(108deg, #1c2224, #091c23);
+  color: var(--paper);
+}
+body[data-phone] .mq-check .mq-request {
+  border: 0;
+  display: flex;
+  gap: 6px;
+  padding: 0;
+  text-align: left;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mq-request canvas {
+  width: 75px;
+  margin-inline: -14px;
+  flex: none;
+}
+.mq-result {
+  position: relative;
+  padding: 0;
+}
+.mq-result > canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.mq-result > div {
+  position: absolute;
+  right: 3%;
+  left: 42%;
+  top: 50%;
+  transform: translateY(-50%);
+}
+body[data-phone] .mq-result button {
+  font-size: 14px;
+  padding: 3px;
+  min-height: 40px;
+}
+body[data-phone] .mq-result button.mq-inline {
+  border: none;
+  width: 100%;
+  min-height: 24px;
+  gap: 4px;
+}
+.mq-result .mq-inline span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mq-result strong {
+  white-space: nowrap;
+  color: var(--metal);
+  font-size: 16px;
+}
+.mq-options {
+  padding: 8px 0;
+  font: 15px var(--sans);
+}
+.mq-options .mq-pair {
+  margin-top: 8px;
+}
+.mq-options input {
+  text-align: center;
+}
+.mq-dice {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  padding: 10px 5% 16px;
+  text-align: center;
+}
+.mq-dice > canvas {
+  width: 100%;
+  height: auto;
+  max-height: 34dvh;
+  object-fit: contain;
+}
+.mq-score {
+  font: 17px var(--book);
+  min-height: 47px;
+  margin: 4px 0 12px;
+  color: var(--paper);
+}
+.mq-score > strong {
+  display: block;
+  font-size: 35px;
+  line-height: 1.22;
+  color: var(--metal);
+}
+.mq-score > span {
+  white-space: pre-wrap;
+  font-size: 14px;
+}
+.mq-kinds {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+.mq-kinds button {
+  flex: 0 0 22%;
+}
+body[data-phone] .mq-kinds [aria-pressed='true'] {
+  border-color: var(--metal);
+  color: var(--metal);
+  background: #0c4241;
+}
+.mq-step {
+  border-bottom: 1px solid var(--hair);
+  padding: 5px 0;
+}
+.mq-step span {
+  flex: 1;
+  text-align: left;
+}
+.mq-step output {
+  min-width: 36px;
+  font: 18px var(--book);
+}
+body[data-phone] .mq-step button {
+  width: 44px;
+  border-radius: 50%;
+  color: var(--metal);
+  font-size: 20px;
+  padding: 0;
+}
+.mq-dice > .mq-pair,
+.mq-dice > button {
+  margin: 10px 0;
+  width: 100%;
+}
+
+/* Reuse the game's modal layer, focus ownership and dismissal logic. */
+body[data-phone] .ember-dialog-overlay {
+  position: fixed;
+  inset: var(--mq-top, 0) 0 auto;
+  height: var(--mq-height, 100dvh);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  background: var(--sea) !important;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  z-index: 10000;
+}
+body[data-phone] .ember-dialog-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--sea);
+  color: var(--paper);
+  font: 16px/1.42 var(--sans);
+  width: 100%;
+  min-width: 0;
+  max-width: none !important;
+  max-height: 100%;
+  height: 100%;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+body[data-phone] .ember-dialog-card > .ember-dialog-heading {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 52px;
+  background:
+    linear-gradient(90deg, #021521, #021521b5 44%, #02152138),
+    url('../assets/mobile/moon.webp') center 55% / cover;
+  padding: 3px 6px 3px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--rim);
+}
+body[data-phone] .ember-dialog-heading h3 {
+  font: 20px/1.25 var(--book);
+  color: var(--paper);
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 4px #000;
+  margin: 0;
+}
+body[data-phone] .ember-dialog-heading button.ember-dialog-close {
+  clip: auto;
+  clip-path: none;
+  height: 44px;
+  width: 44px;
+  min-width: 44px;
+  display: block;
+  position: static;
+  overflow: visible;
+  background: none;
+  color: var(--metal);
+  font-size: 27px;
+  border: 0;
+}
+body[data-phone] .ember-dialog-heading + div {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  padding: 16px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+body[data-phone]
+  :is(
+    .mq-menu,
+    .mq-storage,
+    .mq-stats,
+    .mq-features,
+    .neq-spells-tab,
+    .neq-character-tab,
+    .neq-equipment-section
+  )
+  h4,
+body[data-phone] .neq-spell-level-name {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  text-align: left;
+  color: var(--metal);
+  font: 600 13px/1.3 var(--book);
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  margin: 18px 0 9px;
+  padding: 0;
+  border: 0;
+}
+body[data-phone]
+  :is(
+    .mq-menu,
+    .mq-storage,
+    .mq-stats,
+    .mq-features,
+    .neq-spells-tab,
+    .neq-character-tab,
+    .neq-equipment-section
+  )
+  h4:after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--rim);
+}
+body[data-phone] :is(.mq-storage, .mq-stats, .mq-features, .mq-item, .mq-warn) summary {
+  padding: 11px 0;
+  cursor: pointer;
+  min-height: 44px;
+  color: var(--paper);
+}
+body[data-phone] :is(.mq-storage, .mq-stats, .mq-features, .mq-item) details,
+body[data-phone] .mq-item {
+  border-bottom: 1px solid var(--hair);
+}
+body[data-phone] .mq-storage p {
+  padding: 10px 0 10px 14px;
+}
+
+/* Saves, destructive actions and restart feedback */
+body[data-phone] .mq-saves .ember-dialog-heading + div {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.mq-save-list {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+.mq-save-list button {
+  width: 100%;
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: 17px 1fr minmax(70px, 29%);
+  border: 0;
+  border-bottom: 1px solid var(--hair);
+  background: none;
+  text-align: left;
+  padding: 11px 15px;
+  font: 16px var(--book);
+  color: var(--paper);
+}
+.mq-save-list i {
+  height: 16px;
+  width: 16px;
+  border: 1px solid #af9e7c;
+  border-radius: 50%;
+}
+.mq-save-list [aria-pressed='true'] {
+  box-shadow: inset 3px 0 var(--metal);
+  color: var(--metal);
+  background: linear-gradient(90deg, #bc7e261b, transparent);
+}
+.mq-save-list [aria-pressed='true'] i {
+  background: radial-gradient(circle, var(--metal) 40%, transparent 45%);
+}
+.mq-save-list time {
+  text-align: right;
+  font: 14px/1.3 var(--sans);
+  color: #e3e0d5;
+  font-variant-numeric: tabular-nums;
+}
+.mq-save-footer {
+  text-align: center;
+  padding: 8px 16px 4px;
+  border-top: 1px solid var(--rim);
+  max-height: 46%;
+  overflow-y: auto;
+}
+.mq-save-footer strong {
+  display: block;
+  font: 16px var(--book);
+  margin-bottom: 8px;
+}
+.mq-save-footer button {
+  width: 100%;
+}
+body[data-phone] .mq-save-footer .mq-warning {
+  border: 0;
+  font: 15px var(--sans);
+}
+body[data-phone] .mq-menu h2 {
+  font: 22px var(--book);
+  color: var(--metal);
+}
+body[data-phone] .mq-menu p {
+  margin: 10px 0;
+}
+body[data-phone] .mq-danger .ember-dialog-heading {
+  background: #03110e;
+  min-height: 46px;
+  border-color: #76663f70;
+}
+body[data-phone] .mq-danger .ember-dialog-heading + div {
+  padding: 0;
+  background:
+    radial-gradient(ellipse at 50% 4%, #2a4221 0%, transparent 53%),
+    linear-gradient(#030e0c, #051610 48%, #031110);
+}
+.mq-warn {
+  text-align: center;
+  color: var(--paper);
+  max-width: 520px;
+  margin: auto;
+  padding-bottom: 8px;
+}
+.mq-cube {
+  width: 100%;
+  aspect-ratio: 2.43;
+  background: url('../assets/mobile/cube.webp') 19% top / 124.25% auto no-repeat;
+  mask-image: linear-gradient(0deg, transparent, #000 16%, #000 96%, #000e);
+}
+.mq-reset .mq-cube {
+  background-position: 50% bottom;
+}
+.mq-warn h2 {
+  font: clamp(22px, 6.55vw, 30px)/1.2 var(--book);
+  margin: 16px 0 14px;
+}
+.mq-victim {
+  padding: 11px 0;
+  margin: 0 6%;
+  border-block: 1px solid #b69a5e69;
+}
+.mq-victim strong {
+  color: #ffda8c;
+  font: 600 17px var(--book);
+}
+.mq-warn p {
+  margin: 15px 7% 0;
+  font: 16px/1.4 var(--sans);
+  text-wrap: balance;
+}
+body[data-phone] .mq-warn summary {
+  color: #e6cc8a;
+  padding-bottom: 4px;
+}
+.mq-warn section + section {
+  margin: 18px 6% 0;
+}
+.mq-warn output {
+  display: block;
+  font: 600 27px var(--sans);
+  letter-spacing: 5px;
+  color: #ffda8c;
+  text-indent: 5px;
+  margin: 4px auto 9px;
+}
+body[data-phone] .mq-danger .mq-warn input {
+  background: #020e0c;
+  display: block;
+  margin: auto;
+  width: 72%;
+  text-align: center;
+  font: 22px var(--sans);
+  letter-spacing: 0.18em;
+  border: 1px solid #ae9158;
+  padding: 7px 10px;
+}
+.mq-warn section + section small {
+  min-height: 22px;
+  color: #ffab8f;
+}
+body[data-phone] .mq-warn .mq-pair > button {
+  padding: 8px 4px;
+  font: 600 15px var(--sans);
+}
+body[data-phone] .mq-warn .mq-pair > button + button {
+  flex: 1.4;
+  background: #992c1f;
+  border-color: #e17856;
+}
+body[data-phone] .mq-warn .mq-pair > button + button:disabled {
+  opacity: 1;
+  color: #db9f87;
+  background: #341b17;
+  border-color: #91513c;
+}
+body[data-phone]
+  :is(
+    .neq-save-mode-container-parity,
+    .neq-save-mode-info-parity,
+    .neq-save-mode-title-parity,
+    .neq-save-description-parity,
+    .neq-save-note-parity,
+    .neq-dialog-body-parity,
+    .neq-dialog-buttons-parity
+  ) {
+  background: none;
+  border: 0;
+  color: var(--paper);
+  padding-inline: 0;
+  font: 15px/1.4 var(--sans);
+}
+body[data-phone] .neq-dialog-card label,
+body[data-phone] .neq-dialog-body-parity label {
+  font: 16px var(--book);
+  color: var(--metal);
+}
+body[data-phone] .neq-dialog-buttons-parity {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+body[data-phone] .neq-dialog-button-parity {
+  min-height: 44px;
+  border-radius: 8px;
+  background: none;
+  color: var(--paper);
+  font: 16px var(--book);
+  border: 1px solid var(--rim);
+}
+body[data-phone] .neq-dialog-button-parity.primary {
+  color: #191305;
+  background: linear-gradient(165deg, #ffe59f, #dca141);
+}
+body[data-phone] .neq-dialog-button-parity.danger {
+  background: #84291d;
+}
+body[data-phone] .neq-save-icon-parity,
+body[data-phone] .neq-button-icon-parity {
+  display: none;
+}
+body[data-phone] .ember-exit-overlay {
+  max-width: 90%;
+  width: 360px;
+  background: var(--sea);
+  border-color: var(--rim);
+  font-family: var(--book);
+}
+
+/* A continuous warm page under all journal controls and entries. */
+body[data-phone] .ember-dialog-card.mq-journal {
+  background:
+    linear-gradient(90deg, #67422341, transparent 4%, transparent 96%, #6e4e3124),
+    radial-gradient(ellipse at 65% 32%, #fff3d6, #eed9b3 95%);
+  color: #372417;
+}
+body[data-phone] .mq-journal .ember-dialog-heading {
+  background: none;
+  border: none;
+}
+body[data-phone] .mq-journal .ember-dialog-heading h3 {
+  font-weight: 600;
+  color: #372417;
+  text-shadow: none;
+}
+body[data-phone] .mq-journal .ember-dialog-heading button {
+  color: #7a2f20;
+}
+body[data-phone] .mq-journal .ember-dialog-heading + div {
+  overflow: hidden;
+  padding: 0 16px;
+  display: flex;
+  flex-direction: column;
+}
+.mq-journal .neq-journal-description {
+  font: 15px var(--book);
+  color: #7a2f20;
+}
+.mq-book {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  font: 16px/1.5 var(--book);
+}
+body[data-phone] .mq-book button {
+  border: 0;
+  background: none;
+  color: inherit;
+  min-height: 44px;
+  font: inherit;
+  padding: 6px 0;
+}
+body[data-phone] .mq-book > div.mq-pair {
+  border-block: 1px solid #96693d72;
+}
+body[data-phone] .mq-book .mq-pair button[aria-pressed='true'] {
+  box-shadow: inset 0 -2px #862e1e;
+}
+body[data-phone] .mq-book button[aria-pressed='true'] {
+  color: #792918;
+  font-weight: 600;
+}
+body[data-phone] .mq-book input[type='search'] {
+  background-color: #fff9e335;
+  color: #392515;
+  border: 1px solid #95673c92;
+  min-height: 42px;
+  margin-top: 4px;
+  color-scheme: light;
+}
+body[data-phone] .mq-book input::placeholder {
+  color: #6c5135;
+}
+.mq-book .mq-inline {
+  font: 15px var(--sans);
+}
+.mq-pages {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  padding-bottom: 22px;
+  scrollbar-width: thin;
+}
+.mq-pages h4 {
+  color: #7a2f20;
+  font: 600 12px var(--book);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  margin: 14px 0 6px;
+}
+.mq-pages h4:after {
+  content: '';
+  background: #b49769;
+  flex: 1;
+  height: 1px;
+}
+body[data-phone] .mq-pages .mq-entry {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  width: 100%;
+  padding: 10px 0;
+  border-bottom: 1px solid #85623855;
+}
+.mq-entry span {
+  flex: 1;
+  min-width: 0;
+}
+.mq-entry svg {
+  width: 20px;
+  color: #873e22;
+}
+body[data-phone] .mq-pages small {
+  color: #634626;
+}
+.mq-pages p {
+  white-space: pre-wrap;
+  margin-bottom: 20px;
+}
+.mq-pages h2 {
+  font: 600 23px var(--book);
+  margin: 12px 0 9px;
+}
+.mq-book .mq-back {
+  text-align: left;
+}
+
+/* Character and item sheets */
+body[data-phone] .neq-rail-panel > [role='tabpanel'] {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+body[data-phone]
+  :is(.neq-character-tab, .neq-spells-tab, .neq-inventory-tab, .neq-npcs-content, .neq-debug-tab) {
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  padding: 16px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--paper);
+  background: none;
+  font: 16px/1.4 var(--sans);
+}
+body[data-phone]
+  :is(
+    .neq-character-sheet,
+    .neq-spells-sheet,
+    .neq-spellcasting-section,
+    .neq-magic-items-section,
+    .neq-character-header,
+    .neq-abilities-grid,
+    .neq-saving-throws,
+    .neq-npc-character-sheet,
+    .neq-npc-header,
+    .neq-magic-category,
+    .neq-spell-level-group,
+    .neq-equipment-section,
+    .neq-inventory-controls,
+    .neq-abilities-grid,
+    .neq-character-sheet-top,
+    .neq-npc-header-main
+  ) {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+  margin: 0;
+}
+body[data-phone] .neq-character-sheet-top {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+body[data-phone] .neq-character-portrait {
+  width: 30%;
+  height: auto;
+  aspect-ratio: 1;
+  border: 1px solid var(--metal);
+  border-radius: 13px;
+  overflow: hidden;
+}
+body[data-phone] .neq-character-portrait button {
+  opacity: 1;
+  inset: auto 0 0;
+  background: linear-gradient(transparent, #03131ddd);
+  font-size: 13px;
+  height: 44px;
+  padding-top: 15px;
+  color: var(--metal);
+}
+body[data-phone] .neq-character-header .neq-character-name {
+  font: 600 23px/1.15 var(--book);
+  color: var(--paper);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin: 0 0 6px;
+}
+body[data-phone] .neq-character-details,
+body[data-phone] .neq-character-details * {
+  font: 15px/1.35 var(--sans);
+  color: var(--paper);
+}
+body[data-phone] .neq-character-details .ember-xp-line {
+  display: none;
+}
+.mq-vitals,
+.mq-coins {
+  display: flex;
+  margin: 18px 0 12px;
+  padding: 12px 0;
+  border-block: 1px solid var(--rim);
+  text-align: center;
+}
+.mq-vitals > div,
+.mq-coins > div {
+  flex: 1;
+  min-width: 0;
+  padding: 0 10px;
+}
+.mq-vitals > div + div,
+.mq-coins > div + div {
+  border-left: 1px solid var(--hair);
+}
+body[data-phone] .mq-vitals h4 {
+  font: 600 13px var(--sans);
+  letter-spacing: 1px;
+  display: block;
+  text-align: center;
+  margin: 0;
+}
+.mq-vitals strong {
+  font: 32px var(--book);
+  color: var(--paper);
+}
+.mq-stats progress {
+  display: block;
+  height: 6px;
+  appearance: none;
+  width: 100%;
+  margin: 5px 0;
+  background: #33454b;
+  border-radius: 12px;
+  overflow: hidden;
+  accent-color: var(--metal);
+}
+.mq-stats progress::-webkit-progress-bar {
+  background: #33454b;
+}
+.mq-stats progress::-webkit-progress-value {
+  background: var(--metal);
+}
+.mq-vitals progress::-webkit-progress-value {
+  background: #ef8b72;
+}
+.mq-stats .mq-inline {
+  font: 16px var(--book);
+  min-height: 44px;
+  border-bottom: 1px solid var(--hair);
+}
+.mq-stats details details {
+  margin-left: 10px;
+}
+.mq-stats details .mq-inline {
+  font: 15px var(--sans);
+  border-left: 1px solid var(--rim);
+  padding-left: 14px;
+  margin-left: 6px;
+}
+body[data-phone] .neq-weapons-grid,
+body[data-phone] .neq-abilities-grid {
+  display: block;
+}
+body[data-phone] .neq-saving-throws-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+body[data-phone] .neq-saving-throws-grid span {
+  font: 15px var(--sans);
+  color: var(--paper);
+}
+body[data-phone] .neq-skills,
+.mq-features p {
+  padding-block: 8px;
+}
+body[data-phone] .neq-inventory-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  position: relative;
+}
+.mq-tile {
+  display: block;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  background: url('../assets/mobile/items.webp') 0 0/400% 400% no-repeat;
+  box-shadow: 0 0 0 1px #af8743;
+  border-radius: 8px;
+}
+.mq-coins {
+  order: -2;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.mq-coins > div {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 3px;
+  text-align: left;
+  font: 18px var(--book);
+}
+.mq-coins small {
+  text-transform: capitalize;
+}
+.mq-coins .mq-tile {
+  width: clamp(28px, 9vw, 44px);
+  height: auto;
+  aspect-ratio: 1;
+  box-shadow: none;
+}
+body[data-phone] .neq-inventory-tab .neq-inventory-controls {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr 1fr;
+  gap: 6px;
+  align-items: center;
+  order: -1;
+}
+body[data-phone] .neq-inventory-controls > * {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+  flex: none;
+  min-width: 0;
+  padding: 7px 5px !important;
+  font: 15px var(--sans) !important;
+  color: var(--paper);
+  height: 44px;
+}
+body[data-phone] .neq-inventory-controls button,
+body[data-phone] .neq-inventory-tab .neq-storage-view-button {
+  font: 15px var(--sans);
+  background: none;
+  border: 0;
+  border-radius: 0;
+  color: var(--metal);
+  margin: 0;
+  min-height: 40px;
+  padding: 0;
+  position: static;
+  text-align: left;
+}
+body[data-phone] .neq-inventory-tab .neq-storage-view-button {
+  order: 1;
+  border-top: 1px solid var(--rim);
+  width: 100%;
+}
+body[data-phone] .neq-inventory-tab .neq-equipment-section {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+body[data-phone] .neq-equipment-section h4 {
+  margin-top: 4px;
+}
+body[data-phone] .mq-item summary {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  font: 16px/1.36 var(--book);
+  list-style: none;
+}
+.mq-item summary::-webkit-details-marker {
+  display: none;
+}
+.mq-item summary:after {
+  content: '›' / '';
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  height: 28px;
+  line-height: 1;
+  color: var(--metal);
+  margin-left: auto;
+  font-size: 22px;
+}
+.mq-item[open] summary:after {
+  transform: rotate(90deg);
+}
+.mq-inside {
+  width: auto !important;
+  max-width: calc(100% - 12px);
+  margin: 3px 0 12px 12px;
+  border-left: 2px solid var(--rim);
+  padding-left: 12px;
+  color: #ede3d1;
+  white-space: pre-wrap;
+}
+.mq-inside dl {
+  display: grid;
+  grid-template-columns: minmax(74px, 31%) 1fr;
+  gap: 6px;
+  font: 15px/1.4 var(--sans);
+}
+.mq-inside dt,
+.mq-inside h4 {
+  color: var(--metal);
+}
+body[data-phone] .neq-spells-sheet {
+  display: block;
+}
+body[data-phone] .neq-spells-tab .neq-spell-level-header {
+  border: 0;
+  display: block;
+  background: none;
+  padding: 0;
+}
+body[data-phone] .neq-spell-list {
+  display: block;
+  overflow: visible;
+  max-height: none;
+  padding: 0;
+}
+body[data-phone] .neq-spells-tab .tis-casting-overview,
+body[data-phone] .tis-slot-level {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  color: var(--paper);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rim);
+}
+body[data-phone] .tis-casting-overview > div h4 {
+  margin: 0 0 4px;
+}
+body[data-phone] .tis-casting-overview dl {
+  flex: none;
+}
+body[data-phone] .tis-casting-overview dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+body[data-phone] :is(.tis-spell-count, .tis-slot-legend, .tis-slot-level small) {
+  font: 14px var(--sans);
+  color: var(--faded);
+}
+body[data-phone] .tis-eyebrow {
+  display: none;
+}
+body[data-phone] .tis-slot-level strong {
+  font: 600 23px var(--book);
+  color: var(--metal);
+}
+body[data-phone] .tis-slot-pips {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+  max-width: 33%;
+}
+body[data-phone] .tis-slot-pips i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid var(--metal);
+}
+body[data-phone] .tis-slot-pips .is-available {
+  background: var(--metal);
+}
+body[data-phone] .tis-slot-legend {
+  margin-top: 6px;
+}
+body[data-phone]
+  :is(
+    .neq-magic-item,
+    .neq-npc-ability-score,
+    .neq-npc-abilities,
+    .neq-npc-header-xp,
+    .neq-npc-header-currency,
+    .neq-token-usage-header,
+    .neq-debug-content
+  ) {
+  border: 0;
+  border-radius: 0;
+  color: var(--paper);
+  background: transparent;
+}
+body[data-phone] .neq-npc-character-sheet {
+  padding-top: 10px;
+  border-bottom: 1px solid var(--rim);
+}
+body[data-phone] .neq-npc-abilities {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+body[data-phone] .neq-npc-header {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+body[data-phone] .neq-npc-name {
+  font: 600 20px var(--book);
+  color: var(--paper);
+}
+body[data-phone] .neq-npc-details {
+  color: var(--faded);
+}
+body[data-phone] .neq-npc-character-sheet button {
+  min-height: 44px;
+  max-width: 100%;
+  color: var(--metal);
+  background: none;
+  border: 1px solid var(--rim);
+}
+body[data-phone] .ember-player-full-card .tps-panel {
+  overflow-y: auto;
+}
+body[data-phone] .ember-player-full-card .neq-character-tab {
+  height: auto;
+}
+body[data-phone] .neq-scene-preview {
+  background: #020e17;
+}
+body[data-phone] .neq-scene-preview :is(header, footer) {
+  background: var(--sea);
+  color: var(--paper);
+}
+body[data-phone] .neq-scene-preview button {
+  background: none;
+  color: var(--metal);
+  font: 15px var(--sans);
+}
+body[data-phone] .mq-scene-actions {
+  margin-top: 10px;
+}
+body[data-phone] .neq-scene-preview button.mq-idle {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 10dvh 0;
+  border: none;
+  align-items: center;
+  text-shadow: 0 2px 6px #000;
+  color: white;
+  background: var(--sea);
+  isolation: isolate;
+}
+.mq-idle img {
+  position: absolute;
+  inset: 0;
+  object-fit: cover;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+}
+.mq-idle time {
+  font: 600 40px var(--sans);
+}
+.mq-idle small {
+  margin-top: auto;
+}
+body[data-phone] .neq-settings-dropdown.ember-settings-content {
+  position: static;
+  display: block;
+  transform: none;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  max-height: none;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  color: var(--paper);
+}
+body[data-phone]
+  :is(
+    .neq-settings-section,
+    .neq-settings-item,
+    .neq-voice-controls-parity,
+    .ember-settings-fields,
+    .ember-settings-nav
+  ) {
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+  color: var(--paper);
+  font: 16px var(--sans);
+  padding: 6px 0;
+  flex-wrap: wrap;
+}
+body[data-phone] .ember-settings-nav {
+  display: flex;
+  gap: 10px;
+  border-block: 1px solid var(--rim);
+}
+body[data-phone] .ember-settings-nav button {
+  color: inherit;
+  background: none;
+  border: 0;
+  min-height: 44px;
+}
+body[data-phone] .ember-settings-nav button[aria-current] {
+  color: var(--metal);
+  border-bottom: 2px solid;
+}
+body[data-phone] .neq-settings-section button {
+  min-height: 42px;
+}
+body[data-phone] .neq-settings-section .neq-settings-title {
+  font: 600 14px var(--book);
+  color: var(--metal);
+}
+body[data-phone] .ember-settings-fields [hidden] {
+  display: none !important;
+}
+body[data-phone] .ember-settings-footer {
+  color: var(--faded);
+  font-size: 14px;
+}
+body[data-phone] .ember-settings-dialog > .ember-dialog-heading + div {
+  overflow: auto;
+}
+body[data-phone] .neq-debug-tab {
+  color: var(--paper);
+  font-family: var(--sans);
+}
+body[data-phone] .neq-debug-tab pre {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Landscape and soft keyboards */
+@media (max-height: 540px) {
+  .mq-tabs button {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 3px;
+  }
+  .mq-tabs svg {
+    width: 18px;
+    margin: 0;
+  }
+  .mq-banner button {
+    height: 38px;
+  }
+  .mq-title small {
+    font-size: 9px;
+  }
+  .mq-title span {
+    font-size: 17px;
+  }
+  .mq-check {
+    max-height: 35dvh;
+  }
+  body[data-phone] .neq-input-container {
+    padding-block: 2px;
+  }
+  body[data-phone] .mq-check.mq-result {
+    max-width: 314px;
+    width: 100%;
+    margin: auto;
+  }
+  body[data-phone] .mq-saves .ember-dialog-heading + div {
+    display: grid;
+    grid-template-columns: 56% 44%;
+  }
+  body[data-phone] .mq-save-footer {
+    max-height: none;
+    align-content: center;
+  }
+  body[data-phone] .mq-warn {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    max-width: none;
+  }
+  .mq-cube {
+    max-height: 28dvh;
+    width: auto;
+    background-size: 100% 200%;
+    margin: auto;
+  }
+  .mq-warn h2 {
+    font-size: 19px;
+    margin: 6px 0;
+  }
+  .mq-victim {
+    padding: 4px 0;
+  }
+  .mq-warn p {
+    font-size: 14px;
+    margin: 6px 4% 0;
+  }
+  .mq-warn section + section {
+    margin: 6px 5%;
+  }
+  body[data-phone] .mq-warn summary {
+    min-height: 30px;
+    padding-top: 2px;
+  }
+  .mq-result canvas {
+    max-height: 74px;
+  }
+  body[data-phone] .mq-dice:not([hidden]) {
+    display: grid;
+    grid-template-columns: 45% 1fr;
+    column-gap: 20px;
+    overflow: auto;
+    align-content: start;
+  }
+  body[data-phone] .mq-dice > * {
+    grid-column: 2;
+  }
+  body[data-phone] .mq-dice > canvas {
+    grid-column: 1;
+    grid-row: 1/3;
+  }
+  body[data-phone] .mq-dice > .mq-score {
+    grid-column: 1;
+    grid-row: 3/5;
+  }
+  body[data-phone] .neq-scene-preview footer {
+    display: flex;
+    gap: 10px;
+    justify-content: space-around;
+    flex-wrap: wrap;
+    padding: 5px;
+  }
+  body[data-phone] .mq-scene-actions {
+    margin: 0;
+  }
+}
+@media (max-height: 480px) {
+  body[data-phone]:has(.neq-input-container textarea:focus) :is(.mq-tabs, .neq-game-panel-header) {
+    display: none;
+  }
+}
+@media (max-height: 380px) {
+  body[data-phone] .mq-title small {
+    display: none;
+  }
+  body[data-phone] .mq-request canvas {
+    width: 64px;
+  }
+  body[data-phone] .mq-result canvas {
+    max-height: 74px;
+  }
+  body[data-phone] .mq-dice .mq-kinds button {
+    padding: 2px;
+  }
+}
+
+body[data-phone] [data-page='dice'] .neq-main-panel {
+  position: relative;
+}
+body[data-phone] [data-page='dice'] .neq-main-panel > :not(.mq-dice, .ember-compression-overlay) {
+  visibility: hidden;
+  pointer-events: none;
+}
+body[data-phone] .mq-dice {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+body[data-phone] .neq-message-header .ember-message-action {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  min-height: 40px;
+  color: var(--metal);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 0;
+  gap: 0;
+  line-height: 0;
+}
+body[data-phone] .neq-message-header .ember-message-action svg {
+  width: 20px;
+  height: 20px;
+}
+body[data-phone] .neq-message-header .ember-message-action[aria-pressed='true'] {
+  color: var(--paper);
+  outline: 1px solid var(--rim);
+}
+body[data-phone] .ember-settings-dialog .neq-settings-help-parity {
+  color: var(--faded);
+  font: 14px/1.35 var(--sans);
+  overflow-wrap: anywhere;
+}
+body[data-phone] .mq-journal .ember-dialog-heading h3:before {
+  content: '';
+  display: inline-block;
+  width: 15px;
+  height: 30px;
+  background: #862f1c;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
+  margin: -12px 10px 0 0;
+  vertical-align: middle;
+}
+body[data-phone] .mq-journal [role='tab'] {
+  border-radius: 0;
+}
+
+body[data-phone] .neq-inline-images .neq-scene-thumbnail {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: flex-start;
+  max-width: 100%;
+  width: max-content;
+  padding: 0;
+  min-height: 44px;
+  border: 0;
+  background: none;
+}
+body[data-phone] .neq-scene-thumbnail img {
+  width: 70px;
+  max-width: 70px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid var(--rim);
+}
+body[data-phone] .neq-scene-thumbnail .neq-scene-open-hint {
+  position: static;
+  color: var(--metal);
+  background: none;
+  border: none;
+  padding: 0;
+  font: 15px var(--sans);
+}
+body[data-phone] .neq-npc-character-sheet {
+  margin: 0 0 20px;
+  padding: 0 0 14px;
+}
+body[data-phone] .neq-npc-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  padding: 6px 0 12px;
+  gap: 9px 14px;
+}
+body[data-phone] .neq-npc-header .mq-npc-thumb {
+  border-radius: 10px;
+  overflow: hidden;
+  height: 72px;
+  width: 72px;
+  border: 1px solid var(--metal);
+  padding: 0;
+}
+.mq-npc-thumb img {
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+}
+body[data-phone] :is(.neq-npc-header-xp, .neq-npc-header-currency) {
+  grid-column: 1/-1;
+  width: 100%;
+  display: flex;
+  gap: 12px;
+  color: var(--faded);
+  font: 15px var(--sans);
+  border: 0;
+}
+body[data-phone] .neq-npc-currency-grid {
+  display: flex;
+  gap: 15px;
+}
+body[data-phone] .neq-npc-currency-item {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+body[data-phone] :is(.neq-npc-currency-type, .neq-npc-header .neq-xp-label, .neq-npc-ability-name) {
+  font: 600 13px var(--sans);
+  color: var(--metal);
+  letter-spacing: 0.8px;
+}
+body[data-phone] .ember-npc-biography {
+  margin: 0 0 10px;
+  padding: 8px 0;
+  border-block: 1px solid var(--hair);
+}
+body[data-phone] .ember-npc-biography > div,
+body[data-phone] .neq-npc-details-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  background: none;
+  color: var(--paper);
+  border: none;
+}
+body[data-phone] .ember-npc-biography dt {
+  color: var(--metal);
+  flex: none;
+}
+body[data-phone] .ember-npc-biography dd {
+  margin: 0;
+  text-align: right;
+}
+body[data-phone] .neq-npc-abilities {
+  gap: 10px;
+  margin: 10px 0;
+  text-align: center;
+}
+body[data-phone] .neq-npc-ability-score {
+  padding: 2px 0;
+}
+body[data-phone] .neq-npc-ability-value {
+  font: 18px var(--book);
+}
+body[data-phone] .neq-npc-ability-modifier {
+  color: var(--faded);
+}
+body[data-phone] .neq-npc-detail-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 14px;
+  margin: 12px 0;
+}
+body[data-phone] .neq-npc-detail-buttons .neq-npc-detail-button {
+  border: 0;
+  border-top: 1px solid var(--hair);
+  color: var(--paper);
+  padding: 8px 0;
+  text-align: left;
+  font: 15px var(--book);
+  border-radius: 0;
+}
+body[data-phone] .neq-npc-detail-button:after {
+  content: '›' / '';
+  color: var(--metal);
+  float: right;
+}
+body[data-phone] .neq-npc-detail-spacer {
+  display: none;
+}
+body[data-phone] .neq-npc-details-item {
+  border-bottom: 1px solid var(--hair);
+  padding: 12px 0;
+}
+body[data-phone] .neq-npc-details-bonus {
+  color: var(--metal);
+}
+body[data-phone] .mq-menu .mq-list > img.mq-portrait {
+  max-height: 28dvh;
+  width: auto;
+  max-width: 100%;
+  border: 1px solid var(--rim);
+  padding: 0;
+  border-radius: 10px;
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  body[data-phone] .mq-dice:not([hidden]) {
+    grid-template-columns: minmax(0, 42%) minmax(0, 1fr);
+    padding: 6px 3%;
+    column-gap: 16px;
+  }
+  body[data-phone] .mq-dice > canvas {
+    grid-row: 1;
+    max-height: 25dvh;
+  }
+  body[data-phone] .mq-dice > .mq-score {
+    grid-row: 2;
+    min-height: 25px;
+    margin: 0 0 4px;
+  }
+  body[data-phone] .mq-dice > .mq-pair {
+    grid-column: 1;
+    grid-row: 3;
+    margin: 0;
+    align-self: start;
+  }
+  body[data-phone] .mq-dice > .mq-insert {
+    grid-column: 1;
+    grid-row: 4;
+    margin: 0;
+    align-self: start;
+  }
+  body[data-phone] .mq-dice > .mq-pair button {
+    font-size: 14px;
+    padding: 4px;
+  }
+  body[data-phone] .mq-dice > .mq-kinds {
+    margin: 0 0 4px;
+  }
+  body[data-phone] .mq-dice .mq-step {
+    min-height: 44px;
+  }
+  body[data-phone] .mq-dice .mq-score strong {
+    font-size: 20px;
+  }
+}
+
+body[data-phone] .ember-sheet-status {
+  color: var(--faded);
+  background: transparent;
+  border: 0;
+  padding: 14px 0;
+  font: 16px/1.4 var(--sans);
+}
+body[data-phone] .ember-sheet-status[data-state='error'] {
+  color: #ffb599;
+}
+body[data-phone] .ember-settings-dialog .neq-settings-status-parity {
+  --ember-status-ok: #98ddb2;
+  --ember-status-fail: #ffb599;
+  --ember-status-pending: var(--paper);
+  font: 15px/1.4 var(--sans);
+  color: var(--paper);
+}
+
+body[data-phone] .mq-condition {
+  color: #a3daca;
+  overflow-wrap: anywhere;
+}
+body[data-phone] .ember-dialog-heading h3 {
+  min-width: 0;
+  max-height: 22dvh;
+  overflow: auto;
+}
+body[data-phone] .mq-menu .mq-list p {
+  margin: 0;
+}
+body[data-phone] .mq-save-list span,
+body[data-phone] .mq-save-list time {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+body[data-phone] .mq-save-list button {
+  grid-template-columns: 17px minmax(0, 1fr) minmax(70px, 29%);
+}
+body[data-phone] .mq-vitals strong {
+  margin-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+body[data-phone] .neq-game-log button.sticky {
+  border: 1px solid var(--rim);
+  background: #13232a;
+  color: var(--paper);
+  min-height: 40px;
+}
+
+body[data-phone] .neq-debug-tab h3,
+body[data-phone] .mq-welcome strong {
+  color: var(--metal);
+  font: 600 16px var(--book);
+  margin: 10px 0;
+}
+.mq-token-counts {
+  margin: 0 0 12px;
+}
+.mq-token-counts div {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--hair);
+  padding: 10px 0;
+}
+.mq-token-counts dd {
+  margin: 0 0 0 8px;
+  font-variant-numeric: tabular-nums;
+  color: var(--metal);
+}
+body[data-phone] .neq-debug-scrollable {
+  padding: 4px 0;
+  color: var(--paper);
+}
+body[data-phone] .neq-debug-message {
+  font-size: 14px;
+  line-height: 1.4;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--hair);
+}
+body[data-phone] .neq-debug-timestamp {
+  color: var(--faded);
+}
+body[data-phone] .mq-welcome {
+  margin: 10px 16px;
+  max-height: 30dvh;
+  padding: 8px 0;
+}
+body[data-phone] .mq-welcome p {
+  margin: 7px 0;
+  font-size: 16px;
+}
+body[data-phone] .mq-welcome button {
+  min-height: 42px;
+  color: var(--metal);
+}
+body[data-phone] .ember-settings-dialog .neq-settings-section button:not([role='switch'], .neq-switch-parity) {
+  border-radius: 7px;
+  border: 1px solid var(--rim);
+  color: var(--paper);
+  font: 15px var(--sans);
+  background: var(--sea);
+}
+body[data-phone] .neq-update-content-parity {
+  color: var(--paper);
+  font: 16px/1.4 var(--sans);
+}
+body[data-phone] .neq-update-content-parity .neq-reset-warning-box-parity {
+  background: none;
+  color: var(--paper);
+  border: 0;
+  border-block: 1px solid var(--rim);
+  border-radius: 0;
+  padding: 12px 0;
+}
+body[data-phone] .neq-update-content-parity .neq-reset-warning-box-parity strong {
+  color: var(--metal);
+}
+@media (min-height: 680px) {
+  body[data-phone] .mq-banner[data-start='true'] {
+    min-height: 108px;
+    background-position: 74% 52%;
+  }
+}

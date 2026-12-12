@@ -30,12 +30,13 @@ for (const state of ['loading', 'notice', 'error']) {
     await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeFocused()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.setViewportSize({ width: 390, height: 844 })
-    for (const panel of ['Character', 'Inventory', 'Spells & Magic']) {
-      await page.getByRole('tab', { name: panel, exact: true }).click()
-      const legacyCharacterLoading = panel === 'Character' && state === 'loading'
-      await expect(page.locator('.ember-sheet-status')).toHaveCSS('font-size', legacyCharacterLoading ? '16px' : '14px')
-      if (legacyCharacterLoading) await expect(page.locator('.ember-sheet-status')).toHaveCSS('font-family', /Courier New/)
-      await expect(page.locator('.ember-sheet-status')).not.toHaveAttribute('role')
+    for (const panel of ['Character', 'Pack', 'Spells']) {
+      await page.getByRole('button', { name: panel, exact: true }).click()
+      const message = page.locator('.ember-sheet-status')
+      await expect(message).toBeVisible()
+      await expect(message).toHaveCSS('font-size', '16px')
+      await expect(message).toHaveCSS('font-family', /MQText/)
+      await expect(message).toHaveAttribute('role', state === 'error' ? 'alert' : 'status')
     }
   })
 }

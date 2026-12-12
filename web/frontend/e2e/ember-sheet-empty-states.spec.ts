@@ -2,37 +2,29 @@ import { expect, test } from '@playwright/test'
 
 test.skip(process.env.NEQ_E2E_EMBER_VISUAL !== '1', 'Only the isolated scripted preview; no campaign or provider calls')
 
-test('non-caster notice uses Ember colors while narrow layouts retain their original styling', async ({ page }, info) => {
+test('non-caster notice is readable on desktop, phone and intermediate layouts', async ({ page }, info) => {
   await page.setViewportSize({ width: 1024, height: 768 })
   await page.goto('/play/')
   await page.getByRole('tab', { name: 'Spells & Magic', exact: true }).click()
   const notice = page.locator('.neq-no-spells')
   await expect(notice).toContainText('This character does not have spellcasting abilities.')
-  await expect(notice).toHaveCSS('background-color', 'rgb(12, 17, 17)')
-  await expect(notice).toHaveCSS('color', 'rgb(221, 214, 200)')
-  await expect(notice).toHaveCSS('border-top-color', 'rgb(73, 59, 39)')
+  await expect(notice).toHaveCSS('background-color', 'rgb(25, 26, 21)')
+  await expect(notice).toHaveCSS('color', 'rgb(234, 226, 210)')
+  await expect(notice).toHaveCSS('border-top-color', 'rgb(75, 65, 49)')
   await expect(notice).toHaveCSS('font-size', '18px')
   await expect(notice).toHaveAttribute('role', 'status')
   const consumable = page.locator('.neq-consumable').first()
   await expect(consumable).toHaveText('[1x]')
-  await expect(consumable).toHaveCSS('background-color', 'rgb(12, 17, 17)')
-  await expect(consumable).toHaveCSS('color', 'rgb(197, 160, 109)')
-  await expect(consumable).toHaveCSS('border-top-color', 'rgb(73, 59, 39)')
+  await expect(consumable).toHaveCSS('background-color', 'rgb(25, 26, 21)')
+  await expect(consumable).toHaveCSS('color', 'rgb(213, 180, 123)')
+  await expect(consumable).toHaveCSS('border-top-color', 'rgb(75, 65, 49)')
   await page.evaluate(() => document.fonts.ready)
   await page.screenshot({ path: info.outputPath('non-caster-desktop.png') })
   await page.setViewportSize({ width: 390, height: 844 })
-  // The pre-existing gray notice is only in the >=761px legacy stylesheet.
-  // On phones, compare against the exact original class to verify no change.
-  const phoneStyles = await notice.evaluate(node => {
-    const properties = ['backgroundColor', 'color', 'borderTopColor', 'fontSize', 'fontStyle'] as const
-    const before = properties.map(key => getComputedStyle(node)[key])
-    const legacy = node.cloneNode(true) as HTMLElement
-    legacy.classList.remove('ember-sheet-status'); node.parentElement!.append(legacy)
-    const after = properties.map(key => getComputedStyle(legacy)[key]); legacy.remove()
-    return { before, after }
-  })
-  expect(phoneStyles.before).toEqual(phoneStyles.after)
-  await expect(notice).not.toHaveAttribute('role')
+  await page.getByRole('button', { name: 'Spells', exact: true }).click()
+  await expect(notice).toBeVisible()
+  await expect(notice).toHaveCSS('font-size', '16px')
+  await expect(notice).toHaveAttribute('role', 'status')
   await page.setViewportSize({ width: 900, height: 844 })
   await expect(notice).toHaveCSS('background-color', 'rgb(44, 44, 44)')
   await expect(notice).toHaveCSS('color', 'rgb(136, 136, 136)')
@@ -43,7 +35,7 @@ test('non-caster notice uses Ember colors while narrow layouts retain their orig
   await expect(notice).not.toHaveAttribute('role')
 })
 
-for (const state of ['empty', 'error']) test(`NPC ${state} uses the shared desktop status surface without changing phone styling`, async ({ page }, info) => {
+for (const state of ['empty', 'error']) test(`NPC ${state} uses the shared desktop status surface and the accessible phone status`, async ({ page }, info) => {
   // Transform only the isolated fixture's NPC response; retain the real
   // Socket.IO client/store/component path and all unrelated game state.
   await page.routeWebSocket('**/socket.io/**', socket => {
@@ -62,16 +54,20 @@ for (const state of ['empty', 'error']) test(`NPC ${state} uses the shared deskt
   })
   await page.setViewportSize({ width: 1586, height: 992 })
   await page.goto('/play/')
-  await page.getByRole('tab', { name: 'NPCs', exact: true }).click()
+  await page.getByRole('button', { name: 'Ranger Elen full character details', exact: true }).click()
   const notice = page.locator(`.ember-sheet-status[data-state="${state}"]`)
-  await expect(notice).toHaveCSS('background-color', 'rgb(12, 17, 17)')
-  await expect(notice).toHaveCSS('font-size', '18px')
-  await expect(notice).toHaveCSS('color', state === 'error' ? 'rgb(239, 170, 148)' : 'rgb(221, 214, 200)')
+  // The current desktop opens NPC details in a portal outside the main grid.
+  await expect(notice).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(notice).toHaveCSS('font-size', '14px')
+  await expect(notice).toHaveCSS('color', state === 'error' ? 'oklch(0.704 0.191 22.216)' : 'rgb(136, 136, 136)')
   await expect(notice).toHaveAttribute('role', state === 'error' ? 'alert' : 'status')
   await page.evaluate(() => document.fonts.ready)
   await page.screenshot({ path: info.outputPath(`npc-${state}-desktop.png`) })
+  await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(notice).toHaveCSS('font-size', '14px')
+  await page.getByRole('button', { name:'Adventure menu' }).click()
+  await page.getByRole('button', { name:'Party & nearby' }).click()
+  await expect(notice).toHaveCSS('font-size', '16px')
   await expect(notice).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-  await expect(notice).not.toHaveAttribute('role')
+  await expect(notice).toHaveAttribute('role', state === 'error' ? 'alert' : 'status')
 })

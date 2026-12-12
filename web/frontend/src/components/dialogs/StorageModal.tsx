@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 import { useEffect } from 'react'
 import { emitC } from '../../services/socket'
 import { useDialogs, useWorld } from '../../stores'
@@ -33,7 +34,9 @@ function toContainer(raw: unknown): StorageContainer {
 }
 
 function StorageModalBody() {
-  const ember = useEmberViewport()
+  const mobile = usePhone()?.active
+  const wide = useEmberViewport()
+  const ember = wide || mobile
   const closeDialog = useDialogs((s) => s.closeDialog)
   const storage = useWorld((s) => s.storage)
   const storageError = useWorld((s) => s.storageError)
@@ -53,7 +56,17 @@ function StorageModalBody() {
     const containers = (Array.isArray(storage['storage']) ? (storage['storage'] as unknown[]) : []).map(
       toContainer,
     )
-    if (!success || containers.length === 0) {
+    if (mobile && !success) body = <p role="alert">Storage unavailable. Reopen to retry.</p>
+    else if (mobile && containers.length) {
+      const locations = [...new Set(containers.map(c=>c.location))]
+      body = <div className="mq-storage">{locations.map(place=><section key={place}>
+        <h4>{place || 'Storage'}</h4>
+        {containers.filter(c=>c.location===place).map((c,i)=><details key={i}><summary>{c.name} · {c.contents.length}</summary>
+          {!c.contents.length && <p>Empty container</p>}
+          {c.contents.map((item,j)=><p className="mq-inline" key={j}>{item.name} <strong>× {item.quantity}</strong></p>)}
+        </details>)}
+      </section>)}</div>
+    } else if (!success || containers.length === 0) {
       body = <p className="p-8 text-center font-body text-secondary">No player storage found.</p>
     } else {
       body = (
