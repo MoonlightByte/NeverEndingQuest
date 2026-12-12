@@ -446,10 +446,12 @@ def _ids(root, module):
         return []
 
 
-def quest_view(module, *, root=".", create=False) -> Optional[Dict[str, Dict[str, Any]]]:
+def quest_view(module, *, root=".", create=False,
+               busy_raises=None) -> Optional[Dict[str, Dict[str, Any]]]:
     """{ident: engine record} for every quest of the module, from one engine
     call, cached until the document changes. None when the engine is
-    unavailable or no document exists (a reader never creates it)."""
+    unavailable or no document exists (a reader never creates it). S8 R7:
+    ``busy_raises`` bounds the read and raises that class on a busy fence."""
     from core.nql import occupants
     module = (module or "").replace(" ", "_")
     if not module:
@@ -465,8 +467,11 @@ def quest_view(module, *, root=".", create=False) -> Optional[Dict[str, Dict[str
     if not ids:
         return None
     try:
-        response = occupants.request(quests=tuple(ids), root=root, create=create)
+        response = occupants.request(quests=tuple(ids), root=root, create=create,
+                                     bounded=busy_raises is not None, busy_raises=busy_raises)
     except Exception as exc:  # fail forward
+        if busy_raises is not None and isinstance(exc, busy_raises):
+            raise
         warning("QUESTS: view of %s unavailable (%s)" % (module, exc), category="plot_updates")
         return None
     if not response or not response.get("ok"):
@@ -559,18 +564,19 @@ def module_complete(plot):
     return closed, len(main_plots), closed == len(main_plots) and len(main_plots) > 0
 
 
-def module_plot(module, *, root=".") -> Optional[Dict[str, Any]]:
+def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any]]:
     """The module_plot.json shape for readers: authored text from the file,
     status and impact from the engine's quests view (plus requires, open,
     ready, aheadOf, aheadReason). Without a document or engine: the file as
-    it is, logged once per process."""
+    it is, logged once per process. S8 R7: ``busy_raises`` bounds the view's
+    read and raises that class on a busy fence (never the file's statuses)."""
     module = (module or "").replace(" ", "_")
     data = played_plot(root, module)
     if not data:
         return None
     for _, _, record in entries(data):
         record.pop("completion", None)  # #1733: the engine's input, not a reader's
-    view = quest_view(module, root=root)
+    view = quest_view(module, root=root, busy_raises=busy_raises)
     if view is None:
         # No document yet (before the first DM turn) is silent: the headless
         # `state` command prints its snapshot on stdout. An engine that

@@ -116,8 +116,16 @@ def _fill_snapshot(snapshot, tracker):
     if module:
         plot_path = os.path.join("modules", module, "module_plot.json")
         try:
+            from core.managers.campaign_manager import TransitionFenceBusy
             from utils import quest_record
-            plot = quest_record.module_plot(module)
+            try:
+                plot = quest_record.module_plot(module, busy_raises=TransitionFenceBusy)
+            except TransitionFenceBusy:
+                # S8 R7 (H2a): the engine stayed busy past the fail-fast bound.
+                # The plot section stays empty this prompt (never the file's
+                # authored statuses) and the snapshot says it is incomplete.
+                plot = None
+                snapshot["incomplete"] = True
         except Exception:
             plot = _load_json(plot_path)
         snapshot["files"]["module_plot"] = _mtime(plot_path)

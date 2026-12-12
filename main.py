@@ -7457,6 +7457,44 @@ class ResponseFenceBusy(RuntimeError):
     callback_error = None
 
 
+def _response_fence_busy_result(busy, response, conversation_history, invocation_claim, message):
+    """S8 (fail-fast): the fence stayed busy past its bound in
+    process_ai_response. Nothing more from this response is applied; the
+    existing failure line says so."""
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+
+    error(message, exception=busy, category="action_processing")
+    callback_error = getattr(busy, "callback_error", None)
+    if isinstance(callback_error, LiveProviderCompletedError):
+        # F3: a refused follow-up keeps its own line (#442); it saves
+        # nothing, as on the path with the fence.
+        return _provider_refusal_followup(callback_error)
+    # F4: this path holds no fence. The failure line's history is saved
+    # under the turn scope's lock, where a Load marks its supersede, and
+    # only while the turn is current, so a Load that came first keeps
+    # its own files.
+    from core.combat.invocation import invocation_is_current
+    from utils.capture.live_provider_call import get_live_provider_scope
+
+    busy_scope = get_live_provider_scope()
+    scope_lock = getattr(busy_scope, "lock", None)
+    with scope_lock if scope_lock is not None else nullcontext():
+        if (busy_scope is not None and busy_scope.is_superseded()) or (
+            invocation_claim is not None
+            and not invocation_is_current(invocation_claim)
+        ):
+            return {
+                "status": "superseded_invocation",
+                "retryable": False,
+            }
+        return _handle_ordinary_action_failure(
+            {"status": "error", "success": False},
+            response,
+            None,
+            conversation_history,
+        )
+
+
 def _keeps_own_exit(exc):
     """F3: an error that leaves process_ai_response its own way (a stop, a
     supersede, an interrupt or a control transfer). It is never replaced by a
@@ -7919,7 +7957,17 @@ def process_ai_response(
     event_approval = (review_context or {}).get("event_xp_approval")
     event_origin = event_approval.origin if event_approval is not None else None
     if event_origin is None and any(event_xp.is_puzzle(action) or event_xp.derived_method(action) for action in actions):
-        event_origin = event_xp.freeze(party_tracker_data)
+        # S8 R7 (H2b): bounded like the response fence after it. On a busy
+        # fence nothing of this reply is applied (no XP, no settlement), and
+        # the turn ends with the existing action failure line.
+        from core.managers.campaign_manager import TransitionFenceBusy as _FreezeBusy
+        try:
+            event_origin = event_xp.freeze(party_tracker_data, bounded=True)
+        except _FreezeBusy as busy:
+            return _response_fence_busy_result(
+                busy, response, conversation_history, invocation_claim,
+                "FAILURE: The event XP snapshot found the fence busy; the response ends",
+            )
     event_refusal = event_xp.problem(actions, event_origin)
     if event_refusal:
         return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
@@ -9181,41 +9229,10 @@ def process_ai_response(
             "retryable": False,
         }
     except ResponseFenceBusy as busy:
-        # S8 (fail-fast): the fence stayed busy past its bound. Nothing more
-        # from this response is applied; the existing failure line says so.
-        error(
+        return _response_fence_busy_result(
+            busy, response, conversation_history, invocation_claim,
             "FAILURE: The response fence stayed busy; the response ends",
-            exception=busy,
-            category="action_processing",
         )
-        if isinstance(busy.callback_error, LiveProviderCompletedError):
-            # F3: a refused follow-up keeps its own line (#442); it saves
-            # nothing, as on the path with the fence.
-            return _provider_refusal_followup(busy.callback_error)
-        # F4: this path holds no fence. The failure line's history is saved
-        # under the turn scope's lock, where a Load marks its supersede, and
-        # only while the turn is current, so a Load that came first keeps
-        # its own files.
-        from core.combat.invocation import invocation_is_current
-        from utils.capture.live_provider_call import get_live_provider_scope
-
-        busy_scope = get_live_provider_scope()
-        scope_lock = getattr(busy_scope, "lock", None)
-        with scope_lock if scope_lock is not None else nullcontext():
-            if (busy_scope is not None and busy_scope.is_superseded()) or (
-                invocation_claim is not None
-                and not invocation_is_current(invocation_claim)
-            ):
-                return {
-                    "status": "superseded_invocation",
-                    "retryable": False,
-                }
-            return _handle_ordinary_action_failure(
-                {"status": "error", "success": False},
-                response,
-                None,
-                conversation_history,
-            )
     except LiveProviderCompletedError as refused:
         # #442: a follow-up call (post-combat narration, a needs_response
         # answer) was refused after the response was applied. The turn ends
@@ -10539,10 +10556,12 @@ def _requires_note(point):
     return "; requires " + ", ".join(str(x) for x in open_ids)
 
 
-def check_all_modules_plot_completion():
+def check_all_modules_plot_completion(busy_raises=None):
     """
     Check plot completion status for ALL available modules, not just the current one.
-    Returns a dictionary with completion data for all modules.
+    Returns a dictionary with completion data for all modules. S8 R7 (H2a):
+    ``busy_raises`` bounds each module's plot read and raises that class on a
+    busy fence.
     """
     import os
     import glob
@@ -10612,7 +10631,7 @@ def check_all_modules_plot_completion():
         # Checking plot completion for module '{module_name}' at {plot_file_path}
         
         try:
-            plot_data = quest_record.module_plot(module_name)
+            plot_data = quest_record.module_plot(module_name, busy_raises=busy_raises)
             
             if plot_data and "plotPoints" in plot_data:
                 # Main plot points only (PP); side quests are optional. #2127: the rule lives in quest_record.
@@ -10641,6 +10660,8 @@ def check_all_modules_plot_completion():
                 all_modules_data["all_complete"] = False
                 
         except Exception as e:
+            if busy_raises is not None and isinstance(e, busy_raises):
+                raise
             error(f"FAILURE: Error loading plot data for module {module_name}", exception=e, category="module_management")
             all_modules_data["completion_summary"][module_name] = {
                 "total_plots": 0,
@@ -10918,12 +10939,18 @@ def _companion_advancement_party(scope):
     party = safe_read_json("party_tracker.json")
     if not isinstance(party, dict) or not party.get("partyMembers"):
         return None
+    from core.managers.campaign_manager import TransitionFenceBusy
+
     try:
         if _active_combat_recovery(party) or _live_active_encounter(party) or not _play_allowance.allows_turn():
             return None
-        plot = quest_record.module_plot(party.get("module"))
+        # S8 R7 (H2a): bounded. A busy fence is no safe boundary this pass;
+        # the advancement stays pending and the next pass asks again.
+        plot = quest_record.module_plot(party.get("module"), busy_raises=TransitionFenceBusy)
         if plot and "plotPoints" in plot and quest_record.module_complete(plot)[2]:
             return None
+    except TransitionFenceBusy:
+        return None
     except OSError:
         # Unreadable state cannot establish a safe boundary.
         return None
@@ -12797,7 +12824,15 @@ def _main_game_loop(startup_authority, turn_authority):
             # so this turn's note and quest log already show it.
             if not helper_close_first:
                 quest_record.apply_typed_completions(current_module_for_plot)
-            plot_data_for_note = quest_record.module_plot(current_module_for_plot)
+            try:
+                # S8 R7 (H2a): bounded like the party note below. A busy
+                # read ends the turn the same way (class 2), before any
+                # provider call, never with the file's authored statuses.
+                plot_data_for_note = quest_record.module_plot(
+                    current_module_for_plot, busy_raises=TransitionFenceBusy)
+            except TransitionFenceBusy:
+                party_note_busy = True
+                plot_data_for_note = None
             debug(f"FILE_OP: Plot file path: {current_plot_manager.get_plot_path()}", category="module_management")
             debug(f"FILE_OP: Plot data loaded: {plot_data_for_note is not None}", category="module_management")
             if plot_data_for_note:
@@ -12821,7 +12856,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 debug(f"STATE_CHANGE: Current module from party tracker: '{current_module}'", category="module_management")
             
                 # Use new comprehensive module completion checker
-                all_modules_completion = check_all_modules_plot_completion()
+                all_modules_completion = check_all_modules_plot_completion(busy_raises=TransitionFenceBusy)
             
                 # Extract results
                 all_modules_complete = all_modules_completion["all_complete"]
@@ -12874,6 +12909,10 @@ def _main_game_loop(startup_authority, turn_authority):
                     else:
                         debug("STATE_CHANGE: Module creation prompt NOT injected - no modules found to check", category="module_management")
                 
+            except TransitionFenceBusy:
+                # S8 R7 (H2a): a plot read stayed busy; the turn ends as for
+                # the note (class 2), before any provider call.
+                party_note_busy = True
             except Exception as e:
                 error(f"FAILURE: Module completion check failed", exception=e, category="module_management")
                 import traceback
@@ -13497,7 +13536,16 @@ def _main_game_loop(startup_authority, turn_authority):
         # Use current module from party tracker for plot data
         module_name_updated = party_tracker_data.get("module", "").replace(" ", "_")
         updated_path_manager = ModulePathManager(module_name_updated)
-        plot_data = quest_record.module_plot(module_name_updated)
+        # S8 R7 (H2a): the plot read is bounded like the rest of this update.
+        # On a busy fence the previous plot status block is kept, marked
+        # stale, and the next request rebuilds it first (never the file's
+        # authored statuses, module_plot's fallback without a view).
+        from core.managers.campaign_manager import TransitionFenceBusy as _PlotBusy
+        plot_busy = False
+        try:
+            plot_data = quest_record.module_plot(module_name_updated, busy_raises=_PlotBusy)
+        except _PlotBusy:
+            plot_data, plot_busy = None, True
         module_data = load_json_file(updated_path_manager.get_module_file_path())
         debug(f"FILE_OP: Updated plot file path: {updated_path_manager.get_plot_path()}", category="module_management")
 
@@ -13515,6 +13563,7 @@ def _main_game_loop(startup_authority, turn_authority):
             prepared_recall_by_npc=prepared_recall_by_npc,
             retry_matching_fallback=False,
             bounded=True,
+            plot_busy=plot_busy,
         )
         debug(f"STATE_CHANGE: After AI response update_conversation_history - history has {len(conversation_history)} messages", category="conversation_management")
         conversation_history = update_character_data(conversation_history, party_tracker_data, bounded=True)

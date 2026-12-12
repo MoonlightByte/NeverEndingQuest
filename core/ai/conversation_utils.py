@@ -621,6 +621,8 @@ def _loot_for_view(location, party_tracker_data):
 _STALE_LOCATION = "location"
 _STALE_ATLAS = "atlas"
 _STALE_PRESENT = "present"
+_STALE_PLOT = "plot"
+_PLOT_MARKER = "=== ADVENTURE PLOT STATUS ==="
 
 
 def _location_context_message(party_tracker_data, current_area_id, current_location_id, *, busy_raises=None):
@@ -718,6 +720,18 @@ def _atlas_context_message(party_tracker_data, *, busy_raises=None):
     return {"role": "system", "content": format_atlas_for_conversation(atlas)} if atlas else None
 
 
+def _kept_plot_message(history):
+    """S8 R7: the newest plot status block, marked stale (an empty marked one
+    when there is none), for an update whose plot read stayed busy."""
+    for message in reversed(history or []):
+        if (isinstance(message, dict) and message.get("role") == "system"
+                and _PLOT_MARKER in str(message.get("content", ""))):
+            kept = dict(message)
+            kept[hm.CONTEXT_STALE_FIELD] = _STALE_PLOT
+            return kept
+    return {"role": "system", "content": _PLOT_MARKER + "\n", hm.CONTEXT_STALE_FIELD: _STALE_PLOT}
+
+
 def refresh_stale_context(conversation_history, *, busy_raises=None):
     """S8 R7: rebuild the context messages the reply loop kept stale.
 
@@ -746,6 +760,11 @@ def refresh_stale_context(conversation_history, *, busy_raises=None):
         module = (party_tracker_data or {}).get("module", "").replace(" ", "_")
         text = present_down_text(party_tracker_data, ModulePathManager(module), busy_raises=busy_raises)
         fresh[_STALE_PRESENT] = {"role": "system", "content": text} if text else None
+    if _STALE_PLOT in kinds:
+        from utils import quest_record
+        module = (party_tracker_data or {}).get("module", "").replace(" ", "_")
+        plot = quest_record.module_plot(module, busy_raises=busy_raises)
+        fresh[_STALE_PLOT] = {"role": "system", "content": format_plot_for_ai(plot)} if plot else None
     rebuilt, placed = [], set()
     for message in conversation_history:
         kind = message.get(hm.CONTEXT_STALE_FIELD) if isinstance(message, dict) else None
@@ -770,12 +789,15 @@ def update_conversation_history(
     prepared_recall_by_npc=None,
     retry_matching_fallback=True,
     bounded=False,
+    plot_busy=False,
 ):
     # S8 R7: with ``bounded`` (the reply loop's update after each reply) the
     # engine reads for the atlas and the current location wait at most the
     # fail-fast bound. On a busy fence the previous message is kept, marked
     # stale (hm.CONTEXT_STALE_FIELD); no DM request is sent with it, as
-    # refresh_stale_context rebuilds it first.
+    # refresh_stale_context rebuilds it first. ``plot_busy``: the caller's
+    # bounded plot read (quest_record.module_plot) gave up, so the previous
+    # plot status block is kept the same way.
     busy_raises = None
     if bounded:
         from core.managers.campaign_manager import TransitionFenceBusy
@@ -1025,7 +1047,11 @@ def update_conversation_history(
 # Module transition detection now happens before system message removal above
 
     # Insert plot data with new formatting
-    if plot_data:
+    if plot_busy:
+        new_history.append(_kept_plot_message(conversation_history))
+        warning("[update_conversation_history] the plot read stayed busy; the previous plot status is kept, "
+                "marked stale", category="conversation_history")
+    elif plot_data:
         formatted_plot = format_plot_for_ai(plot_data)
         new_history.append({"role": "system", "content": formatted_plot})
 
