@@ -133,7 +133,7 @@ export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant }: Ex
                   className={classes.join(' ')}
                   onClick={() => onRowClick(room.id)}
                 >
-                  <Landmark room={room} />
+                  <Landmark room={room} area={mapData} />
                   <span className="neq-notes-row-main">
                     {isCurrent && <span className="neq-notes-dot" aria-hidden="true" />}
                     <span className="neq-notes-row-name">{room.name}</span>

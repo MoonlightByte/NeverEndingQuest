@@ -180,7 +180,7 @@ body[data-phone] .mq-banner {
   padding: 3px 3px;
   background:
     linear-gradient(90deg, #031620 1%, #031620cf 34%, transparent 73%),
-    url('../assets/mobile/moon.webp') 69% 56% / cover;
+    var(--area-scenery, url('../assets/mobile/moon.webp')) 69% 36% / cover;
   border-bottom: 1px solid var(--rim);
 }
 .mq-banner button {

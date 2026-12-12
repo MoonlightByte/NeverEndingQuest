@@ -4,26 +4,34 @@ import type { MapDataPayload, MapRoom } from '../../types/map'
 import { useSettings, type MapTheme } from '../../stores'
 import { mapGeometry, trailheads, landmark, screenSites, terrain, trails } from './atlasGeometry'
 import { clampViewBox, FULL_VB, zoomPercent, type ViewBox } from './useMapPanZoom'
+import { shippedSite, shippedTerrain } from './shippedArt'
 import './MapTab.css'
 
-function MapArt({ file }: { file?: string }) {
+function MapArt({ file, bundled }: { file?: string; bundled?: string }) {
   const [ready, show] = useState<string | null>(null)
-  if (!file || !/^[0-9a-f]{64}\.webp$/.test(file)) return null
+  const [failed, fail] = useState<string | null>(null)
+  const generated = file && /^[0-9a-f]{64}\.webp$/.test(file) ? '/media/atlas/' + file : undefined
+  const src = generated && generated !== failed ? generated : bundled
+  if (!src) return null
   return (
     <img
-      key={file}
+      key={src}
       alt=""
       draggable={false}
       className="atlas-custom"
-      data-ready={ready === file}
-      src={'/media/atlas/' + file}
-      onLoad={() => show(file)}
-      onError={() => show(null)}
+      data-ready={ready === src}
+      data-bundled={src === bundled}
+      src={src}
+      onLoad={() => show(src)}
+      onError={() => {
+        show(null)
+        if (src === generated) fail(src)
+      }}
     />
   )
 }
 
-export function Landmark({ room }: { room: MapRoom }) {
+export function Landmark({ room, area }: { room: MapRoom; area: MapDataPayload }) {
   const index = landmark(room)
   return (
     <span
@@ -31,7 +39,7 @@ export function Landmark({ room }: { room: MapRoom }) {
       className="atlas-landmark"
       style={{ backgroundPosition: ((index % 4) * 100) / 3 + '% ' + (Math.floor(index / 4) * 100) / 3 + '%' }}
     >
-      <MapArt file={room.art} />
+      <MapArt file={room.art} bundled={shippedSite(area, room)} />
     </span>
   )
 }
@@ -151,7 +159,7 @@ function PaintedWorld({
     Math.min(sites.length > 3 ? 53 : 78, Math.min(h, w) * (sites.length > 3 ? 0.088 : 0.108) * scale),
   )
   const party = visible.find((s) => s.room.id === data.currentLocationId)
-  const labels = new Map<string, { left: number; top: number; width: number }>()
+  const labels = new Map<string, { left: number; top: number; width: number; above: boolean }>()
   const bounds = visible.map(({ x, y }) => ({ x, y, w: radius * 1.55, h: radius * 1.48 }))
   const branches = trailheads(frontier, visible, view, w, h, radius, data.currentLocationId)
   for (const { x, y, startX, startY } of branches) {
@@ -175,14 +183,13 @@ function PaintedWorld({
         Math.min(260, (room.name?.length ?? 0) * (compact ? 7.6 : w > 530 ? 11.6 : 9) + 19),
       ),
     )
-    const height =
-      (current ? (compact ? 44 : 55) : compact ? 21 : 28) +
-      ((room.name?.length ?? 0) * (compact ? 7 : 10) > width ? 20 : 0)
+    const wraps = (room.name?.length ?? 0) * (compact ? 8 : w > 530 ? 11.6 : 10) > width - 12
+    const height = (current ? (compact ? 46 : 59) : compact ? 21 : 28) + (wraps ? (compact ? 17 : 24) : 0)
     const centered = Math.max(3, Math.min(w - width - (across || y < h - 220 ? 4 : 64), x - width / 2))
     const gap = current ? 18 : radius * 0.86
     const vertical = current && y < h * 0.6 ? [y - gap - height, y + gap] : [y + gap, y - gap - height]
     const choices = vertical.map((top) => ({ top, left: centered }))
-    if (current && branches.length && w > 530) {
+    if (current && (branches.length || wraps) && w > 530) {
       choices.unshift({ left: x + 24, top: y - height / 2 })
       choices.push({ left: x - width - 24, top: y - height / 2 })
     }
@@ -201,7 +208,10 @@ function PaintedWorld({
     )
     if (pos === undefined && priority(room.id) === 0) continue
     const { top, left } = pos ?? { top: Math.max(1, Math.min(h - height - 2, vertical[0])), left: centered }
-    labels.set(room.id, { top, left, width })
+    // Anchor the bottom edge of a label above a pin, so a wrapped name
+    // can never extend down over the party beacon.
+    const above = top + height <= y - gap + 0.5
+    labels.set(room.id, { top: above ? y - gap : top, left, width, above })
     bounds.push({ x: left + width / 2, y: top + height / 2, w: width, h: height })
   }
   const moveCompass = bounds.some((b) => b.x - b.w / 2 < 64 && b.y - b.h / 2 < 77)
@@ -225,7 +235,7 @@ function PaintedWorld({
           top: (-100 * (view.y + paddingY)) / view.h + '%',
         }}
       >
-        <MapArt file={data.area.art} />
+        <MapArt file={data.area.art} bundled={shippedTerrain(data)} />
       </div>
       <div className="atlas-mist" />
       <svg className="atlas-trails" width="100%" height="100%" aria-hidden="true">
@@ -277,7 +287,7 @@ function PaintedWorld({
             style={{ left: x - span / 2, top: y - span / 2, width: span, height: span }}
             onClick={() => onSelect(room.id)}
           >
-            {current ? <span className="atlas-beacon" /> : <Landmark room={room} />}
+            {current ? <span className="atlas-beacon" /> : <Landmark room={room} area={data} />}
             {caption && (
               <span
                 className="atlas-caption"
@@ -285,6 +295,7 @@ function PaintedWorld({
                   left: caption.left - x + span / 2,
                   top: caption.top - y + span / 2,
                   width: caption.width,
+                  transform: caption.above ? 'translateY(-100%)' : undefined,
                 }}
               >
                 <span>{room.name}</span>

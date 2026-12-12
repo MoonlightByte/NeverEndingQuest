@@ -291,7 +291,10 @@ body .atlas-surface .atlas-tools button:hover,
 .atlas-landmark:has(> .atlas-custom[data-ready='true']) {
   background-image: none;
 }
-.atlas-landmark .atlas-custom {
+.atlas-landmark .atlas-custom[data-bundled='true'] {
+  object-fit: contain;
+}
+.atlas-landmark .atlas-custom[data-bundled='false'] {
   mask-image: radial-gradient(circle, black 49%, transparent 71%);
 }
 .atlas-landmark {

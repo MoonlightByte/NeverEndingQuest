@@ -129,9 +129,14 @@ test('the desktop map and expanded view follow movement and lose re-fogged place
   const { default: original } = await import('../src/components/sheet/__fixtures__/mapDataMidReveal.json', {
     with: { type: 'json' },
   })
+  // The bundled town has three revealed landmarks. Only two pins have illustrations
+  // because the current location is a beacon. Notes include the third.
+  await expect(page.locator('.neq-notes-row img[data-bundled=true][data-ready=true]')).toHaveCount(6)
+  await expect(page.locator('.atlas-pin img[data-bundled=true][data-ready=true]')).toHaveCount(4)
   const group = page.locator('.atlas-paint [aria-current=location]')
   const ok = 'a'.repeat(64) + '.webp'
   const missing = 'b'.repeat(64) + '.webp'
+  const rejected = page.waitForResponse((r) => r.url().endsWith(missing) && r.status() === 404)
   await page.route('**/media/atlas/*', (route) =>
     route.request().url().endsWith(ok)
       ? route.fulfill({ path: 'src/assets/atlas/wood.webp', contentType: 'image/webp' })
@@ -139,6 +144,7 @@ test('the desktop map and expanded view follow movement and lose re-fogged place
   )
   publish!({
     ...original,
+    areaName: 'Different adventure with the same ids',
     area: { ...original.area, art: ok },
     map: {
       ...original.map,
@@ -150,15 +156,23 @@ test('the desktop map and expanded view follow movement and lose re-fogged place
   })
   await expect(page.locator('.atlas-ground .atlas-custom[data-ready=true]')).toHaveCount(2)
   await expect(page.locator('.atlas-pin .atlas-custom[data-ready=true]')).toHaveCount(2)
-  await expect(page.locator('.atlas-pin .atlas-custom[data-ready=false]')).toHaveCount(2)
-  await expect(page.locator('.atlas-pin .atlas-landmark:has([data-ready=false])').first()).toHaveCSS(
-    'background-image',
-    /url/,
-  )
+  await rejected
+  const fallback = page.locator('.atlas-pin .atlas-landmark:not(:has(img))')
+  await expect(fallback).toHaveCount(2)
+  await expect(fallback.first()).toHaveCSS('background-image', /sites-.*webp/)
+  publish!({
+    ...original,
+    map: {
+      ...original.map,
+      rooms: original.map.rooms.map((r) => (r.id === 'A03' ? { ...r, art: missing } : r)),
+    },
+  })
+  await expect(page.locator('.atlas-pin img[data-bundled=true][data-ready=true]')).toHaveCount(4)
   const next = { ...original, currentLocationId: 'A03' }
   publish!(next)
   await expect(group).toHaveCount(2)
-  await expect(page.locator('.atlas-custom')).toHaveCount(0)
+  await expect(page.locator('.atlas-custom[data-bundled=false]')).toHaveCount(0)
+  await expect(page.locator('.atlas-pin img[data-bundled=true][data-ready=true]')).toHaveCount(4)
   await expect(group.first()).toHaveAccessibleName(/East Gate/)
   await expect(group.last()).toHaveAccessibleName(/East Gate/)
   const shrunk = {
@@ -175,6 +189,8 @@ test('the desktop map and expanded view follow movement and lose re-fogged place
   await expect(page.locator('.atlas-pin')).toHaveCount(2)
   await expect(page.locator('.atlas-track')).toHaveCount(0)
   await expect(page.locator('.neq-notes-row')).toHaveCount(2)
+  await expect(page.locator('.neq-notes-row img[data-bundled=true]')).toHaveCount(2)
+  await expect(page.locator('.atlas-pin img')).toHaveCount(0)
   await expect(page.locator('.neq-map-modal')).not.toContainText('Town Square')
   publish!(null)
   // As on desktop before the refactor, a failed read retains the last

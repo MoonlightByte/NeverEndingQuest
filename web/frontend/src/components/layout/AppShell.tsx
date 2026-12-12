@@ -1,4 +1,5 @@
 import { PhoneContext, usePhoneLayout, usePhone } from '../mobile/phoneContext'
+import { storyBackdrop } from '../sheet/shippedArt'
 import { PhoneNav } from '../mobile/Phone'
 import { MobileDice } from '../mobile/MobileDice'
 import { ConnectionNotice } from './ConnectionNotice'
@@ -112,7 +113,7 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
       {mobile && <MobileDice state={dice} insert={(text, faces) => { insertRoll(text, faces); phone.go('story') }} />}
       <FirstRunBanner />
       <ConnectionNotice />
-      {ember && <div className="tavern-story-heading">
+      {ember && <div className="tavern-story-heading" style={storyBackdrop(location)}>
         <div><span className="tavern-eyebrow">Your adventure</span><h2>{location?.currentLocation || 'The next chapter awaits'}</h2></div>
         <button type="button" aria-pressed={focused} onClick={onToggleFocus}>{focused ? 'Show character & party' : 'Focus story'}<span aria-hidden="true">{focused ? ' ↙' : ' ↗'}</span></button>
       </div>}
