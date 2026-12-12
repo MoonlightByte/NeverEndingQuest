@@ -4951,6 +4951,10 @@ def get_module_starting_location(module_name: str, snapshot=None) -> tuple:
         
         # Use AI to determine starting location
         starting_location, chosen_by = _ai_analyze_starting_location(module_analysis_data)
+        # #1523: a start picked for a turn that a Load or Reset has since
+        # superseded is neither used nor cached.
+        from utils.capture.live_provider_call import _check_live_authority, get_live_provider_scope
+        _check_live_authority(get_live_provider_scope())
         if chosen_by == "model":
             resolved, reason = _resolved_model_start(module_name, starting_location, snapshot)
             if resolved is None:
@@ -4992,7 +4996,8 @@ def get_module_starting_location(module_name: str, snapshot=None) -> tuple:
 
         return starting_location
 
-    except ReadOnlySaveStop:
+    except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+        # #1523: a Load or Reset is never turned into a fallback start.
         raise
     except Exception as e:
         # INT-H5: recover a REAL location from the module's area files rather
@@ -5186,6 +5191,10 @@ Determine the most logical starting location based on adventure flow, area types
         print("WARNING: AI analysis failed, falling back to first available location")
         return _get_fallback_starting_location(module_data), "fallback"
         
+    except (LiveProviderSuperseded, InvocationSupersededError):
+        # #1523: T012 runs on the live transport in a turn; a Load or Reset
+        # ends it and is never an ordinary failure with a fallback.
+        raise
     except Exception as e:
         print(f"ERROR: AI starting location analysis failed: {e}")
         return _get_fallback_starting_location(module_data), "fallback"
@@ -8910,6 +8919,12 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 )
             
         except Exception as e:
+            # #1523: a Load or Reset during the start pick (T012, resolved
+            # before anything is staged) is not a tracker failure.
+            if isinstance(e, (LiveProviderSuperseded, InvocationSupersededError)) and (
+                "pending_archive" not in locals()
+            ):
+                raise
             print(f"ERROR: Exception while updating party tracker: {str(e)}")
             import traceback
             traceback.print_exc()
