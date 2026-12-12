@@ -887,6 +887,23 @@ def journal_after_change(module):
 COMPLETION_VERSION = 1
 _COMPLETION_WARNED = set()
 _JOURNAL_OWED = set()
+# S8 class 4 (H3): a journal refresh that met a busy engine is owed. The
+# flag is a field of the journal file. The journal file is not part of a
+# save and a Load leaves it as it is, so a refresh owed before a Load still
+# runs after it, against the loaded record. A fresh journal has no such
+# field, so the refresh that succeeds clears it.
+JOURNAL_OWED_FIELD = "nql_refresh_owed"
+
+
+def _journal_file_owed(module, root=".") -> bool:
+    path = os.path.join(root, "modules", module, "player_quests_%s.json" % module)
+    try:
+        if not os.path.isfile(path):
+            return False
+        data = safe_read_json(path, quiet=True)
+    except Exception:
+        return False
+    return isinstance(data, dict) and data.get(JOURNAL_OWED_FIELD) is True
 
 
 def _typed_blocks(plot, module) -> List[Tuple[str, Dict[str, Any]]]:
@@ -1006,7 +1023,9 @@ def apply_typed_completions(module, *, root=".", journal=True) -> List[str]:
     except Exception as exc:  # fail forward: the next turn looks again
         warning("QUESTS: typed completion skipped (%s)" % exc, category="plot_updates")
     key = (os.path.abspath(root), module)
-    if journal and (closed or key in _JOURNAL_OWED):
+    # S8 class 4 (H3): an owed refresh runs at each turn's upkeep until one
+    # succeeds; a busy engine leaves the flag in the journal file.
+    if journal and (closed or key in _JOURNAL_OWED or _journal_file_owed(module, root)):
         _JOURNAL_OWED.discard(key)
         journal_after_change(module)
     return closed

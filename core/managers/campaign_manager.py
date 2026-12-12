@@ -634,6 +634,51 @@ def _bounded_transition_lock(party_tracker_file: str = "party_tracker.json"):
         yield held
 
 
+# S8 class 4: a take that must finish waits in tries of this many seconds;
+# between tries it shows its line and checks the interrupts.
+VISIBLE_TRY_SECONDS = 5.0
+# The one form of the line, and its labels by key. The labels are player
+# text: none is added until the owner has approved its words, and a take
+# whose key has no label waits without a line.
+TRANSITION_WAIT_LINE = "Waiting for the game engine before %s (%d seconds)"
+TRANSITION_WAIT_LABELS: Dict[str, str] = {}
+
+
+def _show_transition_wait(line):
+    from core.managers.status_manager import status_manager
+
+    status_manager.update_status(line, True)
+
+
+@contextmanager
+def _visible_transition_lock(key, party_tracker_file: str = "party_tracker.json", *,
+                             scope=None, show=None):
+    """S8 class 4: the transition fence for a take that must finish. It waits
+    in tries of VISIBLE_TRY_SECONDS. After each busy try it shows the key's
+    line (TRANSITION_WAIT_LABELS) and checks the interrupts the game already
+    has: a superseded live scope (Quit, Load, a newer turn) or a save stop.
+    An interrupt raises before the take, so the caller's body never runs;
+    once held, the body runs to its end. Never yields None. A re-entry on a
+    thread that already holds the fence never waits, as before."""
+    import time
+    from utils.capture.live_provider_call import _check_live_authority, get_live_provider_scope
+
+    label = TRANSITION_WAIT_LABELS.get(key)
+    started = time.monotonic()
+    while True:
+        with _party_module_transition_lock(
+            party_tracker_file, timeout_seconds=VISIBLE_TRY_SECONDS,
+        ) as held:
+            if held is not None:
+                yield held
+                return
+        if label is not None:
+            (show or _show_transition_wait)(
+                TRANSITION_WAIT_LINE % (label, int(time.monotonic() - started)))
+        raise_if_save_stopped()
+        _check_live_authority(scope if scope is not None else get_live_provider_scope())
+
+
 def _claim_completion_flight(key, campaign_file, expected_epoch):
     """Join current work, or claim after a superseded producer has stopped."""
     from utils.capture.live_provider_call import (

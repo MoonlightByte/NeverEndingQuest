@@ -243,7 +243,9 @@ an encounter is live. A fight that needs Load or Reset adds
 with `reason` (for example `party_defeated`) when the fight is paused on disk.
 A tracker field of the wrong type (for example `worldConditions` as a list) leaves
 its section and every section after it `null` and adds `"incomplete": true`; the
-prompt is still sent.
+prompt is still sent. `"incomplete": true` with `"plot": null` can also mean the
+engine was busy when the snapshot was made; ask `state` again, and do not read the
+null plot as no quests.
 
 ## Character seeding (skipping the wizard)
 
