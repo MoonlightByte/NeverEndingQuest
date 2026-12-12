@@ -577,16 +577,19 @@ def freeze(tracker, root=".", bounded=False):
     With ``bounded`` (S8 R7, the turn's draft) the transition fence is waited
     for at most the fail-fast bound, and a busy fence raises
     TransitionFenceBusy, so the turn ends before its draft instead of losing
-    the turn's event XP to an empty origin."""
+    the turn's event XP to an empty origin. Without it (the other reviews,
+    S8 class 4) the wait is visible ("awarding experience") and an interrupt
+    between its tries ends the review; it is not an empty origin."""
     from core.managers.campaign_manager import (
-        TransitionFenceBusy, _bounded_transition_lock, _party_module_transition_lock,
+        TransitionFenceBusy, _bounded_transition_lock, _visible_transition_lock,
+        pass_visible_wait_interrupt,
     )
 
     module, place = _module_and_place(tracker)
     tracker_path = os.path.join(root, "party_tracker.json")
     try:
         with (_bounded_transition_lock(tracker_path) if bounded
-              else _party_module_transition_lock(tracker_path)) as held:
+              else _visible_transition_lock("experience", tracker_path)) as held:
             if held is None:
                 raise TransitionFenceBusy("The transition fence stayed busy before the draft")
             recover_locked(root)
@@ -595,6 +598,7 @@ def freeze(tracker, root=".", bounded=False):
             _, ledger = _ledger(coordinator, root)
             return _origin(root, tracker, live.value, ledger["subjects"])
     except (OSError, ValueError, TypeError, KeyError, TransactionError) as exc:
+        pass_visible_wait_interrupt(exc)
         warning("EVENT XP: origin unavailable (%s)" % exc, category="xp_tracking")
         return Origin(module, place, (), ())
 
