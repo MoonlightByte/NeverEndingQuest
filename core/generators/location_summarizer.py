@@ -215,7 +215,8 @@ Your output should read like a published game codex, narrative recap, or campaig
             except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
                 raise
             except Exception as e:
-                if attempt < max_retries - 1:
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                if attempt < max_retries - 1 and not api_client.is_wall_cut(e):
                     warning(f"AI_RETRY: Chronicle generation attempt {attempt + 1} failed, retrying...", category="summarization")
                     import time
                     time.sleep(retry_delay)

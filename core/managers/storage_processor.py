@@ -454,7 +454,8 @@ For "What's in our storage here?":
                 raise
             except Exception as e:
                 error(f"FAILURE: Storage processing exception on attempt {attempt}", exception=e, category="storage_operations")
-                if attempt >= max_attempts:
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                if attempt >= max_attempts or api_client.is_wall_cut(e):
                     return {
                         "success": False,
                         "error": f"Failed to process storage description after {max_attempts} attempts: {str(e)}",

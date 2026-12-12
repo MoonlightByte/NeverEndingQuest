@@ -180,6 +180,9 @@ def name_features(sheet: Dict[str, Any], *, scope: Any = None, status: Any = Non
             continue
         except Exception as exc:
             problem = f"T125 call failed: {exc}"
+            if api_client.is_wall_cut(exc):
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                break
             continue
         out = copy.deepcopy(sheet)
         notes = []

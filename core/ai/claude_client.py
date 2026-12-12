@@ -487,7 +487,7 @@ def _log_ignored(names):
 
 def claude_completion(messages, model, task_id=None, response_format=None, phase_emit=None,
                       output_ceiling=None, stop_check=None, sdk_timeout=None,
-                      require_terminal=False, **kwargs):
+                      require_terminal=False, try_wall=None, **kwargs):
     """One streamed Messages API request, assembled into the ChatCompletion
     shape. ``response_format`` follows create_completion's convention, with
     its default already resolved by the caller (None or a dict)."""
@@ -515,7 +515,9 @@ def claude_completion(messages, model, task_id=None, response_format=None, phase
     }
     api_client._phase(phase_emit, "endpoint", "messages")
     runaway = api_client._RunawayGuard(ceiling=output_ceiling)
-    stop = api_client._StopGuard(stop_check)
+    # #1981 S3 O1: the in-process route's per-try wall, as on OpenAI. The
+    # loop ends at message_stop, so the wall never cuts a finished answer.
+    stop = api_client._StopGuard(stop_check, try_wall)
     parts = []
     usage = {}
     stop_reason = None

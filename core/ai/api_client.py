@@ -540,6 +540,7 @@ def create_completion(messages, model, temperature=None, retry_attempt=0, **kwar
                 stop_check=_stop_check,
                 sdk_timeout=_sdk_timeout,
                 require_terminal=creator_check,
+                try_wall=_try_wall,
                 **kwargs,
             )
         else:  # gemini
@@ -971,6 +972,25 @@ class TryWallReached(ResponsesStreamFailed):
         self.wall_seconds = wall_seconds
 
 
+def is_wall_cut(exc):
+    """#1981 S3 O1: whether ``exc``, or a failure it wraps (``original_error``,
+    its cause or context), is a try the in-process per-try wall cut. A caller
+    that sends again on failure stops on this: one long, possibly billed try
+    is the limit, and the call ends through the caller's own final-failure
+    path (Orchestration, 2026-12-12)."""
+    seen = set()
+    stack = [exc]
+    while stack:
+        item = stack.pop()
+        if not isinstance(item, BaseException) or id(item) in seen or len(seen) >= 32:
+            continue
+        seen.add(id(item))
+        if isinstance(item, TryWallReached):
+            return True
+        stack.extend((getattr(item, "original_error", None), item.__cause__, item.__context__))
+    return False
+
+
 class _RunawayGuard:
     """Counts the trailing run of whitespace-only output across stream deltas,
     and the total output against the callsite's ceiling.
@@ -1038,22 +1058,28 @@ class _StopGuard:
         self._next = 0.0
         self._wall = wall
 
-    def check(self, stream):
+    def check(self, stream, answered=False):
+        """True when the reader should stop with what it has: the wall came
+        after the answer was complete (``answered``: the terminal event, or
+        Chat's finish chunk), so the answer is kept and nothing more is read
+        (the auditor's N1)."""
         if self._wall is not None and time.monotonic() >= self._wall[0]:
             _close_stream(stream)
+            if answered:
+                return True
             raise TryWallReached(self._wall[1])
         if self._check is None:
-            return
+            return False
         now = time.monotonic()
         if now < self._next:
-            return
+            return False
         self._next = now + self._EVERY_SECONDS
         try:
             stop = bool(self._check())
         except Exception:
             stop = False
         if not stop:
-            return
+            return False
         _close_stream(stream)
         raise ProviderStreamAbandoned("the caller stopped reading the answer")
 
@@ -1177,7 +1203,8 @@ def _responses_stream_completion(client, messages, model, temperature, strip_tem
     stop = _StopGuard(stop_check, try_wall)
     streamed = False
     for event in stream:
-        stop.check(stream)
+        if stop.check(stream, answered=final is not None):
+            break
         streamed = True
         kind = getattr(event, "type", "")
         if kind == "response.created":
@@ -1282,7 +1309,8 @@ def _chat_stream_completion(client, call_kwargs, phase_emit, output_ceiling=None
     runaway = _RunawayGuard(ceiling=output_ceiling)
     stop = _StopGuard(stop_check, try_wall)
     for chunk in stream:
-        stop.check(stream)
+        if stop.check(stream, answered=finish_reason is not None):
+            break
         if not acknowledged:
             _phase(phase_emit, "acknowledged")
             acknowledged = True

@@ -1658,7 +1658,10 @@ Do not return commentary or Markdown.
                         candidate_prompt, len(location_stubs), has_finale, include_loot=True,
                     )
             except (api_client.ProviderCallError, LocationBatchCapacityError) as exc:
-                if isinstance(exc, api_client.ProviderCallError) and is_module_build_stop(exc):
+                if isinstance(exc, api_client.ProviderCallError) and (
+                    is_module_build_stop(exc) or api_client.is_wall_cut(exc)
+                ):
+                    # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): not even the request without loot.
                     raise
                 # Only our own stops bypass this restart. The extra request can
                 # also fail on a bad key, rate limit, or outage, extending the
