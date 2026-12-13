@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { terrain as surfaceFor } from './atlasGeometry'
 import { shippedSite, shippedTerrain, storyBackdrop } from './shippedArt'
 import type { MapRoom } from '../../types/map'
 
@@ -18,7 +19,7 @@ describe('shipped adventure art', () => {
     expect(shippedSite(a, room)).toBeTruthy()
     expect(shippedSite(a, { ...room, name: undefined })).toBeUndefined()
     expect(shippedSite(a, { ...room, name: 'Different market' })).toBeUndefined()
-    expect(shippedTerrain({ ...a, areaName: 'Another village' })).toBeUndefined()
+    expect(shippedTerrain({ ...a, areaName: 'Another village' }, 'town')).toBeUndefined()
     expect(storyBackdrop({ currentArea: 'Harrow’s Hollow', currentAreaId: 'HH001' })).toBeTruthy()
     expect(storyBackdrop(null)).toBeUndefined()
   })
@@ -35,7 +36,7 @@ describe('shipped adventure art', () => {
         for (const file of readdirSync(join(base, 'areas')).filter((n) => n.endsWith('_BU.json'))) {
           const area = read(join(base, 'areas', file))
           const { areaId, areaName } = area
-          const ground = shippedTerrain(area)
+          const ground = shippedTerrain(area, surfaceFor(area))
           const story = storyBackdrop({ currentArea: areaName, currentAreaId: areaId })
           expect(ground, areaName).toBeTruthy()
           expect(story, areaName).toBeTruthy()

@@ -215,13 +215,14 @@ function PaintedWorld({
     bounds.push({ x: left + width / 2, y: top + height / 2, w: width, h: height })
   }
   const moveCompass = bounds.some((b) => b.x - b.w / 2 < 64 && b.y - b.h / 2 < 77)
+  const surface = terrain(data.area)
   const paddingX = Math.max(120, -view.x, view.x + view.w - FULL_VB.w)
   const paddingY = Math.max(90, -view.y, view.y + view.h - FULL_VB.h)
   return (
     <div
       ref={el}
       className="atlas-paint"
-      data-terrain={terrain(data.area)}
+      data-terrain={surface}
       data-across={across}
       data-move-compass={moveCompass}
       data-lower-tools={lowerTools}
@@ -235,7 +236,7 @@ function PaintedWorld({
           top: (-100 * (view.y + paddingY)) / view.h + '%',
         }}
       >
-        <MapArt file={data.area.art} bundled={shippedTerrain(data)} />
+        <MapArt file={data.area.art} bundled={shippedTerrain(data, surface)} />
       </div>
       <div className="atlas-mist" />
       <svg className="atlas-trails" width="100%" height="100%" aria-hidden="true">

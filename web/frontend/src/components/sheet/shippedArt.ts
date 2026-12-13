@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import type { terrain } from './atlasGeometry'
 import type { MapDataPayload, MapRoom } from '../../types/map'
 
 // Eagerly import URLs only. The browser fetches a landmark when it appears
@@ -39,17 +40,10 @@ export function shippedSite(area: Area, room: MapRoom) {
   return art[directory(area.areaId, area.areaName) + key(room.id, room.name) + '.webp']
 }
 
-const existingTerrain: Record<string, string> = {
-  TW001: 'wood',
-  HH001: 'town',
-  SK001: 'ruins',
-  TCD001: 'dungeon',
-}
-
-export function shippedTerrain(area: Area) {
+export function shippedTerrain(area: Area, surface: ReturnType<typeof terrain>) {
   const path = directory(area.areaId, area.areaName)
   if (!art[path + 'story.webp']) return
-  return art[path + 'terrain.webp'] ?? grounds['../../assets/atlas/' + existingTerrain[area.areaId] + '.webp']
+  return art[path + 'terrain.webp'] ?? grounds['../../assets/atlas/' + surface + '.webp']
 }
 
 export function storyBackdrop(location?: { currentAreaId: string; currentArea: string } | null) {

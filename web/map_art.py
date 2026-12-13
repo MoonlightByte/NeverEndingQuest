@@ -126,7 +126,9 @@ def _render(details):
         'the frame on unbroken dark mossy ground. Rich amber details, strong readable silhouette.'
         if 'landmark' in details else
         'Overhead terrain texture filling the frame edge to edge. Even detail at a small scale. '
-        'No distinct landmarks, buildings, paths, points of interest, horizon or central subject.'
+        'For settlements show only the surface underfoot: worn cobblestones for paved streets '
+        'or packed earth for unpaved streets and rural villages. '
+        'No distinct landmarks, rooftops, buildings, paths, points of interest, horizon or central subject.'
     )
     instructions = (
         'Paint one detailed, atmospheric fantasy atlas illustration. Deep blue-green shadows, '

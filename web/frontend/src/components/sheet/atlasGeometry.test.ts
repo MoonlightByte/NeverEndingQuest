@@ -83,6 +83,18 @@ describe('shared illustrated map', () => {
       'marsh',
     ])
   })
+  it.each([
+    ['town', 'urban streets and buildings', 'town'],
+    ['city', 'dirt streets', 'earth'],
+    ['settlement', 'unpaved lanes', 'earth'],
+    ['hamlet', 'packed earth', 'earth'],
+    ['village', 'cobbled market square', 'town'],
+    ['rural settlement', 'open fields', 'earth'],
+    ['forest', 'dirt trails', 'wood'],
+    ['underground', 'city sewers', 'dungeon'],
+  ])('selects the ground for %s with %s', (areaType, terrainText, expected) => {
+    expect(terrain({ areaType, terrain: terrainText })).toBe(expected)
+  })
   it('chooses built-in landmark art by type when a generated place has no custom name match', () => {
     const place = (type: string) =>
       landmark({ id: 'R', name: 'Bracken', type, coordinates: 'X1Y1', connections: [] })

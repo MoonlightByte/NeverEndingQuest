@@ -218,7 +218,9 @@ body .atlas-surface .atlas-tools button:hover,
 }
 [data-terrain='town'] .atlas-ground {
   background-image: url('../../assets/atlas/town.webp');
-  filter: brightness(0.67);
+}
+[data-terrain='earth'] .atlas-ground {
+  background-image: url('../../assets/atlas/earth.webp');
 }
 [data-map-theme='night'] .atlas-ground {
   filter: brightness(0.51) saturate(0.85) hue-rotate(11deg);
