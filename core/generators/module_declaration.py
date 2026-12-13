@@ -385,7 +385,7 @@ def _structured_call(task_id, schema_name, schema, prompt, binding=None):
     provider = build_provider()
     cfg = resolve_callsite_config(task_id, provider)
     extra = {k: v for k, v in cfg.items() if k != "model"}
-    if provider in ("openai", "legacy"):
+    if provider in ("openai", "legacy", "claude"):
         response_format = {"type": "json_schema", "json_schema": {
             "name": schema_name, "strict": True, "schema": schema}}
     elif provider == "gemini":

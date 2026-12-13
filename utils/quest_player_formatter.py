@@ -265,6 +265,10 @@ def _player_characters():
     return [name for name in members if isinstance(name, str) and name.strip()]
 
 
+# #1981 S3 O1: format_quest_batch's answer when the per-try wall cut its call.
+BATCH_WALL_CUT = object()
+
+
 def format_quest_batch(quests_to_format):
     """
     Send a batch of quests to AI for reformatting
@@ -296,7 +300,7 @@ def format_quest_batch(quests_to_format):
         debug(f"AI_REQUEST: Sending {len(quest_input)} quests for reformatting", category="quest_formatting")
 
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             mini_cfg = config.MINI_UTIL_GPT54MINI_NONE
         elif MODEL_PROVIDER == "gemini":
             mini_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW
@@ -369,6 +373,10 @@ def format_quest_batch(quests_to_format):
             
     except Exception as e:
         error("FAILURE: Error calling AI for quest formatting", exception=e, category="quest_formatting")
+        # #1981 S3 O1: a wall cut is not sent again (one long try is the limit):
+        # the batch loop takes its fallback at once.
+        if api_client.is_wall_cut(e):
+            return BATCH_WALL_CUT
         return None
 
 
@@ -545,14 +553,19 @@ def _build_player_quests(module_name, plot_data, source_digest, *, max_attempts=
             batch_ids = quest_ids[i:i + batch_size]
             batch_quests = {qid: quests_to_format[qid] for qid in batch_ids}
             
+            reformatted = None
             for attempt in range(max_attempts):
                 reformatted = format_quest_batch(batch_quests)
+                if reformatted is BATCH_WALL_CUT:
+                    # #1981 S3 O1: a wall cut is not sent again; the fallback below.
+                    reformatted = None
+                    break
                 if reformatted:
                     all_reformatted.update(reformatted)
                     break
                 elif attempt < max_attempts - 1:
                     warning(f"RETRY: Attempt {attempt + 1} failed, retrying...", category="quest_formatting")
-            else:
+            if not reformatted:
                 error(f"FAILURE: Could not reformat batch after {max_attempts} attempts", category="quest_formatting")
                 # Use original descriptions as fallback
                 for qid in batch_ids:

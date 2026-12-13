@@ -254,7 +254,7 @@ image-generation-ready description that would fit this adventure."""
                 info(f"Generating description for: {monster_name} (attempt {attempt + 1}/{max_retries})")
                 
                 from model_config import MODEL_PROVIDER
-                if MODEL_PROVIDER == "openai":
+                if MODEL_PROVIDER in ("openai", "claude"):
                     mini_cfg = config.MINI_UTIL_GPT54MINI_NONE
                 elif MODEL_PROVIDER == "gemini":
                     mini_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW
@@ -289,7 +289,8 @@ image-generation-ready description that would fit this adventure."""
                 
             except Exception as e:
                 error(f"Failed to generate description for {monster_name} on attempt {attempt + 1}: {e}")
-                if attempt < max_retries - 1:
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                if attempt < max_retries - 1 and not api_client.is_wall_cut(e):
                     await asyncio.sleep(2)  # Wait before retry
                     continue
                 else:

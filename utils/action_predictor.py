@@ -156,7 +156,7 @@ def predict_actions_required(user_input):
         }
     """
     from model_config import MODEL_PROVIDER
-    if MODEL_PROVIDER == "openai":
+    if MODEL_PROVIDER in ("openai", "claude"):
         pred_config = config.ACTION_PRED_GPT5MINI_LOW
     elif MODEL_PROVIDER == "gemini":
         pred_config = config.ACTION_PRED_GEMINI_FLASH_LOW

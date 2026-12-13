@@ -217,7 +217,7 @@ Schema: {json.dumps(schema_without_mechanics_only(schema))}"""
     # #2018: the provider this build started on (live outside a build)
     from utils.build_inputs import build_provider
     MODEL_PROVIDER = build_provider()
-    if MODEL_PROVIDER == "openai":
+    if MODEL_PROVIDER in ("openai", "claude"):
         monster_config = config.MONSTER_BUILD_GPT52_NONE
     elif MODEL_PROVIDER == "gemini":
         monster_config = config.MONSTER_BUILD_GEMINI_FLASH_LOW

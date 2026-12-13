@@ -228,7 +228,7 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
     from utils.capture.multi_model_capture import capture_and_fanout
 
     call_options = mutable_copy(request.model_options)
-    if request.provider in {"openai", "lmstudio"}:
+    if request.provider in {"openai", "lmstudio", "claude"}:
         call_options["response_format"] = {
             "type": "json_schema",
             "json_schema": {
@@ -270,6 +270,12 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
         if is_module_build_stop(exc):
             raise
         _raise_if_build_stopped()
+        from core.ai.api_client import is_wall_cut
+
+        if is_wall_cut(exc):
+            # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the stage ends as a declined send does (#2046): it is not
+            # sent again and the build fails, with no fallback generator.
+            raise GatewayFailure("provider_declined") from None
         raise GatewayFailure(_provider_failure_class(exc)) from None
     try:
         choice = response.choices[0]

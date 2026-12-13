@@ -118,9 +118,9 @@ def turn_note(origin, invocation_id):
 
 def acknowledge_delivery(keys, invocation_id, *, current):
     """Fence the acknowledgment against Load and allow a later retry on I/O failure."""
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
     from core.managers.checks_state import stamp_puzzle_reward_notes
 
-    with _party_module_transition_lock():
+    with _visible_transition_lock("puzzle"):
         current()
         return stamp_puzzle_reward_notes(keys, invocation_id)

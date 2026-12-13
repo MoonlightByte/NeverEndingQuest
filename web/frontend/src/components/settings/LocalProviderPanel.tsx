@@ -15,6 +15,7 @@ const PROVIDER_OPTIONS: Array<{ value: ProviderValue; label: string }> = [
   { value: 'openai', label: 'OpenAI (GPT-5 and newer) - Recommended, tested per task' },
   { value: 'legacy', label: 'Legacy (GPT-4.1) - Older baseline' },
   { value: 'gemini', label: 'Gemini 3.1 - Alternative provider, tested per task' },
+  { value: 'claude', label: 'Claude (Haiku 5.5 / Sonnet 5.5) - Alternative provider, not yet tested in play' },
   { value: 'lmstudio', label: 'Local / Custom Server (LM Studio, Ollama, OpenRouter...)' },
 ]
 
@@ -22,6 +23,7 @@ const PROVIDER_HINTS: Record<ProviderValue, string> = {
   openai: 'OpenAI (GPT-5 and newer): recommended. Each task uses the model tested best for it. Uses your OpenAI API key.',
   legacy: 'Legacy (GPT-4.1): the older single-model baseline. Uses your OpenAI API key.',
   gemini: 'Gemini 3.1: alternative cloud provider, tested per task. Requires a Google API key.',
+  claude: 'Claude: alternative cloud provider. Each task uses Claude Haiku 5.5, or Claude Sonnet 5.5 where the game uses a stronger model. Requires an Anthropic API key.',
   lmstudio:
     'Local / Custom Server: point at any OpenAI-compatible server below. Zero cost when local.',
 }
@@ -53,6 +55,7 @@ function LocalProviderPanelBody() {
     emitC('get_local_endpoint', undefined)
     emitC('get_openai_key', undefined)
     emitC('get_gemini_key', undefined)
+    emitC('get_claude_key', undefined)
   }, [])
 
   // ---- provider select (server confirms via provider_changed) ----
@@ -132,6 +135,7 @@ function LocalProviderPanelBody() {
   const [openaiKey, setOpenaiKey] = useState('')
   const pricedAt = useLog((s) => s.tokens.spend?.priced_at)
   const [geminiKey, setGeminiKey] = useState('')
+  const [claudeKey, setClaudeKey] = useState('')
 
   const keyGate = useDialogs((s) => s.keyGate)
   const keyCheck = settings.keyCheck
@@ -151,6 +155,10 @@ function LocalProviderPanelBody() {
   const saveGeminiKey = () => {
     emitC('set_gemini_key', { api_key: geminiKey })
     setGeminiKey('')
+  }
+  const saveClaudeKey = () => {
+    emitC('set_claude_key', { api_key: claudeKey })
+    setClaudeKey('')
   }
 
   const keyStatusText = (hasKey: boolean | null) =>
@@ -321,6 +329,29 @@ function LocalProviderPanelBody() {
             autoComplete="off"
           />
           <button type="button" className={smallButtonClass} onClick={saveGeminiKey}>
+            Save Key
+          </button></div>
+        </div>
+      )}
+
+      {provider === 'claude' && (
+        <div className={`${sectionClass} neq-settings-claude-section-parity`}>
+          <div className={sectionTitleClass}>Claude API Key</div>
+          <p className="neq-settings-help-parity">
+            Needed for the Claude provider. Stored locally on this machine. Get a key in the Claude
+            Console at https://platform.claude.com (a Claude.ai subscription does not include API use).
+            <span>{keyStatusText(settings.claudeHasKey)}</span>
+          </p>
+          <div className="neq-settings-item neq-settings-stack-parity"><input
+            type="password"
+            aria-label="Claude API key"
+            className={inputClass}
+            value={claudeKey}
+            onChange={(e) => setClaudeKey(e.target.value)}
+            placeholder="sk-ant-..."
+            autoComplete="off"
+          />
+          <button type="button" className={smallButtonClass} onClick={saveClaudeKey}>
             Save Key
           </button></div>
         </div>

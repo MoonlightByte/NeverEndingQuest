@@ -35,7 +35,7 @@ from utils.capture.multi_model_capture import (
     is_module_build_stop,
     register_callsite,
 )
-from utils.openai_usage_tracker import provisional_module_request
+from utils.openai_usage_tracker import build_connection_state, provisional_module_request
 from model_config import convert_to_gemini_schema
 
 register_callsite("T025", "core/generators/location_generator.py", 693)
@@ -542,7 +542,7 @@ def _t026_request_options(
         key: value for key, value in main_cfg.items() if key != "model"
     }
 
-    if provider in {"openai", "legacy"}:
+    if provider in {"openai", "legacy", "claude"}:
         response_format = {
             "type": "json_schema",
             "json_schema": {
@@ -1258,7 +1258,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
         # #2018: the provider this build started on (live outside a build)
         from utils.build_inputs import build_provider
         MODEL_PROVIDER = build_provider()
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             main_cfg = config.DM_MAIN_GPT52_NONE
         elif MODEL_PROVIDER == "gemini":
             main_cfg = config.DM_MAIN_GEMINI_PRO_LOW
@@ -1659,6 +1659,16 @@ Do not return commentary or Markdown.
                     )
             except (api_client.ProviderCallError, LocationBatchCapacityError) as exc:
                 if isinstance(exc, api_client.ProviderCallError) and is_module_build_stop(exc):
+                    raise
+                if isinstance(exc, api_client.ProviderCallError) and api_client.is_wall_cut(exc):
+                    # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): not even
+                    # the request without loot. The first call is provisional (its failure leaves the
+                    # build to that request), so the cut stops the build here, as a no-answer give-up
+                    # does: the build ends on the provider's not-responding notice (Orchestration,
+                    # 2026-12-12).
+                    state = build_connection_state()
+                    if state is not None:
+                        state.record_failure("no_answer", provider, reissued=True)
                     raise
                 # Only our own stops bypass this restart. The extra request can
                 # also fail on a bad key, rate limit, or outage, extending the

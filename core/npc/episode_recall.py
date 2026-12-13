@@ -121,8 +121,9 @@ def select_recalled_episodes(
         from utils.capture.multi_model_capture import capture_and_fanout
 
         capture_fn = capture_and_fanout
+    # #2459: the memory list first and the player's line last, so the part
+    # that repeats from call to call is the request's start.
     request = {
-        "playerLine": player_line,
         "companions": [
             {
                 "npcId": npc_id,
@@ -133,6 +134,7 @@ def select_recalled_episodes(
             }
             for npc_id, episodes in episodes_by_npc.items()
         ],
+        "playerLine": player_line,
     }
     try:
         response = capture_fn(

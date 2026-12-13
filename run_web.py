@@ -392,11 +392,14 @@ def provider_credential_found(config):
         return True
     if real(getattr(config, "GEMINI_API_KEY", ""), "your_gemini_api_key_here"):
         return True
+    if real(getattr(config, "CLAUDE_API_KEY", ""), "your_claude_api_key_here"):
+        return True
     try:
         import model_config
         if model_config._load_user_settings().get("model_provider") == "lmstudio":
             return True
-        return model_config.has_openai_key() or model_config.has_gemini_key()
+        return (model_config.has_openai_key() or model_config.has_gemini_key()
+                or model_config.has_claude_key())
     except Exception:
         return False
 

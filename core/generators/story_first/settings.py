@@ -62,9 +62,9 @@ def gold_model_config(
     model_config_module: Optional[ModuleType] = None,
 ) -> Dict[str, Any]:
     """Return a detached named cloud configuration for one gold-path stage."""
-    if provider not in {"openai", "gemini", "lmstudio"}:
+    if provider not in {"openai", "gemini", "lmstudio", "claude"}:
         raise StoryFirstProviderUnsupportedError(
-            "The story-first gold path requires OpenAI, Gemini, or LM Studio."
+            "The story-first gold path requires OpenAI, Gemini, LM Studio, or Claude."
         )
     if stage not in _GOLD_STAGE_TASK_IDS:
         raise ValueError(f"unknown story-first model stage: {stage}")
@@ -81,6 +81,7 @@ def gold_model_config(
             "openai": "DM_MAIN_GPT52_NONE",
             "gemini": "DM_MAIN_GEMINI_PRO_LOW",
             "lmstudio": "DM_MAIN_LMSTUDIO",
+            "claude": "CLAUDE_SONNET_LOW",
         }[provider]
         value = getattr(model_config_module, legacy_name, None)
     if not isinstance(value, dict) or not isinstance(value.get("model"), str):

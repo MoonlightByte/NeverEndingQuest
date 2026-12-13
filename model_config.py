@@ -167,7 +167,7 @@ DM_MINI_MODEL_GPT5MINI_LOW = {"model": "gpt-5-mini", "reasoning_effort": "low"}
 
 # Gemini (3.1 models - conservative params until capture data collected)
 DM_FULL_MODEL_GEMINI_PRO_LOW = {"model": "gemini-3.1-pro-preview", "thinking_level": "low"}
-DM_MINI_MODEL_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+DM_MINI_MODEL_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 
 # Legacy (no extra params)
 DM_FULL_MODEL_LEGACY = {"model": "gpt-4.1-2025-04-14"}
@@ -224,7 +224,7 @@ CHAR_UPDATE_GPT5MINI_LOW = {"model": "gpt-5-mini", "reasoning_effort": "low"}
 
 # Gemini (3.1 flash-lite with low thinking + request-scoped schema)
 CHAR_UPDATE_GEMINI_FLASHLITE_LOW = {
-    "model": "gemini-3.1-flash-lite-preview",
+    "model": "gemini-3.1-flash-lite",
     "thinking_level": "low",
     "response_schema": _CHAR_SCHEMA_GEMINI,
 }
@@ -663,7 +663,7 @@ DM_SUMM_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 # TODO: Run capture comparison vs DM_SUMM_GPT54MINI_NONE / DM_SUMM_GEMINI_FLASH_LOW.
 # The _T039_ segment disambiguates from T038's DM_SUMM_* group (different model/effort).
 DM_SUMM_T039_GPT5MINI = {"model": "gpt-5-mini"}
-DM_SUMM_T039_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+DM_SUMM_T039_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 DM_SUMM_T039_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 DM_SUMM_T039_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -694,7 +694,7 @@ _T012_STARTING_LOCATION_SCHEMA = {
     },
 }
 DM_LOCSTART_T012_GPT5MINI = {"model": "gpt-5-mini"}
-DM_LOCSTART_T012_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low", "response_schema": convert_to_gemini_schema(_T012_STARTING_LOCATION_SCHEMA)}
+DM_LOCSTART_T012_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low", "response_schema": convert_to_gemini_schema(_T012_STARTING_LOCATION_SCHEMA)}
 DM_LOCSTART_T012_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 DM_LOCSTART_T012_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -712,7 +712,7 @@ DM_LOCSTART_T012_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 # Initial selections mirror T012/T039 (other mini-tier JSON-extraction helpers).
 # TODO: Run capture comparison once telemetry is collected on this callsite.
 STORAGE_PROCESSOR_T049_GPT5MINI = {"model": "gpt-5-mini"}
-STORAGE_PROCESSOR_T049_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low", "response_schema": _STORAGE_ACTION_SCHEMA_GEMINI}
+STORAGE_PROCESSOR_T049_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low", "response_schema": _STORAGE_ACTION_SCHEMA_GEMINI}
 STORAGE_PROCESSOR_T049_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 STORAGE_PROCESSOR_T049_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -828,6 +828,27 @@ STARTUP_REVIEW_MODE = "engine"
 # rollback, T079 flags effectChange: true and T078 classifies.
 EFFECTS_CLASSIFIER_MODE = "merged"
 OPENAI_GPT56_SOL_NONE = {"model": "gpt-5.6-sol", "reasoning_effort": "none"}
+# #1289: Claude profiles. Each Claude ladder follows the task's OpenAI ladder
+# rung by rung (model_registry.CLAUDE_PROFILE_FOR_OPENAI): Claude Haiku 5.5 at
+# the same effort word for the small-model tiers, Claude Sonnet 5.5 where
+# OpenAI uses gpt-5.6-terra. "none" means thinking off; the Claude adapter
+# (core/ai/claude_client.py) turns the effort word into the Messages API's
+# thinking and output_config.effort fields.
+CLAUDE_HAIKU_MODEL = "claude-haiku-5-5"
+CLAUDE_SONNET_MODEL = "claude-sonnet-5-5"
+CLAUDE_HAIKU_NONE = {"model": CLAUDE_HAIKU_MODEL, "reasoning_effort": "none"}
+CLAUDE_HAIKU_LOW = {"model": CLAUDE_HAIKU_MODEL, "reasoning_effort": "low"}
+CLAUDE_HAIKU_MEDIUM = {"model": CLAUDE_HAIKU_MODEL, "reasoning_effort": "medium"}
+CLAUDE_HAIKU_HIGH = {"model": CLAUDE_HAIKU_MODEL, "reasoning_effort": "high"}
+CLAUDE_SONNET_LOW = {"model": CLAUDE_SONNET_MODEL, "reasoning_effort": "low"}
+# #1289: the Messages API requires max_tokens on every request. This is the one
+# place it is set: the model's maximum output, per model, until the owner rules
+# on a value (D1). Used only by the Claude adapter; never in a profile and
+# never sent to any other provider. A model not listed takes the smallest value.
+CLAUDE_MAX_TOKENS = {
+    CLAUDE_HAIKU_MODEL: 128000,
+    CLAUDE_SONNET_MODEL: 128000,
+}
 OPENAI_GPT56_SOL_LOW = {"model": "gpt-5.6-sol", "reasoning_effort": "low"}
 
 # T132: travel review narration, using the ordinary storyteller profiles (#2384).
@@ -887,12 +908,12 @@ ROUTE_TIMING_T123_LMSTUDIO = copy.deepcopy(NPC_COHERENCE_T104_LMSTUDIO)
 # to avoid a model_config <-> core.npc import cycle). T105/T107 are distinct from
 # main's T104 (NPC cross-area coherence), a different feature.
 NPC_VOICE_T105_OPENAI_LUNA_NONE = copy.deepcopy(OPENAI_GPT56_LUNA_NONE)
-NPC_VOICE_T105_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+NPC_VOICE_T105_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 NPC_VOICE_T105_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_VOICE_T105_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
 NPC_PROFILE_T107_OPENAI_LUNA_NONE = copy.deepcopy(OPENAI_GPT56_LUNA_NONE)
-NPC_PROFILE_T107_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+NPC_PROFILE_T107_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 NPC_PROFILE_T107_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_PROFILE_T107_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -903,14 +924,14 @@ NPC_PROFILE_T107_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 # correct attribution + present-guard; low is the cost/quality balance). Final
 # effort pending a blind 3-reviewer eval in the fine-tuning pass (cf. T026).
 NPC_EPISODE_T108_OPENAI_LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
-NPC_EPISODE_T108_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-preview", "thinking_level": "low"}
+NPC_EPISODE_T108_GEMINI_FLASH_LOW = {"model": "gemini-3-flash-preview", "thinking_level": "low"}
 NPC_EPISODE_T108_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_EPISODE_T108_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
 # T130: companion diary writer (#1403), the T108 tier. On for players since 1.2.21; set False to switch it off.
 COMPANION_DIARY_ENABLED = True
 COMPANION_DIARY_T130_OPENAI_LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
-COMPANION_DIARY_T130_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-preview", "thinking_level": "low"}
+COMPANION_DIARY_T130_GEMINI_FLASH_LOW = {"model": "gemini-3-flash-preview", "thinking_level": "low"}
 COMPANION_DIARY_T130_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 COMPANION_DIARY_T130_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -919,7 +940,7 @@ COMPANION_DIARY_T130_LMSTUDIO = {"model": "local-model", "reasoning_effort": "no
 # selects the matching episodeIds from the NPC's own index (the model never sees or
 # selects episodes -> it cannot fabricate a memory). On-demand + cheap.
 NPC_RECALL_T112_OPENAI_LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
-NPC_RECALL_T112_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite-preview", "thinking_level": "low"}
+NPC_RECALL_T112_GEMINI_FLASHLITE_LOW = {"model": "gemini-3.1-flash-lite", "thinking_level": "low"}
 NPC_RECALL_T112_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_RECALL_T112_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -929,7 +950,7 @@ NPC_RECALL_T112_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 # reconciled by code -- a name not in the roster is dropped) into attributed
 # backfilled episodes. Same luna tier as T108; runs behind the upgrade progress UI.
 NPC_BACKFILL_T113_OPENAI_LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
-NPC_BACKFILL_T113_GEMINI_FLASH_LOW = {"model": "gemini-3.1-flash-preview", "thinking_level": "low"}
+NPC_BACKFILL_T113_GEMINI_FLASH_LOW = {"model": "gemini-3-flash-preview", "thinking_level": "low"}
 NPC_BACKFILL_T113_LEGACY = {"model": "gpt-4.1-mini-2025-04-14"}
 NPC_BACKFILL_T113_LMSTUDIO = {"model": "local-model", "reasoning_effort": "none"}
 
@@ -993,7 +1014,7 @@ MULTI_MODEL_CAPTURE = False  # Set True to enable parallel cloud model testing (
 #   Set to "legacy" to run the stable gpt-4.1 / gpt-4.1-mini baseline instead;
 #   "gemini" and "lmstudio" are also available. Switchable at runtime via
 #   Settings -> AI Provider (persists in user_settings.json).
-MODEL_PROVIDER = "openai"  # options: "openai" (default), "legacy", "gemini", "lmstudio"
+MODEL_PROVIDER = "openai"  # options: "openai" (default), "legacy", "gemini", "lmstudio", "claude"
 
 PROVIDER_MODELS = {
     "legacy": {
@@ -1006,11 +1027,17 @@ PROVIDER_MODELS = {
     },
     "gemini": {
         "full": "gemini-3.1-pro-preview",
-        "mini": "gemini-3.1-flash-lite-preview",
+        "mini": "gemini-3.1-flash-lite",
     },
     "lmstudio": {
         "full": "local-model",
         "mini": "local-model",
+    },
+    # #1289: opt-in, never a default. Every registered task takes its model
+    # from its Claude ladder; these two names only fill the tier variables.
+    "claude": {
+        "full": CLAUDE_HAIKU_MODEL,
+        "mini": CLAUDE_HAIKU_MODEL,
     },
 }
 
@@ -1023,6 +1050,7 @@ CALLSITE_MODEL_MAP = {
     "T013": {
         "legacy":   "DM_MAIN_MODEL",    # gpt-4.1 (keep current behavior)
         "openai":   "DM_MINI_MODEL",    # gpt-5-mini
+        "claude":   "DM_MINI_MODEL",    # #1289: the registry picks the Claude model
         "gemini":   "DM_MINI_MODEL",    # gemini-3.1-flash-lite
         "lmstudio": "DM_MINI_MODEL",    # local-model
     },
@@ -1121,6 +1149,7 @@ _SECRET_SETTING_NAMES = {
     "openai_api_key": "openai_api_key",
     "gemini_api_key": "gemini_api_key",
     "local_api_key": "local_api_key",
+    "claude_api_key": "claude_api_key",
 }
 
 
@@ -1412,6 +1441,38 @@ def apply_persisted_gemini_key():
         setattr(sys.modules["config"], "GEMINI_API_KEY", key)
 
 
+_CLAUDE_KEY_PLACEHOLDER = "your_claude_api_key_here"
+
+
+def persist_claude_key(api_key):
+    """Store the Claude key durably: OS credential store when one exists."""
+    _migrate_plaintext_secrets(_load_user_settings())
+    if api_key:
+        _store_credential("claude_api_key", api_key)
+    else:
+        _forget_credential("claude_api_key")
+
+
+def has_claude_key():
+    """True if a real (non-placeholder) Claude key is stored. Never returns the key."""
+    key = _read_credential("claude_api_key")
+    return bool(key) and key != _CLAUDE_KEY_PLACEHOLDER
+
+
+def apply_persisted_claude_key():
+    """Push a stored Claude key into the live config module, as
+    apply_persisted_gemini_key does: the Claude adapter reads only
+    config.CLAUDE_API_KEY (never the environment). No-op when no key is stored.
+    """
+    _migrate_plaintext_secrets(_load_user_settings())
+    key = _read_credential("claude_api_key")
+    if not key or key == _CLAUDE_KEY_PLACEHOLDER:
+        return
+    import sys
+    if "config" in sys.modules:
+        setattr(sys.modules["config"], "CLAUDE_API_KEY", key)
+
+
 # Load persisted provider on import
 load_persisted_provider()
 # Best-effort: apply a stored OpenAI key if config is already loaded. The
@@ -1419,6 +1480,7 @@ load_persisted_provider()
 # config_template.py (after config.py defines its default). No-op otherwise.
 apply_persisted_openai_key()
 apply_persisted_gemini_key()
+apply_persisted_claude_key()
 
 
 # --- Canonical callsite resolver and capture compatibility view ---

@@ -3583,6 +3583,7 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
     scope = open_live_turn_scope() if owned else live_scope
     profiles = {
         "openai": config.DM_MAIN_GPT52_NONE,
+        "claude": config.DM_MAIN_GPT52_NONE,  # #1289: the OpenAI request policy
         "gemini": config.DM_MAIN_GEMINI_PRO_LOW,
         "lmstudio": config.DM_MAIN_LMSTUDIO,
         "legacy": config.DM_MAIN_LEGACY,
@@ -3747,6 +3748,7 @@ def get_ai_starting_location(module, request_provider=None, *, live_scope=None):
     provider = request_provider or get_provider()
     profiles = {
         "openai": config.MINI_UTIL_GPT54MINI_NONE,
+        "claude": config.MINI_UTIL_GPT54MINI_NONE,  # #1289: the OpenAI request policy
         "gemini": config.MINI_UTIL_GEMINI_FLASH_LOW,
         "lmstudio": config.MINI_UTIL_LMSTUDIO,
     }

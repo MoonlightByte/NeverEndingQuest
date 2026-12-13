@@ -251,6 +251,7 @@ class ParallelConversationCompressor:
         provider = get_provider()
         configs = {
             "openai": config.LOC_COMPRESS_GPT52_NONE,
+            "claude": config.LOC_COMPRESS_GPT52_NONE,  # #1289: the OpenAI request policy
             "gemini": config.LOC_COMPRESS_GEMINI_PRO_LOW,
             "lmstudio": config.LOC_COMPRESS_LMSTUDIO,
             "legacy": config.LOC_COMPRESS_LEGACY,
