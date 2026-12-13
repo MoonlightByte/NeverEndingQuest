@@ -1260,9 +1260,11 @@ def _keep_told_preview(conversation, words, preview):
         conversation.append({"role": "system", "content": json.dumps(preview, ensure_ascii=False)})
 
 
-def _sheet_preview(conversations, blocks, rolled):
+def _sheet_preview(conversations, blocks, rolled, heard=None):
     """Once nothing is needed, the engine builds the sheet and gives the guide its summary as a typed
-    startup_sheet_preview item, in each list (the first is read for the last one). True when it was new."""
+    startup_sheet_preview item, in each list (the first is read for the last one). True when it was new.
+    heard: the last sheet the player heard (the published history's, turn["summary"]). Only against it is a change
+    told: a sheet given to the guide earlier in this turn never reached the player."""
     last = _last_summary(conversations[0])
     shown = _summary_shown(last, blocks, rolled)
     if shown is not False or creation_blocks.needed(blocks):
@@ -1273,9 +1275,9 @@ def _sheet_preview(conversations, blocks, rolled):
               "summary": summary, "untyped": built["untyped"],
               "instruction": ("The engine built this character. Answer again with continue_interview: tell the player "
                               "the whole build in your own words with these names and numbers, and ask for approval.")}
-    if last:
-        # Creation speed 4: after an earlier sheet, the engine's own lines that differ, so only the change is told.
-        before, now = _summary_lines(last), _summary_lines(summary)
+    if heard:
+        # Creation speed 4: after a sheet the player heard, the engine's lines that differ: only the change is told.
+        before, now = _summary_lines(heard), _summary_lines(summary)
         record["changed"] = [line for line in now if line not in before]
         record["no_longer"] = [line for line in before if line not in now]
         record["instruction"] = ("The engine rebuilt this character after a change. Answer again with continue_interview: "
@@ -1616,8 +1618,8 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
         _write_blocks(proposal, turn, whole=True)
         check_finalize(proposal)
         if told is False:
-            heard = _last_summary(correction_context) is not None
-            _sheet_preview([correction_context, turn_items], merged.standing, rolled)
+            heard = turn["summary"] is not None  # a sheet the player heard, from the published history only
+            _sheet_preview([correction_context, turn_items], merged.standing, rolled, heard=turn["summary"])
             raise StartupSummaryRefusal(changed=heard)
         return CARRIED_ANSWERED if carried_answer else False
     if proposal["confirmation"]["whole_build_approved"]:
@@ -1627,7 +1629,7 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
             raise StartupContractError("An interview response cannot approve the build", "approve_interview")
         proposal["confirmation"]["whole_build_approved"] = False
     if proposal["decision"] == "continue_interview" and _sheet_preview(
-            [correction_context, turn_items], merged.standing, rolled):
+            [correction_context, turn_items], merged.standing, rolled, heard=turn["summary"]):
         return True
     if carried_answer:
         return CARRIED_ANSWERED
