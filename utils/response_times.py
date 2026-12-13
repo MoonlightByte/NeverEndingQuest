@@ -446,13 +446,16 @@ def _write(wait=False):
                         _merge_into(_pending[name], snapshot[name])
                         _merge_into(_pending[name], later)
                 else:
-                    # The file as written, plus what came in meanwhile, plus
-                    # what is learned in memory only (L1).
+                    # What is learned in memory only (L1), then the file as
+                    # written, then what came in meanwhile. Memory-only keys
+                    # go first, so they are the oldest: when the 500 keys are
+                    # full, one of them gives way, never a proven key from the
+                    # file (the reviewer's note on #2455).
                     for name in _SECTIONS:
                         merged = {}
+                        _merge_into(merged, _memory_only[name])
                         _merge_into(merged, written[name])
                         _merge_into(merged, _pending[name])
-                        _merge_into(merged, _memory_only[name])
                         _record[name] = merged
     finally:
         _io_lock.release()

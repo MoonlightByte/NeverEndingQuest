@@ -189,6 +189,14 @@ _LADDER_WINDOW_COUNT = {"T105": 2, "T108": 3, "T092": 4}
 # H2): today each try waits about 31 s for a first word, so an answer that
 # arrives on today's ladder is never lost on this one.
 _LADDER_LAST_WINDOW = {"T092": 31, "T093": 31, "T124": 31, "T121": 31}
+# #1981 S3 (Orchestration's ruling on the auditor's review of 9c96aa8c,
+# 2026-12-12): setup and level-up are on the ladder for a silent provider
+# only. Their server errors and failed connections are retried exactly as
+# before the ladder (rounds of up to 7 sends on the growing backoff; setup's
+# 16 s countdown between rounds and the 24-send ceiling end an outage), never
+# by the ladder's 3 quick sends, which made an answer after errors arrive
+# later (setup) or never (level-up's turn ends on the third error).
+_LADDER_SILENCE_ONLY_TASK_IDS = frozenset(_LADDER_LAST_WINDOW)
 # A reasoning model at effort medium or above thinks in silence (the game
 # asks for no reasoning summary): one window, no ladder.
 _LADDER_REASONING_WINDOW = 60
@@ -3126,6 +3134,9 @@ def _call_live_provider(
         else ladder_sends(task_id)
     )
     silence_steps = 0
+    # #1981 S3: whether this call's errors follow the ladder (fast resends,
+    # its send cap); setup's and level-up's follow the old path.
+    errors_on_ladder = windows is not None and task_id not in _LADDER_SILENCE_ONLY_TASK_IDS
     # #1981 S3 (e): the fast errors this call has met on the ladder.
     fast_errors = 0
     # #1981: a call that is never reissued after a failed try. #1981 S3: an
@@ -3183,10 +3194,13 @@ def _call_live_provider(
             # #1981: no reissue is coming, so the bound is the tries so far
             # (1, or more only after an authority observation retry).
             return failure_count + 1
-        if windows is not None:
+        if windows is not None and (
+            errors_on_ladder or last_bucket["kind"] not in ("free", "billed", "silent")
+        ):
             # #1981 S3: the ladder's sends, silences and errors together. A
             # quiet retry (#2046) is outside them, so a call can make a sixth
-            # (or seventh) send: then that is the bound shown.
+            # (or seventh) send: then that is the bound shown. Setup and
+            # level-up after an error: the old bound below.
             return max(sends_cap, failure_count + 1)
         if state is None:
             reader = current_reader["reader"]
@@ -4113,7 +4127,7 @@ def _call_live_provider(
                 outage_class = _outage_class(envelope)
                 outage_tries += outage_class is not None
                 exhausted = free_reissues > _FREE_REISSUE_LIMIT
-            fast_error = windows is not None and _is_fast_error(envelope)
+            fast_error = errors_on_ladder and _is_fast_error(envelope)
             if fast_error:
                 fast_errors += 1
                 if fast_errors > len(_FAST_ERROR_DELAYS):
@@ -4125,10 +4139,11 @@ def _call_live_provider(
                         float(retry_after)
                         if isinstance(retry_after, (int, float)) and retry_after > 0 else 0.0,
                     )
-            elif windows is not None and not ladder_silence:
+            elif errors_on_ladder and not ladder_silence:
                 ladder_delay = _delay_for_error(envelope, failure_count)
             if (
                 windows is not None
+                and (errors_on_ladder or ladder_silence)
                 and not backstop_exhausted
                 and not authority_unavailable
                 and envelope.get("error_code") != "runaway_output"
@@ -4150,7 +4165,7 @@ def _call_live_provider(
                 # (b) review N3: an optional call's wait before a resend is
                 # held to its bound, as its silences are.
                 exhausted = True
-            if sends_cap is not None and failure_count >= sends_cap:
+            if sends_cap is not None and errors_on_ladder and failure_count >= sends_cap:
                 # #1981 S3: the ladder's sends are spent (silences and
                 # errors together).
                 exhausted = True
@@ -4171,7 +4186,7 @@ def _call_live_provider(
 
                 # #1981: the give-up names what failed last, not the bound.
                 limit["connection_class"] = connection_class(envelope)
-                if windows is not None and limit["connection_class"] in ("service_error", "rate_limited"):
+                if errors_on_ladder and limit["connection_class"] in ("service_error", "rate_limited"):
                     # #1981 S3 (e), F-c3 (plan 12.4): a call the ladder ends
                     # on provider errors ends on the notice, as a silent one
                     # does. A Retry-After over the cap keeps its own line.
