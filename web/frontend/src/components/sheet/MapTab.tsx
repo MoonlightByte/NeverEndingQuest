@@ -1,3 +1,4 @@
+import { interiorView } from './interiorPlan'
 import { frameDiscoveries } from './atlasGeometry'
 import { MapSurface } from './Atlas'
 /**
@@ -276,7 +277,11 @@ export function MapTab() {
     const svg = handleRef.current?.svg
     if (!svg) return
     setFocusedRowId(roomId)
-    focusRoom(svg, roomId, markTouched)
+    const floor = !chart && mapData && interiorView(mapData, roomId)
+    if (floor) {
+      setViewBox(svg, floor)
+      markTouched(floor)
+    } else focusRoom(svg, roomId, markTouched)
   }
 
   return (

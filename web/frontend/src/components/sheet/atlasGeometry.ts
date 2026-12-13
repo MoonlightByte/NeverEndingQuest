@@ -1,3 +1,4 @@
+import { interiorView } from './interiorPlan'
 import type { MapDataPayload, MapRoom } from '../../types/map'
 import { readAnchor, type ViewBox } from './useMapPanZoom'
 
@@ -240,6 +241,8 @@ export function trails(sites: Site[]) {
 // edges, so the explored part can stay centered even near a boundary.
 export function frameDiscoveries(data: MapDataPayload, svg: SVGSVGElement, base: ViewBox, chart: boolean) {
   if (chart) return base
+  const floor = interiorView(data)
+  if (floor) return floor
   const pins = mapSites(data, svg)
   if (!pins.length) return base
   const xs = pins.map((p) => p.x),

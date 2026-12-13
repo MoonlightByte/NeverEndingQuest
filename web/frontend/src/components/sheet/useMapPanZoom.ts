@@ -295,7 +295,7 @@ export function wirePanZoom(
   }
 
   function geometry(svg: SVGSVGElement, vb: ViewBox) {
-    const rect = stage.getBoundingClientRect()
+    const rect = (stage.querySelector('.interior-camera') ?? stage).getBoundingClientRect()
     const w = rect.width || svg.clientWidth || 1
     const h = rect.height || svg.clientHeight || w * 0.75
     // The original chart is letterboxed. The painted map fills its pane.

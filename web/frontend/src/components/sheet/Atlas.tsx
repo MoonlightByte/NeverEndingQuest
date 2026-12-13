@@ -1,3 +1,4 @@
+import { interiorPlan } from './interiorPlan'
 import { createPortal } from 'react-dom'
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { MapDataPayload, MapRoom } from '../../types/map'
@@ -6,6 +7,7 @@ import { mapGeometry, trailheads, landmark, screenSites, terrain, trails } from 
 import { clampViewBox, FULL_VB, zoomPercent, type ViewBox } from './useMapPanZoom'
 import { shippedSite, shippedTerrain } from './shippedArt'
 import './MapTab.css'
+import { InteriorMap } from './InteriorMap'
 
 function MapArt({ file, bundled }: { file?: string; bundled?: string }) {
   const [ready, show] = useState<string | null>(null)
@@ -352,6 +354,7 @@ export function MapSurface({
   chart,
   onChart,
 }: SurfaceProps) {
+  const floor = useMemo(() => (data && !chart ? interiorPlan(data) : null), [data, chart])
   const setTheme = useSettings((s) => s.setMapTheme)
   const [header, setHeader] = useState<HTMLElement | null>(null)
   const [options, showOptions] = useState(false)
@@ -475,9 +478,22 @@ export function MapSurface({
           <div className="neq-map-placeholder">The map is blank&hellip;</div>
         ) : (
           <>
-            {!chart && svg && (
-              <PaintedWorld data={data} svg={svg} view={view} onSelect={onSelect} focused={focused} />
-            )}
+            {!chart &&
+              svg &&
+              (floor ? (
+                <InteriorMap
+                  plan={floor}
+                  terrain={terrain(data.area)}
+                  onArtError={() => onChart(true)}
+                  view={view}
+                  current={data.currentLocationId}
+                  focused={focused}
+                  onSelect={onSelect}
+                  backdrop={<MapArt file={data.area.art} />}
+                />
+              ) : (
+                <PaintedWorld data={data} svg={svg} view={view} onSelect={onSelect} focused={focused} />
+              ))}
             {chart && here && (
               <span className="neq-map-here-pill">
                 <i aria-hidden="true" />
