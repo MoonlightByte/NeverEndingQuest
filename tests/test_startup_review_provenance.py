@@ -1291,8 +1291,9 @@ def test_the_engine_author_offers_only_the_scope_options():
     # focus or holy symbol: ..." are the only changes. Creation speed 1-5 (2026-12-12): the quick-build offer, options
     # with their meaning, gear proposed, only the change told, three or four at a time, and choice_turn's offers and
     # listed (build-creation-speed.md lists every sentence); then an asked list given in full, the note's meanings,
-    # and worn, held and carried proposed in one list.
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "1f3e188cb885"
+    # and worn, held and carried proposed in one list; creation speed 7: the build finalized as heard, asked_again
+    # and a proposal in place of a bare re-ask, three or four for a new player.
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "49ff109a0c16"
 
 
 @pytest.mark.parametrize("decision, items, digest", [
@@ -1317,8 +1318,12 @@ def test_carried_equipped_guide_instruction_bytes(wizard, decision, items, diges
 def test_the_engine_author_asks_one_choice_per_turn_for_a_new_player():
     # D-ALLCLASS-6 P2 (dplay-AC-difficult turn 9): four long lists in one turn; the new player gave up the character.
     from utils.startup_prompt_builder import build_character_creation_system_prompt
-    assert ("When the player says they are new or overwhelmed, offer again to build the hero for them; if they "
-            "would rather choose, ask one choice per turn and say how many remain.") in " ".join(build_character_creation_system_prompt(scoped=True).split())
+    # Creation speed 7: three or four related decisions still hold for a new player, at most one a long list (the
+    # cause in P2); one at a time only when the player asks to go slower.
+    assert ("When the player says they are new or overwhelmed, offer again to build the hero for them. If they "
+            "would rather choose, keep to three or four related decisions per turn, at most one of them a long list, "
+            "each option with what it means, and say how many remain; go one at a time only when the player asks to "
+            "go slower.") in " ".join(build_character_creation_system_prompt(scoped=True).split())
     assert "new or overwhelmed" not in build_character_creation_system_prompt()
 
 def test_package_items_say_whether_equipped_can_name_them_and_their_aliases():

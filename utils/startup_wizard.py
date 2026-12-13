@@ -1287,6 +1287,28 @@ def _sheet_preview(conversations, blocks, rolled):
     return True
 
 
+def _asked_again(context, replies, needed):
+    """Creation speed 7: each still-needed id the guide's latest published replies asked, in a row, with how many
+    (2 or more), read from their typed choice_turn.asks only: the player has answered it that many times without it
+    being settled. {} when none."""
+    runs = {}
+    for depth, index in enumerate(reversed(replies)):
+        try:
+            reply = json.loads(context[index].get("content", ""))
+        except (TypeError, ValueError, RecursionError):
+            break
+        asks = set((reply.get("choice_turn") or {}).get("asks") or []) if isinstance(reply, dict) else set()
+        if depth == 0:
+            runs = {cid: 1 for cid in asks if cid in needed}
+            continue
+        held = {cid for cid in runs if cid in asks and runs[cid] == depth}
+        if not held:
+            break
+        for cid in held:
+            runs[cid] += 1
+    return {cid: n for cid, n in runs.items() if n >= 2}
+
+
 def _summary_lines(summary):
     """The engine summary's non-empty lines, as the engine rendered them (never the guide's or the player's words)."""
     return [line.strip() for line in (summary or "").split("\n") if line.strip()]
@@ -1438,11 +1460,18 @@ def _log_rejection(count, stage, exc, intent=None):
 
 
 class StartupSummaryRefusal(StartupContractError):
-    """A finalize of a build the guide had not been given before the player's message (D-CREATE-FLEX-3, question 6)."""
+    """A finalize of a build the guide had not been given before the player's message (D-CREATE-FLEX-3, question 6).
+    changed: the player had heard an earlier sheet of this build, so only the change is told (creation speed 7)."""
 
-    def __init__(self):
-        super().__init__("The player has not heard this build, or a recorded detail changed. Use continue_interview now: tell "
-                         "it, and the player then approves it", "summary_not_shown")
+    def __init__(self, changed=False):
+        if changed:
+            super().__init__("The build changed after the player approved what they heard, so it was not finalized. Use "
+                             "continue_interview now, sending the build as it now stands, and tell only what changed: a "
+                             "detail you changed, and the lines under sheet_changes when the engine gives them; not the "
+                             "whole sheet. The player then approves it", "summary_not_shown")
+        else:
+            super().__init__("The player has not heard this build, or a recorded detail changed. Use continue_interview "
+                             "now: tell it, and the player then approves it", "summary_not_shown")
 
 
 def _earlier_choice_ids(conversation):
@@ -1587,8 +1616,9 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
         _write_blocks(proposal, turn, whole=True)
         check_finalize(proposal)
         if told is False:
+            heard = _last_summary(correction_context) is not None
             _sheet_preview([correction_context, turn_items], merged.standing, rolled)
-            raise StartupSummaryRefusal()
+            raise StartupSummaryRefusal(changed=heard)
         return CARRIED_ANSWERED if carried_answer else False
     if proposal["confirmation"]["whole_build_approved"]:
         # A finalize that was meant must not be published as a claim. Before the guide had the build, the turn is
@@ -1884,6 +1914,9 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
         dropped.update(record.get("dropped") or {})
     if dropped:
         note["dropped"] = dropped
+    again = _asked_again(context, replies, creation_blocks.needed(turn["standing"]))
+    if again:
+        note["asked_again"] = again
     handback = of(HANDBACK_PURPOSE, replies[-1] if replies else -1)
     if handback and "facts" not in tail:  # the plain words request is about this handback, never an older one
         note["handback"] = {k: handback[-1][1].get(k) for k in ("rejected_outputs", "instruction")}
