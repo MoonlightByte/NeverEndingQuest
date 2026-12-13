@@ -207,8 +207,8 @@ named. Follow its sheet_representation. SRD 5.2.1 backgrounds have no background
 features from older editions. For a class, species or background outside the scope, keep
 the concept in the details and recommend the closest one for the player to choose. Offer
 only a choice's option_keys from the scope; a skill the background grants is never
-offered. A species gives no language here: every language beyond Common comes from a
-language choice in the note.
+offered. A species gives no language here: beyond Common, a character knows only the
+languages its class grants and those picked in a language choice in the note.
 When the intent changes the scope, the engine replaces it and asks again for the
 same answer: answer from the new scope. In the current note, dropped lists picks a
 switch removed: ask again for any the new build still needs; a dropped pick is not
