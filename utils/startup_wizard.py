@@ -1338,6 +1338,46 @@ class StartupScopeRefusal(ValueError):
                                 "question; if not, send its id with [] and ask the player, never telling those picks as chosen.")}
 
 
+OFFER_BUILD = "build_for_you"
+PRESENTATION_INSTRUCTIONS = {
+    "build_offer_missing": ("build_offer_missing: this is your first answer; in your own words, beside your question, "
+                            "offer to build the whole hero from the player's idea for them to approve and change, and "
+                            "set choice_turn.offers to [\"build_for_you\"]."),
+}
+
+
+class StartupPresentationRefusal(StartupScopeRefusal):
+    """A reply whose typed presentation claims leave out what this turn must show (creation speed): refused at most
+    once per kind per player message; a second miss is published and logged (_presentation_problems)."""
+
+    def record(self):
+        return {"task_purpose": "startup_presentation_refusal", "problems": self.problems,
+                "instruction": ("Your words were not shown to the player. Answer again with them and what each problem "
+                                "names; the reply's blocks are kept. " + " ".join(
+                                    PRESENTATION_INSTRUCTIONS[p["problem"]] for p in self.problems
+                                    if p.get("problem") in PRESENTATION_INSTRUCTIONS))}
+
+
+def _presentation_problems(correction_context, choice_turn, turn):
+    """The typed presentation claims a continue_interview reply is held to, read from choice_turn only, never from
+    prose: the opening reply (no player message yet) offers the quick build. Each kind is refused at most once per
+    player message; a second miss passes, with a log line, so a turn never loops on it."""
+    problems = []
+    if _latest_player_index(correction_context) is None and OFFER_BUILD not in (choice_turn.get("offers") or []):
+        problems.append({"problem": "build_offer_missing", "choice_id": OFFER_BUILD})
+    done = turn.setdefault("presentation_refused", set())
+    passed = [p["problem"] for p in problems if p["problem"] in done]
+    if passed:
+        try:
+            file_only("STARTUP_PRESENTATION_PASSED task=T092 kinds=%s" % json.dumps(sorted(set(passed))),
+                      category="startup")
+        except Exception:
+            pass
+    fresh = [p for p in problems if p["problem"] not in done]
+    done.update(p["problem"] for p in fresh)
+    return fresh
+
+
 def _log_rejection(count, stage, exc, intent=None):
     """One log-file line per rejected T092 reply, with typed reasons only (#2090). Never the console (#1241:
     the player's narration stream in web mode), and never reply text: an id is logged only when the engine
@@ -1348,8 +1388,10 @@ def _log_rejection(count, stage, exc, intent=None):
             known = set(creation_scope.issued_points(intent or {})) | creation_scope.ASK_IDS | {
                 "ability_scores.assignment", "starting_equipment.equipped",
                 "starting_equipment.slot_picks", "starting_equipment.class_package"}
-            kind = "scope"
-            detail = [[p["problem"], p["choice_id"] if p["choice_id"] in known else "other"] for p in exc.problems]
+            known.add(OFFER_BUILD)
+            kind = "presentation" if isinstance(exc, StartupPresentationRefusal) else "scope"
+            detail = [[p["problem"], p.get("choice_id") if p.get("choice_id") in known else "other"]
+                      for p in exc.problems]
             detail.append(["open", len(exc.open_ids)])
         elif isinstance(exc, StartupContractError):
             kind, detail = exc.kind, exc.detail
@@ -1495,6 +1537,10 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
     problems = creation_scope.turn_problems(intent, proposal.get("choice_turn") or {})
     if problems:
         raise StartupScopeRefusal(problems, open_ids)
+    if proposal["decision"] == "continue_interview":
+        shown = _presentation_problems(correction_context, proposal.get("choice_turn") or {}, turn)
+        if shown:
+            raise StartupPresentationRefusal(shown, open_ids)
     rolled = roll["rolled"] if roll else None
     told = None if creation_blocks.needed(merged.standing) else _summary_shown(turn["summary"], merged.standing, rolled)
     was, now = turn["held"]["creative"], merged.standing["creative"]
@@ -1553,7 +1599,8 @@ def _new_turn(conversation):
     held, unread = _held_blocks(conversation)
     return {"held": held, "standing": copy.deepcopy(held), "unread": unread, "lost": {}, "leftovers": {},
             "not_read": set(), "summary": _last_summary(conversation),
-            "carried_told": False, "carried_told_final": False, "gear_grant_failed": False}
+            "carried_told": False, "carried_told_final": False, "gear_grant_failed": False,
+            "presentation_refused": set()}
 
 
 def _turn_drops(turn):

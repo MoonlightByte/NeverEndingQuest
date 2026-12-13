@@ -99,6 +99,9 @@ STARTUP_CHOICE_TURN_SCHEMA = _object_schema({
         "choice_id": {"type": "string"},
         "value": {"type": "string"},
     })},
+    # What the narration offers this turn (creation speed 1): build_for_you, to build the whole hero from the
+    # player's idea for approval. The opening reply must carry it (startup_wizard._presentation_problems).
+    "offers": {"type": "array", "items": {"type": "string", "enum": ["build_for_you"]}},
 })
 
 # The creative fields of an engine-built character (D-CREATE-COST-5, amendment 1a): copied verbatim, never
@@ -367,7 +370,7 @@ def _settle_one(value, error, settled, known, schema):
         if path == ["confirmation"]:
             blank = blank["confirmation"]
         elif path == ["choice_turn"]:
-            blank = {"asks": [], "refused": []}
+            blank = {"asks": [], "refused": [], "offers": []}
         elif path[:2] == ["choice_turn", "refused"] and len(path) == 3:
             return aside(path)  # half a claim is none
         elif path or not interview:
