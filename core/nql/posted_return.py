@@ -325,13 +325,13 @@ def _publish_checked(path, before, after, authority):
 def after_departure(operation_id, *, scope=None):
     """Optional one-shot tail for the caller that just committed this movement."""
     from core.ai.action_handler import load_current_transition_checkpoint
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
     from utils.path_encounter_analyzer import build_active_module_snapshot
 
     root = Path(".")
     tracker_path = root / "party_tracker.json"
     try:
-        with _party_module_transition_lock(str(tracker_path)):
+        with _visible_transition_lock("posted_return", str(tracker_path), scope=scope):
             _check_live_authority(scope)
             checkpoint = load_current_transition_checkpoint(operation_id)
             if (not checkpoint or checkpoint.get("operation_id") != operation_id

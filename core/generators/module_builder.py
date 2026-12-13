@@ -2211,7 +2211,7 @@ RETURN FORMAT:
             # #2018: the provider this build started on (live outside a build)
             from utils.build_inputs import build_provider
             MODEL_PROVIDER = build_provider()
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 main_cfg = config.DM_MAIN_GPT52_NONE
             elif MODEL_PROVIDER == "gemini":
                 main_cfg = config.DM_MAIN_GEMINI_PRO_LOW
@@ -2225,7 +2225,7 @@ RETURN FORMAT:
             t028_extra = {k: v for k, v in main_cfg.items() if k != "model"}
             t028_format = {"type": "json_object"}
             t028_schema = _t028_schema(point_ids)
-            if MODEL_PROVIDER in ("openai", "legacy"):
+            if MODEL_PROVIDER in ("openai", "legacy", "claude"):
                 t028_format = {"type": "json_schema", "json_schema": {
                     "name": "t028_unified_plot", "strict": True, "schema": t028_schema}}
             elif MODEL_PROVIDER == "gemini":
@@ -2503,7 +2503,7 @@ IMPORTANT:
             # #2018: the provider this build started on (live outside a build)
             from utils.build_inputs import build_provider
             MODEL_PROVIDER = build_provider()
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 main_cfg = config.DM_MAIN_GPT52_NONE
             elif MODEL_PROVIDER == "gemini":
                 main_cfg = config.DM_MAIN_GEMINI_PRO_LOW
@@ -2958,7 +2958,7 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
             # get prompt-enforced json_object (validated + retried by the code below).
             schema = nc.coherence_response_schema()
             extra = {k: v for k, v in cfg.items() if k != "model"}
-            if provider in ("openai", "legacy"):
+            if provider in ("openai", "legacy", "claude"):
                 response_format = {"type": "json_schema", "json_schema": {
                     "name": "t104_npc_coherence", "strict": True, "schema": schema}}
             elif provider == "gemini":
@@ -3556,7 +3556,7 @@ Return ONLY the JSON object, no explanations or additional text.""" % (
     from utils.build_inputs import build_provider
     MODEL_PROVIDER = build_provider()
 
-    if MODEL_PROVIDER == "openai":
+    if MODEL_PROVIDER in ("openai", "claude"):
         summ_config = config.DM_SUMM_GPT54MINI_NONE
     elif MODEL_PROVIDER == "gemini":
         summ_config = config.DM_SUMM_GEMINI_FLASH_LOW
@@ -3571,7 +3571,7 @@ Return ONLY the JSON object, no explanations or additional text.""" % (
     _extra = {k: v for k, v in summ_config.items() if k != "model"}
     if MODEL_PROVIDER == "gemini":
         _extra["response_schema"] = _module_spec_gemini_schema(resolved_policy)
-    elif MODEL_PROVIDER in {"openai", "legacy"}:
+    elif MODEL_PROVIDER in {"openai", "legacy", "claude"}:
         _extra["response_format"] = {
             "type": "json_schema",
             "json_schema": {
@@ -3647,6 +3647,9 @@ Return ONLY the JSON object, no explanations or additional text.""" % (
                     "missing or invalid. Add a valid key in Settings, then "
                     "try again."
                 ) from None
+            if api_client.is_wall_cut(e):
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                break
             if attempt < max_retries - 1:
                 backoff = 2**attempt
                 time.sleep(backoff)

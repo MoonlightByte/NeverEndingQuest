@@ -324,7 +324,7 @@ Set affects_max to true for effects like Aid that modify both current and maximu
 
     # Select model config per provider
     from model_config import MODEL_PROVIDER
-    if MODEL_PROVIDER == "openai":
+    if MODEL_PROVIDER in ("openai", "claude"):
         effects_config = config.CHAR_EFFECTS_GPT52_NONE
     elif MODEL_PROVIDER == "gemini":
         effects_config = config.CHAR_EFFECTS_GEMINI_FLASH_HIGH

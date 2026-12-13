@@ -137,6 +137,7 @@ try:
     import model_config as _mc
     _mc.apply_persisted_openai_key()
     _mc.apply_persisted_gemini_key()
+    _mc.apply_persisted_claude_key()
 except Exception:
     pass
 
@@ -2905,7 +2906,8 @@ def _session_spend_snapshot():
     if gateway() is not None:
         return None
     provider = model_config.get_provider()
-    kind = "openai" if provider in ("openai", "legacy") else "gemini" if provider == "gemini" else "local"
+    kind = ("openai" if provider in ("openai", "legacy") else "gemini" if provider == "gemini"
+            else "claude" if provider == "claude" else "local")
     return snapshot(kind)
 
 
@@ -2921,6 +2923,9 @@ def _provider_credentials_available(provider):
     elif provider == "gemini":
         key = getattr(config, "GEMINI_API_KEY", "")
         placeholder = "your_gemini_api_key_here"
+    elif provider == "claude":
+        key = getattr(config, "CLAUDE_API_KEY", "")
+        placeholder = "your_claude_api_key_here"
     else:
         return False
     return isinstance(key, str) and bool(key.strip()) and key.strip() != placeholder
@@ -2960,7 +2965,7 @@ def promote_to_bestiary():
         from model_config import get_provider
         provider_snapshot = get_provider()
         import config
-        if provider_snapshot == "openai":
+        if provider_snapshot in ("openai", "claude"):
             mini_cfg = config.MINI_UTIL_GPT54MINI_NONE
         elif provider_snapshot == "gemini":
             mini_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW
@@ -5546,6 +5551,49 @@ def handle_set_gemini_key(data):
         error(f"Error setting gemini key: {e}", exception=e, category="web_interface")
         emit('error', {'message': "Failed to set Gemini API key"})  # generic: no key leak
 
+@socketio.on('get_claude_key')
+def handle_get_claude_key():
+    """#1289: report ONLY whether a Claude key is configured. Never sends the secret."""
+    try:
+        import model_config, config as _cfg
+        stored = model_config.has_claude_key()
+        live = bool(getattr(_cfg, "CLAUDE_API_KEY", "")) and \
+            getattr(_cfg, "CLAUDE_API_KEY", "") != "your_claude_api_key_here"
+        emit('claude_key_status', {'has_key': bool(stored or live)})
+    except Exception as e:
+        error(f"Error getting claude key status: {e}", exception=e, category="web_interface")
+        emit('claude_key_status', {'has_key': False})
+
+@socketio.on('set_claude_key')
+def handle_set_claude_key(data):
+    """#1289: set the Claude key from the UI: update config live AND persist. No echo.
+
+    The Claude adapter (core/ai/claude_client.py) reads config.CLAUDE_API_KEY on
+    every request, so a saved key applies to the next call. Mirrors
+    handle_set_gemini_key.
+    """
+    from utils.provider_gateway import hosted_settings_refusal
+    if hosted_settings_refusal(emit, 'set_claude_key'):
+        return
+    try:
+        import model_config, config as _cfg
+        api_key = ((data or {}).get('api_key') or '').strip()
+        if not api_key:
+            # Blank submit: do NOT wipe an existing key. Report status only.
+            live = bool(getattr(_cfg, "CLAUDE_API_KEY", "")) and \
+                getattr(_cfg, "CLAUDE_API_KEY", "") != "your_claude_api_key_here"
+            emit('claude_key_status', {'has_key': model_config.has_claude_key() or live})
+            return
+        _cfg.CLAUDE_API_KEY = api_key            # live: the Claude adapter reads it per request
+        model_config.persist_claude_key(api_key) # survive restart
+        from utils.startup_provider_recovery import notify_configuration_saved
+        notify_configuration_saved('claude')
+        debug("Claude API key updated via web UI", category="web_interface")
+        emit('claude_key_status', {'has_key': model_config.has_claude_key()}, broadcast=True)
+    except Exception as e:
+        error(f"Error setting claude key: {e}", exception=e, category="web_interface")
+        emit('error', {'message': "Failed to set Claude API key"})  # generic: no key leak
+
 @socketio.on('test_local_endpoint')
 def handle_test_local_endpoint(data):
     """Isolated liveness probe for the Local/Custom endpoint. Tests POSTED values
@@ -6647,7 +6695,7 @@ def _run_npc_description_job(
             )
 
         import config
-        if provider_snapshot == "openai":
+        if provider_snapshot in ("openai", "claude"):
             mini_cfg = config.MINI_UTIL_GPT54MINI_NONE
         elif provider_snapshot == "gemini":
             mini_cfg = config.MINI_UTIL_GEMINI_FLASH_LOW

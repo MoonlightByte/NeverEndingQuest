@@ -119,11 +119,11 @@ def _retire_interrupted():
 def boundary(claim=None):
     """Share the Save/Load/Reset fence. No provider work runs inside it."""
     from core.combat.invocation import require_current_invocation
-    from core.managers.campaign_manager import _party_module_transition_lock
+    from core.managers.campaign_manager import _visible_transition_lock
     from utils.capture.live_provider_call import _check_live_authority, get_live_turn_scope
 
     scope = get_live_turn_scope()
-    with _party_module_transition_lock():
+    with _visible_transition_lock("roll_damage", scope=scope):
         _check_live_authority(scope)
         if claim is not None:
             require_current_invocation(claim)

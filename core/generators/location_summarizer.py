@@ -186,7 +186,7 @@ Your output should read like a published game codex, narrative recap, or campaig
                 # #2018: the provider this build started on (live outside a build)
                 from utils.build_inputs import build_provider
                 MODEL_PROVIDER = build_provider()
-                if MODEL_PROVIDER == "openai":
+                if MODEL_PROVIDER in ("openai", "claude"):
                     summ_cfg = config.DM_SUMM_GPT54MINI_NONE
                 elif MODEL_PROVIDER == "gemini":
                     summ_cfg = config.DM_SUMM_GEMINI_FLASH_LOW
@@ -215,7 +215,8 @@ Your output should read like a published game codex, narrative recap, or campaig
             except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
                 raise
             except Exception as e:
-                if attempt < max_retries - 1:
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                if attempt < max_retries - 1 and not api_client.is_wall_cut(e):
                     warning(f"AI_RETRY: Chronicle generation attempt {attempt + 1} failed, retrying...", category="summarization")
                     import time
                     time.sleep(retry_delay)

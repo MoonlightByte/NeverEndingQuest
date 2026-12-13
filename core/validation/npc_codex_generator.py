@@ -295,7 +295,7 @@ EXISTING CHARACTER FILES:
 Extract all legitimate NPC names now:"""
 
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             main_cfg = config.DM_MAIN_GPT52_NONE
         elif MODEL_PROVIDER == "gemini":
             main_cfg = config.DM_MAIN_GEMINI_PRO_LOW

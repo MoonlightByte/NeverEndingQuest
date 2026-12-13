@@ -470,6 +470,9 @@ def quest_view(module, *, root=".", create=False,
         response = occupants.request(quests=tuple(ids), root=root, create=create,
                                      bounded=busy_raises is not None, busy_raises=busy_raises)
     except Exception as exc:  # fail forward
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
         if busy_raises is not None and isinstance(exc, busy_raises):
             raise
         warning("QUESTS: view of %s unavailable (%s)" % (module, exc), category="plot_updates")
@@ -734,6 +737,15 @@ def _engine_refusal(module, fault, view, root):
 
 
 def apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]:
+    """_apply_update with its engine requests waiting visibly and
+    interruptibly (S8 class 4), under an outer step's line if there is one."""
+    from core.managers.campaign_manager import default_visible_waits
+
+    with default_visible_waits("quests"):
+        return _apply_update(parameters, request_id, module, root=root)
+
+
+def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]:
     """Send one updatePlot to the engine. Returns {"ok": bool, "outcome":
     applied | historical | no_change | refused | unavailable, "correction":
     text or None, "ident": id}. A refusal is a correction for the DM; an
@@ -776,6 +788,11 @@ def apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]:
         warning("QUESTS: %s refused: %s (%s)" % (request_id, reason, mapped["line"]), category="plot_updates")
         return {"ok": False, "outcome": "refused", "ident": ident, "correction": correction(ident, reason, guidance)}
     except Exception as exc:  # fail forward
+        from utils.capture.live_provider_call import LiveProviderSuperseded
+        from utils.transient_filesystem import ReadOnlySaveStop
+
+        if isinstance(exc, (LiveProviderSuperseded, ReadOnlySaveStop)):
+            raise  # S8 class 4: an interrupted wait ends the step
         warning("QUESTS: updatePlot %s skipped (%s)" % (ident, exc), category="plot_updates")
         return {"ok": False, "outcome": "unavailable", "ident": ident, "correction": None}
 
@@ -806,6 +823,9 @@ def prepare_travel_update(parameters, request_id, module, *, root=".") -> Dict[s
         receipt["quest_status"] = "prepared"
         return receipt
     except Exception as exc:  # fail forward
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
         warning("QUESTS: travel updatePlot skipped (%s)" % exc, category="plot_updates")
         receipt["reason"] = "could not be prepared (%s)" % exc
         return receipt
@@ -842,6 +862,9 @@ def apply_travel_receipt(receipt, *, root=".") -> str:
     try:
         response = occupants.request(line, request_id, root=root)
     except Exception as exc:  # fail forward
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
         warning("QUESTS: travel updatePlot skipped (%s)" % exc, category="plot_updates")
         response = None
     if response is None:

@@ -477,7 +477,7 @@ def generate_live_initiative_tracker(encounter_data, conversation_history, curre
         
         # Select model config per provider
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             tracker_config = config.INIT_TRACKER_GPT52_NONE
         elif MODEL_PROVIDER == "gemini":
             tracker_config = config.INIT_TRACKER_GEMINI_FLASH_LOW

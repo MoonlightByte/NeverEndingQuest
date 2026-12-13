@@ -86,7 +86,7 @@ def request_payload(menu: str, options: List[Dict[str, Any]], line: str) -> Dict
 
 def _response_format(provider, config):
     """The provider's transport form of the one schema (transport only)."""
-    if provider in ("openai", "legacy"):
+    if provider in ("openai", "legacy", "claude"):
         config["response_format"] = {"type": "json_schema", "json_schema": {
             "name": "menu_answer", "strict": True, "schema": SCHEMA}}
     elif provider == "gemini":

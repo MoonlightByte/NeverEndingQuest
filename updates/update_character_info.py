@@ -3020,7 +3020,7 @@ Character Role: {character_role}
     # The schema is auto-converted from schemas/char_schema.json at runtime and
     # passed via the config dict. purge_invalid_fields() strips spurious extra keys.
     from model_config import MODEL_PROVIDER
-    if MODEL_PROVIDER == "openai":
+    if MODEL_PROVIDER in ("openai", "claude"):
         char_update_config = config.CHAR_UPDATE_GPT5MINI_LOW
     elif MODEL_PROVIDER == "gemini":
         char_update_config = copy.deepcopy(
@@ -3680,6 +3680,9 @@ Character Role: {character_role}
                 return True
             error(f"FAILURE: Error during update (attempt {attempt})", exception=e, category="character_updates")
             bounded_failure_count += 1
+            if api_client.is_wall_cut(e):
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the bound is reached.
+                bounded_failure_count = bounded_failure_limit
             
             # Update debug data with exception details
             if 'debug_data' in locals():

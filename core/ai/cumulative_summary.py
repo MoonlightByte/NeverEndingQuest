@@ -160,7 +160,7 @@ Use past tense and third person. Be vivid, specific, and emotional where appropr
     
     try:
         from model_config import MODEL_PROVIDER
-        if MODEL_PROVIDER == "openai":
+        if MODEL_PROVIDER in ("openai", "claude"):
             adv_config = config.ADV_SUMM_GPT54MINI_NONE
         elif MODEL_PROVIDER == "gemini":
             adv_config = config.ADV_SUMM_GEMINI_FLASH_LOW
@@ -292,7 +292,7 @@ Keep the narrative engaging but factual. Use only standard ASCII characters -- n
         
         try:
             from model_config import MODEL_PROVIDER
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 adv_config = config.ADV_SUMM_GPT54MINI_NONE
             elif MODEL_PROVIDER == "gemini":
                 adv_config = config.ADV_SUMM_GEMINI_FLASH_LOW

@@ -72,6 +72,7 @@ import hashlib
 import json
 import os
 import re
+import contextvars
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -599,10 +600,55 @@ def _campaign_transaction_lock(campaign_file: str, *, wait_callback=None):
     )
 
 
+# S8 class 4: (key, scope, show) of the step this thread is in
+# (visible_waits). Inside it, a take of the transition fence that would wait
+# without a bound and without its own reporter waits through
+# _visible_transition_lock.
+_VISIBLE_WAIT = contextvars.ContextVar("nql_visible_wait", default=None)
+
+
+@contextmanager
+def visible_waits(key, scope=None, show=None):
+    """S8 class 4: within this block, this thread's unbounded takes of the
+    transition fence wait in visible, interruptible tries with ``key``'s
+    line (TRANSITION_WAIT_LABELS); ``scope`` is the turn scope whose
+    supersession interrupts them (default: the live scope), and ``show``
+    where the line goes (default: the status line). A nested block wins
+    inside it."""
+    token = _VISIBLE_WAIT.set((key, scope, show))
+    try:
+        yield
+    finally:
+        _VISIBLE_WAIT.reset(token)
+
+
+@contextmanager
+def default_visible_waits(key, scope=None, show=None):
+    """S8 class 4: visible_waits(key) for a step that may also run inside
+    another one; there the outer step's line and scope stay."""
+    if _VISIBLE_WAIT.get() is not None:
+        yield
+        return
+    with visible_waits(key, scope, show):
+        yield
+
+
+def visible_wait_lock(party_tracker_file: str = "party_tracker.json"):
+    """The visible lock of the current visible_waits step, or None outside one."""
+    step = _VISIBLE_WAIT.get()
+    if step is None:
+        return None
+    return _visible_transition_lock(step[0], party_tracker_file, scope=step[1], show=step[2])
+
+
 def _party_module_transition_lock(
     party_tracker_file: str = "party_tracker.json", *, wait_callback=None, timeout_seconds=None
 ):
     """Serialize fresh-check + party module publication across workers."""
+    if wait_callback is None and timeout_seconds is None:
+        visible = visible_wait_lock(party_tracker_file)
+        if visible is not None:
+            return visible
     return path_transaction_lock(
         party_tracker_file,
         suffix=".module-transition.lock",
@@ -638,10 +684,32 @@ def _bounded_transition_lock(party_tracker_file: str = "party_tracker.json"):
 # between tries it shows its line and checks the interrupts.
 VISIBLE_TRY_SECONDS = 5.0
 # The one form of the line, and its labels by key. The labels are player
-# text: none is added until the owner has approved its words, and a take
-# whose key has no label waits without a line.
-TRANSITION_WAIT_LINE = "Waiting for the game engine before %s (%d seconds)"
-TRANSITION_WAIT_LABELS: Dict[str, str] = {}
+# text in the owner's approved words; a take whose key has no label waits
+# without a line.
+TRANSITION_WAIT_LINE = "Waiting for the game before %s (%d seconds)"
+TRANSITION_WAIT_LABELS: Dict[str, str] = {
+    "start": "starting your game",
+    "last_fight": "finishing the last fight",
+    "finished_adventure_start": "recording the finished adventure",
+    "repair_save": "repairing your saved game",
+    "announce": "announcing your new adventure",
+    "story": "updating the story so far",
+    "ask_dm": "asking the Dungeon Master",
+    "travel": "saving your travel",
+    "new_adventure": "moving your party to the new adventure",
+    "finished_adventure": "recording the finished adventure",
+    "summary": "saving the adventure summary",
+    "what_happened": "recording what happened",
+    "who_is_here": "checking who is here",
+    "quests": "updating your quests",
+    "fight_end": "finishing the fight",
+    "roll_damage": "applying damage from your roll",
+    "experience": "awarding experience",
+    "puzzle": "noting the puzzle reward",
+    "posted_return": "bringing back your posted companions",
+    "party": "updating your party",
+    "fight_build": "preparing the fight",
+}
 
 
 def _show_transition_wait(line):
@@ -659,10 +727,15 @@ def _visible_transition_lock(key, party_tracker_file: str = "party_tracker.json"
     has: a superseded live scope (Quit, Load, a newer turn) or a save stop.
     An interrupt raises before the take, so the caller's body never runs;
     once held, the body runs to its end. Never yields None. A re-entry on a
-    thread that already holds the fence never waits, as before."""
+    thread that already holds the fence never waits, as before. Inside a
+    visible_waits step, the step's scope and show are the defaults."""
     import time
     from utils.capture.live_provider_call import _check_live_authority, get_live_provider_scope
 
+    step = _VISIBLE_WAIT.get()
+    if step is not None:
+        scope = scope if scope is not None else step[1]
+        show = show if show is not None else step[2]
     label = TRANSITION_WAIT_LABELS.get(key)
     started = time.monotonic()
     while True:
@@ -675,8 +748,23 @@ def _visible_transition_lock(key, party_tracker_file: str = "party_tracker.json"
         if label is not None:
             (show or _show_transition_wait)(
                 TRANSITION_WAIT_LINE % (label, int(time.monotonic() - started)))
-        raise_if_save_stopped()
-        _check_live_authority(scope if scope is not None else get_live_provider_scope())
+        try:
+            raise_if_save_stopped()
+            _check_live_authority(scope if scope is not None else get_live_provider_scope())
+        except BaseException as exc:
+            # Marked, so a fail-forward catch on the way out of the step lets
+            # this interrupt through (pass_visible_wait_interrupt).
+            exc.s8_visible_wait = True
+            raise
+
+
+def pass_visible_wait_interrupt(exc):
+    """S8 class 4: re-raise ``exc`` when a visible wait raised it (an
+    interrupt between tries); a fail-forward catch calls this first, so the
+    interrupt ends the step instead of being taken as an unavailable engine.
+    Any other exception is left to the catch, as before."""
+    if getattr(exc, "s8_visible_wait", False):
+        raise exc
 
 
 def _claim_completion_flight(key, campaign_file, expected_epoch):
@@ -1712,7 +1800,8 @@ def _settle_campaign_completion_work(campaign_file: str, *, wait_callback=None) 
             if os.path.abspath(work_path) != os.path.abspath(paths["work"]):
                 raise OSError("Completion work path does not match its module")
         try:
-            with _party_module_transition_lock(wait_callback=wait_callback), path_transaction_lock(
+            with (_party_module_transition_lock(wait_callback=wait_callback) if wait_callback is not None
+                  else _visible_transition_lock("finished_adventure")), path_transaction_lock(
                 paths["lock_target"], suffix=".completion.lock",
                 wait_callback=wait_callback,
             ), _campaign_transaction_lock(campaign_file, wait_callback=wait_callback):
@@ -2350,7 +2439,7 @@ class CampaignManager:
         completion_id = _normalize_completion_id(completion_id)
         if completion_id is None:
             raise ValueError("completion transitions require a completion_id")
-        with _party_module_transition_lock():
+        with _visible_transition_lock("new_adventure"):
             persisted = safe_json_load("party_tracker.json")
             if not isinstance(persisted, dict):
                 raise OSError("Cannot load party tracker for module transition")
@@ -2440,7 +2529,7 @@ class CampaignManager:
         completion_id = _normalize_completion_id(completion_id)
         if completion_id is None:
             raise ValueError("completion transitions require a completion_id")
-        with _party_module_transition_lock():
+        with _visible_transition_lock("new_adventure"):
             persisted = safe_json_load("party_tracker.json")
             if (
                 not isinstance(persisted, dict)
@@ -2588,7 +2677,7 @@ class CampaignManager:
             module_name,
             completion_id,
         )
-        with _party_module_transition_lock(), path_transaction_lock(
+        with _visible_transition_lock("finished_adventure"), path_transaction_lock(
             paths["lock_target"], suffix=".completion.lock"
         ), _campaign_transaction_lock(self.campaign_file):
             intent = _load_completion_intent(
@@ -2646,7 +2735,7 @@ class CampaignManager:
             module_name,
             completion_id,
         )
-        with _party_module_transition_lock(), path_transaction_lock(
+        with _visible_transition_lock("finished_adventure"), path_transaction_lock(
             paths["lock_target"],
             suffix=".completion.lock",
         ), _campaign_transaction_lock(self.campaign_file):
@@ -2730,7 +2819,7 @@ class CampaignManager:
             module_name,
             completion_id,
         )
-        with _party_module_transition_lock(), path_transaction_lock(
+        with _visible_transition_lock("finished_adventure"), path_transaction_lock(
             paths["lock_target"], suffix=".completion.lock"
         ), _campaign_transaction_lock(self.campaign_file):
             intent = _load_completion_intent(
@@ -2800,7 +2889,7 @@ class CampaignManager:
             module_name,
             completion_id,
         )
-        with _party_module_transition_lock(), path_transaction_lock(
+        with _visible_transition_lock("finished_adventure"), path_transaction_lock(
             paths["lock_target"], suffix=".completion.lock"
         ), _campaign_transaction_lock(self.campaign_file):
             lifecycle_epoch = _load_campaign_lifecycle_epoch(self.campaign_file)
@@ -2954,7 +3043,7 @@ class CampaignManager:
             _expected_lifecycle_epoch=lifecycle_epoch,
         )
 
-        with _party_module_transition_lock(), path_transaction_lock(
+        with _visible_transition_lock("finished_adventure"), path_transaction_lock(
             paths["lock_target"],
             suffix=".completion.lock",
         ), _campaign_transaction_lock(self.campaign_file):
@@ -3101,7 +3190,7 @@ class CampaignManager:
         # Capture before publishing a joinable flight: a follower may already
         # own the party lock, so the leader must not need it to capture inputs.
         # These copies are request inputs, never additional recovery state.
-        with _party_module_transition_lock(), _campaign_transaction_lock(self.campaign_file):
+        with _visible_transition_lock("finished_adventure"), _campaign_transaction_lock(self.campaign_file):
             if _load_campaign_lifecycle_epoch(self.campaign_file) != expected_lifecycle_epoch:
                 raise LiveProviderSuperseded(
                     "Campaign timeline changed before completion input capture"
@@ -3288,7 +3377,7 @@ class CampaignManager:
         producer = {**{key: producer[key] for key in ("backend", "pid", "created")},
                     "attempt_id": _producer_attempt}
         with ExitStack() as phase_locks:
-            phase_locks.enter_context(_party_module_transition_lock())
+            phase_locks.enter_context(_visible_transition_lock("finished_adventure"))
             phase_locks.enter_context(path_transaction_lock(
                 paths["lock_target"], suffix=".completion.lock",
             ))
@@ -3501,7 +3590,7 @@ class CampaignManager:
                     )
                     _checkpoint_completion_work(self.campaign_file, paths["work"], work)
 
-                phase_locks.enter_context(_party_module_transition_lock())
+                phase_locks.enter_context(_visible_transition_lock("finished_adventure"))
                 phase_locks.enter_context(path_transaction_lock(
                     paths["lock_target"], suffix=".completion.lock",
                 ))
@@ -4049,7 +4138,7 @@ Focus on story outcomes, character development, and decisions that will matter i
         
         try:
             from model_config import MODEL_PROVIDER
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 summ_config = config.DM_SUMM_GPT54MINI_NONE
             elif MODEL_PROVIDER == "gemini":
                 summ_config = config.DM_SUMM_GEMINI_FLASH_LOW
@@ -4147,7 +4236,7 @@ Focus on story outcomes, character development, and decisions that will matter i
             
             # T039: campaign export-data extraction (mini-tier JSON).
             # MODEL_PROVIDER already imported above for the T038 branch.
-            if MODEL_PROVIDER == "openai":
+            if MODEL_PROVIDER in ("openai", "claude"):
                 summ_cfg = config.DM_SUMM_T039_GPT5MINI
             elif MODEL_PROVIDER == "gemini":
                 summ_cfg = config.DM_SUMM_T039_GEMINI_FLASHLITE_LOW
@@ -4309,7 +4398,7 @@ Focus on story outcomes, character development, and decisions that will matter i
                 producer_attempt = flight["attempt_id"]
                 try:
                     with ExitStack() as phase_locks:
-                        phase_locks.enter_context(_party_module_transition_lock())
+                        phase_locks.enter_context(_visible_transition_lock("summary"))
                         phase_locks.enter_context(path_transaction_lock(
                             paths["lock_target"], suffix=".completion.lock",
                         ))
@@ -4533,7 +4622,7 @@ Focus on story outcomes, character development, and decisions that will matter i
                     return False
             else:
                 if _phase_locks is not None:
-                    _phase_locks.enter_context(_party_module_transition_lock())
+                    _phase_locks.enter_context(_visible_transition_lock("summary"))
                     _phase_locks.enter_context(path_transaction_lock(
                         _work_paths["lock_target"], suffix=".completion.lock",
                     ))

@@ -56,19 +56,39 @@ def reset_session():
 reset_session()
 
 
-def _price(model_id, prompt, cached, completion):
+def _price(model_id, prompt, cached, completion, cache_write=0):
     """(usd, priced_at) at the catalog's list prices, or (None, "") when the
-    catalog has no entry for this id."""
+    catalog has no entry for this id.
+
+    #1289: ``cache_write`` (Claude only) is the part of the prompt written to
+    the prompt cache, priced at the entry's cache-write price; and an entry
+    with a long-prompt card (Claude Haiku 5.5) prices a prompt over its
+    threshold at that card. Every OpenAI entry has neither, so its price is
+    the same sum as before."""
     from model_registry import MODEL_CATALOG
 
     entry = MODEL_CATALOG.get(model_id) if isinstance(model_id, str) else None
     if entry is None:
         return None, ""
     cached = min(cached, prompt)
+    cache_write = min(cache_write, prompt - cached) if entry.cache_write_usd_per_million else 0
+    input_price = entry.input_usd_per_million
+    cached_price = entry.cached_input_usd_per_million
+    write_price = entry.cache_write_usd_per_million or 0.0
+    output_price = entry.output_usd_per_million
+    threshold = entry.long_prompt_threshold_tokens
+    if threshold is not None and prompt > threshold:
+        input_price = entry.long_input_usd_per_million
+        cached_price = entry.long_cached_input_usd_per_million
+        # An entry with a long card and no cache-write price (Gemini Pro)
+        # has no writes to price (cache_write is 0 above).
+        write_price = entry.long_cache_write_usd_per_million or 0.0
+        output_price = entry.long_output_usd_per_million
     usd = (
-        (prompt - cached) * entry.input_usd_per_million
-        + cached * entry.cached_input_usd_per_million
-        + completion * entry.output_usd_per_million
+        (prompt - cached - cache_write) * input_price
+        + cached * cached_price
+        + cache_write * write_price
+        + completion * output_price
     ) / 1_000_000
     return usd, entry.pricing_source_date
 
@@ -83,6 +103,12 @@ def _enter_turn(turn_key):
         _turn_key = turn_key
         _state["turn_calls"] = 0
         _state["turn_usd"] = 0.0
+
+
+# #1289: the provider kinds the cost line prices (D10); Gemini since the
+# Gemini cost line (its dollars show only while every call was priced: the
+# web page reads ``unpriced``).
+_PRICED_PROVIDERS = ("openai", "claude", "gemini")
 
 
 def record_generation(request_model, usage, *, provider="openai", turn_key=None, build=False, current_turn_only=False):
@@ -101,11 +127,19 @@ def record_generation(request_model, usage, *, provider="openai", turn_key=None,
         prompt = _count(usage.get("prompt_tokens"))
         cached = _count(usage.get("cached_tokens"))
         completion = _count(usage.get("completion_tokens"))
+        cache_write = _count(usage.get("cache_write_tokens"))
+        price_cached, price_completion = cached, completion
+        if provider == "gemini":
+            # Gemini's own counts, for the price only: its thinking tokens are
+            # billed as output and its implicitly cached prompt part at the
+            # cached rate. The counts kept below are the ones shown, as before.
+            price_cached = _count(usage.get("gemini_cached_tokens"))
+            price_completion = completion + _count(usage.get("gemini_thinking_tokens"))
         usd, priced_at = (None, "")
         # #2033: usage the response did not carry (None, not a dict) is
         # unpriced, never $0. Route L always passes a dict.
-        if provider == "openai" and usage_known:
-            usd, priced_at = _price(request_model, prompt, cached, completion)
+        if provider in _PRICED_PROVIDERS and usage_known:
+            usd, priced_at = _price(request_model, prompt, price_cached, price_completion, cache_write)
         with _LOCK:
             count_turn = not build and (not current_turn_only or turn_key == _turn_key)
             if build:
@@ -118,7 +152,7 @@ def record_generation(request_model, usage, *, provider="openai", turn_key=None,
             _state["cached"] += cached
             _state["completion"] += completion
             if usd is None:
-                if provider == "openai":
+                if provider in _PRICED_PROVIDERS:
                     _state["unpriced"] += 1
             else:
                 _state["usd"] += usd
@@ -157,13 +191,23 @@ def record_other(kind):
         _failed = True
 
 
-def _catalog_date():
+def _catalog_family(model_id):
+    for prefix in ("claude", "gemini"):
+        if model_id.startswith(prefix + "-"):
+            return prefix
+    return "openai"
+
+
+def _catalog_date(provider_kind="openai"):
     """The newest list-price date in the catalog, for the disclaimer before
-    the first priced call."""
+    the first priced call. #1289: only the session's own provider's entries
+    (the Claude and Gemini entries' dates never show in the OpenAI disclaimer)."""
     try:
         from model_registry import MODEL_CATALOG
 
-        return max(entry.pricing_source_date for entry in MODEL_CATALOG.values())
+        family = provider_kind if provider_kind in ("claude", "gemini") else "openai"
+        return max(entry.pricing_source_date for entry in MODEL_CATALOG.values()
+                   if _catalog_family(entry.model_id) == family)
     except Exception:
         return ""
 
@@ -189,8 +233,8 @@ def snapshot(provider_kind="openai"):
         "voice": values["voice"],
         "build_calls": values["build_calls"],
         "build_usd": round(values["build_usd"], 4),
-        "priced_at": priced_at or _catalog_date(),
-        "provider_kind": provider_kind if provider_kind in ("openai", "gemini", "local") else "local",
+        "priced_at": priced_at or _catalog_date(provider_kind),
+        "provider_kind": provider_kind if provider_kind in ("openai", "gemini", "local", "claude") else "local",
         "available": not failed,
     }
 
@@ -206,10 +250,24 @@ def snapshot(provider_kind="openai"):
 # only: no key, URL, prompt or reply text. It is never printed or logged.
 
 _CHILD_PHASES = ("sent", "done", "possibly_billed", "failed")
-_CHILD_PROVIDERS = ("openai", "gemini", "local")
+_CHILD_PROVIDERS = ("openai", "gemini", "local", "claude")
 _CHILD_USAGE_KEYS = (
     "prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "reasoning_tokens",
 )
+# #1289: a Claude line also carries its prompt-cache writes; no other does.
+_CHILD_CLAUDE_USAGE_KEYS = _CHILD_USAGE_KEYS + ("cache_write_tokens",)
+
+
+# A Gemini line also carries the thinking and cached counts its price uses.
+_CHILD_GEMINI_USAGE_KEYS = _CHILD_USAGE_KEYS + ("gemini_thinking_tokens", "gemini_cached_tokens")
+
+
+def _child_usage_keys(provider):
+    if provider == "claude":
+        return _CHILD_CLAUDE_USAGE_KEYS
+    if provider == "gemini":
+        return _CHILD_GEMINI_USAGE_KEYS
+    return _CHILD_USAGE_KEYS
 _CHILD_TOKEN_CAP = 10_000_000
 _CHILD_MAX_BYTES = 1_000_000
 _CHILD_MAX_LINES = 10_000
@@ -280,19 +338,20 @@ def child_end(seq, phase, model, provider, usage=None):
         _child_write({
             "seq": seq, "phase": phase, "model": str(model or "")[:_CHILD_MODEL_MAX],
             "provider": provider,
-            "usage": {key: int(usage.get(key) or 0) for key in _CHILD_USAGE_KEYS}
+            "usage": {key: int(usage.get(key) or 0) for key in _child_usage_keys(provider)}
             if isinstance(usage, dict) else None,
         })
     except Exception:
         pass
 
 
-def _child_usage(value):
+def _child_usage(value, provider=None):
     if value is None:
         return True, None
-    if not isinstance(value, dict) or set(value) != set(_CHILD_USAGE_KEYS):
+    keys = _child_usage_keys(provider)
+    if not isinstance(value, dict) or set(value) != set(keys):
         return False, None
-    for key in _CHILD_USAGE_KEYS:
+    for key in keys:
         count = value[key]
         if type(count) is not int or count < 0 or count > _CHILD_TOKEN_CAP:
             return False, None
@@ -316,7 +375,7 @@ def _child_line(raw):
         return None
     if not isinstance(model, str) or len(model) > _CHILD_MODEL_MAX or provider not in _CHILD_PROVIDERS:
         return None
-    ok, usage = _child_usage(line.get("usage"))
+    ok, usage = _child_usage(line.get("usage"), provider)
     if not ok:
         return None
     return {"run": run, "seq": seq, "phase": phase, "model": model, "provider": provider, "usage": usage}

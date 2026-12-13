@@ -38,6 +38,7 @@ def _provider_config():
     provider = get_provider()
     names = {
         "openai": "CHAR_EFFECTS_GPT52_NONE",
+        "claude": "CHAR_EFFECTS_GPT52_NONE",  # #1289: the OpenAI request policy
         "gemini": "CHAR_EFFECTS_GEMINI_FLASH_HIGH",
         "lmstudio": "CHAR_EFFECTS_LMSTUDIO",
         "legacy": "CHAR_EFFECTS_LEGACY",
@@ -323,5 +324,8 @@ def classify_effect(character_name, change_description, sheet, now_scalar, max_a
             raise
         except Exception as exc:
             last_error = exc
+            if api_client.is_wall_cut(exc):
+                # #1981 S3 O1: a wall cut is not sent again (one long try is the limit).
+                break
             correction = CONTRACT_CORRECTION % exc
     raise EffectsAgentContractError("T078 failed after retries: %s" % last_error)
