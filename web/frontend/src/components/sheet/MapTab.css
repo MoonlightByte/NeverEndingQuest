@@ -213,6 +213,9 @@ body .atlas-surface .atlas-tools button:hover,
 [data-terrain='dungeon'] .atlas-ground {
   background-image: url('../../assets/atlas/dungeon.webp');
 }
+[data-terrain='cavern'] .atlas-ground {
+  background-image: url('../../assets/atlas/cavern.webp');
+}
 [data-terrain='ruins'] .atlas-ground {
   background-image: url('../../assets/atlas/ruins.webp');
 }

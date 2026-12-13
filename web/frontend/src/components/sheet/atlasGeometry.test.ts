@@ -92,6 +92,13 @@ describe('shared illustrated map', () => {
     ['rural settlement', 'open fields', 'earth'],
     ['forest', 'dirt trails', 'wood'],
     ['underground', 'city sewers', 'dungeon'],
+    ['dungeon', 'underground stone passages, cells, and chambers', 'dungeon'],
+    ['crypt', 'catacombs beneath the town', 'dungeon'],
+    ['cave', 'limestone and clay', 'cavern'],
+    ['dungeon', 'natural caverns', 'cavern'],
+    ['underground', 'packed earth and shale', 'cavern'],
+    ['cavern', 'paved flagstones', 'dungeon'],
+    ['wilderness', 'bare rock and dirt trails', 'wood'],
   ])('selects the ground for %s with %s', (areaType, terrainText, expected) => {
     expect(terrain({ areaType, terrain: terrainText })).toBe(expected)
   })

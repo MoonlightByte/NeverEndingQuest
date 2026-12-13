@@ -88,7 +88,11 @@ export function landmark(room: MapRoom) {
 
 export function terrain(area: MapDataPayload['area']) {
   const key = [area.areaType, area.terrain].join(' ').toLowerCase()
-  if (/dungeon|underground|cave|interior|catacomb|crypt|sewer|subterranean/.test(key)) return 'dungeon'
+  if (/\b(crypts?|catacombs?|sewers?)\b/.test(key)) return 'dungeon'
+  if (/\b(dungeons?|underground|caves?|caverns?|interior|subterranean)\b/.test(key)) {
+    if (/\b(flagstones?|masonry|paved|tiled|stonework)\b/.test(key)) return 'dungeon'
+    return /\b(caves?|caverns?|earthen|dirt|packed[- ]earth|shale|bare rock)\b/.test(key) ? 'cavern' : 'dungeon'
+  }
   // Use one surface for the whole area. Visiting another building must not
   // move or repaint the streets beneath the player's route.
   if (/\b(town|township|settlement|village|hamlet|city|urban|cobblestones?|cobbled)\b/.test(key)) {

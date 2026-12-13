@@ -128,6 +128,8 @@ def _render(details):
         'Overhead terrain texture filling the frame edge to edge. Even detail at a small scale. '
         'For settlements show only the surface underfoot: worn cobblestones for paved streets '
         'or packed earth for unpaved streets and rural villages. '
+        'For underground areas show small worn flagstones in built dungeons and crypts, '
+        'or compacted soil and fine shale in natural caves. Keep the seams faint. '
         'No distinct landmarks, rooftops, buildings, paths, points of interest, horizon or central subject.'
     )
     instructions = (
