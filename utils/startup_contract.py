@@ -106,6 +106,8 @@ STARTUP_CHOICE_TURN_SCHEMA = _object_schema({
     # that has options and is not listed here is refused once (startup_wizard._presentation_problems).
     "listed": {"type": "array", "items": {"type": "string"}},
 })
+# offers and listed are optional: a reply without them (and every reply saved before them) reads them as empty.
+STARTUP_CHOICE_TURN_SCHEMA["required"] = ["asks", "refused"]
 
 # The creative fields of an engine-built character (D-CREATE-COST-5, amendment 1a): copied verbatim, never
 # read for mechanics. backstory and appearance never reach the sheet (char_schema is frozen); they ride in

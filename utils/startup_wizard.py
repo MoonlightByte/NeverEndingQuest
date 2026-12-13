@@ -1376,11 +1376,13 @@ class StartupPresentationRefusal(StartupScopeRefusal):
 
 def _presentation_problems(correction_context, choice_turn, turn, intent):
     """The typed presentation claims a continue_interview reply is held to, read from choice_turn only, never from
-    prose: the opening reply (no player message yet) offers the quick build, and every asked open choice that has
+    prose: the opening reply (no player message yet, nothing of the build chosen) offers the quick build, and every asked open choice that has
     options or packages in the note is in listed. Each kind is refused at most once per player message; a second
     miss passes, with a log line, so a turn never loops on it."""
     problems = []
-    if _latest_player_index(correction_context) is None and OFFER_BUILD not in (choice_turn.get("offers") or []):
+    opening = _latest_player_index(correction_context) is None and not any(
+        intent.get(k) for k in ("class_key", "species_key", "background_key"))
+    if opening and OFFER_BUILD not in (choice_turn.get("offers") or []):
         problems.append({"problem": "build_offer_missing", "choice_id": OFFER_BUILD})
     listed = set(choice_turn.get("listed") or [])
     with_options = {e["id"] for e in creation_scope.open_choices(intent) if e.get("options") or e.get("packages")}
