@@ -51,6 +51,9 @@ describe('shipped adventure art', () => {
           const ground = shippedTerrain(area, surfaceFor(area))
           const story = storyBackdrop({ currentArea: areaName, currentAreaId: areaId })
           expect(ground, areaName).toBeTruthy()
+          // A missing area painting would change with the generic fallback.
+          const alternate = surfaceFor(area) === 'town' ? 'dungeon' : 'town'
+          expect(shippedTerrain(area, alternate), areaName).toBe(ground)
           expect(story, areaName).toBeTruthy()
           terrain.add(ground!)
           skies.add(JSON.stringify(story))
