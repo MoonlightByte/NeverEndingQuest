@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- During a turn, when OpenAI or Claude goes quiet, the game now waits at least 10 seconds before it asks again (it could ask again after 3 seconds), so a slow answer is no longer cut off and asked for a second time. Character setup and level-up keep their own waits (#1981).
+
 ## [1.2.24] - 2026-12-13
 
 - Character creation is quicker for a new player: the guide offers to build the whole hero from your idea, gives each option with what it means, writes out a list in full when you ask for it, asks three or four related things at a time, and proposes a pick when a question stays unsettled (#2478).
