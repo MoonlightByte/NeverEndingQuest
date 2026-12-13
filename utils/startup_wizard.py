@@ -1343,6 +1343,9 @@ PRESENTATION_INSTRUCTIONS = {
     "build_offer_missing": ("build_offer_missing: this is your first answer; in your own words, beside your question, "
                             "offer to build the whole hero from the player's idea for them to approve and change, and "
                             "set choice_turn.offers to [\"build_for_you\"]."),
+    "options_not_listed": ("options_not_listed: for each choice named, write out its options, each with what it means "
+                           "in play, on its own \"- \" line (for a long list, the ones you suggest and an offer of the "
+                           "rest), and put its id in choice_turn.listed."),
 }
 
 
@@ -1358,13 +1361,19 @@ class StartupPresentationRefusal(StartupScopeRefusal):
                                     if p.get("problem") in PRESENTATION_INSTRUCTIONS))}
 
 
-def _presentation_problems(correction_context, choice_turn, turn):
+def _presentation_problems(correction_context, choice_turn, turn, intent):
     """The typed presentation claims a continue_interview reply is held to, read from choice_turn only, never from
-    prose: the opening reply (no player message yet) offers the quick build. Each kind is refused at most once per
-    player message; a second miss passes, with a log line, so a turn never loops on it."""
+    prose: the opening reply (no player message yet) offers the quick build, and every asked open choice that has
+    options or packages in the note is in listed. Each kind is refused at most once per player message; a second
+    miss passes, with a log line, so a turn never loops on it."""
     problems = []
     if _latest_player_index(correction_context) is None and OFFER_BUILD not in (choice_turn.get("offers") or []):
         problems.append({"problem": "build_offer_missing", "choice_id": OFFER_BUILD})
+    listed = set(choice_turn.get("listed") or [])
+    with_options = {e["id"] for e in creation_scope.open_choices(intent) if e.get("options") or e.get("packages")}
+    for cid in choice_turn.get("asks") or []:
+        if cid in with_options and cid not in listed:
+            problems.append({"problem": "options_not_listed", "choice_id": cid})
     done = turn.setdefault("presentation_refused", set())
     passed = [p["problem"] for p in problems if p["problem"] in done]
     if passed:
@@ -1538,7 +1547,7 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
     if problems:
         raise StartupScopeRefusal(problems, open_ids)
     if proposal["decision"] == "continue_interview":
-        shown = _presentation_problems(correction_context, proposal.get("choice_turn") or {}, turn)
+        shown = _presentation_problems(correction_context, proposal.get("choice_turn") or {}, turn, intent)
         if shown:
             raise StartupPresentationRefusal(shown, open_ids)
     rolled = roll["rolled"] if roll else None
@@ -1801,8 +1810,9 @@ def _said(message):
 
 # Facts the guide still has to tell: they stay in the note until the turn publishes.
 KEPT_FACTS = ("startup_starting_gear", "startup_name_conflict")
-ASK_WITH_OPTIONS = (" When your words ask for an open choice or package, give its options, or, when the list is long, "
-                    "the ones you suggest and an offer of the rest.")
+ASK_WITH_OPTIONS = (" When your words ask for an open choice or package, give its options, each with what it means in "
+                    "play, or, when the list is long, the ones you suggest and an offer of the rest, and put its id in "
+                    "choice_turn.listed.")
 
 
 def _author_request(context, module, turn, since, tail, *, carried_only=False):
