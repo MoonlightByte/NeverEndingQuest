@@ -3399,6 +3399,7 @@ def _call_live_provider(
             connection_class,
             connection_retry_line,
             ladder_retry_line,
+            ladder_slow_line,
             player_exits_notice,
         )
 
@@ -3429,14 +3430,20 @@ def _call_live_provider(
             ladder_line["text"] = None
             return
         shown = notify_player_once("exits", player_exits_notice())
-        if cut_by is not None:
+        if cut_by is not None and own_cards:
             line = ladder_retry_line(
                 provider_name, cut_by, next_window, failure_count + 1, sends_cap,
             )
-            # The owner (2026-12-13): one slow card for the whole player turn.
-            shown = notify_player_once(
-                "ladder:%d" % failure_count if own_cards else "turn:slow", line,
-            ) or shown
+            shown = notify_player_once("ladder:%d" % failure_count, line) or shown
+            ladder_line["text"] = line
+            ladder_line["attempt"] = failure_count + 1
+            emit_status(line)
+        elif cut_by is not None:
+            # The owner (2026-12-13): a try cut by its window is a slow
+            # provider, not a lost connection. One card for the whole player
+            # turn, in his words; the wait line carries the try count.
+            shown = notify_player_once("turn:slow", ladder_slow_line(provider_name)) or shown
+            line = ladder_slow_line(provider_name, failure_count + 1, sends_cap)
             ladder_line["text"] = line
             ladder_line["attempt"] = failure_count + 1
             emit_status(line)

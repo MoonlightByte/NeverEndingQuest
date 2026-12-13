@@ -1086,6 +1086,19 @@ def ladder_retry_line(provider_name, waited, window, attempt, sends):
     )
 
 
+def ladder_slow_line(provider_name, attempt=None, sends=None):
+    """The owner's words (2026-12-13): the card after a try cut by its silence
+    window during a turn, once per player turn. With ``attempt`` and
+    ``sends`` it is the wait line, which carries the try count."""
+    name = str(provider_name)
+    name = name[:1].upper() + name[1:]
+    if attempt is None:
+        return ("%s is responding slowly right now. Still working on your turn. "
+                "Your turn is safe." % name)
+    return ("%s is responding slowly right now. Still working on your turn "
+            "(try %d of %d). Your turn is safe." % (name, attempt, sends))
+
+
 def fast_retry_line(line, attempt, sends):
     """#1981 S3 (e), plan-fail-fast.md 12.4: the card before a resend after a
     fast error: its class's retry line with the try count, e.g. "Connection
