@@ -24,6 +24,18 @@ describe('shipped adventure art', () => {
     expect(storyBackdrop(null)).toBeUndefined()
   })
 
+  it('keeps the shipped area scenes independent of the fallback terrain', () => {
+    const town = { areaId: 'HH001', areaName: "Harrow's Hollow" }
+    const keep = { areaId: 'TCD001', areaName: 'The Cursed Dungeons' }
+    const meadow = shippedTerrain(town, 'town')
+    const plateau = shippedTerrain(keep, 'dungeon')
+    expect(meadow).toBeTruthy()
+    expect(plateau).toBeTruthy()
+    expect(meadow).not.toBe(plateau)
+    expect(shippedTerrain(town, 'earth')).toBe(meadow)
+    expect(shippedTerrain(keep, 'cavern')).toBe(plateau)
+  })
+
   // A standalone frontend checkout may not include the engine's module fixtures.
   it.skipIf(!existsSync(join(root, modules[0], 'areas')))(
     'covers each shipped location, map and Story background',

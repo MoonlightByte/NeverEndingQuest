@@ -237,10 +237,10 @@ body .atlas-surface .atlas-tools button:hover,
 /* Preserve the quiet center and edge details of the bundled map art in both orientations. */
 [data-framed='true'] .atlas-ground {
   background-size: 100% 100%;
-  filter: saturate(1.1);
+  filter: brightness(0.78) saturate(0.92);
 }
 :is([data-terrain='town'], [data-terrain='earth']) .atlas-ground {
-  filter: brightness(0.77) saturate(0.78);
+  filter: brightness(0.72) saturate(0.9);
 }
 [data-framed='true'] .atlas-ground img[data-bundled='true'] {
   object-fit: fill;
