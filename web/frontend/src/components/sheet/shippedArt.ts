@@ -40,6 +40,10 @@ export function shippedSite(area: Area, room: MapRoom) {
   return art[directory(area.areaId, area.areaName) + key(room.id, room.name) + '.webp']
 }
 
+export function shippedInterior(area: Area) {
+  return art[directory(area.areaId, area.areaName) + 'interior.webp']
+}
+
 export function shippedTerrain(area: Area, surface: ReturnType<typeof terrain>) {
   const path = directory(area.areaId, area.areaName)
   if (!art[path + 'story.webp']) return

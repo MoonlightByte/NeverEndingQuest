@@ -1,0 +1,225 @@
+.atlas-paint.interior-map {
+  --stone-ground: url('../../assets/atlas/dungeon.webp');
+  background:
+    radial-gradient(ellipse at center, #091b2677, #030c14df),
+    var(--stone-ground) center/cover no-repeat;
+  color: #f9e7bf;
+}
+.atlas-paint.interior-map[data-ground='ruins'] {
+  --stone-ground: url('../../assets/atlas/ruins.webp');
+}
+.atlas-paint.interior-map[data-ground='cavern'] {
+  --stone-ground: url('../../assets/atlas/cavern.webp');
+}
+.interior-map > img.atlas-custom[data-ready='true'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.2;
+  filter: blur(5px);
+}
+.interior-frame {
+  position: absolute;
+  inset: 54px 0 0;
+  container-type: size;
+  overflow: hidden;
+}
+.interior-camera {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(100cqw, 100cqh);
+  height: min(100cqw, 100cqh);
+}
+.interior-board {
+  position: absolute;
+  container-type: inline-size;
+}
+.floor-painting {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  display: block;
+  mask-image: radial-gradient(ellipse 73% 73% at center, black 83%, transparent 100%);
+}
+[data-map-theme='night'] :is(.floor-chamber, .floor-painting, .floor-passage) {
+  filter: brightness(0.72) saturate(0.91) hue-rotate(8deg);
+}
+.floor-chamber,
+.floor-passage,
+.floor-unknown,
+.interior-board button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+}
+.floor-chamber {
+  background: #292e2f url('../../assets/atlas/floors.webp') no-repeat;
+  background-size: 400% 400%;
+  border: 0.91cqw ridge #536373;
+  box-shadow:
+    0 0 0 0.34cqw #161f23,
+    0 0 1.5cqw black,
+    inset 0 0 1.8cqw 0.5cqw #04090fc9;
+  border-radius: 0.9cqw;
+}
+.floor-chamber[data-focused='true'] {
+  outline: 1.5px solid #ffcb72;
+}
+.floor-chamber[data-current='true'] {
+  outline: 1.5px solid #74ebe1;
+}
+/* Sample only the two painted archways. The live edge decides their
+   axis, midpoint, and which half (if any) disappears into fog. */
+.floor-passage {
+  background: #5e4931 url('../../assets/atlas/shipped/TCD001-343fa415/interior.webp') 30.7% 15% / 1216% 1124%
+    no-repeat;
+  box-shadow: 0 0.4cqw 0.55cqw #030910aa;
+}
+.floor-passage[data-vertical='true'] {
+  background-size: 1160% 824%;
+  background-position: 14.15% 32.5%;
+}
+.floor-passage[data-half='north'] {
+  clip-path: inset(0 0 50% 0);
+}
+.floor-passage[data-half='south'] {
+  clip-path: inset(50% 0 0 0);
+}
+.floor-passage[data-half='east'] {
+  clip-path: inset(0 0 0 50%);
+}
+.floor-passage[data-half='west'] {
+  clip-path: inset(0 50% 0 0);
+}
+.floor-chamber:is([data-tile='9'], [data-tile='11']) {
+  border-radius: 50%;
+}
+.floor-chamber:is([data-tile='2'], [data-tile='8']) {
+  border-radius: 24%;
+}
+.floor-chamber[data-tile='12'] {
+  border-radius: 32% 23% 17% 37%;
+  border-color: #394449;
+}
+.interior-board button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: #fff1ce;
+  cursor: pointer;
+  min-height: 32px;
+}
+.interior-board button.floor-label {
+  font: 600 clamp(10.5px, 2.9cqw, 18px)/1.13 var(--story);
+  text-shadow:
+    0 1px 2px #000,
+    0 0 3px #000;
+  container: label / inline-size;
+}
+:is(.floor-door, .floor-unknown) {
+  z-index: 1;
+}
+.floor-label span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: center;
+  text-wrap: balance;
+  border-radius: 3px;
+  padding: 1px 3px 2px;
+  background: #090e12bf;
+  box-shadow: 0 0 5px 2px #090e12ba;
+}
+.floor-label[data-focused='true'] span,
+.floor-label:hover span {
+  outline: 1px solid #ffcb72;
+  background: #171714;
+}
+.floor-label[aria-current='location'] span {
+  background: #02242bec;
+  color: #c2fffa;
+  outline: 1px solid #6ee8df;
+  box-shadow: 0 0 6px 1px #00bca869;
+}
+.interior-board button.floor-door {
+  min-width: 30px;
+}
+.floor-door span,
+.floor-key i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  background: #ffcf6c;
+  border: 1px solid #402909;
+  transform: rotate(45deg);
+  box-shadow: 0 0 6px 2px #e49136b5;
+}
+.floor-door:hover span {
+  background: white;
+  box-shadow: 0 0 8px 3px #ffbd55;
+}
+.floor-unknown,
+.floor-key b {
+  display: inline-grid;
+  place-items: center;
+  font: bold 15px/1 var(--story);
+  color: #ffd77a;
+  border: 1px solid #e9bd65;
+  border-radius: 50%;
+  background: #10181e;
+  width: 21px;
+  height: 21px;
+}
+.floor-key {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: absolute;
+  inset: 0 auto auto 12px;
+  height: 54px;
+  pointer-events: none;
+  font: 14px var(--story);
+  text-shadow: 0 1px 3px black;
+}
+.floor-key span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.floor-key b {
+  width: 17px;
+  height: 17px;
+  font-size: 12px;
+}
+@container (max-width:355px) {
+  .floor-key {
+    font-size: 12px;
+    gap: 7px;
+  }
+  .floor-key span {
+    gap: 4px;
+  }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  body[data-phone] .interior-frame {
+    top: 0;
+  }
+  body[data-phone] .floor-key {
+    display: none;
+  }
+}
+
+/* At overview scale a narrow room can fit an icon but no legible name.
+   Keep the room selectable and its full name in Notes and the accessible label. */
+@container label (max-width: 49px) {
+  [data-assembled='true'] .floor-label span {
+    display: none;
+  }
+}

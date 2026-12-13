@@ -264,3 +264,66 @@ test('in-play map art is optional, scoped to the active build and stoppable afte
   await expect(page.getByText('Map art · Built-in')).toBeVisible()
   expect(choices).toHaveLength(2)
 })
+
+test('a custom interior focuses only real doors and respects re-fogging on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  let publish: ((data: unknown) => void) | undefined
+  await page.routeWebSocket('**/socket.io/**', (socket) => {
+    const server = socket.connectToServer()
+    socket.onMessage((msg) => {
+      server.send(msg)
+      if (msg === '5' || msg === '40') {
+        publish = (data) => socket.send('42' + JSON.stringify(['map_data_response', { data }]))
+      }
+    })
+  })
+  await page.goto('/play/?ui=mobile')
+  await page.getByRole('button', { name: 'Adventure menu' }).click()
+  await page.locator('.mq-list').getByText('Map', { exact: true }).click()
+  await expect(page.locator('.atlas-pin')).toHaveCount(3)
+  await expect.poll(() => !!publish).toBe(true)
+  const entry = { id: 'S', name: 'Study', type: 'study', coordinates: 'X1Y1', connections: ['H'] }
+  const hall = { id: 'H', name: 'Hall', type: 'hall', coordinates: 'X2Y1', connections: ['S', 'C'] }
+  const chapel = { id: 'C', name: 'Chapel', type: 'chapel', coordinates: 'X2Y2', connections: ['H'] }
+  const base = {
+    areaId: 'M001',
+    areaName: 'West Abbey',
+    area: { areaType: 'monastery' },
+    map: {
+      mapId: 'M001',
+      mapName: 'West Abbey',
+      rooms: [entry, hall, chapel],
+      grid: { cols: 2, rows: 2, originX: 1, originY: 1 },
+    },
+    currentLocationId: 'S',
+    revealed: ['S', 'H', 'C'],
+    undiscoveredCount: 0,
+  }
+  publish!(base)
+  const floor = page.locator('.interior-map')
+  await expect(floor.locator('.floor-chamber')).toHaveCount(3)
+  await expect(floor.locator('.floor-passage')).toHaveCount(2)
+  await expect(floor.getByRole('button', { name: 'Passage to Chapel' })).toHaveCount(0)
+  await floor.getByRole('button', { name: 'Passage to Hall' }).click()
+  await expect(floor.locator('[aria-current=location]')).toHaveText('Study')
+  await expect(floor.getByRole('button', { name: 'Passage to Chapel' })).toBeVisible()
+  await page.locator('.neq-notes-row-name').filter({ hasText: 'Chapel' }).click()
+  await expect(floor.locator('.floor-label[data-focused=true]')).toHaveText('Chapel')
+  publish!({
+    ...base,
+    revealed: ['S'],
+    undiscoveredCount: 2,
+    map: {
+      ...base.map,
+      rooms: [
+        entry,
+        { id: 'H', coordinates: 'X2Y1', connections: ['S'] },
+        { id: 'C', coordinates: null, connections: [] },
+      ],
+    },
+  })
+  await expect(floor.locator('.floor-chamber')).toHaveCount(1)
+  await expect(floor.locator('.floor-door')).toHaveCount(0)
+  await expect(floor.locator('.floor-unknown')).toHaveAccessibleName('Unexplored exit from Study')
+  await expect(floor).not.toContainText(/Hall|Chapel/)
+})

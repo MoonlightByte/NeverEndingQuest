@@ -1,3 +1,4 @@
+import { interiorView } from './interiorPlan'
 import { frameDiscoveries } from './atlasGeometry'
 import { MapSurface } from './Atlas'
 /**
@@ -153,7 +154,9 @@ export function MapModal({ mapData, theme, onClose, initialChart = false, warnin
   function handleRowClick(roomId: string) {
     setFocusedRowId(roomId)
     const svg = handleRef.current?.svg
-    if (svg) focusRoom(svg, roomId, (vb) => setCamera(vb))
+    const floor = !chart && interiorView(mapData, roomId)
+    if (floor) view(floor)
+    else if (svg) focusRoom(svg, roomId, (vb) => setCamera(vb))
   }
 
   return createPortal(
