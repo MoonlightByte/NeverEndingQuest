@@ -27,7 +27,8 @@ from core.nql.startup_rows import _package_items
 
 IDENTITY = ("class_key", "species_key", "background_key")
 PACKAGES = ("background_package", "class_package")
-NEXT_LIMIT = 2
+# The items the note offers to ask next: three or four related ones per exchange (creation speed 5).
+NEXT_LIMIT = 4
 
 
 def empty() -> Dict[str, Any]:
