@@ -535,9 +535,19 @@ class LiveTurnScope:
     # #1981: the cards already shown in this player turn. The exits card is
     # shown once per turn, not once per call; each player combat input is a turn.
     turn_notices: set = field(default_factory=set)
+    # The owner (2026-12-13): the resends this player turn has made so far, of
+    # the calls that may show the player a card. The first is silent.
+    turn_resends: int = 0
     # #214: the line a caller-owned status sink shows on every provider tick of
     # this scope in place of the provider's wait line (the welcome's), or None.
     tick_line: str = None
+
+    def count_turn_resend(self):
+        """The owner (2026-12-13): count one more resend in this player turn
+        and return how many it has made, this one included."""
+        with self.lock:
+            self.turn_resends += 1
+            return self.turn_resends
 
     def claim_turn_notice(self, key):
         """#1981: test-and-set of a card shown once per player turn."""
@@ -3232,12 +3242,14 @@ def _call_live_provider(
 
     def notify_player_once(key, text):
         """One system-channel card per class per call, and the exits card once
-        per player turn (#1981) (never the status line)."""
-        if not player_turn or completion_required or key in notices_shown:
-            return
+        per player turn (#1981) (never the status line); a key that starts
+        "turn:" is also shown once per player turn (the owner, 2026-12-13).
+        True when the card went out."""
+        if not player_turn or completion_required or key in notices_shown or not text:
+            return False
         notices_shown.add(key)
-        if key == "exits" and not scope.claim_turn_notice(key):
-            return
+        if (key == "exits" or key.startswith("turn:")) and not scope.claim_turn_notice(key):
+            return False
 
         def deliver(_message):
             from utils.player_notice import show_player_notice
@@ -3247,6 +3259,20 @@ def _call_live_provider(
             show_player_notice(text)
 
         _safe_emit(deliver, text)
+        return True
+
+    # Setup and level-up (their own ladder windows) keep today's cards: one
+    # per silence and a "restored" line per call (Orchestration, 2026-12-13).
+    own_cards = task_id in _LADDER_LAST_WINDOW
+
+    def quiet_turn_resend():
+        """The owner (2026-12-13): the first resend in a player turn is
+        silent (no card; the wait line keeps its try count); any later one,
+        of this call or another, is told. Only calls that may show the player
+        a card count; setup and level-up keep their cards as before."""
+        if not player_turn or completion_required or own_cards:
+            return False
+        return scope.count_turn_resend() == 1
 
     # #2090: whether the last try failed without an answer; the line shown last.
     silence = {"failed": False, "line": None}
@@ -3395,12 +3421,22 @@ def _call_live_provider(
                 or wizard_heartbeat()
             )
             return
-        notify_player_once("exits", player_exits_notice())
+        if quiet_turn_resend():
+            _provider_debug(
+                "LIVE_PROVIDER_LADDER_QUIET_RESEND task=%s send=%d operation=%s"
+                % (task_id, failure_count + 1, operation_id)
+            )
+            ladder_line["text"] = None
+            return
+        shown = notify_player_once("exits", player_exits_notice())
         if cut_by is not None:
             line = ladder_retry_line(
                 provider_name, cut_by, next_window, failure_count + 1, sends_cap,
             )
-            notify_player_once("ladder:%d" % failure_count, line)
+            # The owner (2026-12-13): one slow card for the whole player turn.
+            shown = notify_player_once(
+                "ladder:%d" % failure_count if own_cards else "turn:slow", line,
+            ) or shown
             ladder_line["text"] = line
             ladder_line["attempt"] = failure_count + 1
             emit_status(line)
@@ -3411,9 +3447,10 @@ def _call_live_provider(
                 (time.monotonic() - logical_started) // 60,
             )
             if reason is not None:
-                notify_player_once("class:%s" % failed_class, reason)
+                shown = notify_player_once("class:%s" % failed_class, reason) or shown
             ladder_line["text"] = None
-        failure_announced = True
+        if shown or own_cards or not player_turn or completion_required:
+            failure_announced = True
 
     if publish_wait:
         # Elapsed time from 0 s, without a new text line (headless unchanged).
@@ -3946,7 +3983,12 @@ def _call_live_provider(
                 # #2090: the silence line must not stay under the next call.
                 silence["failed"] = False
                 emit_status(wizard_heartbeat())
-            if failure_announced:
+            if failure_announced and (
+                # The owner (2026-12-13): in a player turn, once, and only
+                # after a card the player saw.
+                not player_turn or completion_required or own_cards
+                or scope.claim_turn_notice("turn:restored")
+            ):
                 restored = "Connection to %s restored. Continuing." % provider_name
                 notify_player_once("restored", restored)
                 if publish_wait:
@@ -4292,6 +4334,10 @@ def _call_live_provider(
                     envelope.get("error_code"),
                     last_phase=envelope.get("last_phase"),
                 )
+            # The owner (2026-12-13): an error's resend counts in the turn's
+            # resends, and its own card is shown as before (a connect failure
+            # still says so); only a silence's first resend is quiet.
+            quiet_turn_resend()
             notify_player_once("exits", player_exits_notice())
             if fast_error:
                 # #1981 S3 (e), plan 12.4: each resend after a fast error is
