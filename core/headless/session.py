@@ -85,6 +85,9 @@ class HeadlessSession:
         # #341: the control that set the quit latch through request_quit
         # ("quit" or "reset"); the startup wizard reads it at its input boundary.
         self._quit_kind = None
+        # The control request_quit is handling, set as it starts, before any live turn is asked to stop: the
+        # engine thread can end in that window, before the quit latch, and must still report a player quit.
+        self._quit_intent = None
         self._exit_lock = threading.Lock()
         self._exit_emitted = False
         self._restart_in_progress = threading.Event()
@@ -245,7 +248,7 @@ class HeadlessSession:
         try:
             from updates.save_game_manager import RestoreRequest
             handoff = self._dm_main.main_game_loop()
-            if isinstance(handoff, self._dm_main.WebRecoveryPause) and not self._quitting:
+            if isinstance(handoff, self._dm_main.WebRecoveryPause) and not self._quit_asked():
                 # #1811: the web holds its page on Load / Reset / Exit here.
                 paused = True
                 self._enter_recovery(handoff.message)
@@ -278,7 +281,7 @@ class HeadlessSession:
         except (EOFError, SystemExit):
             reason = "player_exit"
         except BaseException as exc:
-            if self._quitting:
+            if self._quit_asked():
                 reason = "player_exit"
             else:
                 reason = "error"
@@ -286,7 +289,7 @@ class HeadlessSession:
                 self.writer.emit(
                     "debug", content=traceback.format_exc(), is_error=True)
         else:
-            if self._quitting or self._dm_main.farewell_taken.is_set():
+            if self._quit_asked() or self._dm_main.farewell_taken.is_set():
                 reason = "player_exit"
         finally:
             try:
@@ -317,6 +320,10 @@ class HeadlessSession:
             # lifecycle operations is deliberately unwinding the prompt.
             if not paused and not self._restart_in_progress.is_set():
                 self.emit_exit(reason, detail or (_STOP_DETAIL if reason == "engine_stop" else None))
+
+    def _quit_asked(self):
+        """True once a Quit is latched, or once request_quit has started on one (the turn it stops may end first)."""
+        return self._quitting or self._quit_intent == "quit"
 
     def _enter_recovery(self, cause):
         """Play has stopped (#1811): no prompt, and commands stay open for list-saves, Load, Reset and Quit."""
@@ -617,6 +624,8 @@ class HeadlessSession:
         )
 
         kind = str(kind)
+        # Before anything is asked to stop: the engine thread may finish its turn and end before _quitting is set.
+        self._quit_intent = kind
         requested_id = str(operation_id or uuid4())
         operation_name = "Reset" if kind == "reset" else "Quit"
         # #2018: a running in-game build stops at its next check.

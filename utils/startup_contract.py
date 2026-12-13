@@ -99,7 +99,15 @@ STARTUP_CHOICE_TURN_SCHEMA = _object_schema({
         "choice_id": {"type": "string"},
         "value": {"type": "string"},
     })},
+    # What the narration offers this turn (creation speed 1): build_for_you, to build the whole hero from the
+    # player's idea for approval. The opening reply must carry it (startup_wizard._presentation_problems).
+    "offers": {"type": "array", "items": {"type": "string", "enum": ["build_for_you"]}},
+    # The asked choice ids whose options the narration writes out this turn (creation speed 2): an asked open choice
+    # that has options and is not listed here is refused once (startup_wizard._presentation_problems).
+    "listed": {"type": "array", "items": {"type": "string"}},
 })
+# offers and listed are optional: a reply without them (and every reply saved before them) reads them as empty.
+STARTUP_CHOICE_TURN_SCHEMA["required"] = ["asks", "refused"]
 
 # The creative fields of an engine-built character (D-CREATE-COST-5, amendment 1a): copied verbatim, never
 # read for mechanics. backstory and appearance never reach the sheet (char_schema is frozen); they ride in
@@ -367,7 +375,7 @@ def _settle_one(value, error, settled, known, schema):
         if path == ["confirmation"]:
             blank = blank["confirmation"]
         elif path == ["choice_turn"]:
-            blank = {"asks": [], "refused": []}
+            blank = {"asks": [], "refused": [], "offers": [], "listed": []}
         elif path[:2] == ["choice_turn", "refused"] and len(path) == 3:
             return aside(path)  # half a claim is none
         elif path or not interview:

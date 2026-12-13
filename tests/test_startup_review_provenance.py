@@ -666,7 +666,7 @@ def test_raise_never_lowers_and_leaves_ability_pools_to_level_up(wizard, authore
     assert "spellSlots level1 max 0 -> 2 (SRD Sorcerer level 1)" in effects.corrections_made
 
 
-_NO_CLAIMS = {"asks": [], "refused": []}
+_NO_CLAIMS = {"asks": [], "refused": [], "offers": ["build_for_you"]}  # creation speed 1: the opening offers
 
 
 def _engine_finalize(authored):
@@ -1288,8 +1288,15 @@ def test_the_engine_author_offers_only_the_scope_options():
     assert "a skill the background grants" not in build_character_creation_system_prompt()
     # #2147: the carried clause, set before the approval rule it limits ("an item the sheet has as carried, never
     # worn or held, is never a difference to correct: ..."), and the gear rule's "and so does an arcane focus, druidic
-    # focus or holy symbol: ..." are the only changes.
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "880a2cc1bce3"
+    # focus or holy symbol: ..." are the only changes. Creation speed 1-5 (2026-12-12): the quick-build offer, options
+    # with their meaning, gear proposed, only the change told, three or four at a time, and choice_turn's offers and
+    # listed (build-creation-speed.md lists every sentence); then an asked list given in full, the note's meanings,
+    # and worn, held and carried proposed in one list; creation speed 7: the build finalized as heard, asked_again
+    # and a proposal in place of a bare re-ask, three or four for a new player; creation speed 8: listed only when
+    # every option is named; creation seat (owner, for testing): W1 the five details told as suggestions, W2 no
+    # language from a species (beyond Common, only the class's and the language choice's), W7 what the choice
+    # itself does, before its options.
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "b61ade91d671"
 
 
 @pytest.mark.parametrize("decision, items, digest", [
@@ -1314,8 +1321,12 @@ def test_carried_equipped_guide_instruction_bytes(wizard, decision, items, diges
 def test_the_engine_author_asks_one_choice_per_turn_for_a_new_player():
     # D-ALLCLASS-6 P2 (dplay-AC-difficult turn 9): four long lists in one turn; the new player gave up the character.
     from utils.startup_prompt_builder import build_character_creation_system_prompt
-    assert ("When the player says they are new or overwhelmed, ask one choice per turn and say how many "
-            "remain.") in " ".join(build_character_creation_system_prompt(scoped=True).split())
+    # Creation speed 7: three or four related decisions still hold for a new player, at most one a long list (the
+    # cause in P2); one at a time only when the player asks to go slower.
+    assert ("When the player says they are new or overwhelmed, offer again to build the hero for them. If they "
+            "would rather choose, keep to three or four related decisions per turn, at most one of them a long list, "
+            "each option with what it means, and say how many remain; go one at a time only when the player asks to "
+            "go slower.") in " ".join(build_character_creation_system_prompt(scoped=True).split())
     assert "new or overwhelmed" not in build_character_creation_system_prompt()
 
 def test_package_items_say_whether_equipped_can_name_them_and_their_aliases():

@@ -43,6 +43,7 @@ CHOICES_PATH = os.path.join(_DATA, "srd", "choices.json")
 PROGRESSION_PATH = os.path.join(_DATA, "srd", "progression.json")
 CATALOG_PATH = os.path.join(_DATA, "srd", "item_catalog.json")
 SPELLS_PATH = os.path.join(_DATA, "spell_repository.json")
+MEANINGS_PATH = os.path.join(_DATA, "srd", "option_meanings.json")
 
 SHEET_REPRESENTATION = (
     "SRD 5.2.1 backgrounds have no background feature: a background raises ability scores "
@@ -90,6 +91,9 @@ class _Data:
         self.spell_key = {v["name"]: k for k, v in repo.items()
                           if k != "_metadata" and isinstance(v, dict) and v.get("name")}
         self.spell_name = {k: n for n, k in self.spell_key.items()}
+        # Creation speed 2: one authored line per level-1 spell (by key) and invocation (by name); {} without the file.
+        meanings = _load(MEANINGS_PATH) or {}
+        self.meanings = dict(meanings.get("invocations") or {}, **(meanings.get("spells") or {}))
         self.ok = bool(self.origins and self.choices and self.catalog and self.spell_key)
         # The skills, tools and languages, as the keys every pick of one uses.
         self.proficiencies = frozenset(
@@ -398,6 +402,57 @@ def _elsewhere(intent: Dict[str, Any], issued: Dict[str, Dict[str, Any]], d: _Da
     return out
 
 
+def granted_cantrips(intent: Dict[str, Any], d: Optional[_Data] = None) -> Dict[str, str]:
+    """The cantrips the build knows without a cantrip pick, each with the id that grants it: the species' own
+    (species.<key>) and those of its picked lineage or legacy option (that choice's id). Typed keys only."""
+    d = d if d is not None else _Data()
+    species = d.species().get(intent.get("species_key"))
+    grants = (species or {}).get("grants")
+    if not isinstance(grants, dict):
+        return {}
+    picks = intent.get("choices") or {}
+    out = {k: "species.%s" % species["key"] for k in grants.get("cantrips") or []}
+    for choice in grants.get("choices") or []:
+        cid = "species.%s.%s" % (species["key"], _slug(choice["name"]))
+        for option in choice.get("options") or []:
+            if isinstance(option, dict) and option.get("name") in (picks.get(cid) or []):
+                out.update({k: cid for k in option.get("cantrips") or [] if k not in out})
+    return out
+
+
+def _is_cantrip_pick(point: Dict[str, Any]) -> bool:
+    """A cantrip choice with its own option list (a class's or a feat's cantrips)."""
+    return point.get("kind") == "cantrip" and isinstance(point.get("option_keys"), list)
+
+
+def known_cantrip_repeats(intent: Dict[str, Any]) -> List[Tuple[str, Any]]:
+    """The cantrip picks the build already knows from its species (E5): kept when they stood, as a build saved before
+    this rule holds them, and told as adding nothing new."""
+    d = _Data()
+    known = granted_cantrips(intent, d)
+    picks = intent.get("choices") or {}
+    return [(cid, pick) for cid, point in issued_points(intent, d).items() if _is_cantrip_pick(point)
+            for pick in distinct(picks.get(cid)) if pick in known]
+
+
+def _known_cantrip_problems(intent, issued, d, stood) -> List[Dict[str, Any]]:
+    """A newly sent cantrip pick the build already knows from its species (E5), as already_held by the id that grants
+    it. A pick that stood before the reply is kept (a saved build loads as it was); None judges nothing (read-back)."""
+    if stood is None:
+        return []
+    known = granted_cantrips(intent, d)
+    picks = intent.get("choices") or {}
+    problems = []
+    for cid, point in issued.items():
+        if not _is_cantrip_pick(point):
+            continue
+        lost = [p for p in distinct(picks.get(cid)) if p in known and p not in (stood.get(cid) or [])]
+        if lost:
+            problems.append({"choice_id": cid, "problem": "already_held", "options": lost,
+                             "held_by": distinct(known[p] for p in lost)})
+    return problems
+
+
 def repeated_for_room(intent: Dict[str, Any]) -> List[Tuple[str, Any]]:
     """The picks that repeat another choice's because their choice had too few other options."""
     d = _Data()
@@ -473,7 +528,7 @@ def choice_problems(intent: Dict[str, Any], data: Optional[_Data] = None,
                     stood: Optional[Dict[str, List[Any]]] = None) -> List[Dict[str, Any]]:
     """The typed refusals of an intent's picks: an id the scope did not issue, an option it does not
     offer, a repeated option, or more picks than the point's count; then (#2095) a skill, tool or language another
-    choice already holds; then Expertise in a skill the build does not hold (#2097). A later kind is judged only
+    choice already holds, and (E5) a newly sent cantrip the species already gives; then Expertise in a skill the build does not hold (#2097). A later kind is judged only
     when no earlier one is left, so on the picks that stay. Empty when every pick is in scope.
     stood: the picks that stood before a reply; they win over newly sent ones, and the issued order breaks a tie."""
     d = data if data is not None else _Data()
@@ -504,7 +559,8 @@ def choice_problems(intent: Dict[str, Any], data: Optional[_Data] = None,
                     # The values it takes, beside the refused ones (#2090): a free pick's names, a listed choice's keys.
                     row["offered"] = list(allowed)
                 problems.append(row)
-    return problems or _repeat_problems(intent, issued, d, stood or {}) or _expertise_problems(intent, issued, d)
+    repeats = _repeat_problems(intent, issued, d, stood or {}) + _known_cantrip_problems(intent, issued, d, stood)
+    return problems or repeats or _expertise_problems(intent, issued, d)
 
 
 # #2090: a listed choice's refusal names what it takes up to this many values (the longest list today is 30).
@@ -640,6 +696,9 @@ def _available(cid: str, intent: Dict[str, Any], issued: Dict[str, Dict[str, Any
         left = [k for k in allowed if k in held]
         return left if len(left) >= issued[cid]["count"] else allowed
     held = _elsewhere(intent, issued, d).get(cid) or {}
+    if _is_cantrip_pick(issued[cid]):  # E5: a cantrip the species gives is not offered again (a held pick stays)
+        mine = (intent.get("choices") or {}).get(cid) or []
+        held = {k: True for k in granted_cantrips(intent, d) if k not in mine}
     return [k for k in allowed if k not in held]
 
 
@@ -724,17 +783,25 @@ def open_choices(intent: Dict[str, Any]) -> List[Dict[str, Any]]:
         entry = {"id": cid, "name": point.get("name"), "count": point["count"],
                  "chosen": list(picks.get(cid) or [])}
         source = points.get(point.get("from_choice") or "")
+        keys: List[str] = []
         if source is not None:
             # Prepared from another pick (a wizard prepares from the spellbook): its options are that
             # choice's picks so far, and the pointer says so.
             entry["from_choice"] = point["from_choice"]
-            entry["options"] = names(source, list(picks.get(point["from_choice"]) or []))
+            keys = list(picks.get(point["from_choice"]) or [])
+            entry["options"] = names(source, keys)
         elif isinstance(point.get("options"), dict):
             entry["packages"] = _packages(point["options"], d)
         elif isinstance(point.get("option_keys"), list):
-            entry["options"] = names(point, _available(cid, intent, points, d))
+            keys = list(_available(cid, intent, points, d) or [])
+            entry["options"] = names(point, keys)
         elif point.get("free_pick"):
             entry["free_pick"] = point.get("option_source") or True
+        # Creation speed 2: what each option does in play, from the authored lines (spells by key, invocations by name).
+        meanings = {name: d.meanings.get(key) or d.meanings.get(name) for key, name in zip(keys, entry.get("options") or [])}
+        meanings = {name: line for name, line in meanings.items() if isinstance(line, str)}
+        if meanings:
+            entry["meanings"] = meanings
         out.append(entry)
     return out
 

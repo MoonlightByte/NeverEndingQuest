@@ -1260,23 +1260,60 @@ def _keep_told_preview(conversation, words, preview):
         conversation.append({"role": "system", "content": json.dumps(preview, ensure_ascii=False)})
 
 
-def _sheet_preview(conversations, blocks, rolled):
+def _sheet_preview(conversations, blocks, rolled, heard=None):
     """Once nothing is needed, the engine builds the sheet and gives the guide its summary as a typed
-    startup_sheet_preview item, in each list (the first is read for the last one). True when it was new."""
-    shown = _summary_shown(_last_summary(conversations[0]), blocks, rolled)
+    startup_sheet_preview item, in each list (the first is read for the last one). True when it was new.
+    heard: the last sheet the player heard (the published history's, turn["summary"]). Only against it is a change
+    told: a sheet given to the guide earlier in this turn never reached the player."""
+    last = _last_summary(conversations[0])
+    shown = _summary_shown(last, blocks, rolled)
     if shown is not False or creation_blocks.needed(blocks):
         return False
     summary, built = _build_summary(blocks, rolled, blocks["creative"])
+    record = {"task_purpose": SHEET_PREVIEW_PURPOSE,
+              "startup_id": (_startup_progress(conversations[0]) or {}).get("startup_id"),
+              "summary": summary, "untyped": built["untyped"],
+              "instruction": ("The engine built this character. Answer again with continue_interview: tell the player "
+                              "the whole build in your own words with these names and numbers, and ask for approval.")}
+    if heard:
+        # Creation speed 4: after a sheet the player heard, the engine's lines that differ: only the change is told.
+        before, now = _summary_lines(heard), _summary_lines(summary)
+        record["changed"] = [line for line in now if line not in before]
+        record["no_longer"] = [line for line in before if line not in now]
+        record["instruction"] = ("The engine rebuilt this character after a change. Answer again with continue_interview: "
+                                 "tell the player only what changed, the lines under changed and what no_longer holds, in "
+                                 "your own words with these names and numbers, not the whole sheet again, and ask for "
+                                 "approval.")
     for conversation in conversations:
-        conversation.append({"role": "system", "content": json.dumps({
-            "task_purpose": SHEET_PREVIEW_PURPOSE,
-            "startup_id": (_startup_progress(conversations[0]) or {}).get("startup_id"),
-            "summary": summary, "untyped": built["untyped"],
-            "instruction": ("The engine built this character. Answer again with continue_interview: tell the player "
-                            "the whole build, or after an earlier one what changed, in your own words with these names "
-                            "and numbers, and ask for approval."),
-        }, ensure_ascii=False)})
+        conversation.append({"role": "system", "content": json.dumps(record, ensure_ascii=False)})
     return True
+
+
+def _asked_again(context, replies, needed):
+    """Creation speed 7: each still-needed id the guide's latest published replies asked, in a row, with how many
+    (2 or more), read from their typed choice_turn.asks only: the player has answered it that many times without it
+    being settled. {} when none."""
+    runs = {}
+    for depth, index in enumerate(reversed(replies)):
+        try:
+            reply = json.loads(context[index].get("content", ""))
+        except (TypeError, ValueError, RecursionError):
+            break
+        asks = set((reply.get("choice_turn") or {}).get("asks") or []) if isinstance(reply, dict) else set()
+        if depth == 0:
+            runs = {cid: 1 for cid in asks if cid in needed}
+            continue
+        held = {cid for cid in runs if cid in asks and runs[cid] == depth}
+        if not held:
+            break
+        for cid in held:
+            runs[cid] += 1
+    return {cid: n for cid, n in runs.items() if n >= 2}
+
+
+def _summary_lines(summary):
+    """The engine summary's non-empty lines, as the engine rendered them (never the guide's or the player's words)."""
+    return [line.strip() for line in (summary or "").split("\n") if line.strip()]
 
 
 def _append_scope(conversations, scope, intent):
@@ -1338,6 +1375,65 @@ class StartupScopeRefusal(ValueError):
                                 "question; if not, send its id with [] and ask the player, never telling those picks as chosen.")}
 
 
+OFFER_BUILD = "build_for_you"
+PRESENTATION_INSTRUCTIONS = {
+    "build_offer_missing": ("build_offer_missing: this is your first answer; in your own words, beside your question, "
+                            "offer to build the whole hero from the player's idea for them to approve and change, and "
+                            "set choice_turn.offers to [\"build_for_you\"]."),
+    "options_not_listed": ("options_not_listed: for each choice named, write out its options, each with what it means "
+                           "in play, on its own \"- \" line (for a long list, the ones you suggest and an offer of the "
+                           "rest), and put its id in choice_turn.listed."),
+}
+
+
+class StartupPresentationRefusal(StartupScopeRefusal):
+    """A reply whose typed presentation claims leave out what this turn must show (creation speed): refused at most
+    once per kind per player message; a second miss is published and logged (_presentation_problems)."""
+
+    def record(self):
+        return {"task_purpose": "startup_presentation_refusal", "problems": self.problems,
+                "instruction": ("Your words were not shown to the player. Answer again with them and what each problem "
+                                "names; the reply's blocks are kept. " + " ".join(
+                                    PRESENTATION_INSTRUCTIONS[p["problem"]] for p in self.problems
+                                    if p.get("problem") in PRESENTATION_INSTRUCTIONS))}
+
+
+def _open_choices_listed(intent):
+    """The note's open choices, a Weapon Mastery free pick with the weapons it takes listed as its options for every
+    provider (creation speed 2; was Local/Custom only, core/ai/api_client._with_local_choices)."""
+    opens = creation_scope.open_choices(intent)
+    listed = creation_scope.listed_free_picks(opens, {"class_key": intent.get("class_key")})
+    return opens if listed is None else listed
+
+
+def _presentation_problems(correction_context, choice_turn, turn, intent):
+    """The typed presentation claims a continue_interview reply is held to, read from choice_turn only, never from
+    prose: the opening reply (no player message yet, nothing of the build chosen) offers the quick build, and every asked open choice that has
+    options or packages in the note is in listed. Each kind is refused at most once per player message; a second
+    miss passes, with a log line, so a turn never loops on it."""
+    problems = []
+    opening = _latest_player_index(correction_context) is None and not any(
+        intent.get(k) for k in ("class_key", "species_key", "background_key"))
+    if opening and OFFER_BUILD not in (choice_turn.get("offers") or []):
+        problems.append({"problem": "build_offer_missing", "choice_id": OFFER_BUILD})
+    listed = set(choice_turn.get("listed") or [])
+    with_options = {e["id"] for e in _open_choices_listed(intent) if e.get("options") or e.get("packages")}
+    for cid in choice_turn.get("asks") or []:
+        if cid in with_options and cid not in listed:
+            problems.append({"problem": "options_not_listed", "choice_id": cid})
+    done = turn.setdefault("presentation_refused", set())
+    passed = [p["problem"] for p in problems if p["problem"] in done]
+    if passed:
+        try:
+            file_only("STARTUP_PRESENTATION_PASSED task=T092 kinds=%s" % json.dumps(sorted(set(passed))),
+                      category="startup")
+        except Exception:
+            pass
+    fresh = [p for p in problems if p["problem"] not in done]
+    done.update(p["problem"] for p in fresh)
+    return fresh
+
+
 def _log_rejection(count, stage, exc, intent=None):
     """One log-file line per rejected T092 reply, with typed reasons only (#2090). Never the console (#1241:
     the player's narration stream in web mode), and never reply text: an id is logged only when the engine
@@ -1348,8 +1444,10 @@ def _log_rejection(count, stage, exc, intent=None):
             known = set(creation_scope.issued_points(intent or {})) | creation_scope.ASK_IDS | {
                 "ability_scores.assignment", "starting_equipment.equipped",
                 "starting_equipment.slot_picks", "starting_equipment.class_package"}
-            kind = "scope"
-            detail = [[p["problem"], p["choice_id"] if p["choice_id"] in known else "other"] for p in exc.problems]
+            known.add(OFFER_BUILD)
+            kind = "presentation" if isinstance(exc, StartupPresentationRefusal) else "scope"
+            detail = [[p["problem"], p.get("choice_id") if p.get("choice_id") in known else "other"]
+                      for p in exc.problems]
             detail.append(["open", len(exc.open_ids)])
         elif isinstance(exc, StartupContractError):
             kind, detail = exc.kind, exc.detail
@@ -1364,11 +1462,18 @@ def _log_rejection(count, stage, exc, intent=None):
 
 
 class StartupSummaryRefusal(StartupContractError):
-    """A finalize of a build the guide had not been given before the player's message (D-CREATE-FLEX-3, question 6)."""
+    """A finalize of a build the guide had not been given before the player's message (D-CREATE-FLEX-3, question 6).
+    changed: the player had heard an earlier sheet of this build, so only the change is told (creation speed 7)."""
 
-    def __init__(self):
-        super().__init__("The player has not heard this build, or a recorded detail changed. Use continue_interview now: tell "
-                         "it, and the player then approves it", "summary_not_shown")
+    def __init__(self, changed=False):
+        if changed:
+            super().__init__("The build changed after the player approved what they heard, so it was not finalized. Use "
+                             "continue_interview now, sending the build as it now stands, and tell only what changed: a "
+                             "detail you changed, and the lines under sheet_changes when the engine gives them; not the "
+                             "whole sheet. The player then approves it", "summary_not_shown")
+        else:
+            super().__init__("The player has not heard this build, or a recorded detail changed. Use continue_interview "
+                             "now: tell it, and the player then approves it", "summary_not_shown")
 
 
 def _earlier_choice_ids(conversation):
@@ -1474,9 +1579,13 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
         # #2090: a choice asked and filled in one answer is told now; the new scope is already in the request.
         raise StartupScopeRefusal(problems_sent, [])
     if ask_again and not rescoped:
-        if settled is not None and settled.refused:  # no rejection, but the author learns what was left out and why
+        # E11: with the read-back's refusals, the picks this reply sent that the new scope left out whole (an id it
+        # does not issue, an option it does not offer); before, those were dropped and never told.
+        left_out = (list(settled.refused) if settled is not None else []) + [
+            p for p in merged.problems if not p.get("kept")]
+        if left_out:  # no rejection, but the author learns what was left out and why
             correction_context.append({"role": "system", "content": json.dumps({
-                "task_purpose": "startup_blocks_refused", "problems": settled.refused,
+                "task_purpose": "startup_blocks_refused", "problems": left_out,
                 "instruction": ("These blocks of your reply were left out, for the problem named; the rest is held. "
                                 "Correct them in the same answer, or leave them out and ask the player.")},
                 ensure_ascii=False)})
@@ -1495,6 +1604,10 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
     problems = creation_scope.turn_problems(intent, proposal.get("choice_turn") or {})
     if problems:
         raise StartupScopeRefusal(problems, open_ids)
+    if proposal["decision"] == "continue_interview":
+        shown = _presentation_problems(correction_context, proposal.get("choice_turn") or {}, turn, intent)
+        if shown:
+            raise StartupPresentationRefusal(shown, open_ids)
     rolled = roll["rolled"] if roll else None
     told = None if creation_blocks.needed(merged.standing) else _summary_shown(turn["summary"], merged.standing, rolled)
     was, now = turn["held"]["creative"], merged.standing["creative"]
@@ -1509,8 +1622,9 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
         _write_blocks(proposal, turn, whole=True)
         check_finalize(proposal)
         if told is False:
-            _sheet_preview([correction_context, turn_items], merged.standing, rolled)
-            raise StartupSummaryRefusal()
+            heard = turn["summary"] is not None  # a sheet the player heard, from the published history only
+            _sheet_preview([correction_context, turn_items], merged.standing, rolled, heard=turn["summary"])
+            raise StartupSummaryRefusal(changed=heard)
         return CARRIED_ANSWERED if carried_answer else False
     if proposal["confirmation"]["whole_build_approved"]:
         # A finalize that was meant must not be published as a claim. Before the guide had the build, the turn is
@@ -1519,7 +1633,7 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
             raise StartupContractError("An interview response cannot approve the build", "approve_interview")
         proposal["confirmation"]["whole_build_approved"] = False
     if proposal["decision"] == "continue_interview" and _sheet_preview(
-            [correction_context, turn_items], merged.standing, rolled):
+            [correction_context, turn_items], merged.standing, rolled, heard=turn["summary"]):
         return True
     if carried_answer:
         return CARRIED_ANSWERED
@@ -1553,7 +1667,8 @@ def _new_turn(conversation):
     held, unread = _held_blocks(conversation)
     return {"held": held, "standing": copy.deepcopy(held), "unread": unread, "lost": {}, "leftovers": {},
             "not_read": set(), "summary": _last_summary(conversation),
-            "carried_told": False, "carried_told_final": False, "gear_grant_failed": False}
+            "carried_told": False, "carried_told_final": False, "gear_grant_failed": False,
+            "presentation_refused": set()}
 
 
 def _turn_drops(turn):
@@ -1754,8 +1869,9 @@ def _said(message):
 
 # Facts the guide still has to tell: they stay in the note until the turn publishes.
 KEPT_FACTS = ("startup_starting_gear", "startup_name_conflict")
-ASK_WITH_OPTIONS = (" When your words ask for an open choice or package, give its options, or, when the list is long, "
-                    "the ones you suggest and an offer of the rest.")
+ASK_WITH_OPTIONS = (" When your words ask for an open choice or package, give its options, each with what it means in "
+                    "play, or, when the list is long, the ones you suggest and an offer of the rest, and put its id in "
+                    "choice_turn.listed.")
 
 
 def _author_request(context, module, turn, since, tail, *, carried_only=False):
@@ -1780,7 +1896,7 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     of = lambda purpose, after: [(i, r) for i, r in own if i > after and r.get("task_purpose") == purpose]  # noqa: E731
     note = dict({"task_purpose": "startup_current_note"}, **tail)
     intent = creation_blocks.checked(turn["standing"])["intent"]
-    opens = creation_scope.open_choices(intent)
+    opens = _open_choices_listed(intent)
     if opens:
         note["open_choices"] = opens
     if "facts" not in tail and tail["blocks"]["needed"]:
@@ -1793,6 +1909,9 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     if last and not creation_blocks.needed(turn["standing"]) and _summary_shown(
             last, turn["standing"], roll["rolled"] if roll else None):
         note["sheet"] = _engine_part(last)
+        fresh = [r for i, r in own if i >= since and r.get("task_purpose") == SHEET_PREVIEW_PURPOSE]
+        if fresh and "changed" in fresh[-1]:  # creation speed 4: the rebuild this request answers
+            note["sheet_changes"] = {k: fresh[-1][k] for k in ("changed", "no_longer")}
     # What the last published reply lost may not have been told yet, so drops reach one published reply back; of this
     # turn's only the latest counts.
     drops = of("startup_choices_dropped", replies[-2] if len(replies) > 1 else -1)
@@ -1801,6 +1920,9 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
         dropped.update(record.get("dropped") or {})
     if dropped:
         note["dropped"] = dropped
+    again = _asked_again(context, replies, creation_blocks.needed(turn["standing"]))
+    if again:
+        note["asked_again"] = again
     handback = of(HANDBACK_PURPOSE, replies[-1] if replies else -1)
     if handback and "facts" not in tail:  # the plain words request is about this handback, never an older one
         note["handback"] = {k: handback[-1][1].get(k) for k in ("rejected_outputs", "instruction")}

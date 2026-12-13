@@ -27,7 +27,8 @@ from core.nql.startup_rows import _package_items
 
 IDENTITY = ("class_key", "species_key", "background_key")
 PACKAGES = ("background_package", "class_package")
-NEXT_LIMIT = 2
+# The items the note offers to ask next: three or four related ones per exchange (creation speed 5).
+NEXT_LIMIT = 4
 
 
 def empty() -> Dict[str, Any]:
@@ -843,7 +844,7 @@ def state(blocks: Dict[str, Any]) -> Dict[str, Any]:
     wait = waiting(blocks, facts)
     if wait:
         out["waiting"] = wait
-    repeats = creation_scope.repeated_for_room(intent)
+    repeats = creation_scope.repeated_for_room(intent) + creation_scope.known_cantrip_repeats(intent)
     if repeats:
         out["adds_nothing_new"] = {
             "picks": [{"choice_id": cid, "option": pick} for cid, pick in repeats],
