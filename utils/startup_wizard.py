@@ -1579,9 +1579,13 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
         # #2090: a choice asked and filled in one answer is told now; the new scope is already in the request.
         raise StartupScopeRefusal(problems_sent, [])
     if ask_again and not rescoped:
-        if settled is not None and settled.refused:  # no rejection, but the author learns what was left out and why
+        # E11: with the read-back's refusals, the picks this reply sent that the new scope left out whole (an id it
+        # does not issue, an option it does not offer); before, those were dropped and never told.
+        left_out = (list(settled.refused) if settled is not None else []) + [
+            p for p in merged.problems if not p.get("kept")]
+        if left_out:  # no rejection, but the author learns what was left out and why
             correction_context.append({"role": "system", "content": json.dumps({
-                "task_purpose": "startup_blocks_refused", "problems": settled.refused,
+                "task_purpose": "startup_blocks_refused", "problems": left_out,
                 "instruction": ("These blocks of your reply were left out, for the problem named; the rest is held. "
                                 "Correct them in the same answer, or leave them out and ask the player.")},
                 ensure_ascii=False)})
