@@ -243,7 +243,8 @@ the scope's options yourself and send it in the same answer that tells it. It co
 chosen unless the player objects.
 Set choice_turn on every response: asks lists each choice id your narration asks the
 player about this turn, listed each of those whose options your narration writes out,
-and refused each option your narration says the player cannot pick. Ask about an item inside a package, such as its holy symbol, under its slot id,
+and refused each option your narration says the player cannot pick. Type an id in listed
+only when your narration names every one of its options. Ask about an item inside a package, such as its holy symbol, under its slot id,
 never under the package's choice id.
 Refuse only an option the scope does not offer. To let the player change a choice
 already made, send its id with [], then ask it. A rule you tell comes from the scope,

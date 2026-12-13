@@ -1292,8 +1292,9 @@ def test_the_engine_author_offers_only_the_scope_options():
     # with their meaning, gear proposed, only the change told, three or four at a time, and choice_turn's offers and
     # listed (build-creation-speed.md lists every sentence); then an asked list given in full, the note's meanings,
     # and worn, held and carried proposed in one list; creation speed 7: the build finalized as heard, asked_again
-    # and a proposal in place of a bare re-ask, three or four for a new player.
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "49ff109a0c16"
+    # and a proposal in place of a bare re-ask, three or four for a new player; creation speed 8: listed only when
+    # every option is named.
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "651073f32d87"
 
 
 @pytest.mark.parametrize("decision, items, digest", [
