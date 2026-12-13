@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.24] - 2026-12-13
+
+- Character creation is quicker for a new player: the guide offers to build the whole hero from your idea, gives each option with what it means, writes out a list in full when you ask for it, asks three or four related things at a time, and proposes a pick when a question stays unsettled (#2478).
+- After a change the guide tells only what changed, and the first telling is always the whole sheet (#2478).
+- Personality, ideal, bond and flaw are offered as suggestions you can change, and the guide no longer says a species gives a language (#2478).
+- A cantrip your species already gives is no longer offered as a pick, and the guide is told when a pick was not taken (#2478).
+- Headless mode reports a quit that lands at the end of a turn as a player exit (#2478).
+
 ## [1.2.23] - 2026-12-13
 
 - With Gemini as the provider, the tasks that used Gemini model names Google has retired now use their current models: gemini-3.1-flash-lite in place of gemini-3.1-flash-lite-preview, and gemini-3-flash-preview in place of gemini-3.1-flash-preview. Their settings are unchanged (#2467).
