@@ -4143,7 +4143,6 @@ def _call_live_provider(
                 ladder_delay = _delay_for_error(envelope, failure_count)
             if (
                 windows is not None
-                and (errors_on_ladder or ladder_silence)
                 and not backstop_exhausted
                 and not authority_unavailable
                 and envelope.get("error_code") != "runaway_output"
@@ -4152,6 +4151,10 @@ def _call_live_provider(
                 # P-b1: a long try that ended by itself (part-way, or with a
                 # retryable error) ends the call; a try the game cut (window,
                 # wall, send bound, optional bound) is judged by its own rule.
+                # Setup and level-up too (the auditor's N2 on b3b3e949, the
+                # owner's rule of 2026-12-11): their errors on a short try keep
+                # the old retries, but a try of 60 s or more that breaks off or
+                # fails is not sent again.
                 # (e) N2 (the auditor's ruling): a runaway or output-ceiling
                 # cut keeps main's resend (the ceiling lifted after two
                 # trips): a recovery, not a failure.
