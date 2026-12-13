@@ -221,7 +221,6 @@ body .atlas-surface .atlas-tools button:hover,
   background-image: url('../../assets/atlas/ruins.webp');
 }
 [data-terrain='town'] .atlas-ground {
-  --scene-position: 50% 31%;
   background-image: url('../../assets/atlas/town.webp');
 }
 [data-terrain='earth'] .atlas-ground {
@@ -239,18 +238,29 @@ body .atlas-surface .atlas-tools button:hover,
 /* Keep shafts of light and edge scenery visible around the route overlay. */
 [data-framed='true'] .atlas-ground {
   background-position: var(--scene-position, center);
-  filter: brightness(0.9) saturate(1.04);
+  filter: brightness(0.79) saturate(0.9);
 }
 [data-framed='true'] .atlas-ground img {
   object-position: var(--scene-position, center);
-}
-[data-map-theme='night'] [data-framed='true'] .atlas-ground {
-  filter: brightness(0.6) saturate(0.92) hue-rotate(9deg);
 }
 [data-framed='true'] .atlas-mist {
   background:
     radial-gradient(ellipse at center, #0114253b 12%, transparent 68%, #0314216b 100%),
     linear-gradient(#02152263, transparent 22%, transparent 83%, #02152259);
+}
+/* Keep the small lanterns and stream at the margins in both orientations. */
+:is([data-terrain='town'], [data-terrain='earth']) .atlas-ground {
+  background-size: 100% 100%;
+  filter: saturate(1.1);
+}
+:is([data-terrain='town'], [data-terrain='earth']) .atlas-ground img[data-bundled='true'] {
+  object-fit: fill;
+}
+:is([data-terrain='town'], [data-terrain='earth']) .atlas-mist {
+  background: radial-gradient(ellipse at center, #01142569, #00122734 51%, transparent 76%);
+}
+[data-map-theme='night'] [data-framed='true'] .atlas-ground {
+  filter: brightness(0.57) saturate(0.91) hue-rotate(9deg);
 }
 .atlas-compass {
   position: absolute;
@@ -352,7 +362,11 @@ body .atlas-paint .atlas-pin {
   pointer-events: none;
 }
 [data-framed='true'] .atlas-pin:before {
-  background: radial-gradient(ellipse, #01131dce 8%, #01131d52 45%, transparent 70%);
+  inset: -30%;
+  background: radial-gradient(ellipse, #010d18ef 6%, #02162799 34%, #04132144 51%, transparent 69%);
+}
+[data-framed='true'] .atlas-pin .atlas-landmark {
+  filter: brightness(1.14) saturate(1.09) drop-shadow(0 4px 4px #010810ed);
 }
 .atlas-pin[aria-current],
 .atlas-pin[data-focused='true'],
@@ -789,6 +803,9 @@ body[data-phone] .neq-map-tab .neq-notes-wrap:before {
 @container (max-width:340px) {
   .atlas-pin .atlas-caption {
     font-size: 13px;
+  }
+  .atlas-pin[aria-current] .atlas-caption > span {
+    -webkit-line-clamp: 3;
   }
 }
 body[data-ember-desktop='true'] :is(.neq-map-tab, .neq-map-modal) {

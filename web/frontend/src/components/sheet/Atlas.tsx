@@ -176,25 +176,40 @@ function PaintedWorld({
   const priority = (id: string) => (id === focused ? 2 : id === data.currentLocationId ? 1 : 0)
   for (const { x, y, room } of [...visible].sort((a, b) => priority(b.room.id) - priority(a.room.id))) {
     const current = room.id === data.currentLocationId
-    const width = Math.min(
+    const preferredWidth = Math.min(
       w * 0.54,
       Math.max(
         current ? (w > 530 ? 134 : 102) : 75,
         Math.min(260, (room.name?.length ?? 0) * (compact ? 7.6 : w > 530 ? 11.6 : 9) + 19),
       ),
     )
-    const wraps = (room.name?.length ?? 0) * (compact ? 8 : w > 530 ? 11.6 : 10) > width - 12
-    const height = (current ? (compact ? 46 : 59) : compact ? 21 : 28) + (wraps ? (compact ? 17 : 24) : 0)
-    const centered = Math.max(3, Math.min(w - width - (across || y < h - 220 ? 4 : 64), x - width / 2))
+    const wraps = (room.name?.length ?? 0) * (compact ? 8 : w > 530 ? 11.6 : 10) > preferredWidth - 12
+    const height =
+      (current ? (compact ? 46 : 59) : compact ? 21 : 28) +
+      (wraps ? (compact ? 17 : 24) : 0) +
+      (current && wraps && w <= 340 ? 17 : 0)
+    const centered = Math.max(
+      3,
+      Math.min(w - preferredWidth - (across || y < h - 220 ? 4 : 64), x - preferredWidth / 2),
+    )
     const gap = current ? 18 : radius * 0.86
     const vertical = current && y < h * 0.6 ? [y - gap - height, y + gap] : [y + gap, y - gap - height]
-    const choices = vertical.map((top) => ({ top, left: centered }))
+    const choices = vertical.map((top) => ({ top, left: centered, width: preferredWidth }))
     if (current && (branches.length || wraps) && w > 530) {
-      choices.unshift({ left: x + 24, top: y - height / 2 })
-      choices.push({ left: x - width - 24, top: y - height / 2 })
+      choices.unshift({ left: x + 24, top: y - height / 2, width: preferredWidth })
+      choices.push({ left: x - preferredWidth - 24, top: y - height / 2, width: preferredWidth })
+    }
+    // A wide, wrapped location name can hide a neighbouring landmark.
+    // Try a narrower caption aligned to either side of the beacon.
+    if (current && wraps) {
+      const width = Math.min(preferredWidth, Math.max(106, Math.min(200, w * 0.36)))
+      for (const top of vertical) {
+        choices.push({ top, left: Math.min(w - width - 4, x - 18), width })
+        choices.push({ top, left: Math.max(4, x + 18 - width), width })
+      }
     }
     const pos = choices.find(
-      ({ left, top }) =>
+      ({ left, top, width }) =>
         left >= 2 &&
         left + width <= w - 2 &&
         top >= 2 &&
@@ -207,7 +222,11 @@ function PaintedWorld({
         ),
     )
     if (pos === undefined && priority(room.id) === 0) continue
-    const { top, left } = pos ?? { top: Math.max(1, Math.min(h - height - 2, vertical[0])), left: centered }
+    const { top, left, width } = pos ?? {
+      top: Math.max(1, Math.min(h - height - 2, vertical[0])),
+      left: centered,
+      width: preferredWidth,
+    }
     // Anchor the bottom edge of a label above a pin, so a wrapped name
     // can never extend down over the party beacon.
     const above = top + height <= y - gap + 0.5

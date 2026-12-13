@@ -126,11 +126,12 @@ def _render(details):
         'the frame on unbroken dark mossy ground. Rich amber details, strong readable silhouette.'
         if 'landmark' in details else
         'High overhead three-quarter view of a hand-painted landscape. Give the terrain depth '
-        'with overlapping scenery near the margins and pools of reflected light. Leave a calmer '
-        'central clearing for map markers. For towns, let ivy, lamplit eaves and rain-wet cobbles '
-        'frame the square. For villages, surround packed earth with leafy gardens and thatch. '
-        'For built dungeons, use vaulted arches, wet stone, torchlight and blue shafts of light. '
-        'For natural caves, use shale ledges, crystal glints and pools in the rock. '
+        'with small details along the outer margins and pools of reflected light. Keep the central '
+        'two thirds quiet for map markers. Avoid prominent structures. For towns use ivy, distant '
+        'lanterns, stream banks and rain-wet cobbles. For villages, frame packed earth with leafy '
+        'gardens. Any roofs should be tiny, partly hidden and cropped by the outermost edge. '
+        'For dungeons, frame wet stone with shadowed arches and subtle shafts of blue light. '
+        'For caves, keep shale ledges and crystal glints at the edges. '
         'No identifiable destinations, paths, horizon or isolated central subject.'
     )
     instructions = (
