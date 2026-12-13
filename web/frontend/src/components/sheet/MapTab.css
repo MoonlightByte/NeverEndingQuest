@@ -211,7 +211,6 @@ body .atlas-surface .atlas-tools button:hover,
   background-image: url('../../assets/atlas/marsh.webp');
 }
 [data-terrain='dungeon'] .atlas-ground {
-  --scene-position: 17% 23%;
   background-image: url('../../assets/atlas/dungeon.webp');
 }
 [data-terrain='cavern'] .atlas-ground {
@@ -235,28 +234,15 @@ body .atlas-surface .atlas-tools button:hover,
     radial-gradient(ellipse at center, #00121a10 34%, #03151e59 74%, #041927b8 105%),
     linear-gradient(#05121a60, transparent 21%, transparent 80%, #02142071);
 }
-/* Keep shafts of light and edge scenery visible around the route overlay. */
+/* Preserve the quiet center and edge details of the bundled map art in both orientations. */
 [data-framed='true'] .atlas-ground {
-  background-position: var(--scene-position, center);
-  filter: brightness(0.79) saturate(0.9);
-}
-[data-framed='true'] .atlas-ground img {
-  object-position: var(--scene-position, center);
-}
-[data-framed='true'] .atlas-mist {
-  background:
-    radial-gradient(ellipse at center, #0114253b 12%, transparent 68%, #0314216b 100%),
-    linear-gradient(#02152263, transparent 22%, transparent 83%, #02152259);
-}
-/* Keep the small lanterns and stream at the margins in both orientations. */
-:is([data-terrain='town'], [data-terrain='earth']) .atlas-ground {
   background-size: 100% 100%;
   filter: saturate(1.1);
 }
-:is([data-terrain='town'], [data-terrain='earth']) .atlas-ground img[data-bundled='true'] {
+[data-framed='true'] .atlas-ground img[data-bundled='true'] {
   object-fit: fill;
 }
-:is([data-terrain='town'], [data-terrain='earth']) .atlas-mist {
+[data-framed='true'] .atlas-mist {
   background: radial-gradient(ellipse at center, #01142569, #00122734 51%, transparent 76%);
 }
 [data-map-theme='night'] [data-framed='true'] .atlas-ground {

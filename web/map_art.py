@@ -127,11 +127,11 @@ def _render(details):
         if 'landmark' in details else
         'High overhead three-quarter view of a hand-painted landscape. Give the terrain depth '
         'with small details along the outer margins and pools of reflected light. Keep the central '
-        'two thirds quiet for map markers. Avoid prominent structures. For towns use ivy, distant '
-        'lanterns, stream banks and rain-wet cobbles. For villages, frame packed earth with leafy '
-        'gardens. Any roofs should be tiny, partly hidden and cropped by the outermost edge. '
-        'For dungeons, frame wet stone with shadowed arches and subtle shafts of blue light. '
-        'For caves, keep shale ledges and crystal glints at the edges. '
+        '80 percent quiet for map markers. For towns and villages use rain-wet cobbles or '
+        'packed earth with leafy edges, a stream or distant lanterns. Omit houses and roofs. '
+        'For dungeons use empty damp diagonal flagstones. For caves use smooth natural slate. '
+        'Limit underground detail to dim reflected light and water in the outer corners. '
+        'No doors, stairs, arches, buildings, passages, pillars or crystal formations. '
         'No identifiable destinations, paths, horizon or isolated central subject.'
     )
     instructions = (

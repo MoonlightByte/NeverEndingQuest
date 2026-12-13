@@ -235,7 +235,7 @@ function PaintedWorld({
   }
   const moveCompass = bounds.some((b) => b.x - b.w / 2 < 64 && b.y - b.h / 2 < 77)
   const surface = terrain(data.area)
-  // Towns and underground scenes carry their architecture at the edges.
+  // Town and underground maps keep their scenery at the edges.
   // Keep the scene within its own edges as the player pans past the last pin.
   const framed = ['town', 'earth', 'dungeon', 'cavern'].includes(surface)
   const scene = framed ? clampViewBox(view) : view
