@@ -203,7 +203,7 @@ body .atlas-surface .atlas-tools button:hover,
 }
 .atlas-ground {
   position: absolute;
-  background: url('../../assets/atlas/wood.webp') center/cover;
+  background: url('../../assets/atlas/wood.webp') center/cover no-repeat;
   pointer-events: none;
   filter: brightness(0.77) saturate(0.98);
 }
@@ -238,6 +238,9 @@ body .atlas-surface .atlas-tools button:hover,
 [data-framed='true'] .atlas-ground {
   background-size: 100% 100%;
   filter: saturate(1.1);
+}
+:is([data-terrain='town'], [data-terrain='earth']) .atlas-ground {
+  filter: brightness(0.77) saturate(0.78);
 }
 [data-framed='true'] .atlas-ground img[data-bundled='true'] {
   object-fit: fill;
