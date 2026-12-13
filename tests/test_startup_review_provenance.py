@@ -1293,8 +1293,9 @@ def test_the_engine_author_offers_only_the_scope_options():
     # listed (build-creation-speed.md lists every sentence); then an asked list given in full, the note's meanings,
     # and worn, held and carried proposed in one list; creation speed 7: the build finalized as heard, asked_again
     # and a proposal in place of a bare re-ask, three or four for a new player; creation speed 8: listed only when
-    # every option is named.
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "651073f32d87"
+    # every option is named; creation seat (owner, for testing): W1 the five details told as suggestions, W2 no
+    # language from a species, W7 what the choice itself does, before its options.
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "5d854b94b6bd"
 
 
 @pytest.mark.parametrize("decision, items, digest", [
