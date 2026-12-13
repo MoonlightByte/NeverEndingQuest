@@ -1,3 +1,7 @@
+import { PhoneContext, usePhoneLayout, usePhone } from '../mobile/phoneContext'
+import { storyBackdrop } from '../sheet/shippedArt'
+import { PhoneNav } from '../mobile/Phone'
+import { MobileDice } from '../mobile/MobileDice'
 import { ConnectionNotice } from './ConnectionNotice'
 /**
  * AppShell (plan 4.4a) -- the full player layout:
@@ -47,6 +51,7 @@ import '../../theme/ember-desktop.css'
 import '../../theme/tavern-desktop-review.css'
 
 function FirstRunBanner() {
+  const mobile = usePhone()?.active
   const sessionMode = useSession((s) => s.mode)
   const [dismissed, setDismissed] = useState(true)
   useEffect(() => setDismissed(Boolean(localStorage.getItem('neq_bannerDismissed'))), [])
@@ -57,6 +62,11 @@ function FirstRunBanner() {
   // #2067: the banner points at Settings and API keys, which a hosted page does not offer.
   const isLocalEdition = (import.meta.env.VITE_EDITION ?? 'local') === 'local'
   if (!isLocalEdition || dismissed || sessionMode !== 'disconnected') return null
+  if (mobile) return <div className="ember-welcome-banner mq-welcome">
+    <strong>Before your first adventure</strong>
+    <p>Choose your AI provider in Settings. For a local server, enter its URL and tap Test Connection.</p>
+    <button onClick={() => { localStorage.setItem('neq_bannerDismissed', 'true'); setDismissed(true) }}>Dismiss</button>
+  </div>
   return <div className="ember-welcome-banner m-2 flex items-center gap-3 rounded-md border border-[#4a6da7] bg-[#2b3a55] px-3.5 py-2.5 text-[13px] leading-snug text-[#dde6f5]"><span className="flex-1">Welcome to NeverEndingQuest! Before you start, open <strong>Settings</strong> (gear icon, top right) to choose your AI provider. Want local/zero-cost or a custom server? Pick <strong>Local / Custom Server</strong>, paste your endpoint URL, then click <strong>Test Connection</strong>. You can also set your OpenAI API key there -- no file editing needed.</span><button type="button" onClick={() => { localStorage.setItem('neq_bannerDismissed', 'true'); setDismissed(true) }} className="rounded bg-[#4a6da7] px-3 py-1 text-xs text-white">Dismiss</button></div>
 }
 
@@ -70,6 +80,8 @@ function ExitOverlay() {
 /** Center column: transcript, dice and command; compact mode retains its party rail. */
 function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFocus: () => void }) {
   const ember = useEmberDesktop()
+  const phone = usePhone()
+  const mobile = phone?.active
   const location = useWorld(state => state.location)
   const dice = useDiceRolls()
   const [rollInsertion, setRollInsertion] = useState<RollInsertion>()
@@ -87,24 +99,25 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
   return (
     <div className="neq-main-panel flex min-h-0 flex-col">
       {!ember && <><div className="neq-game-panel-header flex shrink-0 items-center">
-        {awaitingInitiative && <span className="neq-panel-header-label">Game Output</span>}
-        <AdventureBox />
+        {!mobile && awaitingInitiative && <span className="neq-panel-header-label">Game Output</span>}
+        {!mobile && <AdventureBox />}
         <div className="neq-party-scroller min-w-0 flex-1">
           {/* Self-gating pair: PartyStrip out of combat, InitiativeTracker in. */}
           <PartyStrip />
           <InitiativeTracker />
         </div>
-        <DiceStrip state={dice} onInsertRoll={insertRoll} />
+        {!mobile && <DiceStrip state={dice} onInsertRoll={insertRoll} />}
       </div>
       <div className="neq-header-divider" /></>}
-      {!ember && <div id="neq-dice-results-host" />}
+      {!ember && !mobile && <div id="neq-dice-results-host" />}
+      {mobile && <MobileDice state={dice} insert={(text, faces) => { insertRoll(text, faces); phone.go('story') }} />}
       <FirstRunBanner />
       <ConnectionNotice />
-      {ember && <div className="tavern-story-heading">
+      {ember && <div className="tavern-story-heading" style={storyBackdrop(location)}>
         <div><span className="tavern-eyebrow">Your adventure</span><h2>{location?.currentLocation || 'The next chapter awaits'}</h2></div>
         <button type="button" aria-pressed={focused} onClick={onToggleFocus}>{focused ? 'Show character & party' : 'Focus story'}<span aria-hidden="true">{focused ? ' ↙' : ' ↗'}</span></button>
       </div>}
-      <div className="min-h-0 flex-1">
+      <div className="mq-log-host min-h-0 flex-1">
         <GameLog />
       </div>
       <ModuleProgressOverlay />
@@ -118,7 +131,9 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
 export function AppShell() {
   const [focused, setFocused] = useState(false)
   useEffect(() => startAfterRestoreReload(), []) // #2067: after a Load's reload
-  const ember = useEmberViewport()
+  const phone = usePhoneLayout()
+  const emberViewport = useEmberViewport()
+  const ember = emberViewport && !phone.active
   useEffect(() => { if (!ember) setFocused(false) }, [ember])
   const connected = useSession(state => state.connected)
   const instance = useSession(state => state.serverInstanceId)
@@ -156,11 +171,13 @@ export function AppShell() {
   }, [])
   const combat = useWorld((state) => state.initiative.active)
   return (
+    <PhoneContext.Provider value={phone}>
     <EmberPresentation value={ember}>
       <CoreHydrationOwner />
       <StartingPanel />
       <div
         className={`neq-app-grid${ember ? ' ember-desktop' : ''}${focused ? ' tavern-story-focused' : ''}`}
+        data-page={phone.active ? phone.page : undefined}
         data-desktop-design="tavern-review"
       >
         <header style={{ gridArea: 'header' }}>
@@ -173,6 +190,7 @@ export function AppShell() {
         <aside className="neq-rail-area min-h-0" style={{ gridArea: 'rail' }}>
           <RightPanelTabs />
         </aside>
+        {phone.active && <PhoneNav />}
         {ember && <aside className="ember-people" style={{ gridArea: 'people' }} aria-label="Party and initiative">
           <h2><EmberIcon name="people" />{combat ? 'Initiative' : 'Party & nearby'}{!combat && <AdventureBox />}</h2>
           {combat && <AdventureBox />}
@@ -193,5 +211,6 @@ export function AppShell() {
       <CompressionOverlay />
       <ExitOverlay />
     </EmberPresentation>
+    </PhoneContext.Provider>
   )
 }

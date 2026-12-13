@@ -4,6 +4,7 @@
  * store. Mirrors the legacy #debug-tab token-usage-header + debug-scrollable.
  */
 import { useEffect, useRef } from 'react'
+import { usePhone } from '../mobile/phoneContext'
 import { useLog } from '../../stores'
 import './DebugTab.css'
 
@@ -12,6 +13,7 @@ function formatTimestamp(timestamp: string): string {
 }
 
 export function DebugTab() {
+  const mobile = usePhone()?.active
   const debug = useLog((s) => s.debug)
   const tokens = useLog((s) => s.tokens)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -24,7 +26,15 @@ export function DebugTab() {
 
   return (
     <div className="neq-debug-tab">
-      <div className="neq-token-usage-header">
+      {mobile ? <><h3>Local session</h3>
+        <dl className="mq-token-counts">
+          <div><dt>Tokens per minute</dt><dd>{tokens.tpm.toLocaleString()}</dd></div>
+          <div><dt>Requests per minute</dt><dd>{tokens.rpm.toLocaleString()}</dd></div>
+          <div><dt>Total tokens</dt><dd>{tokens.total_tokens.toLocaleString()}</dd></div>
+        </dl>
+        <h3>Activity</h3>
+        {!debug.length && <p>No debug messages yet.</p>}
+      </> : <div className="neq-token-usage-header">
         <div className="neq-token-stats">
           <span className="neq-token-label">TPM:</span> <span className="neq-token-value">{tokens.tpm.toLocaleString()}</span>
           <span className="neq-token-separator">|</span>
@@ -32,7 +42,7 @@ export function DebugTab() {
           <span className="neq-token-separator">|</span>
           <span className="neq-token-label">Total:</span> <span className="neq-token-value">{tokens.total_tokens.toLocaleString()}</span>
         </div>
-      </div>
+      </div>}
       <div ref={scrollRef} className="neq-debug-scrollable">
         {debug.length === 0 ? null : (
           debug.map((entry, i) => (

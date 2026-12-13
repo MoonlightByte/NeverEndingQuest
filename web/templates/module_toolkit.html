@@ -2595,6 +2595,16 @@
                                           placeholder="Describe your module concept in detail. Include themes, settings, key NPCs, plot hooks, and any specific elements you want included..."
                                           required></textarea>
                                 
+                                <label for="map-art">Map artwork for this adventure</label>
+                                <select id="map-art" class="game-input" autocomplete="off" aria-describedby="map-art-help">
+                                    <option value="" selected>Built-in art by location type</option>
+                                    <option value="terrain">Generate terrain only</option>
+                                    <option value="illustrated">Generate terrain and landmarks</option>
+                                </select>
+                                <small id="map-art-help" style="display:block; margin:6px 0 18px; line-height:1.45">
+                                    Optional OpenAI images may incur charges. Generate one landscape per area (up to 10)
+                                    and optionally up to 10 landmarks per adventure. Other places use built-in art.
+                                </small>
                                 <button type="submit" class="game-button primary" id="generate-btn">Generate Module</button>
                             </form>
                             
@@ -5827,6 +5837,17 @@
         
         // Initialize module builder elements after DOM is ready
         function initializeModuleBuilderElements() {
+            const mapArtSelect = document.getElementById('map-art');
+            if (mapArtSelect) {
+                mapArtSelect.value = '';
+                try {
+                    mapArtSelect.disabled = localStorage.getItem('imageGenerationEnabled') === 'false';
+                } catch { mapArtSelect.disabled = true; }
+                if (mapArtSelect.disabled) {
+                    document.getElementById('map-art-help').textContent =
+                        'Image generation is off. The map will use built-in art by location type.';
+                }
+            }
             moduleForm = document.getElementById('module-form');
             generateBtn = document.getElementById('generate-btn');
             cancelBtn = document.getElementById('cancel-btn');
@@ -5918,7 +5939,14 @@
                     
                     builderGeneration++;
                     builderRunning = true;
+                    const artwork = document.getElementById('map-art');
+                    let mapArt = artwork.value;
+                    artwork.value = '';
+                    try {
+                        if (localStorage.getItem('imageGenerationEnabled') === 'false') mapArt = '';
+                    } catch { mapArt = ''; }
                     socket.emit('start_build', {
+                        ...(mapArt ? {map_art: mapArt} : {}),
                         module_name: moduleName,
                         num_areas: numAreas,
                         locations_per_area: locationsPerArea,

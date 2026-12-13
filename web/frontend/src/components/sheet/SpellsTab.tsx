@@ -1,3 +1,5 @@
+import { usePhone } from '../mobile/phoneContext'
+import { Features, Item } from '../mobile/Collection'
 /**
  * Spells tab (plan Task 4.4d): spell save DC / spell attack / slot stats plus
  * the per-level spell list with hover detail cards. Renders
@@ -34,6 +36,7 @@ function SpellRow({
   prepared: boolean
   detail?: Record<string, unknown>
 }) {
+  const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const targetRef = useRef<HTMLSpanElement>(null)
   const tooltipRef = useRef<HTMLDivElement>(null)
@@ -52,6 +55,8 @@ function SpellRow({
     setPosition({ left, top })
   }, [detail, hovered])
 
+  if (mobile) return <Item name={spell} kind="spell" sub={group.levelName+(prepared?' · Prepared':'')}>
+    <SpellDetails detail={detail} fallbackName={spell}/></Item>
   return (
     <div
       className="neq-spell-item relative flex items-center justify-between text-sm"
@@ -86,10 +91,13 @@ function formatComponents(raw: unknown): string {
 function spellKey(name: string): string { return name.toLowerCase().replace(/['\s/-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '') }
 
 function MagicCategory({ title, items }: { title: string; items: EquipmentItem[] }) {
+  const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const { data } = useSpellReference()
   if (items.length === 0) return null
-  return <section className="neq-magic-category"><h4>{title}</h4>{items.map((item, index) => <div key={`${item.name}-${index}`} title={ember ? undefined : item.description || 'No description available.'} className="neq-magic-item">
+  return <section className="neq-magic-category"><h4>{title}</h4>{items.map((item, index) => mobile ? <Item key={index} name={item.name} type={item.type+' '+item.subtype} sub={'× '+item.quantity}>
+    <EquipmentDetails item={item}/>{title==='Scrolls'&&<SpellDetails detail={data[emberSpellKey(item.name.replace(/^scroll\s+(of\s+)?/i,''))]} fallbackName={item.name}/>}
+  </Item> : <div key={`${item.name}-${index}`} title={ember ? undefined : item.description || 'No description available.'} className="neq-magic-item">
     <span className="neq-magic-item-name">{ember ? <EmberInspection label={item.name}><EquipmentDetails item={item} />{(item.subtype === 'scroll' || /scroll/i.test(item.type)) && <SpellDetails detail={data[emberSpellKey(item.name.replace(/^scroll\s+(of\s+)?/i, ''))]} fallbackName={item.name} />}</EmberInspection> : item.name}</span>
     {title === 'Scrolls' && item.spellLevel !== null && <span className="neq-spell-badge">{item.spellLevel === 0 ? 'Cantrip' : `Level ${item.spellLevel}`}</span>}
     {title !== 'Magic Items' && (item.quantity > 1 ? <span className="neq-magic-item-charges">×{item.quantity}</span> : item.consumable ? <span className="neq-magic-item-charges neq-consumable">[1x]</span> : null)}
@@ -98,6 +106,7 @@ function MagicCategory({ title, items }: { title: string; items: EquipmentItem[]
 }
 
 export function SpellsTab({ expanded = false }: { expanded?: boolean } = {}) {
+  const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const spells = usePlayer((s) => s.spells)
   const error = usePlayer((s) => s.dataErrors.spells)
@@ -105,13 +114,13 @@ export function SpellsTab({ expanded = false }: { expanded?: boolean } = {}) {
   const { data: spellData, status: referenceStatus, retry } = useSpellReference()
 
   if (error) {
-    return <p role={ember ? 'alert' : undefined} data-state="error" className="ember-sheet-status p-4 font-body text-sm text-red-400">{error}</p>
+    return <p role={ember || mobile ? 'alert' : undefined} data-state="error" className="ember-sheet-status p-4 font-body text-sm text-red-400">{error}</p>
   }
   if (notice) {
-    return <p role={ember ? 'status' : undefined} data-state="notice" className="ember-sheet-status p-4 font-body text-sm text-secondary">{notice}</p>
+    return <p role={ember || mobile ? 'status' : undefined} data-state="notice" className="ember-sheet-status p-4 font-body text-sm text-secondary">{notice}</p>
   }
   if (!spells) {
-    return <p role={ember ? 'status' : undefined} data-state="loading" className="ember-sheet-status p-4 font-body text-sm text-secondary">Loading spells...</p>
+    return <p role={ember || mobile ? 'status' : undefined} data-state="loading" className="ember-sheet-status p-4 font-body text-sm text-secondary">Loading spells...</p>
   }
 
   const view = spellcastingView(spells)
@@ -126,8 +135,8 @@ export function SpellsTab({ expanded = false }: { expanded?: boolean } = {}) {
     <div className="neq-spells-tab">
       {referenceStatus === 'error' && <p role="status">Spell reference unavailable. <button type="button" onClick={retry}>Retry details</button></p>}
       <div className="neq-spells-sheet">
-      {view ? <div className="neq-spellcasting-section">{ember && expanded ? <SpellcastingSummary data={spells} casting={view} /> : <h3>SPELLCASTING</h3>}
-      {!(ember && expanded) && (view.saveDC !== null || view.attackBonus !== null) && <div className="neq-spell-stats">
+      {view ? <div className="neq-spellcasting-section">{(mobile || ember && expanded) ? <SpellcastingSummary data={spells} casting={view} /> : <h3>SPELLCASTING</h3>}
+      {!((mobile || ember && expanded)) && (view.saveDC !== null || view.attackBonus !== null) && <div className="neq-spell-stats">
         {view.saveDC !== null && <span>Save DC: {view.saveDC}</span>}
         {view.attackBonus !== null && <span>Spell Attack: {formatModifier(view.attackBonus)}</span>}
       </div>}
@@ -135,7 +144,7 @@ export function SpellsTab({ expanded = false }: { expanded?: boolean } = {}) {
         <div key={group.levelIndex} className="neq-spell-level-group">
           <div className="neq-spell-level-header">
             <span className="neq-spell-level-name">{group.levelName}</span>
-            {group.slots && <SlotBadge slots={group.slots} />}
+            {!mobile && group.slots && <SlotBadge slots={group.slots} />}
           </div>
           <div className="neq-spell-list">
             {group.spells.map((spell) => (
@@ -150,7 +159,8 @@ export function SpellsTab({ expanded = false }: { expanded?: boolean } = {}) {
           </div>
         </div>
       ))}
-      </div> : <div role={ember ? 'status' : undefined} data-state="empty" className="neq-no-spells ember-sheet-status">This character does not have spellcasting abilities.</div>}
+      </div> : <div role={ember || mobile ? 'status' : undefined} data-state="empty" className="neq-no-spells ember-sheet-status">This character does not have spellcasting abilities.</div>}
+      {mobile && <Features data={spells}/>}
       <div className="neq-magic-items-section">
         <MagicCategory title="Scrolls" items={scrolls} />
         <MagicCategory title="Potions" items={potions} />

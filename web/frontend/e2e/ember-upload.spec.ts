@@ -83,6 +83,7 @@ test('actual upload persists and refreshes desktop, viewer, initiative and phone
   await request.post('/__parity__/scenario/exploration')
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.locator('.ember-desktop')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Character', exact: true }).click()
   await sheet.evaluate(image => (image as HTMLImageElement).decode())
   const priorPhoneSrc = await sheet.getAttribute('src')
   const phoneImageResponse = page.waitForResponse(response => response.url().includes('/static/portraits/arden_vale.png?') && response.request().resourceType() === 'image')

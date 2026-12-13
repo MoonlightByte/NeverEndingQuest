@@ -8,6 +8,7 @@ import './theme/ember-surfaces.css'
 // handlers (services/socket.ts is the sole socket.io-client owner).
 import './services/socket'
 import App from './App.tsx'
+import './theme/mobile.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

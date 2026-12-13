@@ -1,3 +1,5 @@
+import { usePhone } from '../mobile/phoneContext'
+import { PhoneHeader } from '../mobile/Phone'
 import { useEffect, useRef, useState } from 'react'
 import { emitC } from '../../services/socket'
 import { ConfirmDialog } from '../dialogs/ConfirmDialog'
@@ -36,6 +38,7 @@ const buttonClass =
 export const EXIT_SAFE_MESSAGE = 'You can now safely close this browser tab.'
 
 export function HeaderBar() {
+  const phone = usePhone()
   const ember = useEmberViewport()
   const [confirmExit, setConfirmExit] = useState(false)
   const exitSubmitted = useRef(false)
@@ -118,6 +121,23 @@ export function HeaderBar() {
   const locationDetails = location
     ? (location.time ? `${location.day} ${location.month} ${location.year} - ${location.time}` : 'Time Unknown')
     : ''
+
+  if (phone?.active) return <>
+    <PhoneHeader start={handleStart} save={handleSave} load={handleLoad} reset={handleReset} update={handleVersion} toolkit={handleToolkit}
+      exit={() => { exitSubmitted.current = false; setConfirmExit(true) }}
+      landing={!gameReady && !isStarting} hasUpdate={version?.update_available === true}
+      startLabel={gameReady ? 'Game running' : isStarting ? 'Starting…' : startLabel}
+      canStart={connected && !isStarting && !gameReady && !recoveryRequired && !restorePending && !startLockedByAllowance}
+      canSave={!resetPending && connected && lifecycleAvailable}
+      canLoad={!resetPending && connected && loadAvailable}
+      canReset={!resetPending && connected && recoveryControlsAvailable}
+      status={<><ConnectionDot />{isLocalEdition && <SpendLine />}
+        {isLocalEdition && companionVoicesEnabled !== null && <label>Companion voices
+          <select disabled={!connected} value={companionVoicesEnabled ? 'on' : 'off'} onChange={e => emitC('set_companion_voices', { enabled: e.target.value === 'on' })}><option value="on">On</option><option value="off">Off</option></select>
+        </label>}</>} />
+    {isLocalEdition && <SettingsMenu />}
+    {confirmExit && <ConfirmDialog title="Exit Game" message="Are you sure you want to exit the game?" confirmLabel="Exit Game" onCancel={() => setConfirmExit(false)} onConfirm={handleExit} />}
+  </>
 
   return (
     <div className="neq-header flex items-center justify-between border-b-2 border-card bg-panel px-5 py-[10px]">

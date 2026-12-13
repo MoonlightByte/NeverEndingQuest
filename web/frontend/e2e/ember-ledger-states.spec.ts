@@ -1,15 +1,15 @@
 import { expect, test } from '@playwright/test'
 test.skip(process.env.NEQ_E2E_LEDGER !== '1', 'Dedicated isolated ledger server required')
-test('phone Storage retains its existing failure copy and close control', async ({ page, request }, info) => {
+test('phone Storage announces failures and can be closed', async ({ page, request }, info) => {
   await request.post('/__ledger__/error')
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/play/')
-  await page.getByRole('tab', { name: 'Inventory', exact: true }).click()
+  await page.getByRole('button', { name: 'Pack', exact: true }).click()
   await page.getByRole('button', { name: /Player Storage/i }).click()
-  await expect(page.getByRole('dialog').getByText('No player storage found.', { exact: true })).toBeVisible()
-  await expect(page.getByRole('dialog').getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('dialog').getByText(/Could not load storage data/)).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveCount(1)
   await page.screenshot({ path: info.outputPath('storage-phone-error.png') })
-  await page.locator('.neq-storage-modal-parity').screenshot({ path: info.outputPath('storage-phone-error-card.png') })
+  await page.getByRole('dialog').screenshot({ path: info.outputPath('storage-phone-error-card.png') })
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })

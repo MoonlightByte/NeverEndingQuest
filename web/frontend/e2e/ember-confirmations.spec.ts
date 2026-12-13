@@ -96,7 +96,7 @@ test('canceling pending restore does not emit an action or leave a restart marke
   expect(await page.evaluate(() => sessionStorage.getItem('neq_restart_server_instance'))).toBeNull()
 })
 
-test('desktop exit stays themed and cancelable; phone keeps native confirmation', async ({ page }, info) => {
+test('exit stays themed and cancelable on desktop and phone', async ({ page }, info) => {
   const events = observeActions(page)
   await page.setViewportSize({ width: 1586, height: 992 })
   await page.goto('/play/')
@@ -110,12 +110,10 @@ test('desktop exit stays themed and cancelable; phone keeps native confirmation'
   await expect(exit).toBeFocused()
   expect(events.filter(event => event.event === 'user_exit')).toEqual([])
   await page.setViewportSize({ width: 390, height: 844 })
-  const native = page.waitForEvent('dialog')
-  const click = exit.click()
-  const prompt = await native
-  expect(prompt.message()).toBe('Are you sure you want to exit the game?')
-  await prompt.dismiss()
-  await click
+  await page.getByRole('button', { name: 'Adventure menu' }).click()
+  await exit.click()
+  await expect(confirmation).toContainText('Are you sure you want to exit the game?')
+  await confirmation.getByRole('button', {name:'Cancel'}).click()
   await expect(confirmation).toHaveCount(0)
   expect(events.filter(event => event.event === 'user_exit')).toEqual([])
 })

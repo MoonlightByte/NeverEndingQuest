@@ -34,9 +34,13 @@ test('full save mode and selected load retain their public fields', async ({ pag
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: 'Load', exact: true })).toBeFocused()
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.getByRole('button', { name: 'Load', exact: true }).click()
-  await expect(page.locator('.neq-save-item-parity').first()).toHaveCSS('font-family', /Segoe UI/)
-  await expect(page.locator('.neq-save-mode-badge-parity').first()).toHaveCSS('background-color', 'rgb(33, 150, 243)')
+  await page.getByRole('button', { name: 'Adventure menu' }).click()
+  await page.getByRole('button', { name: 'Load game', exact: true }).click()
+  const phoneSave = page.locator('.mq-save-list button').first()
+  await expect(phoneSave).toHaveCSS('font-family', /MQSerif/)
+  await phoneSave.click()
+  await expect(phoneSave).toHaveAttribute('aria-pressed','true')
+  await expect(page.locator('.mq-save-footer')).toContainText(/Auto backup|Archive|Game state/)
 })
 
 test('reset confirmation is deliberate and opening or cancelling never sends reset', async ({ page }, info) => {
@@ -92,5 +96,5 @@ test('a twenty-combatant initiative list stays scrollable while input is process
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.locator('.ember-combat-caption')).toHaveCSS('color', 'rgb(255, 165, 0)')
-  await expect(page.locator('.ember-combat-caption')).toHaveCSS('font-size', '13px')
+  await expect(page.locator('.ember-combat-caption')).toHaveCSS('font-size', '10px')
 })

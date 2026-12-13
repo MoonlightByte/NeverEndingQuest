@@ -1,3 +1,6 @@
+import { usePhone } from '../mobile/phoneContext'
+import { Warning } from '../mobile/Warning'
+import { useWorld } from '../../stores'
 import { useEffect, useRef, useState } from 'react'
 import { emitC } from '../../services/socket'
 import { useDialogs, useLog, useSession } from '../../stores'
@@ -20,6 +23,7 @@ const RESET_ACTIONS = [
 
 /** Body unmounts on close, so every open generates a fresh confirmation code. */
 function ResetDialogBody() {
+  const mobile = usePhone()?.active
   const ember = useEmberViewport()
   const closeDialog = useDialogs((s) => s.closeDialog)
   const [code] = useState(() => generateResetCode())
@@ -49,6 +53,7 @@ function ResetDialogBody() {
     if (!busy.current) closeDialog()
   }
 
+  const moduleName = useWorld(s => s.plot?.moduleTitle)
   const confirmed = typed === code
 
   const performReset = async () => {
@@ -83,6 +88,10 @@ function ResetDialogBody() {
     }
   }
 
+  if (mobile) return <Warning reset name={moduleName || 'Current campaign'} subtitle={moduleName ? 'Current campaign' : 'All characters and progress'}
+    code={code} value={typed} edit={setTyped} locked={!connected} busy={resetting} cancel={requestClose} confirm={performReset}>
+    {errorMessage && <p role="alert">{errorMessage}</p>}
+  </Warning>
   return (
     <DialogShell title={ember ? 'Campaign Reset' : <><span className="text-[#f44336]">⚠️</span> CAMPAIGN RESET <span className="text-[#f44336]">⚠️</span></>} onClose={requestClose} maxWidth="750px" legacy className="neq-reset-dialog-parity" initialFocusRef={inputRef}>
       <div>

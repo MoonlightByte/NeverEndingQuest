@@ -1,3 +1,5 @@
+import { frameDiscoveries } from './atlasGeometry'
+import { MapSurface } from './Atlas'
 /**
  * Full-screen map (plan Task 5): the rail's fog-of-war map and Explorer's
  * Notes, side by side at a size you can actually read.
@@ -13,7 +15,7 @@
  * the background out of the tab order while the dialog is open) can't
  * disable the dialog itself.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createMap, type MapperHandle } from 'mapper-lib'
 import type { MapTheme } from '../../stores'
@@ -28,22 +30,27 @@ import {
   setViewBox,
   structuralKey,
   wirePanZoom,
-  zoomPercent,
   type ViewBox,
 } from './useMapPanZoom'
 
 export interface MapModalProps {
   mapData: MapDataPayload
   theme: MapTheme
+  initialChart?: boolean
+  warning?: string | null
   onClose: () => void
 }
 
-export function MapModal({ mapData, theme, onClose }: MapModalProps) {
+export function MapModal({ mapData, theme, onClose, initialChart = false, warning }: MapModalProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const handleRef = useRef<MapperHandle | null>(null)
   const keyRef = useRef('')
   const panZoomCleanupRef = useRef<(() => void) | null>(null)
-  const [zoomPct, setZoomPct] = useState(100)
+  const [drawing, setDrawing] = useState<SVGSVGElement | null>(null)
+  const [chart, setChart] = useState(initialChart)
+  const locationRef = useRef(mapData.currentLocationId)
+  const lastChart = useRef(chart)
+  const [camera, setCamera] = useState(FULL_VB)
   const [focusedRowId, setFocusedRowId] = useState<string | null>(null)
 
   // Same spoiler guard as the rail: never mark a room the payload hasn't
@@ -53,9 +60,14 @@ export function MapModal({ mapData, theme, onClose }: MapModalProps) {
   const currentIsRevealed =
     mapData.currentLocationId !== null && mapData.revealed.includes(mapData.currentLocationId)
 
-  function applyMarker(handle: MapperHandle) {
-    applyCurrentMarker(handle.svg, currentIsRevealed ? mapData.currentLocationId : null)
-  }
+  const handleFit = useCallback(() => {
+    setFocusedRowId(null)
+    const svg = handleRef.current?.svg
+    if (!svg) return
+    const fit = frameDiscoveries(mapData, svg, computeAutoFitViewBox(svg, mapData.revealed), chart)
+    setViewBox(svg, fit)
+    setCamera(fit)
+  }, [mapData, chart])
 
   // DialogShell owns nested inertness, focus and scroll locking.
 
@@ -65,6 +77,9 @@ export function MapModal({ mapData, theme, onClose }: MapModalProps) {
 
     // The palette is baked into the rendered SVG by createMap, so a theme
     // change is a rebuild trigger just like a structural one.
+    const relocated = locationRef.current !== mapData.currentLocationId
+    locationRef.current = mapData.currentLocationId
+    if (relocated) setFocusedRowId(null)
     const key = structuralKey(mapData) + '|' + theme
     // Rebuild only when the map's structure or palette actually changed (or
     // there's no live handle to reuse). `mapData` is a fresh object on every
@@ -83,34 +98,37 @@ export function MapModal({ mapData, theme, onClose }: MapModalProps) {
         instant: true,
       })
       handleRef.current = handle
+      setDrawing(handle.svg)
+      if (!keyRef.current.startsWith(mapData.areaId + ':')) setFocusedRowId(null)
       keyRef.current = key
       // A fresh SVG starts at mapper-lib's full-map viewBox, so auto-fit is
       // the right view here (unlike the refresh path below, which must leave
       // whatever the user is looking at alone).
       handle.setRevealed(mapData.revealed)
-      applyMarker(handle)
-      const fit = computeAutoFitViewBox(handle.svg, mapData.revealed)
-      setViewBox(handle.svg, fit)
-      setZoomPct(zoomPercent(fit))
+      applyCurrentMarker(handle.svg, currentIsRevealed ? mapData.currentLocationId : null)
+      handleFit()
     } else {
       // Same map, new payload: fold in the server's revealed set and move the
       // marker in place. The instance is `instant`, so setRevealed applies
       // without animation; the viewBox and zoom% are deliberately untouched.
       const handle = handleRef.current
+      const lost = handle.revealed().some((id) => !mapData.revealed.includes(id))
       handle.setRevealed(mapData.revealed)
-      applyMarker(handle)
+      applyCurrentMarker(handle.svg, currentIsRevealed ? mapData.currentLocationId : null)
+      if (relocated || lost || lastChart.current !== chart) handleFit()
     }
+    lastChart.current = chart
 
     // Wired once against a getter, so it survives the rebuilds above and is
     // torn down exactly once, by the unmount effect below.
     if (!panZoomCleanupRef.current) {
       panZoomCleanupRef.current = wirePanZoom(
-        el,
+        el.parentElement ?? el,
         () => handleRef.current?.svg ?? null,
-        (vb: ViewBox) => setZoomPct(zoomPercent(vb)),
+        (vb: ViewBox) => setCamera(vb),
       )
     }
-  }, [mapData, theme])
+  }, [mapData, theme, chart, currentIsRevealed, handleFit])
 
   // StrictMode-safe teardown: removes the pan/zoom listeners and destroys the
   // rendered SVG once, on unmount. The effect above then rebuilds on a
@@ -129,41 +147,45 @@ export function MapModal({ mapData, theme, onClose }: MapModalProps) {
     const svg = handleRef.current?.svg
     if (!svg) return
     setViewBox(svg, vb)
-    setZoomPct(zoomPercent(vb))
-  }
-
-  function handleFit() {
-    const svg = handleRef.current?.svg
-    if (svg) view(computeAutoFitViewBox(svg, mapData.revealed))
+    setCamera(vb)
   }
 
   function handleRowClick(roomId: string) {
     setFocusedRowId(roomId)
     const svg = handleRef.current?.svg
-    if (svg) focusRoom(svg, roomId, (vb) => setZoomPct(zoomPercent(vb)))
+    if (svg) focusRoom(svg, roomId, (vb) => setCamera(vb))
   }
 
   return createPortal(
-    <DialogShell title={mapData.areaName} onClose={onClose} maxWidth="min(1400px, 96vw)">
+    <DialogShell
+      className="atlas-dialog"
+      title={mapData.areaName}
+      onClose={onClose}
+      maxWidth="min(1400px, 96vw)"
+    >
       <div className="neq-map-modal" data-map-theme={theme}>
-        <div className="neq-map-modal-main">
-          <div className="neq-map-toolbar">
-            <span className="neq-map-zoom">{zoomPct}%</span>
-            <button type="button" className="neq-map-btn" onClick={handleFit}>⊙ fit</button>
-            <button type="button" className="neq-map-btn" onClick={() => view(FULL_VB)}>▭ whole</button>
-            <button type="button" className="neq-map-btn" onClick={onClose}>✕ close</button>
-          </div>
-          <div className="neq-map-stage-wrap">
-            <div ref={stageRef} className="neq-map-stage" />
-            {currentIsRevealed && (
-              <span className="neq-map-here-pill">
-                <i aria-hidden="true" />
-                You are here
-              </span>
-            )}
-          </div>
-        </div>
+        <MapSurface
+          data={mapData}
+          stage={stageRef}
+          svg={drawing}
+          view={camera}
+          onView={view}
+          onFit={handleFit}
+          onWhole={() => {
+            setFocusedRowId(null)
+            view(FULL_VB)
+          }}
+          onToggle={onClose}
+          onSelect={handleRowClick}
+          focused={focusedRowId}
+          theme={theme}
+          chart={chart}
+          onChart={setChart}
+          warning={warning}
+          expanded
+        />
         <ExplorerNotes
+          key={mapData.areaId}
           mapData={mapData}
           focusedRowId={focusedRowId}
           onRowClick={handleRowClick}

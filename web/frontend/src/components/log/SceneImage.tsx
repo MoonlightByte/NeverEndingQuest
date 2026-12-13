@@ -1,3 +1,5 @@
+import { usePhone } from '../mobile/phoneContext'
+import { SceneActions } from '../mobile/SceneActions'
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -26,6 +28,7 @@ function useSceneSource(image: GeneratedImage) {
 }
 
 export function ScenePreview({ image, onClose }: { image: GeneratedImage; onClose: () => void }) {
+  const mobile = usePhone()?.active
   const modal = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const picture = useRef<HTMLImageElement>(null)
@@ -121,7 +124,7 @@ export function ScenePreview({ image, onClose }: { image: GeneratedImage; onClos
         <output aria-live="polite" aria-label="Zoom level">{Math.round(view.scale * 100)}%</output>
         <button type="button" aria-label="Zoom in" disabled={view.scale >= 5} onClick={() => zoom(view.scale + .5)}>+</button>
         <button type="button" onClick={() => update(FIT)}>Fit image</button>
-      </div><p>Pinch to zoom · Drag to explore</p></footer>
+      </div>{mobile && !failed && src ? <SceneActions key={src} src={src}/> : <p>Pinch to zoom · Drag to explore</p>}</footer>
     </div>, document.body,
   )
 }

@@ -100,7 +100,7 @@ export function emitC<K extends keyof ClientEvents>(ev: K, payload: ClientEvents
   if (isHydrationEvent(String(ev))) {
     return hydration.request(ev as HydrationEvent, payload as HydrationPayload)
   }
-  if (!socket.connected && (ev === 'submit_check_roll' || ev === 'set_companion_voices')) return
+  if (!socket.connected && (ev === 'set_build_art' || ev === 'submit_check_roll' || ev === 'set_companion_voices')) return
   if (ev === 'user_input') {
     sendPlayerLine(payload as ClientEvents['user_input'])
     return

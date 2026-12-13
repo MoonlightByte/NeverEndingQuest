@@ -34,6 +34,11 @@
 .ember-desktop .neq-rail-panel { padding:12px; }
 .ember-desktop .neq-main-area { padding:0; }
 .ember-desktop .neq-main-panel { overflow:hidden; border:1px solid #a9884940; border-radius:10px; background:linear-gradient(145deg,#21241c,#191d17 65%); box-shadow:0 12px 36px #0003; }
+.ember-desktop .tavern-story-heading[style*="--area-scenery"] {
+  background: linear-gradient(90deg, #101713 1%, #101713df 29%, #10171338 67%, #10171377 99%),
+    var(--area-scenery) 70% 50% / cover;
+  text-shadow: 0 1px 4px #000;
+}
 .ember-desktop .tavern-story-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-shrink:0; padding:20px 26px 17px; border-bottom:1px solid #d5b47b20; }
 .ember-desktop .tavern-eyebrow { display:block; font:600 10px/1.5 var(--font-chrome); letter-spacing:2px; text-transform:uppercase; color:var(--ember-brass); }
 .ember-desktop .tavern-story-heading h2 { margin:3px 0 0; font:400 27px/1.15 'Crimson Text',Georgia,serif; color:#f2e7d0; }

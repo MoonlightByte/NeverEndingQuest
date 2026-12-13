@@ -1,3 +1,6 @@
+import { usePhone } from '../mobile/phoneContext'
+import { Glyph, quill } from '../mobile/Phone'
+import { MobileCheck } from '../mobile/MobileDice'
 import { useRulesRoll } from '../../stores/rulesRoll'
 import { useInputSuggestion } from '../../stores/inputSuggestion'
 import { useUnsentLine } from '../../stores/unsentLine'
@@ -29,6 +32,7 @@ export const RETURNED_WORDS_HINT = 'Your last action is back here; press Send to
 
 export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = {}) {
   const ember = useEmberDesktop()
+  const mobile = usePhone()?.active
   const turnStatus = useTurnStatus()
   const dmBusy = useDmBusy()
   const gating = useComposerGating()
@@ -44,7 +48,14 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
   const [offered, setOffered] = useState<string | null>(null)
   const hintId = useId()
   const forgotten = useInputSuggestion((s) => s.forgotten)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const areaRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    const area = areaRef.current
+    if (!area) return
+    area.style.height = 'auto'
+    area.style.height = Math.min(area.scrollHeight, 108) + 'px'
+  }, [draft, mobile])
   const insertedRoll = useRef<number | null>(null)
   // #1750: the tray sentence that filled an empty draft, with its typed dice;
   // sent beside the line only while the draft is still exactly that sentence.
@@ -129,13 +140,17 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
   return (
     <>
     <p className="sr-only" aria-live="polite">{rulesRoll ? [`${rulesRoll.label} for ${rulesRoll.characterName}`, rulesRoll.reason].filter(Boolean).join(': ') : ''}</p>
-    {rulesRoll && <RulesRollPanel key={rulesRoll.id} prompt={rulesRoll} />}
+    {rulesRoll && (mobile ? <MobileCheck key={rulesRoll.id} prompt={rulesRoll} /> : <RulesRollPanel key={rulesRoll.id} prompt={rulesRoll} />)}
     <div className="neq-input-container shrink-0 border-t border-card bg-[#333] p-[10px]">
       {unsent && <p className="neq-turn-status neq-input-unsent" role="alert">Not sent: the connection to the game dropped. Your line is back in the box; press Send to try again.</p>}
       {gating.allowanceLine && <p className="neq-turn-status neq-allowance-line" role="status" data-testid="allowance-line">{gating.allowanceLine}</p>}
       {turnStatus && <p className={dmBusy ? 'neq-turn-status neq-turn-status--busy' : 'neq-turn-status'} role="status"><ThinkingMist />{turnStatus}</p>}
       <div className="flex items-center">
-        <input
+        {mobile ? <textarea rows={1} ref={areaRef} aria-label="Player input" aria-describedby={returned ? hintId : undefined}
+          value={draft} disabled={gating.locked} placeholder="What do you do?"
+          onChange={e => setDraft(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
+        /> : <input
           ref={inputRef}
           type="text"
           value={draft}
@@ -148,14 +163,15 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
           aria-label="Player input"
           aria-describedby={returned ? hintId : undefined}
           className="neq-input-field min-w-0 flex-1 rounded border border-card bg-page px-3 py-2 font-log text-sm text-primary"
-        />
+        />}
         <button
           type="button"
+          aria-label="Send"
           onClick={send}
           disabled={gating.locked}
           className="neq-send-button cursor-pointer rounded border-0 bg-[#4caf50] px-5 py-2 font-chrome text-sm font-bold text-white hover:bg-[#45a049] disabled:cursor-not-allowed disabled:bg-[#555]"
         >
-          {ember && <EmberIcon name="send" />}Send
+          {mobile ? <Glyph d={quill}/> : <>{ember && <EmberIcon name="send" />}Send</>}
         </button>
       </div>
       {/* #1990: under the box; always rendered, so a screen reader says the hint once; polite, never focus. */}

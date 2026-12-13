@@ -1,7 +1,10 @@
+import type { InitiativeState } from '../../stores'
+import { CombatStrip } from '../mobile/Combat'
+import { usePhone } from '../mobile/phoneContext'
 /**
  * InitiativeTracker (plan Task 4.4c) -- combat replacement for the
  * PartyStrip. Renders one chip per combatant (typed player / npc / enemy,
- * color-coded like the legacy tracker), while AdventureBox owns the single
+ * color-coded like the legacy tracker). On desktop, AdventureBox owns the single
  * round-number badge, and the
  * current-turn highlight: the player's chip glows orange whenever input is
  * unlocked (!isProcessing), the same signal the legacy highlightCurrentTurn()
@@ -17,6 +20,7 @@ import type { ChipVariant } from './CharacterChip'
 import { MediaPopup } from './MediaPopup'
 import { HorizontalChipRail } from './PartyStrip'
 import {
+  asNumber,
   asString,
   combatantDisplayName,
   initiativeNpcClickMedia,
@@ -32,7 +36,22 @@ import { matchingNpc, partySummary } from './partyData'
 import { NpcCardDialog } from './NpcCardDialog'
 import { PlayerCardDialog } from './PlayerCardDialog'
 
+function currentCombatant(state: InitiativeState, player: string | null, processing: boolean) {
+  if (state.recovery?.required) return
+  const roster = state.combatants
+  if (roster.some((actor) => typeof actor.isCurrent === 'boolean')) {
+    // A committed turn can belong to any actor, even while the server is busy.
+    return roster.find((actor) => actor.isCurrent === true && !actor.downed)
+  }
+  // Older encounters only signal that the matching player's input is unlocked.
+  if (!processing && player) {
+    return roster.find((actor) => actor.type === 'player' && actor.name === player && !actor.downed)
+  }
+}
+
 export function InitiativeTracker() {
+  const phone = usePhone()
+  const mobile = phone?.active
   const ember = useEmberDesktop()
   const npcs = usePlayer((s) => s.npcs)
   const npcError = usePlayer((s) => s.dataErrors.npcs)
@@ -50,15 +69,26 @@ export function InitiativeTracker() {
   useEffect(() => { setMedia(null); setSelectedNpc(null); setSelectedPlayer(null) }, [initiative.active, rosterIdentity, ember])
 
   // PartyStrip shows instead while combat is inactive.
-  if (!initiative.active || initiative.combatants.length === 0) return null
+  if (!initiative.active || (!mobile && initiative.combatants.length === 0)) return null
 
-  const renderCombatant = (combatant: Record<string, unknown>) => {
+  const current = mobile ? currentCombatant(initiative, playerName, isProcessing) : undefined
+  const renderCombatant = (combatant: Record<string, unknown>, index: number) => {
     const name = asString(combatant['name'])
     if (!name) return null
     const rawKind = asString(combatant['type'])
     const kind: ChipKind =
       rawKind === 'player' || rawKind === 'npc' || rawKind === 'enemy' ? rawKind : 'npc'
-    const displayName = combatantDisplayName(name, kind)
+    const displayName = mobile ? name.replaceAll('_', ' ') : combatantDisplayName(name, kind)
+
+    let shortName = displayName
+    if (mobile && kind === 'player' && name === playerName) shortName = 'You'
+    if (mobile && kind === 'npc') {
+      const [first, ...rest] = displayName.split(/\s+/)
+      const shared = initiative.combatants.some(other =>
+        other !== combatant && asString(other.name)?.split(/[ _]+/)[0] === first
+      )
+      if (shared && rest.length) shortName = rest.join(' ')
+    }
 
     let thumbCandidates: string[] = []
     let thumbFallback: string | undefined
@@ -93,34 +123,39 @@ export function InitiativeTracker() {
 
     return (
       <CharacterChip
-        key={`${kind}:${name}`}
+        key={mobile ? asString(combatant['combatantId']) ?? kind + ':' + name + ':' + index : kind + ':' + name}
+        turnScore={asNumber(combatant['initiative'])}
         name={name}
         displayName={displayName}
+        shortName={shortName}
         variant={variant}
-        stats={ember && kind !== 'enemy' ? partySummary(combatant, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : combatant}
+        stats={(ember || mobile) && kind !== 'enemy' ? partySummary(combatant, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : combatant}
         showVitals
-        onOpenDetails={ember && kind !== 'enemy' ? () => kind === 'player' ? setSelectedPlayer(name) : setSelectedNpc(name) : undefined}
+        onOpenDetails={(ember || mobile) && kind !== 'enemy' ? () => kind === 'player' ? mobile ? phone.go('character') : setSelectedPlayer(name) : setSelectedNpc(name) : undefined}
         thumbCandidates={thumbCandidates}
         thumbFallback={thumbFallback}
         clickMedia={clickMedia}
-        active={active}
+        active={mobile ? current === combatant : active}
         down={combatant['downed'] === true}
         onOpenMedia={setMedia}
       />
     )
   }
 
-  return <>
+  const order = <>
     {initiative.recovery?.required ? (
       <div role="alert" aria-live="assertive" className="combat-recovery-notice">
         {initiative.recovery.message}
       </div>
     ) : null}
-    <HorizontalChipRail label="Initiative order" itemCount={initiative.combatants.length}>
+    {initiative.combatants.length > 0 && <HorizontalChipRail label="Initiative order" itemCount={initiative.combatants.length}>
       {initiative.combatants.map(renderCombatant)}
-    </HorizontalChipRail>
+    </HorizontalChipRail>}
+  </>
+  return <>
+    {mobile ? <CombatStrip state={initiative} current={current} processing={isProcessing}>{order}</CombatStrip> : order}
     <MediaPopup media={media} onClose={() => setMedia(null)} />
-    {ember && selectedNpc && <NpcCardDialog name={selectedNpc} onClose={() => setSelectedNpc(null)} />}
-    {ember && selectedPlayer && <PlayerCardDialog name={selectedPlayer} onClose={() => setSelectedPlayer(null)} />}
+    {(ember || mobile) && selectedNpc && <NpcCardDialog name={selectedNpc} onClose={() => setSelectedNpc(null)} />}
+    {(ember || mobile) && selectedPlayer && <PlayerCardDialog name={selectedPlayer} onClose={() => setSelectedPlayer(null)} />}
   </>
 }

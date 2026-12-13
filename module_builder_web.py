@@ -121,7 +121,7 @@ class ModuleBuilderWithProgress(ModuleBuilder):
                 })
             raise
 
-def build_module_thread(module_name, narrative, num_areas, locations_per_area, socket_id):
+def build_module_thread(module_name, narrative, num_areas, locations_per_area, socket_id, map_art=None):
     """Thread function to build module without blocking"""
     global current_build
     
@@ -170,12 +170,15 @@ def build_module_thread(module_name, narrative, num_areas, locations_per_area, s
         )
         
         if success:
+            from web.map_art import generate_module_art
+            art_message = generate_module_art(created_name, map_art,
+                                              lambda: current_build['cancelled'], progress_callback)
             # Emit completion
             socketio.emit('module_complete', {
                 'success': True,
                 'module_name': created_name,
                 **creator_details,
-                'message': f"Module '{created_name}' created successfully!"
+                'message': f"Module '{created_name}' created successfully!" + art_message
             }, room=socket_id)
             info(f"Module '{created_name}' created successfully")
         else:
@@ -242,7 +245,7 @@ def handle_start_build(data):
     current_build['cancelled'] = False
     current_build['thread'] = threading.Thread(
         target=build_module_thread,
-        args=(module_name, narrative, num_areas, locations_per_area, request.sid)
+        args=(module_name, narrative, num_areas, locations_per_area, request.sid, data.get("map_art"))
     )
     current_build['thread'].start()
     

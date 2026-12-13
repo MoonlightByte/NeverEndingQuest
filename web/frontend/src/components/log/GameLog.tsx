@@ -1,3 +1,4 @@
+import { usePhone } from '../mobile/phoneContext'
 /**
  * GameLog -- scrolling message log (plan Task 4.4b).
  * Renders the log store ring as typed MessageCards, attaches generated
@@ -19,6 +20,7 @@ const BOTTOM_PIN_THRESHOLD_PX = 48
 
 export function GameLog() {
   const ember = useEmberDesktop()
+  const mobile = usePhone()?.active
   const messages = useLog((s) => s.messages)
   const images = useLog((s) => s.images)
   const previousSessionCount = useLog((s) => s.previousSessionCount)
@@ -112,9 +114,9 @@ export function GameLog() {
     >
       {messages.length > 0 || orphanImages.length > 0 ? (
         <>
-          {previousSessionCount > 0 && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">--- Previous Session Messages ---</div>}
-          {messages.map((message, index) => <div key={message.message_id ?? index} data-story-index={message.type === 'narration' ? index : undefined}>{index === previousSessionCount && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">{ember ? 'Current session' : '--- Current Session ---'}</div>}<MessageCard message={message} images={imagesByMessage.get(index)} /></div>)}
-          {previousSessionCount === messages.length && previousSessionCount > 0 && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">--- Current Session ---</div>}
+          {!mobile && previousSessionCount > 0 && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">--- Previous Session Messages ---</div>}
+          {messages.map((message, index) => <div key={message.message_id ?? index} data-story-index={message.type === 'narration' ? index : undefined}>{index === previousSessionCount && (!mobile || previousSessionCount > 0) && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">{mobile ? 'Your tale resumes' : ember ? 'Current session' : '--- Current Session ---'}</div>}<MessageCard message={message} images={imagesByMessage.get(index)} /></div>)}
+          {previousSessionCount === messages.length && previousSessionCount > 0 && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">{mobile ? 'Your tale resumes' : '--- Current Session ---'}</div>}
           {orphanImages.map((image, index) => (
             <div key={`${image.image_url}-${index}`} className="my-4 flex justify-center">
               <SceneImage
