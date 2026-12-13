@@ -34,11 +34,22 @@ export interface MapTabCache {
   revealed: string[]
   viewBox: ViewBox
   userTouched: boolean
+  location: string | null
+  chart: boolean
 }
-export const mapTabCache: MapTabCache = { key: '', revealed: [], viewBox: FULL_VB, userTouched: false }
+export const mapTabCache: MapTabCache = {
+  location: null,
+  chart: false,
+  key: '',
+  revealed: [],
+  viewBox: FULL_VB,
+  userTouched: false,
+}
 
 /** Test-only: `mapTabCache` is a module singleton, so tests must reset it between cases to stay isolated. */
 export function resetMapTabCacheForTests(): void {
+  mapTabCache.location = null
+  mapTabCache.chart = false
   mapTabCache.key = ''
   mapTabCache.revealed = []
   mapTabCache.viewBox = FULL_VB
@@ -55,10 +66,12 @@ export function resetMapTabCacheForTests(): void {
  */
 export function structuralKey(payload: MapDataPayload): string {
   const rooms = payload.map.rooms
-    .map((r) => `${r.id}|${r.name ?? ''}|${r.type ?? ''}|${[...r.connections].sort().join(',')}`)
+    .map(
+      (r) => `${r.id}|${r.coordinates}|${r.name ?? ''}|${r.type ?? ''}|${[...r.connections].sort().join(',')}`,
+    )
     .sort()
     .join(';')
-  return `${payload.areaId}:${rooms}`
+  return `${payload.areaId}:${rooms}|${JSON.stringify([payload.map.grid, payload.area, payload.map.mapId])}`
 }
 
 /** Ids present in `next` but not in `prev`, in `next`'s order. Additions only -- the caller is responsible for reveal state never shrinking within an area. */
@@ -229,12 +242,9 @@ export function focusRoom(svg: SVGSVGElement, roomId: string, onChange?: (vb: Vi
     h = w / ASPECT
   }
 
-  let x = cx - w / 2
-  let y = cy - h / 2
-  x = Math.min(FULL_VB.w - w, Math.max(0, x))
-  y = Math.min(FULL_VB.h - h, Math.max(0, y))
-
-  const vb = { x, y, w, h }
+  // Painted terrain extends beyond the chart. A location near a paper
+  // edge can still be centered precisely when inspecting it on a phone.
+  const vb = clampViewBox({ x: cx - w / 2, y: cy - h / 2, w, h }, !!svg.closest('[data-chart="false"]'))
   setViewBox(svg, vb)
   onChange?.(vb)
 }
@@ -245,18 +255,19 @@ const PAN_MAX_W = 1200
 /** A pointer move shorter than this never counts as a drag -- avoids the view jumping on a click that jiggles a couple of pixels. */
 const DRAG_THRESHOLD_PX = 4
 
-/** Clamps a candidate pan/zoom viewBox to the pan-zoom width band and keeps it inside the full 1200x900 canvas. Exported for unit testing; also used internally by wirePanZoom. */
-export function clampViewBox(vb: ViewBox): ViewBox {
+/** Clamps a candidate pan/zoom viewBox to the pan-zoom width band with extra room for the painted terrain beyond the edges of the chart. Exported for unit testing; also used internally by wirePanZoom. */
+export function clampViewBox(vb: ViewBox, illustrated = false): ViewBox {
   const w = Math.min(PAN_MAX_W, Math.max(PAN_MIN_W, vb.w))
   const h = w * (FULL_VB.h / FULL_VB.w)
-  const x = Math.min(FULL_VB.w - w, Math.max(0, vb.x))
-  const y = Math.min(FULL_VB.h - h, Math.max(0, vb.y))
+  const pad = illustrated ? 0.4 : 0
+  const x = Math.min(FULL_VB.w * (1 + pad) - w, Math.max(0 - pad * FULL_VB.w, vb.x))
+  const y = Math.min(FULL_VB.h * (1 + pad) - h, Math.max(0 - pad * FULL_VB.h, vb.y))
   return { x, y, w, h }
 }
 
 /**
- * Wheel-zoom + drag-pan on `stage`, mutating the current SVG's viewBox
- * directly (no React state in the hot path). Ported from
+ * Wheel and pinch zoom plus drag pan on `stage`, mutating the current SVG's viewBox
+ * and reporting the resulting camera to both renderers. Ported from
  * demo/neq-rail.js::wirePanZoom. Returns a cleanup function that removes all
  * listeners; safe to call multiple times.
  */
@@ -265,7 +276,10 @@ export function wirePanZoom(
   getSvg: () => SVGSVGElement | null,
   onChange: (vb: ViewBox) => void,
 ): () => void {
-  let dragging: { startX: number; startY: number; vbx: number; vby: number; w: number; moved: boolean } | null = null
+  type Point = { x: number; y: number }
+  const pointers = new Map<number, Point>()
+  let start: { vb: ViewBox; center: Point; distance: number } | null = null
+  let moved = false
 
   function getViewBox(): ViewBox | null {
     const svg = getSvg()
@@ -280,82 +294,100 @@ export function wirePanZoom(
     return { x, y, w, h }
   }
 
-  const onWheel = (e: WheelEvent) => {
-    const svg = getSvg()
-    const vb = getViewBox()
-    const ctm = svg?.getScreenCTM()
-    if (!svg || !vb || !ctm) return
-    e.preventDefault()
-    const pt = svg.createSVGPoint()
-    pt.x = e.clientX
-    pt.y = e.clientY
-    const loc = pt.matrixTransform(ctm.inverse())
-    const factor = Math.exp(e.deltaY * 0.001)
-    const newW = vb.w * factor
-    const clamped = clampViewBox({
-      x: loc.x - (loc.x - vb.x) * (newW / vb.w),
-      y: loc.y - (loc.y - vb.y) * (newW / vb.w),
-      w: newW,
-      h: 0,
-    })
-    setViewBox(svg, clamped)
-    onChange(clamped)
-  }
-
-  const onPointerDown = (e: PointerEvent) => {
-    const vb = getViewBox()
-    if (!vb) return
-    dragging = { startX: e.clientX, startY: e.clientY, vbx: vb.x, vby: vb.y, w: vb.w, moved: false }
-    if (typeof stage.setPointerCapture === 'function') stage.setPointerCapture(e.pointerId)
-  }
-
-  const onPointerMove = (e: PointerEvent) => {
-    if (!dragging) return
-    if (!dragging.moved && Math.hypot(e.clientX - dragging.startX, e.clientY - dragging.startY) < DRAG_THRESHOLD_PX) {
-      return
+  function geometry(svg: SVGSVGElement, vb: ViewBox) {
+    const rect = stage.getBoundingClientRect()
+    const w = rect.width || svg.clientWidth || 1
+    const h = rect.height || svg.clientHeight || w * 0.75
+    // The original chart is letterboxed. The painted map fills its pane.
+    if (stage.closest('[data-chart="true"]')) {
+      const scale = Math.min(w / vb.w, h / vb.h)
+      return {
+        left: rect.left + (w - vb.w * scale) / 2,
+        top: rect.top + (h - vb.h * scale) / 2,
+        sx: 1 / scale,
+        sy: 1 / scale,
+      }
     }
-    dragging.moved = true
+    return { left: rect.left, top: rect.top, sx: vb.w / w, sy: vb.h / h }
+  }
+  function move(vb: ViewBox, from: Point, to: Point, factor: number) {
     const svg = getSvg()
     if (!svg) return
-    const scale = dragging.w / svg.clientWidth
-    const clamped = clampViewBox({
-      x: dragging.vbx - (e.clientX - dragging.startX) * scale,
-      y: dragging.vby - (e.clientY - dragging.startY) * scale,
-      w: dragging.w,
-      h: 0,
-    })
-    setViewBox(svg, clamped)
-    onChange(clamped)
+    const { left, top, sx, sy } = geometry(svg, vb)
+    const w = Math.min(PAN_MAX_W, Math.max(PAN_MIN_W, vb.w * factor))
+    const ratio = w / vb.w
+    const next = clampViewBox(
+      {
+        x: vb.x + (from.x - left - (to.x - left) * ratio) * sx,
+        y: vb.y + (from.y - top - (to.y - top) * ratio) * sy,
+        w,
+        h: 0,
+      },
+      !!stage.closest('[data-chart="false"]'),
+    )
+    setViewBox(svg, next)
+    onChange(next)
   }
-
+  const onWheel = (e: WheelEvent) => {
+    const vb = getViewBox()
+    if (!vb) return
+    e.preventDefault()
+    const point = { x: e.clientX, y: e.clientY }
+    move(vb, point, point, Math.exp(e.deltaY * 0.0015))
+  }
+  function sample() {
+    const [a, b] = pointers.values()
+    return b
+      ? {
+          center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+          distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+        }
+      : { center: a, distance: 0 }
+  }
+  const onPointerDown = (e: PointerEvent) => {
+    const vb = getViewBox()
+    if (!vb || pointers.size >= 2 || (e.target as Element).closest('.atlas-controls') || e.button > 0) return
+    if (!pointers.size) moved = false
+    else moved = true
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    start = { vb, ...sample() }
+    const pin = (e.target as Element).closest('button')
+    if (pin) pin.setPointerCapture?.(e.pointerId)
+    else stage.setPointerCapture?.(e.pointerId)
+  }
+  const onPointerMove = (e: PointerEvent) => {
+    if (!start || !pointers.has(e.pointerId)) return
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    const now = sample()
+    if (!moved && Math.hypot(now.center.x - start.center.x, now.center.y - start.center.y) < DRAG_THRESHOLD_PX)
+      return
+    moved = true
+    move(start.vb, start.center, now.center, now.distance ? start.distance / now.distance : 1)
+  }
   const onPointerUp = (e: PointerEvent) => {
-    dragging = null
-    if (typeof stage.hasPointerCapture === 'function' && stage.hasPointerCapture(e.pointerId)) {
-      stage.releasePointerCapture(e.pointerId)
-    }
+    if (!pointers.delete(e.pointerId)) return
+    const vb = getViewBox()
+    start = pointers.size && vb ? { vb, ...sample() } : null
+    if (stage.hasPointerCapture?.(e.pointerId)) stage.releasePointerCapture(e.pointerId)
   }
-
-  // A held drag can end without a pointerup reaching us -- the OS taking the
-  // gesture (e.g. a browser back-swipe), a touch getting cancelled, or the
-  // capture being lost some other way -- any of which would otherwise leave
-  // `dragging` stuck set and the next pointermove would jump the view.
-  const onPointerCancel = () => {
-    dragging = null
+  const suppressDragClick = (e: MouseEvent) => {
+    if (moved && e.detail > 0 && !(e.target as Element).closest('.atlas-controls')) e.stopPropagation()
   }
-
+  stage.addEventListener('click', suppressDragClick, true)
   stage.addEventListener('wheel', onWheel, { passive: false })
   stage.addEventListener('pointerdown', onPointerDown)
   stage.addEventListener('pointermove', onPointerMove)
   stage.addEventListener('pointerup', onPointerUp)
-  stage.addEventListener('pointercancel', onPointerCancel)
-  stage.addEventListener('lostpointercapture', onPointerCancel)
+  stage.addEventListener('pointercancel', onPointerUp)
+  stage.addEventListener('lostpointercapture', onPointerUp)
 
   return () => {
+    stage.removeEventListener('click', suppressDragClick, true)
     stage.removeEventListener('wheel', onWheel)
     stage.removeEventListener('pointerdown', onPointerDown)
     stage.removeEventListener('pointermove', onPointerMove)
     stage.removeEventListener('pointerup', onPointerUp)
-    stage.removeEventListener('pointercancel', onPointerCancel)
-    stage.removeEventListener('lostpointercapture', onPointerCancel)
+    stage.removeEventListener('pointercancel', onPointerUp)
+    stage.removeEventListener('lostpointercapture', onPointerUp)
   }
 }

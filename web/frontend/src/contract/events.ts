@@ -72,7 +72,10 @@ export interface RulesRollPrompt {
   dice?: { name: string; count: number; sides: number }[];
 }
 
+export type MapArtMode = 'builtin' | 'terrain' | 'illustrated'
+
 export interface ClientEvents {
+  set_build_art: { build_id: string; mode: MapArtMode };
   submit_check_roll: { id: string; faces: number[] | null };
   // #1750: dice is the tray's typed faces, sent only beside its unchanged sentence.
   user_input: { input: string; dice?: { sides: number; face: number }[] };
@@ -111,7 +114,7 @@ export interface ClientEvents {
   set_claude_key: { api_key: string };
   test_local_endpoint: { base_url: string; api_key?: string; model?: string };
   // --- operator/toolkit scope: NOT bound in the player app (toolkit page owns these) ---
-  start_build: { module_name: string; narrative: string; num_areas: number; locations_per_area: number; per_area_locations?: number[] };
+  start_build: { map_art?: MapArtMode; module_name: string; narrative: string; num_areas: number; locations_per_area: number; per_area_locations?: number[] };
   cancel_build: undefined;
   generate_unified_assets: { module_name: string; assets: unknown[]; options: { overwrite: boolean; generate_images: boolean; generate_descriptions: boolean } };
   test_module_progress: undefined;
@@ -157,6 +160,7 @@ export const CLIENT_EVENT_ARITY = {
   get_claude_key: 0,
   set_claude_key: 1,
   test_local_endpoint: 1,
+  set_build_art: 1,
   start_build: 1,
   cancel_build: 0,
   generate_unified_assets: 1,
@@ -326,6 +330,8 @@ export interface ServerEvents {
   module_list_response: Array<Record<string, unknown>>;
   // --- toolkit/operator scope (received only on toolkit page; typed for completeness) ---
   module_creation_progress: {
+    map_art?: MapArtMode | null;
+    art_status?: string;
     build_id?: string;
     stage: number;
     total_stages: number;

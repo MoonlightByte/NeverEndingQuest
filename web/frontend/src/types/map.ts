@@ -17,6 +17,7 @@ export interface MapRoom {
   connections: string[]
   name?: string
   type?: string
+  art?: string
 }
 
 export interface MapDataPayload {
@@ -35,6 +36,7 @@ export interface MapDataPayload {
     grid?: { cols: number; rows: number; originX: number; originY: number }
   }
   area: {
+    art?: string
     areaType?: string | null
     terrain?: string | null
     climate?: string | null

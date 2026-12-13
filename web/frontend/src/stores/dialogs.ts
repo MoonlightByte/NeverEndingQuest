@@ -47,6 +47,8 @@ function readClosedBuildLine(): string | null {
 }
 
 export interface ModuleOperationState {
+  mapArt?: ServerEvents['module_creation_progress']['map_art']
+  artStatus?: string
   buildId: string | null
   stage: number
   totalStages: number
@@ -267,12 +269,18 @@ export const useDialogs = create<DialogsState>((set) => ({
     if (payload.stage < 0 || payload.total_stages <= 0 || payload.stage > payload.total_stages || payload.percentage < 0 || payload.percentage > 100) return {}
     if (running && payload.percentage > 99) return {}
     const current = s.moduleOperation
-    if (current?.terminal && current.buildId === buildId) return {}
+    if (current?.terminal && current.buildId === buildId) {
+      // The game result stays final while optional painting continues.
+      if (!current.success || !terminal || !payload.success || !payload.art_status || !current.mapArt) return {}
+      return { moduleOperation: { ...current, mapArt: payload.map_art, artStatus: payload.art_status } }
+    }
     if (current && current.buildId !== buildId && (!current.terminal || !running)) return {}
     if (current?.buildId === buildId && payload.stage < current.stage) return {}
     if (current?.buildId === buildId && payload.percentage < current.percentage) return {}
     const success = terminal ? payload.success ?? null : null
     return { moduleOperation: {
+      mapArt: payload.map_art,
+      artStatus: payload.art_status,
       buildId,
       stage: payload.stage,
       totalStages: payload.total_stages,

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { storyBackdrop } from '../sheet/shippedArt'
 import { useDialogs, useWorld } from '../../stores'
 import { DialogShell } from '../dialogs/DialogShell'
 import { defaults, usePhone, type Page } from './phoneContext'
@@ -103,7 +104,11 @@ export function PhoneHeader(a: Actions) {
   }
   return (
     <>
-      <div className="mq-banner" data-start={a.landing && !place?.currentLocation && page === 'story'}>
+      <div
+        className="mq-banner"
+        style={storyBackdrop(place)}
+        data-start={a.landing && !place?.currentLocation && page === 'story'}
+      >
         <button
           aria-label={sub ? 'Back to story' : 'Adventure menu'}
           onClick={() => (sub ? jump('story') : show('menu'))}
@@ -114,6 +119,7 @@ export function PhoneHeader(a: Actions) {
           <small>{place?.currentArea || 'NeverEndingQuest'}</small>
           <span>{title}</span>
         </button>
+        {page === 'map' && <div id="mq-map-actions" />}
         {page === 'story' && (
           <button aria-label="Reading settings" onClick={() => show('read')}>
             Aa

@@ -368,6 +368,46 @@ def _remember_ui_operation(kind, payload):
         _ui_operations[kind] = dict(payload) if isinstance(payload, dict) else None
 
 
+def _remember_module_progress(progress):
+    from web.map_art import with_art_choice
+    with _ui_operation_lock:
+        state, job = with_art_choice(_ui_operations.get('module'), progress)
+        _ui_operations['module'] = state
+    if job:
+        # The adventure is already playable. Optional art never blocks the DM or a turn.
+        try:
+            socketio.start_background_task(_paint_published_module, *job)
+        except Exception:
+            with _ui_operation_lock:
+                if _ui_operations.get('module') is state:
+                    state = dict(state, map_art=None, art_status='The map will use built-in artwork.')
+                    _ui_operations['module'] = state
+    return state
+
+
+def _paint_published_module(build_id, module_name, mode):
+    from web.map_art import generate_module_art
+
+    def active():
+        current = _ui_operations.get('module') or {}
+        return current.get('build_id') == build_id and current.get('map_art') == mode
+
+    def cancelled():
+        with _ui_operation_lock:
+            return not active()
+
+    def status(message, done=False):
+        with _ui_operation_lock:
+            if not active():
+                return
+            state = dict(_ui_operations['module'], art_status=message, map_art=None if done else mode)
+            _ui_operations['module'] = state
+        socketio.emit('module_creation_progress', state)
+
+    result = generate_module_art(module_name, mode, cancelled, lambda item: status(item['message']))
+    status(result.strip(), done=True)
+
+
 def _web_restore_state():
     with _ui_operation_lock:
         return dict(_ui_operations.get('restore') or {})
@@ -1699,6 +1739,15 @@ def serve_module_media(media_type, filename):
     if party_data:
         # Check both 'module' and 'module_name' fields for compatibility
         current_module = party_data.get('module') or party_data.get('module_name')
+
+    if media_type == 'atlas':
+        from web.map_art import resolve_art
+        resolved = resolve_art(party_data or {}, filename)
+        if resolved is None:
+            return "Media not found", 404
+        response = send_file(resolved, mimetype='image/webp')
+        response.cache_control.private = True
+        return response
 
     # The filename is URL-controlled. resolve_media_path refuses anything
     # that could leave the media directory (../, absolute, backslash, NUL)
@@ -3468,7 +3517,7 @@ def handle_connect():
     # Check for module progress updates
     while not module_progress_queue.empty():
         progress_data = module_progress_queue.get()
-        _remember_ui_operation('module', progress_data)
+        progress_data = _remember_module_progress(progress_data)
         emit('module_creation_progress', progress_data)
 
 from core.managers import roll_prompt as rules_roll_prompt
@@ -4467,7 +4516,9 @@ def handle_map_data_request(data=None):
             return
 
         revealed = derive_revealed(area, current_loc)
+        from web.map_art import attach_art
         map_payload = project_map_payload(area, revealed, current_loc)
+        attach_art(map_payload, module)
         emit('map_data_response', _ui_response(data, {'data': map_payload}))
 
     except Exception as e:
@@ -6398,7 +6449,7 @@ def send_output_to_clients():
                     timestamp = datetime.now().strftime("%H:%M:%S")
                     progress_data = module_progress_queue.get()
                     print(f"DEBUG: [Web Interface] [{timestamp}] Got progress data from queue: Stage {progress_data.get('stage')}")
-                    _remember_ui_operation('module', progress_data)
+                    progress_data = _remember_module_progress(progress_data)
                     socketio.emit('module_creation_progress', progress_data)
                     print(f"DEBUG: [Web Interface] [{timestamp}] Emitted module_creation_progress - Stage {progress_data.get('stage')}/{progress_data.get('total_stages')}")
                 except Exception as e:
@@ -7605,12 +7656,15 @@ def simulate_build_process(params):
         )
         if not success or not created_name:
             raise RuntimeError("Module generation failed")
+        from web.map_art import generate_module_art
+        art_message = generate_module_art(created_name, params.get('map_art'),
+                                          cancel_build_flag.is_set, progress_callback)
         socketio.emit(
             'module_complete',
             {
                 'module_name': created_name,
                 **creator_details,
-                'message': f'Module "{created_name}" successfully generated.',
+                'message': f'Module "{created_name}" successfully generated.' + art_message,
             },
         )
     except ModuleCreationCancelledError:
@@ -7622,6 +7676,20 @@ def simulate_build_process(params):
     except Exception as e:
         file_only(f"Module build failed: {type(e).__name__}", warning=True)
         socketio.emit('module_error', {'error': str(e)})
+
+
+@socketio.on('set_build_art')
+def handle_build_art(data):
+    from utils.provider_gateway import hosted_settings_refusal
+    if hosted_settings_refusal(emit, 'set_build_art'):
+        return
+    from web.map_art import choose_art
+    with _ui_operation_lock:
+        updated = choose_art(_ui_operations.get('module'), data)
+        if updated is None:
+            return
+        _ui_operations['module'] = updated
+    socketio.emit('module_creation_progress', updated)
 
 
 @socketio.on('start_build')
