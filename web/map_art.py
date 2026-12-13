@@ -125,12 +125,13 @@ def _render(details):
         'One isometric miniature of the named place. Center it within the middle 65 percent of '
         'the frame on unbroken dark mossy ground. Rich amber details, strong readable silhouette.'
         if 'landmark' in details else
-        'Overhead terrain texture filling the frame edge to edge. Even detail at a small scale. '
-        'For settlements show only the surface underfoot: worn cobblestones for paved streets '
-        'or packed earth for unpaved streets and rural villages. '
-        'For underground areas show small worn flagstones in built dungeons and crypts, '
-        'or compacted soil and fine shale in natural caves. Keep the seams faint. '
-        'No distinct landmarks, rooftops, buildings, paths, points of interest, horizon or central subject.'
+        'High overhead three-quarter view of a hand-painted landscape. Give the terrain depth '
+        'with overlapping scenery near the margins and pools of reflected light. Leave a calmer '
+        'central clearing for map markers. For towns, let ivy, lamplit eaves and rain-wet cobbles '
+        'frame the square. For villages, surround packed earth with leafy gardens and thatch. '
+        'For built dungeons, use vaulted arches, wet stone, torchlight and blue shafts of light. '
+        'For natural caves, use shale ledges, crystal glints and pools in the rock. '
+        'No identifiable destinations, paths, horizon or isolated central subject.'
     )
     instructions = (
         'Paint one detailed, atmospheric fantasy atlas illustration. Deep blue-green shadows, '

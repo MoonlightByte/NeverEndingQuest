@@ -211,6 +211,7 @@ body .atlas-surface .atlas-tools button:hover,
   background-image: url('../../assets/atlas/marsh.webp');
 }
 [data-terrain='dungeon'] .atlas-ground {
+  --scene-position: 17% 23%;
   background-image: url('../../assets/atlas/dungeon.webp');
 }
 [data-terrain='cavern'] .atlas-ground {
@@ -220,6 +221,7 @@ body .atlas-surface .atlas-tools button:hover,
   background-image: url('../../assets/atlas/ruins.webp');
 }
 [data-terrain='town'] .atlas-ground {
+  --scene-position: 50% 31%;
   background-image: url('../../assets/atlas/town.webp');
 }
 [data-terrain='earth'] .atlas-ground {
@@ -233,6 +235,22 @@ body .atlas-surface .atlas-tools button:hover,
   background:
     radial-gradient(ellipse at center, #00121a10 34%, #03151e59 74%, #041927b8 105%),
     linear-gradient(#05121a60, transparent 21%, transparent 80%, #02142071);
+}
+/* Keep shafts of light and edge scenery visible around the route overlay. */
+[data-framed='true'] .atlas-ground {
+  background-position: var(--scene-position, center);
+  filter: brightness(0.9) saturate(1.04);
+}
+[data-framed='true'] .atlas-ground img {
+  object-position: var(--scene-position, center);
+}
+[data-map-theme='night'] [data-framed='true'] .atlas-ground {
+  filter: brightness(0.6) saturate(0.92) hue-rotate(9deg);
+}
+[data-framed='true'] .atlas-mist {
+  background:
+    radial-gradient(ellipse at center, #0114253b 12%, transparent 68%, #0314216b 100%),
+    linear-gradient(#02152263, transparent 22%, transparent 83%, #02152259);
 }
 .atlas-compass {
   position: absolute;
@@ -332,6 +350,9 @@ body .atlas-paint .atlas-pin {
   background: radial-gradient(#f9bc5544, transparent 68%);
   border-radius: 50%;
   pointer-events: none;
+}
+[data-framed='true'] .atlas-pin:before {
+  background: radial-gradient(ellipse, #01131dce 8%, #01131d52 45%, transparent 70%);
 }
 .atlas-pin[aria-current],
 .atlas-pin[data-focused='true'],

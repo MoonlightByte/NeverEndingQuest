@@ -179,7 +179,7 @@ function PaintedWorld({
     const width = Math.min(
       w * 0.54,
       Math.max(
-        current ? 102 : 75,
+        current ? (w > 530 ? 134 : 102) : 75,
         Math.min(260, (room.name?.length ?? 0) * (compact ? 7.6 : w > 530 ? 11.6 : 9) + 19),
       ),
     )
@@ -216,13 +216,18 @@ function PaintedWorld({
   }
   const moveCompass = bounds.some((b) => b.x - b.w / 2 < 64 && b.y - b.h / 2 < 77)
   const surface = terrain(data.area)
-  const paddingX = Math.max(120, -view.x, view.x + view.w - FULL_VB.w)
-  const paddingY = Math.max(90, -view.y, view.y + view.h - FULL_VB.h)
+  // Towns and underground scenes carry their architecture at the edges.
+  // Keep the scene within its own edges as the player pans past the last pin.
+  const framed = ['town', 'earth', 'dungeon', 'cavern'].includes(surface)
+  const scene = framed ? clampViewBox(view) : view
+  const paddingX = framed ? 0 : Math.max(120, -view.x, view.x + view.w - FULL_VB.w)
+  const paddingY = framed ? 0 : Math.max(90, -view.y, view.y + view.h - FULL_VB.h)
   return (
     <div
       ref={el}
       className="atlas-paint"
       data-terrain={surface}
+      data-framed={framed}
       data-across={across}
       data-move-compass={moveCompass}
       data-lower-tools={lowerTools}
@@ -232,8 +237,8 @@ function PaintedWorld({
         style={{
           width: (100 * (FULL_VB.w + 2 * paddingX)) / view.w + '%',
           height: (100 * (FULL_VB.h + 2 * paddingY)) / view.h + '%',
-          left: (-100 * (view.x + paddingX)) / view.w + '%',
-          top: (-100 * (view.y + paddingY)) / view.h + '%',
+          left: (-100 * (scene.x + paddingX)) / view.w + '%',
+          top: (-100 * (scene.y + paddingY)) / view.h + '%',
         }}
       >
         <MapArt file={data.area.art} bundled={shippedTerrain(data, surface)} />
