@@ -1263,20 +1263,33 @@ def _keep_told_preview(conversation, words, preview):
 def _sheet_preview(conversations, blocks, rolled):
     """Once nothing is needed, the engine builds the sheet and gives the guide its summary as a typed
     startup_sheet_preview item, in each list (the first is read for the last one). True when it was new."""
-    shown = _summary_shown(_last_summary(conversations[0]), blocks, rolled)
+    last = _last_summary(conversations[0])
+    shown = _summary_shown(last, blocks, rolled)
     if shown is not False or creation_blocks.needed(blocks):
         return False
     summary, built = _build_summary(blocks, rolled, blocks["creative"])
+    record = {"task_purpose": SHEET_PREVIEW_PURPOSE,
+              "startup_id": (_startup_progress(conversations[0]) or {}).get("startup_id"),
+              "summary": summary, "untyped": built["untyped"],
+              "instruction": ("The engine built this character. Answer again with continue_interview: tell the player "
+                              "the whole build in your own words with these names and numbers, and ask for approval.")}
+    if last:
+        # Creation speed 4: after an earlier sheet, the engine's own lines that differ, so only the change is told.
+        before, now = _summary_lines(last), _summary_lines(summary)
+        record["changed"] = [line for line in now if line not in before]
+        record["no_longer"] = [line for line in before if line not in now]
+        record["instruction"] = ("The engine rebuilt this character after a change. Answer again with continue_interview: "
+                                 "tell the player only what changed, the lines under changed and what no_longer holds, in "
+                                 "your own words with these names and numbers, not the whole sheet again, and ask for "
+                                 "approval.")
     for conversation in conversations:
-        conversation.append({"role": "system", "content": json.dumps({
-            "task_purpose": SHEET_PREVIEW_PURPOSE,
-            "startup_id": (_startup_progress(conversations[0]) or {}).get("startup_id"),
-            "summary": summary, "untyped": built["untyped"],
-            "instruction": ("The engine built this character. Answer again with continue_interview: tell the player "
-                            "the whole build, or after an earlier one what changed, in your own words with these names "
-                            "and numbers, and ask for approval."),
-        }, ensure_ascii=False)})
+        conversation.append({"role": "system", "content": json.dumps(record, ensure_ascii=False)})
     return True
+
+
+def _summary_lines(summary):
+    """The engine summary's non-empty lines, as the engine rendered them (never the guide's or the player's words)."""
+    return [line.strip() for line in (summary or "").split("\n") if line.strip()]
 
 
 def _append_scope(conversations, scope, intent):
@@ -1850,6 +1863,9 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     if last and not creation_blocks.needed(turn["standing"]) and _summary_shown(
             last, turn["standing"], roll["rolled"] if roll else None):
         note["sheet"] = _engine_part(last)
+        fresh = [r for i, r in own if i >= since and r.get("task_purpose") == SHEET_PREVIEW_PURPOSE]
+        if fresh and "changed" in fresh[-1]:  # creation speed 4: the rebuild this request answers
+            note["sheet_changes"] = {k: fresh[-1][k] for k in ("changed", "no_longer")}
     # What the last published reply lost may not have been told yet, so drops reach one published reply back; of this
     # turn's only the latest counts.
     drops = of("startup_choices_dropped", replies[-2] if len(replies) > 1 else -1)
