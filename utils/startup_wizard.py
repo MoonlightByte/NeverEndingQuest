@@ -1374,6 +1374,14 @@ class StartupPresentationRefusal(StartupScopeRefusal):
                                     if p.get("problem") in PRESENTATION_INSTRUCTIONS))}
 
 
+def _open_choices_listed(intent):
+    """The note's open choices, a Weapon Mastery free pick with the weapons it takes listed as its options for every
+    provider (creation speed 2; was Local/Custom only, core/ai/api_client._with_local_choices)."""
+    opens = creation_scope.open_choices(intent)
+    listed = creation_scope.listed_free_picks(opens, {"class_key": intent.get("class_key")})
+    return opens if listed is None else listed
+
+
 def _presentation_problems(correction_context, choice_turn, turn, intent):
     """The typed presentation claims a continue_interview reply is held to, read from choice_turn only, never from
     prose: the opening reply (no player message yet, nothing of the build chosen) offers the quick build, and every asked open choice that has
@@ -1385,7 +1393,7 @@ def _presentation_problems(correction_context, choice_turn, turn, intent):
     if opening and OFFER_BUILD not in (choice_turn.get("offers") or []):
         problems.append({"problem": "build_offer_missing", "choice_id": OFFER_BUILD})
     listed = set(choice_turn.get("listed") or [])
-    with_options = {e["id"] for e in creation_scope.open_choices(intent) if e.get("options") or e.get("packages")}
+    with_options = {e["id"] for e in _open_choices_listed(intent) if e.get("options") or e.get("packages")}
     for cid in choice_turn.get("asks") or []:
         if cid in with_options and cid not in listed:
             problems.append({"problem": "options_not_listed", "choice_id": cid})
@@ -1852,7 +1860,7 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     of = lambda purpose, after: [(i, r) for i, r in own if i > after and r.get("task_purpose") == purpose]  # noqa: E731
     note = dict({"task_purpose": "startup_current_note"}, **tail)
     intent = creation_blocks.checked(turn["standing"])["intent"]
-    opens = creation_scope.open_choices(intent)
+    opens = _open_choices_listed(intent)
     if opens:
         note["open_choices"] = opens
     if "facts" not in tail and tail["blocks"]["needed"]:

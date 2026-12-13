@@ -43,6 +43,7 @@ CHOICES_PATH = os.path.join(_DATA, "srd", "choices.json")
 PROGRESSION_PATH = os.path.join(_DATA, "srd", "progression.json")
 CATALOG_PATH = os.path.join(_DATA, "srd", "item_catalog.json")
 SPELLS_PATH = os.path.join(_DATA, "spell_repository.json")
+MEANINGS_PATH = os.path.join(_DATA, "srd", "option_meanings.json")
 
 SHEET_REPRESENTATION = (
     "SRD 5.2.1 backgrounds have no background feature: a background raises ability scores "
@@ -90,6 +91,9 @@ class _Data:
         self.spell_key = {v["name"]: k for k, v in repo.items()
                           if k != "_metadata" and isinstance(v, dict) and v.get("name")}
         self.spell_name = {k: n for n, k in self.spell_key.items()}
+        # Creation speed 2: one authored line per level-1 spell (by key) and invocation (by name); {} without the file.
+        meanings = _load(MEANINGS_PATH) or {}
+        self.meanings = dict(meanings.get("invocations") or {}, **(meanings.get("spells") or {}))
         self.ok = bool(self.origins and self.choices and self.catalog and self.spell_key)
         # The skills, tools and languages, as the keys every pick of one uses.
         self.proficiencies = frozenset(
@@ -724,17 +728,25 @@ def open_choices(intent: Dict[str, Any]) -> List[Dict[str, Any]]:
         entry = {"id": cid, "name": point.get("name"), "count": point["count"],
                  "chosen": list(picks.get(cid) or [])}
         source = points.get(point.get("from_choice") or "")
+        keys: List[str] = []
         if source is not None:
             # Prepared from another pick (a wizard prepares from the spellbook): its options are that
             # choice's picks so far, and the pointer says so.
             entry["from_choice"] = point["from_choice"]
-            entry["options"] = names(source, list(picks.get(point["from_choice"]) or []))
+            keys = list(picks.get(point["from_choice"]) or [])
+            entry["options"] = names(source, keys)
         elif isinstance(point.get("options"), dict):
             entry["packages"] = _packages(point["options"], d)
         elif isinstance(point.get("option_keys"), list):
-            entry["options"] = names(point, _available(cid, intent, points, d))
+            keys = list(_available(cid, intent, points, d) or [])
+            entry["options"] = names(point, keys)
         elif point.get("free_pick"):
             entry["free_pick"] = point.get("option_source") or True
+        # Creation speed 2: what each option does in play, from the authored lines (spells by key, invocations by name).
+        meanings = {name: d.meanings.get(key) or d.meanings.get(name) for key, name in zip(keys, entry.get("options") or [])}
+        meanings = {name: line for name, line in meanings.items() if isinstance(line, str)}
+        if meanings:
+            entry["meanings"] = meanings
         out.append(entry)
     return out
 

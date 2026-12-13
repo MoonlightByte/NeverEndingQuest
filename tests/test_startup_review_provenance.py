@@ -1290,8 +1290,9 @@ def test_the_engine_author_offers_only_the_scope_options():
     # worn or held, is never a difference to correct: ..."), and the gear rule's "and so does an arcane focus, druidic
     # focus or holy symbol: ..." are the only changes. Creation speed 1-5 (2026-12-12): the quick-build offer, options
     # with their meaning, gear proposed, only the change told, three or four at a time, and choice_turn's offers and
-    # listed (build-creation-speed.md lists every sentence).
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "73105ac9f472"
+    # listed (build-creation-speed.md lists every sentence); then an asked list given in full, the note's meanings,
+    # and worn, held and carried proposed in one list.
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "1f3e188cb885"
 
 
 @pytest.mark.parametrize("decision, items, digest", [
