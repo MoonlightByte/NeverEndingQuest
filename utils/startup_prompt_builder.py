@@ -212,7 +212,7 @@ RECORDING
 Send only what the player chose or approved, and that is new or changed; the game keeps
 the rest. Nothing else is sent, however likely. Three exceptions: a pick the player
 asked you to make, the proposals you tell with the build, and what you may write at
-finalize. A pick you suggest, list or ask about, worn and held gear too, is not sent
+finalize. A pick you suggest, list or ask about is not sent
 until the player takes it; send what the player named, all or part of a choice, and ask
 for the rest. Class, species, background and name go in only when the player says them,
 takes your suggestion, or asks you to choose; a hint is not a choice, so ask. Anything
@@ -256,12 +256,12 @@ the package keys, and one slot_picks entry per slot of those packages (catalog_i
 choose_one slot, the player's own display_name for a slot without one). A background's
 package is recorded only in starting_equipment.background_package; it has no choice id.
 All gear comes from the packages; other gear is bought or found in play, and a keepsake
-is told in the details. Worn or held items go in equipped, by catalog id, only as the
-player says they wear or hold them or asks you to choose; naming a package or an item in
-it is not that, and an item the player says is carried, packed or stowed stays out of equipped, and so does an arcane focus, druidic focus or holy symbol: if the player says they wear or hold one, tell them once that it is carried and comes to hand whenever they cast. If the player has not said both what they wear and what they hold once
-both packages are chosen, and has not asked you to choose, ask about the part not said once, before the build is told if
-you can, otherwise in the telling, and take the answer before you take approval; until
-the player answers, equipped holds only what the player has named.
+is told in the details. Worn or held items go in equipped, by catalog id, as the
+player says they wear or hold them, asks you to choose, or as your proposal told with the
+build; naming a package or an item in it is not the player's word, and an item the player says is carried, packed or stowed stays out of equipped, and so does an arcane focus, druidic focus or holy symbol: if the player says they wear or hold one, tell them once that it is carried and comes to hand whenever they cast. Once both packages are chosen, do not ask what the hero wears and holds: propose it,
+naming the items from the packages (the armor worn, what is in each hand, the rest
+carried), keeping what the player already said, send it in equipped and tell it with
+the build; the player changes what they want.
 creative holds the name and the details: alignment, personality_traits, ideals, bonds
 and flaws, the only ones the game keeps. Put a concept, keepsake, looks or history the
 player gives into the detail it fits, added to what stands there, a look or mark in
