@@ -13107,7 +13107,7 @@ def _main_game_loop(startup_authority, turn_authority):
         from core.managers.checks_state import damage_for_turn
 
         check_turn = sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant")
-        check_note = check_results_note(check_turn)
+        check_note = check_results_note(check_turn, settlement=roll_settle.get("settlement"))
         dm_note += check_note
         damage_rows = damage_for_turn(check_turn)
         if damage_rows:

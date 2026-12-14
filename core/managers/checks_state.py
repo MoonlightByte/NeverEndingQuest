@@ -119,7 +119,7 @@ def pop_pending() -> Dict[str, Any] | None:
 
 
 @_locked
-def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None) -> bool:
+def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, settlement=None) -> bool:
     """Remove a check only when its result can be saved in the same write.
 
     An EOF, process restart or failed write leaves the pending check available.
@@ -133,6 +133,8 @@ def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None) -> b
     state['results'].append(line)
     _add_stealth(state, stealth)
     write_checks_state(state)
+    if settlement is not None:
+        settlement.position = len(state["results"])
     return True
 
 
@@ -238,7 +240,7 @@ def damage_for_turn(turn_marker):
 
 
 @_locked
-def consume_results(turn_marker: Any = None) -> List[str]:
+def consume_results(turn_marker: Any = None, *, settlement=None) -> List[str]:
     """The result lines for the DM turn starting now; cleared once that turn is known to have landed.
 
     ``turn_marker`` identifies the turn the note is built for (the count of DM
@@ -256,6 +258,7 @@ def consume_results(turn_marker: Any = None) -> List[str]:
         again = [line for index, line in enumerate(delivered.get("lines") or [], 1)
                  if isinstance(line, str) and index not in owned]
         again_stealth = [s for s in delivered.get("stealth") or [] if isinstance(s, dict)]
+    batch_size = len(state["results"])
     lines = again + list(state["results"])
     positions, damage_rows = [], []
     for key, record in state.get("damageChecks", {}).items():
@@ -282,6 +285,9 @@ def consume_results(turn_marker: Any = None) -> List[str]:
         if lines and stealth:
             state["delivered"]["stealth"] = stealth
         write_checks_state(state)
+        # Replayed ordinary lines precede this batch. Damage lines follow it.
+        if settlement is not None and 0 < settlement.position <= batch_size:
+            settlement.result_number = len(again) + settlement.position
     return lines
 
 
