@@ -3440,6 +3440,9 @@ def _call_live_provider(
             # The owner (2026-12-13): a try cut by its window is a slow
             # provider, not a lost connection. One card for the whole player
             # turn, in his words; the wait line carries the try count.
+            # Even when another provider claimed the card, this provider's
+            # numbered slow status is visible and can be followed by recovery.
+            failure_announced = True
             shown = notify_player_once("turn:slow", ladder_slow_line(provider_name)) or shown
             line = ladder_slow_line(provider_name, failure_count + 1, sends_cap)
             ladder_line["text"] = line
@@ -3988,20 +3991,27 @@ def _call_live_provider(
                 # #2090: the silence line must not stay under the next call.
                 silence["failed"] = False
                 emit_status(wizard_heartbeat())
+            shared = player_turn and not completion_required and not own_cards
+            # One recovery card per turn. A different provider can recover
+            # later in the same turn and must be named on its own status.
             if failure_announced and (
-                # The owner (2026-12-13): in a player turn, once, and only
-                # after a card the player saw.
-                not player_turn or completion_required or own_cards
-                or scope.claim_turn_notice("turn:restored")
+                not shared or scope.claim_turn_notice("turn:restored:%s" % provider_name)
             ):
                 restored = "Connection to %s restored. Continuing." % provider_name
-                notify_player_once("restored", restored)
+                notify_player_once("turn:restored" if shared else "restored", restored)
                 if publish_wait:
-                    # The call has finished: no live wait record under this line.
+                    # Recovery is transient. A later call must cover the
+                    # original progress, never replay this notice on exit.
                     from core.managers.status_manager import status_manager
 
+                    before = shown.get("before")
+                    resume = before[0] if before and before[1] and (
+                        before[2] is None or before[2] is shown.get("initial")
+                    ) else ""
                     _safe_emit(
-                        lambda text: status_manager.update_status(text, True),
+                        lambda text: status_manager.update_status(
+                            text, True, resume_message=resume if shared else None,
+                        ),
                         restored,
                     )
                 else:
