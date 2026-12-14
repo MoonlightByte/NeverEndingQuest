@@ -318,6 +318,7 @@ startup_recovery_attempts_lock = threading.Lock()
 startup_handoff_active = False
 startup_ready_emitted = False
 startup_phase = ""
+_startup_recovery_id = ""
 
 # Message cache for persistence across restarts
 MESSAGE_CACHE_FILE = "modules/conversation_history/game_interface_cache.json"
@@ -1230,7 +1231,7 @@ class WebOutputCapture:
         return True
 
     def write(self, text):
-        global startup_handoff_active, startup_ready_emitted, startup_phase
+        global startup_handoff_active, startup_ready_emitted, startup_phase, _startup_recovery_id
         # Write to original stream for console visibility (with error handling)
         try:
             # Ensure text is a string and handle encoding issues
@@ -1313,11 +1314,15 @@ class WebOutputCapture:
                         elif phase in {"startup_kickoff_failed", "startup_kickoff_stale_discarded"}:
                             startup_handoff_active = False
                             startup_phase = phase
-                            startup_state = dm_main.load_startup_state() or {}
+                            import config
+                            _startup_recovery_id = ""
+                            if getattr(config, "STARTUP_RECOVERY_TOKEN", None):
+                                _startup_recovery_id = (dm_main.load_startup_state() or {}).get("startup_attempt_id") or ""
                             socketio.emit("startup_status", {
                                 "status": "failed",
                                 "phase": phase,
-                                "startupAttemptId": startup_state.get("startup_attempt_id"),
+                                # Only a configured server offers manual recovery.
+                                "startupAttemptId": _startup_recovery_id,
                             })
                     except Exception:
                         pass
@@ -3349,7 +3354,10 @@ def _startup_ui_projection(running):
         status = 'failed'
     else:
         status = 'in_progress' if startup_handoff_active or running else 'idle'
-    return {'status': status, 'phase': startup_phase}
+    result = {'status': status, 'phase': startup_phase}
+    if status == 'failed':
+        result['startupAttemptId'] = _startup_recovery_id
+    return result
 
 
 def _input_permission_projection():

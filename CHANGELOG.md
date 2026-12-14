@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Setup suggests a restart if manual recovery is unavailable (#2491).
 - Correcting your key during setup resumes the adventure without asking you to restart (#2491).
 ## [1.2.24] - 2026-12-13
 

@@ -5948,6 +5948,7 @@
             requestInitiativeData();
         });
 
+        const RETRY_SETUP = 'If setup stalls, exit and reopen the game, then start again.';
         socket.on('startup_status', (data) => {
             if (data.input_permission) {
                 if (!receiveInputPermission(data.input_permission)) return;
@@ -5974,7 +5975,7 @@
             } else if (data.status === 'failed') {
                 gameStarted = false;
                 startupAttaching = false;
-                addMessage('game-output', { type: 'error', content: 'Startup handoff failed. You can use recovery from settings.' });
+                addMessage('game-output', { type: 'error', content: RETRY_SETUP });
             }
             if (inputPermissionRequired) renderLegacyInput(false);
         });
@@ -5990,9 +5991,9 @@
             } else if (status === 'not_recoverable') {
                 addMessage('game-output', { type: 'error', content: 'Startup recovery not allowed in current state.' });
             } else {
-                const reason = data?.error ? ` (${data.error})` : '';
+                const failure = 'Startup recovery failed.';
                 const retryHint = data?.retryAfterSeconds ? ` Retry in ${data.retryAfterSeconds}s.` : '';
-                addMessage('game-output', { type: 'error', content: `Startup recovery failed${reason}.${retryHint}` });
+                addMessage('game-output', { type: 'error', content: failure + retryHint });
             }
         });
 

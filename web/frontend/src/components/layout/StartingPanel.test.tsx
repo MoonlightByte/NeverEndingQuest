@@ -43,7 +43,7 @@ describe('StartingPanel legacy effects', () => {
     }))
 
     expect(useLog.getState().messages.at(-1)?.content).toBe(
-      'Startup recovery failed (Opening scene handoff timed out). Retry in 3s.',
+      'Startup recovery failed. Retry in 3s.',
     )
   })
 })

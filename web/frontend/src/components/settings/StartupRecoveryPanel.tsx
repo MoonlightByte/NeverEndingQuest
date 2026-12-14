@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useSession } from '../../stores'
+import { startupRecoveryMessage } from '../layout/StartingPanel'
 import { emitC } from '../../services/socket'
 
 /** Existing operator-token protected recovery, not a new start/reset action. */
@@ -17,7 +18,7 @@ export function StartupRecoveryPanel() {
     if (!response) return
     setPending(false)
     setCooldown(Math.max(0, response.retryAfterSeconds ?? 0))
-    setNotice(`Recovery: ${response.status}${response.error ? ` (${response.error})` : ''}.`)
+    setNotice(startupRecoveryMessage(response).content)
   }, [response])
   useEffect(() => {
     if (!pending) return
@@ -29,7 +30,7 @@ export function StartupRecoveryPanel() {
     const timer = window.setTimeout(() => setCooldown(value => Math.max(0, value - 1)), 1000)
     return () => window.clearTimeout(timer)
   }, [cooldown])
-  if (status !== 'failed') return null
+  if (status !== 'failed' || !attempt) return null
   const recover = () => {
     if (!connected || !attempt || !token.trim() || pending || cooldown) return
     emitC('action', { action: 'recover_startup_handoff', parameters: { recoveryToken: token, startupAttemptId: attempt } })
