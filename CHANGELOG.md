@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.25] - 2026-12-14
+
 - The launcher checks the web player before asking you to open it (#2491).
 - Save and connection test errors give a next step without showing technical details (#2491).
 - A repeated setup answer no longer answers the next question (#2491).
