@@ -48,6 +48,7 @@ def provider_runtime(tmp_path, monkeypatch):
         "handle_get_provider", "handle_set_provider", "handle_get_local_endpoint",
         "handle_set_local_endpoint", "handle_get_openai_key", "handle_set_openai_key",
         "handle_get_gemini_key", "handle_set_gemini_key", "handle_test_local_endpoint",
+        "_log_endpoint_failure",
     }
     functions = [node for node in source.body if isinstance(node, ast.FunctionDef) and node.name in names]
     assert {node.name for node in functions} == names
@@ -58,11 +59,13 @@ def provider_runtime(tmp_path, monkeypatch):
         "emit": lambda event, payload, **kwargs: events.append((event, payload)),
         "debug": lambda *args, **kwargs: None,
         "error": lambda *args, **kwargs: None,
+        "file_only": lambda *args, **kwargs: None,
         "threading": threading,
     }
-    locks = [node for node in source.body if isinstance(node, ast.Assign)
-             and any(isinstance(target, ast.Name) and target.id == "_provider_selection_lock" for target in node.targets)]
-    exec(compile(ast.Module(body=locks + functions, type_ignores=[]), "web/web_interface.py", "exec"), namespace)
+    required = {"_provider_selection_lock", "ENDPOINT_FAILURE"}
+    assignments = [node for node in source.body if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id in required for target in node.targets)]
+    exec(compile(ast.Module(body=assignments + functions, type_ignores=[]), "web/web_interface.py", "exec"), namespace)
     return types.SimpleNamespace(module=module, reload=reload_config, handlers=namespace,
                                  events=events, root=tmp_path, secrets=secrets)
 
@@ -248,7 +251,7 @@ def test_real_sdk_authentication_failure_is_not_success(provider_runtime, local_
     stub.mode = "auth"
     rt.handlers["handle_test_local_endpoint"]({"base_url": stub.url, "model": model, "api_key": "fixture-only-key"})
     assert rt.events[-1][1]["ok"] is False
-    assert "401" in rt.events[-1][1]["detail"]
+    assert rt.events[-1][1]["detail"] == "Check the server address, model and key, then test again."
     assert len(stub.requests) == (2 if model else 1)
     assert "fixture-only-key" not in json.dumps(rt.events)
 
