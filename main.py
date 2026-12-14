@@ -5548,6 +5548,7 @@ def validate_ai_response(
     turn_roster=None,
     event_origin=None,
     travel_second_opinion_scope=None,
+    check_receipt=None,
     bounded_fence=False,
 ):
     from core.combat.invocation import (
@@ -6215,6 +6216,8 @@ def validate_ai_response(
                 ),
             },
         )
+    if check_receipt:
+        validation_messages_to_send = [*validation_messages_to_send, {"role": "system", "content": check_receipt}]
     validation_messages_to_send = _assemble_validation_messages(
         validation_messages_to_send,
         user_input,
@@ -8012,6 +8015,8 @@ def process_ai_response(
 
     def retryable_result(status, **details):
         result = {"status": status, "retryable": True, **details}
+        if status == "invalid_transition_actions" and (review_context or {}).get("answered_check"):
+            result["answered_check"] = review_context["answered_check"]
         if processor_authority_context is not None:
             result["authority_context"] = processor_authority_context
         return result
@@ -9516,6 +9521,7 @@ def resolve_retryable_ai_result(
                 installed_module_references=prepared["installed_module_references"],
                 atlas_stamps=prepared.get("atlas_stamps"),
                 review_feedback=review_context["review_feedback"],
+                answered_check=review_context.get("answered_check"),
                 correction_reason=(
                     "The travel records changed before this draft committed. "
                     "This draft did not move the party. Reconcile the latest "
@@ -9539,6 +9545,7 @@ def resolve_retryable_ai_result(
                 "party_snapshot": copy.deepcopy(party_tracker_data),
                 "campaign_end": review_context["campaign_end"],
                 "event_xp_approval": reviewed.get("event_xp_approval"),
+                "answered_check": reviewed.get("answered_check"),
             }
             if not review_authority_current(next_context):
                 final_result = {"status": "stale_discarded", "retryable": False}
@@ -9590,6 +9597,7 @@ def resolve_retryable_ai_result(
                 final_result["candidate"],
                 **_snapshot_review_history(conversation_history, main_rulebook),
                 player_input=turn_input, party=party_tracker_data,
+                answered_check=final_result.get("answered_check"),
                 validation_prompt=load_validation_prompt(),
                 npc_voice_batch=None, invocation_claim=invocation_claim,
                 live_turn_scope=get_live_provider_scope(),
@@ -10327,9 +10335,50 @@ def _module_switch_facts(party_tracker, module, projection, chosen_by):
     }
 
 
+def _answered_check(settlement, scope, claim):
+    """Only the public check this input answered. No reason text, other
+    results or instruction to discard any remaining part of the input."""
+    if settlement is None or not settlement.result_number:
+        return None
+    from utils.capture.live_provider_call import game_epoch
+
+    score = settlement.score
+    data = {
+        "checkResultNumber": settlement.result_number,
+        "characterName": score.character,
+        "stat": settlement.entry["stat"],
+        "dc": score.dc,
+        "total": score.total,
+        "success": score.success,
+    }
+    content = json.dumps({"pendingCheckAnsweredByThisInput": data}, separators=(",", ":"))
+    return scope.operation_id, claim, game_epoch(), content
+
+
+def _review_check_receipt(binding, history, scope, claim, *, retry):
+    """A precommit retry must still own the same tracked player turn.
+    Blank continuations have no saved turn ID, so cannot authorize a reload."""
+    if not binding:
+        return None
+    from core.ai.rolling_turn_ids import turn_ids
+    from utils.capture.live_provider_call import game_epoch
+
+    operation, owner, epoch, content = binding
+    if scope.operation_id != operation or claim != owner or game_epoch() != epoch:
+        return None
+    turn = next((m for m in reversed(history) if m.get("role") in ("user", "assistant")), None)
+    if not turn or turn.get("role") != "user":
+        return None
+    if turn_ids([turn]) == (operation,):
+        return content
+    if not retry and turn.get(hm.MARKER_FIELD) == hm.CHECK_CONTINUATION:
+        return content
+    return None
+
+
 def _build_dm_review_request(
     accepted_history, latest_candidate, review_feedback, planner_projection,
-    *, module_snapshot=None, installed_module_references="", atlas_stamps=None,
+    *, module_snapshot=None, installed_module_references="", atlas_stamps=None, check_receipt=None,
 ):
     """Detached latest-draft correction packet (#193 D-NPC-PARTY-3).
 
@@ -10353,6 +10402,9 @@ def _build_dm_review_request(
         request_history.append({"role": "system", "content": format_atlas_for_conversation(atlas)})
         request_history.append({"role": "system", "content": installed_module_references})
     request_history = _order_dm_request(request_history)
+    if check_receipt:
+        # At this point the original input is last. A correction adds another user.
+        request_history.insert(-1, {"role": "system", "content": check_receipt})
     if latest_candidate is not None:
         request_history.append({"role": "assistant", "content": latest_candidate})
     if planner_projection:
@@ -13107,7 +13159,7 @@ def _main_game_loop(startup_authority, turn_authority):
         from core.managers.checks_state import damage_for_turn
 
         check_turn = sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant")
-        check_note = check_results_note(check_turn)
+        check_note = check_results_note(check_turn, settlement=roll_settle.get("settlement"))
         dm_note += check_note
         damage_rows = damage_for_turn(check_turn)
         if damage_rows:
@@ -13275,6 +13327,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     location_data = copy.deepcopy(current_node["location_data"])
                 review_result = _review_dm_candidate(
                     None, **_snapshot_review_history(conversation_history, main_rulebook),
+                    answered_check=_answered_check(roll_settle.get("settlement"), live_turn_scope, t067_claim),
                     player_input=user_input_text, party=party_tracker_data,
                     validation_prompt=validation_prompt_text,
                     npc_voice_batch=npc_voice_batch,
@@ -13761,6 +13814,7 @@ def _dm_review_context(
         "candidate": reviewed["candidate"],
         "review_feedback": copy.deepcopy(reviewed["review_feedback"]),
         "event_xp_approval": reviewed.get("event_xp_approval"),
+        "answered_check": reviewed.get("answered_check"),
         **_snapshot_review_history(accepted_history, main_rulebook),
         "player_input": player_input,
         "npc_voice_batch": npc_voice_batch,
@@ -14425,7 +14479,7 @@ def _review_dm_candidate_body(
     normalization=None, module_snapshot=None, installed_module_references="",
     atlas_stamps=None,
     review_feedback=None, correction_reason=None, campaign_end,
-    turn_roster=None, hosted_drops=None, main_rulebook=None, resume_request: bool = False,
+    turn_roster=None, hosted_drops=None, main_rulebook=None, resume_request: bool = False, answered_check=None,
     bounded_fence: bool = False,
 ):
     """One detached correction owner (#193 D-NPC-PARTY-2..4).
@@ -14545,6 +14599,11 @@ def _review_dm_candidate_body(
             raise
         except Exception:  # noqa: BLE001 - the advisory is optional
             pass
+    check_receipt = _review_check_receipt(
+        answered_check, accepted_history, scope, invocation_claim, retry=initial_candidate is not None,
+    )
+    if not check_receipt:
+        answered_check = None
     ai_response_content = initial_candidate
     needs_generation = initial_candidate is None
     rejected_candidate = initial_candidate if correction_reason else None
@@ -14681,7 +14740,7 @@ def _review_dm_candidate_body(
                     planner_projection,
                     module_snapshot=module_snapshot,
                     installed_module_references=installed_module_references,
-                    atlas_stamps=atlas_stamps,
+                    atlas_stamps=atlas_stamps, check_receipt=check_receipt,
                 )
                 ai_response_content = _get_live_ai_response(
                     request_history, validation_retry_count=retry_count,
@@ -15404,6 +15463,7 @@ def _review_dm_candidate_body(
                 campaign_end=campaign_end,
                 turn_roster=turn_roster,
                 travel_second_opinion_scope=travel_second_opinion_scope,
+                check_receipt=check_receipt,
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
             )
@@ -15506,6 +15566,8 @@ def _review_dm_candidate_body(
                 "approved_transition_plan": approved_transition_plan,
                 "review_feedback": copy.deepcopy(review_feedback),
             }
+            if answered_check:
+                result["answered_check"] = answered_check
             if any(event_xp.is_settlement(action, event_origin) for action in validated_actions):
                 if not (isinstance(validation_result, tuple)
                         and validation_result[:2] == (True, ai_response_content)):

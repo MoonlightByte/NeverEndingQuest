@@ -8,6 +8,7 @@ line is read by T126, and code acts on its typed answer (#1118 item 4).
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
 
@@ -211,6 +212,16 @@ def read_player_line(read: Callable[[str], str], prompt: str) -> str:
             roll_prompt.open_line(None)
 
 
+@dataclass
+class CheckSettlement:
+    """Private to one input. Positions are one-based, first in the write
+    batch and then in CHECK RESULTS. Never reconstruct this from history."""
+    entry: Dict[str, Any]
+    score: checks.CheckResult
+    position: int = 0
+    result_number: int = 0
+
+
 def settle_pending_rolls(line: str, conversation_history: Any) -> Dict[str, Any]:
     """Settle the open roll with the line the player typed (#1118 items 3 and 4).
 
@@ -299,10 +310,13 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
                 entry, f"{name} {label}: not resolved (rules engine unavailable)")
             return result
         result_line = checks.describe(scored) + (f" [{entry['reason']}]" if entry.get("reason") else "")
-        if not checks_state.complete_pending(entry, result_line,
+        settlement = CheckSettlement(entry, scored) if scored.ok and _is_player(_role) else None
+        if not checks_state.complete_pending(entry, result_line, settlement=settlement,
                                              stealth=_stealth_record(name, entry.get("stat"), scored)):
             return result
         result["settled"] = True
+        if settlement is not None:
+            result["settlement"] = settlement
         if scored.ok:
             _show_check_receipt(checks.describe(scored))
         info(f"CHECK: {result_line}", category="character_updates")
@@ -566,12 +580,12 @@ def standing_stealth_note(turn_marker=None) -> str:
             "createEncounter gives a monster surprised itself.")
 
 
-def check_results_note(turn_marker=None) -> str:
+def check_results_note(turn_marker=None, *, settlement=None) -> str:
     """turn_marker: the count of DM replies in the history (the turn this note is for); see checks_state.consume_results."""
     global LAST_NOTE
     # #2151: once per turn, a standing Stealth pass scored at a place the party has left is dropped.
     sweep_standing_stealth()
-    lines = checks_state.consume_results(turn_marker)
+    lines = checks_state.consume_results(turn_marker, settlement=settlement)
     if not lines:
         LAST_NOTE = ""
         return ""
