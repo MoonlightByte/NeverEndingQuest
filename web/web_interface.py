@@ -3697,6 +3697,15 @@ def handle_user_input(data):
     if scope is not None and scope.purpose == "travel_recovery":
         emit('system_message', {'content': 'Your action is queued for after travel recovery.'})
 
+SAVE_FAILURE = "Could not save. Check the game folder and free space, then try again."
+ENDPOINT_FAILURE = "Check the server address, model and key, then test again."
+
+
+def _save_failure(detail):
+    file_only(f"Save failed: {detail}", warning=True)
+    return SAVE_FAILURE
+
+
 @socketio.on('action')
 def handle_action(data, _operation_id=None):
     """Handle direct action requests from the UI (save, load, reset)."""
@@ -3795,7 +3804,7 @@ def handle_action(data, _operation_id=None):
                         activity.save_completed()
                         socketio.emit('system_message', {'content': message}, to=session_id)
                     else:
-                        socketio.emit('error', {'message': f"Save failed: {message}"}, to=session_id)
+                        socketio.emit('error', {'message': _save_failure(message)}, to=session_id)
 
                 queued_id = queue_live_save(
                     execute_save, complete_save, operation_id,
@@ -3823,7 +3832,7 @@ def handle_action(data, _operation_id=None):
                         activity.save_completed()
                         socketio.emit('system_message', {'content': message}, to=session_id)
                     else:
-                        socketio.emit('error', {'message': f"Save failed: {message}"}, to=session_id)
+                        socketio.emit('error', {'message': _save_failure(message)}, to=session_id)
 
                 queued_id = queue_live_save(
                     execute_welcome_save, complete_welcome_save,
@@ -3867,9 +3876,9 @@ def handle_action(data, _operation_id=None):
                 activity.save_completed()
                 emit('system_message', {'content': message})
             else:
-                emit('error', {'message': f"Save failed: {message}"})
+                emit('error', {'message': _save_failure(message)})
         except Exception as e:
-            emit('error', {'message': f"Save failed: {str(e)}"})
+            emit('error', {'message': _save_failure(e)})
         finally:
             # An idle Save can have published a filesystem-wait status. Its
             # terminal must release that status, but a queued Save does not
@@ -5628,6 +5637,12 @@ def handle_set_claude_key(data):
         error(f"Error setting claude key: {e}", exception=e, category="web_interface")
         emit('error', {'message': "Failed to set Claude API key"})  # generic: no key leak
 
+def _log_endpoint_failure(step, exc):
+    # Provider prose may contain credentials. Record structured diagnostics only.
+    file_only(f"Endpoint {step}: {type(exc).__name__} status={getattr(exc, 'status_code', None)}",
+              warning=True)
+
+
 @socketio.on('test_local_endpoint')
 def handle_test_local_endpoint(data):
     """Isolated liveness probe for the Local/Custom endpoint. Tests POSTED values
@@ -5649,7 +5664,8 @@ def handle_test_local_endpoint(data):
     try:
         client = OpenAI(base_url=base_url, api_key=api_key, timeout=10.0, max_retries=0)
     except Exception as e:
-        emit('local_endpoint_test_result', {'ok': False, 'detail': f'Could not create client: {e}'})
+        _log_endpoint_failure('client', e)
+        emit('local_endpoint_test_result', {'ok': False, 'detail': ENDPOINT_FAILURE})
         return
     try:
         result = client.models.list()
@@ -5661,11 +5677,11 @@ def handle_test_local_endpoint(data):
         emit('local_endpoint_test_result', {'ok': True, 'detail': detail})
         return
     except Exception as list_err:
-        last = str(list_err)
-        debug(f"test_local_endpoint: models.list failed: {last}", category="web_interface")
+        # A chat probe can still succeed when the list operation is unsupported.
+        _log_endpoint_failure('models.list', list_err)
     if not model:
         emit('local_endpoint_test_result',
-             {'ok': False, 'detail': f'Could not list models and no model set. Last error: {last}'})
+             {'ok': False, 'detail': ENDPOINT_FAILURE})
         return
     try:
         client.chat.completions.create(
@@ -5675,7 +5691,8 @@ def handle_test_local_endpoint(data):
         emit('local_endpoint_test_result',
              {'ok': True, 'detail': f'Connected. Chat completion succeeded with "{model}".'})
     except Exception as chat_err:
-        emit('local_endpoint_test_result', {'ok': False, 'detail': f'Connection failed: {chat_err}'})
+        _log_endpoint_failure('chat', chat_err)
+        emit('local_endpoint_test_result', {'ok': False, 'detail': ENDPOINT_FAILURE})
 
 @socketio.on('generate_image')
 def handle_generate_image(data):
