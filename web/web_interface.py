@@ -305,6 +305,7 @@ _ui_operation_lock = threading.Lock()
 # The launch owns this record under _ui_operation_lock. Replace it on each transition.
 _game_input_permission = {'launch_revision': 0, 'revision': 0, 'state': 'ended'}
 _input_permission_retry = None
+_last_setup_answer = None
 _ui_operations = {"compression": None, "module": None, "update": None, "restore": None}
 # Preserve the original managed-save root while an in-process Load needs recovery.
 # This is not a persisted recovery record and does not claim crash reconstruction.
@@ -318,6 +319,7 @@ startup_recovery_attempts_lock = threading.Lock()
 startup_handoff_active = False
 startup_ready_emitted = False
 startup_phase = ""
+_startup_recovery_id = ""
 
 # Message cache for persistence across restarts
 MESSAGE_CACHE_FILE = "modules/conversation_history/game_interface_cache.json"
@@ -755,9 +757,10 @@ def _recover_message_cache():
                     # #1659: a fresh install has no save, so there is nothing to recover.
                     # The Windows installer writes an empty tracker, so a save is a tracker
                     # that names a module, not one that exists (#1689).
-                    if cached_messages or _tracker_names_module() or any(os.path.exists(path) for path in (
+                    has_history = _tracker_names_module() or any(os.path.exists(path) for path in (
                             'modules/conversation_history/conversation_history.json',
-                            'modules/conversation_history/startup_conversation.json')):
+                            'modules/conversation_history/startup_conversation.json'))
+                    if cached_messages or (has_history and not _game_thread_running()):
                         notice = {
                             'type': 'system', 'message_id': f'msg-{uuid4().hex}',
                             'content': (
@@ -1229,7 +1232,7 @@ class WebOutputCapture:
         return True
 
     def write(self, text):
-        global startup_handoff_active, startup_ready_emitted, startup_phase
+        global startup_handoff_active, startup_ready_emitted, startup_phase, _startup_recovery_id
         # Write to original stream for console visibility (with error handling)
         try:
             # Ensure text is a string and handle encoding issues
@@ -1312,11 +1315,15 @@ class WebOutputCapture:
                         elif phase in {"startup_kickoff_failed", "startup_kickoff_stale_discarded"}:
                             startup_handoff_active = False
                             startup_phase = phase
-                            startup_state = dm_main.load_startup_state() or {}
+                            import config
+                            _startup_recovery_id = ""
+                            if getattr(config, "STARTUP_RECOVERY_TOKEN", None):
+                                _startup_recovery_id = (dm_main.load_startup_state() or {}).get("startup_attempt_id") or ""
                             socketio.emit("startup_status", {
                                 "status": "failed",
                                 "phase": phase,
-                                "startupAttemptId": startup_state.get("startup_attempt_id"),
+                                # Only a configured server offers manual recovery.
+                                "startupAttemptId": _startup_recovery_id,
                             })
                     except Exception:
                         pass
@@ -1495,7 +1502,7 @@ class WebOutputCapture:
             pass
 
 def _input_permission_after(permission, state):
-    return {**permission, 'revision': permission['revision'] + 1, 'state': state}
+    return {'launch_revision': permission['launch_revision'], 'revision': permission['revision'] + 1, 'state': state}
 
 
 def _emit_input_permission(permission):
@@ -1528,6 +1535,8 @@ def _park_web_input():
             if worker is not game_thread or _restore_pauses_gameplay(_ui_operations['restore']):
                 return None
             permission = _input_permission_after(_game_input_permission, 'play' if ordinary else 'prompt')
+            if not ordinary and startup_handoff_active:
+                permission['setup_prompt'] = uuid4().hex
             _game_input_permission = permission
         _emit_input_permission(permission)
 
@@ -3348,7 +3357,10 @@ def _startup_ui_projection(running):
         status = 'failed'
     else:
         status = 'in_progress' if startup_handoff_active or running else 'idle'
-    return {'status': status, 'phase': startup_phase}
+    result = {'status': status, 'phase': startup_phase}
+    if status == 'failed':
+        result['startupAttemptId'] = _startup_recovery_id
+    return result
 
 
 def _input_permission_projection():
@@ -3599,6 +3611,26 @@ def handle_user_input(data):
     user_input = data.get('input', '') if isinstance(data, dict) else ''
     if not isinstance(user_input, str):
         return
+    # Claim the setup question before echo, tray changes or queue insertion.
+    # The same packet is harmless. A different answer to a closed question
+    # goes back to its sender for review, never into the next input().
+    global _last_setup_answer
+    prompt = data.get('setup_prompt') if isinstance(data, dict) else None
+    # Cached pages send no question ID and cannot recover a returned draft.
+    if prompt is not None:
+        if not user_input.strip() or _play_allowance_refuses(user_input):
+            return
+        submission = data.get('submission')
+        with _ui_operation_lock:
+            if prompt and _last_setup_answer == (prompt, submission):
+                return
+            if (not prompt or not submission or prompt != _game_input_permission.get('setup_prompt')
+                    or (_last_setup_answer and prompt == _last_setup_answer[0])):
+                return 'return_draft'
+            _last_setup_answer = (prompt, submission)
+        _post_player_line(user_input)
+        user_input_queue.put(play_allowance.AcceptedLine(user_input))
+        return
     # #1750: the dice tray's faces, sent as typed data beside its unchanged
     # sentence, are held for this line; any other line clears the slot.
     from core.managers import tray_roll
@@ -3665,6 +3697,15 @@ def handle_user_input(data):
     scope = get_live_turn_scope()
     if scope is not None and scope.purpose == "travel_recovery":
         emit('system_message', {'content': 'Your action is queued for after travel recovery.'})
+
+SAVE_FAILURE = "Could not save. Check the game folder and free space, then try again."
+ENDPOINT_FAILURE = "Check the server address, model and key, then test again."
+
+
+def _save_failure(detail):
+    file_only(f"Save failed: {detail}", warning=True)
+    return SAVE_FAILURE
+
 
 @socketio.on('action')
 def handle_action(data, _operation_id=None):
@@ -3764,7 +3805,7 @@ def handle_action(data, _operation_id=None):
                         activity.save_completed()
                         socketio.emit('system_message', {'content': message}, to=session_id)
                     else:
-                        socketio.emit('error', {'message': f"Save failed: {message}"}, to=session_id)
+                        socketio.emit('error', {'message': _save_failure(message)}, to=session_id)
 
                 queued_id = queue_live_save(
                     execute_save, complete_save, operation_id,
@@ -3792,7 +3833,7 @@ def handle_action(data, _operation_id=None):
                         activity.save_completed()
                         socketio.emit('system_message', {'content': message}, to=session_id)
                     else:
-                        socketio.emit('error', {'message': f"Save failed: {message}"}, to=session_id)
+                        socketio.emit('error', {'message': _save_failure(message)}, to=session_id)
 
                 queued_id = queue_live_save(
                     execute_welcome_save, complete_welcome_save,
@@ -3836,9 +3877,9 @@ def handle_action(data, _operation_id=None):
                 activity.save_completed()
                 emit('system_message', {'content': message})
             else:
-                emit('error', {'message': f"Save failed: {message}"})
+                emit('error', {'message': _save_failure(message)})
         except Exception as e:
-            emit('error', {'message': f"Save failed: {str(e)}"})
+            emit('error', {'message': _save_failure(e)})
         finally:
             # An idle Save can have published a filesystem-wait status. Its
             # terminal must release that status, but a queued Save does not
@@ -5484,6 +5525,9 @@ def handle_set_openai_key(data):
             return
         emit('openai_key_check', {'result': 'checking'})
         check = check_openai_key(api_key)
+        # Saving wakes the wizard, which can change phase before the acknowledgement.
+        retrying_setup = (startup_phase == 'startup_configuration_required'
+                          and model_config.get_provider() in ('openai', 'legacy'))
         if check['result'] != REJECTED:
             _cfg.OPENAI_API_KEY = api_key            # live: all config.OPENAI_API_KEY readers
             model_config.persist_openai_key(api_key) # survive restart
@@ -5497,7 +5541,7 @@ def handle_set_openai_key(data):
         emit('openai_key_check', {
             'result': check['result'],
             'wait_seconds': check['wait_seconds'],
-            'restart_needed': check['result'] != REJECTED and _game_thread_running(),
+            'restart_needed': check['result'] != REJECTED and not retrying_setup and _game_thread_running(),
         })
         emit('openai_key_status', _openai_key_status(), broadcast=True)
     except Exception:
@@ -5594,6 +5638,12 @@ def handle_set_claude_key(data):
         error(f"Error setting claude key: {e}", exception=e, category="web_interface")
         emit('error', {'message': "Failed to set Claude API key"})  # generic: no key leak
 
+def _log_endpoint_failure(step, exc):
+    # Provider prose may contain credentials. Record structured diagnostics only.
+    file_only(f"Endpoint {step}: {type(exc).__name__} status={getattr(exc, 'status_code', None)}",
+              warning=True)
+
+
 @socketio.on('test_local_endpoint')
 def handle_test_local_endpoint(data):
     """Isolated liveness probe for the Local/Custom endpoint. Tests POSTED values
@@ -5615,7 +5665,8 @@ def handle_test_local_endpoint(data):
     try:
         client = OpenAI(base_url=base_url, api_key=api_key, timeout=10.0, max_retries=0)
     except Exception as e:
-        emit('local_endpoint_test_result', {'ok': False, 'detail': f'Could not create client: {e}'})
+        _log_endpoint_failure('client', e)
+        emit('local_endpoint_test_result', {'ok': False, 'detail': ENDPOINT_FAILURE})
         return
     try:
         result = client.models.list()
@@ -5627,11 +5678,11 @@ def handle_test_local_endpoint(data):
         emit('local_endpoint_test_result', {'ok': True, 'detail': detail})
         return
     except Exception as list_err:
-        last = str(list_err)
-        debug(f"test_local_endpoint: models.list failed: {last}", category="web_interface")
+        # A chat probe can still succeed when the list operation is unsupported.
+        _log_endpoint_failure('models.list', list_err)
     if not model:
         emit('local_endpoint_test_result',
-             {'ok': False, 'detail': f'Could not list models and no model set. Last error: {last}'})
+             {'ok': False, 'detail': ENDPOINT_FAILURE})
         return
     try:
         client.chat.completions.create(
@@ -5641,7 +5692,8 @@ def handle_test_local_endpoint(data):
         emit('local_endpoint_test_result',
              {'ok': True, 'detail': f'Connected. Chat completion succeeded with "{model}".'})
     except Exception as chat_err:
-        emit('local_endpoint_test_result', {'ok': False, 'detail': f'Connection failed: {chat_err}'})
+        _log_endpoint_failure('chat', chat_err)
+        emit('local_endpoint_test_result', {'ok': False, 'detail': ENDPOINT_FAILURE})
 
 @socketio.on('generate_image')
 def handle_generate_image(data):

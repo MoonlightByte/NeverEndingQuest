@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The launcher checks the web player before asking you to open it (#2491).
+- Save and connection test errors give a next step without showing technical details (#2491).
+- A repeated setup answer no longer answers the next question (#2491).
+- Setup suggests a restart if manual recovery is unavailable (#2491).
+- Correcting your key during setup resumes the adventure without asking you to restart (#2491).
+- During a turn, when OpenAI or Claude goes quiet, the game now waits at least 10 seconds before it asks again (it could ask again after 3 seconds), so a slow answer is no longer cut off and asked for a second time. Character setup and level-up keep their own waits (#1981).
+- When the AI has to be asked again during a turn, the first time is no longer announced. From the second time in the same turn the player sees one card for the whole turn, not one card per try, and "Connection to OpenAI restored. Continuing." appears at most once, and only after that card. The tries are counted on the wait line. Errors, such as a failed connection, still show their own line, and character setup and level-up show their cards as before (#1981).
+- When the AI goes quiet during a turn and is asked again, the card now reads "OpenAI is responding slowly right now. Still working on your turn. Your turn is safe." (with the provider's own name), in place of "Connection problem: OpenAI didn't respond within ... s". A slow provider is not a lost connection. "Couldn't reach OpenAI" and the final "isn't responding right now" notice are unchanged (#1981).
+
 ## [1.2.24] - 2026-12-13
 
 - Character creation is quicker for a new player: the guide offers to build the whole hero from your idea, gives each option with what it means, writes out a list in full when you ask for it, asks three or four related things at a time, and proposes a pick when a question stays unsettled (#2478).

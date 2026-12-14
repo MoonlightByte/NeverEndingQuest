@@ -2,10 +2,11 @@ import { useEffect, useRef } from 'react'
 import type { ServerEvents } from '../../contract/events'
 import { useLog, useSession } from '../../stores'
 
+const RETRY_SETUP = 'If setup stalls, exit and reopen the game, then start again.'
 const STARTUP_FAILURE_MESSAGE =
   'Startup handoff failed. You can use recovery from settings.'
 
-function startupRecoveryMessage(
+export function startupRecoveryMessage(
   recovery: ServerEvents['startup_recovery_response'],
 ): { type: 'system' | 'error'; content: string } {
   const status = recovery.status || 'failed'
@@ -23,11 +24,10 @@ function startupRecoveryMessage(
   }
   // #1233: a refused opening names the account problem instead.
   if (recovery.playerMessage) return { type: 'error', content: recovery.playerMessage }
-  const reason = recovery.error ? ` (${recovery.error})` : ''
   const retryHint = recovery.retryAfterSeconds
     ? ` Retry in ${recovery.retryAfterSeconds}s.`
     : ''
-  return { type: 'error', content: `Startup recovery failed${reason}.${retryHint}` }
+  return { type: 'error', content: `Startup recovery failed.${retryHint}` }
 }
 
 /**
@@ -51,7 +51,7 @@ export function StartingPanel() {
 
     append({
       type: 'error',
-      content: STARTUP_FAILURE_MESSAGE,
+      content: startupAttemptId ? STARTUP_FAILURE_MESSAGE : RETRY_SETUP,
       message_id: `startup-failure-${startupAttemptId || 'current'}`,
     })
   }, [append, startupAttemptId, startupStatus])

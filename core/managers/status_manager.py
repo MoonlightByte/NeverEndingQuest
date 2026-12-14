@@ -83,6 +83,7 @@ class StatusManager:
         # record, or None.
         self._published = (self._status, self._is_processing, None, 0)
         self._detail_callback = None
+        self._resume_message = None
         
     def set_callback(self, callback: Callable[[str, bool], None]):
         """Set a callback function to be called when status changes
@@ -114,7 +115,7 @@ class StatusManager:
 
     def update_status(self, message: str, is_processing: bool = True,
                       at_input_boundary: bool = False, owner_scope=None, wait=None,
-                      *, expected_sequence=None, toolkit_wait=False):
+                      *, expected_sequence=None, toolkit_wait=False, resume_message=None):
         """Update the current status message
 
         Args:
@@ -136,6 +137,8 @@ class StatusManager:
                 ordinary unowned publication, byte-identical to before (#323).
             wait: Optional typed record of the model call that owns this
                 processing status (#1271); dropped when not processing.
+            resume_message: Progress to resume under the next wait in place of
+                a transient notice. Any newer status supersedes it.
             expected_sequence: Replace only this publication if it is still current.
             toolkit_wait: A detached module build's wait line (#2015). It is
                 omitted while Load or Reset owns the game, and after one hands
@@ -163,13 +166,14 @@ class StatusManager:
                         return False
                 except ImportError:
                     pass
+            self._resume_message = resume_message
             self._status = message
             self._is_processing = is_processing
             self._publish(message, is_processing, wait)
         return True
 
     def publish_wait(self, wait) -> bool:
-        """Replace only the typed wait record of the current processing status
+        """Publish the typed wait on the underlying processing status
         (#1271). Only the detail callback hears it, so console and headless
         output are unchanged. Refused when not processing or superseded."""
         with self._lock:
@@ -183,6 +187,9 @@ class StatusManager:
                     return False
             except ImportError:
                 pass
+            if wait is not None and self._resume_message is not None:
+                self._status = self._resume_message
+                self._resume_message = None
             self._publish(self._status, True, wait, detail_only=True)
         return True
 

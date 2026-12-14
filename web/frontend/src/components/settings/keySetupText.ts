@@ -7,7 +7,7 @@ import type { ProviderSettings } from '../../stores/dialogs'
  */
 
 export const KEY_HELP =
-  'Needed for the Legacy and OpenAI providers. Saved on this machine and sent only to OpenAI. Environment variables such as OPENAI_API_KEY are not used here -- paste the key in this box. If a game is already running, restart the game to use a new key.'
+  'Needed for the Legacy and OpenAI providers. Saved on this machine and sent only to OpenAI. Environment variables such as OPENAI_API_KEY are not used here -- paste the key in this box.'
 
 export const KEY_RESTART = 'Restart the game to start using the new key.'
 

@@ -4534,7 +4534,7 @@
                         </div>
                         <div class="settings-section-title">OpenAI API Key</div>
                         <div class="settings-help">
-                            Needed for the Legacy and OpenAI providers. Saved on this machine and sent only to OpenAI. Environment variables such as OPENAI_API_KEY are not used here -- paste the key in this box. If a game is already running, restart the game to use a new key.
+                            Needed for the Legacy and OpenAI providers. Saved on this machine and sent only to OpenAI. Environment variables such as OPENAI_API_KEY are not used here -- paste the key in this box.
                             <span id="openai-key-status-text"></span>
                         </div>
                         <div class="settings-help" id="spend-disclaimer" style="display:none;"></div>
@@ -5948,6 +5948,7 @@
             requestInitiativeData();
         });
 
+        const RETRY_SETUP = 'If setup stalls, exit and reopen the game, then start again.';
         socket.on('startup_status', (data) => {
             if (data.input_permission) {
                 if (!receiveInputPermission(data.input_permission)) return;
@@ -5974,7 +5975,7 @@
             } else if (data.status === 'failed') {
                 gameStarted = false;
                 startupAttaching = false;
-                addMessage('game-output', { type: 'error', content: 'Startup handoff failed. You can use recovery from settings.' });
+                addMessage('game-output', { type: 'error', content: RETRY_SETUP });
             }
             if (inputPermissionRequired) renderLegacyInput(false);
         });
@@ -5990,9 +5991,9 @@
             } else if (status === 'not_recoverable') {
                 addMessage('game-output', { type: 'error', content: 'Startup recovery not allowed in current state.' });
             } else {
-                const reason = data?.error ? ` (${data.error})` : '';
+                const failure = 'Startup recovery failed.';
                 const retryHint = data?.retryAfterSeconds ? ` Retry in ${data.retryAfterSeconds}s.` : '';
-                addMessage('game-output', { type: 'error', content: `Startup recovery failed${reason}.${retryHint}` });
+                addMessage('game-output', { type: 'error', content: failure + retryHint });
             }
         });
 
@@ -6470,7 +6471,13 @@
             const input = document.getElementById('user-input');
             const value = input.value.trim();
             if (value && !input.disabled && canSendLegacyInput()) {
-                socket.emit('user_input', { input: value });
+                const prompt = inputPermission?.setup_prompt;
+                if (prompt) {
+                    const submission = crypto.getRandomValues(new Uint32Array(4)).join('-');
+                    socket.emit('user_input', { input: value, setup_prompt: prompt, submission }, result => {
+                        if (result === 'return_draft') input.value = [value, input.value].filter(Boolean).join(' ');
+                    });
+                } else socket.emit('user_input', { input: value });
                 input.value = '';
                 forgetReturnedWords();
                 input.focus();

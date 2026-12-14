@@ -144,7 +144,7 @@ test('capture independently audited bounded visual families V40-V57', async ({ b
         react.getByRole('button', { name: /Start Game|New Game/ }).click(),
       ])
       await resetScenario(legacyContext, 'startup-failed')
-      await expect(legacy.getByText('Startup handoff failed. You can use recovery from settings.', { exact: true })).toBeVisible()
+      await expect(legacy.getByText('If setup stalls, exit and reopen the game, then start again.', { exact: true })).toBeVisible()
       await expect(react.getByText('Startup handoff failed. You can use recovery from settings.', { exact: true })).toBeVisible()
       await expect(react.getByLabel('Startup recovery token')).toHaveCount(0)
       await expect(legacy.locator('#user-input')).toBeEnabled()

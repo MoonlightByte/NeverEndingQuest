@@ -433,9 +433,6 @@ def main(ui="react", toolkit=False, args=None, bound_socket=None):
     config = load_config()
     if config is None:
         return 1
-    if not toolkit and not provider_credential_found(config):
-        print("[SYSTEM] No AI key yet. Press New Game in the browser and the game will ask for your "
-              "OpenAI key in Settings (the gear icon).")
 
     # DISABLED FOR DEBUGGING - Create default party_tracker.json if it doesn't exist
     # if not create_default_party_tracker():
@@ -464,6 +461,9 @@ def main(ui="react", toolkit=False, args=None, bound_socket=None):
     if selected_ui is None:
         print("[SETUP] React is not ready. No game was started; your saves are unchanged.")
         return 1
+    if not toolkit and not provider_credential_found(config):
+        print("[SYSTEM] No AI key yet. Press New Game in the browser and the game will ask for your "
+              "OpenAI key in Settings (the gear icon).")
     start_path = "/toolkit" if toolkit else ("/play/" if selected_ui == "react" else "/")
     
     print("Launching NeverEndingQuest Web Interface...")
