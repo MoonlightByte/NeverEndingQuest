@@ -30,6 +30,9 @@ export interface RollInsertion { id: number; text: string; dice?: TrayDie[] }
 /** #1990: the line under the box while it holds the words given back after a turn the game could not carry out. */
 export const RETURNED_WORDS_HINT = 'Your last action is back here; press Send to try again.'
 
+const CONNECTION_NOTICE = 'Not sent: the connection to the game dropped. Your line is back in the box; press Send to try again.'
+const UNSENT_NOTICE = 'Your line is back in the box. Check the question before sending it again.'
+
 export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = {}) {
   const ember = useEmberDesktop()
   const mobile = usePhone()?.active
@@ -62,7 +65,7 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
   const trayLine = useRef<{ text: string; dice: TrayDie[] } | null>(null)
   const suggestion = useInputSuggestion((s) => s.suggestion)
   const unsentLine = useUnsentLine((s) => s.line)
-  const [unsent, setUnsent] = useState(false)
+  const [unsent, setUnsent] = useState('')
   useEffect(() => {
     if (!rollInsertion || insertedRoll.current === rollInsertion.id) return
     insertedRoll.current = rollInsertion.id
@@ -107,7 +110,7 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
     const text = useUnsentLine.getState().take()
     if (!text) return
     setDraft((typed) => typed.trim() ? `${text} ${typed.trimStart()}` : text)
-    setUnsent(true)
+    setUnsent(useUnsentLine.getState().stale ? UNSENT_NOTICE : CONNECTION_NOTICE)
   }, [unsentLine])
 
   // The legacy client places focus in the command field as soon as a live
@@ -124,7 +127,7 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
     // game is actually running. Keep that failure-safe behavioral gate even
     // when the visual controls are enabled for exact surface parity.
     if (!input || !gating.canSend) return
-    setUnsent(false)
+    setUnsent('')
     setOffered(null)
     const tray = trayLine.current
     trayLine.current = null
@@ -142,7 +145,7 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
     <p className="sr-only" aria-live="polite">{rulesRoll ? [`${rulesRoll.label} for ${rulesRoll.characterName}`, rulesRoll.reason].filter(Boolean).join(': ') : ''}</p>
     {rulesRoll && (mobile ? <MobileCheck key={rulesRoll.id} prompt={rulesRoll} /> : <RulesRollPanel key={rulesRoll.id} prompt={rulesRoll} />)}
     <div className="neq-input-container shrink-0 border-t border-card bg-[#333] p-[10px]">
-      {unsent && <p className="neq-turn-status neq-input-unsent" role="alert">Not sent: the connection to the game dropped. Your line is back in the box; press Send to try again.</p>}
+      {unsent && <p className="neq-turn-status neq-input-unsent" role="alert">{unsent}</p>}
       {gating.allowanceLine && <p className="neq-turn-status neq-allowance-line" role="status" data-testid="allowance-line">{gating.allowanceLine}</p>}
       {turnStatus && <p className={dmBusy ? 'neq-turn-status neq-turn-status--busy' : 'neq-turn-status'} role="status"><ThinkingMist />{turnStatus}</p>}
       <div className="flex items-center">

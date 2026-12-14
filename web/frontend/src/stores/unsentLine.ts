@@ -7,11 +7,13 @@ import { create } from 'zustand'
  */
 export const useUnsentLine = create<{
   line: string | null
-  report: (text: string) => void
+  stale: boolean
+  report: (text: string, stale?: boolean) => void
   take: () => string | null
 }>((set, get) => ({
   line: null,
-  report: (text) => set({ line: text }),
+  stale: false,
+  report: (text, stale = false) => set(s => ({ stale, line: s.line ? `${s.line} ${text}` : text })),
   take: () => {
     const text = get().line
     if (text !== null) set({ line: null })

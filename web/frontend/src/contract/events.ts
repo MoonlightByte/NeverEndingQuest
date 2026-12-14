@@ -78,7 +78,7 @@ export interface ClientEvents {
   set_build_art: { build_id: string; mode: MapArtMode };
   submit_check_roll: { id: string; faces: number[] | null };
   // #1750: dice is the tray's typed faces, sent only beside its unchanged sentence.
-  user_input: { input: string; dice?: { sides: number; face: number }[] };
+  user_input: { input: string; setup_prompt?: string; submission?: string; dice?: { sides: number; face: number }[] };
   action: {
     action: 'listSaves' | 'saveGame' | 'restoreGame' | 'deleteSave' | 'nuclearReset' | 'recover_startup_handoff';
     parameters?: Record<string, unknown>;
@@ -228,6 +228,7 @@ export interface PlayAllowancePayload {
 }
 
 export interface InputPermission {
+  setup_prompt?: string;
   launch_revision: number;
   revision: number;
   state: 'closed' | 'prompt' | 'play' | 'ended';

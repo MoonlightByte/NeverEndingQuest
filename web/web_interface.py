@@ -305,6 +305,7 @@ _ui_operation_lock = threading.Lock()
 # The launch owns this record under _ui_operation_lock. Replace it on each transition.
 _game_input_permission = {'launch_revision': 0, 'revision': 0, 'state': 'ended'}
 _input_permission_retry = None
+_last_setup_answer = None
 _ui_operations = {"compression": None, "module": None, "update": None, "restore": None}
 # Preserve the original managed-save root while an in-process Load needs recovery.
 # This is not a persisted recovery record and does not claim crash reconstruction.
@@ -1501,7 +1502,7 @@ class WebOutputCapture:
             pass
 
 def _input_permission_after(permission, state):
-    return {**permission, 'revision': permission['revision'] + 1, 'state': state}
+    return {'launch_revision': permission['launch_revision'], 'revision': permission['revision'] + 1, 'state': state}
 
 
 def _emit_input_permission(permission):
@@ -1534,6 +1535,8 @@ def _park_web_input():
             if worker is not game_thread or _restore_pauses_gameplay(_ui_operations['restore']):
                 return None
             permission = _input_permission_after(_game_input_permission, 'play' if ordinary else 'prompt')
+            if not ordinary and startup_handoff_active:
+                permission['setup_prompt'] = uuid4().hex
             _game_input_permission = permission
         _emit_input_permission(permission)
 
@@ -3607,6 +3610,25 @@ def handle_user_input(data):
         return
     user_input = data.get('input', '') if isinstance(data, dict) else ''
     if not isinstance(user_input, str):
+        return
+    # Claim the setup question before echo, tray changes or queue insertion.
+    # The same packet is harmless. A different answer to a closed question
+    # goes back to its sender for review, never into the next input().
+    global _last_setup_answer
+    prompt = data.get('setup_prompt') if isinstance(data, dict) else None
+    if prompt is not None or startup_handoff_active:
+        if not user_input.strip() or _play_allowance_refuses(user_input):
+            return
+        submission = data.get('submission')
+        with _ui_operation_lock:
+            if prompt and _last_setup_answer == (prompt, submission):
+                return
+            if (not prompt or not submission or prompt != _game_input_permission.get('setup_prompt')
+                    or (_last_setup_answer and prompt == _last_setup_answer[0])):
+                return 'return_draft'
+            _last_setup_answer = (prompt, submission)
+        _post_player_line(user_input)
+        user_input_queue.put(play_allowance.AcceptedLine(user_input))
         return
     # #1750: the dice tray's faces, sent as typed data beside its unchanged
     # sentence, are held for this line; any other line clears the slot.

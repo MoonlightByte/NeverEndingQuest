@@ -6471,7 +6471,13 @@
             const input = document.getElementById('user-input');
             const value = input.value.trim();
             if (value && !input.disabled && canSendLegacyInput()) {
-                socket.emit('user_input', { input: value });
+                const prompt = inputPermission?.setup_prompt;
+                if (prompt) {
+                    const submission = crypto.getRandomValues(new Uint32Array(4)).join('-');
+                    socket.emit('user_input', { input: value, setup_prompt: prompt, submission }, result => {
+                        if (result === 'return_draft') input.value = [value, input.value].filter(Boolean).join(' ');
+                    });
+                } else socket.emit('user_input', { input: value });
                 input.value = '';
                 forgetReturnedWords();
                 input.focus();

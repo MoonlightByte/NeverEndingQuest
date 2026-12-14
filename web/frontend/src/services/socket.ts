@@ -78,8 +78,10 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
     useUnsentLine.getState().report(payload.input)
     return
   }
-  socket.timeout(LINE_ACK_MS).emit('user_input', payload, (err: Error | null) => {
-    if (err) useUnsentLine.getState().report(payload.input)
+  const prompt = useSession.getState().inputPermission?.setup_prompt
+  const line = prompt ? { ...payload, setup_prompt: prompt, submission: `${tabToken}-${++requestSequence}` } : payload
+  socket.timeout(LINE_ACK_MS).emit('user_input', line, (err: Error | null, result?: string) => {
+    if (err || result === 'return_draft') useUnsentLine.getState().report(payload.input, result === 'return_draft')
   })
 }
 
