@@ -755,9 +755,10 @@ def _recover_message_cache():
                     # #1659: a fresh install has no save, so there is nothing to recover.
                     # The Windows installer writes an empty tracker, so a save is a tracker
                     # that names a module, not one that exists (#1689).
-                    if cached_messages or _tracker_names_module() or any(os.path.exists(path) for path in (
+                    has_history = _tracker_names_module() or any(os.path.exists(path) for path in (
                             'modules/conversation_history/conversation_history.json',
-                            'modules/conversation_history/startup_conversation.json')):
+                            'modules/conversation_history/startup_conversation.json'))
+                    if cached_messages or (has_history and not _game_thread_running()):
                         notice = {
                             'type': 'system', 'message_id': f'msg-{uuid4().hex}',
                             'content': (
@@ -5484,6 +5485,9 @@ def handle_set_openai_key(data):
             return
         emit('openai_key_check', {'result': 'checking'})
         check = check_openai_key(api_key)
+        # Saving wakes the wizard, which can change phase before the acknowledgement.
+        retrying_setup = (startup_phase == 'startup_configuration_required'
+                          and model_config.get_provider() in ('openai', 'legacy'))
         if check['result'] != REJECTED:
             _cfg.OPENAI_API_KEY = api_key            # live: all config.OPENAI_API_KEY readers
             model_config.persist_openai_key(api_key) # survive restart
@@ -5497,7 +5501,7 @@ def handle_set_openai_key(data):
         emit('openai_key_check', {
             'result': check['result'],
             'wait_seconds': check['wait_seconds'],
-            'restart_needed': check['result'] != REJECTED and _game_thread_running(),
+            'restart_needed': check['result'] != REJECTED and not retrying_setup and _game_thread_running(),
         })
         emit('openai_key_status', _openai_key_status(), broadcast=True)
     except Exception:

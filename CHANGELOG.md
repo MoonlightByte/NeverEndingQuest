@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Correcting your key during setup resumes the adventure without asking you to restart (#2491).
 ## [1.2.24] - 2026-12-13
 
 - Character creation is quicker for a new player: the guide offers to build the whole hero from your idea, gives each option with what it means, writes out a list in full when you ask for it, asks three or four related things at a time, and proposes a pick when a question stays unsettled (#2478).
