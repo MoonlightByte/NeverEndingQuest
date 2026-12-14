@@ -174,16 +174,14 @@ _LADDER_FIRST_WINDOW = {
     "T121": 4,
 }
 _LADDER_DEFAULT_FIRST_WINDOW = 5
-# The owner (2026-12-13, OpenAI's slow day): window 1 of a turn's call is never
-# under 10 s, learned or estimated; the windows after it grow from it as
-# before (10, 15, 23, 34, 51 s) and every other bound stays. Setup and
-# level-up (_LADDER_LAST_WINDOW) keep their own windows.
+# The owner (2026-12-13, OpenAI's slow day): required turn calls get at
+# least 10 s for the first window. Optional calls, setup and level-up
+# keep their own windows.
 _LADDER_FIRST_WINDOW_FLOOR = 10
 _LADDER_STEP = (3, 2)
 _LADDER_SENDS = 5
 # Optional pieces get fewer windows, then the turn goes on without them:
-# a companion voice 10 and 15 s, a fight or departure memory 10, 15 and 23 s
-# (the floor above; the optional 30 s bound still ends them first).
+# a companion voice 3 and 5 s, a fight or departure memory 3, 5 and 7 s.
 # #1981 S3 (2026-12-12): T092 has four windows (7, 11, 16, 31: about 65 s in
 # all), under today's worst case (3 tries of about 31 s, 93 s, measured).
 _LADDER_WINDOW_COUNT = {"T105": 2, "T108": 3, "T092": 4}
@@ -309,7 +307,7 @@ def ladder_windows(task_id, provider, reasoning_effort=None, model=None, advisor
         first = estimate
     elif advisory or task_id in _LADDER_LAST_WINDOW:
         first = min(first, estimate)
-    if task_id not in _LADDER_LAST_WINDOW:
+    if not advisory and task_id not in _LADDER_LAST_WINDOW:
         first = max(first, _LADDER_FIRST_WINDOW_FLOOR)
     count = _LADDER_WINDOW_COUNT.get(task_id, _LADDER_SENDS)
     num, den = _LADDER_STEP
