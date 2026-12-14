@@ -3616,7 +3616,8 @@ def handle_user_input(data):
     # goes back to its sender for review, never into the next input().
     global _last_setup_answer
     prompt = data.get('setup_prompt') if isinstance(data, dict) else None
-    if prompt is not None or startup_handoff_active:
+    # Cached pages send no question ID and cannot recover a returned draft.
+    if prompt is not None:
         if not user_input.strip() or _play_allowance_refuses(user_input):
             return
         submission = data.get('submission')
