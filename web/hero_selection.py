@@ -42,6 +42,35 @@ class Gate:
             slots.existing()
         self._slots = slots
 
+    @property
+    def grant_room(self):
+        # The launch binding cannot change while this process serves.
+        if self.slots and self.slots.binding[1]:
+            return 'hero-bound-input'
+        return None
+
+    def grant_audience(self):
+        room = self.grant_room
+        return {'to': room} if room else {}
+
+    def join(self, auth):
+        room = self.grant_room
+        if room and isinstance(auth, dict):
+            from flask_socketio import join_room
+            if 'active' in auth or 'generation' in auth:
+                capable = self._matches(auth)
+            else:
+                capable = auth.get('hero_bindings') is True
+            if capable:
+                join_room(room)
+
+    def can_prompt(self):
+        room = self.grant_room
+        if not room:
+            return True
+        from flask_socketio import rooms
+        return room in rooms()
+
     def _matches(self, data):
         current = self.slots.binding
         if 'active' not in data and 'generation' not in data:
@@ -157,7 +186,7 @@ class Gate:
             rows = []
             for key in state['slots']:
                 try:
-                    rows.append(game_summary(self.slots.root(state, key), key))
+                    rows.append(game_summary(self.slots.root(state, key), key, registered=True))
                 except (OSError, ValueError, TypeError, RecursionError, SlotConflict):
                     rows.append(dict(id=key, unavailable=True))
             return dict(status='ok', active=state['active'], generation=state['generation'],
@@ -225,7 +254,7 @@ class Gate:
                     raise SlotConflict
                 prepare_slot(target, create=True)
             else:
-                game_summary(target, op['target'])
+                game_summary(target, op['target'], registered=True)
             if park.release.is_set() or not quiet():
                 raise SlotConflict
             restart(op)
@@ -240,7 +269,7 @@ class Gate:
                 self._release(reserved, park)
 
 
-def game_summary(root, key):
+def game_summary(root, key, *, registered=False):
     from utils.module_path_manager import character_sheet_path
 
     if not root.is_dir():
@@ -263,8 +292,11 @@ def game_summary(root, key):
     if members:
         if not isinstance(name, str) or not name or not module:
             raise SlotConflict
-        sheet = Path(character_sheet_path(name, root=root))
-        record = json.loads(sheet.read_text(encoding='utf-8'))
-        if not isinstance(record, dict) or record.get('name') != name:
-            raise SlotConflict
+        # Load can leave a registered game between clearing and restoring
+        # its sheets. Its tracker still identifies it in the picker.
+        if not registered:
+            sheet = Path(character_sheet_path(name, root=root))
+            record = json.loads(sheet.read_text(encoding='utf-8'))
+            if not isinstance(record, dict) or record.get('name') != name:
+                raise SlotConflict
     return dict(id=key, name=name, module=module, draft=not members)

@@ -1125,7 +1125,8 @@ def emit_status_update(status_message, is_processing, wait=None, sequence=None):
         payload['status_sequence'] = sequence
     if retry is not None and sequence is not None and not is_processing:
         payload['input_permission'] = retry
-    socketio.emit('status_update', payload)
+    audience = _hero_gate.grant_audience() if 'input_permission' in payload else {}
+    socketio.emit('status_update', payload, **audience)
     if 'input_permission' in payload:
         with _ui_operation_lock:
             if _input_permission_retry is retry:
@@ -1287,7 +1288,7 @@ class WebOutputCapture:
                 "startup_status", {"status": "ready", "phase": "prompt_detected"}
             )
             socketio.emit(
-                'game_started', {'message': 'Game started successfully'}
+                'game_started', {'message': 'Game started successfully'}, **_hero_gate.grant_audience()
             )
         return True
 
@@ -1363,7 +1364,7 @@ class WebOutputCapture:
                             # Marker is authoritative - emit immediately when detected
                             if not startup_ready_emitted:
                                 startup_ready_emitted = True
-                                socketio.emit('game_started', {'message': 'Game started successfully'})
+                                socketio.emit('game_started', {'message': 'Game started successfully'}, **_hero_gate.grant_audience())
                         elif phase == "startup_kickoff_skipped":
                             if marker_data.get("result") == "already_done":
                                 startup_handoff_active = False
@@ -1371,7 +1372,7 @@ class WebOutputCapture:
                                 socketio.emit("startup_status", {"status": "ready", "phase": phase})
                                 if not startup_ready_emitted:
                                     startup_ready_emitted = True
-                                    socketio.emit('game_started', {'message': 'Game started successfully'})
+                                    socketio.emit('game_started', {'message': 'Game started successfully'}, **_hero_gate.grant_audience())
                         elif phase in {"startup_kickoff_failed", "startup_kickoff_stale_discarded"}:
                             startup_handoff_active = False
                             startup_phase = phase
@@ -1568,7 +1569,7 @@ def _input_permission_after(permission, state):
 def _emit_input_permission(permission):
     global _input_permission_retry
     try:
-        socketio.emit('input_permission_changed', permission)
+        socketio.emit('input_permission_changed', permission, **_hero_gate.grant_audience())
     except Exception:
         # The reader's next ready status can carry a missed open grant.
         with _ui_operation_lock:
@@ -3439,6 +3440,14 @@ def _input_permission_projection():
     return permission
 
 
+def _client_input_permission():
+    permission = _input_permission_projection()
+    if _hero_gate.can_prompt():
+        return permission
+    return {'launch_revision': permission['launch_revision'],
+            'revision': permission['revision'], 'state': 'closed'}
+
+
 def _emit_game_resumed():
     from core.managers.status_manager import status_manager
 
@@ -3450,7 +3459,7 @@ def _emit_game_resumed():
         if not _game_thread_running() or _restore_pauses_gameplay(_ui_operations['restore']):
             return
         startup = _startup_ui_projection(True)
-        permission = _input_permission_projection()
+        permission = _client_input_permission()
     processing = {
         'is_processing': bool(is_processing),
         'status_sequence': sequence,
@@ -3477,7 +3486,7 @@ def handle_ui_snapshot_request(data=None):
     with _ui_operation_lock:
         running = _game_thread_running() and not _restore_pauses_gameplay(_ui_operations['restore'])
         startup = _startup_ui_projection(running)
-        permission = _input_permission_projection()
+        permission = _client_input_permission()
         operations = {
             key: dict(value) if isinstance(value, dict) else None
             for key, value in _ui_operations.items()
@@ -3500,20 +3509,21 @@ def handle_ui_snapshot_request(data=None):
         'input_permission': permission,
         'startup': startup,
         'operations': operations,
-        'roll_prompt': prompt if running else None,
+        'roll_prompt': prompt if running and _hero_gate.can_prompt() else None,
         'roll_revision': roll_revision,
     }))
 
 
 @socketio.on('connect')
 @_hero_gate.participant
-def handle_connect():
+def handle_connect(auth=None):
     """Handle client connection"""
     # This is the sole connect handler. Flask-SocketIO keeps one handler per
     # event, so putting the LAN check here avoids it being silently replaced by
     # the normal game-reconnect handler below.
     if _OPERATOR_TOKEN and not session.get("operator_authenticated"):
         return False
+    _hero_gate.join(auth)
     with message_cache_lock:
         emit('connected', {
             'data': 'Connected to NeverEndingQuest',
@@ -3615,7 +3625,15 @@ def _roll_update():
 
 # Sample again under the roll lock. A delayed callback must not pair an
 # earlier value with the generation of a later submission or clear.
-rules_roll_prompt.set_listener(lambda _: socketio.emit('roll_prompt', _roll_update()))
+def _broadcast_roll_prompt(_):
+    update = _roll_update()
+    # Keep receipts and clears visible. Only an open roll invites a write.
+    prompt = update['prompt']
+    audience = _hero_gate.grant_audience() if prompt and not prompt['submitted'] else {}
+    socketio.emit('roll_prompt', update, **audience)
+
+
+rules_roll_prompt.set_listener(_broadcast_roll_prompt)
 
 
 _queued_submissions = deque(maxlen=64)

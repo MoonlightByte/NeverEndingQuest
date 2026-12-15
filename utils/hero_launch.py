@@ -20,6 +20,7 @@ class HeroLaunch:
         self.path = self.slots.original
         self.operation = None
         self.expected = None
+        self.selecting = False
         # Only one server may decide the fate of a pending switch. The
         # process holds this lease until exit, including while serving.
         self.lease = ExitStack()
@@ -44,6 +45,7 @@ class HeroLaunch:
             if not pending:
                 raise SlotConflict
             self.operation = pending["id"]
+            self.selecting = pending["kind"] == "select"
             game = pending["target"]
             self.expected = dict(active=game, generation=state["generation"] + 1,
                                  operation_id=self.operation)
@@ -69,7 +71,7 @@ class HeroLaunch:
             os.chdir(self.path)
             try:
                 if switching and not reset_unfinished(self.path):
-                    game_summary(self.path, game)
+                    game_summary(self.path, game, registered=self.selecting)
                 prepare_slot(self.path, create=False)
             except BaseException:
                 os.chdir(previous)
@@ -98,7 +100,7 @@ class HeroLaunch:
             if not response or response.get("ready") is not True or response.get("hero") != self.expected:
                 raise SlotConflict
             from web.hero_selection import game_summary
-            game_summary(self.path, self.expected["active"])
+            game_summary(self.path, self.expected["active"], registered=self.selecting)
             result = self.slots.finish(self.operation, ready_root=self.path)
             if not result['applied']:
                 raise SlotConflict
