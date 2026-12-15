@@ -243,7 +243,6 @@ class GameSocketIO(SocketIO):
 
 
 socketio = GameSocketIO(app, cors_allowed_origins=None)
-_hero_gate.track_callbacks(socketio.server)
 _served_port = None   # the bound port when this process binds its own socket (#1681/#1682)
 from web.shared_state import launcher_shutdown_requested as _shutdown_requested
 # #2072: the play allowance (gateway worlds only): its page event, sent to every
@@ -3514,8 +3513,6 @@ def handle_connect():
     # event, so putting the LAN check here avoids it being silently replaced by
     # the normal game-reconnect handler below.
     if _OPERATOR_TOKEN and not session.get("operator_authenticated"):
-        return False
-    if not _hero_gate.join():
         return False
     with message_cache_lock:
         emit('connected', {

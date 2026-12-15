@@ -5,7 +5,6 @@
 """Local web admission for selecting a game. No paths come from the browser."""
 import json
 import threading
-from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 
@@ -31,111 +30,79 @@ class Gate:
         self.lock = threading.Lock()
         self.users = 0
         self.switching = False
-        self.slots = None
-        self._no_ack = ContextVar('hero_no_ack', default=True)
+        self._slots = None
 
-    def participant(self, function):
+    @property
+    def slots(self):
+        return self._slots
+
+    @slots.setter
+    def slots(self, slots):
+        if slots and slots.binding is None:
+            slots.existing()
+        self._slots = slots
+
+    def _matches(self, data):
+        current = self.slots.binding
+        if 'active' not in data and 'generation' not in data:
+            return current[1] == 0
+        return (current[0] is not None and type(data.get('generation')) is int
+                and (data.get('active'), data['generation']) == current)
+
+    @staticmethod
+    def _refuse(event, data, status):
+        if event == 'user_input':
+            # A submission ID opts into the setup-style draft ACK. Plain
+            # lines may have no callback. Offer those privately once.
+            if data.get('submission'):
+                return 'return_draft'
+            text = data.get('input')
+            if isinstance(text, str) and text:
+                from flask import request
+                from flask_socketio import emit
+                emit('game_output', dict(type='input_suggestion', channel='input_suggestion',
+                                         content=text, reason='lost_words'), to=request.sid)
+        return {'status': status}
+
+    def participant(self, function, event=None):
         @wraps(function)
         def handle(*args, **kwargs):
+            if not self.slots:
+                return function(*args, **kwargs)
             with self.lock:
-                if self.switching:
-                    if function.__name__ == 'shutdown':
-                        return {'status': 'busy'}, 409
-                    if function.__name__ == 'handle_connect':
-                        return False
-                    if function.__name__ == 'handle_user_input':
-                        return 'return_draft'
-                    return {'status': 'busy'}
-                self.users += 1
+                busy = self.switching
+                if not busy:
+                    self.users += 1
+            if busy:
+                if function.__name__ == 'shutdown':
+                    return {'status': 'busy'}, 409
+                if function.__name__ == 'handle_connect':
+                    return False
+                data = args[0] if args and isinstance(args[0], dict) else {}
+                return self._refuse(event, data, 'busy')
             try:
+                if event:
+                    data = args[0] if args and isinstance(args[0], dict) else {}
+                    if not self._matches(data):
+                        return self._refuse(event, data, 'stale')
+                    if 'active' in data:
+                        if len(args) != 1:
+                            return self._refuse(event, data, 'invalid')
+                        if event in ('start_game', 'user_exit', 'cancel_build', 'trigger_update'):
+                            return function()
+                        payload = dict(data)
+                        del payload['active'], payload['generation']
+                        return function(payload)
                 return function(*args, **kwargs)
             finally:
                 with self.lock:
                     self.users -= 1
         return handle
 
-    def join(self):
-        """The transport owns this binding, never a shared browser cookie."""
-        from flask import request
-
-        if self.slots:
-            try:
-                state = self.slots.selection()
-            except (OSError, ValueError, RecursionError, SlotConflict):
-                return False
-            if state:
-                request.environ['neq.hero.joined'] = (state['active'], state['generation'])
-        return True
-
-    def _matches(self, data):
-        from flask import request
-
-        if not self.slots:
-            return True  # unmanaged or hosted
-        try:
-            state = self.slots.selection()
-            untagged = 'active' not in data and 'generation' not in data
-            if state is None:
-                return Path.cwd() == self.slots.original and untagged
-            if state['pending'] or self.slots.root(state, state['active']) != Path.cwd():
-                return False
-            current = (state['active'], state['generation'])
-            if untagged:
-                # Generation zero includes connections made before the first
-                # listing. Stateless HTTP needs explicit proof after a switch.
-                return state['generation'] == 0 or request.environ.get('neq.hero.joined') == current
-            return type(data.get('generation')) is int and (data.get('active'), data['generation']) == current
-        except (OSError, ValueError, RecursionError, SlotConflict):
-            return False
-
-    def track_callbacks(self, server):
-        # Flask-SocketIO omits the packet id from request.event. Preserve just
-        # the ACK bit in this packet's execution context, never on a shared SID.
-        deliver = getattr(server, '_handle_event_internal', None)
-        if deliver is None:
-            return  # Preserve a legacy draft even on a transport with no ACK metadata.
-
-        @wraps(deliver)
-        def receive(server, sid, eio_sid, data, namespace, id):
-            token = self._no_ack.set(id is None)
-            try:
-                return deliver(server, sid, eio_sid, data, namespace, id)
-            finally:
-                self._no_ack.reset(token)
-
-        server._handle_event_internal = receive
-
     def write(self, bind, event):
-        """Bind at packet dispatch only. Internal retries inherit the outer claim."""
-        empty = event in ('start_game', 'user_exit', 'cancel_build', 'trigger_update')
-
+        # Only count external writes. Internal retries inherit the outer claim.
         def register(function):
-            @self.participant
-            @wraps(function)
-            def dispatch(*args):
-                data = args[0] if args and isinstance(args[0], dict) else {}
-                if not self._matches(data):
-                    return 'return_draft' if event == 'user_input' else {'status': 'stale'}
-                if self.slots and 'active' in data:
-                    if len(args) != 1:
-                        return 'return_draft' if event == 'user_input' else {'status': 'invalid'}
-                    payload = dict(data)
-                    del payload['active'], payload['generation']
-                    return function() if empty else function(payload)
-                return function(*args)
-
-            @wraps(function)
-            def line(*args):
-                result = dispatch(*args)
-                if result == 'return_draft' and self._no_ack.get() and args and isinstance(args[0], dict):
-                    from flask_socketio import emit
-                    text = args[0].get('input')
-                    if isinstance(text, str) and text:
-                        emit('game_output', dict(type='input_suggestion', channel='input_suggestion',
-                                                 content=text, reason='lost_words'))
-                return result
-
-            bind(line if event == 'user_input' else dispatch)
+            bind(self.participant(function, event))
             return function
         return register
 
@@ -144,7 +111,7 @@ class Gate:
 
         @app.before_request
         def admit():
-            if request.method in ('GET', 'HEAD', 'OPTIONS') or request.endpoint == 'shutdown':
+            if not self.slots or request.method in ('GET', 'HEAD', 'OPTIONS') or request.endpoint == 'shutdown':
                 return
             with self.lock:
                 if self.switching:

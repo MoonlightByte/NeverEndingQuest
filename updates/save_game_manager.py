@@ -239,6 +239,13 @@ def _active_combat_snapshot_lease(timeout_seconds=30.0, wait_callback=None):
 _CURRENT_MODULE = object()
 
 
+def _hero_control_path(relative):
+    """Only the reserved root entries belong to the launcher."""
+    top = relative.split("/", 1)[0]
+    return (top in (".hero-games", ".hero-id", ".hero-games.transaction.lock")
+            or ("/" in relative and top.startswith(".hero-games.init-")))
+
+
 class SaveGameManager:
     """Manages save and restore operations for the Dungeon Master system"""
     
@@ -512,7 +519,7 @@ class SaveGameManager:
                 relative = os.path.relpath(os.path.join(root, filename), save_path)
                 normalized = relative.replace("\\", "/")
                 if (
-                    normalized.split("/", 1)[0] in (".hero-games", ".hero-id", ".hero-games.transaction.lock")
+                    _hero_control_path(normalized)
                     or filename == "save_metadata.json"
                     or Path(relative) == SIDECAR_PATH
                     or filename.endswith(".lock")
@@ -761,7 +768,6 @@ class SaveGameManager:
             "modules/" + _BUILD_WORKSPACE_PREFIX,
             # #2052 J3c: the build record belongs to this folder, never a save.
             "module_build_job.json",
-            ".hero-games",
             "modules/.runtime_quarantine/",
             ".runtime_locks/",
             "modules/conversation_history/pending_location_transition.json",
@@ -808,7 +814,7 @@ class SaveGameManager:
         # Convert to forward slashes for consistent pattern matching
         filepath = filepath.replace("\\", "/")
         
-        if filepath.split("/", 1)[0] == ".hero-games":
+        if _hero_control_path(filepath):
             return False
 
         # Special case: Always include portrait images
@@ -1397,6 +1403,8 @@ class SaveGameManager:
                 if "saved_games" in root or "save_20" in root:
                     continue
                 
+                if root == ".":
+                    dirs[:] = [d for d in dirs if not _hero_control_path(d + "/")]
                 # Skip directories that should be excluded
                 dirs[:] = [d for d in dirs if not any(
                     d == "saved_games" or 

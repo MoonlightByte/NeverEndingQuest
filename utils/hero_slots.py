@@ -82,6 +82,9 @@ class HeroSlots:
         self.original = Path(original).resolve(strict=True)
         self.directory = self.original / ".hero-games"
         self.path = self.directory / "registry.json"
+        # The managed server owns the process lease until exit. Only
+        # registration and a committed handoff can change this pair.
+        self.binding = None  # unresolved until startup, then (ID or None, generation)
 
     @contextmanager
     def _locked(self):
@@ -123,33 +126,29 @@ class HeroSlots:
                     raise
             return None
 
-    def selection(self):
-        """Read one published snapshot without contending with list/register.
-
-        The first directory and all later registry files are renamed into
-        place. Only a committed handoff changes the active pair.
-        """
-        try:
-            self.directory.lstat()
-        except FileNotFoundError:
-            return None
-        if self.directory.resolve() != self.directory:
-            raise SlotConflict
-        return self._existing()
-
     def existing(self):
         try:
             self.directory.lstat()
         except FileNotFoundError:
+            self.binding = (None, 0)
             return None
         with self._locked():
-            return self._existing()
+            state = self._existing()
+            self.binding = (state["active"], state["generation"]) if state else (None, 0)
+            return state
 
     def register(self):
         """Publish the first complete directory in one rename under the external lock."""
         with self._locked():
             existing = self._existing()
+            # A later listing cannot re-enroll a running server or replace
+            # the selection it acquired from the launcher.
+            if self.binding and self.binding[0] is not None:
+                if not existing or (existing["active"], existing["generation"]) != self.binding:
+                    raise SlotConflict
+                return existing
             if existing is not None:
+                self.binding = (existing["active"], existing["generation"])
                 return existing
             game = uuid4().hex
             state = dict(version=1, slots=[game], active=game, previous=None,
@@ -164,6 +163,7 @@ class HeroSlots:
                     ModuleLifecycleStore._atomic_write_json(stage / self.path.name, state)
                     stage.rename(self.directory)
             ModuleLifecycleStore._sync_directory(self.original)
+            self.binding = (game, 0)
             return state
 
     def read(self):
@@ -251,4 +251,5 @@ class HeroSlots:
                 # A complete landed publication must not be repeated on retry.
                 if self._read() != state:
                     raise
+            self.binding = (state["active"], state["generation"])
             return state["last"]
