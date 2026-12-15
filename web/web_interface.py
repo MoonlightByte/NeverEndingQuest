@@ -56,6 +56,13 @@ if __name__ == "__main__":
     from core.nql.apply import require_engine
     require_engine()
 
+_hero_launch = None
+if __name__ == "__main__" and os.environ.pop("NEQ_MANAGED_GAME", None) == "1":
+    from utils.provider_gateway import take_from_argv
+    if not take_from_argv(sys.argv):
+        from utils.hero_launch import HeroLaunch
+        _hero_launch = HeroLaunch(os.getcwd(), os.environ.pop("NEQ_SWITCH_HERO", None) == "1")
+
 # #1681/#1682: a data root (NEQ_DATA_DIR) goes first, so its config.py is the one imported.
 from utils.data_root import apply_data_root_path
 apply_data_root_path()
@@ -8697,11 +8704,17 @@ def serve(selected_ui, toolkit=False, no_browser=False, bound_socket=None):
         browser_thread.start()
     
     print("Starting NeverEndingQuest Web Interface...")
+    if bound_socket is None and _hero_launch and _hero_launch.operation:
+        from utils.local_server import bind_listen
+        import config
+        bound_socket = bind_listen(getattr(config, 'WEB_PORT', 8357), host=WEB_HOST)
     if bound_socket is not None:
         from werkzeug.serving import make_server
         _served_port = bound_socket.getsockname()[1]
         server = make_server(WEB_HOST, _served_port, app, threaded=True, fd=bound_socket.fileno())
         print(f"Serving at http://127.0.0.1:{_served_port}{_web_start_path()}")
+        if _hero_launch:
+            _hero_gate.slots = _hero_launch.ready()
         _server_serving.set()
         server.serve_forever()
         return
@@ -8715,6 +8728,8 @@ def serve(selected_ui, toolkit=False, no_browser=False, bound_socket=None):
     
     # Run the Flask app with SocketIO
     _server_serving.set()
+    if _hero_launch:
+        _hero_gate.slots = _hero_launch.ready()
     socketio.run(app,
                 host=WEB_HOST,
                 port=port,

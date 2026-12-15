@@ -24,7 +24,7 @@ export interface Deps {
   readPortFile(): string | null
   readLastPort(): LastPortRead
   writeLastPort(port: number): void
-  spawnServer(token: string, port: number | null): ChildHandle
+  spawnServer(token: string, port: number | null, switchingHero: boolean): ChildHandle
   getHealth(port: number, token: string): Promise<string | null>
   postShutdown(port: number, token: string): Promise<boolean>
   forceKill(pid: number): void
@@ -57,6 +57,7 @@ export class Lifecycle {
   private startedAt = 0
   // Set while a server that exited 0 on its own (Load or Reset, D-A1-2) is being started again.
   private relaunching = false
+  private switchingHero = false
   // True once the server has answered POST /shutdown with a 2xx; until then every closing round re-posts it.
   private shutdownAccepted = false
 
@@ -79,7 +80,7 @@ export class Lifecycle {
     const gen = ++this.generation
     this.port = null
     this.d.deletePortFile()
-    const child = this.d.spawnServer(this.token, preferredPort(this.d.readLastPort()))
+    const child = this.d.spawnServer(this.token, preferredPort(this.d.readLastPort()), this.switchingHero)
     this.child = child
     this.childAlive = true
     this.phase = 'starting'
@@ -124,6 +125,7 @@ export class Lifecycle {
     if (gen !== this.generation || this.phase !== 'starting') return
     if (health && health.ready && this.port !== null) {
       this.serverVersion = health.version
+      this.switchingHero = false
       this.phase = 'ready'
       this.relaunching = false
       this.d.log(`server ready port=${this.port} version=${health.version}`)
@@ -146,6 +148,13 @@ export class Lifecycle {
       this.cleanShutdown = this.shutdownAccepted && code === 0 && !this.forced
       this.phase = 'exited'
       this.d.ui.exit(0)
+    } else if (this.phase === 'ready' && code === 75) {
+      this.switchingHero = true
+      this.relaunch()
+    } else if (this.phase === 'starting' && this.switchingHero) {
+      // One retry without the switch flag restores the last committed game.
+      this.switchingHero = false
+      this.relaunch()
     } else if (this.phase === 'ready' && code === 0) {
       // Not our /shutdown: a Load or Reset asking to be relaunched. A relaunched server that then
       // exits before it is ready falls through to the start-failed dialog below.
