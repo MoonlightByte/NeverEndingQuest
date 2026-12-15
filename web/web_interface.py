@@ -287,6 +287,8 @@ game_output_queue = queue.Queue()
 debug_output_queue = queue.Queue()
 # #2067 (owner words D-UX-3): no party tracker yet is a first launch, not an error.
 PLAYER_DATA_NO_HERO_NOTICE = 'No hero yet. Start a game to make one.'
+from web.hero_selection import Gate
+_hero_gate = Gate()
 user_input_queue = queue.Queue()
 # module_progress_queue imported from shared_state
 game_thread = None
@@ -1638,6 +1640,10 @@ class WebInput:
                     pass
             try:
                 user_input = self.queue.get(timeout=0.5)
+                from web.hero_selection import Park
+                if isinstance(user_input, Park):
+                    user_input.wait()
+                    continue
             except queue.Empty:
                 # #214: the game thread parks here between turns; this pump
                 # services the off-thread startup-welcome lifecycle (lease
@@ -1856,6 +1862,7 @@ from werkzeug.exceptions import HTTPException
 
 @app.route('/upload-portrait', methods=['POST'])
 @bounded_portrait_upload
+@_hero_gate.participant
 def upload_portrait():
     """Handle character portrait upload, cropping, and saving."""
     try:
@@ -3472,6 +3479,7 @@ def handle_ui_snapshot_request(data=None):
 
 
 @socketio.on('connect')
+@_hero_gate.participant
 def handle_connect():
     """Handle client connection"""
     # This is the sole connect handler. Flask-SocketIO keeps one handler per
@@ -3641,6 +3649,7 @@ def _play_allowance_refuses(refused_input=None, submission=None):
 
 
 @socketio.on('submit_check_roll')
+@_hero_gate.participant
 def handle_check_roll(data):
     activity.touch()
     if _web_gameplay_paused() or not _game_thread_running():
@@ -3677,6 +3686,7 @@ def handle_check_roll(data):
 
 
 @socketio.on('user_input')
+@_hero_gate.participant
 def handle_user_input(data):
     """Handle input from the user"""
     activity.touch()
@@ -3791,6 +3801,7 @@ def _save_failure(detail):
 
 
 @socketio.on('action')
+@_hero_gate.participant
 def handle_action(data, _operation_id=None):
     """Handle direct action requests from the UI (save, load, reset)."""
     activity.touch()
@@ -4379,7 +4390,75 @@ def handle_action(data, _operation_id=None):
             emit('startup_recovery_response', payload)
             return payload
 
+def _hero_quiet():
+    from utils import build_job
+    from utils.capture import live_provider_call as live
+    from utils.transient_filesystem import raise_if_save_stopped
+
+    raise_if_save_stopped()
+    if (_shutdown_requested.is_set() or _web_gameplay_paused() or _web_update_active
+            or build_job.active_job() or build_job.has_due()
+            or (build_process_thread and build_process_thread.is_alive())
+            or (_ui_operations.get('module') or {}).get('map_art')
+            or live.get_lifecycle_turn_scopes() or live.get_active_welcome_scope()
+            or live.get_active_announcement_scope() or live.active_build_fence()
+            or live.lifecycle_owner_ahead(None) or activity.sends_in_flight()
+            or not user_input_queue.empty() or rules_roll_prompt.current()
+            or dm_main._allowance_fight_live()):
+        return False
+    if _game_thread_running():
+        with _ui_operation_lock:
+            permission = _input_permission_projection()
+        if permission['state'] != 'play' and not permission.get('setup_prompt'):
+            return False
+    from core.npc import episode_capture
+    if not episode_capture._ROLLING_LOCK.acquire(blocking=False):
+        return False
+    try:
+        if episode_capture._ROLLING_CHILDREN:
+            return False
+    finally:
+        episode_capture._ROLLING_LOCK.release()
+    diary = sys.modules.get('core.npc.companion_diary')
+    return not getattr(diary, '_RUNNING', None)
+
+
+def _restart_for_hero(op):
+    # The supervisor keeps the old pointer until the bound replacement is ready.
+    with message_cache_lock:
+        if _unpersisted_messages:
+            raise OSError
+    _flush_learned_record()
+    socketio.emit('hero_selection_changed', {'operation_id': op['id']})
+
+    def restart():
+        socketio.sleep(0.5)  # deliver the acknowledgement before the managed restart
+        os._exit(75)
+
+    socketio.start_background_task(restart)
+
+
+@socketio.on('list_heroes')
+def handle_list_heroes(data=None):
+    return _hero_gate.games()
+
+
+@socketio.on('create_hero')
+def handle_create_hero(data=None):
+    return _hero_gate.change(data, create=True, quiet=_hero_quiet,
+                             reader=lambda: user_input_queue if _game_thread_running() else None,
+                             restart=_restart_for_hero)
+
+
+@socketio.on('select_hero')
+def handle_select_hero(data=None):
+    return _hero_gate.change(data, create=False, quiet=_hero_quiet,
+                             reader=lambda: user_input_queue if _game_thread_running() else None,
+                             restart=_restart_for_hero)
+
+
 @socketio.on('start_game')
+@_hero_gate.participant
 def handle_start_game():
     """Start the game in a separate thread"""
     global game_thread, startup_handoff_active, startup_ready_emitted, startup_phase, _game_input_permission
@@ -5344,6 +5423,7 @@ def _quit_stop(notify):
 
 
 @socketio.on('user_exit')
+@_hero_gate.participant
 def handle_user_exit():
     """Handle intentional user exit - log and clean up"""
     try:
@@ -5779,6 +5859,7 @@ def handle_test_local_endpoint(data):
         emit('local_endpoint_test_result', {'ok': False, 'detail': ENDPOINT_FAILURE})
 
 @socketio.on('generate_image')
+@_hero_gate.participant
 def handle_generate_image(data):
     """A scene image (web/scene_images.py, ported from the hosted version): the
     director model draws the narration with the typed cast and one character
@@ -7828,6 +7909,7 @@ def handle_build_art(data):
 
 
 @socketio.on('start_build')
+@_hero_gate.participant
 def handle_start_build(data):
     """Starts the module build process in a background thread."""
     from utils.provider_gateway import hosted_settings_refusal
@@ -8383,6 +8465,7 @@ def handle_generate_unified_assets(data):
     return {'status': 'started'}
 
 @socketio.on('trigger_update')
+@_hero_gate.participant
 def handle_trigger_update():
     """Handle auto-update request from client"""
     from utils.provider_gateway import hosted_settings_refusal
@@ -8554,6 +8637,7 @@ def health():
 
 
 @app.route('/shutdown', methods=['POST'])
+@_hero_gate.participant
 def shutdown():
     """Graceful stop for a launcher holding the launch token (desktop shell or
     world supervisor): raise the Quit stop, let the turn and the model sends
