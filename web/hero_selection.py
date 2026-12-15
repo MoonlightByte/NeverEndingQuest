@@ -5,6 +5,7 @@
 """Local web admission for selecting a game. No paths come from the browser."""
 import json
 import threading
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 
@@ -31,6 +32,7 @@ class Gate:
         self.users = 0
         self.switching = False
         self.slots = None
+        self._no_ack = ContextVar('hero_no_ack', default=True)
 
     def participant(self, function):
         @wraps(function)
@@ -52,20 +54,56 @@ class Gate:
                     self.users -= 1
         return handle
 
+    def join(self):
+        """The transport owns this binding, never a shared browser cookie."""
+        from flask import request
+
+        if self.slots:
+            try:
+                state = self.slots.selection()
+            except (OSError, ValueError, RecursionError, SlotConflict):
+                return False
+            if state:
+                request.environ['neq.hero.joined'] = (state['active'], state['generation'])
+        return True
+
     def _matches(self, data):
+        from flask import request
+
         if not self.slots:
             return True  # unmanaged or hosted
         try:
-            state = self.slots.existing()
+            state = self.slots.selection()
+            untagged = 'active' not in data and 'generation' not in data
             if state is None:
-                return (Path.cwd() == self.slots.original
-                        and 'active' not in data and 'generation' not in data)
-            return (not state['pending'] and type(data.get('generation')) is int
-                    and data['generation'] == state['generation']
-                    and data.get('active') == state['active']
-                    and self.slots.root(state, state['active']) == Path.cwd())
+                return Path.cwd() == self.slots.original and untagged
+            if state['pending'] or self.slots.root(state, state['active']) != Path.cwd():
+                return False
+            current = (state['active'], state['generation'])
+            if untagged:
+                # Generation zero includes connections made before the first
+                # listing. Stateless HTTP needs explicit proof after a switch.
+                return state['generation'] == 0 or request.environ.get('neq.hero.joined') == current
+            return type(data.get('generation')) is int and (data.get('active'), data['generation']) == current
         except (OSError, ValueError, RecursionError, SlotConflict):
             return False
+
+    def track_callbacks(self, server):
+        # Flask-SocketIO omits the packet id from request.event. Preserve just
+        # the ACK bit in this packet's execution context, never on a shared SID.
+        deliver = getattr(server, '_handle_event_internal', None)
+        if deliver is None:
+            return  # Preserve a legacy draft even on a transport with no ACK metadata.
+
+        @wraps(deliver)
+        def receive(server, sid, eio_sid, data, namespace, id):
+            token = self._no_ack.set(id is None)
+            try:
+                return deliver(server, sid, eio_sid, data, namespace, id)
+            finally:
+                self._no_ack.reset(token)
+
+        server._handle_event_internal = receive
 
     def write(self, bind, event):
         """Bind at packet dispatch only. Internal retries inherit the outer claim."""
@@ -80,12 +118,24 @@ class Gate:
                     return 'return_draft' if event == 'user_input' else {'status': 'stale'}
                 if self.slots and 'active' in data:
                     if len(args) != 1:
-                        return {'status': 'invalid'}
+                        return 'return_draft' if event == 'user_input' else {'status': 'invalid'}
                     payload = dict(data)
                     del payload['active'], payload['generation']
                     return function() if empty else function(payload)
                 return function(*args)
-            bind(dispatch)
+
+            @wraps(function)
+            def line(*args):
+                result = dispatch(*args)
+                if result == 'return_draft' and self._no_ack.get() and args and isinstance(args[0], dict):
+                    from flask_socketio import emit
+                    text = args[0].get('input')
+                    if isinstance(text, str) and text:
+                        emit('game_output', dict(type='input_suggestion', channel='input_suggestion',
+                                                 content=text, reason='lost_words'))
+                return result
+
+            bind(line if event == 'user_input' else dispatch)
             return function
         return register
 

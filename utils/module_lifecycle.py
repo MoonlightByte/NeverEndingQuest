@@ -2740,7 +2740,7 @@ class ModuleLifecycleStore:
         return matches[0] if matches else None
 
 
-def copy_file_verified(source: Union[str, Path], destination: Union[str, Path]) -> None:
+def copy_file_verified(source: Union[str, Path, bytes], destination: Union[str, Path]) -> None:
     """Copy one file durably and prove the destination holds its exact bytes (#143).
 
     A module's _BU.json reset baseline is written through the lifecycle's own
@@ -2748,10 +2748,15 @@ def copy_file_verified(source: Union[str, Path], destination: Union[str, Path]) 
     The error names only the file, never its absolute path, because a build
     failure reason can reach the player.
     """
-    source_path = Path(source)
     destination_path = Path(destination)
     try:
-        payload = retry_transient_filesystem(source_path.read_bytes)
+        if isinstance(source, bytes):
+            # Install verification already read these bytes. Never reopen
+            # the source between digest verification and replacement.
+            payload = source
+            destination_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            payload = retry_transient_filesystem(Path(source).read_bytes)
         ModuleLifecycleStore._atomic_write_bytes(destination_path, payload)
         landed = retry_transient_filesystem(destination_path.read_bytes)
     except ReadOnlySaveStop:

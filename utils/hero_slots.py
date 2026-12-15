@@ -123,6 +123,20 @@ class HeroSlots:
                     raise
             return None
 
+    def selection(self):
+        """Read one published snapshot without contending with list/register.
+
+        The first directory and all later registry files are renamed into
+        place. Only a committed handoff changes the active pair.
+        """
+        try:
+            self.directory.lstat()
+        except FileNotFoundError:
+            return None
+        if self.directory.resolve() != self.directory:
+            raise SlotConflict
+        return self._existing()
+
     def existing(self):
         try:
             self.directory.lstat()

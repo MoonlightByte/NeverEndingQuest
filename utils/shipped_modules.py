@@ -145,14 +145,13 @@ def _slot_updates(root):
 def refresh_shipped_files(root="."):
     """Replace each stale shipped file from the install, one whole file at a time."""
     from core.nql import occupants
-    from utils.module_lifecycle import ModuleLifecycleStore, copy_file_verified
+    from utils.module_lifecycle import copy_file_verified
 
     if hero_game(root):
         from pathlib import Path
         for name, path, payload in _slot_updates(root):
             target = Path(root) / "modules" / name / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            ModuleLifecycleStore._atomic_write_bytes(target, payload)
+            copy_file_verified(payload, target)
         occupants._AUTHORED_CACHE.clear()
         return
 
