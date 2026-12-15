@@ -587,3 +587,7 @@ desktop/node_modules/
 desktop/dist/
 desktop/release/
 desktop/build/icon.ico
+
+# Launcher-owned games and selection lock
+/.hero-games/
+/.hero-games.transaction.lock
