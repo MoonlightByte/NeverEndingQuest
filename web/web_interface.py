@@ -3524,12 +3524,16 @@ def handle_connect(auth=None):
     if _OPERATOR_TOKEN and not session.get("operator_authenticated"):
         return False
     _hero_gate.join(auth)
+    from utils.hero_slots import local_selection_allowed
+    advertise = (_hero_gate.slots and isinstance(auth, dict)
+                 and auth.get('hero_bindings') is True and local_selection_allowed())
     with message_cache_lock:
         emit('connected', {
             'data': 'Connected to NeverEndingQuest',
             'capabilities': dict(_ui_protocol_capabilities),
             'server_instance_id': _server_instance_id,
             'queued_submissions': _recent_submissions(),
+            **({'hero_bindings': True} if advertise else {}),
         })
 
     # Load the durable player ledger before any stable-ID recovery writes.

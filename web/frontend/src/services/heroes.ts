@@ -1,0 +1,27 @@
+import type { HeroBinding, HeroRow } from '../contract/events'
+import '../../../static/js/heroGames.js'
+
+type Screen = 'confirm' | 'list' | 'opening' | 'busy' | 'failed' | 'unavailable' | 'stale' | null
+type Reply = { status?: string } | undefined
+declare global {
+  interface Window {
+    neqHeroes: {
+      words: Record<string, string>
+      attach(client: unknown, enabled: boolean): void
+      subscribe(listener: () => void): () => void
+      snapshot(): { heroes: HeroRow[]; active: string | null; screen: Screen; ready: boolean; blocked: boolean }
+      binding(): HeroBinding | undefined
+      label(row: HeroRow, index: number): string
+      show(screen: Screen): void
+      change(target?: string): void
+      takeStart(): boolean
+      refresh(): void
+      retry(): void
+      write(event: string, payload: unknown, callback?: (reply: Reply) => void): boolean
+      stale(reply: Reply): void
+      post: typeof fetch
+    }
+  }
+}
+
+export const heroes = window.neqHeroes

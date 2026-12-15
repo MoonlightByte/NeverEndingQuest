@@ -299,4 +299,7 @@ def game_summary(root, key, *, registered=False):
             record = json.loads(sheet.read_text(encoding='utf-8'))
             if not isinstance(record, dict) or record.get('name') != name:
                 raise SlotConflict
-    return dict(id=key, name=name, module=module, draft=not members)
+    summary = dict(id=key, name=name, module=module, draft=not members)
+    if registered and members:
+        summary['modified'] = int(tracker.stat().st_mtime)
+    return summary

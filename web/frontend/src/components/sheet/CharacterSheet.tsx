@@ -1,3 +1,4 @@
+import { heroes } from '../../services/heroes'
 import { CatalogIcon } from '../mobile/CatalogIcon'
 import type { ArtKind } from '../mobile/artwork'
 import { usePhone } from '../mobile/phoneContext'
@@ -105,7 +106,7 @@ export function Portrait({ name }: { name: string }) {
     useLog.getState().append({ type: 'system', content: 'Uploading and processing portrait...' })
     const body = new FormData(); body.append('portrait', file); body.append('characterName', slug)
     try {
-      const response = await fetch('/upload-portrait', { method: 'POST', body })
+      const response = await heroes.post('/upload-portrait', { method: 'POST', body })
       const result = await response.json() as { success?: boolean; message?: string }
       if (!response.ok || !result.success) throw new Error(result.message || 'Upload failed')
       setFailed(false); setCacheBust(`?v=${Date.now()}`)

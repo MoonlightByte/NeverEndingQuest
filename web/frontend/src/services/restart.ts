@@ -1,3 +1,4 @@
+export const RELOAD_HERO_KEY = 'neq_reload_game_binding'
 const RESTART_BASELINE_KEY = 'neq_restart_server_instance'
 /** #2067: the typed outcome of this tab's Load, kept beside the baseline until the reload. */
 const RESTORE_OUTCOME_KEY = 'neq_restart_restore_outcome'
@@ -27,6 +28,9 @@ export async function prepareForServerRestart(isCurrent: () => boolean = () => t
   if (typeof window === 'undefined') return null
   const instance = await readServerInstance()
   if (isCurrent()) {
+    const game = window.neqHeroes?.binding()
+    if (game) window.sessionStorage.setItem(RELOAD_HERO_KEY, JSON.stringify(game))
+    else window.sessionStorage.removeItem(RELOAD_HERO_KEY)
     window.sessionStorage.setItem(RESTART_BASELINE_KEY, instance ?? 'unavailable')
     // #2067: an earlier Load's outcome (its poll timed out) must not ride on this action's reload; a Load
     // sets its own again through reloadWhenServerReady after this call.
@@ -42,6 +46,7 @@ function navigateAfterRestart(path: string): void {
   const restoreOutcome = window.sessionStorage.getItem(RESTORE_OUTCOME_KEY)
   window.sessionStorage.removeItem(RESTART_BASELINE_KEY)
   window.sessionStorage.removeItem(RESTORE_OUTCOME_KEY)
+  if (!restoreOutcome) window.sessionStorage.removeItem(RELOAD_HERO_KEY)
   if (restoreOutcome) window.sessionStorage.setItem(RELOAD_RESTORE_OUTCOME_KEY, restoreOutcome)
   else window.sessionStorage.removeItem(RELOAD_RESTORE_OUTCOME_KEY)
   window.location.replace(`${path}?restarted=${Date.now()}`)
@@ -49,6 +54,7 @@ function navigateAfterRestart(path: string): void {
 
 export function cancelPendingRestart(): void {
   if (typeof window === 'undefined') return
+  window.sessionStorage.removeItem(RELOAD_HERO_KEY)
   window.sessionStorage.removeItem(RESTART_BASELINE_KEY)
   window.sessionStorage.removeItem(RESTORE_OUTCOME_KEY)
 }

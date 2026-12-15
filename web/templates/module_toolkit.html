@@ -2779,11 +2779,33 @@
         </div>
     </div>
     
+    <script src="{{ url_for('static', filename='js/heroGames.js') }}"></script>
     <script src="{{ url_for('static', filename='js/vendor/socket.io-4.6.0.min.js') }}"></script>
     <script>
         // Socket.IO connection
-        const socket = io();
-        
+        const socket = io({ auth: { hero_bindings: true } });
+        function heroWrite(event, data) {
+            if (!socket.connected) return;
+            if (window.neqHeroes.binding() || window.neqHeroes.snapshot().blocked) {
+                return window.neqHeroes.write(event, data);
+            }
+            return data === undefined ? socket.emit(event) : socket.emit(event, data);
+        }
+
+        socket.on('connected', data => window.neqHeroes.attach(socket, data?.hero_bindings === true));
+        const gameChanged = document.createElement('dialog');
+        const reopen = document.createElement('button');
+        reopen.textContent = window.neqHeroes.words.retry;
+        reopen.onclick = () => window.neqHeroes.retry();
+        gameChanged.oncancel = event => event.preventDefault();
+        document.body.append(gameChanged);
+        window.neqHeroes.subscribe(() => {
+            const state = window.neqHeroes.snapshot();
+            if (state.screen === 'stale' || state.screen === 'unavailable') {
+                gameChanged.replaceChildren(state.screen === 'stale' ? window.neqHeroes.words.busy : window.neqHeroes.words.unavailable, reopen);
+                if (!gameChanged.open) gameChanged.showModal();
+            } else if (gameChanged.open) gameChanged.close();
+        });
         // Current state
         let currentTab = 'overview';
         let availablePacks = [];
@@ -2996,7 +3018,7 @@
             }
 
             try {
-                const response = await fetch('/api/toolkit/packs/create', {
+                const response = await window.neqHeroes.post('/api/toolkit/packs/create', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -3071,7 +3093,7 @@
             document.getElementById('pack-confirm-modal').style.display = 'none';
             
             try {
-                const response = await fetch(`/api/toolkit/packs/${packName}/activate`, {
+                const response = await window.neqHeroes.post(`/api/toolkit/packs/${packName}/activate`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
@@ -3161,7 +3183,7 @@
             if (await confirmToolkitPrompt(`delete-pack:${packName}`, `Are you sure you want to permanently delete the pack "${packName}"? This action cannot be undone.`,
                 () => !!target && availablePacks.includes(target) && !target.is_active)) {
                 try {
-                    const response = await fetch(`/api/toolkit/packs/${packName}`, {
+                    const response = await window.neqHeroes.post(`/api/toolkit/packs/${packName}`, {
                         method: 'DELETE'
                     });
                     
@@ -3210,7 +3232,7 @@
             addLog('genLog', `Starting merge from '${sourcePackName}'...`, 'info');
 
             try {
-                const response = await fetch(`/api/toolkit/packs/${sourcePackName}/merge`, {
+                const response = await window.neqHeroes.post(`/api/toolkit/packs/${sourcePackName}/merge`, {
                     method: 'POST'
                 });
                 const result = await response.json();
@@ -3314,7 +3336,7 @@
             addLog('genLog', `Creating new pack "${displayName}"...`, 'info');
             
             try {
-                const response = await fetch('/api/toolkit/export-monsters-to-pack', {
+                const response = await window.neqHeroes.post('/api/toolkit/export-monsters-to-pack', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
@@ -3379,7 +3401,7 @@
             formData.append('pack', file);
 
             try {
-                const response = await fetch('/api/toolkit/packs/preview', {
+                const response = await window.neqHeroes.post('/api/toolkit/packs/preview', {
                     method: 'POST',
                     body: formData
                 });
@@ -3467,7 +3489,7 @@
             addLog('genLog', `Importing ${importTypes.join(' and ')} from pack...`, 'info');
             
             try {
-                const response = await fetch('/api/toolkit/packs/import', {
+                const response = await window.neqHeroes.post('/api/toolkit/packs/import', {
                     method: 'POST',
                     body: formData
                 });
@@ -3934,7 +3956,7 @@
             // Check if any of the selected monsters already have images in the pack
             let overwriteMessage = null;
             try {
-                const checkResponse = await fetch('/api/toolkit/check_existing_images', {
+                const checkResponse = await window.neqHeroes.post('/api/toolkit/check_existing_images', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -3969,7 +3991,7 @@
             if (statusEl) statusEl.textContent = 'Starting generation...';
 
             try {
-                const response = await fetch('/api/toolkit/generate', {
+                const response = await window.neqHeroes.post('/api/toolkit/generate', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -4090,7 +4112,7 @@
                 formData.append('copy_to_npcs', copyToNpcs);
                 
                 try {
-                    const response = await fetch('/api/toolkit/process-video', {
+                    const response = await window.neqHeroes.post('/api/toolkit/process-video', {
                         method: 'POST',
                         body: formData
                     });
@@ -4123,7 +4145,7 @@
             const apiKey = document.getElementById('apiKey').value;
             
             try {
-                const response = await fetch('/api/toolkit/settings', {
+                const response = await window.neqHeroes.post('/api/toolkit/settings', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ active_pack: activePack, api_key: apiKey })
@@ -4790,7 +4812,7 @@
             activeBestiaryJobId = jobId;
             
             try {
-                const response = await fetch('/api/toolkit/add-to-bestiary', {
+                const response = await window.neqHeroes.post('/api/toolkit/add-to-bestiary', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -4879,7 +4901,7 @@
                 return;
             }
             
-            fetch('/toolkit/update_style_prompt', {
+            window.neqHeroes.post('/toolkit/update_style_prompt', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -4916,7 +4938,7 @@
                 return;
             }
             
-            fetch('/toolkit/save_style_template', {
+            window.neqHeroes.post('/toolkit/save_style_template', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -4952,7 +4974,7 @@
             const monsterId = selectedMonsters[0].value;
             const description = document.getElementById('monsterDescriptionBox').value;
             
-            fetch('/toolkit/update_monster_description', {
+            window.neqHeroes.post('/toolkit/update_monster_description', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -5379,7 +5401,7 @@
             activeNpcDescriptionJobId = jobId;
             
             try {
-                const response = await fetch('/api/toolkit/npcs/fetch-descriptions', {
+                const response = await window.neqHeroes.post('/api/toolkit/npcs/fetch-descriptions', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -5439,7 +5461,7 @@
             const description = document.getElementById('npcDescriptionBox').value;
 
             try {
-                const response = await fetch('/api/toolkit/npcs/description', {
+                const response = await window.neqHeroes.post('/api/toolkit/npcs/description', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ 
@@ -5543,7 +5565,7 @@
             }
             
             // Save to server using the same endpoint as monsters
-            fetch('/toolkit/update_style_prompt', {
+            window.neqHeroes.post('/toolkit/update_style_prompt', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -5581,7 +5603,7 @@
             }
             
             // Save to server using the same endpoint as monsters
-            fetch('/toolkit/save_style_template', {
+            window.neqHeroes.post('/toolkit/save_style_template', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -5737,7 +5759,7 @@
             document.getElementById('npcGenStatus').textContent = 'Initializing portrait generation...';
             
             try {
-                const response = await fetch('/api/toolkit/npcs/generate-portraits', {
+                const response = await window.neqHeroes.post('/api/toolkit/npcs/generate-portraits', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -5792,7 +5814,7 @@
         async function performNpcExport(packName, npcIds) {
             addLog('genLog', `Exporting ${npcIds.length} NPC portraits to pack '${packName}'...`, 'info');
             try {
-                const response = await fetch('/api/toolkit/npcs/export-to-pack', {
+                const response = await window.neqHeroes.post('/api/toolkit/npcs/export-to-pack', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -5945,7 +5967,7 @@
                     try {
                         if (localStorage.getItem('imageGenerationEnabled') === 'false') mapArt = '';
                     } catch { mapArt = ''; }
-                    socket.emit('start_build', {
+                    heroWrite('start_build', {
                         ...(mapArt ? {map_art: mapArt} : {}),
                         module_name: moduleName,
                         num_areas: numAreas,
@@ -5967,7 +5989,7 @@
                     if (!builderRunning || socket.connected === false) return;
                     if (await confirmToolkitPrompt('builder-cancel', 'Are you sure you want to cancel the module generation?',
                         () => builderRunning && builderGeneration === generation && socket.connected !== false)) {
-                        socket.emit('cancel_build');
+                        heroWrite('cancel_build');
                     }
                 });
             }
@@ -6517,7 +6539,7 @@
             document.getElementById('generation-progress-container').style.display = 'block';
 
             // Send generation request
-            socket.emit('generate_unified_assets', {
+            heroWrite('generate_unified_assets', {
                 module_name: data.moduleName,
                 assets: data.assetsToGenerate,
                 options: {

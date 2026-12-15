@@ -53,7 +53,7 @@ describe('socket reconnect synchronization', () => {
   })
 
   it('allows Socket.IO to fall back to HTTP polling when WebSocket is unavailable', () => {
-    expect(socketMock.io).toHaveBeenCalledWith()
+    expect(socketMock.io).toHaveBeenCalledWith({ auth: { hero_bindings: true } })
   })
   it('queues authoritative hydration behind in-flight reads when startup becomes ready', () => {
     socketMock.connected = true
