@@ -3536,12 +3536,15 @@ from core.managers import roll_prompt as rules_roll_prompt
 rules_roll_prompt.set_listener(lambda prompt: socketio.emit('roll_prompt', {'prompt': prompt}))
 
 
-def _post_player_line(content):
+def _post_player_line(content, submission=None):
     """The player's line in the web log, cached for replay and shown (#1118 item 4)."""
     message = {
         'type': 'user-input',
         'content': content
     }
+    # Correlate this echo, live or cached, without using the player's words.
+    if isinstance(submission, str) and 0 < len(submission) <= 64:
+        message['submission'] = submission
     add_to_message_cache(message)
     emit('game_output', message)
 
@@ -3628,7 +3631,7 @@ def handle_user_input(data):
                     or (_last_setup_answer and prompt == _last_setup_answer[0])):
                 return 'return_draft'
             _last_setup_answer = (prompt, submission)
-        _post_player_line(user_input)
+        _post_player_line(user_input, data.get('submission'))
         user_input_queue.put(play_allowance.AcceptedLine(user_input))
         return
     # #1750: the dice tray's faces, sent as typed data beside its unchanged
@@ -3647,7 +3650,7 @@ def handle_user_input(data):
             if _play_allowance_refuses(user_input or None):
                 return
             if faces:
-                _post_player_line(user_input)
+                _post_player_line(user_input, data.get('submission'))
             try:
                 rules_roll_prompt.submit(pending_roll['id'], faces or None,
                                          lambda line: user_input_queue.put(play_allowance.AcceptedLine(line)))
@@ -3681,7 +3684,7 @@ def handle_user_input(data):
         pass
     # Commit the player-visible ledger entry before releasing the command to
     # the game thread, so a fast local response cannot appear above its input.
-    _post_player_line(user_input)
+    _post_player_line(user_input, data.get('submission'))
     user_input_queue.put(play_allowance.AcceptedLine(user_input))
     if opening_scene:
         emit('system_message', {'content': 'Your action is queued for after the opening scene.'})

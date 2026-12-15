@@ -30,7 +30,6 @@ interface PendingRequest {
 
 export interface HydrationCoordinatorOptions {
   retryMs?: number
-  maxAttempts?: number
 }
 
 export function isHydrationEvent(event: string): event is HydrationEvent {
@@ -50,7 +49,7 @@ export function responseHydrationKey(event: HydrationEvent, payload: unknown): s
 }
 
 /**
- * Owns compatibility negotiation, correlation, coalescing, and bounded retry
+ * Owns compatibility negotiation, correlation, coalescing, and retry with capped backoff
  * for read-only UI hydration requests.  It deliberately has no store imports,
  * which makes the transport state machine deterministic to unit test.
  */
@@ -58,23 +57,19 @@ export class HydrationCoordinator {
   private readonly wireEmit: WireEmit
   private readonly pending = new Map<string, PendingRequest>()
   private readonly retryMs: number
-  private readonly maxAttempts: number
+  private readonly issued = new Map<string, number>()
+  private readonly revisions = new Map<string, number>()
   private epoch = 0
-  private sequence = 0
   private metadataSupported = false
   private serverInstanceId: string | null = null
 
   constructor(wireEmit: WireEmit, options: HydrationCoordinatorOptions = {}) {
     this.wireEmit = wireEmit
     this.retryMs = options.retryMs ?? 2_000
-    this.maxAttempts = Math.max(1, options.maxAttempts ?? 2)
   }
 
   beginConnection(): number {
-    for (const request of this.pending.values()) {
-      if (request.timer) clearTimeout(request.timer)
-    }
-    this.pending.clear()
+    this.dispose()
     this.epoch += 1
     this.metadataSupported = false
     this.serverInstanceId = null
@@ -114,10 +109,14 @@ export class HydrationCoordinator {
       return existing.requestId
     }
 
+    // A per-resource sequence lets us recognize every issued id in this
+    // epoch without keeping an unbounded list of timed-out attempts.
+    const sequence = (this.issued.get(key) ?? 0) + 1
+    if (this.metadataSupported) this.issued.set(key, sequence)
     const request: PendingRequest = {
       event,
       payload,
-      requestId: this.metadataSupported ? `e${this.epoch}-${++this.sequence}` : undefined,
+      requestId: this.metadataSupported ? `e${this.epoch}-${key}-${sequence}` : undefined,
       epoch: this.epoch,
       attempts: 0,
       dirty: false,
@@ -139,15 +138,23 @@ export class HydrationCoordinator {
     const key = responseHydrationKey(event, payload)
     const request = this.pending.get(key)
     if (request && request.epoch !== this.epoch) return false
+    if (payload.request_id && this.serverInstanceId && payload.server_instance_id !== this.serverInstanceId) return false
 
-    if (request?.requestId) {
-      if (payload.request_id !== request.requestId) return false
-    } else if (!request && this.metadataSupported) {
-      // Once negotiation is complete, an uncorrelated response with no
-      // in-flight request can only be delayed traffic from an earlier epoch.
-      return false
+    const revision = payload.revision
+    if (revision !== undefined && revision <= (this.revisions.get(key) ?? -1)) return false
+    if (payload.request_id !== request?.requestId) {
+      // A retry of an earlier flight can have read newer state. Apply it
+      // without clearing a different request or its timer.
+      const id = payload.request_id
+      if (!id || revision === undefined || payload.server_instance_id !== this.serverInstanceId) return false
+      const sequence = Number(id.slice(id.lastIndexOf('-') + 1))
+      if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > (this.issued.get(key) ?? 0)
+          || id !== `e${this.epoch}-${key}-${sequence}`) return false
+      this.revisions.set(key, revision)
+      return true
     }
-
+    if (!request && this.metadataSupported) return false
+    if (revision !== undefined) this.revisions.set(key, revision)
     if (request) {
       if (request.timer) clearTimeout(request.timer)
       this.pending.delete(key)
@@ -165,6 +172,8 @@ export class HydrationCoordinator {
       if (request.timer) clearTimeout(request.timer)
     }
     this.pending.clear()
+    this.issued.clear()
+    this.revisions.clear()
   }
 
   private dispatch(key: string, request: PendingRequest): void {
@@ -178,13 +187,12 @@ export class HydrationCoordinator {
     const arity: 0 | 1 = this.metadataSupported ? 1 : legacyArity
     this.wireEmit(request.event, payload, arity)
 
+    // A slow poll may carry the first answer long after a retry. Keep
+    // one identity until acceptance or disconnect, spacing out retries.
+    const delay = Math.min(30_000, this.retryMs * 2 ** (request.attempts - 1))
     request.timer = setTimeout(() => {
       if (this.pending.get(key) !== request || request.epoch !== this.epoch) return
-      if (request.attempts < this.maxAttempts) {
-        this.dispatch(key, request)
-      } else {
-        this.pending.delete(key)
-      }
-    }, this.retryMs)
+      this.dispatch(key, request)
+    }, delay)
   }
 }

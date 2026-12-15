@@ -66,10 +66,23 @@ const hydration = new HydrationCoordinator((event, payload, arity) => {
   else socket.emit(event, payload ?? {})
 })
 
-// #1732: the server acknowledges a line as soon as it is queued. A line with no
-// acknowledgement goes back to the composer; it is never sent again by itself,
-// since the server may already have it.
-export const LINE_ACK_MS = 10_000
+// #2503: a poll can carry the echo and ACK together long after 10 s.
+// A disconnect loses the ACK, so reconcile with the replayed player log.
+// These timers only hand text back to the composer. Never resend a line.
+export const LINE_ACK_MS = 60_000
+const pendingLines = new Map<string, { input: string; disconnected?: ReturnType<typeof setTimeout> }>()
+
+function settleLine(submission: string, handBack?: 'lost' | 'stale'): void {
+  const pending = pendingLines.get(submission)
+  if (!pending) return
+  pendingLines.delete(submission)
+  clearTimeout(pending.disconnected)
+  if (handBack) useUnsentLine.getState().report(pending.input, handBack === 'stale')
+}
+
+function acceptEcho(message: ServerEvents['game_output']): void {
+  if (message.type === 'user-input' && message.submission) settleLine(message.submission)
+}
 
 function sendPlayerLine(payload: ClientEvents['user_input']): void {
   // Nothing enters socket.io's send buffer while disconnected: it would be
@@ -79,9 +92,17 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
     return
   }
   const prompt = useSession.getState().inputPermission?.setup_prompt
-  const line = prompt ? { ...payload, setup_prompt: prompt, submission: `${tabToken}-${++requestSequence}` } : payload
+  const submission = `${tabToken}-${++requestSequence}`
+  const line = { ...payload, ...(prompt ? { setup_prompt: prompt } : {}), submission }
+  pendingLines.set(submission, { input: payload.input })
   socket.timeout(LINE_ACK_MS).emit('user_input', line, (err: Error | null, result?: string) => {
-    if (err || result === 'return_draft') useUnsentLine.getState().report(payload.input, result === 'return_draft')
+    const pending = pendingLines.get(submission)
+    if (!pending || (err && pending.disconnected !== undefined)) return
+    if (err && !socket.connected) {
+      pending.disconnected = setTimeout(() => settleLine(submission, 'lost'), LINE_ACK_MS)
+      return
+    }
+    settleLine(submission, err ? 'lost' : result === 'return_draft' ? 'stale' : undefined)
   })
 }
 
@@ -171,6 +192,7 @@ socket.on('connect', () => {
 })
 socket.on('disconnect', () => {
   connectionLive = false
+  hydration.dispose()
   useRulesRoll.getState().setPrompt(null)
   useAllowance.getState().clear()
   useSession.getState().setConnected(false)
@@ -229,12 +251,13 @@ on('input_permission_changed', (p) => useSession.getState().receiveInputPermissi
 on('startup_recovery_response', (p) => useSession.getState().setRecovery(p))
 on('roll_prompt', (p) => useRulesRoll.getState().setPrompt(p.prompt))
 on('ui_state_snapshot', (p) => {
-  if (!hydration.accept('request_ui_snapshot', p)) return
   const session = useSession.getState()
   // A snapshot is one atomic revision. If its session portion is stale or
   // belongs to another server instance, its operation portion must not be
   // allowed to roll a terminal dialog back to an older running state.
   if (!shouldAcceptSnapshot(session, p)) return
+  // Only settle the retry once the session can actually apply the snapshot.
+  if (!hydration.accept('request_ui_snapshot', p)) return
   applyProcessingTransition(() => session.applySnapshot(p))
   useRulesRoll.getState().setPrompt(p.roll_prompt ?? null)
   if (p.operations) {
@@ -252,11 +275,16 @@ on('ui_state_snapshot', (p) => {
 
 // ---------- game log ----------
 on('game_output', (m) => {
+  acceptEcho(m)
   if (m.type === 'input_suggestion') useInputSuggestion.getState().offer(m.content, m.reason)
   else if (m.type === 'system' && isTransientNotice(m.content)) useConnectionNotice.getState().show(m.content)
   else useLog.getState().append(m)
 })
 on('cached_messages', (ms) => {
+  ms.forEach(acceptEcho)
+  for (const [id, line] of pendingLines) {
+    if (line.disconnected !== undefined) settleLine(id, 'lost')
+  }
   useLog.getState().replaceAll(ms)
   useSession.getState().setInputHistoryReady()
 })

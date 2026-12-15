@@ -109,7 +109,7 @@ describe('socket reconnect synchronization', () => {
 
     socketMock.emit.mockClear()
     const requestId = emitC('request_location_data', undefined)
-    expect(requestId).toMatch(/^e\d+-\d+$/)
+    expect(requestId).toMatch(/^e\d+-request_location_data-\d+$/)
     expect(socketMock.emit).toHaveBeenCalledWith('request_location_data', { request_id: requestId })
   })
 
