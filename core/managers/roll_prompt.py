@@ -15,6 +15,7 @@ import uuid
 
 _lock = threading.RLock()
 _active = None
+_revision = 0
 _open_roll = None
 _free_read = False
 _listener = None
@@ -30,11 +31,18 @@ def current():
         return deepcopy(_active)
 
 
+def current_with_revision():
+    """Read the card and its generation together, including a clear."""
+    with _lock:
+        return deepcopy(_active), _revision
+
+
 def publish(entry):
-    global _active
+    global _active, _revision
     with _lock:
         _active = ({**deepcopy(entry), 'id': uuid.uuid4().hex, 'submitted': False}
                    if entry is not None else None)
+        _revision += 1
         snapshot = deepcopy(_active)
     if _listener is not None:
         _listener(snapshot)
@@ -92,6 +100,7 @@ def line_roll():
 
 def submit(token, faces, enqueue):
     """Validate and enqueue under one lock, rejecting stale/duplicate tabs."""
+    global _revision
     with _lock:
         if not _active or _active['id'] != token or _active['submitted']:
             raise ValueError('This roll is no longer waiting. Refresh the current check.')
@@ -105,5 +114,6 @@ def submit(token, faces, enqueue):
         except BaseException:
             _active['submitted'] = False
             raise
+        _revision += 1
         if _listener is not None:
             _listener(deepcopy(_active))

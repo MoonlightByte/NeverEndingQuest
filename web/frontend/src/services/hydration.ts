@@ -30,7 +30,6 @@ interface PendingRequest {
 
 export interface HydrationCoordinatorOptions {
   retryMs?: number
-  maxAttempts?: number
 }
 
 export function isHydrationEvent(event: string): event is HydrationEvent {
@@ -50,7 +49,7 @@ export function responseHydrationKey(event: HydrationEvent, payload: unknown): s
 }
 
 /**
- * Owns compatibility negotiation, correlation, coalescing, and bounded retry
+ * Owns compatibility negotiation, correlation, coalescing, and retry with capped backoff
  * for read-only UI hydration requests.  It deliberately has no store imports,
  * which makes the transport state machine deterministic to unit test.
  */
@@ -58,23 +57,20 @@ export class HydrationCoordinator {
   private readonly wireEmit: WireEmit
   private readonly pending = new Map<string, PendingRequest>()
   private readonly retryMs: number
-  private readonly maxAttempts: number
-  private epoch = 0
   private sequence = 0
+  private readonly revisions = new Map<string, number>()
+  private epoch = 0
+  private rollGenerationsAndReceipts = false
   private metadataSupported = false
   private serverInstanceId: string | null = null
 
   constructor(wireEmit: WireEmit, options: HydrationCoordinatorOptions = {}) {
     this.wireEmit = wireEmit
     this.retryMs = options.retryMs ?? 2_000
-    this.maxAttempts = Math.max(1, options.maxAttempts ?? 2)
   }
 
   beginConnection(): number {
-    for (const request of this.pending.values()) {
-      if (request.timer) clearTimeout(request.timer)
-    }
-    this.pending.clear()
+    this.dispose()
     this.epoch += 1
     this.metadataSupported = false
     this.serverInstanceId = null
@@ -82,6 +78,7 @@ export class HydrationCoordinator {
   }
 
   advertise(capabilities: UiProtocolCapabilities | undefined, serverInstanceId?: string): void {
+    this.rollGenerationsAndReceipts = capabilities?.roll_generations_and_receipts === true
     this.metadataSupported = capabilities?.request_metadata === true
     this.serverInstanceId = serverInstanceId || null
   }
@@ -92,6 +89,10 @@ export class HydrationCoordinator {
 
   activeServerInstance(): string | null {
     return this.serverInstanceId
+  }
+
+  supportsRollGenerationsAndReceipts(): boolean {
+    return this.rollGenerationsAndReceipts
   }
 
   supportsRequestMetadata(): boolean {
@@ -117,7 +118,7 @@ export class HydrationCoordinator {
     const request: PendingRequest = {
       event,
       payload,
-      requestId: this.metadataSupported ? `e${this.epoch}-${++this.sequence}` : undefined,
+      requestId: this.metadataSupported ? `e${this.epoch}-${key}-${++this.sequence}` : undefined,
       epoch: this.epoch,
       attempts: 0,
       dirty: false,
@@ -139,15 +140,15 @@ export class HydrationCoordinator {
     const key = responseHydrationKey(event, payload)
     const request = this.pending.get(key)
     if (request && request.epoch !== this.epoch) return false
+    if (payload.request_id && this.serverInstanceId && payload.server_instance_id !== this.serverInstanceId) return false
 
-    if (request?.requestId) {
-      if (payload.request_id !== request.requestId) return false
-    } else if (!request && this.metadataSupported) {
-      // Once negotiation is complete, an uncorrelated response with no
-      // in-flight request can only be delayed traffic from an earlier epoch.
-      return false
-    }
-
+    const revision = payload.revision
+    if (revision !== undefined && revision <= (this.revisions.get(key) ?? -1)) return false
+    // First valid answer closes the flight. A duplicate may be an older
+    // sample stamped later at the server. Never let it reopen the read.
+    if (payload.request_id !== request?.requestId) return false
+    if (!request && this.metadataSupported) return false
+    if (revision !== undefined) this.revisions.set(key, revision)
     if (request) {
       if (request.timer) clearTimeout(request.timer)
       this.pending.delete(key)
@@ -164,7 +165,9 @@ export class HydrationCoordinator {
     for (const request of this.pending.values()) {
       if (request.timer) clearTimeout(request.timer)
     }
+    this.rollGenerationsAndReceipts = false
     this.pending.clear()
+    this.revisions.clear()
   }
 
   private dispatch(key: string, request: PendingRequest): void {
@@ -178,13 +181,16 @@ export class HydrationCoordinator {
     const arity: 0 | 1 = this.metadataSupported ? 1 : legacyArity
     this.wireEmit(request.event, payload, arity)
 
+    // A slow poll may carry the first answer long after a retry. Keep
+    // one identity until acceptance or disconnect, spacing out retries.
+    // An old snapshot can overwrite an unversioned live roll. Keep the
+    // release window on those servers: send twice, expire at four seconds.
+    const expire = request.event === 'request_ui_snapshot' && !this.rollGenerationsAndReceipts && request.attempts >= 2
+    const delay = expire || request.attempts === 1 ? this.retryMs : 30_000
     request.timer = setTimeout(() => {
       if (this.pending.get(key) !== request || request.epoch !== this.epoch) return
-      if (request.attempts < this.maxAttempts) {
-        this.dispatch(key, request)
-      } else {
-        this.pending.delete(key)
-      }
-    }, this.retryMs)
+      if (expire) this.pending.delete(key)
+      else this.dispatch(key, request)
+    }, delay)
   }
 }

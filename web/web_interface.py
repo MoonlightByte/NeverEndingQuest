@@ -299,6 +299,7 @@ _server_instance_id = uuid4().hex
 _ui_protocol_capabilities = {
     "protocol_version": 1,
     "request_metadata": True,
+    "roll_generations_and_receipts": True,
     "input_permission": True,
 }
 _ui_operation_lock = threading.Lock()
@@ -3422,6 +3423,7 @@ def handle_ui_snapshot_request(data=None):
         status_message = restore.get('message', status_message)
         is_processing = bool(restore.get('pending'))
         wait = None  # a lifecycle status, not a model call (#1271)
+    prompt, roll_revision = rules_roll_prompt.current_with_revision()
     emit('ui_state_snapshot', _ui_response(data, {
         'game_running': running,
         'is_processing': bool(is_processing),
@@ -3431,7 +3433,8 @@ def handle_ui_snapshot_request(data=None):
         'input_permission': permission,
         'startup': startup,
         'operations': operations,
-        'roll_prompt': rules_roll_prompt.current() if running else None,
+        'roll_prompt': prompt if running else None,
+        'roll_revision': roll_revision,
     }))
 
 
@@ -3448,6 +3451,7 @@ def handle_connect():
             'data': 'Connected to NeverEndingQuest',
             'capabilities': dict(_ui_protocol_capabilities),
             'server_instance_id': _server_instance_id,
+            'queued_submissions': _recent_submissions(),
         })
 
     # Load the durable player ledger before any stable-ID recovery writes.
@@ -3533,7 +3537,40 @@ def handle_connect():
         emit('module_creation_progress', progress_data)
 
 from core.managers import roll_prompt as rules_roll_prompt
-rules_roll_prompt.set_listener(lambda prompt: socketio.emit('roll_prompt', {'prompt': prompt}))
+
+
+def _roll_update():
+    prompt, revision = rules_roll_prompt.current_with_revision()
+    return {'prompt': prompt, 'roll_revision': revision, 'server_instance_id': _server_instance_id}
+
+
+# Sample again under the roll lock. A delayed callback must not pair an
+# earlier value with the generation of a later submission or clear.
+rules_roll_prompt.set_listener(lambda _: socketio.emit('roll_prompt', _roll_update()))
+
+
+_queued_submissions = deque(maxlen=64)
+_submission_lock = threading.Lock()
+
+
+def _recent_submissions():
+    with _submission_lock:
+        return list(_queued_submissions)
+
+
+def _queue_player_line(line, submission):
+    # Display order is independent of acceptance. Record a receipt only
+    # after put succeeds, including when a roll token owns the enqueue.
+    with _submission_lock:
+        user_input_queue.put(play_allowance.AcceptedLine(line))
+        if not isinstance(submission, str) or not 0 < len(submission) <= 64:
+            return
+        _queued_submissions.append(submission)
+    try:
+        emit('input_queued', {'submission': submission})
+    except Exception:
+        # A broken socket cannot undo an enqueue or release a spent roll.
+        pass
 
 
 def _post_player_line(content):
@@ -3559,13 +3596,13 @@ def _play_refusal_text(exc, what):
     return "%s." % what
 
 
-def _play_allowance_refuses(refused_input=None):
+def _play_allowance_refuses(refused_input=None, submission=None):
     """#2072: True when a new submission must not start a turn (a good read
     says the player cannot play and no fight is live, D-TURN-1). The state goes
     to this client only; a refused line goes back to its composer."""
     if not play_allowance.refuses_turn():
         return False
-    play_allowance.publish(to=request.sid, refused_input=refused_input)
+    play_allowance.publish(to=request.sid, refused_input=refused_input, refused_submission=submission)
     return True
 
 
@@ -3575,13 +3612,20 @@ def handle_check_roll(data):
     if _web_gameplay_paused() or not _game_thread_running():
         emit('error', {'message': 'Your game is not waiting for a roll.'})
         return
+
+    def reoffer():
+        update = _roll_update()
+        if isinstance(data, dict) and data.get('submission'):
+            update['refused_submission'] = data['submission']
+        emit('roll_prompt', update)
+
     try:
         if not isinstance(data, dict) or 'faces' not in data:
             raise ValueError('Choose Roll for me or enter individual dice results.')
         faces = data['faces']
         if _play_allowance_refuses():
             # #2072: the check stays pending until play resumes.
-            emit('roll_prompt', {'prompt': rules_roll_prompt.current()})
+            reoffer()
             return
 
         def enqueue(line):
@@ -3595,13 +3639,14 @@ def handle_check_roll(data):
         rules_roll_prompt.submit(data.get('id'), faces, enqueue)
     except ValueError as exc:
         emit('error', {'message': str(exc)})
-        emit('roll_prompt', {'prompt': rules_roll_prompt.current()})
+        reoffer()
 
 
 @socketio.on('user_input')
 def handle_user_input(data):
     """Handle input from the user"""
     activity.touch()
+    submission = data.get('submission') if isinstance(data, dict) else None
     if _shutdown_requested.is_set():
         emit('error', {'message': 'The game is closing; your last turn is being finished and saved.'})
         return
@@ -3618,19 +3663,20 @@ def handle_user_input(data):
     prompt = data.get('setup_prompt') if isinstance(data, dict) else None
     # Cached pages send no question ID and cannot recover a returned draft.
     if prompt is not None:
-        if not user_input.strip() or _play_allowance_refuses(user_input):
+        if not user_input.strip():
             return
-        submission = data.get('submission')
+        if _play_allowance_refuses(user_input, submission):
+            return 'allowance_refused'
         with _ui_operation_lock:
             if prompt and _last_setup_answer == (prompt, submission):
-                return
+                return 'queued' if submission in _recent_submissions() else 'return_draft'
             if (not prompt or not submission or prompt != _game_input_permission.get('setup_prompt')
                     or (_last_setup_answer and prompt == _last_setup_answer[0])):
                 return 'return_draft'
             _last_setup_answer = (prompt, submission)
         _post_player_line(user_input)
-        user_input_queue.put(play_allowance.AcceptedLine(user_input))
-        return
+        _queue_player_line(user_input, submission)
+        return 'queued'
     # #1750: the dice tray's faces, sent as typed data beside its unchanged
     # sentence, are held for this line; any other line clears the slot.
     from core.managers import tray_roll
@@ -3644,24 +3690,25 @@ def handle_user_input(data):
         from core.managers.checks_runtime import parse_faces
         faces = parse_faces(user_input, pending_roll['faces'])
         if faces is not None:
-            if _play_allowance_refuses(user_input or None):
-                return
+            if _play_allowance_refuses(user_input or None, submission):
+                return 'allowance_refused'
             if faces:
                 _post_player_line(user_input)
             try:
                 rules_roll_prompt.submit(pending_roll['id'], faces or None,
-                                         lambda line: user_input_queue.put(play_allowance.AcceptedLine(line)))
+                                         lambda line: _queue_player_line(line, submission))
             except ValueError:
-                # A spent token: the first submission settles the check.
-                pass
+                # Never pass a losing tab's dice to the next command.
+                return 'spent_roll'
             except Exception as exc:
                 warning(f'Check roll submission failed: {type(exc).__name__}: {exc}', category='web_interface')
-            return
+                return 'return_draft'
+            return 'queued'
     if not user_input.strip():
         return
     # #2072: before the line is posted or supersedes anything.
-    if _play_allowance_refuses(user_input):
-        return
+    if _play_allowance_refuses(user_input, submission):
+        return 'allowance_refused'
     # #214 CR-1: supersede a pending background welcome AT THE ENQUEUE
     # BOUNDARY, before the game thread can pop this text - the game thread
     # then completes the discard handback before processing the input.
@@ -3682,7 +3729,7 @@ def handle_user_input(data):
     # Commit the player-visible ledger entry before releasing the command to
     # the game thread, so a fast local response cannot appear above its input.
     _post_player_line(user_input)
-    user_input_queue.put(play_allowance.AcceptedLine(user_input))
+    _queue_player_line(user_input, submission)
     if opening_scene:
         emit('system_message', {'content': 'Your action is queued for after the opening scene.'})
     else:
@@ -3697,6 +3744,8 @@ def handle_user_input(data):
     scope = get_live_turn_scope()
     if scope is not None and scope.purpose == "travel_recovery":
         emit('system_message', {'content': 'Your action is queued for after travel recovery.'})
+    return 'queued'
+
 
 SAVE_FAILURE = "Could not save. Check the game folder and free space, then try again."
 ENDPOINT_FAILURE = "Check the server address, model and key, then test again."

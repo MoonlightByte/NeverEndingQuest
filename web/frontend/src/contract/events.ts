@@ -42,6 +42,7 @@ export interface ResponseMeta { request_id?: string; revision?: number; server_i
 export interface UiProtocolCapabilities {
   protocol_version?: number;
   request_metadata?: boolean;
+  roll_generations_and_receipts?: boolean;
   input_permission?: boolean;
 }
 
@@ -76,7 +77,7 @@ export type MapArtMode = 'builtin' | 'terrain' | 'illustrated'
 
 export interface ClientEvents {
   set_build_art: { build_id: string; mode: MapArtMode };
-  submit_check_roll: { id: string; faces: number[] | null };
+  submit_check_roll: { id: string; faces: number[] | null; submission?: string };
   // #1750: dice is the tray's typed faces, sent only beside its unchanged sentence.
   user_input: { input: string; setup_prompt?: string; submission?: string; dice?: { sides: number; face: number }[] };
   action: {
@@ -222,6 +223,7 @@ export interface PlayAllowancePayload {
   resume_at?: string | null
   unavailable?: boolean
   refused_input?: string
+  refused_submission?: string
   refused_start?: boolean
   /** A fight is live (D-TURN-1): the allowance locks neither the composer nor Start while it is true. */
   fight_live?: boolean
@@ -235,10 +237,12 @@ export interface InputPermission {
 }
 
 export interface ServerEvents {
-  roll_prompt: { prompt: RulesRollPrompt | null };
+  roll_prompt: { prompt: RulesRollPrompt | null; roll_revision?: number; server_instance_id?: string; refused_submission?: string };
+  input_queued: { submission: string };
   connected: {
     data: string;
     capabilities?: UiProtocolCapabilities;
+    queued_submissions?: string[];
     server_instance_id?: string;
   };
   version_status: { update_available: boolean; local_version: string; remote_version: string; message: string };
@@ -254,6 +258,7 @@ export interface ServerEvents {
   startup_recovery_response: { status: string; error?: string; retryAfterSeconds?: number; expectedStartupAttemptId?: string; playerMessage?: string };
   ui_state_snapshot: {
     roll_prompt?: RulesRollPrompt | null;
+    roll_revision?: number;
     request_id?: string;
     revision: number;
     server_instance_id: string;

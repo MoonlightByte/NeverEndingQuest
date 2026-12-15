@@ -27,7 +27,7 @@ describe('HydrationCoordinator', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     wire.mockReset()
-    coordinator = new HydrationCoordinator(wire, { retryMs: 100, maxAttempts: 2 })
+    coordinator = new HydrationCoordinator(wire, { retryMs: 100 })
     coordinator.beginConnection()
   })
 
@@ -44,7 +44,7 @@ describe('HydrationCoordinator', () => {
     coordinator.advertise({ protocol_version: 1, request_metadata: true }, 'server-a')
     const requestId = coordinator.request('request_party_data', undefined)
 
-    expect(requestId).toMatch(/^e1-\d+$/)
+    expect(requestId).toMatch(/^e1-request_party_data-\d+$/)
     expect(wire).toHaveBeenLastCalledWith(
       'request_party_data',
       { request_id: requestId },
@@ -71,7 +71,7 @@ describe('HydrationCoordinator', () => {
     expect(wire).toHaveBeenLastCalledWith('request_location_data', undefined, 0)
   })
 
-  it('coalesces concurrent callers and retries a lost request once', () => {
+  it('coalesces concurrent callers and keeps retrying the same read until its answer arrives', () => {
     coordinator.advertise({ request_metadata: true }, 'server-a')
     const first = coordinator.request('request_location_data', undefined)
     const second = coordinator.request('request_location_data', undefined)
@@ -82,7 +82,19 @@ describe('HydrationCoordinator', () => {
     expect(wire).toHaveBeenCalledTimes(2)
     expect(wire.mock.calls[1]).toEqual(wire.mock.calls[0])
 
-    vi.advanceTimersByTime(100)
+    vi.advanceTimersByTime(30_000)
+    expect(coordinator.hasPending('request_location_data', undefined)).toBe(true)
+    expect(wire.mock.calls.length).toBeGreaterThan(2)
+    expect(wire.mock.calls.every(([, p]) => p.request_id === first)).toBe(true)
+    expect(coordinator.accept('request_location_data', {
+      request_id: first, server_instance_id: 'server-a', revision: 1,
+    })).toBe(true)
+    // The second caller asked for one trailing refresh.
+    const trailing = wire.mock.calls.at(-1)?.[1].request_id
+    expect(trailing).not.toBe(first)
+    expect(coordinator.accept('request_location_data', {
+      request_id: trailing, server_instance_id: 'server-a', revision: 2,
+    })).toBe(true)
     expect(coordinator.hasPending('request_location_data', undefined)).toBe(false)
   })
 
@@ -102,7 +114,7 @@ describe('HydrationCoordinator', () => {
 
     expect(wire).toHaveBeenCalledTimes(2)
     const trailingPayload = wire.mock.calls[1]?.[1] as { request_id?: string }
-    expect(trailingPayload.request_id).toMatch(/^e1-\d+$/)
+    expect(trailingPayload.request_id).toMatch(/^e1-request_location_data-\d+$/)
     expect(trailingPayload.request_id).not.toBe(firstRequestId)
     expect(coordinator.hasPending('request_location_data', undefined)).toBe(true)
 
