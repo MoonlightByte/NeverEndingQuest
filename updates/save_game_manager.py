@@ -1900,7 +1900,13 @@ class SaveGameManager:
                 parent = os.path.dirname(relative)
                 if parent:
                     self._restore_io(os.makedirs, parent, exist_ok=True)
-                if relative in replacements or relative == os.fspath(DEFAULT_LEDGER_PATH):
+                if relative == "party_tracker.json":
+                    # A retry must read the live tracker to take the combat lease.
+                    # Never truncate it before the selected bytes are durable.
+                    from utils.module_lifecycle import ModuleLifecycleStore
+                    self._restore_io(ModuleLifecycleStore._atomic_write_bytes, Path(relative), expected[1])
+                    self._restore_io(shutil.copystat, source_file, relative)
+                elif relative in replacements or relative == os.fspath(DEFAULT_LEDGER_PATH):
                     self._restore_io(Path(relative).write_bytes, expected[1])
                     if relative not in replacements:
                         self._restore_io(shutil.copystat, source_file, relative)
