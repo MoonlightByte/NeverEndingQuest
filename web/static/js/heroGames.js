@@ -27,6 +27,7 @@ window.neqHeroes = (() => {
             .map(d => d.text).join('\n')
     }
     function leave(start) {
+        clearTimeout(timer)
         // No navigation until the old tab has a readable copy, including
         // unacknowledged lines. Never populate another game's composer.
         if (state.screen === 'stale') return
