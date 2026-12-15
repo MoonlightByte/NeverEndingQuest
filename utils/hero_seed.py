@@ -26,7 +26,12 @@ def _digest(name, data):
 
 
 def _entries():
-    entries = json.loads(_MANIFEST.read_text(encoding="ascii"))
+    # Pin the complete release inventory, including both shipped adventures.
+    # Update the pin after independently checking a regenerated clean release.
+    raw = _MANIFEST.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(raw).hexdigest() != "297ee6289645a0f94e04792099ec6997409dac27f1c587fab259889d27cd7680":
+        raise ValueError("incomplete release manifest")
+    entries = json.loads(raw)
     for name in entries:
         if (name.split("/")[0] not in _TREES or ".." in name.split("/")
                 or "\\" in name or ":" in name):
@@ -83,10 +88,15 @@ def prepare_slot(root, *, create, source=None):
 def verified_module_files():
     """Reset may refresh installed masters, never played files or extra media."""
     source = Path(install_root()).resolve(strict=True)
-    for name, digest in _entries().items():
-        if name.startswith("modules/"):
-            _, module, relative = name.split("/", 2)
-            yield module, relative, _verified(source, name, digest)
+    name = _MANIFEST.name
+    try:
+        for name, digest in _entries().items():
+            if name.startswith("modules/"):
+                _, module, relative = name.split("/", 2)
+                yield module, relative, _verified(source, name, digest)
+    except (OSError, ValueError) as exc:
+        # Same player notice as copy_file_verified on the original Reset.
+        raise OSError("A module reset file could not be saved: %s" % Path(name).name) from exc
 
 
 if __name__ == "__main__":

@@ -220,7 +220,29 @@ app.config.update(PLAYER_UI='react', TOOLKIT_ONLY=False)
 import engineio.payload
 engineio.payload.Payload.max_decode_packets = SOCKET_MAX_DECODE_PACKETS = 96
 
-socketio = SocketIO(app, cors_allowed_origins=None)
+from web.hero_selection import Gate
+_hero_gate = Gate()
+
+
+class GameSocketIO(SocketIO):
+    """Keep internal redispatch separate from admission of a client packet."""
+
+    def on(self, message, namespace=None):
+        register = super().on(message, namespace)
+        if message in {
+            'connect', 'disconnect', 'list_heroes', 'create_hero', 'select_hero',
+            'request_ui_snapshot', 'request_player_data', 'request_location_data',
+            'request_map_data', 'request_npc_saves', 'request_npc_skills',
+            'request_npc_spells', 'request_npc_inventory', 'request_party_data',
+            'request_initiative_data', 'request_plot_data', 'request_storage_data',
+            'request_module_list', 'get_model_provider', 'get_companion_voices',
+            'get_local_endpoint', 'get_openai_key', 'get_gemini_key', 'get_claude_key',
+        }:
+            return register
+        return _hero_gate.write(register, message)
+
+
+socketio = GameSocketIO(app, cors_allowed_origins=None)
 _served_port = None   # the bound port when this process binds its own socket (#1681/#1682)
 from web.shared_state import launcher_shutdown_requested as _shutdown_requested
 # #2072: the play allowance (gateway worlds only): its page event, sent to every
@@ -294,8 +316,7 @@ game_output_queue = queue.Queue()
 debug_output_queue = queue.Queue()
 # #2067 (owner words D-UX-3): no party tracker yet is a first launch, not an error.
 PLAYER_DATA_NO_HERO_NOTICE = 'No hero yet. Start a game to make one.'
-from web.hero_selection import Gate
-_hero_gate = Gate()
+_hero_gate.protect_http(app)
 user_input_queue = queue.Queue()
 # module_progress_queue imported from shared_state
 game_thread = None
@@ -1869,7 +1890,6 @@ from werkzeug.exceptions import HTTPException
 
 @app.route('/upload-portrait', methods=['POST'])
 @bounded_portrait_upload
-@_hero_gate.participant
 def upload_portrait():
     """Handle character portrait upload, cropping, and saving."""
     try:
@@ -3656,7 +3676,6 @@ def _play_allowance_refuses(refused_input=None, submission=None):
 
 
 @socketio.on('submit_check_roll')
-@_hero_gate.participant
 def handle_check_roll(data):
     activity.touch()
     if _web_gameplay_paused() or not _game_thread_running():
@@ -3693,7 +3712,6 @@ def handle_check_roll(data):
 
 
 @socketio.on('user_input')
-@_hero_gate.participant
 def handle_user_input(data):
     """Handle input from the user"""
     activity.touch()
@@ -3808,7 +3826,6 @@ def _save_failure(detail):
 
 
 @socketio.on('action')
-@_hero_gate.participant
 def handle_action(data, _operation_id=None):
     """Handle direct action requests from the UI (save, load, reset)."""
     activity.touch()
@@ -4465,7 +4482,6 @@ def handle_select_hero(data=None):
 
 
 @socketio.on('start_game')
-@_hero_gate.participant
 def handle_start_game():
     """Start the game in a separate thread"""
     global game_thread, startup_handoff_active, startup_ready_emitted, startup_phase, _game_input_permission
@@ -5430,7 +5446,6 @@ def _quit_stop(notify):
 
 
 @socketio.on('user_exit')
-@_hero_gate.participant
 def handle_user_exit():
     """Handle intentional user exit - log and clean up"""
     try:
@@ -5866,7 +5881,6 @@ def handle_test_local_endpoint(data):
         emit('local_endpoint_test_result', {'ok': False, 'detail': ENDPOINT_FAILURE})
 
 @socketio.on('generate_image')
-@_hero_gate.participant
 def handle_generate_image(data):
     """A scene image (web/scene_images.py, ported from the hosted version): the
     director model draws the narration with the typed cast and one character
@@ -7916,7 +7930,6 @@ def handle_build_art(data):
 
 
 @socketio.on('start_build')
-@_hero_gate.participant
 def handle_start_build(data):
     """Starts the module build process in a background thread."""
     from utils.provider_gateway import hosted_settings_refusal
@@ -8472,7 +8485,6 @@ def handle_generate_unified_assets(data):
     return {'status': 'started'}
 
 @socketio.on('trigger_update')
-@_hero_gate.participant
 def handle_trigger_update():
     """Handle auto-update request from client"""
     from utils.provider_gateway import hosted_settings_refusal
@@ -8640,7 +8652,10 @@ _server_serving = threading.Event()
 
 @app.route('/health')
 def health():
-    return jsonify(_health_state())
+    state = _health_state()
+    if _hero_launch and _hero_launch.expected:
+        state['hero'] = _hero_launch.identity() if _hero_launch.operation else _hero_launch.expected
+    return jsonify(state)
 
 
 @app.route('/shutdown', methods=['POST'])
@@ -8686,6 +8701,37 @@ def shutdown():
     return jsonify({'status': 'stopping'}), 202
 
 
+def _await_hero_listener(server):
+    """Observe the first running server loop before releasing any WSGI request."""
+    admitted = threading.Event()
+    application = server.app
+    original = server.service_actions
+
+    def waiting(environ, start_response):
+        if not admitted.wait(5):
+            return Response(status=503)(environ, start_response)
+        return application(environ, start_response)
+
+    def observe():
+        original()
+        _server_serving.set()
+        try:
+            # Run the health handler inside the listener process. No external
+            # probe, credentials or request can authorize the switch.
+            with app.app_context():
+                response = health().get_json()
+            _hero_gate.slots = _hero_launch.ready(response)
+        except BaseException:
+            _server_serving.clear()
+            raise
+        server.service_actions = original
+        server.app = application
+        admitted.set()
+
+    server.app = waiting
+    server.service_actions = observe
+
+
 def serve(selected_ui, toolkit=False, no_browser=False, bound_socket=None):
     """Run the server in this process (run_web --serve, or this file as a
     script). With bound_socket (--port / --port-or-free: bind first, then
@@ -8713,10 +8759,15 @@ def serve(selected_ui, toolkit=False, no_browser=False, bound_socket=None):
         _served_port = bound_socket.getsockname()[1]
         server = make_server(WEB_HOST, _served_port, app, threaded=True, fd=bound_socket.fileno())
         print(f"Serving at http://127.0.0.1:{_served_port}{_web_start_path()}")
-        if _hero_launch:
-            _hero_gate.slots = _hero_launch.ready()
-        _server_serving.set()
+        if _hero_launch and _hero_launch.operation:
+            _await_hero_listener(server)
+        else:
+            if _hero_launch:
+                _hero_gate.slots = _hero_launch.ready()
+            _server_serving.set()
         server.serve_forever()
+        if _hero_launch and _hero_launch.operation:
+            raise RuntimeError("listener stopped before readiness")
         return
     try:
         import config

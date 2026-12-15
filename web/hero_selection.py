@@ -37,6 +37,8 @@ class Gate:
         def handle(*args, **kwargs):
             with self.lock:
                 if self.switching:
+                    if function.__name__ == 'shutdown':
+                        return {'status': 'busy'}, 409
                     if function.__name__ == 'handle_connect':
                         return False
                     if function.__name__ == 'handle_user_input':
@@ -49,6 +51,70 @@ class Gate:
                 with self.lock:
                     self.users -= 1
         return handle
+
+    def _matches(self, data):
+        if not self.slots:
+            return True  # unmanaged or hosted
+        try:
+            state = self.slots.existing()
+            if state is None:
+                return (Path.cwd() == self.slots.original
+                        and 'active' not in data and 'generation' not in data)
+            return (not state['pending'] and type(data.get('generation')) is int
+                    and data['generation'] == state['generation']
+                    and data.get('active') == state['active']
+                    and self.slots.root(state, state['active']) == Path.cwd())
+        except (OSError, ValueError, RecursionError, SlotConflict):
+            return False
+
+    def write(self, bind, event):
+        """Bind at packet dispatch only. Internal retries inherit the outer claim."""
+        empty = event in ('start_game', 'user_exit', 'cancel_build', 'trigger_update')
+
+        def register(function):
+            @self.participant
+            @wraps(function)
+            def dispatch(*args):
+                data = args[0] if args and isinstance(args[0], dict) else {}
+                if not self._matches(data):
+                    return 'return_draft' if event == 'user_input' else {'status': 'stale'}
+                if self.slots and 'active' in data:
+                    if len(args) != 1:
+                        return {'status': 'invalid'}
+                    payload = dict(data)
+                    del payload['active'], payload['generation']
+                    return function() if empty else function(payload)
+                return function(*args)
+            bind(dispatch)
+            return function
+        return register
+
+    def protect_http(self, app):
+        from flask import request
+
+        @app.before_request
+        def admit():
+            if request.method in ('GET', 'HEAD', 'OPTIONS') or request.endpoint == 'shutdown':
+                return
+            with self.lock:
+                if self.switching:
+                    return {'status': 'busy'}, 409
+                self.users += 1
+                request.environ['neq.hero.write'] = True
+            proof = {}
+            if 'X-NEQ-Hero' in request.headers or 'X-NEQ-Generation' in request.headers:
+                generation = request.headers.get('X-NEQ-Generation', '')
+                if not (generation.isascii() and generation.isdecimal() and len(generation) <= 20):
+                    return {'status': 'stale'}, 409
+                proof = dict(active=request.headers.get('X-NEQ-Hero'), generation=int(generation))
+            if not self._matches(proof):
+                return {'status': 'stale'}, 409
+
+        @app.teardown_request
+        def release(error):
+            if request.environ.pop('neq.hero.write', False):
+                with self.lock:
+                    self.users -= 1
 
     def _snapshot(self):
         state = self.slots.register()

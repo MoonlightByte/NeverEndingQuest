@@ -4,6 +4,7 @@
 
 """One managed server selects its working root before importing the game."""
 from contextlib import ExitStack
+import os
 from pathlib import Path
 
 from utils.data_root import enter_data_root
@@ -18,6 +19,7 @@ class HeroLaunch:
         self.slots = HeroSlots(original)
         self.path = self.slots.original
         self.operation = None
+        self.expected = None
         # Only one server may decide the fate of a pending switch. The
         # process holds this lease until exit, including while serving.
         self.lease = ExitStack()
@@ -32,19 +34,19 @@ class HeroLaunch:
             raise
 
     def _select(self, switching):
-        try:
-            self.slots.directory.lstat()
-        except FileNotFoundError:
+        state = self.slots.existing()
+        if state is None:
             if switching:
                 raise SlotConflict
             return
-        state = self.slots.read()
         pending = state["pending"]
         if switching:
             if not pending:
                 raise SlotConflict
             self.operation = pending["id"]
             game = pending["target"]
+            self.expected = dict(active=game, generation=state["generation"] + 1,
+                                 operation_id=self.operation)
         else:
             # Cold boot or one recovery launch after a child failed before ready.
             if pending:
@@ -60,9 +62,17 @@ class HeroLaunch:
 
             # A missing tracker is a first launch only in the original game.
             # A stopped Reset owns its marker and must finish before validation.
-            if not reset_unfinished(self.path):
-                game_summary(self.path, game)
-            prepare_slot(self.path, create=False)
+            # Summary imports a logger which opens files relative to cwd.
+            # Keep the target off the import path until it has passed validation.
+            previous = Path.cwd()
+            os.chdir(self.path)
+            try:
+                if not reset_unfinished(self.path):
+                    game_summary(self.path, game)
+                prepare_slot(self.path, create=False)
+            except BaseException:
+                os.chdir(previous)
+                raise
             enter_data_root(self.path)
             from core.headless.bootstrap import ensure_runtime_dirs
             ensure_runtime_dirs()
@@ -70,12 +80,24 @@ class HeroLaunch:
             if reset_unfinished():
                 raise SlotConflict
 
-    def ready(self):
+    def identity(self):
+        """Report the running folder independently of the requested selection."""
+        state = self.slots.read()
+        pending = state["pending"]
+        target = pending["target"] if pending else state["active"]
+        if Path.cwd() != self.slots.root(state, target):
+            raise SlotConflict
+        return dict(active=target, generation=state["generation"] + int(bool(pending)),
+                    operation_id=(pending or state["last"])["id"])
+
+    def ready(self, response=None):
         if Path.cwd() != self.path:
             raise SlotConflict
         if self.operation:
+            if not response or response.get("ready") is not True or response.get("hero") != self.expected:
+                raise SlotConflict
             from web.hero_selection import game_summary
-            game_summary(self.path, self.slots.read()["pending"]["target"])
+            game_summary(self.path, self.expected["active"])
             result = self.slots.finish(self.operation, ready_root=self.path)
             if not result['applied']:
                 raise SlotConflict

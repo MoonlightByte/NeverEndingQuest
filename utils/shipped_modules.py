@@ -133,14 +133,13 @@ def _slot_updates(root):
     from pathlib import Path
     from utils.hero_seed import verified_module_files
 
-    try:
-        for name, path, payload in verified_module_files():
-            target = Path(root) / "modules" / name / path
+    for name, path, payload in verified_module_files():
+        target = Path(root) / "modules" / name / path
+        try:
             if not target.is_file() or target.read_bytes() != payload:
                 yield name, path, payload
-    except (OSError, ValueError) as exc:
-        # The public Reset notice includes str(exc). Keep the path private.
-        raise OSError("The game is busy or has changed. Try again.") from exc
+        except OSError as exc:
+            raise OSError("A module reset file could not be saved: %s" % target.name) from exc
 
 
 def refresh_shipped_files(root="."):

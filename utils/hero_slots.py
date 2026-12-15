@@ -12,6 +12,7 @@ the active game. A launcher recovering an interrupted switch aborts it.
 
 import json
 import os
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -52,6 +53,13 @@ def _validate(state):
     _require(generation >= len(ids) - 1)
     previous = state["previous"]
     _require(previous is None if generation == 0 else previous in ids and previous != state["active"])
+    failed = state.get("failed", {})
+    _require(isinstance(failed, dict))
+    for key, op in failed.items():
+        _require(_identifier(key) and isinstance(op, dict) and op.get("id") == key)
+        _require(op.get("applied") is False and op.get("source") == state["active"])
+        _require(op.get("generation") == generation and _identifier(op.get("target")))
+        _require(op.get("kind") in ("create", "select"))
     for key in ("pending", "last"):
         op = state[key]
         if op is None:
@@ -100,26 +108,48 @@ class HeroSlots:
         _validate(state)
         ModuleLifecycleStore._atomic_write_json(self.path, state)
 
-    def register(self):
-        """Explicit opt-in only. Never reconstruct an existing store."""
+    def _existing(self):
+        try:
+            return self._read()
+        except FileNotFoundError:
+            # Interrupted first use in older builds could leave just a
+            # registry temp. A game directory or any other evidence is fatal.
+            if not self.directory.exists():
+                return None
+            for item in self.directory.iterdir():
+                if not (item.is_file() and not item.is_symlink()
+                        and item.name.startswith(".registry.json.") and item.name.endswith(".tmp")
+                        and _identifier(item.name[len(".registry.json."):-4])):
+                    raise
+            return None
+
+    def existing(self):
+        try:
+            self.directory.lstat()
+        except FileNotFoundError:
+            return None
         with self._locked():
-            try:
-                self.directory.mkdir(mode=0o700)
-            except FileExistsError:
-                return self._read()
+            return self._existing()
+
+    def register(self):
+        """Publish the first complete directory in one rename under the external lock."""
+        with self._locked():
+            existing = self._existing()
+            if existing is not None:
+                return existing
             game = uuid4().hex
             state = dict(version=1, slots=[game], active=game, previous=None,
                          generation=0, pending=None, last=None)
-            try:
+            if self.directory.exists():
+                # Known empty/unfinished old layout. Preserve orphan temps.
                 self._write(state)
-                ModuleLifecycleStore._sync_directory(self.original)
-            except BaseException:
-                # Only remove our own empty directory on pre-publication failure.
-                try:
-                    self.directory.rmdir()
-                except OSError:
-                    pass
-                raise
+            else:
+                with tempfile.TemporaryDirectory(dir=self.original, prefix=".hero-games.init-") as work:
+                    stage = Path(work) / "store"
+                    stage.mkdir(mode=0o700)
+                    ModuleLifecycleStore._atomic_write_json(stage / self.path.name, state)
+                    stage.rename(self.directory)
+            ModuleLifecycleStore._sync_directory(self.original)
             return state
 
     def read(self):
@@ -145,7 +175,7 @@ class HeroSlots:
         kind = "create" if select is None else "select"
         with self._locked():
             state = self._read()
-            for op in (state["pending"], state["last"]):
+            for op in (state["pending"], state["last"], state.get("failed", {}).get(operation)):
                 if op and op["id"] == operation:
                     if (op["source"] == source and op["generation"] == generation
                             and op["kind"] == kind and (select is None or select == op["target"])):
@@ -158,8 +188,26 @@ class HeroSlots:
             op = dict(id=operation, source=source, generation=generation,
                       kind=kind, target=uuid4().hex if select is None else select)
             state["pending"] = op
-            self._write(state)
+            try:
+                self._write(state)
+            except OSError:
+                # A parent sync may fail after replace. No caller received
+                # this reservation, so release precisely that landed attempt.
+                if self._read() == state:
+                    self._abort(state, op)
+                raise
             return op
+
+    def _abort(self, state, op):
+        # Failed requests can be replayed until the next generation.
+        failed = state.setdefault("failed", {})
+        last = state["last"]
+        if last and not last["applied"]:
+            failed[last["id"]] = last
+        state["pending"] = None
+        state["last"] = dict(op, applied=False)
+        self._write(state)
+        return state["last"]
 
     def finish(self, operation, *, ready_root=None):
         """Only the supervisor supplies the booted root. None aborts."""
@@ -170,16 +218,23 @@ class HeroSlots:
                 if state["last"] and state["last"]["id"] == operation:
                     return state["last"]
                 raise SlotConflict
-            if ready_root is not None:
-                target = self.root(state, op["target"])
-                if Path(ready_root).resolve(strict=True) != target or not target.is_dir():
-                    raise SlotConflict
-                if op["kind"] == "create":
-                    state["slots"].append(op["target"])
-                state["previous"] = state["active"]
-                state["active"] = op["target"]
-                state["generation"] += 1
+            if ready_root is None:
+                return self._abort(state, op)
+            target = self.root(state, op["target"])
+            if Path(ready_root).resolve(strict=True) != target or not target.is_dir():
+                raise SlotConflict
+            if op["kind"] == "create":
+                state["slots"].append(op["target"])
+            state["previous"] = state["active"]
+            state["active"] = op["target"]
+            state["generation"] += 1
             state["pending"] = None
-            state["last"] = dict(op, applied=ready_root is not None)
-            self._write(state)
+            state.pop("failed", None)
+            state["last"] = dict(op, applied=True)
+            try:
+                self._write(state)
+            except OSError:
+                # A complete landed publication must not be repeated on retry.
+                if self._read() != state:
+                    raise
             return state["last"]
