@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.27] - 2026-12-15
+
+- On a slow connection the character sheet, inventory, map, party and location now load instead of staying on "Loading...", a waiting dice roll comes back after a reload, and a line the game received is no longer reported as not sent (#2503).
+
 ## [1.2.26] - 2026-12-14
 
 - After you answer a roll, the game no longer treats your answer as a new attempt, which could loop and lose your turn (#2487).
