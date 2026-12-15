@@ -20,6 +20,11 @@ from utils.module_lifecycle import ModuleLifecycleStore
 from utils.path_transaction_lock import path_transaction_lock
 
 
+def local_selection_allowed():
+    from utils.provider_gateway import gateway
+    return not gateway() and os.environ.get("VITE_EDITION", "local") == "local"
+
+
 class SlotConflict(Exception):
     """Busy, stale or contradictory selection."""
 

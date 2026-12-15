@@ -54,9 +54,17 @@ def prepare_slot(root, *, create, source=None):
         raise OSError("invalid game directory")
     if create and os.path.lexists(root):
         raise FileExistsError(root)
+    from core.headless.bootstrap import _game_written
+    if not create and (root / ".hero-id").read_text(encoding="ascii") != root.name:
+        raise ValueError("wrong hero directory")
     with tempfile.TemporaryDirectory(dir=root.parent) as work:
         release = Path(work) / "release"
         for name, digest in _entries().items():
+            # These originals can legitimately change during play. Never
+            # refresh the game's own copy from its parent's mutable version.
+            if not create and (root / name).is_file():
+                if _game_written(name) or name.startswith(("graphic_packs/", "modules/")):
+                    continue
             target = release / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(_verified(source, name, digest))
@@ -65,7 +73,11 @@ def prepare_slot(root, *, create, source=None):
         if create:
             if os.path.lexists(root):
                 raise FileExistsError(root)
+            from utils.module_lifecycle import ModuleLifecycleStore
+            ModuleLifecycleStore._atomic_write_bytes(destination / ".hero-id", root.name.encode("ascii"))
+            ModuleLifecycleStore._atomic_write_json(destination / "party_tracker.json", {})
             destination.rename(root)
+            ModuleLifecycleStore._sync_directory(root.parent)
 
 
 def verified_module_files():

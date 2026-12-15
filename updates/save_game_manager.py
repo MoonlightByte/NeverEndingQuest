@@ -512,7 +512,7 @@ class SaveGameManager:
                 relative = os.path.relpath(os.path.join(root, filename), save_path)
                 normalized = relative.replace("\\", "/")
                 if (
-                    normalized.split("/", 1)[0] == ".hero-games"
+                    normalized.split("/", 1)[0] in (".hero-games", ".hero-id", ".hero-games.transaction.lock")
                     or filename == "save_metadata.json"
                     or Path(relative) == SIDECAR_PATH
                     or filename.endswith(".lock")

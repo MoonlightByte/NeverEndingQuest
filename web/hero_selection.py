@@ -8,8 +8,7 @@ import threading
 from functools import wraps
 from pathlib import Path
 
-from utils.hero_slots import SlotConflict
-from utils.provider_gateway import gateway
+from utils.hero_slots import SlotConflict, local_selection_allowed
 
 
 class Park:
@@ -58,18 +57,23 @@ class Gate:
         return state
 
     def games(self):
-        if gateway() or not self.slots:
+        if not local_selection_allowed() or not self.slots:
             return {'status': 'unavailable'}
         try:
             state = self._snapshot()
-            rows = [_summary(self.slots.root(state, key), key) for key in state['slots']]
+            rows = []
+            for key in state['slots']:
+                try:
+                    rows.append(game_summary(self.slots.root(state, key), key))
+                except (OSError, ValueError, TypeError, RecursionError, SlotConflict):
+                    rows.append(dict(id=key, unavailable=True))
             return dict(status='ok', active=state['active'], generation=state['generation'],
                         heroes=rows, last=state['last'], switching=self.switching)
         except (OSError, ValueError, TypeError, RecursionError, SlotConflict):
             return {'status': 'unavailable'}
 
     def change(self, data, *, create, quiet, reader, restart):
-        if gateway() or not self.slots:
+        if not local_selection_allowed() or not self.slots:
             return {'status': 'unavailable'}
         fields = {'operation_id', 'active', 'generation'}
         if not create:
@@ -97,6 +101,7 @@ class Gate:
                 inbox.put(park)
                 if not park.parked.wait(1) or not quiet():
                     raise SlotConflict
+            game_summary(Path.cwd(), state['active'])
             op = self.slots.begin(data['operation_id'], data['active'], data['generation'],
                                   select=data.get('target'))
             if 'applied' in op:
@@ -105,11 +110,11 @@ class Gate:
             target = self.slots.root(self.slots.read(), op['target'])
             if create:
                 from utils.hero_seed import prepare_slot
-                if any(_summary(self.slots.root(state, key), key)['draft'] for key in state['slots']):
+                if any(game_summary(self.slots.root(state, key), key)['draft'] for key in state['slots']):
                     raise SlotConflict
                 prepare_slot(target, create=True)
             else:
-                _summary(target, op['target'])
+                game_summary(target, op['target'])
             if not quiet():
                 raise SlotConflict
             restart(op)
@@ -130,7 +135,7 @@ class Gate:
                         self.switching = False
 
 
-def _summary(root, key):
+def game_summary(root, key):
     from utils.module_path_manager import character_sheet_path
 
     if not root.is_dir():
@@ -139,7 +144,8 @@ def _summary(root, key):
     try:
         party = json.loads(tracker.read_text(encoding='utf-8'))
     except FileNotFoundError:
-        if (root / 'live_state.json').exists() or (root / 'modules/campaign.json').exists():
+        from utils.data_root import hero_game
+        if hero_game(root) or (root / 'live_state.json').exists() or (root / 'modules/campaign.json').exists():
             raise
         party = {}
     if not isinstance(party, dict) or party.get('resetInProgress'):

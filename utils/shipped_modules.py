@@ -133,10 +133,14 @@ def _slot_updates(root):
     from pathlib import Path
     from utils.hero_seed import verified_module_files
 
-    for name, path, payload in verified_module_files():
-        target = Path(root) / "modules" / name / path
-        if not target.is_file() or target.read_bytes() != payload:
-            yield name, path, payload
+    try:
+        for name, path, payload in verified_module_files():
+            target = Path(root) / "modules" / name / path
+            if not target.is_file() or target.read_bytes() != payload:
+                yield name, path, payload
+    except (OSError, ValueError) as exc:
+        # The public Reset notice includes str(exc). Keep the path private.
+        raise OSError("The game is busy or has changed. Try again.") from exc
 
 
 def refresh_shipped_files(root="."):
@@ -162,10 +166,10 @@ def refresh_shipped_files(root="."):
     occupants._AUTHORED_CACHE.clear()
 
 
-def reset_unfinished():
+def reset_unfinished(root="."):
     """True when a Reset that replaces shipped files has not reached its last act."""
     try:
-        with open("party_tracker.json", encoding="utf-8") as handle:
+        with open(os.path.join(root, "party_tracker.json"), encoding="utf-8") as handle:
             return json.load(handle) == RESET_UNFINISHED
     except (OSError, ValueError):
         return False

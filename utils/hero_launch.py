@@ -7,14 +7,13 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from utils.data_root import enter_data_root
-from utils.hero_slots import HeroSlots, SlotConflict
+from utils.hero_slots import HeroSlots, SlotConflict, local_selection_allowed
 from utils.path_transaction_lock import path_transaction_lock
-from utils.provider_gateway import gateway
 
 
 class HeroLaunch:
     def __init__(self, original, switching):
-        if gateway():
+        if not local_selection_allowed():
             raise SlotConflict
         self.slots = HeroSlots(original)
         self.path = self.slots.original
@@ -56,13 +55,27 @@ class HeroLaunch:
             raise FileNotFoundError(self.path)
         if self.path != self.slots.original:
             from utils.hero_seed import prepare_slot
+            from utils.shipped_modules import launch_reset, reset_unfinished
+            from web.hero_selection import game_summary
+
+            # A missing tracker is a first launch only in the original game.
+            # A stopped Reset owns its marker and must finish before validation.
+            if not reset_unfinished(self.path):
+                game_summary(self.path, game)
             prepare_slot(self.path, create=False)
             enter_data_root(self.path)
+            from core.headless.bootstrap import ensure_runtime_dirs
+            ensure_runtime_dirs()
+            launch_reset()
+            if reset_unfinished():
+                raise SlotConflict
 
     def ready(self):
         if Path.cwd() != self.path:
             raise SlotConflict
         if self.operation:
+            from web.hero_selection import game_summary
+            game_summary(self.path, self.slots.read()["pending"]["target"])
             result = self.slots.finish(self.operation, ready_root=self.path)
             if not result['applied']:
                 raise SlotConflict

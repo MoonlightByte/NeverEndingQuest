@@ -481,8 +481,8 @@ def main(ui="react", toolkit=False, args=None, bound_socket=None):
         web_server.serve(selected_ui, toolkit, no_browser=args.no_browser, bound_socket=bound_socket)
         return 0
 
-    from utils.provider_gateway import gateway
-    managed = not toolkit and not gateway()
+    from utils.hero_slots import local_selection_allowed
+    managed = not toolkit and local_selection_allowed()
     switching = False
     # Run the web interface with restart capability
     while True:
@@ -569,8 +569,8 @@ if __name__ == "__main__":
     # --serve: bind first, so NEQ_PORT=<n> is the first line a launcher reads.
     bound_socket = bind_for_args(args, root=data_root) if args.serve else None
     if args.serve and desktop_mode() and not args.toolkit and data_root is not None:
-        from utils.provider_gateway import gateway
-        if not gateway():
+        from utils.hero_slots import local_selection_allowed
+        if local_selection_allowed():
             from utils.hero_launch import HeroLaunch
             Path(data_root).mkdir(parents=True, exist_ok=True)
             args.hero_launch = HeroLaunch(data_root, os.environ.pop("NEQ_SWITCH_HERO", None) == "1")
