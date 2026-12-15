@@ -72,12 +72,13 @@ const hydration = new HydrationCoordinator((event, payload, arity) => {
 export const LINE_ACK_MS = 60_000
 const pendingLines = new Map<string, { input: string; disconnected?: ReturnType<typeof setTimeout> }>()
 
-function settleLine(submission: string, handBack?: 'lost' | 'stale'): void {
+function settleLine(submission: string, handBack?: 'lost' | 'stale' | 'allowance'): void {
   const pending = pendingLines.get(submission)
   if (!pending) return
   pendingLines.delete(submission)
   clearTimeout(pending.disconnected)
-  if (handBack) useUnsentLine.getState().report(pending.input, handBack === 'stale')
+  if (handBack === 'allowance') useAllowance.setState({ refused: pending.input })
+  else if (handBack) useUnsentLine.getState().report(pending.input, handBack === 'stale')
 }
 
 let queueReceipts = false
@@ -101,6 +102,7 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
       pending.disconnected = setTimeout(() => settleLine(submission, 'lost'), LINE_ACK_MS)
       return
     }
+    if (result === 'allowance_refused') return settleLine(submission, 'allowance')
     const refused = result === 'return_draft' || result === 'spent_roll' || (needsReceipt && result !== 'queued')
     settleLine(submission, err ? 'lost' : refused ? 'stale' : undefined)
   })
@@ -127,6 +129,13 @@ export function emitC<K extends keyof ClientEvents>(ev: K, payload: ClientEvents
   if (!socket.connected && (ev === 'set_build_art' || ev === 'submit_check_roll' || ev === 'set_companion_voices')) return
   if (ev === 'user_input') {
     sendPlayerLine(payload as ClientEvents['user_input'])
+    return
+  }
+  if (ev === 'submit_check_roll') {
+    const roll = payload as ClientEvents['submit_check_roll']
+    const submission = `${tabToken}-${++requestSequence}`
+    pendingRoll = { id: roll.id, submission }
+    socket.emit(ev, { ...roll, submission })
     return
   }
   const identified = withRequestIdentity(String(ev), payload)
@@ -196,6 +205,7 @@ socket.on('disconnect', () => {
   hydration.dispose()
   queueReceipts = false
   rollRevision = -1
+  pendingRoll = null
   useRulesRoll.getState().setPrompt(null)
   useAllowance.getState().clear()
   useSession.getState().setConnected(false)
@@ -258,13 +268,24 @@ on('startup_recovery_response', (p) => useSession.getState().setRecovery(p))
 // The roll can change independently while a snapshot is being built.
 // Only compare generations taken under the same lock as the prompt.
 let rollRevision = -1
+let pendingRoll: { id: string; submission: string } | null = null
 function applyRoll(prompt: ServerEvents['roll_prompt']['prompt'], revision?: number): void {
   if (revision === undefined ? rollRevision >= 0 : revision <= rollRevision) return
   if (revision !== undefined) rollRevision = revision
+  pendingRoll = null
   useRulesRoll.getState().setPrompt(prompt)
 }
 on('roll_prompt', (p) => {
   if (p.server_instance_id && p.server_instance_id !== hydration.activeServerInstance()) return
+  // Only an explicit refusal of this attempt may reopen an unchanged
+  // waiting token. Equal snapshots and delayed earlier refusals cannot.
+  if (p.roll_revision === rollRevision && pendingRoll && p.refused_submission === pendingRoll.submission
+      && p.prompt && p.prompt.id === pendingRoll.id && !p.prompt.submitted) {
+    const current = useRulesRoll.getState().prompt
+    pendingRoll = null
+    if (current?.id === p.prompt.id && !current.submitted) useRulesRoll.getState().setPrompt({ ...p.prompt })
+    return
+  }
   applyRoll(p.prompt, p.roll_revision)
 })
 on('ui_state_snapshot', (p) => {
@@ -312,7 +333,14 @@ on('error', (p) => useLog.getState().append({ type: 'error', content: p.message 
 on('token_update', (t) => useLog.getState().setTokens(t))
 // #2072: the hosted play allowance (a gateway world only; memory only).
 on('play_allowance', (p) => {
-  useAllowance.getState().receive(p)
+  // The event and ACK share the pending line. Only the first one offers
+  // its text to the allowance composer, which preserves a newer draft.
+  const { refused_submission, ...allowance } = p
+  if (refused_submission) {
+    settleLine(refused_submission, 'allowance')
+    delete allowance.refused_input
+  }
+  useAllowance.getState().receive(allowance)
   // #2072: the server refused this page's start (free play used or paused): nothing is starting.
   if (p.refused_start && useSession.getState().mode === 'starting') useSession.setState({ mode: 'disconnected' })
 })

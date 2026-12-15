@@ -3595,13 +3595,13 @@ def _play_refusal_text(exc, what):
     return "%s." % what
 
 
-def _play_allowance_refuses(refused_input=None):
+def _play_allowance_refuses(refused_input=None, submission=None):
     """#2072: True when a new submission must not start a turn (a good read
     says the player cannot play and no fight is live, D-TURN-1). The state goes
     to this client only; a refused line goes back to its composer."""
     if not play_allowance.refuses_turn():
         return False
-    play_allowance.publish(to=request.sid, refused_input=refused_input)
+    play_allowance.publish(to=request.sid, refused_input=refused_input, refused_submission=submission)
     return True
 
 
@@ -3611,13 +3611,20 @@ def handle_check_roll(data):
     if _web_gameplay_paused() or not _game_thread_running():
         emit('error', {'message': 'Your game is not waiting for a roll.'})
         return
+
+    def reoffer():
+        update = _roll_update()
+        if isinstance(data, dict) and data.get('submission'):
+            update['refused_submission'] = data['submission']
+        emit('roll_prompt', update)
+
     try:
         if not isinstance(data, dict) or 'faces' not in data:
             raise ValueError('Choose Roll for me or enter individual dice results.')
         faces = data['faces']
         if _play_allowance_refuses():
             # #2072: the check stays pending until play resumes.
-            emit('roll_prompt', _roll_update())
+            reoffer()
             return
 
         def enqueue(line):
@@ -3631,7 +3638,7 @@ def handle_check_roll(data):
         rules_roll_prompt.submit(data.get('id'), faces, enqueue)
     except ValueError as exc:
         emit('error', {'message': str(exc)})
-        emit('roll_prompt', _roll_update())
+        reoffer()
 
 
 @socketio.on('user_input')
@@ -3655,8 +3662,10 @@ def handle_user_input(data):
     prompt = data.get('setup_prompt') if isinstance(data, dict) else None
     # Cached pages send no question ID and cannot recover a returned draft.
     if prompt is not None:
-        if not user_input.strip() or _play_allowance_refuses(user_input):
+        if not user_input.strip():
             return
+        if _play_allowance_refuses(user_input, submission):
+            return 'allowance_refused'
         with _ui_operation_lock:
             if prompt and _last_setup_answer == (prompt, submission):
                 return 'queued' if submission in _recent_submissions() else 'return_draft'
@@ -3680,8 +3689,8 @@ def handle_user_input(data):
         from core.managers.checks_runtime import parse_faces
         faces = parse_faces(user_input, pending_roll['faces'])
         if faces is not None:
-            if _play_allowance_refuses(user_input or None):
-                return
+            if _play_allowance_refuses(user_input or None, submission):
+                return 'allowance_refused'
             if faces:
                 _post_player_line(user_input)
             try:
@@ -3697,8 +3706,8 @@ def handle_user_input(data):
     if not user_input.strip():
         return
     # #2072: before the line is posted or supersedes anything.
-    if _play_allowance_refuses(user_input):
-        return
+    if _play_allowance_refuses(user_input, submission):
+        return 'allowance_refused'
     # #214 CR-1: supersede a pending background welcome AT THE ENQUEUE
     # BOUNDARY, before the game thread can pop this text - the game thread
     # then completes the discard handback before processing the input.

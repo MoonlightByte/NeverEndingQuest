@@ -76,7 +76,7 @@ export type MapArtMode = 'builtin' | 'terrain' | 'illustrated'
 
 export interface ClientEvents {
   set_build_art: { build_id: string; mode: MapArtMode };
-  submit_check_roll: { id: string; faces: number[] | null };
+  submit_check_roll: { id: string; faces: number[] | null; submission?: string };
   // #1750: dice is the tray's typed faces, sent only beside its unchanged sentence.
   user_input: { input: string; setup_prompt?: string; submission?: string; dice?: { sides: number; face: number }[] };
   action: {
@@ -222,6 +222,7 @@ export interface PlayAllowancePayload {
   resume_at?: string | null
   unavailable?: boolean
   refused_input?: string
+  refused_submission?: string
   refused_start?: boolean
   /** A fight is live (D-TURN-1): the allowance locks neither the composer nor Start while it is true. */
   fight_live?: boolean
@@ -235,7 +236,7 @@ export interface InputPermission {
 }
 
 export interface ServerEvents {
-  roll_prompt: { prompt: RulesRollPrompt | null; roll_revision?: number; server_instance_id?: string };
+  roll_prompt: { prompt: RulesRollPrompt | null; roll_revision?: number; server_instance_id?: string; refused_submission?: string };
   input_queued: { submission: string };
   connected: {
     data: string;

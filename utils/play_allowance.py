@@ -273,13 +273,16 @@ def payload(refused_input=None, refused_start=False):
     return data
 
 
-def publish(to=None, refused_input=None, refused_start=False):
+def publish(to=None, refused_input=None, refused_start=False, *, refused_submission=None):
     """Send the stored value to every page, or to one client (to=sid). Only a
     refusal to its sender carries refused_input or refused_start."""
     if not enabled() or _publisher is None:
         return
     try:
-        _publisher(payload(refused_input if to is not None else None, refused_start and to is not None), to)
+        data = payload(refused_input if to is not None else None, refused_start and to is not None)
+        if "refused_input" in data and refused_submission:
+            data["refused_submission"] = refused_submission
+        _publisher(data, to)
     except Exception:
         pass
 
