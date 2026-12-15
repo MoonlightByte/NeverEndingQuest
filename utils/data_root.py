@@ -159,3 +159,18 @@ def enter_data_root(root):
     os.chdir(root)
     apply_data_root_path()
     return root
+
+
+def hero_game(root="."):
+    """Only extra slots use private portraits and manifest-only refresh."""
+    path = os.path.abspath(root)
+    if os.path.basename(os.path.dirname(path)) != ".hero-games":
+        return False
+    from utils.hero_slots import _identifier
+    return _identifier(os.path.basename(path))
+
+
+def portrait_directory(root, static):
+    if hero_game(root):
+        static = os.path.join(os.path.abspath(root), "web", "static")
+    return os.path.join(static, "portraits")

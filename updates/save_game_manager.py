@@ -512,7 +512,8 @@ class SaveGameManager:
                 relative = os.path.relpath(os.path.join(root, filename), save_path)
                 normalized = relative.replace("\\", "/")
                 if (
-                    filename == "save_metadata.json"
+                    normalized.split("/", 1)[0] == ".hero-games"
+                    or filename == "save_metadata.json"
                     or Path(relative) == SIDECAR_PATH
                     or filename.endswith(".lock")
                     or normalized in APPLICATION_OWNED_REFERENCE_FILES
@@ -760,6 +761,7 @@ class SaveGameManager:
             "modules/" + _BUILD_WORKSPACE_PREFIX,
             # #2052 J3c: the build record belongs to this folder, never a save.
             "module_build_job.json",
+            ".hero-games",
             "modules/.runtime_quarantine/",
             ".runtime_locks/",
             "modules/conversation_history/pending_location_transition.json",
@@ -806,6 +808,9 @@ class SaveGameManager:
         # Convert to forward slashes for consistent pattern matching
         filepath = filepath.replace("\\", "/")
         
+        if filepath.split("/", 1)[0] == ".hero-games":
+            return False
+
         # Special case: Always include portrait images
         if "/portraits/" in filepath and filepath.endswith(".png"):
             return True
@@ -1860,6 +1865,11 @@ class SaveGameManager:
                 "data/companion_memories/",  # Private campaign runtime state
             ]
             
+            from utils.data_root import hero_game
+            if hero_game():
+                # A snapshot before the first upload has no portrait files.
+                directories_to_clean.append("web/static/portraits/")
+
             # Add module-specific directories if we have a current module
             if self.current_module:
                 module_base = f"modules/{self.current_module}"

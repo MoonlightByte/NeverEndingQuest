@@ -1741,9 +1741,12 @@ def serve_portrait(filename):
     if not filename.endswith('.png'):
         return "Not found", 404
     from web.media_paths import resolve_file_within
-    portrait_path = resolve_file_within(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'portraits'), filename)
+    from utils.data_root import portrait_directory
+    portrait_path = resolve_file_within(portrait_directory('.', static_dir), filename)
     if portrait_path is not None:
-        return send_file(portrait_path, mimetype='image/png')
+        response = send_file(portrait_path, mimetype='image/png', conditional=False)
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
     return "Not found", 404
 
 @app.route('/media/<media_type>/<path:filename>')
@@ -1873,7 +1876,8 @@ def upload_portrait():
 
         if file:
             # Create the portraits directory if it doesn't exist
-            portraits_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'portraits')
+            from utils.data_root import portrait_directory
+            portraits_dir = portrait_directory('.', static_dir)
             os.makedirs(portraits_dir, exist_ok=True)
 
             # Open the image with Pillow

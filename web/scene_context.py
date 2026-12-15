@@ -142,7 +142,8 @@ def portrait_path(root, module, name, role):
     does). An enemy: media/monsters under its monster type and the page's
     singular/plural retry."""
     if role == ROLE_PLAYER:
-        directory = os.path.join(STATIC_DIR, 'portraits')
+        from utils.data_root import portrait_directory
+        directory = portrait_directory(root, STATIC_DIR)
         for filename in _unique([_loose(name) + '.png', _strict(name) + '.png', _spaces(name) + '.png']):
             path = resolve_file_within(directory, filename)
             if path:
