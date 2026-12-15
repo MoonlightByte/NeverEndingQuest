@@ -60,6 +60,7 @@ export class HydrationCoordinator {
   private sequence = 0
   private readonly revisions = new Map<string, number>()
   private epoch = 0
+  private rollGenerationsAndReceipts = false
   private metadataSupported = false
   private serverInstanceId: string | null = null
 
@@ -77,6 +78,7 @@ export class HydrationCoordinator {
   }
 
   advertise(capabilities: UiProtocolCapabilities | undefined, serverInstanceId?: string): void {
+    this.rollGenerationsAndReceipts = capabilities?.roll_generations_and_receipts === true
     this.metadataSupported = capabilities?.request_metadata === true
     this.serverInstanceId = serverInstanceId || null
   }
@@ -87,6 +89,10 @@ export class HydrationCoordinator {
 
   activeServerInstance(): string | null {
     return this.serverInstanceId
+  }
+
+  supportsRollGenerationsAndReceipts(): boolean {
+    return this.rollGenerationsAndReceipts
   }
 
   supportsRequestMetadata(): boolean {
@@ -159,6 +165,7 @@ export class HydrationCoordinator {
     for (const request of this.pending.values()) {
       if (request.timer) clearTimeout(request.timer)
     }
+    this.rollGenerationsAndReceipts = false
     this.pending.clear()
     this.revisions.clear()
   }
@@ -176,10 +183,14 @@ export class HydrationCoordinator {
 
     // A slow poll may carry the first answer long after a retry. Keep
     // one identity until acceptance or disconnect, spacing out retries.
-    const delay = request.attempts === 1 ? this.retryMs : 30_000
+    // An old snapshot can overwrite an unversioned live roll. Keep the
+    // release window on those servers: send twice, expire at four seconds.
+    const expire = request.event === 'request_ui_snapshot' && !this.rollGenerationsAndReceipts && request.attempts >= 2
+    const delay = expire || request.attempts === 1 ? this.retryMs : 30_000
     request.timer = setTimeout(() => {
       if (this.pending.get(key) !== request || request.epoch !== this.epoch) return
-      this.dispatch(key, request)
+      if (expire) this.pending.delete(key)
+      else this.dispatch(key, request)
     }, delay)
   }
 }

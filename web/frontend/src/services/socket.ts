@@ -81,8 +81,6 @@ function settleLine(submission: string, handBack?: 'lost' | 'stale' | 'allowance
   else if (handBack) useUnsentLine.getState().report(pending.input, handBack === 'stale')
 }
 
-let queueReceipts = false
-
 function sendPlayerLine(payload: ClientEvents['user_input']): void {
   // Nothing enters socket.io's send buffer while disconnected: it would be
   // replayed after the player was told the line was not sent.
@@ -91,9 +89,16 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
     return
   }
   const prompt = useSession.getState().inputPermission?.setup_prompt
+  if (!hydration.supportsRollGenerationsAndReceipts()) {
+    // Release servers acknowledge with an empty ACK and have no queue receipts.
+    const line = prompt ? { ...payload, setup_prompt: prompt, submission: `${tabToken}-${++requestSequence}` } : payload
+    socket.timeout(10_000).emit('user_input', line, (err: Error | null, result?: string) => {
+      if (err || result === 'return_draft') useUnsentLine.getState().report(payload.input, result === 'return_draft')
+    })
+    return
+  }
   const submission = `${tabToken}-${++requestSequence}`
   const line = { ...payload, ...(prompt ? { setup_prompt: prompt } : {}), submission }
-  const needsReceipt = queueReceipts
   pendingLines.set(submission, { input: payload.input })
   socket.timeout(LINE_ACK_MS).emit('user_input', line, (err: Error | null, result?: string) => {
     const pending = pendingLines.get(submission)
@@ -103,7 +108,7 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
       return
     }
     if (result === 'allowance_refused') return settleLine(submission, 'allowance')
-    const refused = result === 'return_draft' || result === 'spent_roll' || (needsReceipt && result !== 'queued')
+    const refused = result !== 'queued'
     settleLine(submission, err ? 'lost' : refused ? 'stale' : undefined)
   })
 }
@@ -131,7 +136,7 @@ export function emitC<K extends keyof ClientEvents>(ev: K, payload: ClientEvents
     sendPlayerLine(payload as ClientEvents['user_input'])
     return
   }
-  if (ev === 'submit_check_roll') {
+  if (ev === 'submit_check_roll' && hydration.supportsRollGenerationsAndReceipts()) {
     const roll = payload as ClientEvents['submit_check_roll']
     const submission = `${tabToken}-${++requestSequence}`
     pendingRoll = { id: roll.id, submission }
@@ -203,7 +208,6 @@ socket.on('connect', () => {
 socket.on('disconnect', () => {
   connectionLive = false
   hydration.dispose()
-  queueReceipts = false
   rollRevision = -1
   pendingRoll = null
   useRulesRoll.getState().setPrompt(null)
@@ -219,8 +223,7 @@ socket.on('disconnect', () => {
 let displayedServerInstance: string | undefined
 on('input_queued', (p) => settleLine(p.submission))
 on('connected', (payload) => {
-  queueReceipts = Array.isArray(payload.queued_submissions)
-  payload.queued_submissions?.forEach(id => settleLine(id))
+  if (payload.capabilities?.roll_generations_and_receipts) payload.queued_submissions?.forEach(id => settleLine(id))
   if (payload.server_instance_id && payload.server_instance_id !== displayedServerInstance) {
     useLog.setState({ messages: [], previousSessionCount: 0, images: [] })
     displayedServerInstance = payload.server_instance_id
@@ -293,9 +296,11 @@ on('ui_state_snapshot', (p) => {
   // A snapshot is one atomic revision. If its session portion is stale or
   // belongs to another server instance, its operation portion must not be
   // allowed to roll a terminal dialog back to an older running state.
-  if (!shouldAcceptSnapshot(session, p)) return
-  // Only settle the retry once the session can actually apply the snapshot.
-  if (!hydration.accept('request_ui_snapshot', p)) return
+  // Release closes its short snapshot flight even on a stale launch.
+  // A generation-aware server can retry until the session can apply it.
+  const current = shouldAcceptSnapshot(session, p)
+  if (!current && hydration.supportsRollGenerationsAndReceipts()) return
+  if (!hydration.accept('request_ui_snapshot', p) || !current) return
   applyProcessingTransition(() => session.applySnapshot(p))
   applyRoll(p.roll_prompt ?? null, p.roll_revision)
   if (p.operations) {

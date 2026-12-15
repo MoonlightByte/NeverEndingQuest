@@ -42,6 +42,7 @@ export interface ResponseMeta { request_id?: string; revision?: number; server_i
 export interface UiProtocolCapabilities {
   protocol_version?: number;
   request_metadata?: boolean;
+  roll_generations_and_receipts?: boolean;
   input_permission?: boolean;
 }
 

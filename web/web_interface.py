@@ -299,6 +299,7 @@ _server_instance_id = uuid4().hex
 _ui_protocol_capabilities = {
     "protocol_version": 1,
     "request_metadata": True,
+    "roll_generations_and_receipts": True,
     "input_permission": True,
 }
 _ui_operation_lock = threading.Lock()
