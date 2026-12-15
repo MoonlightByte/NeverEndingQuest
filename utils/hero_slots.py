@@ -223,6 +223,14 @@ class HeroSlots:
         self._write(state)
         return state["last"]
 
+    def abandon(self, operation):
+        """An unapplied reservation never owns the active folder, even on ENOSPC."""
+        try:
+            self.finish(operation)
+        except (OSError, SlotConflict):
+            return False
+        return True
+
     def finish(self, operation, *, ready_root=None):
         """Only the supervisor supplies the booted root. None aborts."""
         with self._locked():

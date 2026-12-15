@@ -4457,7 +4457,7 @@ def _restart_for_hero(op):
 
     def restart():
         socketio.sleep(0.5)  # deliver the acknowledgement before the managed restart
-        os._exit(75)
+        _hero_gate.depart(op['id'], os._exit)
 
     socketio.start_background_task(restart)
 

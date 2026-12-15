@@ -50,7 +50,7 @@ class HeroLaunch:
         else:
             # Cold boot or one recovery launch after a child failed before ready.
             if pending:
-                self.slots.finish(pending["id"])
+                self.slots.abandon(pending["id"])
             game = state["active"]
         self.path = self.slots.root(state, game)
         if not self.path.is_dir():
@@ -60,14 +60,15 @@ class HeroLaunch:
             from utils.shipped_modules import launch_reset, reset_unfinished
             from web.hero_selection import game_summary
 
-            # A missing tracker is a first launch only in the original game.
-            # A stopped Reset owns its marker and must finish before validation.
+            # Validate a candidate before publication. A committed game's
+            # live files may be between Load steps. Its own recovery and
+            # saved games must still be accessible inside the identified root.
             # Summary imports a logger which opens files relative to cwd.
             # Keep the target off the import path until it has passed validation.
             previous = Path.cwd()
             os.chdir(self.path)
             try:
-                if not reset_unfinished(self.path):
+                if switching and not reset_unfinished(self.path):
                     game_summary(self.path, game)
                 prepare_slot(self.path, create=False)
             except BaseException:
@@ -77,7 +78,7 @@ class HeroLaunch:
             from core.headless.bootstrap import ensure_runtime_dirs
             ensure_runtime_dirs()
             launch_reset()
-            if reset_unfinished():
+            if switching and reset_unfinished():
                 raise SlotConflict
 
     def identity(self):

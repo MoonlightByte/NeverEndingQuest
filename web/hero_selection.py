@@ -29,7 +29,7 @@ class Gate:
     def __init__(self):
         self.lock = threading.Lock()
         self.users = 0
-        self.switching = False
+        self._park = None
         self._slots = None
 
     @property
@@ -64,35 +64,44 @@ class Gate:
                                          content=text, reason='lost_words'), to=request.sid)
         return {'status': status}
 
+    @property
+    def switching(self):
+        return self._park is not None
+
+    def _admit(self, data):
+        # A current-game write wins over a handoff, including the delay
+        # between the provisional restart notification and process exit.
+        with self.lock:
+            if not self._matches(data):
+                return False
+            if self._park:
+                self._park.release.set()
+            self.users += 1
+            return True
+
     def participant(self, function, event=None):
         @wraps(function)
         def handle(*args, **kwargs):
             if not self.slots:
                 return function(*args, **kwargs)
-            with self.lock:
-                busy = self.switching
-                if not busy:
-                    self.users += 1
-            if busy:
-                if function.__name__ == 'shutdown':
-                    return {'status': 'busy'}, 409
-                if function.__name__ == 'handle_connect':
-                    return False
+            if event:
                 data = args[0] if args and isinstance(args[0], dict) else {}
-                return self._refuse(event, data, 'busy')
+                if not self._admit(data):
+                    return self._refuse(event, data, 'stale')
+            else:
+                with self.lock:
+                    if self.switching and function.__name__ == 'shutdown':
+                        return {'status': 'busy'}, 409
+                    self.users += 1
             try:
-                if event:
-                    data = args[0] if args and isinstance(args[0], dict) else {}
-                    if not self._matches(data):
-                        return self._refuse(event, data, 'stale')
-                    if 'active' in data:
-                        if len(args) != 1:
-                            return self._refuse(event, data, 'invalid')
-                        if event in ('start_game', 'user_exit', 'cancel_build', 'trigger_update'):
-                            return function()
-                        payload = dict(data)
-                        del payload['active'], payload['generation']
-                        return function(payload)
+                if event and 'active' in data:
+                    if len(args) != 1:
+                        return self._refuse(event, data, 'invalid')
+                    if event in ('start_game', 'user_exit', 'cancel_build', 'trigger_update'):
+                        return function()
+                    payload = dict(data)
+                    del payload['active'], payload['generation']
+                    return function(payload)
                 return function(*args, **kwargs)
             finally:
                 with self.lock:
@@ -113,19 +122,15 @@ class Gate:
         def admit():
             if not self.slots or request.method in ('GET', 'HEAD', 'OPTIONS') or request.endpoint == 'shutdown':
                 return
-            with self.lock:
-                if self.switching:
-                    return {'status': 'busy'}, 409
-                self.users += 1
-                request.environ['neq.hero.write'] = True
             proof = {}
             if 'X-NEQ-Hero' in request.headers or 'X-NEQ-Generation' in request.headers:
                 generation = request.headers.get('X-NEQ-Generation', '')
                 if not (generation.isascii() and generation.isdecimal() and len(generation) <= 20):
                     return {'status': 'stale'}, 409
                 proof = dict(active=request.headers.get('X-NEQ-Hero'), generation=int(generation))
-            if not self._matches(proof):
+            if not self._admit(proof):
                 return {'status': 'stale'}, 409
+            request.environ['neq.hero.write'] = True
 
         @app.teardown_request
         def release(error):
@@ -133,10 +138,15 @@ class Gate:
                 with self.lock:
                     self.users -= 1
 
-    def _snapshot(self):
+    def _snapshot(self, *, changing=False):
         state = self.slots.register()
         if self.slots.root(state, state['active']) != Path.cwd():
             raise SlotConflict
+        # Only the process holding the lease may settle an interrupted
+        # reservation. Never abort a live change from a concurrent list.
+        if state['pending'] and (changing or not self.switching):
+            if self.slots.abandon(state['pending']['id']):
+                state = self.slots.read()
         return state
 
     def games(self):
@@ -151,9 +161,25 @@ class Gate:
                 except (OSError, ValueError, TypeError, RecursionError, SlotConflict):
                     rows.append(dict(id=key, unavailable=True))
             return dict(status='ok', active=state['active'], generation=state['generation'],
-                        heroes=rows, last=state['last'], switching=self.switching)
+                        heroes=rows, last=state['last'], switching=self.switching or bool(state['pending']))
         except (OSError, ValueError, TypeError, RecursionError, SlotConflict):
             return {'status': 'unavailable'}
+
+    def _release(self, operation, park):
+        park.release.set()
+        try:
+            if operation:
+                self.slots.abandon(operation)
+        finally:
+            with self.lock:
+                self._park = None
+
+    def depart(self, operation, exit_process):
+        with self.lock:
+            park = self._park
+            if not self.users and not park.release.is_set():
+                return exit_process(75)
+        self._release(operation, park)
 
     def change(self, data, *, create, quiet, reader, restart):
         if not local_selection_allowed() or not self.slots:
@@ -167,15 +193,14 @@ class Gate:
         with self.lock:
             if self.users or self.switching:
                 return {'status': 'busy'}
-            self.switching = True
-        park = Park()
+            park = self._park = Park()
         reserved = None
         leaving = False
         try:
-            state = self._snapshot()
+            state = self._snapshot(changing=True)
             if state['pending']:
                 raise SlotConflict
-            if not quiet():
+            if park.release.is_set() or not quiet():
                 raise SlotConflict
             inbox = reader()
             if inbox is not None:
@@ -184,7 +209,10 @@ class Gate:
                 inbox.put(park)
                 if not park.parked.wait(1) or not quiet():
                     raise SlotConflict
-            game_summary(Path.cwd(), state['active'])
+            if park.release.is_set():
+                raise SlotConflict
+            if create:
+                game_summary(Path.cwd(), state['active'])
             op = self.slots.begin(data['operation_id'], data['active'], data['generation'],
                                   select=data.get('target'))
             if 'applied' in op:
@@ -198,7 +226,7 @@ class Gate:
                 prepare_slot(target, create=True)
             else:
                 game_summary(target, op['target'])
-            if not quiet():
+            if park.release.is_set() or not quiet():
                 raise SlotConflict
             restart(op)
             leaving = True
@@ -209,13 +237,7 @@ class Gate:
             return {'status': 'failed'}
         finally:
             if not leaving:
-                try:
-                    if reserved:
-                        self.slots.finish(reserved)
-                finally:
-                    park.release.set()
-                    with self.lock:
-                        self.switching = False
+                self._release(reserved, park)
 
 
 def game_summary(root, key):
