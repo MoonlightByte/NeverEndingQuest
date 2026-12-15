@@ -66,8 +66,8 @@ const hydration = new HydrationCoordinator((event, payload, arity) => {
   else socket.emit(event, payload ?? {})
 })
 
-// #2503: a poll can carry the echo and ACK together long after 10 s.
-// A disconnect loses the ACK, so reconcile with the replayed player log.
+// #2503: a poll can carry the receipt and ACK together long after 10 s.
+// A disconnect loses the ACK, so reconcile with post-enqueue receipts.
 // These timers only hand text back to the composer. Never resend a line.
 export const LINE_ACK_MS = 60_000
 const pendingLines = new Map<string, { input: string; disconnected?: ReturnType<typeof setTimeout> }>()
@@ -80,9 +80,7 @@ function settleLine(submission: string, handBack?: 'lost' | 'stale'): void {
   if (handBack) useUnsentLine.getState().report(pending.input, handBack === 'stale')
 }
 
-function acceptEcho(message: ServerEvents['game_output']): void {
-  if (message.type === 'user-input' && message.submission) settleLine(message.submission)
-}
+let queueReceipts = false
 
 function sendPlayerLine(payload: ClientEvents['user_input']): void {
   // Nothing enters socket.io's send buffer while disconnected: it would be
@@ -94,6 +92,7 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
   const prompt = useSession.getState().inputPermission?.setup_prompt
   const submission = `${tabToken}-${++requestSequence}`
   const line = { ...payload, ...(prompt ? { setup_prompt: prompt } : {}), submission }
+  const needsReceipt = queueReceipts
   pendingLines.set(submission, { input: payload.input })
   socket.timeout(LINE_ACK_MS).emit('user_input', line, (err: Error | null, result?: string) => {
     const pending = pendingLines.get(submission)
@@ -102,7 +101,8 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
       pending.disconnected = setTimeout(() => settleLine(submission, 'lost'), LINE_ACK_MS)
       return
     }
-    settleLine(submission, err ? 'lost' : result === 'return_draft' ? 'stale' : undefined)
+    const refused = result === 'return_draft' || result === 'spent_roll' || (needsReceipt && result !== 'queued')
+    settleLine(submission, err ? 'lost' : refused ? 'stale' : undefined)
   })
 }
 
@@ -121,6 +121,7 @@ function withRequestIdentity(event: string, payload: unknown): { payload: unknow
 /** Typed emit: event names and payloads come from the frozen contract. */
 export function emitC<K extends keyof ClientEvents>(ev: K, payload: ClientEvents[K]): string | undefined {
   if (isHydrationEvent(String(ev))) {
+    if (!socket.connected) return
     return hydration.request(ev as HydrationEvent, payload as HydrationPayload)
   }
   if (!socket.connected && (ev === 'set_build_art' || ev === 'submit_check_roll' || ev === 'set_companion_voices')) return
@@ -193,6 +194,8 @@ socket.on('connect', () => {
 socket.on('disconnect', () => {
   connectionLive = false
   hydration.dispose()
+  queueReceipts = false
+  rollRevision = -1
   useRulesRoll.getState().setPrompt(null)
   useAllowance.getState().clear()
   useSession.getState().setConnected(false)
@@ -204,7 +207,10 @@ socket.on('disconnect', () => {
 
 // ---------- session / startup ----------
 let displayedServerInstance: string | undefined
+on('input_queued', (p) => settleLine(p.submission))
 on('connected', (payload) => {
+  queueReceipts = Array.isArray(payload.queued_submissions)
+  payload.queued_submissions?.forEach(id => settleLine(id))
   if (payload.server_instance_id && payload.server_instance_id !== displayedServerInstance) {
     useLog.setState({ messages: [], previousSessionCount: 0, images: [] })
     displayedServerInstance = payload.server_instance_id
@@ -249,7 +255,18 @@ on('game_loop_ended', (p) => {
 })
 on('input_permission_changed', (p) => useSession.getState().receiveInputPermission(p))
 on('startup_recovery_response', (p) => useSession.getState().setRecovery(p))
-on('roll_prompt', (p) => useRulesRoll.getState().setPrompt(p.prompt))
+// The roll can change independently while a snapshot is being built.
+// Only compare generations taken under the same lock as the prompt.
+let rollRevision = -1
+function applyRoll(prompt: ServerEvents['roll_prompt']['prompt'], revision?: number): void {
+  if (revision === undefined ? rollRevision >= 0 : revision <= rollRevision) return
+  if (revision !== undefined) rollRevision = revision
+  useRulesRoll.getState().setPrompt(prompt)
+}
+on('roll_prompt', (p) => {
+  if (p.server_instance_id && p.server_instance_id !== hydration.activeServerInstance()) return
+  applyRoll(p.prompt, p.roll_revision)
+})
 on('ui_state_snapshot', (p) => {
   const session = useSession.getState()
   // A snapshot is one atomic revision. If its session portion is stale or
@@ -259,7 +276,7 @@ on('ui_state_snapshot', (p) => {
   // Only settle the retry once the session can actually apply the snapshot.
   if (!hydration.accept('request_ui_snapshot', p)) return
   applyProcessingTransition(() => session.applySnapshot(p))
-  useRulesRoll.getState().setPrompt(p.roll_prompt ?? null)
+  applyRoll(p.roll_prompt ?? null, p.roll_revision)
   if (p.operations) {
     if (p.operations.restore?.can_resume === false || p.operations.restore?.restart_required === false) cancelPendingRestart()
     useDialogs.getState().applyOperationSnapshot(p.operations)
@@ -275,13 +292,11 @@ on('ui_state_snapshot', (p) => {
 
 // ---------- game log ----------
 on('game_output', (m) => {
-  acceptEcho(m)
   if (m.type === 'input_suggestion') useInputSuggestion.getState().offer(m.content, m.reason)
   else if (m.type === 'system' && isTransientNotice(m.content)) useConnectionNotice.getState().show(m.content)
   else useLog.getState().append(m)
 })
 on('cached_messages', (ms) => {
-  ms.forEach(acceptEcho)
   for (const [id, line] of pendingLines) {
     if (line.disconnected !== undefined) settleLine(id, 'lost')
   }

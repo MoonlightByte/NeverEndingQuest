@@ -26,7 +26,6 @@ export interface GameMessage {
   timestamp?: string;
   /** Stable server identity used to merge cache/live/reconnect delivery. */
   message_id?: string;
-  submission?: string;
   /** #1990: on an input_suggestion only; "lost_words" for words given back after a turn the game could not carry out. */
   reason?: string;
 }
@@ -236,10 +235,12 @@ export interface InputPermission {
 }
 
 export interface ServerEvents {
-  roll_prompt: { prompt: RulesRollPrompt | null };
+  roll_prompt: { prompt: RulesRollPrompt | null; roll_revision?: number; server_instance_id?: string };
+  input_queued: { submission: string };
   connected: {
     data: string;
     capabilities?: UiProtocolCapabilities;
+    queued_submissions?: string[];
     server_instance_id?: string;
   };
   version_status: { update_available: boolean; local_version: string; remote_version: string; message: string };
@@ -255,6 +256,7 @@ export interface ServerEvents {
   startup_recovery_response: { status: string; error?: string; retryAfterSeconds?: number; expectedStartupAttemptId?: string; playerMessage?: string };
   ui_state_snapshot: {
     roll_prompt?: RulesRollPrompt | null;
+    roll_revision?: number;
     request_id?: string;
     revision: number;
     server_instance_id: string;
