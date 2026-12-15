@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.26] - 2026-12-14
+
+- After you answer a roll, the game no longer treats your answer as a new attempt, which could loop and lose your turn (#2487).
+
 ## [1.2.25] - 2026-12-14
 
 - The launcher checks the web player before asking you to open it (#2491).
