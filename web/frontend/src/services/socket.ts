@@ -70,7 +70,18 @@ const hydration = new HydrationCoordinator((event, payload, arity) => {
 // A disconnect loses the ACK, so reconcile with post-enqueue receipts.
 // These timers only hand text back to the composer. Never resend a line.
 export const LINE_ACK_MS = 60_000
-const pendingLines = new Map<string, { input: string; disconnected?: ReturnType<typeof setTimeout> }>()
+const pendingLines = new Map<string, {
+  input: string
+  instance: string | null
+  epoch: number
+  buffered?: boolean
+  disconnected?: ReturnType<typeof setTimeout>
+}>()
+
+function currentAttempt(id: string): boolean {
+  const line = pendingLines.get(id)
+  return connectionLive && line?.epoch === hydration.currentEpoch() && line.instance === hydration.activeServerInstance()
+}
 
 function settleLine(submission: string, handBack?: 'lost' | 'stale' | 'allowance'): void {
   const pending = pendingLines.get(submission)
@@ -99,7 +110,9 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
   }
   const submission = `${tabToken}-${++requestSequence}`
   const line = { ...payload, ...(prompt ? { setup_prompt: prompt } : {}), submission }
-  pendingLines.set(submission, { input: payload.input })
+  pendingLines.set(submission, {
+    input: payload.input, instance: hydration.activeServerInstance(), epoch: hydration.currentEpoch(),
+  })
   socket.timeout(LINE_ACK_MS).emit('user_input', line, (err: Error | null, result?: string) => {
     const pending = pendingLines.get(submission)
     if (!pending || (err && pending.disconnected !== undefined)) return
@@ -108,7 +121,10 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
       return
     }
     if (result === 'allowance_refused') return settleLine(submission, 'allowance')
-    const refused = result !== 'queued'
+    // A heartbeat expiry can buffer the emit until a different server
+    // answers. Only a release server acknowledges success with no value.
+    const refused = result !== 'queued' && !(result == null && currentAttempt(submission)
+      && !hydration.supportsRollGenerationsAndReceipts())
     settleLine(submission, err ? 'lost' : refused ? 'stale' : undefined)
   })
 }
@@ -180,37 +196,56 @@ function refreshAuthoritativeState(): void {
 }
 
 // ---------- transport-level ----------
-// #1389: Socket.IO delivers `connected` before it fires `connect`, so the reset in the connect handler would
-// undo it. What `connected` said for this connection is applied again after that reset.
+// Socket.IO drains inbound events before firing connect. Begin the epoch
+// on the first advertisement so a valid pre-connect roll survives connect.
 let connectionLive = false
-let advertisedBeforeConnect: ServerEvents['connected'] | null = null
-function applyAdvertisement(payload: ServerEvents['connected']): void {
-  hydration.advertise(payload.capabilities, payload.server_instance_id)
-  useWorld.getState().bindServerInstance(hydration.currentEpoch(), payload.server_instance_id)
-  usePlayer.getState().bindServerInstance(hydration.currentEpoch(), payload.server_instance_id)
+let advertisedBeforeConnect = false
+
+function clearRoll(): void {
+  rollRevision = -1
+  pendingRoll = null
+  useRulesRoll.getState().setPrompt(null)
 }
+
+function beginEpoch(): void {
+  const epoch = hydration.beginConnection()
+  useSession.getState().beginConnection()
+  useWorld.getState().beginConnection(epoch)
+  usePlayer.getState().beginConnection(epoch)
+  clearRoll()
+}
+
 socket.on('connect', () => {
   useConnectionNotice.getState().clear()
   void reloadIfRestartPending()
-  const connectionEpoch = hydration.beginConnection()
-  useSession.getState().beginConnection()
-  useWorld.getState().beginConnection(connectionEpoch)
-  usePlayer.getState().beginConnection(connectionEpoch)
+  if (!advertisedBeforeConnect) beginEpoch()
+  advertisedBeforeConnect = false
   connectionLive = true
-  if (advertisedBeforeConnect) applyAdvertisement(advertisedBeforeConnect)
-  advertisedBeforeConnect = null
   useSession.getState().setConnected(true)
   // These values can change while a tab is asleep or disconnected. Components
   // remain mounted across reconnects, so their mount effects will not run again.
   // Refresh the volatile server-owned state on every successful connection.
   refreshAuthoritativeState()
 })
+// Socket.IO retains events received before a failed namespace handshake.
+// They belong to the abandoned attempt, even if the next server has the same id.
+function discardInbound(): void {
+  if (socket.receiveBuffer) socket.receiveBuffer.length = 0
+  advertisedBeforeConnect = false
+}
+socket.on('connect_error', discardInbound)
 socket.on('disconnect', () => {
+  discardInbound()
   connectionLive = false
+  // A heartbeat may expire inside emit. Only packets Socket.IO still
+  // holds unsent may move their receipt binding to the next server.
+  for (const packet of socket.sendBuffer ?? []) {
+    if (packet.data?.[0] !== 'user_input') continue
+    const line = pendingLines.get(packet.data[1]?.submission)
+    if (line) line.buffered = true
+  }
   hydration.dispose()
-  rollRevision = -1
-  pendingRoll = null
-  useRulesRoll.getState().setPrompt(null)
+  clearRoll()
   useAllowance.getState().clear()
   useSession.getState().setConnected(false)
   // #214 F10: a welcome clear emitted while disconnected is lost; drop the
@@ -221,9 +256,33 @@ socket.on('disconnect', () => {
 
 // ---------- session / startup ----------
 let displayedServerInstance: string | undefined
-on('input_queued', (p) => settleLine(p.submission))
+on('input_queued', (p) => {
+  if (currentAttempt(p.submission)) settleLine(p.submission)
+})
 on('connected', (payload) => {
-  if (payload.capabilities?.roll_generations_and_receipts) payload.queued_submissions?.forEach(id => settleLine(id))
+  const previous = hydration.activeServerInstance()
+  const changed = previous !== null && previous !== payload.server_instance_id
+  if ((!connectionLive && !advertisedBeforeConnect) || changed) beginEpoch()
+  advertisedBeforeConnect = !connectionLive
+  hydration.advertise(payload.capabilities, payload.server_instance_id)
+  const epoch = hydration.currentEpoch()
+  const instance = hydration.activeServerInstance()
+  useWorld.getState().bindServerInstance(epoch, payload.server_instance_id)
+  usePlayer.getState().bindServerInstance(epoch, payload.server_instance_id)
+  // Only the original process can confirm an earlier enqueue on rejoin.
+  if (hydration.supportsRollGenerationsAndReceipts()) {
+    payload.queued_submissions?.forEach(id => {
+      const line = pendingLines.get(id)
+      if (line && !line.buffered && line.instance === instance) settleLine(id)
+    })
+  }
+  for (const line of pendingLines.values()) {
+    if (line.buffered) {
+      line.buffered = false
+      line.epoch = epoch
+      line.instance = instance
+    }
+  }
   if (payload.server_instance_id && payload.server_instance_id !== displayedServerInstance) {
     useLog.setState({ messages: [], previousSessionCount: 0, images: [] })
     displayedServerInstance = payload.server_instance_id
@@ -232,9 +291,8 @@ on('connected', (payload) => {
   // delivers `connect`, so the history window must open here (#1373).
   useLog.getState().beginHistorySync()
   useSession.getState().bindInputServer(payload.server_instance_id, payload.capabilities?.input_permission === true)
-  if (!connectionLive) advertisedBeforeConnect = payload
-  applyAdvertisement(payload)
   useSession.getState().setConnected(true)
+  if (connectionLive && changed) refreshAuthoritativeState()
 })
 on('version_status', (v) => useSession.getState().setVersion(v))
 on('status_update', (s) => {
@@ -342,7 +400,7 @@ on('play_allowance', (p) => {
   // its text to the allowance composer, which preserves a newer draft.
   const { refused_submission, ...allowance } = p
   if (refused_submission) {
-    settleLine(refused_submission, 'allowance')
+    if (currentAttempt(refused_submission)) settleLine(refused_submission, 'allowance')
     delete allowance.refused_input
   }
   useAllowance.getState().receive(allowance)
