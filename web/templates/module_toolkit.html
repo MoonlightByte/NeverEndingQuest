@@ -2792,7 +2792,7 @@
             return data === undefined ? socket.emit(event) : socket.emit(event, data);
         }
 
-        socket.on('connected', data => window.neqHeroes.attach(socket, data?.hero_bindings === true));
+        socket.on('connected', data => window.neqHeroes.attach(socket, data?.hero_bindings === true, data?.hero_binding));
         const gameChanged = document.createElement('dialog');
         const reopen = document.createElement('button');
         reopen.textContent = window.neqHeroes.words.retry;

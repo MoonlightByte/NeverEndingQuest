@@ -79,6 +79,9 @@ const pendingLines = new Map<string, {
   disconnected?: ReturnType<typeof setTimeout>
 }>()
 
+heroes.draftReader(() => [...Array.from(pendingLines.values(), line => line.input),
+  useUnsentLine.getState().line].filter(Boolean).join('\n'))
+
 function currentAttempt(id: string): boolean {
   const line = pendingLines.get(id)
   return connectionLive && line?.epoch === hydration.currentEpoch() && line.instance === hydration.activeServerInstance()
@@ -232,7 +235,7 @@ function beginEpoch(): void {
 }
 
 // Keep the composer and dialogs disconnected until the managed page has
-// listed its game. Hydration still runs on the underlying transport.
+// established its game. Hydration still runs on the underlying transport.
 heroes.subscribe(() => {
   if (connectionLive && socket.connected && !heroes.snapshot().blocked && !useSession.getState().connected) {
     useSession.getState().setConnected(true)
@@ -297,7 +300,6 @@ on('input_queued', (p) => {
   if (currentAttempt(p.submission)) settleLine(p.submission)
 })
 on('connected', (payload) => {
-  heroes.attach(socket, payload.hero_bindings === true && (import.meta.env.VITE_EDITION ?? 'local') === 'local')
   const previous = hydration.activeServerInstance()
   const changed = previous !== null && previous !== payload.server_instance_id
   if ((!connectionLive && !advertisedBeforeConnect) || changed) beginEpoch()
@@ -321,6 +323,7 @@ on('connected', (payload) => {
       line.instance = instance
     }
   }
+  heroes.attach(socket, payload.hero_bindings === true && (import.meta.env.VITE_EDITION ?? 'local') === 'local', payload.hero_binding)
   if (payload.server_instance_id && payload.server_instance_id !== displayedServerInstance) {
     useLog.setState({ messages: [], previousSessionCount: 0, images: [] })
     displayedServerInstance = payload.server_instance_id
@@ -331,7 +334,7 @@ on('connected', (payload) => {
   // delivers `connect`, so the history window must open here (#1373).
   useLog.getState().beginHistorySync()
   useSession.getState().bindInputServer(payload.server_instance_id, payload.capabilities?.input_permission === true)
-  useSession.getState().setConnected(true)
+  if (!heroes.snapshot().blocked) useSession.getState().setConnected(true)
   if (connectionLive && changed) refreshAuthoritativeState()
 })
 on('version_status', (v) => useSession.getState().setVersion(v))

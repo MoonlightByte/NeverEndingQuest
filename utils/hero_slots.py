@@ -84,6 +84,7 @@ class HeroSlots:
         self.path = self.directory / "registry.json"
         # The managed server owns the process lease until exit. Only
         # registration and a committed handoff can change this pair.
+        self.original_id = None  # assigned on first enrollment, stable across selections
         self.binding = None  # unresolved until startup, then (ID or None, generation)
 
     @contextmanager
@@ -130,10 +131,12 @@ class HeroSlots:
         try:
             self.directory.lstat()
         except FileNotFoundError:
+            self.original_id = None
             self.binding = (None, 0)
             return None
         with self._locked():
             state = self._existing()
+            self.original_id = state["slots"][0] if state else None
             self.binding = (state["active"], state["generation"]) if state else (None, 0)
             return state
 
@@ -148,6 +151,7 @@ class HeroSlots:
                     raise SlotConflict
                 return existing
             if existing is not None:
+                self.original_id = existing["slots"][0]
                 self.binding = (existing["active"], existing["generation"])
                 return existing
             game = uuid4().hex
@@ -163,6 +167,7 @@ class HeroSlots:
                     ModuleLifecycleStore._atomic_write_json(stage / self.path.name, state)
                     stage.rename(self.directory)
             ModuleLifecycleStore._sync_directory(self.original)
+            self.original_id = game
             self.binding = (game, 0)
             return state
 

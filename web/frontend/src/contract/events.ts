@@ -254,6 +254,7 @@ export interface ServerEvents {
   input_queued: { submission: string };
   connected: {
     hero_bindings?: boolean;
+    hero_binding?: { active: string | null; generation: number; original?: string | null };
     data: string;
     capabilities?: UiProtocolCapabilities;
     queued_submissions?: string[];

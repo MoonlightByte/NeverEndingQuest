@@ -1,3 +1,4 @@
+import { useRulesRoll } from '../../stores/rulesRoll'
 import { HeroDialog, useHeroes } from '../dialogs/HeroDialog'
 import { heroes } from '../../services/heroes'
 import { usePhone } from '../mobile/phoneContext'
@@ -131,14 +132,15 @@ export function HeaderBar() {
   const fighting = useWorld(s => s.initiative.active)
   const keysReady = useDialogs(s => s.settings.provider !== null && s.settings.openaiHasKey !== null)
   const idle = connected && !!snapshot && sessionMode === 'disconnected' && !isStarting && !restorePending && !recoveryRequired
-  const settled = !resetPending && !processing && !fighting && (idle || (gameReady && grant === 'play'))
+  const waitingRoll = useRulesRoll(s => !!s.prompt && !s.prompt.submitted)
+  const settled = !waitingRoll && !resetPending && !processing && !fighting && (idle || (gameReady && grant === 'play'))
   const enabled = isLocalEdition && games.ready && !games.blocked && connected && !!snapshot
   const picker = enabled ? () => heroes.show('list') : undefined
   const createHero = enabled && settled && !games.heroes.some(row => row.draft || row.unavailable)
     ? () => heroes.show('confirm') : undefined
   const heroDialog = isLocalEdition && <HeroDialog start={handleStart} idle={idle} settled={settled} />
   useEffect(() => {
-    if (gameReady && games.ready) heroes.refresh()
+    if (gameReady && games.ready) heroes.onPlay()
   }, [gameReady, games.ready])
   useEffect(() => {
     if (enabled && keysReady && idle && heroes.takeStart()) handleStart()

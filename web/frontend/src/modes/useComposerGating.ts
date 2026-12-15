@@ -1,10 +1,13 @@
+import { useSyncExternalStore } from 'react'
+import { heroes } from '../services/heroes'
 import { useDialogs, useSession } from '../stores'
 import { useAllowance } from '../stores/allowance'
 import { allowanceLine, allowanceLocked } from '../components/layout/allowanceText'
 
 /** Shared gate for command entry and typed roll submission. */
 export function useComposerGating() {
-  const connected = useSession(s => s.connected)
+  const { blocked } = useSyncExternalStore(heroes.subscribe, heroes.snapshot)
+  const connected = useSession(s => s.connected) && !blocked
   const mode = useSession(s => s.mode)
   const startupStatus = useSession(s => s.startupStatus)
   const startupInputReady = useSession(s => s.startupInputReady)

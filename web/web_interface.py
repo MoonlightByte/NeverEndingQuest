@@ -3527,13 +3527,20 @@ def handle_connect(auth=None):
     from utils.hero_slots import local_selection_allowed
     advertise = (_hero_gate.slots and isinstance(auth, dict)
                  and auth.get('hero_bindings') is True and local_selection_allowed())
+    # This process owns the launch binding. Connecting never enrolls a game
+    # or takes the optional picker lock. Only the original can have no ID.
+    selection = {}
+    if advertise:
+        active, generation = _hero_gate.slots.binding
+        selection = dict(hero_bindings=True, hero_binding=dict(
+            active=active, generation=generation, original=_hero_gate.slots.original_id))
     with message_cache_lock:
         emit('connected', {
             'data': 'Connected to NeverEndingQuest',
             'capabilities': dict(_ui_protocol_capabilities),
             'server_instance_id': _server_instance_id,
             'queued_submissions': _recent_submissions(),
-            **({'hero_bindings': True} if advertise else {}),
+            **selection,
         })
 
     # Load the durable player ledger before any stable-ID recovery writes.
