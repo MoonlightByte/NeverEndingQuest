@@ -270,10 +270,24 @@ test('a custom interior focuses only real doors and respects re-fogging on a pho
   let publish: ((data: unknown) => void) | undefined
   await page.routeWebSocket('**/socket.io/**', (socket) => {
     const server = socket.connectToServer()
+    // The tab requests a fresh map on open and every five seconds. Once we
+    // publish the abbey, the fixture must serve it on those requests too.
+    let activeMap: unknown
+    server.onMessage((msg) => {
+      if (activeMap && typeof msg === 'string' && msg.startsWith('42["map_data_response",')) {
+        const [event, payload] = JSON.parse(msg.slice(2))
+        socket.send('42' + JSON.stringify([event, { ...payload, data: activeMap }]))
+      } else {
+        socket.send(msg)
+      }
+    })
     socket.onMessage((msg) => {
       server.send(msg)
       if (msg === '5' || msg === '40') {
-        publish = (data) => socket.send('42' + JSON.stringify(['map_data_response', { data }]))
+        publish = (data) => {
+          activeMap = data
+          socket.send('42' + JSON.stringify(['map_data_response', { data }]))
+        }
       }
     })
   })
