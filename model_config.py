@@ -1143,8 +1143,9 @@ _USER_SETTINGS_FILE = os.path.join(os.path.dirname(__file__), "user_settings.jso
 # installation, so its settings live there and survive an app update that
 # replaces the install folder. Headless --game-dir runs do not set it.
 if os.environ.get("NEQ_DATA_DIR", "").strip():
+    from utils.data_root import settings_root as _settings_root
     _USER_SETTINGS_FILE = os.path.join(
-        os.path.abspath(os.environ["NEQ_DATA_DIR"].strip()), "user_settings.json")
+        _settings_root(os.path.abspath(os.environ["NEQ_DATA_DIR"].strip())), "user_settings.json")
 _SECRET_SETTING_NAMES = {
     "openai_api_key": "openai_api_key",
     "gemini_api_key": "gemini_api_key",

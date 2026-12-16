@@ -76,6 +76,8 @@ class HeroLaunch:
             except BaseException:
                 os.chdir(previous)
                 raise
+            # Child processes inherit the same slot, never a copy of its credentials.
+            os.environ["NEQ_HERO_SLOT"] = str(self.path)
             enter_data_root(self.path)
             from core.headless.bootstrap import ensure_runtime_dirs
             ensure_runtime_dirs()
