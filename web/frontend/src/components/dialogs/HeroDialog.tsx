@@ -9,7 +9,7 @@ export function useHeroes() {
 }
 
 export function HeroDialog({ start, idle, settled }: { start: () => void; idle: boolean; settled: boolean }) {
-  const { screen, active, heroes: rows, blocked, recovery } = useHeroes()
+  const { screen, active, heroes: rows, blocked, recovery, canCreate } = useHeroes()
   if (!screen) return null
   const text = heroes.words
   const close = () => heroes.show(null)
@@ -35,6 +35,8 @@ export function HeroDialog({ start, idle, settled }: { start: () => void; idle: 
       }) : <p role="status">{screen === 'stale' ? text.busy : text[screen]}</p>}
       {screen === 'stale' && recovery && <textarea className="w-full" readOnly aria-label="Player input" value={recovery} />}
       <div className="neq-dialog-buttons-parity">
+        {list && !idle && settled && canCreate && !blocked &&
+          <button className={dialogButtonSecondary} onClick={() => heroes.show('confirm')}>{text.create}</button>}
         {screen === 'unavailable' && !blocked && <button className={dialogButtonSecondary} onClick={close}>{text.cancel}</button>}
         {screen === 'stale' || screen === 'unavailable'
           ? <button className={dialogButtonPrimary} onClick={heroes.retry}>{text.retry}</button>

@@ -11,7 +11,7 @@ window.neqHeroes = (() => {
         unavailable: "We couldn't open your game. Try again.",
     }
     const listeners = new Set()
-    let state = { screen: null, heroes: [], active: null, ready: false, blocked: false }
+    let state = { canCreate: false, screen: null, heroes: [], active: null, ready: false, blocked: false }
     let socket, pair, operation, timer, deadline, startAfterReload, refreshId = 0
     let original = false, destination, proven = false
     const readers = new Set()
@@ -113,7 +113,8 @@ window.neqHeroes = (() => {
                 return
             }
             proven = true
-            const available = { active, heroes, ready: true, blocked: false }
+            const available = { active, heroes, ready: true, blocked: false,
+                canCreate: heroes.length > 0 && !heroes.some(row => row.draft || row.unavailable) }
             if (switching) {
                 if (Date.now() >= deadline) return publish({ screen: 'unavailable', blocked: true })
                 publish({ ...available, screen: 'opening', blocked: true })
@@ -162,7 +163,8 @@ window.neqHeroes = (() => {
             if (bind(current)) {
                 proven = true
                 if (!operation && state.screen !== 'opening') {
-                    publish({ active: current.active, ready: true, blocked: false })
+                    publish({ active: current.active, ready: true, blocked: false,
+                        canCreate: current.generation === 0 && current.can_create === true })
                     if (current.generation === 0) return
                 }
             } else if (!operation) return leave()

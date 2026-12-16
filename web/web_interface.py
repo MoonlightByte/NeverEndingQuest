@@ -3533,7 +3533,8 @@ def handle_connect(auth=None):
     if advertise:
         active, generation = _hero_gate.slots.binding
         selection = dict(hero_bindings=True, hero_binding=dict(
-            active=active, generation=generation, original=_hero_gate.slots.original_id))
+            active=active, generation=generation, original=_hero_gate.slots.original_id,
+            can_create=generation == 0 and _hero_gate.original_complete()))
     with message_cache_lock:
         emit('connected', {
             'data': 'Connected to NeverEndingQuest',

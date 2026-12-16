@@ -178,6 +178,13 @@ class Gate:
                 state = self.slots.read()
         return state
 
+    def original_complete(self):
+        # The idle menu must not register a game just to offer creation.
+        try:
+            return not game_summary(Path.cwd(), None)['draft']
+        except (OSError, ValueError, TypeError, RecursionError, SlotConflict):
+            return False
+
     def games(self):
         if not local_selection_allowed() or not self.slots:
             return {'status': 'unavailable'}
@@ -186,7 +193,12 @@ class Gate:
             rows = []
             for key in state['slots']:
                 try:
-                    rows.append(game_summary(self.slots.root(state, key), key, registered=True))
+                    from utils.module_title import module_display_title
+                    root = self.slots.root(state, key)
+                    row = game_summary(root, key, registered=True)
+                    if row['module']:
+                        row['module'] = module_display_title(row['module'], root / 'modules')
+                    rows.append(row)
                 except (OSError, ValueError, TypeError, RecursionError, SlotConflict):
                     rows.append(dict(id=key, unavailable=True))
             return dict(status='ok', active=state['active'], generation=state['generation'],

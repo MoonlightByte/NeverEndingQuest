@@ -128,15 +128,15 @@ export function HeaderBar() {
 
   const snapshot = useSession(s => s.serverInstanceId)
   const processing = useSession(s => s.isProcessing)
-  const grant = useSession(s => s.inputPermission?.state)
+  const atPrompt = useSession(s => s.inputAttached && s.inputHistoryReady && s.inputPermission?.state === 'play')
   const fighting = useWorld(s => s.initiative.active)
   const keysReady = useDialogs(s => s.settings.provider !== null && s.settings.openaiHasKey !== null)
   const idle = connected && !!snapshot && sessionMode === 'disconnected' && !isStarting && !restorePending && !recoveryRequired
   const waitingRoll = useRulesRoll(s => !!s.prompt && !s.prompt.submitted)
-  const settled = !waitingRoll && !resetPending && !processing && !fighting && (idle || (gameReady && grant === 'play'))
+  const settled = !waitingRoll && !resetPending && !processing && !fighting && (idle || (gameReady && atPrompt))
   const enabled = isLocalEdition && games.ready && !games.blocked && connected && !!snapshot
   const picker = enabled ? () => heroes.show('list') : undefined
-  const createHero = enabled && settled && !games.heroes.some(row => row.draft || row.unavailable)
+  const createHero = enabled && idle && settled && games.canCreate
     ? () => heroes.show('confirm') : undefined
   const heroDialog = isLocalEdition && <HeroDialog start={handleStart} idle={idle} settled={settled} />
   useEffect(() => {

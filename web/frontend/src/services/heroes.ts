@@ -7,12 +7,12 @@ declare global {
   interface Window {
     neqHeroes: {
       words: Record<string, string>
-      attach(client: unknown, enabled: boolean, current?: { active: string | null; generation: number; original?: string | null }): void
+      attach(client: unknown, enabled: boolean, current?: { active: string | null; generation: number; original?: string | null; can_create?: boolean }): void
       draftReader(read: () => string): () => void
       recover(row: HeroRow): string
       onPlay(): void
       subscribe(listener: () => void): () => void
-      snapshot(): { heroes: HeroRow[]; active: string | null; screen: Screen; recovery?: string; ready: boolean; blocked: boolean }
+      snapshot(): { canCreate: boolean; heroes: HeroRow[]; active: string | null; screen: Screen; recovery?: string; ready: boolean; blocked: boolean }
       binding(): HeroBinding | undefined
       label(row: HeroRow, index: number): string
       show(screen: Screen): void

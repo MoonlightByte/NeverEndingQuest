@@ -4814,12 +4814,12 @@
         function renderHeroes() {
             const s = games.snapshot(), t = games.words;
             const ready = connected && s.ready && !s.blocked && !initialInputSnapshot;
-            const idle = ready && !gameStarted && !startupAttaching && !legacyRestoreHeld();
+            const idle = ready && !inputAttached && !gameStarted && !startupAttaching && !legacyRestoreHeld();
             const settled = !heroRollWaiting && !legacyProcessing && !initiativeOrder.length &&
-                (idle || (ready && gameStarted && !legacyRestoreHeld() && inputPermission?.state === 'play'));
+                (idle || (ready && gameStarted && inputAttached && inputHistoryReady && !legacyRestoreHeld() && inputPermission?.state === 'play'));
             const draft = s.heroes.some(row => row.draft || row.unavailable);
             document.getElementById('heroes-button').hidden = !ready;
-            document.getElementById('new-hero-button').hidden = !settled || draft;
+            document.getElementById('new-hero-button').hidden = !idle || !settled || !s.canCreate;
             if (games.managed()) renderLegacyInput(false);
             document.querySelector('.header').inert = s.blocked;
             if (!s.screen) {
@@ -4860,6 +4860,7 @@
                         else games.change(row.id);
                     }).disabled = s.blocked;
                 });
+                if (!idle && settled && s.canCreate) add('button', t.create, () => games.show('confirm'));
                 add('button', t.cancel, cancel);
             } else {
                 add('p', s.screen === 'stale' ? t.busy : t[s.screen]);
@@ -4873,7 +4874,7 @@
         heroDialog.oncancel = event => { event.preventDefault(); games.show(null); };
         games.subscribe(renderHeroes);
         for (const ev of ['ui_state_snapshot', 'status_update', 'startup_status', 'input_permission_changed',
-                'initiative_data_response', 'provider_changed', 'openai_key_status', 'game_loop_ended']) {
+                'initiative_data_response', 'provider_changed', 'openai_key_status', 'game_resumed', 'game_started', 'game_loop_ended']) {
             socket.on(ev, () => queueMicrotask(renderHeroes));
         }
         socket.on('game_started', () => games.onPlay());
