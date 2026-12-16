@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 from utils.data_root import install_root, prepare_data_root
@@ -41,13 +42,24 @@ def _entries():
     return entries
 
 
+def _directory_marker(name):
+    # The frozen server crosses an artifact boundary that can omit dotfiles.
+    # Keep their parent directories from the pinned inventory. Git metadata
+    # is not a game resource, even if the packager happened to include it.
+    return getattr(sys, "frozen", False) and Path(name).name in (".gitignore", ".gitkeep")
+
+
+class SeedMismatch(OSError):
+    """A shipped resource failed verification."""
+
+
 def _verified(source, name, expected):
     path = source / name
     if path.resolve(strict=True) != path or not path.is_file():
         raise OSError("invalid release file")
     data = path.read_bytes()
     if _digest(name, data) != expected:
-        raise OSError("release file differs from manifest: " + name)
+        raise SeedMismatch("release file differs from manifest: " + name)
     return data
 
 
@@ -72,7 +84,8 @@ def prepare_slot(root, *, create, source=None):
                     continue
             target = release / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(_verified(source, name, digest))
+            if not _directory_marker(name):
+                target.write_bytes(_verified(source, name, digest))
         destination = Path(work) / "game" if create else root
         prepare_data_root(str(destination), str(release))
         if create:
@@ -91,7 +104,7 @@ def verified_module_files():
     name = _MANIFEST.name
     try:
         for name, digest in _entries().items():
-            if name.startswith("modules/"):
+            if name.startswith("modules/") and not _directory_marker(name):
                 _, module, relative = name.split("/", 2)
                 yield module, relative, _verified(source, name, digest)
     except (OSError, ValueError) as exc:
@@ -101,7 +114,6 @@ def verified_module_files():
 
 if __name__ == "__main__":
     import subprocess
-    import sys
 
     revision = sys.argv[1]
     names = subprocess.check_output(

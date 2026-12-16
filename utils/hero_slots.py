@@ -12,6 +12,7 @@ the active game. A launcher recovering an interrupted switch aborts it.
 
 import json
 import os
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,6 +25,24 @@ from utils.path_transaction_lock import path_transaction_lock
 def local_selection_allowed():
     from utils.provider_gateway import gateway
     return not gateway() and os.environ.get("VITE_EDITION", "local") == "local"
+
+
+def log_hero_failure(kind, stage, status, error=None):
+    """Server pipe only. Never interpolate a path, request or exception text."""
+    try:
+        if sys.__stderr__ is not None:
+            detail = ""
+            if error is not None:
+                detail = " cause=%s" % type(error).__name__
+                if isinstance(error, OSError):
+                    for field in ("errno", "winerror"):
+                        code = getattr(error, field, None)
+                        if type(code) is int:
+                            detail += " %s=%d" % (field, code)
+            print("[HERO] operation=%s stage=%s status=%s%s" % (kind, stage, status, detail),
+                  file=sys.__stderr__, flush=True)
+    except Exception:
+        pass  # A closed launcher pipe must not interfere with rollback.
 
 
 class SlotConflict(Exception):
@@ -226,6 +245,7 @@ class HeroSlots:
         state["pending"] = None
         state["last"] = dict(op, applied=False)
         self._write(state)
+        log_hero_failure(op["kind"], "rollback", "abandoned")
         return state["last"]
 
     def abandon(self, operation):

@@ -8,7 +8,7 @@ import threading
 from functools import wraps
 from pathlib import Path
 
-from utils.hero_slots import SlotConflict, local_selection_allowed
+from utils.hero_slots import SlotConflict, local_selection_allowed, log_hero_failure
 
 
 class Park:
@@ -230,17 +230,21 @@ class Gate:
         self._release(operation, park)
 
     def change(self, data, *, create, quiet, reader, restart, startup=None):
+        def failed(status, stage, error=None):
+            log_hero_failure('create' if create else 'select', stage, status, error)
+            return {'status': status}
+
         if not local_selection_allowed() or not self.slots:
-            return {'status': 'unavailable'}
+            return failed('unavailable', 'admission')
         fields = {'operation_id', 'active', 'generation'}
         if not create:
             fields.add('target')
         if not isinstance(data, dict) or set(data) != fields or (
                 not create and not isinstance(data['target'], str)):
-            return {'status': 'invalid'}
+            return failed('invalid', 'admission')
         with self.lock:
             if self.users or self.switching:
-                return {'status': 'busy'}
+                return failed('busy', 'admission')
             park = self._park = Park()
 
         def park_reader():
@@ -255,9 +259,11 @@ class Gate:
         reserved = None
         leaving = False
         try:
+            stage = 'registry'
             state = self._snapshot(changing=True)
             if state['pending'] or park.release.is_set():
                 raise SlotConflict
+            stage = 'admission'
             stop = None
             if quiet():
                 park_reader()
@@ -269,34 +275,39 @@ class Gate:
                 raise SlotConflict
             if create:
                 game_summary(Path.cwd(), state['active'])
+            stage = 'reserve'
             op = self.slots.begin(data['operation_id'], data['active'], data['generation'],
                                   select=data.get('target'))
             if 'applied' in op:
                 return dict(status='finished', operation=op)
             reserved = op['id']
+            stage = 'target'
             target = self.slots.root(self.slots.read(), op['target'])
             if create:
                 from utils.hero_seed import prepare_slot
                 if any(game_summary(self.slots.root(state, key), key)['draft'] for key in state['slots']):
                     raise SlotConflict
+                stage = 'seed'
                 prepare_slot(target, create=True)
             else:
                 game_summary(target, op['target'], registered=True)
             # Only a validated, fresh selection can interrupt startup. Leave
             # the reader free to pump the welcome discard before parking it.
+            stage = 'handback'
             if stop:
                 if park.release.is_set() or not stop(park.release):
                     raise SlotConflict
                 park_reader()
             if park.release.is_set() or not quiet():
                 raise SlotConflict
+            stage = 'restart'
             restart(op)
             leaving = True
             return dict(status='restarting', operation=op)
         except SlotConflict:
-            return {'status': 'busy'}
-        except Exception:
-            return {'status': 'failed'}
+            return failed('busy', stage)
+        except Exception as exc:
+            return failed('failed', stage, exc)
         finally:
             if not leaving:
                 self._release(reserved, park)
