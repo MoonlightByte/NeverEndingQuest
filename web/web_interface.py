@@ -307,6 +307,7 @@ _ui_operation_lock = threading.Lock()
 _game_input_permission = {'launch_revision': 0, 'revision': 0, 'state': 'ended'}
 _input_permission_retry = None
 _last_setup_answer = None
+_compression_sequence = 0
 _ui_operations = {"compression": None, "module": None, "update": None, "restore": None}
 # Preserve the original managed-save root while an in-process Load needs recovery.
 # This is not a persisted recovery record and does not claim crash reconstruction.
@@ -1134,8 +1135,15 @@ def emit_compression_event(event_type, data):
     operation = dict(data)
     operation['event'] = event_type
     operation['status'] = 'failed' if event_type == 'compression_error' else ('complete' if event_type == 'compression_complete' else 'running')
-    _remember_ui_operation('compression', operation)
-    socketio.emit(event_type, data)
+    # Stamp the operation when published, before any snapshot can sample it.
+    # The snapshot's own revision is assigned later, outside this lock.
+    global _compression_sequence
+    with _ui_operation_lock:
+        _compression_sequence += 1
+        stamp = dict(compression_sequence=_compression_sequence, server_instance_id=_server_instance_id)
+        operation.update(stamp)
+        _ui_operations['compression'] = operation
+    socketio.emit(event_type, {**data, **stamp})
 
 set_compression_callback(emit_compression_event)
 

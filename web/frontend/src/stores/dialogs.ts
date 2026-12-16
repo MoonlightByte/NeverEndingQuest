@@ -189,7 +189,7 @@ export const useDialogs = create<DialogsState>((set) => ({
     })),
   compressionComplete: (payload) =>
     set((s) => ({
-      compression: { ...s.compression, kind: 'chronicle', running: false, terminal: true, result: payload },
+      compression: { ...s.compression, kind: 'chronicle', running: false, terminal: true, error: null, result: payload },
     })),
   compressionFailed: (payload) =>
     set((s) => ({ compression: { ...s.compression, kind: 'chronicle', running: false, terminal: true, result: null, error: payload.error } })),

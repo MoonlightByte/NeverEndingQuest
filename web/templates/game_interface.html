@@ -6002,6 +6002,10 @@
                 displayedGameMessageIds.clear();
                 displayedGameMessageOrder.length = 0;
                 displayedServerInstance = instance;
+                compressionSequence = 0;
+                clearCompressionError();
+                clearTimeout(memoryOutcomeTimer);
+                document.getElementById('episodic-upgrade-progress').classList.remove('active');
                 inputPermission = null;
                 inputAttached = false;
                 inputHistoryReady = false;
@@ -6149,6 +6153,26 @@
         }
         
         let compressionErrorTimer;
+        let memoryOutcomeTimer;
+        let compressionSequence = 0;
+        function acceptCompression(data) {
+            if (data?.server_instance_id && data.server_instance_id !== displayedServerInstance) return false;
+            const seq = data?.compression_sequence;
+            if (seq === undefined) return compressionSequence === 0;
+            if (!Number.isSafeInteger(seq) || seq <= compressionSequence) return false;
+            compressionSequence = seq;
+            return true;
+        }
+        function clearCompressionError() {
+            clearTimeout(compressionErrorTimer);
+            document.getElementById('compression-progress').classList.remove('active');
+        }
+        function receiveCompression(event, data) {
+            if (!acceptCompression(data)) return;
+            if (event === 'compression_error') showCompressionError(data);
+            else if (event === 'compression_complete') clearCompressionError();
+            else if (event === 'episodic_upgrade_complete') showMemoryOutcome(data);
+        }
         function showCompressionError(data) {
             const container = document.getElementById('compression-progress');
             document.getElementById('compression-status').textContent =
@@ -6157,10 +6181,15 @@
             clearTimeout(compressionErrorTimer);
             compressionErrorTimer = setTimeout(() => container.classList.remove('active'), 2000);
         }
-        socket.on('compression_error', showCompressionError);
+        for (const event of ['compression_start', 'compression_progress', 'compression_complete',
+                             'compression_error', 'episodic_upgrade_complete']) {
+            socket.on(event, data => receiveCompression(event, data));
+        }
 
         // --- Episodic memory upgrade (W5): distinct widget, distinct event names ---
         socket.on('episodic_upgrade_start', (data) => {
+            if (!acceptCompression(data)) return;
+            clearTimeout(memoryOutcomeTimer);
             const container = document.getElementById('episodic-upgrade-progress');
             const textElement = document.getElementById('episodic-upgrade-text');
             const statusElement = document.getElementById('episodic-upgrade-status');
@@ -6180,6 +6209,8 @@
         });
 
         socket.on('episodic_upgrade_progress', (data) => {
+            if (!acceptCompression(data)) return;
+            clearTimeout(memoryOutcomeTimer);
             const statusElement = document.getElementById('episodic-upgrade-status');
             const barElement = document.getElementById('episodic-upgrade-bar');
             if (!barElement) return;
@@ -6203,9 +6234,10 @@
             barElement.classList.add('complete');
             statusElement.textContent = (data && data.message) ? data.message
                 : 'Your companions remember the journey.';
-            setTimeout(() => { container.classList.remove('active'); }, 2500);
+            clearTimeout(memoryOutcomeTimer);
+            memoryOutcomeTimer = setTimeout(() => { container.classList.remove('active'); }, 2500);
         }
-        socket.on('episodic_upgrade_complete', showMemoryOutcome);
+
 
         // Image generation event handlers
         socket.on('image_generated', (data) => {
@@ -6312,8 +6344,9 @@
         socket.on('ui_state_snapshot', (data) => {
             if (data.input_permission && !receiveInputPermission(data.input_permission)) return;
             const compression = data.operations?.compression;
-            if (compression?.event === 'compression_error') showCompressionError(compression);
-            if (compression?.event === 'episodic_upgrade_complete') showMemoryOutcome(compression);
+            if (compression && (!data.server_instance_id || data.server_instance_id === displayedServerInstance)) {
+                receiveCompression(compression.event, compression);
+            }
             if (data.operations && data.operations.restore) applyRestoreRecovery(data.operations.restore);
             if (!data.input_permission) return;
             inputAttached = data.game_running;
