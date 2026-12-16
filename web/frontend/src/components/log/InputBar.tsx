@@ -1,3 +1,4 @@
+import { heroes } from '../../services/heroes'
 import { usePhone } from '../mobile/phoneContext'
 import { Glyph, quill } from '../mobile/Phone'
 import { MobileCheck } from '../mobile/MobileDice'
@@ -48,6 +49,7 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
   // #1990: the current draft for effects, read outside any setDraft updater.
   const draftRef = useRef(draft)
   draftRef.current = draft
+  useEffect(() => heroes.draftReader(() => draftRef.current), [])
   // #1990: the returned words this box took; the hint shows only while the box holds exactly them.
   const [offered, setOffered] = useState<string | null>(null)
   const hintId = useId()

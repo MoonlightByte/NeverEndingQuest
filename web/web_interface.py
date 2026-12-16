@@ -56,6 +56,13 @@ if __name__ == "__main__":
     from core.nql.apply import require_engine
     require_engine()
 
+_hero_launch = None
+if __name__ == "__main__" and os.environ.pop("NEQ_MANAGED_GAME", None) == "1":
+    from utils.provider_gateway import take_from_argv
+    if not take_from_argv(sys.argv):
+        from utils.hero_launch import HeroLaunch
+        _hero_launch = HeroLaunch(os.getcwd(), os.environ.pop("NEQ_SWITCH_HERO", None) == "1")
+
 # #1681/#1682: a data root (NEQ_DATA_DIR) goes first, so its config.py is the one imported.
 from utils.data_root import apply_data_root_path
 apply_data_root_path()
@@ -213,7 +220,29 @@ app.config.update(PLAYER_UI='react', TOOLKIT_ONLY=False)
 import engineio.payload
 engineio.payload.Payload.max_decode_packets = SOCKET_MAX_DECODE_PACKETS = 96
 
-socketio = SocketIO(app, cors_allowed_origins=None)
+from web.hero_selection import Gate
+_hero_gate = Gate()
+
+
+class GameSocketIO(SocketIO):
+    """Keep internal redispatch separate from admission of a client packet."""
+
+    def on(self, message, namespace=None):
+        register = super().on(message, namespace)
+        if message in {
+            'connect', 'disconnect', 'list_heroes', 'create_hero', 'select_hero',
+            'request_ui_snapshot', 'request_player_data', 'request_location_data',
+            'request_map_data', 'request_npc_saves', 'request_npc_skills',
+            'request_npc_spells', 'request_npc_inventory', 'request_party_data',
+            'request_initiative_data', 'request_plot_data', 'request_storage_data',
+            'request_module_list', 'get_model_provider', 'get_companion_voices',
+            'get_local_endpoint', 'get_openai_key', 'get_gemini_key', 'get_claude_key',
+        }:
+            return register
+        return _hero_gate.write(register, message)
+
+
+socketio = GameSocketIO(app, cors_allowed_origins=None)
 _served_port = None   # the bound port when this process binds its own socket (#1681/#1682)
 from web.shared_state import launcher_shutdown_requested as _shutdown_requested
 # #2072: the play allowance (gateway worlds only): its page event, sent to every
@@ -287,6 +316,7 @@ game_output_queue = queue.Queue()
 debug_output_queue = queue.Queue()
 # #2067 (owner words D-UX-3): no party tracker yet is a first launch, not an error.
 PLAYER_DATA_NO_HERO_NOTICE = 'No hero yet. Start a game to make one.'
+_hero_gate.protect_http(app)
 user_input_queue = queue.Queue()
 # module_progress_queue imported from shared_state
 game_thread = None
@@ -1095,7 +1125,8 @@ def emit_status_update(status_message, is_processing, wait=None, sequence=None):
         payload['status_sequence'] = sequence
     if retry is not None and sequence is not None and not is_processing:
         payload['input_permission'] = retry
-    socketio.emit('status_update', payload)
+    audience = _hero_gate.grant_audience() if 'input_permission' in payload else {}
+    socketio.emit('status_update', payload, **audience)
     if 'input_permission' in payload:
         with _ui_operation_lock:
             if _input_permission_retry is retry:
@@ -1257,7 +1288,7 @@ class WebOutputCapture:
                 "startup_status", {"status": "ready", "phase": "prompt_detected"}
             )
             socketio.emit(
-                'game_started', {'message': 'Game started successfully'}
+                'game_started', {'message': 'Game started successfully'}, **_hero_gate.grant_audience()
             )
         return True
 
@@ -1333,7 +1364,7 @@ class WebOutputCapture:
                             # Marker is authoritative - emit immediately when detected
                             if not startup_ready_emitted:
                                 startup_ready_emitted = True
-                                socketio.emit('game_started', {'message': 'Game started successfully'})
+                                socketio.emit('game_started', {'message': 'Game started successfully'}, **_hero_gate.grant_audience())
                         elif phase == "startup_kickoff_skipped":
                             if marker_data.get("result") == "already_done":
                                 startup_handoff_active = False
@@ -1341,7 +1372,7 @@ class WebOutputCapture:
                                 socketio.emit("startup_status", {"status": "ready", "phase": phase})
                                 if not startup_ready_emitted:
                                     startup_ready_emitted = True
-                                    socketio.emit('game_started', {'message': 'Game started successfully'})
+                                    socketio.emit('game_started', {'message': 'Game started successfully'}, **_hero_gate.grant_audience())
                         elif phase in {"startup_kickoff_failed", "startup_kickoff_stale_discarded"}:
                             startup_handoff_active = False
                             startup_phase = phase
@@ -1538,7 +1569,7 @@ def _input_permission_after(permission, state):
 def _emit_input_permission(permission):
     global _input_permission_retry
     try:
-        socketio.emit('input_permission_changed', permission)
+        socketio.emit('input_permission_changed', permission, **_hero_gate.grant_audience())
     except Exception:
         # The reader's next ready status can carry a missed open grant.
         with _ui_operation_lock:
@@ -1587,9 +1618,29 @@ def _park_web_input():
 
 class WebInput:
     """Handles input from the web interface"""
+    from contextlib import contextmanager as _contextmanager
+
     def __init__(self, queue):
         self.queue = queue
         self.park_input = None
+        self.read_started = False
+        self.setup_scope = None
+        self.player_queued = False
+
+    @_contextmanager
+    def setup_request(self, scope):
+        from utils.capture.live_provider_call import LiveProviderSuperseded
+
+        with scope.lock:
+            self.setup_scope = scope
+        try:
+            yield
+        finally:
+            with scope.lock:
+                self.setup_scope = None
+                # A late stop must unwind even if the response just returned.
+                if (scope.supersession or {}).get("kind") == "hero_switch":
+                    raise LiveProviderSuperseded("setup superseded")
     
     def readline(self):
         from utils.capture.live_provider_call import (
@@ -1600,6 +1651,7 @@ class WebInput:
         if _web_gameplay_paused():
             raise LiveProviderSuperseded('An accepted lifecycle control stopped gameplay')
         close = self.park_input() if self.park_input is not None else None
+        self.read_started = True
         try:
             return self._read_queued_line(close)
         finally:
@@ -1638,6 +1690,10 @@ class WebInput:
                     pass
             try:
                 user_input = self.queue.get(timeout=0.5)
+                from web.hero_selection import Park
+                if isinstance(user_input, Park):
+                    user_input.wait()
+                    continue
             except queue.Empty:
                 # #214: the game thread parks here between turns; this pump
                 # services the off-thread startup-welcome lifecycle (lease
@@ -1741,9 +1797,12 @@ def serve_portrait(filename):
     if not filename.endswith('.png'):
         return "Not found", 404
     from web.media_paths import resolve_file_within
-    portrait_path = resolve_file_within(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'portraits'), filename)
+    from utils.data_root import portrait_directory
+    portrait_path = resolve_file_within(portrait_directory('.', static_dir), filename)
     if portrait_path is not None:
-        return send_file(portrait_path, mimetype='image/png')
+        response = send_file(portrait_path, mimetype='image/png', conditional=False)
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
     return "Not found", 404
 
 @app.route('/media/<media_type>/<path:filename>')
@@ -1873,7 +1932,8 @@ def upload_portrait():
 
         if file:
             # Create the portraits directory if it doesn't exist
-            portraits_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'portraits')
+            from utils.data_root import portrait_directory
+            portraits_dir = portrait_directory('.', static_dir)
             os.makedirs(portraits_dir, exist_ok=True)
 
             # Open the image with Pillow
@@ -3401,6 +3461,14 @@ def _input_permission_projection():
     return permission
 
 
+def _client_input_permission():
+    permission = _input_permission_projection()
+    if _hero_gate.can_prompt():
+        return permission
+    return {'launch_revision': permission['launch_revision'],
+            'revision': permission['revision'], 'state': 'closed'}
+
+
 def _emit_game_resumed():
     from core.managers.status_manager import status_manager
 
@@ -3412,7 +3480,7 @@ def _emit_game_resumed():
         if not _game_thread_running() or _restore_pauses_gameplay(_ui_operations['restore']):
             return
         startup = _startup_ui_projection(True)
-        permission = _input_permission_projection()
+        permission = _client_input_permission()
     processing = {
         'is_processing': bool(is_processing),
         'status_sequence': sequence,
@@ -3439,7 +3507,7 @@ def handle_ui_snapshot_request(data=None):
     with _ui_operation_lock:
         running = _game_thread_running() and not _restore_pauses_gameplay(_ui_operations['restore'])
         startup = _startup_ui_projection(running)
-        permission = _input_permission_projection()
+        permission = _client_input_permission()
         operations = {
             key: dict(value) if isinstance(value, dict) else None
             for key, value in _ui_operations.items()
@@ -3462,25 +3530,39 @@ def handle_ui_snapshot_request(data=None):
         'input_permission': permission,
         'startup': startup,
         'operations': operations,
-        'roll_prompt': prompt if running else None,
+        'roll_prompt': prompt if running and _hero_gate.can_prompt() else None,
         'roll_revision': roll_revision,
     }))
 
 
 @socketio.on('connect')
-def handle_connect():
+@_hero_gate.participant
+def handle_connect(auth=None):
     """Handle client connection"""
     # This is the sole connect handler. Flask-SocketIO keeps one handler per
     # event, so putting the LAN check here avoids it being silently replaced by
     # the normal game-reconnect handler below.
     if _OPERATOR_TOKEN and not session.get("operator_authenticated"):
         return False
+    _hero_gate.join(auth)
+    from utils.hero_slots import local_selection_allowed
+    advertise = (_hero_gate.slots and isinstance(auth, dict)
+                 and auth.get('hero_bindings') is True and local_selection_allowed())
+    # This process owns the launch binding. Connecting never enrolls a game
+    # or takes the optional picker lock. Only the original can have no ID.
+    selection = {}
+    if advertise:
+        active, generation = _hero_gate.slots.binding
+        selection = dict(hero_bindings=True, hero_binding=dict(
+            active=active, generation=generation, original=_hero_gate.slots.original_id,
+            can_create=generation == 0 and _hero_gate.original_complete()))
     with message_cache_lock:
         emit('connected', {
             'data': 'Connected to NeverEndingQuest',
             'capabilities': dict(_ui_protocol_capabilities),
             'server_instance_id': _server_instance_id,
             'queued_submissions': _recent_submissions(),
+            **selection,
         })
 
     # Load the durable player ledger before any stable-ID recovery writes.
@@ -3576,7 +3658,15 @@ def _roll_update():
 
 # Sample again under the roll lock. A delayed callback must not pair an
 # earlier value with the generation of a later submission or clear.
-rules_roll_prompt.set_listener(lambda _: socketio.emit('roll_prompt', _roll_update()))
+def _broadcast_roll_prompt(_):
+    update = _roll_update()
+    # Keep receipts and clears visible. Only an open roll invites a write.
+    prompt = update['prompt']
+    audience = _hero_gate.grant_audience() if prompt and not prompt['submitted'] else {}
+    socketio.emit('roll_prompt', update, **audience)
+
+
+rules_roll_prompt.set_listener(_broadcast_roll_prompt)
 
 
 _queued_submissions = deque(maxlen=64)
@@ -3758,6 +3848,10 @@ def handle_user_input(data):
         pass
     # Commit the player-visible ledger entry before releasing the command to
     # the game thread, so a fast local response cannot appear above its input.
+    # The opening can still be pending after this line leaves the queue
+    # and before its own player scope exists. Protect it even on early input.
+    if opening_scene and isinstance(sys.stdin, WebInput):
+        sys.stdin.player_queued = True
     _post_player_line(user_input)
     _queue_player_line(user_input, submission)
     if opening_scene:
@@ -4374,6 +4468,111 @@ def handle_action(data, _operation_id=None):
             payload = {'status': 'failed', 'error': str(e)}
             emit('startup_recovery_response', payload)
             return payload
+
+def _hero_quiet(*, startup=False):
+    from utils import build_job
+    from utils.capture import live_provider_call as live
+    from utils.transient_filesystem import raise_if_save_stopped
+
+    raise_if_save_stopped()
+    if (_shutdown_requested.is_set() or _web_gameplay_paused() or _web_update_active
+            or build_job.active_job() or build_job.has_due()
+            or (build_process_thread and build_process_thread.is_alive())
+            or (_ui_operations.get('module') or {}).get('map_art')
+            or live.get_active_announcement_scope() or live.active_build_fence()
+            or live.lifecycle_owner_ahead(None)
+            or not user_input_queue.empty() or rules_roll_prompt.current()
+            or dm_main._allowance_fight_live()):
+        return False
+    if not startup and (live.get_lifecycle_turn_scopes() or live.get_active_welcome_scope()
+                        or activity.sends_in_flight()):
+        return False
+    if not startup and _game_thread_running():
+        with _ui_operation_lock:
+            permission = _input_permission_projection()
+        if permission['state'] != 'play' and not permission.get('setup_prompt'):
+            return False
+    from core.npc import episode_capture
+    if not episode_capture._ROLLING_LOCK.acquire(blocking=False):
+        return False
+    try:
+        if episode_capture._ROLLING_CHILDREN:
+            return False
+    finally:
+        episode_capture._ROLLING_LOCK.release()
+    diary = sys.modules.get('core.npc.companion_diary')
+    return not getattr(diary, '_RUNNING', None)
+
+
+def _hero_startup_stop():
+    from utils.capture import live_provider_call as live
+
+    worker, reader = game_thread, sys.stdin
+    if not _game_thread_running() or not isinstance(reader, WebInput) or not _hero_quiet(startup=True):
+        return None
+    # Do not reserve a switch in anticipation of a future stop point.
+    # Maintenance also uses the welcome registry before the first read.
+    setup = reader.setup_scope
+    scope = setup or live.get_active_welcome_scope()
+    if scope is None or (not setup and (not reader.read_started or reader.player_queued)):
+        return None
+
+    def stop(released):
+        # Registry validation may have outlasted this exact operation.
+        if released.is_set() or not _hero_quiet(startup=True):
+            return False
+        if live.get_lifecycle_turn_scopes() != ((setup,) if setup else ()):
+            return False
+        if not setup and live.get_active_welcome_scope() is not scope:
+            return False
+        with scope.lock:
+            if released.is_set() or reader.setup_scope is not setup:
+                return False
+            if not setup and (reader.player_queued or scope.phase == "APPLYING"):
+                return False
+            if not scope.request_supersession("hero_switch")["accepted"]:
+                return False
+        scope.quiescent.wait()
+        if setup:
+            worker.join()
+        return _hero_quiet()
+
+    return stop
+
+
+def _restart_for_hero(op):
+    # The supervisor keeps the old pointer until the bound replacement is ready.
+    with message_cache_lock:
+        if _unpersisted_messages:
+            raise OSError
+    _flush_learned_record()
+    socketio.emit('hero_selection_changed', {'operation_id': op['id']})
+
+    def restart():
+        socketio.sleep(0.5)  # deliver the acknowledgement before the managed restart
+        _hero_gate.depart(op['id'], os._exit)
+
+    socketio.start_background_task(restart)
+
+
+@socketio.on('list_heroes')
+def handle_list_heroes(data=None):
+    return _hero_gate.games()
+
+
+@socketio.on('create_hero')
+def handle_create_hero(data=None):
+    return _hero_gate.change(data, create=True, quiet=_hero_quiet,
+                             reader=lambda: user_input_queue if _game_thread_running() else None,
+                             restart=_restart_for_hero)
+
+
+@socketio.on('select_hero')
+def handle_select_hero(data=None):
+    return _hero_gate.change(data, create=False, quiet=_hero_quiet, startup=_hero_startup_stop,
+                             reader=lambda: user_input_queue if _game_thread_running() else None,
+                             restart=_restart_for_hero)
+
 
 @socketio.on('start_game')
 def handle_start_game():
@@ -8546,10 +8745,14 @@ _server_serving = threading.Event()
 
 @app.route('/health')
 def health():
-    return jsonify(_health_state())
+    state = _health_state()
+    if _hero_launch and _hero_launch.expected:
+        state['hero'] = _hero_launch.identity() if _hero_launch.operation else _hero_launch.expected
+    return jsonify(state)
 
 
 @app.route('/shutdown', methods=['POST'])
+@_hero_gate.participant
 def shutdown():
     """Graceful stop for a launcher holding the launch token (desktop shell or
     world supervisor): raise the Quit stop, let the turn and the model sends
@@ -8560,6 +8763,7 @@ def shutdown():
     if _shutdown_requested.is_set():
         return jsonify({'status': 'stopping'}), 202
     _shutdown_requested.set()
+    withdrawn = _hero_gate.withdraw_for_shutdown()
     play_allowance.cancel_timer()  # #2072
 
     def stop_when_quiet():
@@ -8567,6 +8771,10 @@ def shutdown():
             _quit_stop(lambda event, payload: socketio.emit(event, payload))
         except Exception as exc:
             print(f"ERROR raising the Quit stop for shutdown: {exc}")
+        # Stop the worker first. A switching handler may itself need that
+        # handback before it can clear its disk reservation.
+        if withdrawn is not None:
+            withdrawn.wait()
         while True:
             state = _health_state()
             if state['in_flight'] == 0 and state['background_pending'] == 0:
@@ -8591,6 +8799,37 @@ def shutdown():
     return jsonify({'status': 'stopping'}), 202
 
 
+def _await_hero_listener(server):
+    """Observe the first running server loop before releasing any WSGI request."""
+    admitted = threading.Event()
+    application = server.app
+    original = server.service_actions
+
+    def waiting(environ, start_response):
+        if not admitted.wait(5):
+            return Response(status=503)(environ, start_response)
+        return application(environ, start_response)
+
+    def observe():
+        original()
+        _server_serving.set()
+        try:
+            # Run the health handler inside the listener process. No external
+            # probe, credentials or request can authorize the switch.
+            with app.app_context():
+                response = health().get_json()
+            _hero_gate.slots = _hero_launch.ready(response)
+        except BaseException:
+            _server_serving.clear()
+            raise
+        server.service_actions = original
+        server.app = application
+        admitted.set()
+
+    server.app = waiting
+    server.service_actions = observe
+
+
 def serve(selected_ui, toolkit=False, no_browser=False, bound_socket=None):
     """Run the server in this process (run_web --serve, or this file as a
     script). With bound_socket (--port / --port-or-free: bind first, then
@@ -8609,13 +8848,24 @@ def serve(selected_ui, toolkit=False, no_browser=False, bound_socket=None):
         browser_thread.start()
     
     print("Starting NeverEndingQuest Web Interface...")
+    if bound_socket is None and _hero_launch and _hero_launch.operation:
+        from utils.local_server import bind_listen
+        import config
+        bound_socket = bind_listen(getattr(config, 'WEB_PORT', 8357), host=WEB_HOST)
     if bound_socket is not None:
         from werkzeug.serving import make_server
         _served_port = bound_socket.getsockname()[1]
         server = make_server(WEB_HOST, _served_port, app, threaded=True, fd=bound_socket.fileno())
         print(f"Serving at http://127.0.0.1:{_served_port}{_web_start_path()}")
-        _server_serving.set()
+        if _hero_launch and _hero_launch.operation:
+            _await_hero_listener(server)
+        else:
+            if _hero_launch:
+                _hero_gate.slots = _hero_launch.ready()
+            _server_serving.set()
         server.serve_forever()
+        if _hero_launch and _hero_launch.operation:
+            raise RuntimeError("listener stopped before readiness")
         return
     try:
         import config
@@ -8627,6 +8877,8 @@ def serve(selected_ui, toolkit=False, no_browser=False, bound_socket=None):
     
     # Run the Flask app with SocketIO
     _server_serving.set()
+    if _hero_launch:
+        _hero_gate.slots = _hero_launch.ready()
     socketio.run(app,
                 host=WEB_HOST,
                 port=port,

@@ -25,7 +25,7 @@ import filecmp
 import json
 import os
 
-from utils.data_root import install_root
+from utils.data_root import hero_game, install_root
 
 RESET_UNFINISHED = {"resetInProgress": True}
 
@@ -114,6 +114,8 @@ def stale_files(root="."):
     installed = os.path.join(install_root(), "modules")
     if os.path.realpath(root) == os.path.realpath(install_root()) or not os.path.isdir(installed):
         return []
+    if hero_game(root):
+        return [(name, path) for name, path, _ in _slot_updates(root)]
     stale = []
     for name in sorted(os.listdir(installed)):
         shipped = _identity(os.path.join(installed, name))
@@ -127,10 +129,31 @@ def stale_files(root="."):
     return stale
 
 
+def _slot_updates(root):
+    from pathlib import Path
+    from utils.hero_seed import verified_module_files
+
+    for name, path, payload in verified_module_files():
+        target = Path(root) / "modules" / name / path
+        try:
+            if not target.is_file() or target.read_bytes() != payload:
+                yield name, path, payload
+        except OSError as exc:
+            raise OSError("A module reset file could not be saved: %s" % target.name) from exc
+
+
 def refresh_shipped_files(root="."):
     """Replace each stale shipped file from the install, one whole file at a time."""
     from core.nql import occupants
     from utils.module_lifecycle import copy_file_verified
+
+    if hero_game(root):
+        from pathlib import Path
+        for name, path, payload in _slot_updates(root):
+            target = Path(root) / "modules" / name / path
+            copy_file_verified(payload, target)
+        occupants._AUTHORED_CACHE.clear()
+        return
 
     installed = os.path.join(install_root(), "modules")
     for name, path in stale_files(root):
@@ -141,10 +164,10 @@ def refresh_shipped_files(root="."):
     occupants._AUTHORED_CACHE.clear()
 
 
-def reset_unfinished():
+def reset_unfinished(root="."):
     """True when a Reset that replaces shipped files has not reached its last act."""
     try:
-        with open("party_tracker.json", encoding="utf-8") as handle:
+        with open(os.path.join(root, "party_tracker.json"), encoding="utf-8") as handle:
             return json.load(handle) == RESET_UNFINISHED
     except (OSError, ValueError):
         return False

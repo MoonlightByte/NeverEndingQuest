@@ -54,6 +54,7 @@ for dist_name in ("flask-socketio", "python-socketio", "python-engineio", "pillo
 for folder in ("prompts", "core/validation/prompt_copies", "data", "schemas", "modules", "graphic_packs",
                "web/templates", "web/static"):
     datas += tracked(folder)
+datas.append((os.path.join(ROOT, "utils", "hero_seed.json"), "utils"))
 datas += built("web/frontend/dist")
 for name in ("config_template.py", "VERSION", "LICENSE", "LICENSE-APACHE", "LICENSE-SRD", "LICENSING.md"):
     datas.append((os.path.join(ROOT, name), "."))

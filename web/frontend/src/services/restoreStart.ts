@@ -19,7 +19,8 @@ import { needsOpenaiKey } from '../components/settings/keySetupText'
 import { allowanceLocked } from '../components/layout/allowanceText'
 import { useAllowance } from '../stores/allowance'
 import { emitC } from './socket'
-import { RELOAD_RESTORE_OUTCOME_KEY } from './restart'
+import { heroes } from './heroes'
+import { RELOAD_RESTORE_OUTCOME_KEY, RELOAD_HERO_KEY } from './restart'
 
 export const RESTORE_RELOAD_LINES: Readonly<Record<string, string>> = {
   selected_applied: 'Game loaded.',
@@ -82,7 +83,10 @@ export function startAfterRestoreReload(): void {
     // The socket's connect handler clears notices (services/socket.ts), so the line waits for the
     // connect and the first snapshot, like the start.
     const s = useSession.getState()
-    if (!s.connected || s.serverInstanceId === null) return false
+    if (!s.connected || s.serverInstanceId === null || heroes.snapshot().blocked) return false
+    const source = window.sessionStorage.getItem(RELOAD_HERO_KEY)
+    window.sessionStorage.removeItem(RELOAD_HERO_KEY)
+    if (source && source !== JSON.stringify(heroes.binding())) return true
     if (outcome !== 'selected_applied') {
       decided = true
       useConnectionNotice.getState().show(line)
@@ -101,7 +105,7 @@ export function startAfterRestoreReload(): void {
   if (decide()) return
   const stops: Array<() => void> = []
   const check = () => { if (decide()) stops.splice(0).forEach((stop) => stop()) }
-  stops.push(useSession.subscribe(check), useDialogs.subscribe(check), useAllowance.subscribe(check))
+  stops.push(heroes.subscribe(check), useSession.subscribe(check), useDialogs.subscribe(check), useAllowance.subscribe(check))
   const wait = setTimeout(() => { allowanceWaitOver = true; check() }, ALLOWANCE_WAIT_MS)
   stops.push(() => clearTimeout(wait))
 }

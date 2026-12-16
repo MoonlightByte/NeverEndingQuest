@@ -477,15 +477,21 @@ def main(ui="react", toolkit=False, args=None, bound_socket=None):
         # #1681/#1682 (E1): one interpreter per world. A Load or Reset still
         # ends this process with exit 0; the launcher starts it again.
         import web.web_interface as web_server
+        web_server._hero_launch = getattr(args, 'hero_launch', None)
         web_server.serve(selected_ui, toolkit, no_browser=args.no_browser, bound_socket=bound_socket)
         return 0
 
+    from utils.hero_slots import local_selection_allowed
+    managed = not toolkit and local_selection_allowed()
+    switching = False
     # Run the web interface with restart capability
     while True:
         try:
             # Run the web interface and capture the return code
             child_env = os.environ.copy()
             child_env.pop("NEQ_START_PATH", None)
+            child_env["NEQ_MANAGED_GAME"] = "1" if managed else "0"
+            child_env["NEQ_SWITCH_HERO"] = "1" if switching else "0"
             server_script = "web/web_interface.py"
             if os.environ.get("NEQ_DATA_DIR"):
                 # The working directory is the data root; the server stays in the install folder.
@@ -506,6 +512,14 @@ def main(ui="react", toolkit=False, args=None, bound_socket=None):
             from utils.provider_gateway import child_argv
             result = subprocess.run(child_argv(command), env=child_env)  # #1682
             
+            if managed and result.returncode == 75:
+                switching = True
+                continue
+            if switching and result.returncode != 0:
+                # One recovery launch. An uncommitted change is aborted at boot.
+                switching = False
+                continue
+            switching = False
             # Check if it was a planned restart (exit code 0)
             if result.returncode == 0:
                 print("\n[RESTART] Server shutdown detected. Restarting in 2 seconds...")
@@ -554,7 +568,14 @@ if __name__ == "__main__":
     data_root = resolve_data_root(args.data_dir)
     # --serve: bind first, so NEQ_PORT=<n> is the first line a launcher reads.
     bound_socket = bind_for_args(args, root=data_root) if args.serve else None
-    if data_root is not None:
+    if args.serve and desktop_mode() and not args.toolkit and data_root is not None:
+        from utils.hero_slots import local_selection_allowed
+        if local_selection_allowed():
+            from utils.hero_launch import HeroLaunch
+            Path(data_root).mkdir(parents=True, exist_ok=True)
+            args.hero_launch = HeroLaunch(data_root, os.environ.pop("NEQ_SWITCH_HERO", None) == "1")
+    launch = getattr(args, "hero_launch", None)
+    if data_root is not None and (not launch or launch.path == launch.slots.original):
         prepare_data_root(data_root)
         enter_data_root(data_root)
         from utils.shipped_modules import launch_reset

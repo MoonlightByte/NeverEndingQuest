@@ -15,7 +15,7 @@ data root at startup and every cwd-relative path keeps working unchanged.
   read-only content (prompts/, schemas/, data/) file by file from the install
   folder, never touching the game-written paths, and add only the modules and
   graphic packs the root lacks. Nothing the game wrote is ever overwritten.
-- enter_data_root(): chdir into the root and put it first on sys.path, so the
+- enter_data_root(): chdir into the root and put its settings folder first on sys.path, so the
   config.py saved there is the one every `import config` finds. Children
   inherit NEQ_DATA_DIR and call apply_data_root_path() at their entry point.
 
@@ -141,21 +141,44 @@ def prepare_data_root(root, source=None):
     return copied
 
 
+def settings_root(root):
+    """Only a managed extra game shares its original install's preferences."""
+    if os.environ.get("NEQ_HERO_SLOT") == root and hero_game(root):
+        return os.path.dirname(os.path.dirname(root))
+    return root
+
+
 def apply_data_root_path():
-    """Put NEQ_DATA_DIR first on sys.path; no-op when it is not set."""
+    """Resolve config.py from the installation, including in provider children."""
     root = resolve_data_root()
     if root is None:
         return None
-    while root in sys.path:
-        sys.path.remove(root)
-    sys.path.insert(0, root)
+    folder = settings_root(root)
+    while folder in sys.path:
+        sys.path.remove(folder)
+    sys.path.insert(0, folder)
     return root
 
 
 def enter_data_root(root):
-    """Make root the working directory and the first import location."""
+    """Make root the working directory and prioritize its installation config."""
     root = os.path.abspath(root)
     os.environ["NEQ_DATA_DIR"] = root
     os.chdir(root)
     apply_data_root_path()
     return root
+
+
+def hero_game(root="."):
+    """Only extra slots use private portraits and manifest-only refresh."""
+    path = os.path.abspath(root)
+    if os.path.basename(os.path.dirname(path)) != ".hero-games":
+        return False
+    from utils.hero_slots import _identifier
+    return _identifier(os.path.basename(path))
+
+
+def portrait_directory(root, static):
+    if hero_game(root):
+        static = os.path.join(os.path.abspath(root), "web", "static")
+    return os.path.join(static, "portraits")

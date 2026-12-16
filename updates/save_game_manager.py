@@ -239,6 +239,13 @@ def _active_combat_snapshot_lease(timeout_seconds=30.0, wait_callback=None):
 _CURRENT_MODULE = object()
 
 
+def _hero_control_path(relative):
+    """Only the reserved root entries belong to the launcher."""
+    top = relative.split("/", 1)[0]
+    return (top in (".hero-games", ".hero-id", ".hero-games.transaction.lock")
+            or ("/" in relative and top.startswith(".hero-games.init-")))
+
+
 class SaveGameManager:
     """Manages save and restore operations for the Dungeon Master system"""
     
@@ -512,7 +519,8 @@ class SaveGameManager:
                 relative = os.path.relpath(os.path.join(root, filename), save_path)
                 normalized = relative.replace("\\", "/")
                 if (
-                    filename == "save_metadata.json"
+                    _hero_control_path(normalized)
+                    or filename == "save_metadata.json"
                     or Path(relative) == SIDECAR_PATH
                     or filename.endswith(".lock")
                     or normalized in APPLICATION_OWNED_REFERENCE_FILES
@@ -806,6 +814,9 @@ class SaveGameManager:
         # Convert to forward slashes for consistent pattern matching
         filepath = filepath.replace("\\", "/")
         
+        if _hero_control_path(filepath):
+            return False
+
         # Special case: Always include portrait images
         if "/portraits/" in filepath and filepath.endswith(".png"):
             return True
@@ -1392,6 +1403,8 @@ class SaveGameManager:
                 if "saved_games" in root or "save_20" in root:
                     continue
                 
+                if root == ".":
+                    dirs[:] = [d for d in dirs if not _hero_control_path(d + "/")]
                 # Skip directories that should be excluded
                 dirs[:] = [d for d in dirs if not any(
                     d == "saved_games" or 
@@ -1860,6 +1873,11 @@ class SaveGameManager:
                 "data/companion_memories/",  # Private campaign runtime state
             ]
             
+            from utils.data_root import hero_game
+            if hero_game():
+                # A snapshot before the first upload has no portrait files.
+                directories_to_clean.append("web/static/portraits/")
+
             # Add module-specific directories if we have a current module
             if self.current_module:
                 module_base = f"modules/{self.current_module}"
@@ -1882,7 +1900,13 @@ class SaveGameManager:
                 parent = os.path.dirname(relative)
                 if parent:
                     self._restore_io(os.makedirs, parent, exist_ok=True)
-                if relative in replacements or relative == os.fspath(DEFAULT_LEDGER_PATH):
+                if relative == "party_tracker.json":
+                    # A retry must read the live tracker to take the combat lease.
+                    # Never truncate it before the selected bytes are durable.
+                    from utils.module_lifecycle import ModuleLifecycleStore
+                    self._restore_io(ModuleLifecycleStore._atomic_write_bytes, Path(relative), expected[1])
+                    self._restore_io(shutil.copystat, source_file, relative)
+                elif relative in replacements or relative == os.fspath(DEFAULT_LEDGER_PATH):
                     self._restore_io(Path(relative).write_bytes, expected[1])
                     if relative not in replacements:
                         self._restore_io(shutil.copystat, source_file, relative)

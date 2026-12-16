@@ -238,10 +238,23 @@ export interface InputPermission {
 
 export interface CompressionStamp { compression_sequence?: number; server_instance_id?: string }
 
+export interface HeroBinding { active: string; generation: number }
+export interface HeroRow {
+  id: string; name?: string; module?: string; modified?: number; draft?: boolean; unavailable?: boolean
+}
+export interface HeroEvents {
+  list_heroes: undefined
+  create_hero: HeroBinding & { operation_id: string }
+  select_hero: HeroBinding & { operation_id: string; target: string }
+}
+
 export interface ServerEvents {
+  hero_selection_changed: { operation_id: string };
   roll_prompt: { prompt: RulesRollPrompt | null; roll_revision?: number; server_instance_id?: string; refused_submission?: string };
   input_queued: { submission: string };
   connected: {
+    hero_bindings?: boolean;
+    hero_binding?: { active: string | null; generation: number; original?: string | null; can_create?: boolean };
     data: string;
     capabilities?: UiProtocolCapabilities;
     queued_submissions?: string[];

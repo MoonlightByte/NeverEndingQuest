@@ -1,3 +1,4 @@
+import { heroes } from '../../services/heroes'
 import { usePhone } from '../mobile/phoneContext'
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, FocusEventHandler, MouseEventHandler } from 'react'
@@ -106,7 +107,7 @@ function VoiceSettings() {
         utterance.onend = () => { if (current === generation.current) finishAudio(playbackOwner, () => setPreviewing(false)) }; utterance.onerror = utterance.onend
         window.speechSynthesis.speak(utterance)
       } else {
-        const response = await fetch('/api/tts', { signal: controller.signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, voice: voice || 'fable', model: engine === 'openai-hd' ? 'tts-1-hd' : 'tts-1' }) })
+        const response = await heroes.post('/api/tts', { signal: controller.signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, voice: voice || 'fable', model: engine === 'openai-hd' ? 'tts-1-hd' : 'tts-1' }) })
         if (!response.ok) throw new VoiceRefused()
         const blob = await response.blob()
         if (current !== generation.current) return

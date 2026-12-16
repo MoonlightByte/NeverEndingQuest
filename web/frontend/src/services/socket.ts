@@ -1,3 +1,4 @@
+import { heroes } from './heroes'
 import { isTransientNotice, useConnectionNotice } from '../stores/connectionNotices'
 import { useRulesRoll } from '../stores/rulesRoll'
 import { useInputSuggestion } from '../stores/inputSuggestion'
@@ -28,7 +29,7 @@ import { cancelPendingRestart, reloadIfRestartPending } from './restart'
 // Use Socket.IO's default polling-first negotiation. The local Flask/Werkzeug
 // server does not guarantee direct WebSocket support on every supported setup;
 // forcing websocket-only leaves the UI permanently disconnected there.
-export const socket: Socket = io()
+export const socket: Socket = io({ auth: { hero_bindings: true } })
 
 let requestSequence = 0
 // #1396: image answers go to every connection, so their request ids must not
@@ -77,6 +78,9 @@ const pendingLines = new Map<string, {
   buffered?: boolean
   disconnected?: ReturnType<typeof setTimeout>
 }>()
+
+heroes.draftReader(() => [...Array.from(pendingLines.values(), line => line.input),
+  useUnsentLine.getState().line].filter(Boolean).join('\n'))
 
 function currentAttempt(id: string): boolean {
   const line = pendingLines.get(id)
@@ -147,20 +151,35 @@ export function emitC<K extends keyof ClientEvents>(ev: K, payload: ClientEvents
     if (!socket.connected) return
     return hydration.request(ev as HydrationEvent, payload as HydrationPayload)
   }
+  // This pair never changes in this document, even across transport epochs.
+  const pair = heroes.binding()
+  const read = ev.startsWith('request_') || ev.startsWith('get_')
+  if (!read && (heroes.snapshot().blocked || (pair && !socket.connected))) {
+    if (ev === 'user_input') useUnsentLine.getState().report((payload as ClientEvents['user_input']).input)
+    return
+  }
   if (!socket.connected && (ev === 'set_build_art' || ev === 'submit_check_roll' || ev === 'set_companion_voices')) return
   if (ev === 'user_input') {
-    sendPlayerLine(payload as ClientEvents['user_input'])
+    sendPlayerLine({ ...(payload as ClientEvents['user_input']), ...pair })
     return
   }
   if (ev === 'submit_check_roll' && hydration.supportsRollGenerationsAndReceipts()) {
     const roll = payload as ClientEvents['submit_check_roll']
     const submission = `${tabToken}-${++requestSequence}`
     pendingRoll = { id: roll.id, submission }
-    socket.emit(ev, { ...roll, submission })
+    if (pair) heroes.write(ev, { ...roll, submission }, reply => {
+      if (reply?.status === 'stale') {
+        clearRoll()
+        heroes.stale(reply)
+        refreshAuthoritativeState()
+      }
+    })
+    else socket.emit(ev, { ...roll, submission })
     return
   }
   const identified = withRequestIdentity(String(ev), payload)
-  if (CLIENT_EVENT_ARITY[ev] === 0) {
+  if (pair && !read) heroes.write(ev, identified.payload)
+  else if (CLIENT_EVENT_ARITY[ev] === 0) {
     socket.emit(ev)
   } else {
     socket.emit(ev, identified.payload)
@@ -215,13 +234,21 @@ function beginEpoch(): void {
   clearRoll()
 }
 
+// Keep the composer and dialogs disconnected until the managed page has
+// established its game. Hydration still runs on the underlying transport.
+heroes.subscribe(() => {
+  if (connectionLive && socket.connected && !heroes.snapshot().blocked && !useSession.getState().connected) {
+    useSession.getState().setConnected(true)
+  }
+})
+
 socket.on('connect', () => {
   useConnectionNotice.getState().clear()
   void reloadIfRestartPending()
   if (!advertisedBeforeConnect) beginEpoch()
   advertisedBeforeConnect = false
   connectionLive = true
-  useSession.getState().setConnected(true)
+  if (!heroes.snapshot().blocked) useSession.getState().setConnected(true)
   // These values can change while a tab is asleep or disconnected. Components
   // remain mounted across reconnects, so their mount effects will not run again.
   // Refresh the volatile server-owned state on every successful connection.
@@ -296,6 +323,7 @@ on('connected', (payload) => {
       line.instance = instance
     }
   }
+  heroes.attach(socket, payload.hero_bindings === true && (import.meta.env.VITE_EDITION ?? 'local') === 'local', payload.hero_binding)
   if (payload.server_instance_id && payload.server_instance_id !== displayedServerInstance) {
     useLog.setState({ messages: [], previousSessionCount: 0, images: [] })
     displayedServerInstance = payload.server_instance_id
@@ -306,7 +334,7 @@ on('connected', (payload) => {
   // delivers `connect`, so the history window must open here (#1373).
   useLog.getState().beginHistorySync()
   useSession.getState().bindInputServer(payload.server_instance_id, payload.capabilities?.input_permission === true)
-  useSession.getState().setConnected(true)
+  if (!heroes.snapshot().blocked) useSession.getState().setConnected(true)
   if (connectionLive && changed) refreshAuthoritativeState()
 })
 on('version_status', (v) => useSession.getState().setVersion(v))

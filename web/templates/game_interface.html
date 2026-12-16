@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>NeverEndingQuest</title>
+    <script src="{{ url_for('static', filename='js/heroGames.js') }}"></script>
     <script src="{{ url_for('static', filename='js/vendor/socket.io-4.6.0.min.js') }}"></script>
     <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600&family=Crimson+Text:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
     <style>
@@ -4399,6 +4400,7 @@
         </div>
     </div>
 
+    <dialog id="hero-dialog" aria-label="Heroes" style="max-width:min(32rem,90vw);background:#222;color:white"></dialog>
     <div class="header">
         <h1>Never<span>Ending</span>Quest <small style="font-size: 0.4em; opacity: 0.7;" id="version-display">v{{ version }}</small><button id="update-button" style="display: none; margin-left: 10px; padding: 4px 12px; font-size: 11px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-family: Arial, sans-serif;" onclick="showUpdateDialog()">[UPDATE] Update Available</button></h1>
         <div class="location-info" id="location-info">
@@ -4409,6 +4411,8 @@
             <span id="spend-line" class="spend-line" tabindex="0" style="display:none; font-size:0.75em; opacity:0.8; margin-right:8px; white-space:nowrap;"></span>
             <span id="status-text">Disconnected</span>
             <div class="status-indicator" id="status-indicator"></div>
+            <button hidden class="load-button" id="new-hero-button" onclick="games.show('confirm')">New hero</button>
+            <button hidden class="load-button" id="heroes-button" onclick="games.show('list')">Heroes</button>
             <button class="start-button" id="start-button" onclick="startGame()">Start Game</button>
             <div class="save-load-buttons">
                 <button class="save-button" id="save-button" onclick="openSaveDialog()" disabled title="Save Game">Save</button>
@@ -4734,7 +4738,14 @@
         function legacyJsonAttribute(value) {
             return escapeLegacyHtml(JSON.stringify(value) ?? 'null');
         }
-        const socket = io();
+        const socket = io({ auth: { hero_bindings: true } });
+        function heroWrite(event, data) {
+            if (!socket.connected) return;
+            if (window.neqHeroes.binding() || window.neqHeroes.snapshot().blocked) {
+                return window.neqHeroes.write(event, data);
+            }
+            return data === undefined ? socket.emit(event) : socket.emit(event, data);
+        }
         let connected = false;
         let gameStarted = false;
         let startupAttaching = false;
@@ -4754,6 +4765,119 @@
         let hoverTimer = null;    // For managing hover delay on video preview
         let isHoveringInitiative = false; // Track if we're hovering over an initiative item
         
+        const games = window.neqHeroes;
+        const heroDialog = document.getElementById('hero-dialog');
+        const pendingHeroLines = new Map();
+        function settleHeroLine(id, refused) {
+            const line = pendingHeroLines.get(id);
+            if (!line) return;
+            pendingHeroLines.delete(id);
+            if (refused) {
+                const box = document.getElementById('user-input');
+                box.value = [line.text, box.value].filter(Boolean).join(' ');
+                returnedWords = box.value;
+                updateReturnedHint();
+            }
+        }
+        socket.on('input_queued', receipt => settleHeroLine(receipt.submission, false));
+        socket.on('connected', data => {
+            for (const id of data.queued_submissions || []) {
+                if (pendingHeroLines.get(id)?.instance === data.server_instance_id) settleHeroLine(id, false);
+            }
+            games.attach(socket, data?.hero_bindings === true, data?.hero_binding);
+        });
+        games.draftReader(() => [...Array.from(pendingHeroLines.values(), line => line.text),
+            document.getElementById('user-input').value].filter(Boolean).join('\n'));
+        function sendHeroLine(text, setup) {
+            const submission = crypto.getRandomValues(new Uint32Array(4)).join('-');
+            pendingHeroLines.set(submission, { text, instance: displayedServerInstance });
+            socket.timeout(60000).emit('user_input', {
+                ...games.binding(), input: text, submission, ...(setup ? { setup_prompt: setup } : {})
+            }, (err, result) => {
+                if (err && !socket.connected) {
+                    setTimeout(() => settleHeroLine(submission, true), 60000);
+                } else settleHeroLine(submission, err || result !== 'queued');
+            });
+        }
+        let heroRollRevision = -1, heroRollWaiting = false;
+        function checkHeroRoll(prompt, revision) {
+            if (!Number.isInteger(revision) || revision <= heroRollRevision) return;
+            heroRollRevision = revision;
+            heroRollWaiting = !!prompt && !prompt.submitted;
+        }
+        socket.on('roll_prompt', data => {
+            if (data.server_instance_id && data.server_instance_id !== displayedServerInstance) return;
+            checkHeroRoll(data.prompt, data.roll_revision);
+            renderHeroes();
+        });
+        socket.on('ui_state_snapshot', data => checkHeroRoll(data.roll_prompt, data.roll_revision));
+        function renderHeroes() {
+            const s = games.snapshot(), t = games.words;
+            const ready = connected && s.ready && !s.blocked && !initialInputSnapshot;
+            const idle = ready && !inputAttached && !gameStarted && !startupAttaching && !legacyRestoreHeld();
+            const settled = !heroRollWaiting && !legacyProcessing && !initiativeOrder.length &&
+                (idle || (ready && gameStarted && inputAttached && inputHistoryReady && !legacyRestoreHeld() && inputPermission?.state === 'play'));
+            const draft = s.heroes.some(row => row.draft || row.unavailable);
+            document.getElementById('heroes-button').hidden = !ready;
+            document.getElementById('new-hero-button').hidden = !idle || !settled || !s.canCreate;
+            if (games.managed()) renderLegacyInput(false);
+            document.querySelector('.header').inert = s.blocked;
+            if (!s.screen) {
+                if (heroDialog.open) heroDialog.close();
+                if (idle && legacyKey.provider && legacyKey.hasKey !== null && games.takeStart()) startGame();
+                return;
+            }
+            if (s.screen === 'stale' && heroDialog.open && heroDialog.dataset.screen === 'stale') return;
+            heroDialog.dataset.screen = s.screen;
+            heroDialog.replaceChildren();
+            function add(tag, text, click) {
+                const el = document.createElement(tag);
+                el.textContent = text;
+                if (click) {
+                    el.className = 'dialog-button';
+                    el.onclick = click;
+                }
+                heroDialog.append(el);
+                return el;
+            }
+            const cancel = () => games.show(null);
+            if (s.screen === 'confirm' && !draft) {
+                add('h3', t.confirm);
+                add('p', t.explain);
+                add('button', t.cancel, cancel);
+                add('button', t.accept, () => games.change()).disabled = !settled || !s.heroes.length;
+            } else if (s.screen === 'list' || s.screen === 'confirm') {
+                add('h3', t.list);
+                s.heroes.forEach((row, i) => {
+                    add('p', games.label(row, i));
+                    const saved = games.recover(row);
+                    if (saved) add('textarea', saved).readOnly = true;
+                    const current = row.id === s.active;
+                    if (current) add('strong', t.current);
+                    if (row.unavailable) add('p', t.unavailable);
+                    else if (!current || idle) add('button', row.draft ? t.draft : t.play, () => {
+                        if (current) { cancel(); startGame(); }
+                        else games.change(row.id);
+                    }).disabled = s.blocked;
+                });
+                if (!idle && settled && s.canCreate) add('button', t.create, () => games.show('confirm'));
+                add('button', t.cancel, cancel);
+            } else {
+                add('p', s.screen === 'stale' ? t.busy : t[s.screen]);
+                if (s.screen === 'stale' && s.recovery) add('textarea', s.recovery).readOnly = true;
+                if (s.screen === 'unavailable' && !s.blocked) add('button', t.cancel, cancel);
+                if (s.screen === 'stale' || s.screen === 'unavailable') add('button', t.retry, games.retry);
+                else if (s.screen !== 'opening') add('button', t.cancel, cancel);
+            }
+            if (!heroDialog.open) heroDialog.showModal();
+        }
+        heroDialog.oncancel = event => { event.preventDefault(); games.show(null); };
+        games.subscribe(renderHeroes);
+        for (const ev of ['ui_state_snapshot', 'status_update', 'startup_status', 'input_permission_changed',
+                'initiative_data_response', 'provider_changed', 'openai_key_status', 'game_resumed', 'game_started', 'game_loop_ended']) {
+            socket.on(ev, () => queueMicrotask(renderHeroes));
+        }
+        socket.on('game_started', () => games.onPlay());
         // Capitalize first letter of each word function
         function capitalizeWords(str) {
             if (!str) return str;
@@ -4835,7 +4959,7 @@
 
             addMessage('game-output', { type: 'system', content: 'Uploading and processing portrait...' });
 
-            fetch('/upload-portrait', {
+            window.neqHeroes.post('/upload-portrait', {
                 method: 'POST',
                 body: formData
             })
@@ -5418,7 +5542,7 @@
             }
             const layout = window.matchMedia && window.matchMedia('(max-width: 767px) and (orientation: portrait)').matches ? 'mobile' : 'desktop';
             // The narration as it is: the server adds the style, the cast and their reference sheet.
-            socket.emit('generate_image', { prompt: messageContent, request_id: requestId, source_message_id: messageId, layout: layout });
+            heroWrite('generate_image', { prompt: messageContent, request_id: requestId, source_message_id: messageId, layout: layout });
         }
         
         // TTS playback function with caching
@@ -5570,7 +5694,7 @@
         // #325-P: the narration's pieces, asked for once while it is in the cache.
         async function ttsPlan(narration, text) {
             if (narration.pieces) return narration.pieces;
-            const response = await fetch('/api/tts/plan', {
+            const response = await window.neqHeroes.post('/api/tts/plan', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
@@ -5588,7 +5712,7 @@
             if (narration.urls[index]) return Promise.resolve(narration.urls[index]);
             if (narration.requests.has(index)) return narration.requests.get(index);
             const request = (async () => {
-                const response = await fetch('/api/tts', {
+                const response = await window.neqHeroes.post('/api/tts', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
@@ -5887,7 +6011,7 @@
         }
 
         function canSendLegacyInput() {
-            return connected && !legacyProcessing && !legacyRestoreHeld()
+            return connected && !games.snapshot().blocked && !legacyProcessing && !legacyRestoreHeld()
                 && (gameStarted || startupAttaching)
                 && (!inputPermissionRequired || (inputAttached && inputHistoryReady
                     && (inputPermission?.state === 'prompt' || inputPermission?.state === 'play')));
@@ -6006,6 +6130,8 @@
                 clearCompressionError();
                 clearTimeout(memoryOutcomeTimer);
                 document.getElementById('episodic-upgrade-progress').classList.remove('active');
+                heroRollRevision = -1;
+                heroRollWaiting = false;
                 inputPermission = null;
                 inputAttached = false;
                 inputHistoryReady = false;
@@ -6452,7 +6578,7 @@
                     inputAttached = false;
                     renderLegacyInput(false);
                 }
-                socket.emit('start_game');
+                heroWrite('start_game');
             }
         }
         
@@ -6461,7 +6587,8 @@
             const value = input.value.trim();
             if (value && !input.disabled && canSendLegacyInput()) {
                 const prompt = inputPermission?.setup_prompt;
-                if (prompt) {
+                if (games.managed()) sendHeroLine(value, prompt);
+                else if (prompt) {
                     const submission = crypto.getRandomValues(new Uint32Array(4)).join('-');
                     socket.emit('user_input', { input: value, setup_prompt: prompt, submission }, result => {
                         if (result === 'return_draft') input.value = [value, input.value].filter(Boolean).join(' ');
@@ -7799,7 +7926,7 @@
             (function () {
                 var saveBtn = document.getElementById('local-save-btn');
                 if (saveBtn) saveBtn.addEventListener('click', function () {
-                    socket.emit('set_local_endpoint', {
+                    heroWrite('set_local_endpoint', {
                         base_url: (document.getElementById('local-base-url') || {}).value || '',
                         model: (document.getElementById('local-model') || {}).value || '',
                         api_key: (document.getElementById('local-api-key') || {}).value || ''
@@ -7820,7 +7947,7 @@
                     if (!base.trim()) { setStatus('Please enter a Server URL first.', false, false); return; }
                     setStatus('Testing connection...', false, true);
                     testBtn.disabled = true;
-                    socket.emit('test_local_endpoint', {
+                    heroWrite('test_local_endpoint', {
                         base_url: base,
                         model: (document.getElementById('local-model') || {}).value || '',
                         api_key: (document.getElementById('local-api-key') || {}).value || ''
@@ -7851,7 +7978,7 @@
                 if (b) b.addEventListener('click', function () {
                     if (legacyKey.check && legacyKey.check.result === 'checking') return;
                     var inp = document.getElementById('openai-key-input');
-                    socket.emit('set_openai_key', { api_key: inp ? inp.value : '' });
+                    heroWrite('set_openai_key', { api_key: inp ? inp.value : '' });
                     if (inp) inp.value = '';  // do not keep the secret in the field
                 });
                 var start = document.getElementById('openai-key-start-btn');
@@ -7874,7 +8001,7 @@
                 var b = document.getElementById('gemini-key-save-btn');
                 if (b) b.addEventListener('click', function () {
                     var inp = document.getElementById('gemini-key-input');
-                    socket.emit('set_gemini_key', { api_key: inp ? inp.value : '' });
+                    heroWrite('set_gemini_key', { api_key: inp ? inp.value : '' });
                     if (inp) inp.value = '';  // do not keep the secret in the field
                 });
             })();
@@ -7889,7 +8016,7 @@
                 var b = document.getElementById('claude-key-save-btn');
                 if (b) b.addEventListener('click', function () {
                     var inp = document.getElementById('claude-key-input');
-                    socket.emit('set_claude_key', { api_key: inp ? inp.value : '' });
+                    heroWrite('set_claude_key', { api_key: inp ? inp.value : '' });
                     if (inp) inp.value = '';  // do not keep the secret in the field
                 });
             })();
@@ -7906,7 +8033,7 @@
                 // Show loading state
                 this.disabled = true;
                 this.style.opacity = '0.6';
-                socket.emit('set_model_provider', { provider: provider });
+                heroWrite('set_model_provider', { provider: provider });
                 console.log('Provider changed to:', provider);
             });
 
@@ -8207,7 +8334,7 @@
                 // Use OpenAI TTS
                 try {
                     const model = engine === 'openai-hd' ? 'tts-1-hd' : 'tts-1';
-                    const response = await fetch('/api/tts', {
+                    const response = await window.neqHeroes.post('/api/tts', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ text: sampleText, voice: voice, model: model })
@@ -8803,7 +8930,7 @@
         }
         function openLoadDialog() { if (legacyKeyGate('load')) return; document.getElementById('load-dialog-overlay').style.display = 'flex'; loadSaveGameList(); }
         function closeLoadDialog() { document.getElementById('load-dialog-overlay').style.display = 'none'; selectedSaveFolder = null; updateLoadButtons(); }
-        function loadSaveGameList() { const saveList = document.getElementById('save-list'); saveList.innerHTML = 'Loading...'; socket.emit('action', { action: 'listSaves', parameters: {} }); }
+        function loadSaveGameList() { const saveList = document.getElementById('save-list'); saveList.innerHTML = 'Loading...'; heroWrite('action', { action: 'listSaves', parameters: {} }); }
         function selectSaveGame(saveFolder, element) { document.querySelectorAll('.save-item').forEach(item => { item.classList.remove('selected'); }); element.classList.add('selected'); selectedSaveFolder = saveFolder; updateLoadButtons(); }
         function updateLoadButtons() {
             const disabled = !selectedSaveFolder;
@@ -8813,21 +8940,21 @@
         function performSave() {
             const description = document.getElementById('save-description').value;
             const saveMode = document.getElementById('save-mode').value;
-            socket.emit('action', { action: 'saveGame', parameters: { description: description, saveMode: saveMode } });
+            heroWrite('action', { action: 'saveGame', parameters: { description: description, saveMode: saveMode } });
             closeSaveDialog();
         }
         function performLoad() {
             if (!selectedSaveFolder) return;
             if (confirm('This will restore the selected save and restart the server. Your current progress will be lost. Continue?')) {
                 serverRestartExpected = true;
-                socket.emit('action', { action: 'restoreGame', parameters: { saveFolder: selectedSaveFolder } });
+                heroWrite('action', { action: 'restoreGame', parameters: { saveFolder: selectedSaveFolder } });
                 closeLoadDialog();
             }
         }
         function deleteSelectedSave() {
             if (!selectedSaveFolder) return;
             if (confirm('Delete this save? This cannot be undone.')) {
-                socket.emit('action', { action: 'deleteSave', parameters: { saveFolder: selectedSaveFolder } });
+                heroWrite('action', { action: 'deleteSave', parameters: { saveFolder: selectedSaveFolder } });
                 setTimeout(() => loadSaveGameList(), 500);
                 selectedSaveFolder = null;
                 updateLoadButtons();
@@ -9191,7 +9318,7 @@
 
             addMessage('game-output', { type: 'system', content: 'Campaign reset initiated... The application will become unresponsive and may require a manual restart after the process completes.' });
             serverRestartExpected = true;
-            socket.emit('action', { action: 'nuclearReset', parameters: {} });
+            heroWrite('action', { action: 'nuclearReset', parameters: {} });
             closeResetDialog();
 
             // Disable all controls as the backend is about to do something drastic
@@ -9215,7 +9342,7 @@
             console.log('[UPDATE] Starting update process');
             document.getElementById('update-progress').style.display = 'block';
             document.getElementById('update-status').textContent = 'Starting update...';
-            socket.emit('trigger_update');
+            heroWrite('trigger_update');
         }
 
         // --- NEW SOCKET LISTENERS FOR RESTORE/RESET ---
@@ -9300,7 +9427,7 @@
             if (confirmExit) {
                 // Notify server of intentional exit
                 if (connected) {
-                    socket.emit('user_exit');
+                    heroWrite('user_exit');
                 }
                 
                 // Try to close the window/tab

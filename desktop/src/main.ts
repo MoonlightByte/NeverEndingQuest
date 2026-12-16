@@ -54,7 +54,7 @@ let mainWindow: BrowserWindow | null = null
 let statusWindow: BrowserWindow | null = null
 let exiting = false
 
-function spawnServer(token: string, port: number | null): ChildHandle {
+function spawnServer(token: string, port: number | null, switchingHero: boolean): ChildHandle {
   const cmd = serverCommand({
     packaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
@@ -64,6 +64,7 @@ function spawnServer(token: string, port: number | null): ChildHandle {
     port,
   })
   const env = childEnv(process.env, token)
+  env.NEQ_SWITCH_HERO = switchingHero ? '1' : '0'
   // Argv and env key names only; values (the token above all) never reach a log.
   log(`spawn ${cmd.file} ${cmd.args.join(' ')} env-keys=${Object.keys(env).sort().join(',')}`)
   rotate(serverLog)

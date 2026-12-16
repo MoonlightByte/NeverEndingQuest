@@ -1,3 +1,4 @@
+import { heroes } from '../../services/heroes'
 import { usePhone } from '../mobile/phoneContext'
 import { useEffect, useRef, useState } from 'react'
 import { useLog, useSettings } from '../../stores'
@@ -81,7 +82,7 @@ async function speechFailure(response: Response): Promise<Error> {
 
 async function speechPlan(narration: Narration, text: string): Promise<string[]> {
   if (narration.pieces) return narration.pieces
-  const response = await fetch('/api/tts/plan', {
+  const response = await heroes.post('/api/tts/plan', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text }),
@@ -100,7 +101,7 @@ function speechPiece(narration: Narration, index: number, voice: string, engine:
   const running = narration.requests.get(index)
   if (running) return running
   const request = (async () => {
-    const response = await fetch('/api/tts', {
+    const response = await heroes.post('/api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: narration.pieces![index], voice, model: engine === 'openai-hd' ? 'tts-1-hd' : 'tts-1' }),

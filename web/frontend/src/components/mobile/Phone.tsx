@@ -50,6 +50,8 @@ export function PhoneNav() {
 }
 
 type Actions = {
+  heroes?: () => void
+  newHero?: () => void
   start: () => void
   load: () => void
   save: () => void
@@ -173,6 +175,8 @@ export function PhoneHeader(a: Actions) {
               <button disabled={!a.canLoad} onClick={run(a.load)}>
                 Load game
               </button>
+              {local && a.newHero && <button onClick={run(a.newHero)}>New hero</button>}
+              {local && a.heroes && <button onClick={run(a.heroes)}>Heroes</button>}
               {local && <button onClick={run(() => dialog('settings'))}>Settings</button>}
               <button onClick={run(a.update)}>{a.hasUpdate ? 'Update available' : 'Version & updates'}</button>
               {local && (

@@ -1,3 +1,6 @@
+import { useRulesRoll } from '../../stores/rulesRoll'
+import { HeroDialog, useHeroes } from '../dialogs/HeroDialog'
+import { heroes } from '../../services/heroes'
 import { usePhone } from '../mobile/phoneContext'
 import { PhoneHeader } from '../mobile/Phone'
 import { useEffect, useRef, useState } from 'react'
@@ -43,7 +46,8 @@ export function HeaderBar() {
   const [confirmExit, setConfirmExit] = useState(false)
   const exitSubmitted = useRef(false)
   const { mode } = useUiMode()
-  const connected = useSession((s) => s.connected)
+  const games = useHeroes()
+  const connected = useSession((s) => s.connected) && !games.blocked
   const sessionMode = useSession((s) => s.mode)
   const recoveryRequired = useSession((s) => s.restoreRecoveryRequired)
   const restorePending = useSession((s) => s.restorePending)
@@ -122,10 +126,30 @@ export function HeaderBar() {
     ? (location.time ? `${location.day} ${location.month} ${location.year} - ${location.time}` : 'Time Unknown')
     : ''
 
+  const snapshot = useSession(s => s.serverInstanceId)
+  const processing = useSession(s => s.isProcessing)
+  const atPrompt = useSession(s => s.inputAttached && s.inputHistoryReady && s.inputPermission?.state === 'play')
+  const fighting = useWorld(s => s.initiative.active)
+  const keysReady = useDialogs(s => s.settings.provider !== null && s.settings.openaiHasKey !== null)
+  const idle = connected && !!snapshot && sessionMode === 'disconnected' && !isStarting && !restorePending && !recoveryRequired
+  const waitingRoll = useRulesRoll(s => !!s.prompt && !s.prompt.submitted)
+  const settled = !waitingRoll && !resetPending && !processing && !fighting && (idle || (gameReady && atPrompt))
+  const enabled = isLocalEdition && games.ready && !games.blocked && connected && !!snapshot
+  const picker = enabled ? () => heroes.show('list') : undefined
+  const createHero = enabled && idle && settled && games.canCreate
+    ? () => heroes.show('confirm') : undefined
+  const heroDialog = isLocalEdition && <HeroDialog start={handleStart} idle={idle} settled={settled} />
+  useEffect(() => {
+    if (gameReady && games.ready) heroes.onPlay()
+  }, [gameReady, games.ready])
+  useEffect(() => {
+    if (enabled && keysReady && idle && heroes.takeStart()) handleStart()
+  }, [enabled, keysReady, idle])
   if (phone?.active) return <>
-    <PhoneHeader start={handleStart} save={handleSave} load={handleLoad} reset={handleReset} update={handleVersion} toolkit={handleToolkit}
+    {heroDialog}
+    <PhoneHeader heroes={picker} newHero={createHero} start={handleStart} save={handleSave} load={handleLoad} reset={handleReset} update={handleVersion} toolkit={handleToolkit}
       exit={() => { exitSubmitted.current = false; setConfirmExit(true) }}
-      landing={!gameReady && !isStarting} hasUpdate={version?.update_available === true}
+      landing={!games.blocked && !gameReady && !isStarting && (!games.ready || !!snapshot)} hasUpdate={version?.update_available === true}
       startLabel={gameReady ? 'Game running' : isStarting ? 'Starting…' : startLabel}
       canStart={connected && !isStarting && !gameReady && !recoveryRequired && !restorePending && !startLockedByAllowance}
       canSave={!resetPending && connected && lifecycleAvailable}
@@ -159,6 +183,9 @@ export function HeaderBar() {
         {/* #2042 (D-SPEND-LINE-2): no session cost line on a hosted page build. */}
         {isLocalEdition && <SpendLine />}
         <ConnectionDot />
+        {heroDialog}
+        {createHero && <button type="button" className={buttonClass} onClick={createHero}>{heroes.words.create}</button>}
+        {picker && <button type="button" className={buttonClass} onClick={picker}>{heroes.words.list}</button>}
         <button type="button" className={buttonClass} onClick={handleStart}
           disabled={!connected || isStarting || gameReady || recoveryRequired || restorePending || startLockedByAllowance}
           style={{ backgroundColor: isStarting ? '#1976d2' : '#2196f3', borderRadius: '3px', color: 'white', fontWeight: 700 }}>
