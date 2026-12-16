@@ -67,7 +67,8 @@ type Actions = {
   status: ReactNode
 }
 export function PhoneHeader(a: Actions) {
-  const { page, go, reading, setReading } = usePhone()!
+  const { page, go, reading, setReading, partyOpen, setPartyOpen } = usePhone()!
+  const showParty = useWorld((s) => !s.initiative.active && (s.party.length > 0 || s.locationNpcs.length > 0))
   const place = useWorld((s) => s.location)
   const [open, show] = useState<'menu' | 'place' | 'read' | null>(null)
   const [fullFailed, failed] = useState(false)
@@ -119,6 +120,18 @@ export function PhoneHeader(a: Actions) {
           <small>{place?.currentArea || 'NeverEndingQuest'}</small>
           <span>{title}</span>
         </button>
+        {page === 'story' && showParty && (
+          <button
+            className="mq-party-toggle"
+            aria-label="Party"
+            aria-expanded={partyOpen}
+            aria-controls="mq-party-tray"
+            onClick={() => setPartyOpen(!partyOpen)}
+          >
+            <Glyph d="M8 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8M1 21a7 7 0 0 1 14 0M15 5a3.5 3.5 0 0 1 0 7M17 15q5 1 5 6" />
+            Party
+          </button>
+        )}
         {page === 'map' && <div id="mq-map-actions" />}
         {page === 'story' && (
           <button aria-label="Reading settings" onClick={() => show('read')}>

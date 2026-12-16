@@ -211,7 +211,11 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
 
       {mobile && <div className="mq-stats">
         <div className="mq-vitals">
-          <div><h4>♥ Hit points</h4><strong>{hp}</strong> of {maxHp}<progress value={Math.max(0,hp)} max={Math.max(1,maxHp)}/></div>
+          <div>
+            <h4>♥ Hit points</h4><strong>{hp}</strong> of {maxHp}
+            <progress aria-label="Hit points" value={Math.max(0, hp)} max={Math.max(1, maxHp)}
+              data-health={hp <= maxHp * 0.25 ? 'critical' : hp <= maxHp * 0.5 ? 'low' : 'healthy'} />
+          </div>
           <div><h4>◇ Armor class</h4><strong>{num(stats.armorClass,10)}</strong></div>
         </div>
         {typeof stats.experience_points==='number' && <><div className="mq-inline">Experience <span>{stats.experience_points}{num(stats.exp_required_for_next_level)>0 && ' / '+num(stats.exp_required_for_next_level)} XP</span></div>

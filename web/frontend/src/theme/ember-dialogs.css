@@ -62,14 +62,9 @@ body[data-ember-desktop='true'] :is(.neq-storage-name-parity,.neq-storage-item-n
 body[data-ember-desktop='true'] .neq-storage-location-parity { color: #b8ac96; font-size: 15px; }
 body[data-ember-desktop='true'] .neq-storage-item-parity { font-size: 18px; border-color: #393427; padding: 10px 0; }
 body[data-ember-desktop='true'] .neq-reset-info-box-parity h4 { color: #dfbb7c; }
-body[data-ember-desktop='true'] .neq-compression-progress-parity { min-width: 0; width: min(540px,90vw); border: 1px solid #80623c; border-radius: 4px; background: #101615; padding: 28px; }
-body[data-ember-desktop='true'] .neq-compression-title-parity { color: #dfbb7c; }
-body[data-ember-desktop='true'] .neq-compression-text-parity { font: 18px 'Crimson Text',Georgia,serif; }
-body[data-ember-desktop='true'] .neq-compression-status-parity { font: 16px/1.4 var(--ember-font-body); }
-body[data-ember-desktop='true'] .neq-compression-bar-parity { background: linear-gradient(90deg,#65301b,#c19a5e); box-shadow: none; }
 body[data-ember-desktop='true'] .neq-module-progress-parity > div { border: 1px solid #80623c; border-radius: 4px; background: #101615; }
 body[data-ember-desktop='true'] .neq-module-progress-bar-parity { background: linear-gradient(90deg,#65301b,#c19a5e); box-shadow: none; }
-@media (prefers-reduced-motion: reduce) { body[data-ember-desktop='true'] :is(.neq-compression-bar-parity,.neq-module-progress-bar-parity) { animation: none; transition: none; } }
+@media (prefers-reduced-motion: reduce) { body[data-ember-desktop='true'] .neq-module-progress-bar-parity { animation: none; transition: none; } }
 /* Operation media remains original; its surrounding controls use Ember type/color. */
 body[data-ember-desktop='true'] .neq-module-progress-parity { font: 400 18px/1.4 var(--ember-font-body); color: var(--ember-text); }
 body[data-ember-desktop='true'] .neq-module-progress-parity .text-accent { color: var(--ember-brass); }

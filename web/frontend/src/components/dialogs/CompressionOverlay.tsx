@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Chronicle } from './Chronicle'
 import { useDialogs } from '../../stores'
 
 const HIDE_DELAY_MS = 2000
@@ -22,7 +23,6 @@ export function CompressionOverlay() {
 
   if (kind === 'chronicle' && !failed) return null
   if (!compression.running && !visible) return null
-  const percent = complete ? 100 : total > 0 ? Math.round((completed / total) * 100) : 0
 
   let statusText: string
   if (kind === 'chronicle') {
@@ -37,26 +37,11 @@ export function CompressionOverlay() {
   }
 
   return (
-    <div
-      className={`neq-compression-progress-parity${complete ? ' complete' : ''}${failed ? ' failed' : ''}`}
-      role="status"
-      aria-live="polite"
-    >
-      <div className="neq-compression-title-parity">
-        {kind === 'memory' ? 'Companion Memory Recovery' : 'Chronicle Compression'}
-      </div>
-      {kind === 'memory' && (
-        <div className="neq-compression-text-parity">Reweaving the companions' shared journey...</div>
-      )}
-      <div className="neq-compression-bar-track-parity">
-        <div
-          className={`neq-compression-bar-parity${complete ? ' complete' : ''}${failed ? ' failed' : ''}`}
-          style={{
-            width: `${percent}%`,
-          }}
-        />
-      </div>
-      <div className="neq-compression-status-parity">{statusText}</div>
-    </div>
+    <Chronicle
+      floating
+      failed={failed}
+      title={kind === 'memory' ? 'Companion Memory Recovery' : 'The chronicle was interrupted'}
+      text={statusText}
+    />
   )
 }

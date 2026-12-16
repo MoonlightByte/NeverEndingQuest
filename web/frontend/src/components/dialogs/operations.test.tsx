@@ -66,8 +66,8 @@ describe('terminal operation feedback', () => {
     useDialogs.getState().compressionFailed({ error: 'Provider unavailable' })
     const { container } = render(<CompressionOverlay />)
 
-    expect(container.querySelector('.neq-compression-progress-parity')?.classList.contains('failed')).toBe(true)
-    expect(container.querySelector('.neq-compression-bar-parity')?.classList.contains('failed')).toBe(true)
+    expect(screen.getByRole('status').dataset.failed).toBe('true')
+    expect(container.querySelector('.neq-compression-bar-parity')).toBeNull()
   })
 
   it('renders changing companion-memory recovery progress', () => {

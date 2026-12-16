@@ -21,6 +21,54 @@ test.beforeEach(async ({ page }) => {
   await expect(draft(page)).toBeEnabled()
 })
 
+test('Party folds away and restores the roster without touching the draft', async ({ page }) => {
+  const toggle = button(page, 'Party')
+  const tray = page.locator('#mq-party-tray')
+  await draft(page).fill('I wait for Kira.')
+  await expect(tray).toBeVisible()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(tray).toBeHidden()
+  await toggle.click()
+  await expect(tray).toBeVisible()
+  await expect(draft(page)).toHaveValue('I wait for Kira.')
+})
+
+test('the tray fits above navigation even with twelve dice and browser chrome', async ({ page }) => {
+  await button(page, 'Dice').click()
+  await button(page, 'Roll 1d20').click()
+  for (const full of [false, true]) {
+    if (full) {
+      await button(page, 'd6').click()
+      for (let i = 0; i < 10; i++) await button(page, 'Increase Number of dice').click()
+      await button(page, 'Add dice').click()
+    }
+    for (const [width, height] of [
+      [384, 705],
+      [320, 568],
+      [568, 320],
+      [844, 390],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await expect(button(page, 'Add to Story')).toBeEnabled()
+      await expect(button(page, 'Add to Story')).toBeInViewport({ ratio: 1 })
+      const layout = await page.locator('.mq-dice').evaluate((el) => {
+        const bounds = (selector: string) => el.querySelector(selector)!.getBoundingClientRect()
+        return {
+          overflow: el.scrollHeight - el.clientHeight,
+          bottom: bounds('.mq-insert').bottom,
+          tabs: document.querySelector('.mq-tabs')!.getBoundingClientRect().top,
+          note: bounds('.mq-tray-note').top,
+          controls: bounds('.mq-steppers').bottom,
+        }
+      })
+      expect(layout.overflow).toBeLessThanOrEqual(1)
+      expect(layout.bottom).toBeLessThanOrEqual(layout.tabs)
+      expect(layout.controls).toBeLessThanOrEqual(layout.note)
+    }
+  }
+})
+
 test('free rolls preserve the draft, exclude local arithmetic and travel across orientations', async ({
   page,
 }) => {
@@ -311,6 +359,8 @@ test('combat follows the server order above Story and returns to the party witho
   await expect(draft(page)).toBeEnabled()
   await expect.poll(() => !!update).toBe(true)
   await draft(page).fill('I check on Kira.')
+  await button(page, 'Party').click()
+  await expect(page.getByLabel('Party members')).toBeHidden()
   const party = [
     { name: 'Smashing Jack', type: 'player', controller: 'human', initiative: 17, currentHp: 9, maxHp: 14 },
     {
@@ -379,6 +429,8 @@ test('combat follows the server order above Story and returns to the party witho
   await expect(active).toHaveAccessibleName('Smashing Jack, Player')
   await expect(rail.locator('.mq-token b')).toHaveCount(0)
   update!({ active: false, combatants: [] })
+  await expect(button(page, 'Party')).toHaveAttribute('aria-expanded', 'false')
+  await button(page, 'Party').click()
   await expect(page.getByLabel('Party members')).toBeVisible()
   await expect(rail).toHaveCount(0)
   await expect(draft(page)).toHaveValue('I check on Kira.')

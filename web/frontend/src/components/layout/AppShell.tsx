@@ -82,8 +82,10 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
   const ember = useEmberDesktop()
   const phone = usePhone()
   const mobile = phone?.active
+  const inCombat = useWorld(state => state.initiative.active)
   const location = useWorld(state => state.location)
   const dice = useDiceRolls()
+  const { setD20Rolls, setDamageRolls } = dice
   const [rollInsertion, setRollInsertion] = useState<RollInsertion>()
   const insertSequence = useRef(0)
   const insertRoll = (text: string, dice: TrayDie[]) => setRollInsertion({ id: ++insertSequence.current, text, dice })
@@ -91,17 +93,18 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
   const previous = useRef(instance)
   useEffect(() => {
     if (instance && previous.current && previous.current !== instance) {
-      dice.setD20Rolls([]); dice.setDamageRolls([])
+      setD20Rolls([]); setDamageRolls([])
     }
     if (instance) previous.current = instance
-  }, [instance, dice.setD20Rolls, dice.setDamageRolls])
+  }, [instance, setD20Rolls, setDamageRolls])
   const awaitingInitiative = useWorld((state) => state.revisions.initiative < 0)
   return (
     <div className="neq-main-panel flex min-h-0 flex-col">
       {!ember && <><div className="neq-game-panel-header flex shrink-0 items-center">
         {!mobile && awaitingInitiative && <span className="neq-panel-header-label">Game Output</span>}
         {!mobile && <AdventureBox />}
-        <div className="neq-party-scroller min-w-0 flex-1">
+        <div className="neq-party-scroller min-w-0 flex-1" id={mobile ? 'mq-party-tray' : undefined}
+          hidden={mobile && !inCombat && !phone.partyOpen}>
           {/* Self-gating pair: PartyStrip out of combat, InitiativeTracker in. */}
           <PartyStrip />
           <InitiativeTracker />

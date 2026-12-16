@@ -32,6 +32,7 @@ function subscribe(update: () => void) {
 export function usePhoneLayout() {
   const active = useSyncExternalStore(subscribe, snapshot, () => false)
   const [page, go] = useState<Page>('story')
+  const [partyOpen, setPartyOpen] = useState(true)
   const [reading, setReading] = useState(readPrefs)
   const instance = useSession((s) => s.serverInstanceId)
   useEffect(() => {
@@ -72,7 +73,7 @@ export function usePhoneLayout() {
       document.body.style.removeProperty('--mq-leading')
     }
   }, [active, reading])
-  return { active, page, go, reading, setReading }
+  return { active, page, go, reading, setReading, partyOpen, setPartyOpen }
 }
 export const PhoneContext = createContext<ReturnType<typeof usePhoneLayout> | null>(null)
 export const usePhone = () => useContext(PhoneContext)

@@ -142,7 +142,8 @@ export function SpellsTab({ expanded = false }: { expanded?: boolean } = {}) {
       </div>}
       {view.levels.map((group) => (
         <div key={group.levelIndex} className="neq-spell-level-group">
-          <div className="neq-spell-level-header">
+          <div className="neq-spell-level-header" id={mobile ? 'mq-level-' + group.levelIndex : undefined}
+            tabIndex={mobile ? -1 : undefined}>
             <span className="neq-spell-level-name">{group.levelName}</span>
             {!mobile && group.slots && <SlotBadge slots={group.slots} />}
           </div>

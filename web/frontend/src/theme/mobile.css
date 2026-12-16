@@ -179,7 +179,7 @@ body[data-phone] .mq-banner {
   gap: 4px;
   padding: 3px 3px;
   background:
-    linear-gradient(90deg, #031620 1%, #031620cf 34%, transparent 73%),
+    linear-gradient(90deg, #031620 1%, #031620cf 34%, transparent 66%, var(--banner-shade, transparent) 84%),
     var(--area-scenery, url('../assets/mobile/moon.webp')) 69% 36% / cover;
   border-bottom: 1px solid var(--rim);
 }
@@ -196,6 +196,26 @@ body[data-phone] .mq-banner {
   width: 23px;
   color: var(--metal);
   margin: auto;
+}
+.mq-banner:has(.mq-party-toggle) {
+  --banner-shade: #031620cf;
+}
+.mq-banner .mq-party-toggle {
+  display: grid;
+  place-content: center;
+  gap: 1px;
+  font: 600 12px/1 var(--sans);
+  text-shadow: 0 1px 4px #000;
+}
+.mq-party-toggle[aria-expanded='true'] {
+  color: var(--metal);
+}
+.mq-party-toggle[aria-expanded='false'] svg {
+  color: var(--paper);
+}
+.mq-party-toggle svg {
+  width: 21px;
+  filter: drop-shadow(0 1px 3px #000);
 }
 .mq-title {
   flex: 1;
@@ -316,6 +336,28 @@ body[data-phone] .neq-game-panel-header {
   background: none;
   display: flex;
   flex-wrap: nowrap;
+}
+body[data-phone] #mq-party-tray[hidden] {
+  display: none;
+}
+#mq-party-tray .neq-chip-scroller:has([data-chip^='party-'], [data-chip='location-npc']) {
+  justify-content: flex-start;
+  gap: 8px;
+  padding-inline: 10px;
+}
+#mq-party-tray .mq-member:not([data-chip^='init-']) {
+  flex: 0 0 auto;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #mq-party-tray .neq-chip-scroller:has(.mq-member:not([data-chip^='init-'])) {
+    animation: mq-drop 0.18s ease-out;
+  }
+  @keyframes mq-drop {
+    from {
+      opacity: 0;
+      transform: translateY(-5px);
+    }
+  }
 }
 body[data-phone] .neq-party-scroller {
   display: flex;
@@ -658,7 +700,7 @@ body[data-phone] .neq-game-log {
 }
 body[data-phone] .neq-message {
   display: block;
-  margin: 15px 0 11px;
+  margin: 10px 0 8px;
   padding: 0;
   background: none;
   box-shadow: none;
@@ -681,17 +723,18 @@ body[data-phone] .neq-message-user .neq-message-text {
   border-radius: 14px 14px 4px 14px;
 }
 body[data-phone] .neq-message-header {
-  min-height: 28px;
+  min-height: 32px;
   display: flex;
-  gap: 10px;
+  gap: 6px;
   align-items: center;
   margin: 0 0 4px;
 }
 body[data-phone] .neq-message-author {
   display: flex;
-  flex: 1;
+  flex: 1 0 auto;
   align-items: center;
-  gap: 7px;
+  white-space: nowrap;
+  gap: 6px;
   font: 600 12px var(--book);
   color: var(--metal) !important;
   letter-spacing: 1.2px;
@@ -707,9 +750,21 @@ body[data-phone] .neq-message-author svg {
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  margin: 11px 0 5px;
+  margin: 8px 0;
+}
+.mq-talk > span:last-child {
+  border-left: 2px solid #66cfc1;
+  padding-left: 10px;
+  min-width: 0;
+}
+.mq-talk .mq-face {
+  margin-top: 2px;
 }
 .mq-talk b {
+  font: 600 0.83em var(--book);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin-bottom: 2px;
   display: block;
   font-weight: 600;
   color: #74d8cc;
@@ -732,6 +787,50 @@ body[data-phone] .neq-game-log [data-message-type]:not(.neq-message) > div {
 }
 body[data-phone] .neq-game-log [data-message-type='error'] > div {
   color: #ffb599;
+}
+.mq-activity {
+  color: var(--faded);
+  font: 14px/1.3 var(--sans);
+  margin: 0 5px 4px;
+}
+.mq-activity summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-height: 32px;
+}
+.mq-activity summary::after {
+  content: '⌄';
+  margin-left: auto;
+}
+.mq-activity[open] summary::after {
+  transform: rotate(180deg);
+}
+.mq-activity summary span:first-child {
+  color: var(--metal);
+  font-size: 20px;
+  text-shadow: 0 0 8px #ffcd66;
+}
+.mq-activity > div {
+  max-height: 17dvh;
+  overflow: auto;
+  margin-bottom: 7px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mq-activity summary span:first-child {
+    animation: mq-pulse 1.6s ease-in-out infinite alternate;
+  }
+  @keyframes mq-pulse {
+    from {
+      opacity: 0.35;
+      transform: scale(0.75);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
 }
 body[data-phone] .neq-input-container {
   border: 0;
@@ -868,61 +967,86 @@ body[data-phone] .mq-result button.mq-inline {
 .mq-options input {
   text-align: center;
 }
-.mq-dice {
+/* Size the illustration from the space remaining after the controls.
+   Browser bars and the phone safe area are already measured by the shell. */
+body[data-phone] .mq-dice {
+  position: absolute;
+  inset: 0;
   overflow: auto;
-  flex: 1;
-  min-height: 0;
-  padding: 10px 5% 16px;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(5px, 1.25dvh, 13px);
+  padding: 5px 4% 9px;
   text-align: center;
 }
+.mq-dice > * {
+  flex-shrink: 0;
+}
 .mq-dice > canvas {
+  display: block;
   width: 100%;
-  height: auto;
-  max-height: 34dvh;
+  height: 0;
+  flex: 1 1 0;
+  min-height: 56px;
   object-fit: contain;
 }
 .mq-score {
-  font: 17px var(--book);
-  min-height: 47px;
-  margin: 4px 0 12px;
-  color: var(--paper);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-height: 34px;
+  color: var(--metal);
+  font: 600 22px/1.2 var(--book);
+  font-variant-numeric: tabular-nums;
 }
 .mq-score > strong {
-  display: block;
-  font-size: 35px;
-  line-height: 1.22;
-  color: var(--metal);
+  font-size: 25px;
 }
-.mq-score > span {
-  white-space: pre-wrap;
-  font-size: 14px;
+.mq-score > :is(small, span):not(:only-child) {
+  color: var(--paper);
+  font: 15px/1.15 var(--sans);
+  text-wrap: balance;
 }
 .mq-kinds {
   display: flex;
-  justify-content: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin: 10px 0;
+  justify-content: center;
+  gap: 6px;
 }
-.mq-kinds button {
-  flex: 0 0 22%;
+body[data-phone] .mq-kinds button {
+  flex: 0 0 calc(25% - 5px);
+  padding: 3px;
 }
 body[data-phone] .mq-kinds [aria-pressed='true'] {
   border-color: var(--metal);
   color: var(--metal);
   background: #0c4241;
 }
-.mq-step {
-  border-bottom: 1px solid var(--hair);
-  padding: 5px 0;
+.mq-steppers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-block: 1px solid var(--hair);
+  padding: 7px 0;
+}
+body[data-phone] .mq-step {
+  display: grid;
+  grid-template-columns: 44px minmax(33px, 1fr) 44px;
+  gap: 4px 0;
+  padding: 0 6%;
+}
+.mq-step + .mq-step {
+  border-left: 1px solid var(--hair);
 }
 .mq-step span {
-  flex: 1;
-  text-align: left;
+  grid-column: 1/-1;
+  font: 15px/1.1 var(--sans);
+  color: var(--faded);
 }
 .mq-step output {
-  min-width: 36px;
   font: 18px var(--book);
+  font-variant-numeric: tabular-nums;
 }
 body[data-phone] .mq-step button {
   width: 44px;
@@ -931,12 +1055,111 @@ body[data-phone] .mq-step button {
   font-size: 20px;
   padding: 0;
 }
-.mq-dice > .mq-pair,
-.mq-dice > button {
-  margin: 10px 0;
-  width: 100%;
+.mq-tray-actions {
+  display: grid;
+  gap: 8px;
 }
-
+.mq-tray-actions > :empty {
+  display: none;
+}
+body[data-phone] .mq-tray-actions button {
+  padding: 4px;
+  font-size: clamp(14px, 4vw, 16px);
+}
+body[data-phone] .mq-tray-actions .mq-clear {
+  flex: 0 0 26%;
+  color: var(--faded);
+  border-color: var(--hair);
+}
+body[data-phone] .mq-tray-actions .mq-insert {
+  color: var(--metal);
+  font-weight: 600;
+}
+.mq-tray-note {
+  color: var(--faded);
+  font: 13px/1.15 var(--sans);
+  text-wrap: balance;
+}
+@media (max-height: 620px) {
+  body[data-phone] .mq-dice {
+    gap: 5px;
+    padding-block: 3px 5px;
+  }
+  .mq-steppers {
+    padding-block: 4px;
+  }
+  .mq-dice > canvas {
+    min-height: 38px;
+  }
+  .mq-score {
+    min-height: 24px;
+    font-size: 18px;
+  }
+  .mq-score > strong {
+    font-size: 21px;
+  }
+  .mq-tray-actions {
+    gap: 5px;
+  }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  body[data-phone] .mq-dice {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(270px, 1.04fr);
+    grid-template-rows: minmax(48px, 1fr) auto minmax(96px, auto);
+    grid-template-areas: 'stage kinds' 'score kinds' 'actions options';
+    gap: 4px 12px;
+    padding: 4px 2%;
+    align-content: center;
+  }
+  .mq-dice > canvas {
+    grid-area: stage;
+    height: 100%;
+    min-height: 0;
+  }
+  .mq-score {
+    grid-area: score;
+    min-height: 21px;
+    font-size: 17px;
+  }
+  .mq-score > strong {
+    font-size: 18px;
+  }
+  .mq-score > :is(small, span):not(:only-child) {
+    font-size: 13px;
+  }
+  .mq-tray-actions {
+    grid-area: actions;
+    align-self: end;
+  }
+  .mq-kinds {
+    grid-area: kinds;
+    align-self: end;
+    gap: 4px;
+  }
+  .mq-steppers {
+    grid-area: options;
+    align-self: start;
+    padding: 2px 0 0;
+    border-bottom: 0;
+  }
+  body[data-phone] .mq-step {
+    padding-inline: 4%;
+    row-gap: 1px;
+  }
+  body[data-phone] .mq-tray-actions button {
+    font-size: 14px;
+  }
+  .mq-tray-note {
+    grid-column: 2;
+    grid-row: 3;
+    align-self: end;
+    font-size: 12px;
+  }
+  .mq-dice:has(.mq-steppers) .mq-tray-note {
+    line-height: 1.1;
+  }
+}
 /* Reuse the game's modal layer, focus ownership and dismissal logic. */
 body[data-phone] .ember-dialog-overlay {
   position: fixed;
@@ -1536,8 +1759,33 @@ body[data-phone] .mq-vitals h4 {
 .mq-stats progress::-webkit-progress-value {
   background: var(--metal);
 }
+.mq-vitals progress {
+  --life: #41d790;
+  --fill: linear-gradient(180deg, #ffffff55, transparent 50%, #0003), var(--life);
+  height: 12px;
+  margin-top: 8px;
+  box-shadow:
+    0 0 0 1px #0007,
+    inset 0 1px 3px #0008;
+}
+.mq-vitals progress[data-health='low'] {
+  --life: #f8be4b;
+}
+.mq-vitals progress[data-health='critical'] {
+  --life: #ed725c;
+}
 .mq-vitals progress::-webkit-progress-value {
-  background: #ef8b72;
+  background: var(--fill);
+  border-radius: inherit;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mq-vitals progress::-webkit-progress-value {
+    transition: width 0.35s ease;
+  }
+}
+.mq-vitals progress::-moz-progress-bar {
+  background: var(--fill);
+  border-radius: inherit;
 }
 .mq-stats .mq-inline {
   font: 16px var(--book);
@@ -1751,55 +1999,82 @@ body[data-phone] .neq-spell-list {
   max-height: none;
   padding: 0;
 }
-body[data-phone] .neq-spells-tab .tis-casting-overview,
-body[data-phone] .tis-slot-level {
+/* Levels with no capacity are omitted. Spent slots stay visible. */
+.mq-casting {
+  border-bottom: 1px solid var(--rim);
+  padding: 0 0 13px;
+}
+.mq-caster,
+.mq-slots,
+.mq-slots > * {
   display: flex;
   align-items: center;
-  gap: 12px;
-  justify-content: space-between;
-  color: var(--paper);
-  padding: 10px 0;
-  border-bottom: 1px solid var(--rim);
+  flex-wrap: wrap;
+  gap: 8px;
 }
-body[data-phone] .tis-casting-overview > div h4 {
-  margin: 0 0 4px;
-}
-body[data-phone] .tis-casting-overview dl {
-  flex: none;
-}
-body[data-phone] .tis-casting-overview dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-}
-body[data-phone] :is(.tis-spell-count, .tis-slot-legend, .tis-slot-level small) {
-  font: 14px var(--sans);
+.mq-caster {
   color: var(--faded);
+  justify-content: space-between;
+  font: 15px var(--sans);
 }
-body[data-phone] .tis-eyebrow {
-  display: none;
-}
-body[data-phone] .tis-slot-level strong {
-  font: 600 23px var(--book);
+.mq-caster strong {
+  font: 600 18px var(--book);
   color: var(--metal);
 }
-body[data-phone] .tis-slot-pips {
+.mq-caster b {
+  font-size: 18px;
+  color: var(--paper);
+}
+.mq-casting p {
+  color: var(--faded);
+  font-size: 14px;
+  margin-top: 3px;
+}
+.mq-slots {
+  margin-top: 10px;
+}
+.mq-slots > * {
+  min-height: 44px;
+  padding: 5px 10px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  color: var(--paper);
+  background: transparent;
+  font: 15px var(--sans);
+}
+.mq-slots button {
+  border-color: var(--rim);
+}
+.mq-slots button:active {
+  background: #533d24;
+}
+.mq-slots b,
+.mq-slots button > span:last-child {
+  color: var(--metal);
+  font-size: 18px;
+}
+.mq-pips {
   display: flex;
   gap: 3px;
-  flex-wrap: wrap;
-  max-width: 33%;
 }
-body[data-phone] .tis-slot-pips i {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
+.mq-pips i {
+  width: 10px;
+  height: 10px;
   border: 1px solid var(--metal);
+  border-radius: 50%;
 }
-body[data-phone] .tis-slot-pips .is-available {
+.mq-pips [data-filled='true'] {
   background: var(--metal);
+  box-shadow: 0 0 6px #ecb4444d;
 }
-body[data-phone] .tis-slot-legend {
-  margin-top: 6px;
+body[data-phone] .neq-spell-level-header[id] {
+  scroll-margin-top: 12px;
+}
+body[data-phone] .neq-spell-level-header[id]:focus {
+  outline: none;
+  box-shadow: inset 3px 0 var(--metal);
+  background: linear-gradient(90deg, #f7bf4124, transparent);
+  padding-left: 10px;
 }
 body[data-phone]
   :is(
@@ -2040,24 +2315,6 @@ body[data-phone] .neq-debug-tab pre {
   .mq-result canvas {
     max-height: 74px;
   }
-  body[data-phone] .mq-dice:not([hidden]) {
-    display: grid;
-    grid-template-columns: 45% 1fr;
-    column-gap: 20px;
-    overflow: auto;
-    align-content: start;
-  }
-  body[data-phone] .mq-dice > * {
-    grid-column: 2;
-  }
-  body[data-phone] .mq-dice > canvas {
-    grid-column: 1;
-    grid-row: 1/3;
-  }
-  body[data-phone] .mq-dice > .mq-score {
-    grid-column: 1;
-    grid-row: 3/5;
-  }
   body[data-phone] .neq-scene-preview footer {
     display: flex;
     gap: 10px;
@@ -2092,14 +2349,9 @@ body[data-phone] .neq-debug-tab pre {
 body[data-phone] [data-page='dice'] .neq-main-panel {
   position: relative;
 }
-body[data-phone] [data-page='dice'] .neq-main-panel > :not(.mq-dice, .ember-compression-overlay) {
+body[data-phone] [data-page='dice'] .neq-main-panel > :not(.mq-dice, .chronicle-floating) {
   visibility: hidden;
   pointer-events: none;
-}
-body[data-phone] .mq-dice {
-  position: absolute;
-  inset: 0;
-  overflow: auto;
 }
 body[data-phone] .neq-message-header .ember-message-action {
   display: grid;
@@ -2386,51 +2638,6 @@ body[data-phone] .mq-menu .mq-list > img.mq-portrait {
   padding: 0;
   border-radius: 10px;
 }
-@media (orientation: landscape) and (max-height: 540px) {
-  body[data-phone] .mq-dice:not([hidden]) {
-    grid-template-columns: minmax(0, 42%) minmax(0, 1fr);
-    padding: 6px 3%;
-    column-gap: 16px;
-  }
-  body[data-phone] .mq-dice > canvas {
-    grid-row: 1;
-    max-height: 25dvh;
-  }
-  body[data-phone] .mq-dice > .mq-score {
-    grid-row: 2;
-    /* Let the grid row grow when the individual results wrap. */
-    min-height: auto;
-    display: flex;
-    flex-direction: column;
-    margin: 0 0 4px;
-  }
-  body[data-phone] .mq-dice > .mq-pair {
-    grid-column: 1;
-    grid-row: 3;
-    margin: 0;
-    align-self: start;
-  }
-  body[data-phone] .mq-dice > .mq-insert {
-    grid-column: 1;
-    grid-row: 4;
-    margin: 0;
-    align-self: start;
-  }
-  body[data-phone] .mq-dice > .mq-pair button {
-    font-size: 14px;
-    padding: 4px;
-  }
-  body[data-phone] .mq-dice > .mq-kinds {
-    margin: 0 0 4px;
-  }
-  body[data-phone] .mq-dice .mq-step {
-    min-height: 44px;
-  }
-  body[data-phone] .mq-dice .mq-score strong {
-    font-size: 20px;
-  }
-}
-
 body[data-phone] .ember-sheet-status {
   color: var(--faded);
   background: transparent;
