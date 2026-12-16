@@ -17,6 +17,7 @@ class Park:
     def __init__(self):
         self.parked = threading.Event()
         self.release = threading.Event()
+        self.finished = threading.Event()
 
     def wait(self):
         self.parked.set()
@@ -119,8 +120,6 @@ class Gate:
                     return self._refuse(event, data, 'stale')
             else:
                 with self.lock:
-                    if self.switching and function.__name__ == 'shutdown':
-                        return {'status': 'busy'}, 409
                     self.users += 1
             try:
                 if event and 'active' in data:
@@ -206,6 +205,13 @@ class Gate:
         except (OSError, ValueError, TypeError, RecursionError, SlotConflict):
             return {'status': 'unavailable'}
 
+    def withdraw_for_shutdown(self):
+        """The admitted launcher wins over a provisional restart."""
+        with self.lock:
+            if self._park:
+                self._park.release.set()
+                return self._park.finished
+
     def _release(self, operation, park):
         park.release.set()
         try:
@@ -214,6 +220,7 @@ class Gate:
         finally:
             with self.lock:
                 self._park = None
+                park.finished.set()
 
     def depart(self, operation, exit_process):
         with self.lock:
