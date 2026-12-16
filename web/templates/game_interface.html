@@ -4378,18 +4378,10 @@
     </style>
 </head>
 <body>
-    <!-- Compression Progress Bar -->
-    <div class="compression-progress-container" id="compression-progress">
+    <!-- Only a chronicle error needs a visible banner. -->
+    <div class="compression-progress-container" id="compression-progress" role="status">
         <div class="compression-progress-title">Chronicle Compression</div>
-        <div class="compression-progress-text" id="compression-text">
-            The Dungeon Master weaves your tales into the grand tapestry...
-        </div>
-        <div class="compression-progress-bar-container">
-            <div class="compression-progress-bar" id="compression-bar"></div>
-        </div>
-        <div class="compression-progress-status" id="compression-status">
-            Preparing compression...
-        </div>
+        <div class="compression-progress-status" id="compression-status"></div>
     </div>
 
     <!-- Episodic Memory Upgrade Progress (distinct DOM element so it never fights the
@@ -6010,6 +6002,10 @@
                 displayedGameMessageIds.clear();
                 displayedGameMessageOrder.length = 0;
                 displayedServerInstance = instance;
+                compressionSequence = 0;
+                clearCompressionError();
+                clearTimeout(memoryOutcomeTimer);
+                document.getElementById('episodic-upgrade-progress').classList.remove('active');
                 inputPermission = null;
                 inputAttached = false;
                 inputHistoryReady = false;
@@ -6156,60 +6152,44 @@
             if (note && spend.priced_at) { note.textContent = spendDisclaimer(spend.priced_at); note.style.display = ''; }
         }
         
-        // Compression progress updates
-        socket.on('compression_start', (data) => {
+        let compressionErrorTimer;
+        let memoryOutcomeTimer;
+        let compressionSequence = 0;
+        function acceptCompression(data) {
+            if (data?.server_instance_id && data.server_instance_id !== displayedServerInstance) return false;
+            const seq = data?.compression_sequence;
+            if (seq === undefined) return compressionSequence === 0;
+            if (!Number.isSafeInteger(seq) || seq <= compressionSequence) return false;
+            compressionSequence = seq;
+            return true;
+        }
+        function clearCompressionError() {
+            clearTimeout(compressionErrorTimer);
+            document.getElementById('compression-progress').classList.remove('active');
+        }
+        function receiveCompression(event, data) {
+            if (!acceptCompression(data)) return;
+            if (event === 'compression_error') showCompressionError(data);
+            else if (event === 'compression_complete') clearCompressionError();
+            else if (event === 'episodic_upgrade_complete') showMemoryOutcome(data);
+        }
+        function showCompressionError(data) {
             const container = document.getElementById('compression-progress');
-            const textElement = document.getElementById('compression-text');
-            const statusElement = document.getElementById('compression-status');
-            const barElement = document.getElementById('compression-bar');
-            
+            document.getElementById('compression-status').textContent =
+                `Chronicle compression failed: ${data.error ?? 'Compression failed'}`;
             container.classList.add('active');
-            
-            // DM-themed messages
-            const messages = [
-                "The Dungeon Master carefully inscribes your deeds into the eternal chronicle...",
-                "Ancient magics compress your adventures into mystical runes...",
-                "The scribes work tirelessly to record your legendary journey...",
-                "Your tales are being woven into the tapestry of heroes...",
-                "The chronicler's quill dances across enchanted parchment..."
-            ];
-            textElement.textContent = messages[Math.floor(Math.random() * messages.length)];
-            
-            statusElement.textContent = `Compressing ${data.total_sections} chronicle sections...`;
-            barElement.style.width = '0%';
-            barElement.classList.remove('complete');
-        });
-        
-        socket.on('compression_progress', (data) => {
-            const statusElement = document.getElementById('compression-status');
-            const barElement = document.getElementById('compression-bar');
-            
-            const percentage = Math.round((data.completed / data.total) * 100);
-            barElement.style.width = percentage + '%';
-            
-            if (data.from_cache) {
-                statusElement.textContent = `Section ${data.completed} of ${data.total} (retrieved from memory)`;
-            } else {
-                statusElement.textContent = `Compressing section ${data.completed} of ${data.total}...`;
-            }
-        });
-        
-        socket.on('compression_complete', (data) => {
-            const container = document.getElementById('compression-progress');
-            const statusElement = document.getElementById('compression-status');
-            const barElement = document.getElementById('compression-bar');
-            
-            barElement.style.width = '100%';
-            barElement.classList.add('complete');
-            statusElement.textContent = `Chronicle compression complete! Reduced by ${data.reduction_percentage}%`;
-            
-            setTimeout(() => {
-                container.classList.remove('active');
-            }, 2000);
-        });
+            clearTimeout(compressionErrorTimer);
+            compressionErrorTimer = setTimeout(() => container.classList.remove('active'), 2000);
+        }
+        for (const event of ['compression_start', 'compression_progress', 'compression_complete',
+                             'compression_error', 'episodic_upgrade_complete']) {
+            socket.on(event, data => receiveCompression(event, data));
+        }
 
         // --- Episodic memory upgrade (W5): distinct widget, distinct event names ---
         socket.on('episodic_upgrade_start', (data) => {
+            if (!acceptCompression(data)) return;
+            clearTimeout(memoryOutcomeTimer);
             const container = document.getElementById('episodic-upgrade-progress');
             const textElement = document.getElementById('episodic-upgrade-text');
             const statusElement = document.getElementById('episodic-upgrade-status');
@@ -6229,6 +6209,8 @@
         });
 
         socket.on('episodic_upgrade_progress', (data) => {
+            if (!acceptCompression(data)) return;
+            clearTimeout(memoryOutcomeTimer);
             const statusElement = document.getElementById('episodic-upgrade-status');
             const barElement = document.getElementById('episodic-upgrade-bar');
             if (!barElement) return;
@@ -6242,17 +6224,20 @@
             }
         });
 
-        socket.on('episodic_upgrade_complete', (data) => {
+        function showMemoryOutcome(data) {
             const container = document.getElementById('episodic-upgrade-progress');
             const statusElement = document.getElementById('episodic-upgrade-status');
             const barElement = document.getElementById('episodic-upgrade-bar');
             if (!container) return;
+            container.classList.add('active');
             barElement.style.width = '100%';
             barElement.classList.add('complete');
             statusElement.textContent = (data && data.message) ? data.message
                 : 'Your companions remember the journey.';
-            setTimeout(() => { container.classList.remove('active'); }, 2500);
-        });
+            clearTimeout(memoryOutcomeTimer);
+            memoryOutcomeTimer = setTimeout(() => { container.classList.remove('active'); }, 2500);
+        }
+
 
         // Image generation event handlers
         socket.on('image_generated', (data) => {
@@ -6358,6 +6343,10 @@
 
         socket.on('ui_state_snapshot', (data) => {
             if (data.input_permission && !receiveInputPermission(data.input_permission)) return;
+            const compression = data.operations?.compression;
+            if (compression && (!data.server_instance_id || data.server_instance_id === displayedServerInstance)) {
+                receiveCompression(compression.event, compression);
+            }
             if (data.operations && data.operations.restore) applyRestoreRecovery(data.operations.restore);
             if (!data.input_permission) return;
             inputAttached = data.game_running;

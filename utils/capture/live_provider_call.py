@@ -22,6 +22,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from uuid import uuid4
 
+from core.managers.status_manager import InternalProgress
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1563,7 +1565,7 @@ def request_live_turn_supersession(kind, operation_id=None, scope=None, owner=Fa
             return None
     result = target_scope.request_supersession(kind, operation_id, owner)
     if result.get("accepted"):
-        _safe_emit(_emit_working, "Applying your requested game control...")
+        _safe_emit(_emit_working, InternalProgress("Applying your requested game control..."))
         _supersede_under_combat_fence(kind)
     return result
 
@@ -1608,7 +1610,7 @@ def request_lifecycle_turn_supersession(kind, operation_id=None, owner=False):
     if any(result.get("accepted") for result in results):
         # Never acquire the status lock while holding the scope registry or a
         # scope lock. Ready admission takes those locks in the other direction.
-        _safe_emit(_emit_working, "Applying your requested game control...")
+        _safe_emit(_emit_working, InternalProgress("Applying your requested game control..."))
         _supersede_under_combat_fence(kind)
     return tuple(scopes), results
 
@@ -1855,8 +1857,8 @@ def finish_live_turn_scope(scope, *, completed_turn=True):
         while not all(item.quiescent.wait(0.1) for item in scopes):
             _safe_emit(
                 _emit_working,
-                "Finishing background character work safely (%d seconds elapsed)..."
-                % max(1, int(time.monotonic() - started)),
+                InternalProgress("Finishing background character work safely (%d seconds elapsed)..."
+                % max(1, int(time.monotonic() - started))),
             )
     drain_live_saves(scope, seal=True)
     close_live_turn_scope(scope, completed_turn=completed_turn)
@@ -2574,7 +2576,7 @@ def _wait_for_live_authority(scope, authority_check=None):
         except OSError:
             _interruptible_wait(
                 0.25, scope,
-                "Checking the current adventure before recording companion memory...",
+                InternalProgress("Checking the current adventure before recording companion memory..."),
                 authority_check=authority_check,
             )
 
@@ -3338,8 +3340,8 @@ def _call_live_provider(
             return line
         elapsed = max(1, int(time.monotonic() - logical_started))
         if purpose == "adventure_choice":
-            return "Still preparing your adventure choices (%d seconds elapsed)..." % elapsed
-        return "Still working on character setup (%d seconds elapsed)..." % elapsed
+            return InternalProgress("Still preparing your adventure choices (%d seconds elapsed)..." % elapsed)
+        return InternalProgress("Still working on character setup (%d seconds elapsed)..." % elapsed)
 
     # #1271: the input-locking channel also carries a typed record of this
     # call. Caller-owned sinks (the welcome channel, the T105 batch) do not.
@@ -3483,7 +3485,7 @@ def _call_live_provider(
             failure_count += 1
             retry_wait(
                 _delay_for_error({}, failure_count),
-                "Still working; checking the current adventure...",
+                InternalProgress("Still working; checking the current adventure..."),
             )
             continue
         # #2021 J1b-2: a background build yields before each child. A mark
@@ -3612,7 +3614,7 @@ def _call_live_provider(
             retry_wait(
                 _delay_for_error({}, failure_count),
                 wizard_heartbeat if wizard_task else (
-                    "Still working; preparing a fresh provider connection..."
+                    InternalProgress("Still working; preparing a fresh provider connection...")
                 ),
             )
             continue
@@ -3984,7 +3986,7 @@ def _call_live_provider(
                 last_silent = False
                 retry_wait(
                     _delay_for_error({}, failure_count),
-                    "Still working; checking the current adventure...",
+                    InternalProgress("Still working; checking the current adventure..."),
                 )
                 continue
             if silence["line"] is not None:

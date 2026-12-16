@@ -236,6 +236,8 @@ export interface InputPermission {
   state: 'closed' | 'prompt' | 'play' | 'ended';
 }
 
+export interface CompressionStamp { compression_sequence?: number; server_instance_id?: string }
+
 export interface ServerEvents {
   roll_prompt: { prompt: RulesRollPrompt | null; roll_revision?: number; server_instance_id?: string; refused_submission?: string };
   input_queued: { submission: string };
@@ -271,7 +273,7 @@ export interface ServerEvents {
     startup?: { status: 'idle' | 'in_progress' | 'ready' | 'failed'; phase: string; startupAttemptId?: string };
     operations?: {
       restore?: RestoreResult | null;
-      compression?: (Record<string, unknown> & { event?: string; status?: string }) | null;
+      compression?: (CompressionStamp & Record<string, unknown> & { event?: string; status?: string }) | null;
       module?: ServerEvents['module_creation_progress'] | null;
       update?: { status: string; log: string[]; error?: string | null; complete?: string | null } | null;
     };
@@ -326,13 +328,13 @@ export interface ServerEvents {
   };
   /** #214 D-214-4=A: background startup-welcome liveness (never input-locking). */
   welcome_progress: { message: string; kind?: 'opening_scene' | 'resume' };
-  compression_start: { total_sections: number };
-  compression_progress: { completed: number; total: number; from_cache: boolean };
-  compression_complete: { reduction_percentage: number; original_size: number; compressed_size: number };
-  compression_error: { error: string };
-  episodic_upgrade_start: { completed: number; total: number; message: string; stage: string };
-  episodic_upgrade_progress: { completed: number; total: number; message: string; stage: string };
-  episodic_upgrade_complete: { completed: number; total: number; message: string; stage: string };
+  compression_start: CompressionStamp & { total_sections: number };
+  compression_progress: CompressionStamp & { completed: number; total: number; from_cache: boolean };
+  compression_complete: CompressionStamp & { reduction_percentage: number; original_size: number; compressed_size: number };
+  compression_error: CompressionStamp & { error: string };
+  episodic_upgrade_start: CompressionStamp & { completed: number; total: number; message: string; stage: string };
+  episodic_upgrade_progress: CompressionStamp & { completed: number; total: number; message: string; stage: string };
+  episodic_upgrade_complete: CompressionStamp & { completed: number; total: number; message: string; stage: string };
   module_list_response: Array<Record<string, unknown>>;
   // --- toolkit/operator scope (received only on toolkit page; typed for completeness) ---
   module_creation_progress: {

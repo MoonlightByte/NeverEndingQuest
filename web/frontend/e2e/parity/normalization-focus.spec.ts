@@ -51,8 +51,8 @@ test('animation and randomness normalization for base, reset, and compression', 
   await Promise.all([settleApplication(legacy, true), settleApplication(react, false)])
   await request.post('/__parity__/scenario/compression')
   const flavor = 'The Dungeon Master carefully inscribes your deeds into the eternal chronicle...'
-  await expect(legacy.getByText(flavor, { exact: true })).toBeVisible()
-  await expect(react.getByText(flavor, { exact: true })).toBeVisible()
+  await expect(legacy.getByText(flavor, { exact: true })).toBeHidden()
+  await expect(react.getByText(flavor, { exact: true })).toBeHidden()
   await capturePair(legacy, react, 'normalization-25-compression')
 
   await legacyContext.close()

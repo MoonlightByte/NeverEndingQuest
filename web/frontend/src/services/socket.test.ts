@@ -244,4 +244,32 @@ describe('socket reconnect synchronization', () => {
     socketMock.handlers.get('scene_images_state')?.(off)
     expect(useSceneImages.getState()).toMatchObject({ available: false, notice: off.message })
   })
+
+  it('orders compression independently when a snapshot is sampled before a live failure', () => {
+    const fire = (event: string, data?: unknown) => socketMock.handlers.get(event)?.(data)
+    socketMock.connected = true
+    fire('connect')
+    const server = { server_instance_id: 'compression-a' }
+    fire('connected', server)
+    fire('compression_error', { ...server, compression_sequence: 2, error: 'disk' })
+    const snapshot = (revision: number, compression_sequence: number) => {
+      fire('ui_state_snapshot', {
+        ...server, revision, request_id: emitC('request_ui_snapshot', undefined),
+        game_running: true, is_processing: false, status_message: 'Ready',
+        operations: {
+          compression: { ...server, compression_sequence, event: 'compression_complete' },
+          update: { status: 'running', log: [String(revision)] },
+        },
+      })
+      expect(useDialogs.getState().update.log).toEqual([String(revision)])
+    }
+    snapshot(10, 1)
+    expect(useDialogs.getState().compression.error).toBe('disk')
+    snapshot(11, 3)
+    expect(useDialogs.getState().compression.error).toBeNull()
+    fire('connected', { server_instance_id: 'compression-b' })
+    fire('compression_error', { server_instance_id: 'compression-b', compression_sequence: 1, error: 'new' })
+    fire('compression_complete', { ...server, compression_sequence: 4 })
+    expect(useDialogs.getState().compression.error).toBe('new')
+  })
 })

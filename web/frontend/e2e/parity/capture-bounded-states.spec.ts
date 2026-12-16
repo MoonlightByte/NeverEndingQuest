@@ -414,15 +414,12 @@ test('capture independently audited bounded visual families V40-V57', async ({ b
   if (startAt <= 56) await test.step('V56 compression error hold', async () => {
     await withPair(browser, async ({ legacy, react, legacyContext }) => {
       await resetScenario(legacyContext, 'compression')
-      await expect(legacy.locator('#compression-progress.active')).toBeVisible()
-      await expect(react.getByText('Chronicle Compression', { exact: true })).toBeVisible()
+      await expect(legacy.locator('#compression-progress.active')).toBeHidden()
+      await expect(react.getByText('Chronicle Compression', { exact: true })).toBeHidden()
       await resetScenario(legacyContext, 'compression-error')
       const errorText = 'Chronicle compression failed: The chronicle archive is temporarily unavailable.'
-      // Immutable legacy has no compression_error listener and therefore has
-      // no source screen for this terminal event. Prove that behavior, then
-      // separately prove React's fail-safe message instead of fabricating a
-      // pixel-parity target that does not exist in legacy.
-      await expect(legacy.locator('#compression-status')).toHaveText('Compressing section 2 of 4...')
+      await expect(legacy.locator('#compression-status')).toHaveText(errorText)
+      await expect(legacy.locator('#compression-progress.active')).toBeVisible()
       await expect(react.getByRole('status')).toContainText(errorText)
     })
   })

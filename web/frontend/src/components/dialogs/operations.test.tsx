@@ -23,23 +23,43 @@ describe('terminal operation feedback', () => {
     expect(screen.getByText('Chronicle compression failed: Provider unavailable')).toBeTruthy()
   })
 
-  it('hides a restored compression terminal result after the legacy delay', () => {
-    vi.useFakeTimers()
-    useDialogs.getState().compressionComplete({ reduction_percentage: 42, original_size: 100, compressed_size: 58 })
-    render(<CompressionOverlay />)
-    expect(screen.getByText(/Reduced by 42%/)).toBeTruthy()
-    act(() => vi.advanceTimersByTime(1999))
-    expect(screen.getByText(/Reduced by 42%/)).toBeTruthy()
-    act(() => vi.advanceTimersByTime(1))
-    expect(screen.queryByText(/Reduced by 42%/)).toBeNull()
+  it('keeps chronicle work in the store without a player banner', () => {
+    const dialogs = useDialogs.getState()
+    const { container } = render(<CompressionOverlay />)
+    act(() => dialogs.compressionStart({ total_sections: 2 }))
+    expect(container.firstChild).toBeNull()
+    act(() => dialogs.compressionProgress({ completed: 1, total: 2, from_cache: true }))
+    expect(container.firstChild).toBeNull()
+    act(() => dialogs.compressionComplete({ reduction_percentage: 42, original_size: 100, compressed_size: 58 }))
+    expect(useDialogs.getState().compression.result?.reduction_percentage).toBe(42)
+    expect(container.firstChild).toBeNull()
   })
 
-  it('marks compression completion for the legacy pulse treatment', () => {
-    useDialogs.getState().compressionComplete({ reduction_percentage: 42, original_size: 100, compressed_size: 58 })
+  it.each(['live', 'snapshot'])('keeps a failure until timeout on an unstamped %s success', (mode) => {
+    vi.useFakeTimers()
+    const dialogs = useDialogs.getState()
+    dialogs.compressionFailed({ error: 'disk' })
     const { container } = render(<CompressionOverlay />)
+    act(() => vi.advanceTimersByTime(500))
+    const result = { reduction_percentage: 42, original_size: 100, compressed_size: 58 }
+    act(() => {
+      if (mode === 'live') dialogs.compressionComplete(result)
+      else dialogs.applyOperationSnapshot({ compression: { event: 'compression_complete', ...result } })
+    })
+    act(() => vi.advanceTimersByTime(500))
+    expect(screen.getByRole('status').textContent).toContain('disk')
+    act(() => vi.advanceTimersByTime(1000))
+    expect(container.firstChild).toBeNull()
+  })
 
-    expect(container.querySelector('.neq-compression-progress-parity')?.classList.contains('complete')).toBe(true)
-    expect(container.querySelector('.neq-compression-bar-parity')?.classList.contains('complete')).toBe(true)
+  it('clears a previous failure on a newer stamped reconnect success', () => {
+    useDialogs.getState().compressionFailed({ error: 'Provider unavailable' })
+    const { container } = render(<CompressionOverlay />)
+    expect(screen.getByRole('status')).toBeTruthy()
+    act(() => useDialogs.getState().applyOperationSnapshot({
+      compression: { event: 'compression_complete', status: 'complete', compression_sequence: 3, reduction_percentage: 42 },
+    }))
+    expect(container.firstChild).toBeNull()
   })
 
   it('marks compression failure as an explicit red safety state', () => {

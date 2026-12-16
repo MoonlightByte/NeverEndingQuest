@@ -6535,7 +6535,7 @@ def process_action(
         # but a transition fence busy past the bound does (S8 R7, below).
         try:
             from core.managers.status_manager import status_manager
-            status_manager.update_status("Saving a checkpoint before the fight...", is_processing=True)
+            status_manager.update_progress("Saving a checkpoint before the fight...")
         except Exception:
             pass
         from time import monotonic
@@ -6557,7 +6557,7 @@ def process_action(
         # Update status to lock input during encounter building
         try:
             from core.managers.status_manager import status_manager
-            status_manager.update_status("Prepare for battle - building encounter...", is_processing=True)
+            status_manager.update_progress("Prepare for battle - building encounter...")
             debug("STATE_CHANGE: Status updated to building encounter", category="combat_processing")
         except Exception as e:
             error(f"FAILURE: Could not update status for encounter building", exception=e, category="combat_processing")
@@ -6758,7 +6758,7 @@ def process_action(
                 # Update status to show combat is starting
                 try:
                     from core.managers.status_manager import status_manager
-                    status_manager.update_status("Combat in progress...", is_processing=True)
+                    status_manager.update_progress("Combat in progress...")
                     debug("STATE_CHANGE: Status updated to combat in progress", category="combat_processing")
                 except Exception as e:
                     error(f"FAILURE: Could not update status for combat start", exception=e, category="combat_processing")

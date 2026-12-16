@@ -8,7 +8,7 @@ test.beforeEach(async ({ page, request }) => {
   await expect(page.locator('.neq-character-name')).toHaveText('Arden Vale')
 })
 
-test('map, populated diagnostics, compression and update surfaces remain reachable', async ({ page, request }, info) => {
+test('map, diagnostics and update remain reachable while compression stays hidden', async ({ page, request }, info) => {
   await page.getByRole('tab', { name: 'Map', exact: true }).click()
   // This real-Flask scenario deliberately has no mapper graph. Populated map
   // and expanded-map captures are verified separately in map-tab.spec.ts.
@@ -20,7 +20,7 @@ test('map, populated diagnostics, compression and update surfaces remain reachab
   await expect(page.locator('.neq-debug-message')).toHaveCount(64)
   await page.screenshot({ path: info.outputPath('debug.png') })
   await request.post('/__parity__/scenario/compression')
-  await expect(page.locator('.neq-compression-progress-parity')).toBeVisible()
+  await expect(page.locator('.neq-compression-progress-parity')).toBeHidden()
   await page.screenshot({ path: info.outputPath('compression.png') })
   await request.post('/__parity__/scenario/compression-complete')
   await expect(page.locator('.neq-compression-progress-parity')).toBeHidden()

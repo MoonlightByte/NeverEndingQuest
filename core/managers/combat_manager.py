@@ -5033,9 +5033,8 @@ This is narration only. Do not advance the round or apply any combat action."""
            _require_current_combat_invocation(invocation_claim)
            try:
                from core.managers.status_manager import status_manager
-               status_manager.update_status(
+               status_manager.update_progress(
                    "Correcting combat resume narration...",
-                   is_processing=True,
                )
            except Exception:
                pass
@@ -6196,13 +6195,12 @@ This is narration only. Do not advance the round or apply any combat action."""
                    pending_delivery = (
                        encounter_data.get("combatState") or {}
                    ).get("pendingDelivery")
-                   status_manager.update_status(
+                   status_manager.update_progress(
                        (
                            "Delivering committed combat results..."
                            if isinstance(pending_delivery, dict)
                            else "Resolving combat intents..."
                        ),
-                       is_processing=True,
                    )
                except Exception:
                    pass
@@ -6776,7 +6774,7 @@ Rules:
                # Update status to show AI is processing
                try:
                    from core.managers.status_manager import status_manager
-                   status_manager.update_status("Combat AI processing your action...", is_processing=True)
+                   status_manager.update_progress("Combat AI processing your action...")
                except Exception as e:
                    debug(f"Could not update status: {e}", category="status")
                
@@ -6919,7 +6917,7 @@ Rules:
                # Update status to show validation is happening
                try:
                    from core.managers.status_manager import status_manager
-                   status_manager.update_status("Validating combat actions...", is_processing=True)
+                   status_manager.update_progress("Validating combat actions...")
                except Exception as e:
                    debug(f"Could not update status: {e}", category="status")
                
@@ -7071,7 +7069,7 @@ Rules:
            if len(actions) > 0:
                try:
                    from core.managers.status_manager import status_manager
-                   status_manager.update_status("Processing combat outcomes...", is_processing=True)
+                   status_manager.update_progress("Processing combat outcomes...")
                except Exception as e:
                    debug(f"Could not update status: {e}", category="status")
            

@@ -11,7 +11,7 @@ test('reconnect deduplicates input and recovers a missed operation terminal even
   await expect(page.getByText('A uniquely correlated reconnect command', { exact: true })).toHaveCount(1)
 
   await request.post('/__parity__/scenario/compression')
-  await expect(page.getByText('Chronicle Compression', { exact: true })).toBeVisible()
+  await expect(page.getByText('Chronicle Compression', { exact: true })).toBeHidden()
   await context.setOffline(true)
   await expect(page.getByText('Disconnected from the game server. Reconnecting...')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('button', { name: 'Game Running' })).toBeDisabled()

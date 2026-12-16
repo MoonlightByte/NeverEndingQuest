@@ -13,7 +13,7 @@ import { useSceneImages } from '../stores/sceneImages'
  * store writes (plan Task 4.2).
  */
 import { io, Socket } from 'socket.io-client'
-import type { ClientEvents, ServerEvents } from '../contract/events'
+import type { ClientEvents, CompressionStamp, ServerEvents } from '../contract/events'
 import { CLIENT_EVENT_ARITY } from '../contract/events'
 import { useSession, useLog, useWorld, usePlayer, useDialogs, useSettings } from '../stores'
 import { shouldAcceptSnapshot } from '../stores/session'
@@ -256,6 +256,19 @@ socket.on('disconnect', () => {
 
 // ---------- session / startup ----------
 let displayedServerInstance: string | undefined
+let compressionSequence = 0
+
+// Live and snapshot deliveries share a clock independent of snapshot revision.
+function acceptCompression(op: CompressionStamp | null): boolean {
+  if (op?.server_instance_id && op.server_instance_id !== displayedServerInstance) return false
+  const seq = op?.compression_sequence
+  // Old servers have no stamp. A null snapshot can predate the first event.
+  if (seq === undefined) return compressionSequence === 0
+  if (!Number.isSafeInteger(seq) || seq <= compressionSequence) return false
+  compressionSequence = seq
+  return true
+}
+
 on('input_queued', (p) => {
   if (currentAttempt(p.submission)) settleLine(p.submission)
 })
@@ -286,6 +299,8 @@ on('connected', (payload) => {
   if (payload.server_instance_id && payload.server_instance_id !== displayedServerInstance) {
     useLog.setState({ messages: [], previousSessionCount: 0, images: [] })
     displayedServerInstance = payload.server_instance_id
+    compressionSequence = 0
+    useDialogs.getState().applyOperationSnapshot({ compression: null })
   }
   // The server sends `connected` and `cached_messages` before Socket.IO
   // delivers `connect`, so the history window must open here (#1373).
@@ -363,7 +378,10 @@ on('ui_state_snapshot', (p) => {
   applyRoll(p.roll_prompt ?? null, p.roll_revision)
   if (p.operations) {
     if (p.operations.restore?.can_resume === false || p.operations.restore?.restart_required === false) cancelPendingRestart()
-    useDialogs.getState().applyOperationSnapshot(p.operations)
+    const { compression, ...other } = p.operations
+    useDialogs.getState().applyOperationSnapshot(
+      compression !== undefined && !acceptCompression(compression) ? other : p.operations,
+    )
     const module = p.operations.module
     const currentModule = useDialogs.getState().moduleOperation
     // A terminal snapshot heals a client that actually saw this build running,
@@ -470,13 +488,13 @@ on('exit_acknowledged', () => {
     useDialogs.getState().setActionResult({ kind: 'exit', message: 'You can now safely close this browser tab.' })
   }
 })
-on('compression_start', (p) => useDialogs.getState().compressionStart(p))
-on('compression_progress', (p) => useDialogs.getState().compressionProgress(p))
-on('compression_complete', (p) => useDialogs.getState().compressionComplete(p))
-on('compression_error', (p) => useDialogs.getState().compressionFailed(p))
-on('episodic_upgrade_start', (p) => useDialogs.getState().memoryUpgradeStart(p))
-on('episodic_upgrade_progress', (p) => useDialogs.getState().memoryUpgradeProgress(p))
-on('episodic_upgrade_complete', (p) => useDialogs.getState().memoryUpgradeComplete(p))
+on('compression_start', (p) => { if (acceptCompression(p)) useDialogs.getState().compressionStart(p) })
+on('compression_progress', (p) => { if (acceptCompression(p)) useDialogs.getState().compressionProgress(p) })
+on('compression_complete', (p) => { if (acceptCompression(p)) useDialogs.getState().compressionComplete(p) })
+on('compression_error', (p) => { if (acceptCompression(p)) useDialogs.getState().compressionFailed(p) })
+on('episodic_upgrade_start', (p) => { if (acceptCompression(p)) useDialogs.getState().memoryUpgradeStart(p) })
+on('episodic_upgrade_progress', (p) => { if (acceptCompression(p)) useDialogs.getState().memoryUpgradeProgress(p) })
+on('episodic_upgrade_complete', (p) => { if (acceptCompression(p)) useDialogs.getState().memoryUpgradeComplete(p) })
 on('update_log', (p) => useDialogs.getState().updateLog(p))
 on('update_error', (p) => { cancelPendingRestart(); useDialogs.getState().updateError(p) })
 on('update_complete', (p) => useDialogs.getState().updateComplete(p))
