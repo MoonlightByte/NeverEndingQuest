@@ -12115,7 +12115,7 @@ def _main_game_loop(startup_authority, turn_authority):
             from core.managers.effects_migration import run_effects_migration
 
             # #202 A9: a busy sheet waits under a scope that Load, Reset or Quit can end.
-            with _between_turns_authority():
+            with _between_turns_authority() as prep, getattr(sys.stdin, "setup_request", nullcontext)(prep):
                 effects_migration = run_effects_migration(create_backup=True)
             # Each Load or Reset starts a new session: the same refusal shows again.
             _effects_migration_shown.clear()
@@ -12352,7 +12352,7 @@ def _main_game_loop(startup_authority, turn_authority):
         # refused_because, never from reason text (issue #613).
         try:
             # #1253 MI-5: the join can wait on a slow rules engine; Load, Reset or Quit ends that wait.
-            with _between_turns_authority():
+            with _between_turns_authority() as prep, getattr(sys.stdin, "setup_request", nullcontext)(prep):
                 refresh_result = CampaignManager().refresh_modules(
                     priority_module=str(party_tracker_data.get("module") or "").replace(" ", "_") or None
                 )

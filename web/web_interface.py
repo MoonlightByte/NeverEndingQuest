@@ -1618,9 +1618,34 @@ def _park_web_input():
 
 class WebInput:
     """Handles input from the web interface"""
+    from contextlib import contextmanager as _contextmanager
+
     def __init__(self, queue):
+        from threading import Event
         self.queue = queue
         self.park_input = None
+        self.startup_boundary = Event()
+        self.read_started = False
+        self.setup_scope = None
+        self.player_queued = False
+
+    @_contextmanager
+    def setup_request(self, scope):
+        from utils.capture.live_provider_call import LiveProviderSuperseded
+
+        with scope.lock:
+            self.setup_scope = scope
+            self.startup_boundary.set()
+        try:
+            yield
+        finally:
+            with scope.lock:
+                if not self.read_started:
+                    self.startup_boundary.clear()
+                self.setup_scope = None
+                # A late stop must unwind even if the response just returned.
+                if (scope.supersession or {}).get("kind") == "hero_switch":
+                    raise LiveProviderSuperseded("setup superseded")
     
     def readline(self):
         from utils.capture.live_provider_call import (
@@ -1631,6 +1656,8 @@ class WebInput:
         if _web_gameplay_paused():
             raise LiveProviderSuperseded('An accepted lifecycle control stopped gameplay')
         close = self.park_input() if self.park_input is not None else None
+        self.read_started = True
+        self.startup_boundary.set()
         try:
             return self._read_queued_line(close)
         finally:
@@ -3827,6 +3854,10 @@ def handle_user_input(data):
         pass
     # Commit the player-visible ledger entry before releasing the command to
     # the game thread, so a fast local response cannot appear above its input.
+    # The opening can still be pending after this line leaves the queue
+    # and before its own player scope exists. Protect it even on early input.
+    if opening_scene and isinstance(sys.stdin, WebInput):
+        sys.stdin.player_queued = True
     _post_player_line(user_input)
     _queue_player_line(user_input, submission)
     if opening_scene:
@@ -4444,7 +4475,7 @@ def handle_action(data, _operation_id=None):
             emit('startup_recovery_response', payload)
             return payload
 
-def _hero_quiet():
+def _hero_quiet(*, startup=False):
     from utils import build_job
     from utils.capture import live_provider_call as live
     from utils.transient_filesystem import raise_if_save_stopped
@@ -4454,13 +4485,15 @@ def _hero_quiet():
             or build_job.active_job() or build_job.has_due()
             or (build_process_thread and build_process_thread.is_alive())
             or (_ui_operations.get('module') or {}).get('map_art')
-            or live.get_lifecycle_turn_scopes() or live.get_active_welcome_scope()
             or live.get_active_announcement_scope() or live.active_build_fence()
-            or live.lifecycle_owner_ahead(None) or activity.sends_in_flight()
+            or live.lifecycle_owner_ahead(None)
             or not user_input_queue.empty() or rules_roll_prompt.current()
             or dm_main._allowance_fight_live()):
         return False
-    if _game_thread_running():
+    if not startup and (live.get_lifecycle_turn_scopes() or live.get_active_welcome_scope()
+                        or activity.sends_in_flight()):
+        return False
+    if not startup and _game_thread_running():
         with _ui_operation_lock:
             permission = _input_permission_projection()
         if permission['state'] != 'play' and not permission.get('setup_prompt'):
@@ -4475,6 +4508,50 @@ def _hero_quiet():
         episode_capture._ROLLING_LOCK.release()
     diary = sys.modules.get('core.npc.companion_diary')
     return not getattr(diary, '_RUNNING', None)
+
+
+def _hero_startup_stop():
+    from utils.capture import live_provider_call as live
+
+    worker, reader = game_thread, sys.stdin
+    if not _game_thread_running() or not isinstance(reader, WebInput) or not _hero_quiet(startup=True):
+        return None
+    if reader.read_started and not reader.setup_scope:
+        if reader.player_queued or not live.get_active_welcome_scope():
+            return None
+
+    def stop(released):
+        # Start may have just launched. Wait for an interruptible setup
+        # operation, input or teardown. Never park the welcome pump here.
+        while True:
+            reader.startup_boundary.wait()
+            if released.is_set() or not _hero_quiet(startup=True):
+                return False
+            setup = reader.setup_scope
+            scope = setup or live.get_active_welcome_scope()
+            turns = live.get_lifecycle_turn_scopes()
+            # A short preparation can finish before this thread wakes.
+            # In that case wait for the next boundary, never stop its successor.
+            if not reader.startup_boundary.is_set():
+                continue
+            if scope is None:
+                return _hero_quiet()
+            with scope.lock:
+                if reader.setup_scope is not setup:
+                    continue
+                if released.is_set() or turns != ((setup,) if setup else ()):
+                    return False
+                if not setup and (reader.player_queued or scope.phase == "APPLYING"):
+                    return False
+                if not scope.request_supersession("hero_switch")["accepted"]:
+                    return False
+                break
+        scope.quiescent.wait()
+        if setup:
+            worker.join()
+        return _hero_quiet()
+
+    return stop
 
 
 def _restart_for_hero(op):
@@ -4506,7 +4583,7 @@ def handle_create_hero(data=None):
 
 @socketio.on('select_hero')
 def handle_select_hero(data=None):
-    return _hero_gate.change(data, create=False, quiet=_hero_quiet,
+    return _hero_gate.change(data, create=False, quiet=_hero_quiet, startup=_hero_startup_stop,
                              reader=lambda: user_input_queue if _game_thread_running() else None,
                              restart=_restart_for_hero)
 
@@ -6572,6 +6649,7 @@ def _queue_game_loop_stop_line():
 
 def run_game_loop():
     """Run the main game loop with enhanced error handling"""
+    reader = sys.stdin
     try:
         # Start the output sender thread
         output_thread = threading.Thread(target=send_output_to_clients, daemon=True)
@@ -6661,6 +6739,8 @@ def run_game_loop():
             abort_live_turn_scope()
         except Exception:
             pass
+        if isinstance(reader, WebInput):
+            reader.startup_boundary.set()
         # Restore original streams safely
         try:
             sys.stdout = original_stdout

@@ -3685,6 +3685,21 @@ def _publish_startup_wait(wait, attempt, max_attempts, delay):
         pass  # presentational only
 
 
+@contextmanager
+def _setup_request(scope, *, owned=None):
+    """Offer the input owner this exact setup wait, including its retries."""
+    from contextlib import nullcontext
+    from utils.capture.live_provider_call import finish_live_turn_scope
+    try:
+        with getattr(sys.stdin, "setup_request", nullcontext)(scope):
+            yield
+    finally:
+        if owned:
+            finish_live_turn_scope(scope)
+        if owned is not None:
+            status_ready()
+
+
 def get_ai_response(conversation, response_format=None, *, persist_response=True, live_scope=None,
                     startup_phase="startup_interview", task_id="T092", on_cut="pause", local_asked=None,
                     sent_by=None):
@@ -3695,7 +3710,7 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
     given the provider of the attempt whose reply is returned (#2090: what that one reply came from).
     """
     from utils.capture.live_provider_call import (
-        LiveProviderSuperseded, finish_live_turn_scope, open_live_turn_scope,
+        LiveProviderSuperseded, open_live_turn_scope,
     )
     from utils.transient_filesystem import ReadOnlySaveStop
     from model_config import get_provider
@@ -3718,7 +3733,7 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
     error_note = []  # the one correction note after a failed attempt (#1267)
     _emit_startup_phase(startup_phase)
     status_processing_ai()
-    try:
+    with _setup_request(scope, owned=owned):
         while True:
             if scope.is_superseded():
                 raise LiveProviderSuperseded("startup request superseded")
@@ -3784,10 +3799,6 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
                 if not failures:
                     _emit_startup_phase(startup_phase)
                     status_processing_ai()
-    finally:
-        if owned:
-            finish_live_turn_scope(scope)
-        status_ready()
 
 
 def save_startup_conversation(conversation, *, live_scope=None):
@@ -3876,7 +3887,7 @@ def get_ai_starting_location(module, request_provider=None, *, live_scope=None):
     }
     mini_cfg = profiles.get(provider, config.MINI_UTIL_LEGACY)
     module_name = module["moduleName"]
-    with _startup_operation(live_scope) as scope:
+    with _startup_operation(live_scope) as scope, _setup_request(scope):
         _emit_startup_phase("startup_location")
         module_data = load_module_for_ai_analysis(module_name)
         choices, fall_forward = _startup_location_choices(module_data or {})

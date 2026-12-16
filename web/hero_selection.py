@@ -222,7 +222,7 @@ class Gate:
                 return exit_process(75)
         self._release(operation, park)
 
-    def change(self, data, *, create, quiet, reader, restart):
+    def change(self, data, *, create, quiet, reader, restart, startup=None):
         if not local_selection_allowed() or not self.slots:
             return {'status': 'unavailable'}
         fields = {'operation_id', 'active', 'generation'}
@@ -235,20 +235,28 @@ class Gate:
             if self.users or self.switching:
                 return {'status': 'busy'}
             park = self._park = Park()
-        reserved = None
-        leaving = False
-        try:
-            state = self._snapshot(changing=True)
-            if state['pending']:
-                raise SlotConflict
-            if park.release.is_set() or not quiet():
-                raise SlotConflict
+
+        def park_reader():
             inbox = reader()
             if inbox is not None:
                 if not inbox.empty():
                     raise SlotConflict
                 inbox.put(park)
                 if not park.parked.wait(1) or not quiet():
+                    raise SlotConflict
+
+        reserved = None
+        leaving = False
+        try:
+            state = self._snapshot(changing=True)
+            if state['pending'] or park.release.is_set():
+                raise SlotConflict
+            stop = None
+            if quiet():
+                park_reader()
+            else:
+                stop = startup() if startup and not create else None
+                if not stop:
                     raise SlotConflict
             if park.release.is_set():
                 raise SlotConflict
@@ -267,6 +275,12 @@ class Gate:
                 prepare_slot(target, create=True)
             else:
                 game_summary(target, op['target'], registered=True)
+            # Only a validated, fresh selection can interrupt startup. Leave
+            # the reader free to pump the welcome discard before parking it.
+            if stop:
+                if park.release.is_set() or not stop(park.release):
+                    raise SlotConflict
+                park_reader()
             if park.release.is_set() or not quiet():
                 raise SlotConflict
             restart(op)
