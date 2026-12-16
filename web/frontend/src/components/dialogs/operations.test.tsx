@@ -35,12 +35,29 @@ describe('terminal operation feedback', () => {
     expect(container.firstChild).toBeNull()
   })
 
-  it('does not replay a previous failure on a successful reconnect snapshot', () => {
+  it.each(['live', 'snapshot'])('keeps a failure until timeout on an unstamped %s success', (mode) => {
+    vi.useFakeTimers()
+    const dialogs = useDialogs.getState()
+    dialogs.compressionFailed({ error: 'disk' })
+    const { container } = render(<CompressionOverlay />)
+    act(() => vi.advanceTimersByTime(500))
+    const result = { reduction_percentage: 42, original_size: 100, compressed_size: 58 }
+    act(() => {
+      if (mode === 'live') dialogs.compressionComplete(result)
+      else dialogs.applyOperationSnapshot({ compression: { event: 'compression_complete', ...result } })
+    })
+    act(() => vi.advanceTimersByTime(500))
+    expect(screen.getByRole('status').textContent).toContain('disk')
+    act(() => vi.advanceTimersByTime(1000))
+    expect(container.firstChild).toBeNull()
+  })
+
+  it('clears a previous failure on a newer stamped reconnect success', () => {
     useDialogs.getState().compressionFailed({ error: 'Provider unavailable' })
     const { container } = render(<CompressionOverlay />)
     expect(screen.getByRole('status')).toBeTruthy()
     act(() => useDialogs.getState().applyOperationSnapshot({
-      compression: { event: 'compression_complete', status: 'complete', reduction_percentage: 42 },
+      compression: { event: 'compression_complete', status: 'complete', compression_sequence: 3, reduction_percentage: 42 },
     }))
     expect(container.firstChild).toBeNull()
   })

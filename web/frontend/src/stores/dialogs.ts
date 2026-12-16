@@ -189,7 +189,11 @@ export const useDialogs = create<DialogsState>((set) => ({
     })),
   compressionComplete: (payload) =>
     set((s) => ({
-      compression: { ...s.compression, kind: 'chronicle', running: false, terminal: true, error: null, result: payload },
+      compression: {
+        ...s.compression, kind: 'chronicle', running: false, terminal: true, result: payload,
+        // An old server cannot prove this success is newer than a pending failure.
+        error: payload.compression_sequence === undefined ? s.compression.error : null,
+      },
     })),
   compressionFailed: (payload) =>
     set((s) => ({ compression: { ...s.compression, kind: 'chronicle', running: false, terminal: true, result: null, error: payload.error } })),
@@ -327,7 +331,7 @@ export const useDialogs = create<DialogsState>((set) => ({
           kind: 'chronicle',
           running: false,
           terminal: true,
-          error: null,
+          error: compression.compression_sequence === undefined ? s.compression.error : null,
           result: {
             reduction_percentage: Number(compression['reduction_percentage'] ?? 0),
             original_size: Number(compression['original_size'] ?? 0),
