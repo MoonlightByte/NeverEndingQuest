@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.28] - 2026-12-16
+
+- You can start a new hero without losing the one you have: use "New hero" in the menu, and "Heroes" to go back to an earlier one. Your settings and key carry over (#2511).
+- The phone layout fits the dice controls and makes the story, chronicle, health and spells easier to reach (#2510).
+- Internal progress lines and the "new adventure added" notice no longer appear in the middle of your story (#2507, #2508).
+- A Load interrupted at the wrong moment can be retried by loading again (#2505).
+
 ## [1.2.27] - 2026-12-15
 
 - On a slow connection the character sheet, inventory, map, party and location now load instead of staying on "Loading...", a waiting dice roll comes back after a reload, and a line the game received is no longer reported as not sent (#2503).
