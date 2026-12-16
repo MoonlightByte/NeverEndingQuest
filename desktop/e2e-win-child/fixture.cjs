@@ -11,8 +11,9 @@ function events(responses, model, text) {
       {type:'response.output_text.delta',delta:text,output_index:0,content_index:0,item_id:item.id},
       {type:'response.completed',response:result}]
   }
-  return [{id:'chatcmpl-fixture',object:'chat.completion.chunk',model,
-    choices:[{index:0,delta:{role:'assistant',content:text},finish_reason:'stop'}],
+  const chunk={id:'chatcmpl-fixture',object:'chat.completion.chunk',model}
+  return [{...chunk,choices:[{index:0,delta:{role:'assistant'},finish_reason:null}]},
+    {...chunk,choices:[{index:0,delta:{content:text},finish_reason:'stop'}],
     usage:{prompt_tokens:4,completion_tokens:3,total_tokens:7}}]
 }
 function fixture(responseMode, url, site, body, delivery, marker) {

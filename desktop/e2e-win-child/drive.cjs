@@ -123,29 +123,21 @@ const responses = phase==='responses'
 const marker = 'Silver lantern '+require('node:crypto').randomBytes(8).toString('hex')
 const delivery = fs.readFileSync('prompts/narration_delivery.txt','utf8').replace(/\r/g,'').trim()
 const serverExe = path.join(install,'resources','server','run_web.exe')
-let serverPid, fault, count=0, stories=0
-// Resolve the CLIENT half of this established TCP connection while the
-// provider is waiting. Never record command lines or request headers.
-function childOwner(client,listener) {
-  const table=execFileSync('netstat.exe',['-ano','-p','tcp'],{encoding:'utf8',timeout:5000})
-  const rows=table.split(/\r?\n/).map(l=>l.trim().split(/\s+/))
-    .filter(a=>a[1]==='127.0.0.1:'+client && a[2]==='127.0.0.1:'+listener && a[3]==='ESTABLISHED')
-  assert.equal(rows.length,1,'Expected one connected client')
-  const pid=Number(rows[0][4])
-  assert(Number.isInteger(pid) && pid>0)
-  const ps="$p=Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+"'; "+
-    "if (!$p) {exit 2}; [pscustomobject]@{parent=$p.ParentProcessId; image=($p.ExecutablePath -eq $env:EXPECTED_SERVER); "+
-    "provider=($p.CommandLine -match '--provider-child')} | ConvertTo-Json -Compress"
-  const who=JSON.parse(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],
-    {encoding:'utf8',timeout:7000,env:{...cleanEnv(),EXPECTED_SERVER:serverExe}}))
-  log(phase+' client pid='+pid+' '+JSON.stringify(who))
-  assert.equal(who.parent,serverPid)
-  assert(who.image && who.provider,'Sender was not the installed provider child')
-}
+const {observer}=require('./owner.cjs')
+const owner=observer(log)
+const samples=[]
+let serverPid, fault, count=0, stories=0, gets=0, posts=0
 const endpoint = require('node:http').createServer(async(req,res)=>{
   try {
     const n=++count
-    assert(n<=12,'Unexpected retry loop')
+    if(req.method==='GET') {
+      ++gets
+      const route=new URL(req.url,'http://127.0.0.1').pathname
+      log(phase+' request '+n+' GET '+route)
+      assert(responses && route==='/v1/play-allowance','Unexpected GET route')
+      return res.writeHead(200,{'Content-Type':'application/json'}).end('{"limited":false}')
+    }
+    assert(++posts<=12,'Unexpected POST retry loop')
     assert.equal(req.method,'POST')
     const chunks=[]
     for await(const chunk of req) chunks.push(chunk)
@@ -153,12 +145,18 @@ const endpoint = require('node:http').createServer(async(req,res)=>{
     const site=req.headers['x-neq-call-site']
     const {story,stream}=fixture(responses,req.url,site,body,delivery,marker)
     log(phase+' request '+n+' '+req.url+' story='+story)
-    if(story) {
-      childOwner(req.socket.remotePort,req.socket.localPort)
-      ++stories
-    }
     res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'close'})
-    res.end(stream)
+    if(!story) return res.end(stream)
+    // Acknowledge now. The terminal frame is on a fixed timer unrelated
+    // to the observer. A failed sample fails the test, never the HTTP call.
+    const split=stream.indexOf('\n\n')+2
+    res.write(stream.slice(0,split))
+    setTimeout(()=>res.end(stream.slice(split)),2000)
+    samples.push(owner.sample(req.socket.remotePort,req.socket.localPort,serverPid,n)
+      .then(()=>{++stories},err=>{
+        fault=err
+        log(phase+' ownership failed '+err.stack)
+      }))
   } catch(e) {
     fault=e
     log(phase+' endpoint failure '+e.stack)
@@ -189,6 +187,7 @@ async function gateway(base) {
   await page.goto(origin+'/play/',{waitUntil:'domcontentloaded'})
 }
 async function run() {
+  await owner.ready()
   seed()
   endpoint.listen(0,'127.0.0.1')
   await once(endpoint,'listening')
@@ -213,6 +212,7 @@ async function run() {
   await reply.scrollIntoViewIfNeeded()
   await shot(phase+'-reply')
   assert.equal(await page.locator('[data-message-type="error"]:visible').count(),0,'Visible error card')
+  await Promise.all(samples)
   if(fault) throw fault
   assert(stories>=1,'No T067 from frozen child')
   log(phase+' visible reply '+marker)
@@ -226,7 +226,8 @@ async function main() {
     if(page && !page.isClosed()) await shot(phase+'-failure').catch(()=>{})
     process.exitCode=1
   } finally {
-    log(phase+' requests='+count+' confirmed storyteller='+stories)
+    owner.close()
+    log(phase+' requests='+count+' GET='+gets+' POST='+posts+' confirmed storyteller='+stories)
     if(app?.pid && app.exitCode===null) {
       try { execFileSync('taskkill.exe',['/PID',String(app.pid),'/T','/F'],{timeout:15000}) }
       catch {log('Cleanup failed for '+app.pid);process.exitCode=1}
