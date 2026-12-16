@@ -327,6 +327,7 @@ export const useDialogs = create<DialogsState>((set) => ({
           kind: 'chronicle',
           running: false,
           terminal: true,
+          error: null,
           result: {
             reduction_percentage: Number(compression['reduction_percentage'] ?? 0),
             original_size: Number(compression['original_size'] ?? 0),

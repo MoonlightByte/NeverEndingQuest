@@ -989,10 +989,24 @@ def add_to_message_cache(message, *, commit_guard=None):
     return _cache_message(message, commit_guard=commit_guard) == "added"
 
 
+def _web_status(message):
+    # Preserve the busy edge, sequence, wait and input grant even for a hidden step.
+    return "" if getattr(message, "internal_progress", False) else message
+
+
+def _web_notice_hidden(payload):
+    return isinstance(payload, dict) and (
+        payload.get("library_import_success") is True or payload.get("internal_progress") is True
+    )
+
+
 def _queue_safe_player_output(message, *, commit_guard=None):
     """Route normalized player output through the existing web game queue."""
     try:
         payload = dict(message)
+        if _web_notice_hidden(payload):
+            # Consume before cache and queue. False would trigger a console fallback.
+            return True
         if payload.get("type") == "input_suggestion":
             # #882: offered live once; never cached, so a reload never replays it.
             status = "paused" if _web_gameplay_paused() else "live"
@@ -1070,7 +1084,7 @@ def emit_status_update(status_message, is_processing, wait=None, sequence=None):
     if recovery_required and not is_processing:
         status_message = restore.get('message', 'Gameplay is paused. Choose Load, Reset, or Exit.')
     payload = {
-        'message': status_message,
+        'message': _web_status(status_message),
         'is_processing': is_processing,
         'recovery_required': recovery_required,
     }
@@ -1112,6 +1126,11 @@ set_message_log_reset_listener(clear_message_log)
 # Set the compression callback
 def emit_compression_event(event_type, data):
     """Emit compression progress events to the web interface"""
+    if event_type in ("compression_start", "compression_progress", "compression_complete"):
+        try:
+            file_only(f"{event_type}: {data}", category="progress")
+        except Exception:
+            pass
     operation = dict(data)
     operation['event'] = event_type
     operation['status'] = 'failed' if event_type == 'compression_error' else ('complete' if event_type == 'compression_complete' else 'running')
@@ -1124,6 +1143,8 @@ def emit_welcome_progress(message, kind=None):
     """#214 D-214-4=A: background startup-welcome liveness. A SEPARATE
     presentational channel - never status_update{is_processing}, so it can
     never lock the command input. ``kind`` (#1422 F4) is additive."""
+    if getattr(message, 'internal_progress', False):
+        return  # Keep the current welcome visible.
     payload = {'message': message}
     if kind is not None:
         payload['kind'] = kind
@@ -3391,12 +3412,12 @@ def _emit_game_resumed():
     }
     emit('startup_status', {**startup, 'input_permission': permission})
     emit('game_resumed', {
-        **processing, 'status_message': status_message or '', 'input_permission': permission,
+        **processing, 'status_message': _web_status(status_message) or '', 'input_permission': permission,
         'message': ('Reconnected to your character setup.'
                     if startup['status'] == 'in_progress'
                     else 'Reconnected to your game in progress.')
     })
-    emit('status_update', {**processing, 'message': status_message or ''})
+    emit('status_update', {**processing, 'message': _web_status(status_message) or ''})
 
 
 @socketio.on('request_ui_snapshot')
@@ -3427,7 +3448,7 @@ def handle_ui_snapshot_request(data=None):
     emit('ui_state_snapshot', _ui_response(data, {
         'game_running': running,
         'is_processing': bool(is_processing),
-        'status_message': status_message or '',
+        'status_message': _web_status(status_message) or '',
         'status_sequence': sequence,
         'wait': wait_payload(wait) if wait is not None and is_processing else None,
         'input_permission': permission,
@@ -3503,6 +3524,7 @@ def handle_connect():
     # Load and send cached messages from previous session
     with message_cache_lock:
         cached_messages = [] if _web_gameplay_paused() else list(message_cache)
+        cached_messages = [m for m in cached_messages if not _web_notice_hidden(m)]
         emit('cached_messages', cached_messages)
         # #1640: late image answers whose narration is in this cache, to this client only.
         cached_ids = {m.get('message_id') for m in cached_messages

@@ -18,6 +18,7 @@ from typing import Any, Callable, Deque, Dict, Iterable, Mapping, Optional, Tupl
 
 import model_config
 from core.ai import api_client
+from core.managers.status_manager import InternalProgress
 from core.npc.voice_contracts import (
     PROMPT_VERSION,
     RESPONSE_SCHEMA_VERSION,
@@ -1233,10 +1234,10 @@ class VoiceBatchHandle:
             elapsed = max(0, int(time.monotonic() - started))
             if status_emit is not None and elapsed != last_elapsed:
                 try:
-                    status_emit(
+                    status_emit(InternalProgress(
                         "Listening to companion voices (%d/%d complete, %d seconds elapsed)..."
                         % (len(self._terminal_ids), selected_count, elapsed)
-                    )
+                    ))
                 except Exception:
                     pass
                 last_elapsed = elapsed
@@ -1258,7 +1259,7 @@ class VoiceBatchHandle:
                     if self._batch_mode == "OUT_OF_COMBAT"
                     else "Companion voices are ready; resolving this combat round..."
                 )
-                status_emit(message)
+                status_emit(InternalProgress(message))
             except Exception:
                 pass
         return self._finalize()

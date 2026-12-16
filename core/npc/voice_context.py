@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional
 
+from core.managers.status_manager import InternalProgress
 from core.npc.voice_packets import compose_out_of_combat_packet
 from core.npc.voice_packets import compose_combat_packet
 from core.npc.relationship_store import (
@@ -352,10 +353,10 @@ class PreparedOocVoiceHandle:
                         emit = None
                 if emit is not None:
                     try:
-                        emit(
+                        emit(InternalProgress(
                             "Listening to companion memories "
                             "(%d seconds elapsed)..." % elapsed
-                        )
+                        ))
                     except Exception:
                         pass
                 last_elapsed = elapsed

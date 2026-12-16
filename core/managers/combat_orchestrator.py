@@ -1051,7 +1051,7 @@ def _set_combat_retry_status():
     try:
         from core.managers.status_manager import status_manager
 
-        status_manager.update_status("The DM is checking the ruling...", is_processing=True)
+        status_manager.update_progress("The DM is checking the ruling...")
     except Exception:
         pass
 

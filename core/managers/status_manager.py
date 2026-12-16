@@ -69,6 +69,22 @@ import threading
 import time
 from typing import Optional, Callable
 
+class InternalProgress(str):
+    """Keep the original string through callbacks, wait overlays and restores."""
+
+    internal_progress: bool = True
+
+
+def _log_progress(message):
+    if isinstance(message, InternalProgress):
+        # Log outside the status lock. A log failure must never strand input.
+        try:
+            from utils.enhanced_logger import file_only
+            file_only(message, category="progress")
+        except Exception:
+            pass
+
+
 class StatusManager:
     """Manages status messages for the NeverEndingQuest system"""
     
@@ -144,6 +160,7 @@ class StatusManager:
                 omitted while Load or Reset owns the game, and after one hands
                 this process over to a restart.
         """
+        _log_progress(message)
         with self._lock:
             if expected_sequence is not None and self._published[3] != expected_sequence:
                 return False
@@ -171,6 +188,9 @@ class StatusManager:
             self._is_processing = is_processing
             self._publish(message, is_processing, wait)
         return True
+
+    def update_progress(self, message: str) -> bool:
+        return self.update_status(InternalProgress(message), True)
 
     def publish_wait(self, wait) -> bool:
         """Publish the typed wait on the underlying processing status
@@ -249,6 +269,7 @@ class StatusManager:
 
     def emit_welcome_event(self, message: str, kind: Optional[str] = None):
         """``kind`` (#1422 F4) is "opening_scene" or "resume" when known."""
+        _log_progress(message)
         callback = getattr(self, "_welcome_callback", None)
         if callback:
             try:
@@ -319,11 +340,11 @@ def run_input_poll_hook():
 # Convenience functions for common status updates
 def status_processing_ai():
     """Set status for AI processing"""
-    status_manager.update_status("Processing AI response...", True)
+    status_manager.update_progress("Processing AI response...")
 
 def status_validating():
     """Set status for response validation"""
-    status_manager.update_status("Validating response format...", True)
+    status_manager.update_progress("Validating response format...")
 
 def status_retrying(attempt: int, max_attempts: int = None):
     """Set status for retry attempts"""
@@ -331,67 +352,67 @@ def status_retrying(attempt: int, max_attempts: int = None):
         message = f"Retrying response (attempt {attempt})..."
     else:
         message = f"Retrying response (attempt {attempt}/{max_attempts})..."
-    status_manager.update_status(message, True)
+    status_manager.update_progress(message)
 
 def status_transitioning_location():
     """Set status for location transition"""
-    status_manager.update_status("Transitioning location...", True)
+    status_manager.update_progress("Transitioning location...")
 
 def status_loading_location():
     """Set status for loading location data"""
-    status_manager.update_status("Loading location data...", True)
+    status_manager.update_progress("Loading location data...")
 
 def status_generating_summary():
     """Set status for generating adventure summary"""
-    status_manager.update_status("Generating adventure summary...", True)
+    status_manager.update_progress("Generating adventure summary...")
 
 def status_wrapping_up_combat():
     """Set status while the combat summary is written (#454)"""
-    status_manager.update_status("Wrapping up the battle...", True)
+    status_manager.update_progress("Wrapping up the battle...")
 
 def status_updating_journal():
     """Set status for updating journal"""
-    status_manager.update_status("Updating journal entry...", True)
+    status_manager.update_progress("Updating journal entry...")
 
 def status_compressing_history():
     """Set status for compressing conversation history"""
-    status_manager.update_status("Compressing conversation history...", True)
+    status_manager.update_progress("Compressing conversation history...")
 
 def status_initializing_combat():
     """Set status for combat initialization"""
-    status_manager.update_status("Initializing encounter...", True)
+    status_manager.update_progress("Initializing encounter...")
 
 def status_processing_combat():
     """Set status for combat processing"""
-    status_manager.update_status("Processing combat round...", True)
+    status_manager.update_progress("Processing combat round...")
 
 def status_updating_character():
     """Set status for character updates"""
-    status_manager.update_status("Updating character info...", True)
+    status_manager.update_progress("Updating character info...")
 
 def status_processing_levelup():
     """Set status for level up processing"""
-    status_manager.update_status("Processing level up...", True)
+    status_manager.update_progress("Processing level up...")
 
 def status_updating_party():
     """Set status for party tracker updates"""
-    status_manager.update_status("Updating party tracker...", True)
+    status_manager.update_progress("Updating party tracker...")
 
 def status_updating_plot():
     """Set status for plot updates"""
-    status_manager.update_status("Updating plot progression...", True)
+    status_manager.update_progress("Updating plot progression...")
 
 def status_advancing_time():
     """Set status for time advancement"""
-    status_manager.update_status("Advancing world time...", True)
+    status_manager.update_progress("Advancing world time...")
 
 def status_saving():
     """Set status for saving data"""
-    status_manager.update_status("Saving game state...", True)
+    status_manager.update_progress("Saving game state...")
 
 def status_loading():
     """Set status for loading data"""
-    status_manager.update_status("Loading module data...", True)
+    status_manager.update_progress("Loading module data...")
 
 def status_ready(at_input_boundary: bool = False):
     """Set status to ready"""
@@ -399,7 +420,7 @@ def status_ready(at_input_boundary: bool = False):
 
 def status_busy():
     """Set generic busy status"""
-    status_manager.update_status("System busy...", True)
+    status_manager.update_progress("System busy...")
 
 # Global function to set the status callback
 def set_status_callback(callback: Callable[[str, bool], None]):

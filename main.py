@@ -170,7 +170,7 @@ from core.ai.cumulative_summary import (
     generate_location_summary,
 )
 from core.managers.status_manager import (
-    status_manager, status_ready, status_processing_ai, status_validating,
+    InternalProgress, status_manager, status_ready, status_processing_ai, status_validating,
     status_retrying, status_transitioning_location, status_generating_summary,
     status_updating_journal, status_compressing_history, status_updating_character,
     status_updating_party, status_updating_plot, status_advancing_time, status_saving,
@@ -7087,7 +7087,8 @@ def _flush_library_notices():
     while _pending_library_notices:
         content = _pending_library_notices.pop(0)
         delivered = emit_player_output(
-            {"type": "system", "content": content, "message_id": "msg-%s" % uuid4().hex}
+            {"type": "system", "content": content, "message_id": "msg-%s" % uuid4().hex,
+             "library_import_success": True}
         )
         if delivered is not True:
             try:
@@ -15615,7 +15616,7 @@ def _review_dm_candidate_body(
             if decision["notice"]:
                 review_status(decision["notice"])
                 provider_retry_notice_shown = True
-            review_status(f"Continuing the same response (attempt {retry_count + 1})...")
+            review_status(InternalProgress(f"Continuing the same response (attempt {retry_count + 1})..."))
             # A transport retry does not invalidate or regenerate an existing
             # candidate. If generation failed, the same detached request repeats.
             retry_count += 1
