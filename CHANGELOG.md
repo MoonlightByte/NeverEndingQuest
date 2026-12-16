@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.29] - 2026-12-16
+
+- Fixes 1.2.28, where the storyteller could not answer and every turn reported that the AI service was unreachable (#2514).
+
 ## [1.2.28] - 2026-12-16
 
 - You can start a new hero without losing the one you have: use "New hero" in the menu, and "Heroes" to go back to an earlier one. Your settings and key carry over (#2511).
