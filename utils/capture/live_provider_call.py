@@ -22,8 +22,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from core.managers.status_manager import InternalProgress
-
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1552,6 +1550,8 @@ def close_live_turn_scope(scope, *, completed_turn=False):
 
 def request_live_turn_supersession(kind, operation_id=None, scope=None, owner=False):
     """Fence the current live turn, optionally only if it is ``scope``."""
+    from core.managers.status_manager import InternalProgress
+
     with _scope_guard:
         if scope is None:
             target_scope = _active_scope
@@ -1595,6 +1595,8 @@ def _supersede_under_combat_fence(kind):
 
 def request_lifecycle_turn_supersession(kind, operation_id=None, owner=False):
     """Atomically claim and seal every active/closing player-turn scope."""
+    from core.managers.status_manager import InternalProgress
+
     requested_id = operation_id or str(uuid4())
     with _scope_guard:
         scopes = []
@@ -1851,6 +1853,8 @@ def drain_live_saves(scope, *, seal=False):
 
 def finish_live_turn_scope(scope, *, completed_turn=True):
     """Drain accepted saves and publish game-thread quiescence."""
+    from core.managers.status_manager import InternalProgress
+
     if scope.is_superseded():
         scopes = tuple(child for child in scope.seal_advisory_scopes() if child.capture_epoch is None)
         started = time.monotonic()
@@ -2569,6 +2573,8 @@ def _interruptible_wait(seconds, scope, message, emit=None, authority_check=None
 
 def _wait_for_live_authority(scope, authority_check=None):
     """#311: wait outside locks/provider calls without losing pending memory."""
+    from core.managers.status_manager import InternalProgress
+
     while True:
         try:
             _check_live_authority(scope, authority_check)
@@ -2977,6 +2983,8 @@ def _call_live_provider(
     creator_deadline=None,
 ):
     """call_live_provider's body; ``shown`` records the status it published (#1088)."""
+    from core.managers.status_manager import InternalProgress
+
     if task_id not in _LIVE_TASK_IDS:
         raise ValueError("task is outside the reviewed live provider allowlist")
     if policy not in {"required", "advisory"}:
