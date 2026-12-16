@@ -1,32 +1,46 @@
-# Desktop server build (#1681, A1.4): builds dist-server/neq-server with
-# desktop/pyinstaller/build.ps1 (hash-locked requirements, engine pair check,
-# smoke test) and uploads it as the neq-server artifact. No signing and no
-# release here; the installer jobs come later. 0 model calls.
 name: desktop-windows
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Released product to package
+        required: true
+        type: choice
+        default: v1.2.29
+        options: [v1.2.29, v1.2.28]
 
 permissions:
   contents: read
 
-concurrency:
-  group: desktop-windows-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  server:
+  child:
+    if: github.ref == 'refs/heads/test/win-child'
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 65
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Stage the disposable driver outside the product checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-
+      - shell: pwsh
+        run: Copy-Item desktop/e2e-win-child "$env:RUNNER_TEMP/driver" -Recurse
+      - name: Clean checkout of the selected release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Confirm exact release
+        shell: pwsh
+        env:
+          TARGET: ${{ inputs.ref }}
+        run: |
+          $pins = @{
+            'v1.2.29' = '8cd197b0e61fa2af17068d3abfa6ae06d54d0810'
+            'v1.2.28' = 'fbcb7fe3db948137a81739fda3322b08f1acc064'
+          }
+          if (!$pins.ContainsKey($env:TARGET) -or (git rev-parse HEAD) -ne $pins[$env:TARGET]) { throw 'Unexpected release' }
+          git log -1 --oneline
       - name: Python 3.12 (x64)
         id: python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
@@ -47,74 +61,6 @@ jobs:
           PYTHON_EXE: ${{ steps.python.outputs.python-path }}
         run: powershell -NoProfile -ExecutionPolicy Bypass -File desktop\pyinstaller\build.ps1 -Python "$env:PYTHON_EXE"
 
-      - name: Build summary
-        shell: powershell
-        env:
-          BUILD_REF: ${{ github.ref_name }}
-          BUILD_SHA: ${{ github.sha }}
-        run: |
-          $files = (Get-ChildItem -Recurse -File dist-server\neq-server | Measure-Object -Property Length -Sum)
-          "neq-server for $env:BUILD_REF ($env:BUILD_SHA): $($files.Count) files, $([math]::Round($files.Sum / 1MB)) MB" |
-            Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-
-      - name: Upload neq-server
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: neq-server
-          path: dist-server/neq-server
-          retention-days: 7
-          if-no-files-found: error
-
-  # A3 (#1681): the NSIS installer. Tag builds run in the release environment (the owner approves
-  # each release) and use electron-builder.release.yml (unsigned, D-A0-8), or electron-builder.signed.yml
-  # once the signing variables exist. Manual runs build an internal installer from the base config.
-  installer:
-    needs: server
-    runs-on: windows-2025
-    timeout-minutes: 60
-    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Python 3.12 (x64)
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
-        with:
-          python-version: "3.12"
-          architecture: x64
-
-      # No dependency cache: a release is built from the lockfile alone.
-      - name: Node.js 20.19.6
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: "20.19.6"
-          package-manager-cache: false
-
-      - name: Download neq-server
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: neq-server
-          path: dist-server/neq-server
-
-      - name: Version check (tags)
-        if: github.ref_type == 'tag'
-        shell: powershell
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          $version = (Get-Content VERSION -Raw).Trim()
-          $desktop = (Get-Content desktop\package.json -Raw | ConvertFrom-Json).version
-          if ($env:TAG -ne "v$version" -or $desktop -ne $version) {
-            throw "Tag $env:TAG, VERSION $version and desktop/package.json $desktop must agree"
-          }
-          # A hyphenated version would get its own update channel (rc1.yml): stable installs never see it.
-          if ($version -match '-') { throw "Version $version has a hyphen: releases are plain X.Y.Z (no pre-release channels)" }
-
       - name: Icon
         shell: powershell
         run: |
@@ -134,158 +80,28 @@ jobs:
           npm run build
           if ($LASTEXITCODE -ne 0) { throw "tsc failed" }
 
-      # Signing stays dormant until the release environment has every signing variable and OIDC id.
-      - name: Choose the build configuration
-        id: config
-        shell: powershell
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          CERT_PROFILE: ${{ vars.AZURE_CERT_PROFILE }}
-          HAS_TENANT: ${{ secrets.AZURE_TENANT_ID != '' }}
-          HAS_CLIENT: ${{ secrets.AZURE_CLIENT_ID != '' }}
-          HAS_SUBSCRIPTION: ${{ secrets.AZURE_SUBSCRIPTION_ID != '' }}
-        run: |
-          $signed = '0'
-          if ($env:REF_TYPE -ne 'tag') {
-            $config = 'electron-builder.yml'
-            $line = 'INTERNAL BUILD: manual run, base configuration, not signed, updates off'
-          } elseif ($env:SIGNING_ENDPOINT -and $env:SIGNING_ACCOUNT -and $env:CERT_PROFILE -and
-                    $env:HAS_TENANT -eq 'true' -and $env:HAS_CLIENT -eq 'true' -and $env:HAS_SUBSCRIPTION -eq 'true') {
-            $signed = '1'
-            $config = 'electron-builder.signed.yml'
-            $line = 'SIGNED BUILD: Azure Trusted Signing through electron-builder'
-          } else {
-            $config = 'electron-builder.release.yml'
-            $line = 'UNSIGNED BUILD (D-A0-8): no signing credentials configured; building the unsigned release'
-          }
-          Write-Output $line
-          $line | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-          "signed=$signed" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
-          "file=$config" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
-
-      - name: Azure login (signed builds only)
-        if: steps.config.outputs.signed == '1'
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906  # v3.1.0
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Build the installer
-        shell: powershell
+      - name: Package unsigned without publishing
         working-directory: desktop
+        shell: pwsh
+        run: npx electron-builder --win nsis --publish never -c electron-builder.yml
+      - name: Install pinned driver dependency
+        shell: pwsh
+        run: npm install --prefix "$env:RUNNER_TEMP/driver" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.61.1
+      - name: Test both transports in the installed product
+        timeout-minutes: 17
         env:
-          CONFIG_FILE: ${{ steps.config.outputs.file }}
-          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          AZURE_CERT_PROFILE: ${{ vars.AZURE_CERT_PROFILE }}
-        run: |
-          npx electron-builder --win nsis --publish never -c $env:CONFIG_FILE
-          if ($LASTEXITCODE -ne 0) { throw "electron-builder failed" }
-
-      # latest.yml must describe the installer byte for byte, or every update download is rejected.
-      - name: Verify
-        shell: powershell
-        working-directory: desktop\release
-        env:
-          SIGNED: ${{ steps.config.outputs.signed }}
-        run: |
-          $installer = Get-ChildItem -File NeverEndingQuest-Setup-*.exe | Select-Object -First 1
-          if (-not $installer) { throw "installer not found" }
-          $yml = Get-Content latest.yml -Raw
-          $sha = [regex]::Match($yml, '(?m)^sha512:\s*(\S+)').Groups[1].Value
-          $size = [regex]::Match($yml, '(?m)^\s+size:\s*(\d+)').Groups[1].Value
-          $hasher = [System.Security.Cryptography.SHA512]::Create()
-          $stream = [System.IO.File]::OpenRead($installer.FullName)
-          try { $actual = [Convert]::ToBase64String($hasher.ComputeHash($stream)) } finally { $stream.Dispose() }
-          if ($actual -ne $sha) { throw "latest.yml sha512 does not match $($installer.Name)" }
-          if ([string]$installer.Length -ne $size) { throw "latest.yml size $size does not match $($installer.Length)" }
-          Write-Output "latest.yml matches $($installer.Name) ($($installer.Length) bytes)"
-          if ($env:SIGNED -eq '1') {
-            $files = @($installer.FullName, 'win-unpacked\NeverEndingQuest.exe', 'win-unpacked\resources\server\run_web.exe',
-                       'win-unpacked\resources\server\_internal\bin\firelight-apply.exe', 'win-unpacked\resources\server\_internal\bin\nql-apply.exe')
-            foreach ($file in $files) {
-              $sig = Get-AuthenticodeSignature $file
-              if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Eternal Tavern LLC') {
-                throw "signature check failed for ${file}: $($sig.Status)"
-              }
-            }
-            Write-Output "Authenticode: all files signed by Eternal Tavern LLC"
-          } else {
-            Write-Output "signature check skipped: unsigned build (D-A0-8)"
-          }
-
-      - name: Upload installer
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+          CHECK_RUNNER: ${{ runner.environment }}
+        shell: pwsh
+        run: '& "$env:RUNNER_TEMP/driver/run.ps1"'
+      - name: Collect sanitized diagnostics
+        if: always()
+        shell: pwsh
+        run: node "$env:RUNNER_TEMP/driver/collect.cjs"
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: installer
-          path: |
-            desktop/release/NeverEndingQuest-Setup-*.exe
-            desktop/release/NeverEndingQuest-Setup-*.exe.blockmap
-            desktop/release/latest.yml
+          name: win-child-${{ inputs.ref }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence
           retention-days: 7
           if-no-files-found: error
-
-  # Publishes the GitHub release with the installer in one step, always a full release: never a
-  # draft or a pre-release (the updater ignores both). The only job that may write to the repository.
-  release:
-    needs: installer
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      # Refuses on its own, even if the installer job's check is ever changed.
-      - name: Refuse pre-release versions
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          case "$TAG" in *-*) echo "Tag $TAG has a hyphen: releases are plain vX.Y.Z" >&2; exit 1;; esac
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download installer
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: installer
-          path: out
-
-      - name: Release notes
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          python3 - <<'PY'
-          import os, re, sys
-          version = os.environ["TAG"][1:]
-          text = open("CHANGELOG.md", encoding="utf-8").read().replace("\r\n", "\n")
-          match = re.search(r"^## \[" + re.escape(version) + r"\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
-          if not match:
-              sys.exit(f"CHANGELOG.md has no [{version}] section")
-          notes = match.group(1).strip()
-          notes += ("\n\nWindows: download NeverEndingQuest-Setup-" + version + ".exe below. The installer is not"
-                    " code-signed yet, so Edge may hold the download: choose More actions (...), then Keep, then"
-                    " Keep anyway. When you open it, Windows may show \"Windows protected your PC\": choose More"
-                    " info, then Run anyway.")
-          open("notes.md", "w", encoding="utf-8").write(notes + "\n")
-          PY
-
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          # A fixed-name copy, so releases/latest/download/NeverEndingQuest-Setup.exe is always the newest
-          # installer. cp fails unless exactly one versioned installer matches. latest.yml is untouched and
-          # still names the versioned file, which is what the updater downloads.
-          cp out/NeverEndingQuest-Setup-*.exe out/NeverEndingQuest-Setup.exe
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "NeverEndingQuest ${TAG#v}" --notes-file notes.md \
-            out/NeverEndingQuest-Setup-*.exe out/NeverEndingQuest-Setup-*.exe.blockmap out/latest.yml \
-            out/NeverEndingQuest-Setup.exe
