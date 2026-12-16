@@ -1,5 +1,5 @@
 import { usePhone } from './phoneContext'
-import { speech } from './speech'
+import { familiarName, speech } from './speech'
 import { useEffect, useState } from 'react'
 import { useWorld } from '../../stores'
 import { NarrationText } from '../log/NarrationText'
@@ -29,7 +29,7 @@ export function StoryText({ text }: { text: string }) {
   const nearby = useWorld((s) => s.locationNpcs)
   const phone = usePhone()
   if (phone?.reading.original || !/["”]/.test(text)) return <NarrationText text={text} />
-  const list = [...party, ...nearby].flatMap((p) => (typeof p.name === 'string' ? [p.name] : []))
+  const list = [...new Set([...party, ...nearby].flatMap((p) => (typeof p.name === 'string' ? [p.name] : [])))]
   const lines = text.split('\n').map((line) => ({ line, match: speech(line, list) }))
   if (!lines.some((l) => l.match)) return <NarrationText text={text} />
   return (
@@ -42,10 +42,15 @@ export function StoryText({ text }: { text: string }) {
               <span className="mq-talk">
                 <Speaker key={match.full} name={match.full} />
                 <span>
-                  <b>{match.full}</b>
-                  {match.words}
+                  <b>
+                    {list.some((name) => name !== match.full && familiarName(name) === familiarName(match.full))
+                      ? match.full
+                      : familiarName(match.full)}
+                  </b>
+                  <NarrationText text={match.words} />
                 </span>
               </span>
+              {match.after && <NarrationText text={match.after} />}
             </>
           ) : (
             <NarrationText text={line || '\u00a0'} />

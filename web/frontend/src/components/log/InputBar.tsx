@@ -17,6 +17,7 @@ import { RulesRollPanel } from '../log/RulesRollPanel'
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { emitC } from '../../services/socket'
+import { PhoneActivity } from '../mobile/PhoneActivity'
 import { useTurnStatus } from './turnStatus'
 import { ThinkingMist, useDmBusy } from './ThinkingMist'
 import { useComposerGating } from '../../modes/useComposerGating'
@@ -147,7 +148,7 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
     <div className="neq-input-container shrink-0 border-t border-card bg-[#333] p-[10px]">
       {unsent && <p className="neq-turn-status neq-input-unsent" role="alert">{unsent}</p>}
       {gating.allowanceLine && <p className="neq-turn-status neq-allowance-line" role="status" data-testid="allowance-line">{gating.allowanceLine}</p>}
-      {turnStatus && <p className={dmBusy ? 'neq-turn-status neq-turn-status--busy' : 'neq-turn-status'} role="status"><ThinkingMist />{turnStatus}</p>}
+      {mobile ? <PhoneActivity busy={dmBusy} status={turnStatus}/> : turnStatus && <p className={dmBusy ? 'neq-turn-status neq-turn-status--busy' : 'neq-turn-status'} role="status"><ThinkingMist />{turnStatus}</p>}
       <div className="flex items-center">
         {mobile ? <textarea rows={1} ref={areaRef} aria-label="Player input" aria-describedby={returned ? hintId : undefined}
           value={draft} disabled={gating.locked} placeholder="What do you do?"

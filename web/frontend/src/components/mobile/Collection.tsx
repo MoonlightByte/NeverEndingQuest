@@ -60,7 +60,7 @@ export function Features({ data }: { data: Record<string, unknown> }) {
         const u = rec(f.usage)
         const count =
           u && num(u.max) > 0 && typeof u.current === 'number'
-            ? [u.current + ' of ' + u.max + ' left', str(u.refreshOn)]
+            ? [u.current + ' of ' + u.max + ' left', str(u.refreshOn).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()]
             : []
         return (
           <Item

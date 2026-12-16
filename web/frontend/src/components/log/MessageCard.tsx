@@ -64,7 +64,7 @@ export function MessageCard({ message, images = [] }: MessageCardProps) {
           <div className="neq-message-content min-w-0 flex-1">
             <div className="neq-message-header mb-1 flex items-center gap-2">
               <span className="neq-message-author text-base font-bold" style={{ color: '#ffb347' }}>
-                {mobile && <Glyph d={quill}/>}Dungeon Master
+                {mobile ? <><Glyph d={quill}/>DM</> : 'Dungeon Master'}
               </span>
               {!ember && !mobile && <span
                 className="inline-flex h-[22px] items-center rounded px-1.5 font-chrome text-[11px] font-bold text-white"

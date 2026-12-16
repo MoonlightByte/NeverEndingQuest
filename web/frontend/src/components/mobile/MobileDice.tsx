@@ -249,6 +249,13 @@ function Step({
   )
 }
 
+// Keep individual faces in tray order, without repeating the die type on every roll.
+function faceList(dice: TrayDie[]) {
+  return dice
+    .map(({ sides, face }, i) => (sides === dice[i - 1]?.sides ? '' : 'd' + sides + ' · ') + face)
+    .join(' / ')
+}
+
 export function MobileDice({
   state,
   insert,
@@ -332,15 +339,15 @@ export function MobileDice({
                 <span>d20 · {d20Rolls.join(' / ')}</span>
                 <strong>Damage {damage + lastMod}</strong>
                 <small>
-                  {damageRolls.map((d) => 'd' + d.sides + ' · ' + d.result).join(' / ')}
+                  {faceList(shown.filter((d) => d.sides !== 20))}
                   {label(lastMod)}
                 </small>
               </>
             ) : (
               <>
-                <strong>{total + (percentile ? 0 : lastMod)}</strong>
+                {(shown.length > 1 || (!percentile && lastMod !== 0)) && <strong>{total + lastMod}</strong>}
                 <span>
-                  {shown.map((d) => 'd' + d.sides + ' · ' + d.face).join('   /   ')}
+                  {faceList(shown)}
                   {!percentile && label(lastMod)}
                 </span>
               </>
@@ -358,45 +365,48 @@ export function MobileDice({
         ))}
       </div>
       {!percentile && (
-        <>
+        <div className="mq-steppers">
           <Step label="Number of dice" value={count} change={setCount} low={1} high={12} />
           <Step label="Modifier" value={modifier} change={setModifier} low={-99} high={99} />
-        </>
+        </div>
       )}
-      <div className="mq-pair">
-        <button disabled={rolling} className="mq-gold" onClick={() => roll(false)}>
-          {shown.length ? 'Replace' : 'Roll'} {percentile ? 'd100' : count + 'd' + sides + label(modifier)}
-        </button>
-        {!percentile && pool.length > 0 && (
-          <button disabled={rolling || pool.length + count > 12} onClick={() => roll(true)}>
-            Add dice
+      <div className="mq-tray-actions">
+        <div className="mq-pair">
+          <button disabled={rolling} className="mq-gold" onClick={() => roll(false)}>
+            {shown.length ? 'Replace' : 'Roll'} {percentile ? 'd100' : count + 'd' + sides + label(modifier)}
           </button>
-        )}
+          {!percentile && pool.length > 0 && (
+            <button disabled={rolling || pool.length + count > 12} onClick={() => roll(true)}>
+              Add dice
+            </button>
+          )}
+        </div>
+        <div className="mq-pair">
+          {percentile ? null : ask ? (
+            <button onClick={() => go('story')}>Return to requested check</button>
+          ) : (
+            <button
+              className="mq-insert"
+              disabled={!pool.length || pool.length > 12 || !canSend || rolling}
+              onClick={() => insert(formatFreeRolls(d20Rolls, damageRolls), pool)}
+            >
+              Add to Story
+            </button>
+          )}
+          {!!shown.length && (
+            <button className="mq-clear" disabled={rolling} onClick={clear} aria-label="Clear results">
+              Clear
+            </button>
+          )}
+        </div>
       </div>
-      {percentile ? (
-        <small>Percentile is local only. Your other dice stay in the tray.</small>
-      ) : ask ? (
-        <button onClick={() => go('story')}>Return to requested check</button>
-      ) : (
-        <button
-          className="mq-insert"
-          disabled={!pool.length || pool.length > 12 || !canSend || rolling}
-          onClick={() => insert(formatFreeRolls(d20Rolls, damageRolls), pool)}
-        >
-          Add to Story
-        </button>
-      )}
-      {!percentile && (
-        <small>
-          {mixed ? 'The modifier applies to the local damage total. ' : ''}Only raw dice go into your draft.
-          {!mixed && ' The modifier is local.'}
-        </small>
-      )}
-      {!!shown.length && (
-        <button disabled={rolling} onClick={clear}>
-          Clear results
-        </button>
-      )}
+      <small className="mq-tray-note">
+        {percentile
+          ? 'Local roll only. Your other dice stay in the tray.'
+          : mixed
+            ? 'Raw rolls only · Damage modifier stays local'
+            : 'Raw rolls only · Modifiers stay local'}
+      </small>
     </div>
   )
 }

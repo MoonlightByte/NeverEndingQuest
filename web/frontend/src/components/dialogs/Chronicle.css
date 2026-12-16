@@ -1,0 +1,99 @@
+.chronicle-seal {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 9px 13px;
+  margin: 0 0 6px;
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse at 16% 70%, #234863, transparent 53%),
+    radial-gradient(ellipse at 95% 12%, #29274b, transparent 60%), #071822;
+  border: 1px solid #b59153;
+  border-radius: 12px;
+  box-shadow:
+    inset 0 0 22px #03081790,
+    0 3px 10px #0003;
+  color: #ffda85;
+  text-align: left;
+  font: 15px/1.3 var(--sans, system-ui);
+  overflow-wrap: anywhere;
+}
+.chronicle-seal::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(1px 1px at 87% 18%, #fff, transparent),
+    radial-gradient(2px 2px at 94% 68%, #9dfcff, transparent),
+    radial-gradient(1px 1px at 77% 80%, #ffe4a1, transparent),
+    radial-gradient(2px 2px at 31% 12%, #acbaff, transparent);
+}
+.chronicle-seal svg {
+  width: 60px;
+  flex: none;
+  filter: drop-shadow(0 0 5px #6cdfff69);
+}
+.chronicle-seal strong {
+  display: block;
+  font: 600 16px/1.4 var(--book, Georgia, serif);
+}
+.chronicle-seal span {
+  color: #e3edf3;
+}
+.chronicle-seal[data-failed='true'] {
+  color: #ffac95;
+  border-color: #ef7655;
+  background: #35191c;
+}
+.chronicle-floating {
+  position: fixed;
+  z-index: 10000;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(92vw, 430px);
+  max-height: 70dvh;
+  overflow: auto;
+}
+.chronicle-spark {
+  color: #adfff7;
+  filter: drop-shadow(0 0 4px #68ffff);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chronicle-orbit {
+    transform-origin: 40px 40px;
+    animation: chronicle-turn 20s linear infinite;
+  }
+  .chronicle-spark {
+    animation: chronicle-rise 2.4s ease-in-out infinite alternate;
+  }
+  @keyframes chronicle-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes chronicle-rise {
+    from {
+      opacity: 0.58;
+      transform: translateY(2px);
+    }
+    to {
+      transform: translateY(-3px);
+    }
+  }
+}
+@media (max-height: 540px) {
+  .chronicle-seal {
+    padding: 4px 8px;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .chronicle-seal svg {
+    width: 40px;
+  }
+  .chronicle-seal strong {
+    font-size: 14px;
+  }
+}

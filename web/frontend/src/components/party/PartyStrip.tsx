@@ -1,3 +1,4 @@
+import { familiarName } from '../mobile/speech'
 import { usePhone } from '../mobile/phoneContext'
 /**
  * PartyStrip (plan Task 4.4c) -- horizontal chip rail of world.party members
@@ -105,9 +106,9 @@ export function PartyStrip() {
   const renderMember = (member: Record<string, unknown>, isLocationNpc: boolean) => {
     const name = asString(member['name'])
     if (!name) return null
-    const first = name.split(/[ _]+/)[0]
+    const first = mobile ? familiarName(name) : name.split(/[ _]+/)[0]
     const repeated = mobile && (isLocationNpc ? locationNpcs : party).some((other) => (
-      other !== member && asString(other['name'])?.split(/[ _]+/)[0] === first
+      other !== member && familiarName(asString(other['name']) ?? '') === first
     ))
     const kind = asString(member['type']) === 'player' ? ('player' as const) : ('npc' as const)
     const variant: ChipVariant = isLocationNpc
@@ -120,7 +121,7 @@ export function PartyStrip() {
         key={`${isLocationNpc ? 'location' : 'party'}:${name}`}
         name={name}
         displayName={name}
-        shortName={repeated ? name.split(/[ _]+/).slice(1).join(' ') || name : first}
+        shortName={repeated ? name : first}
         variant={variant}
         stats={ember || mobile ? partySummary(member, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : member}
         showVitals
