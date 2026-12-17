@@ -9,6 +9,7 @@ export type PlotData = NonNullable<ServerEvents['plot_data_response']['data']>
 
 export interface InitiativeState {
   active: boolean
+  partyDefeated?: boolean
   combatants: Combatant[]
   round: number
   recovery?: { required: boolean; message: string; actions: string[] } | null
@@ -127,6 +128,7 @@ export const useWorld = create<WorldState>((set) => ({
         ...common,
         initiative: {
           active: payload.active,
+          partyDefeated: payload.party_defeated === true,
           combatants: payload.combatants,
           round: payload.round ?? 0,
           recovery: payload.recovery ?? null,
