@@ -42,6 +42,7 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
   const dmBusy = useDmBusy()
   const gating = useComposerGating()
   const rulesRoll = useRulesRoll((s) => s.prompt)
+  const combatRoll = useRulesRoll((s) => s.combat)
   // #214: background welcome liveness - presentational, never locks input.
   // (The lock/canSend gate itself lives in useComposerGating, which already
   // folds in destructiveAction + the #214 startup lifecycle -- see useUiMode.)
@@ -146,6 +147,7 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
   return (
     <>
     <p className="sr-only" aria-live="polite">{rulesRoll ? [`${rulesRoll.label} for ${rulesRoll.characterName}`, rulesRoll.reason].filter(Boolean).join(': ') : ''}</p>
+    {combatRoll && <RulesRollPanel key={combatRoll.id} prompt={combatRoll} />}
     {rulesRoll && (mobile ? <MobileCheck key={rulesRoll.id} prompt={rulesRoll} /> : <RulesRollPanel key={rulesRoll.id} prompt={rulesRoll} />)}
     <div className="neq-input-container shrink-0 border-t border-card bg-[#333] p-[10px]">
       {unsent && <p className="neq-turn-status neq-input-unsent" role="alert">{unsent}</p>}

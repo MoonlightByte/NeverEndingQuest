@@ -5,8 +5,8 @@
 
     #1811: line_roll() is the typed roll the line being read answers, for a
     client with no panel. A check's is built from the panel's own record; a
-    hit die or a combat roll has no panel, so its read opens one with
-    open_line, which no listener hears: the web panel stays the check's alone.
+    hit die or a combat roll opens with open_line. Only a web read offers
+    a button for attack and damage, leaving the original line roll intact.
 """
 from contextlib import contextmanager
 from copy import deepcopy
@@ -95,7 +95,32 @@ def reading_line(request):
 def line_roll():
     """The typed roll the line being read answers, or None."""
     with _lock:
-        return _check_roll(_active) if _active else deepcopy(_open_roll)
+        if _active and _active.get("kind") != "combat":
+            return _check_roll(_active)
+        return deepcopy(_open_roll)
+
+
+@contextmanager
+def web_combat_card():
+    """Offer a single use of the existing roll command during this web read."""
+    roll = line_roll() or {}
+    if roll.get("kind") not in ("phase", "ask"):
+        yield
+        return
+    from core.managers.combat_orchestrator import combat_card_purpose
+    purpose = combat_card_purpose(roll.get("phase"))
+    if purpose is None:
+        yield
+        return
+    phase, title = purpose
+    # Never display a raw phase id as a weapon or spell name.
+    if roll.get("label") == roll.get("phase"):
+        roll.pop("label", None)
+    try:
+        publish({**roll, "kind": "combat", "phase": phase, "purposeLabel": title})
+        yield
+    finally:
+        publish(None)
 
 
 def submit(token, faces, enqueue):
@@ -104,13 +129,19 @@ def submit(token, faces, enqueue):
     with _lock:
         if not _active or _active['id'] != token or _active['submitted']:
             raise ValueError('This roll is no longer waiting. Refresh the current check.')
-        count = _active['faces']
-        if faces is not None and (not isinstance(faces, list) or len(faces) != count
-                                 or any(type(n) is not int or not 1 <= n <= 20 for n in faces)):
-            raise ValueError(f'Enter {count} individual d20 result(s), from 1 to 20.')
+        combat = _active.get('kind') == 'combat'
+        if combat and faces is not None:
+            raise ValueError('Choose Roll for me or enter individual dice results.')
+        line = 'roll' if combat else ''
+        if faces is not None:
+            count = _active['faces']
+            if (not isinstance(faces, list) or len(faces) != count
+                    or any(type(n) is not int or not 1 <= n <= 20 for n in faces)):
+                raise ValueError(f'Enter {count} individual d20 result(s), from 1 to 20.')
+            line = ' '.join(map(str, faces))
         _active['submitted'] = True
         try:
-            enqueue('' if faces is None else ' '.join(map(str, faces)))
+            enqueue(line)
         except BaseException:
             _active['submitted'] = False
             raise

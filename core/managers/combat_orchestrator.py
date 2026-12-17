@@ -3325,9 +3325,41 @@ def _open_ask_roll(last):
     phase = last.get("requestedPhase")
     roll = {"kind": "ask", "label": offer.get("mainName") or phase or "roll", "phase": phase, "dice": dice,
             "eachDie": sum(die["count"] for die in dice) > 1}
+    # Keep the ask's dice and riders. Only a validated binding identifies
+    # the weapon, target and which of two d20s counts.
+    binding = _saved_attack_binding(last)
+    if binding["kind"] == "weapon":
+        record = binding["record"]
+        roll.update(label=_phase_weapon(record, None), target=_spoken_name(record["targetName"]),
+                    mode=record["mode"])
     if last.get("requestedDc") is not None:
         roll["dc"] = last["requestedDc"]
     return roll
+
+
+def combat_card_purpose(phase):
+    """Return a public roll purpose and its existing receipt label, or None.
+
+    A saved DM ask retains the phase id but may lack the spell key.
+    Only use a contract id when every definition agrees on its purpose.
+    """
+    phase = phase.strip().casefold() if isinstance(phase, str) else ""
+    if not phase:
+        return None
+    if phase not in _ROLL_PHASES:
+        try:
+            from core.ai.srd_roll_contracts import load_spell_roll_contracts
+
+            purposes = {item["purpose"] for contract in load_spell_roll_contracts()["contracts"].values()
+                        for item in contract.get("phases", []) if item["id"] == phase}
+        except Exception:
+            return None
+        if len(purposes) != 1:
+            return None
+        phase = purposes.pop()
+    if phase in ("attack", "damage"):
+        return phase, _GAME_ROLL_PURPOSE[phase]
+    return None
 
 
 def open_roll_request(pending):

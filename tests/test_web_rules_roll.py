@@ -96,3 +96,59 @@ def test_legacy_numeric_composer_still_resolves_once(game):
         assert queue.empty()
     finally:
         client.disconnect()
+
+
+def test_combat_roll_button_and_typed_action_share_one_read(game):
+    web, queue = game
+    client = web.socketio.test_client(web.app)
+    roll = {"kind": "phase", "phase": "damage", "label": "Sword",
+            "dice": [{"count": 2, "sides": 6}]}
+    try:
+        with roll_prompt.reading_line(roll), roll_prompt.web_combat_card():
+            client.emit("request_ui_snapshot", {})
+            state = received(client, "ui_state_snapshot")
+            assert state["roll_prompt"] is None
+            card = state["combat_roll"]
+            assert card["dice"] == roll["dice"]
+            assert roll_prompt.line_roll() == roll
+            button = {"id": card["id"], "faces": None}
+            client.emit("submit_check_roll", button)
+            client.emit("submit_check_roll", button)
+            assert queue.get_nowait() == "roll"
+            assert queue.empty()
+        assert roll_prompt.current() is None
+        with roll_prompt.reading_line(roll), roll_prompt.web_combat_card():
+            client.emit("submit_check_roll", button)
+            token = roll_prompt.current()["id"]
+            client.emit("user_input", {"input": "I retreat."})
+            client.emit("submit_check_roll", {"id": token, "faces": None})
+            assert queue.get_nowait() == "I retreat."
+            assert queue.empty()
+    finally:
+        client.disconnect()
+
+
+def test_saved_contract_phases_use_only_unambiguous_attack_or_damage(monkeypatch):
+    from core.ai import srd_roll_contracts
+    from core.managers.combat_orchestrator import open_roll_request
+
+    def card(phase, die):
+        ask = {"dmRequest": "Roll damage", "requestedPhase": phase, "requestedRoll": die}
+        roll = open_roll_request({"playerExchanges": [ask]})
+        with roll_prompt.reading_line(roll), roll_prompt.web_combat_card():
+            assert roll_prompt.line_roll() == roll
+            return roll_prompt.current()
+
+    for phase, die, purpose in (("spell_attack", "1d20", "attack"),
+                                ("initial_damage", "4d4", "damage"),
+                                ("later_damage", "2d4", "damage")):
+        shown = card(phase, die)
+        assert shown["phase"] == purpose and "label" not in shown
+        count, sides = map(int, die.split("d"))
+        assert shown["dice"] == [{"count": count, "sides": sides}]
+    for phase in ("save", "healing", "check", "unknown_damage", None):
+        assert card(phase, "1d20") is None
+    conflict = {p: {"classification": "verified", "phases": [{"id": "spell_attack", "purpose": p}]}
+                for p in ("attack", "healing")}
+    monkeypatch.setattr(srd_roll_contracts, "load_spell_roll_contracts", lambda: {"contracts": conflict})
+    assert card("spell_attack", "1d20") is None

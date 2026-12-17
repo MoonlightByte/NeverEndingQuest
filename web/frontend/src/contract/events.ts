@@ -67,6 +67,12 @@ export type PlayerDataResponse =
     };
 
 // ---------- client -> server (31) ----------
+export interface CombatRollPrompt {
+  kind: 'combat'; id: string; phase: 'attack' | 'damage'; submitted: boolean;
+  purposeLabel: string; label?: string; target?: string; mode?: string;
+  dice: { count: number; sides: number; name?: string }[]
+}
+
 export interface RulesRollPrompt {
   id: string; characterName: string; label: string; faces: number;
   netMode: string; reason: string; submitted: boolean; dc?: number | null;
@@ -250,7 +256,7 @@ export interface HeroEvents {
 
 export interface ServerEvents {
   hero_selection_changed: { operation_id: string };
-  roll_prompt: { prompt: RulesRollPrompt | null; roll_revision?: number; server_instance_id?: string; refused_submission?: string };
+  roll_prompt: { prompt: RulesRollPrompt | null; combat_roll?: CombatRollPrompt; roll_revision?: number; server_instance_id?: string; refused_submission?: string };
   input_queued: { submission: string };
   connected: {
     hero_bindings?: boolean;
@@ -273,6 +279,7 @@ export interface ServerEvents {
   startup_recovery_response: { status: string; error?: string; retryAfterSeconds?: number; expectedStartupAttemptId?: string; playerMessage?: string };
   ui_state_snapshot: {
     roll_prompt?: RulesRollPrompt | null;
+    combat_roll?: CombatRollPrompt;
     roll_revision?: number;
     request_id?: string;
     revision: number;
