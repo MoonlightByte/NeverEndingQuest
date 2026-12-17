@@ -87,15 +87,15 @@ export function Portrait({ name }: { name: string }) {
   const mobile = usePhone()?.active
   const [preview,show] = useState(false)
   const revision = useMediaRevision()
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState('')
+  const [loaded, setLoaded] = useState('')
   const [cacheBust, setCacheBust] = useState('')
   const [uploading, setUploading] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
-  useEffect(() => { setFailed(false); setCacheBust(revision ? `?media_revision=${revision}` : '') }, [revision])
+  useEffect(() => { setCacheBust(revision ? `?media_revision=${revision}` : '') }, [revision])
   const slug = portraitSlug(name)
-  const src = failed
-    ? '/static/icons/default_portrait.png'
-    : `/static/portraits/${slug}.png${cacheBust}`
+  const portrait = `/static/portraits/${slug}.png${cacheBust}`
+  const src = failed === portrait ? '/static/icons/default_portrait.png' : portrait
   const upload = async (file: File | undefined) => {
     if (!file || uploading) return
     if (!file.type.startsWith('image/')) {
@@ -109,7 +109,7 @@ export function Portrait({ name }: { name: string }) {
       const response = await heroes.post('/upload-portrait', { method: 'POST', body })
       const result = await response.json() as { success?: boolean; message?: string }
       if (!response.ok || !result.success) throw new Error(result.message || 'Upload failed')
-      setFailed(false); setCacheBust(`?v=${Date.now()}`)
+      setCacheBust(`?v=${Date.now()}`)
       invalidateMediaCaches(name, true)
       useLog.getState().append({ type: 'system', content: 'Portrait updated successfully!' })
     } catch (error) {
@@ -120,9 +120,12 @@ export function Portrait({ name }: { name: string }) {
   }
   return (
     <div className="neq-character-portrait group relative h-[150px] w-[150px] shrink-0 overflow-hidden rounded border-2 border-card bg-page">
-      <img src={src} alt={`Portrait of ${name}`} onError={() => setFailed(true)} className="h-full w-full object-cover" />
+      {loaded !== src && <span aria-hidden="true" className="absolute inset-0 grid place-items-center text-3xl text-secondary">{name.slice(0, 1)}</span>}
+      <img key={src} src={src} alt={`Portrait of ${name}`}
+        onLoad={() => setLoaded(src)} onError={() => { setLoaded(''); setFailed(portrait) }}
+        className={`relative h-full w-full object-cover${loaded === src ? '' : ' opacity-0'}`} />
       <button type="button" disabled={uploading} onClick={() => mobile ? show(true) : inputRef.current?.click()} className="absolute inset-0 flex cursor-pointer items-center justify-center border-0 bg-black/70 px-2 text-center text-sm font-bold text-white opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100">{uploading ? 'Uploading...' : mobile ? 'Portrait' : 'Upload Portrait'}</button>
-      {mobile && preview && <DialogShell title={name} onClose={()=>show(false)} className="mq-menu"><img src={src} alt={name} className="mq-large-portrait"/>
+      {mobile && preview && <DialogShell title={name} onClose={()=>show(false)} className="mq-menu">{loaded === src ? <img src={src} alt={name} className="mq-large-portrait"/> : <span role="img" aria-label={name}>{name.slice(0, 1)}</span>}
         <button className="mq-gold" disabled={uploading} onClick={()=>{inputRef.current?.click();show(false)}}>Upload portrait</button></DialogShell>}
       <input ref={inputRef} type="file" accept="image/*" className="hidden" aria-label="Choose portrait image" onChange={(event) => void upload(event.target.files?.[0])} />
     </div>

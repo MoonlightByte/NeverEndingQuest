@@ -11,19 +11,24 @@
   --accent: #8caa79;
   --font-chrome: 'Segoe UI', system-ui, sans-serif;
   grid-template-columns: 312px minmax(0, 1fr) 284px;
-  grid-template-rows: 64px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 16px;
   padding: 0 20px 20px;
   background: radial-gradient(ellipse at 15% 0, #64442729, transparent 50%),
     radial-gradient(ellipse at 85% 90%, #30432d21, transparent 55%), var(--ember-page);
 }
 .ember-desktop > header { margin-inline: -20px; }
-.ember-desktop .neq-header { height:64px; min-height:64px; padding:0 24px; gap:20px; background:#131410ed; border-bottom:1px solid #a6814533; }
+.ember-desktop .neq-header { height:auto; min-height:64px; flex-wrap:wrap; padding:4px 24px; gap:6px 20px; background:#131410ed; border-bottom:1px solid #a6814533; }
 .ember-desktop .neq-header-brand { padding-right:20px; }
 .ember-desktop .neq-shimmer-title { font-size:21px; letter-spacing:-.7px; color:#f0ddba; }
 .ember-desktop .neq-location-name { font:500 12px/1.5 var(--font-chrome); }
 .ember-desktop .neq-location-details { font:400 11px/1.5 var(--font-chrome); color:var(--ember-muted); }
-.ember-desktop .neq-header-actions { gap:3px; }
+.ember-desktop .neq-header-location { flex:1 0 9rem; order:0; }
+/* Give a bill enough room to read before fitting the toolbar beside it.
+   Even long estimates must wrap in full, including the session total. */
+.ember-desktop .neq-header-location:has(.neq-spend-line) { flex:1 1 22rem; }
+.neq-header-location .neq-spend-line { white-space:normal; overflow-wrap:anywhere; }
+.ember-desktop .neq-header-actions { gap:3px; margin-left:auto; max-width:100%; flex-wrap:wrap; }
 .ember-desktop .neq-header-actions > :is(button,a), .ember-desktop .neq-header-actions > div > button {
   padding:9px 10px; border:0; border-radius:5px!important; font:500 12px/1.2 var(--font-chrome)!important;
 }
@@ -41,7 +46,7 @@
 }
 .ember-desktop .tavern-story-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-shrink:0; padding:20px 26px 17px; border-bottom:1px solid #d5b47b20; }
 .ember-desktop .tavern-eyebrow { display:block; font:600 10px/1.5 var(--font-chrome); letter-spacing:2px; text-transform:uppercase; color:var(--ember-brass); }
-.ember-desktop .tavern-story-heading h2 { margin:3px 0 0; font:400 27px/1.15 'Crimson Text',Georgia,serif; color:#f2e7d0; }
+.ember-desktop .tavern-story-heading h2 { overflow-wrap:anywhere; margin:3px 0 0; font:400 27px/1.15 'Crimson Text',Georgia,serif; color:#f2e7d0; }
 .ember-desktop .tavern-story-heading button { flex-shrink:0; border:1px solid #b49a6138; padding:8px 10px; border-radius:5px; background:#171b16; color:var(--ember-brass); font:500 11px/1.2 var(--font-chrome); }
 .ember-desktop .tavern-story-heading button:hover { border-color:var(--ember-brass); }
 .ember-desktop .neq-game-log { border:0; border-radius:0; padding:16px 26px; background:transparent; }
@@ -139,12 +144,14 @@
   .ember-desktop .ember-people .neq-character-chip { grid-template-columns:96px minmax(0,1fr); }
   .ember-desktop .ember-people .ember-chip-portrait { width:96px; height:96px; }
 }
+@media (max-width:1500px) {
+  .ember-desktop .neq-header { padding-inline:14px; column-gap:12px; }
+  .ember-desktop .neq-header-actions > :is(button,a),.ember-desktop .neq-header-actions > div > button { padding-inline:6px; }
+  .ember-desktop .neq-header-brand { padding-right:12px; }
+}
 @media (max-width:1250px) {
   .ember-desktop { grid-template-columns:280px minmax(0,1fr) 252px; padding:0 12px 12px; gap:10px; }
   .ember-desktop > header { margin-inline:-12px; }
-  .ember-desktop .neq-header { padding-inline:14px; gap:12px; }
-  .ember-desktop .neq-header-actions > :is(button,a),.ember-desktop .neq-header-actions > div > button { padding-inline:7px; }
-  .ember-desktop .neq-header-brand { padding-right:12px; }
   .ember-desktop .neq-shimmer-title { font-size:18px; }
   .ember-desktop .neq-game-log { padding:14px 18px; }
   .ember-desktop .tavern-story-heading { padding:16px 18px; }
@@ -153,10 +160,6 @@
   .ember-desktop .ember-people .neq-character-chip { grid-template-columns:70px minmax(0,1fr); gap:10px; }
   .ember-desktop .ember-people .ember-chip-portrait { width:70px; height:70px; }
   .ember-desktop .neq-dice-strip { flex-wrap:wrap; gap:7px; }
-}
-@media (max-width:1150px) {
-  .ember-desktop:has(#companion-voices-note) { grid-template-rows:auto minmax(0,1fr); }
-  .ember-desktop .neq-header:has(#companion-voices-note) { height:auto; }
 }
 @media (max-width:1000px) {
   .ember-desktop { grid-template-columns:208px minmax(0,1fr) 212px; grid-template-rows:auto minmax(0,1fr); }
@@ -183,3 +186,43 @@
 
 .ember-desktop .neq-dice-results { display:flex; align-items:center; flex-wrap:wrap; gap:8px; width:100%; }
 .ember-desktop .neq-message-narration .neq-message-avatar { width:44px; height:44px; border-radius:0; overflow:visible; }
+
+/* Keep a contrasting native thumb even without scroll timelines or motion. */
+.ember-desktop :is(.neq-character-tab, .neq-game-log, .neq-chip-scroller) {
+  scrollbar-color: var(--ember-brass) #100f0c;
+}
+
+/* A scoped scroll timeline is inactive when the column fits. Show the
+   corresponding edge only while content remains in that direction. */
+@supports (timeline-scope: --column) and (animation-timeline: scroll()) {
+  .ember-desktop :is(#ember-sheet-panel:has(> .neq-character-tab), .mq-log-host, .neq-chip-scroller-wrapper) {
+    position: relative;
+    /* Both hints stay outside the scrolling content, at every offset. */
+    padding-block: 12px;
+    timeline-scope: --column;
+  }
+  .ember-desktop :is(.neq-character-tab, .neq-game-log, .neq-chip-scroller) {
+    scroll-timeline-name: --column;
+  }
+  .ember-desktop :is(#ember-sheet-panel:has(> .neq-character-tab), .mq-log-host, .neq-chip-scroller-wrapper)::before,
+  .ember-desktop :is(#ember-sheet-panel:has(> .neq-character-tab), .mq-log-host, .neq-chip-scroller-wrapper)::after {
+    content: '';
+    position: absolute;
+    left: calc(50% - 9px);
+    pointer-events: none;
+    width: 18px;
+    height: 10px;
+    background: var(--ember-brass);
+    clip-path: polygon(0 18%, 50% 67%, 100% 18%, 100% 46%, 50% 95%, 0 46%);
+    opacity: 0;
+    animation: column-more auto linear both;
+    animation-timeline: --column;
+  }
+  .ember-desktop :is(#ember-sheet-panel:has(> .neq-character-tab), .mq-log-host, .neq-chip-scroller-wrapper)::before {
+    top: 0;
+    transform: rotate(180deg);
+    animation-direction: reverse;
+  }
+  .ember-desktop :is(#ember-sheet-panel:has(> .neq-character-tab), .mq-log-host, .neq-chip-scroller-wrapper)::after { bottom: 0; }
+  @keyframes column-more { 0%, 99% { opacity: 1; } 100% { opacity: 0; } }
+}
