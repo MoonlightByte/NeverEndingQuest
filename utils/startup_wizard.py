@@ -1150,8 +1150,9 @@ def _fold_blocks(blocks, item, drop_name=False):
                 blocks["starting_equipment"][key] = gear[key]
         if isinstance(gear.get("slot_picks"), list):
             blocks["starting_equipment"]["slot_picks"] = [copy.deepcopy(p) for p in gear["slot_picks"] if isinstance(p, dict)]
-        if isinstance(gear.get("equipped"), list):
-            blocks["starting_equipment"]["equipped"] = list(gear["equipped"])
+        if "equipped" in gear and (gear["equipped"] is None or isinstance(gear["equipped"], list)):
+            # A published null cancels obsolete ids. A missing key in an older partial record changes nothing.
+            blocks["starting_equipment"]["equipped"] = copy.deepcopy(gear["equipped"])
     creative = item.get("creative")
     if isinstance(creative, dict):
         creation_blocks.fold_creative(blocks["creative"], creative)
@@ -1523,12 +1524,18 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
     roll = _ability_roll(correction_context)
     if (proposal.get("intent") or {}).get("start_over") is True:
         # The player starts over: nothing held comes back in this turn, and nothing old is told as dropped.
-        turn.update(held=creation_blocks.empty(), lost={}, unread={}, start_over=True)
+        turn.update(held=creation_blocks.empty(), lost={}, unread={}, start_over=True, wear_choice=None)
     merged = creation_blocks.merge(turn["held"], turn["standing"], proposal, rolled=roll["rolled"] if roll else None,
+                                   wear_choice=turn.get("wear_choice"),
                                    previous=lambda: _earlier_choice_ids(correction_context),
                                    alignments=creation_alignments(),
                                    held_preview_matches=lambda: bool(turn.get("summary")) and _summary_shown(
                                        turn["summary"], turn["held"], roll["rolled"] if roll else None))
+    gear = proposal.get("starting_equipment") or {}
+    if "equipped" in gear:
+        # Capture this turn's own decision separately from later scope filtering.
+        turn["wear_choice"] = (copy.deepcopy(merged.standing["starting_equipment"]["equipped"])
+                               if gear["equipped"] is not None else None)
     carried_flag = _CARRIED_ANSWER_FLAGS.get(proposal.get("decision"))
     carried_answer = bool(merged.carried_left and carried_flag and not turn[carried_flag])
     if carried_answer:
@@ -2004,6 +2011,35 @@ def _set_startup_progress(conversation, *, live_scope=None, **changes):
     return record
 
 
+def _review_loadout(item):
+    """T124 sees the original list of equipped ids, never the private undecided marker."""
+    gear = item.get("starting_equipment")
+    if isinstance(gear, dict) and "equipped" in gear and gear["equipped"] is None:
+        return dict(item, starting_equipment=dict(gear, equipped=[]))
+    return item
+
+
+def _review_history_item(message):
+    if message.get("role") not in ("assistant", "system"):
+        return message
+    try:
+        item = json.loads(message["content"])
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return message
+    if not isinstance(item, dict):
+        return message
+    original = item
+    if message["role"] == "assistant":
+        item = _review_loadout(item)
+    elif item.get("task_purpose") == HANDBACK_PURPOSE and isinstance(item.get("blocks"), dict):
+        blocks = _review_loadout(item["blocks"])
+        if blocks is not item["blocks"]:
+            item = dict(item, blocks=blocks)
+    if item is original:
+        return message
+    return dict(message, content=json.dumps(item, ensure_ascii=False))
+
+
 def _review_startup_response(conversation, proposal, committed_facts, *,
                              authored_proposal, normalization_provenance, live_scope,
                              attempts=None):
@@ -2021,15 +2057,15 @@ def _review_startup_response(conversation, proposal, committed_facts, *,
         projection = normalization_provenance.get("engine_projection") or {}
         review_proposal = dict(proposal, character=with_movement(proposal["character"], status=projection.get("status")))
     review_messages = [{"role": "system", "content": build_startup_review_prompt()}]
-    review_messages += [{"role": "user", "content": json.dumps(message, ensure_ascii=False)}
+    review_messages += [{"role": "user", "content": json.dumps(_review_history_item(message), ensure_ascii=False)}
                         for message in conversation]
     review_messages += [
         {"role": "user", "content": json.dumps({
             "task_purpose": "startup_semantic_review",
             "interview": {"messages": len(conversation),
                           "supplied_as": "the preceding items, one per interview message, in order"},
-            "proposal": review_proposal,
-            "authored_proposal": authored_proposal,
+            "proposal": _review_loadout(review_proposal),
+            "authored_proposal": _review_loadout(authored_proposal),
             "normalization_provenance": normalization_provenance,
             "latest_user_index": _latest_player_index(conversation),
             "committed_facts": committed_facts,
@@ -2274,6 +2310,7 @@ def _prepare_startup_proposal(authored_proposal, *, live_scope=None, rolled=None
                              + ", ".join(open_gear))
         proposal["character"], proposal["origin"], provenance["engine_build"] = _engine_built_character(
             proposal, rolled)
+        proposal["starting_equipment"]["equipped"] = creation_blocks.starting_wear(proposal, proposal["character"])
     from utils.encoding_utils import sanitize_dict
     # The loader's own form (#1288): the name is checked as it will read back.
     character = sanitize_dict(sanitize_character_data(proposal["character"]))
