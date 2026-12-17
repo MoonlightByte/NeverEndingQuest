@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - The character creation guide can see which open choices it asked about last turn (#2519).
+- New heroes wear their starting armor and shield by default when their training and Strength allow it (#2522).
 
 ## [1.2.29] - 2026-12-16
 

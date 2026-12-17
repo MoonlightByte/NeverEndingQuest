@@ -31,10 +31,19 @@ PACKAGES = ("background_package", "class_package")
 NEXT_LIMIT = 4
 
 
+# The wear decision is optional. None means no decision; a supplied list
+# (including a deliberate []) replaces it. The engine's filtered worn rows
+# are not a decision. Losing the last chosen id cancels that choice.
+def _retained_wear(decision: Optional[List[str]], remaining: List[str]) -> Optional[List[str]]:
+    if not decision:
+        return decision
+    return remaining or None
+
+
 def empty() -> Dict[str, Any]:
     return {"intent": dict({key: None for key in IDENTITY}, choices={}, ability_scores=None,
                            considering={"class_keys": [], "species_keys": [], "background_keys": []}),
-            "starting_equipment": {"background_package": None, "class_package": None, "slot_picks": [], "equipped": []},
+            "starting_equipment": {"background_package": None, "class_package": None, "slot_picks": [], "equipped": None},
             "creative": {}}
 
 
@@ -182,13 +191,47 @@ def checked(blocks: Dict[str, Any], facts: Optional[_Facts] = None) -> Dict[str,
     facts = facts or _Facts()
     gear = _gear(facts, blocks)
     out = copy.deepcopy(blocks)
-    out["starting_equipment"].update(slot_picks=copy.deepcopy(gear["slots"]), equipped=list(gear["worn"]))
+    out["starting_equipment"]["slot_picks"] = copy.deepcopy(gear["slots"])
+    if blocks["starting_equipment"].get("equipped") is not None:
+        out["starting_equipment"]["equipped"] = _retained_wear(
+            blocks["starting_equipment"]["equipped"], list(gear["worn"]))
     return out
 
 
 def waiting(blocks: Dict[str, Any], facts: Optional[_Facts] = None) -> List[str]:
     gear = _gear(facts or _Facts(), blocks)
     return [p["slot"] for p in gear["waiting_slots"]] + list(gear["waiting_worn"])
+
+
+def starting_wear(blocks: Dict[str, Any], sheet: Dict[str, Any]) -> List[str]:
+    """An explicit loadout (even []) wins. Only an undecided loadout has both hands free by default."""
+    from core.nql.class_conditions import unarmored_formulas
+
+    gear = blocks["starting_equipment"]
+    if gear.get("equipped") is not None:
+        return list(gear["equipped"])
+    training = (sheet.get("proficiencies") or {}).get("armor") or []
+    strength = (sheet.get("abilities") or {}).get("strength")
+    unarmored = {cls: shield for cls, _, shield in unarmored_formulas()}
+    cls = blocks["intent"]["class_key"]
+    slots = {p["slot"]: p.get("catalog_id") for p in gear["slot_picks"]}
+    worn = {}
+    for _, item in _chosen_items(_Facts(), blocks):
+        key = item.get("catalog_id") or slots.get(item.get("slot"))
+        entry = item_catalog.entry(key) if key else None
+        if not entry or entry.get("kind") != "armor":
+            continue
+        category = (entry.get("neq_armor") or {}).get("armor_category")
+        if creation_build.ARMOR_LABELS.get(category) not in training:
+            continue
+        shield = category == "shield"
+        if cls in unarmored and not (shield and unarmored[cls]):
+            continue
+        minimum = item_catalog.armor_strength(entry)
+        if minimum and (type(strength) is not int or strength < minimum):
+            continue
+        worn.setdefault("shield" if shield else "body", key)
+    return list(worn.values())
 
 
 def gear_preview(blocks: Dict[str, Any], sheet: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:
@@ -221,7 +264,8 @@ def gear_preview(blocks: Dict[str, Any], sheet: Dict[str, Any]) -> Tuple[List[st
             [n for n in names if n] + (["%d gold" % gold] if gold else []))))
     # #2147: a carried-only item (a focus, a holy symbol) is told from the chosen packages, whatever equipped says, so
     # the sheet reads the same whether or not the guide lists it; the worn and held lines and their form leave it out.
-    worn = [i for i in gear["worn"] if i not in facts.d.carried]
+    equipped = starting_wear(blocks, sheet) if blocks["starting_equipment"].get("equipped") is None else gear["worn"]
+    worn = [i for i in equipped if i not in facts.d.carried]
     never = _carried_only(facts, blocks, picked)
     if not worn:
         return lines + _worn_lines(facts, [], never), sheet
@@ -331,7 +375,8 @@ def _remaining_equipped(facts: _Facts, blocks: Dict[str, Any]) -> List[str]:
     return kept
 
 
-def _switch(facts: _Facts, blocks: Dict[str, Any], key: str, value: Any, held: Dict[str, Any]) -> None:
+def _switch(facts: _Facts, blocks: Dict[str, Any], key: str, value: Any,
+            held: Dict[str, Any], wear_choice: Optional[List[str]]) -> None:
     """Set an identity key. A change from one value to another drops the gear of the old one and the picks it
     issued; a change back to the held value brings back what the player had under it. Arrival (from null) drops
     nothing."""
@@ -345,8 +390,8 @@ def _switch(facts: _Facts, blocks: Dict[str, Any], key: str, value: Any, held: D
         if kind:
             equipment[kind + "_package"] = None
             equipment["slot_picks"] = [p for p in equipment["slot_picks"] if p.get("slot") not in mine]
-            # On a correction back to the held identity, restore its full list below.
-            equipment["equipped"] = [] if value == held["intent"][key] else _remaining_equipped(facts, blocks)
+            if equipment["equipped"]:
+                equipment["equipped"] = _remaining_equipped(facts, blocks) or None
     before = set(creation_scope.issued_points(intent, facts.d)) if old is not None else set()
     intent[key] = value
     if old is not None:
@@ -364,7 +409,9 @@ def _switch(facts: _Facts, blocks: Dict[str, Any], key: str, value: Any, held: D
         have = {p.get("slot") for p in equipment["slot_picks"]}
         equipment["slot_picks"] += [copy.deepcopy(p) for p in was["slot_picks"]
                                     if p.get("slot") in mine and p.get("slot") not in have]
-        equipment["equipped"] = equipment["equipped"] or list(was["equipped"])
+        # Undo the identity, not a separate decision on this player turn.
+        # _settle checks the retained ids against the restored packages.
+        equipment["equipped"] = copy.deepcopy(was["equipped"] if wear_choice is None else wear_choice)
 
 
 def _tie_class_package(facts: _Facts, blocks: Dict[str, Any]) -> None:
@@ -397,7 +444,7 @@ def _settle(facts: _Facts, blocks: Dict[str, Any], rolled: Optional[List[int]]) 
         if not gear["gone"] and not gear["refused"]:
             break
         equipment["slot_picks"] = gear["slots"] + gear["waiting_slots"]
-        equipment["equipped"] = gear["worn"] + gear["waiting_worn"]
+        equipment["equipped"] = _retained_wear(equipment["equipped"], gear["worn"] + gear["waiting_worn"])
 
 
 def _drop_refused(choices: Dict[str, Any], problems: List[Dict[str, Any]]) -> None:
@@ -436,7 +483,8 @@ def settle(blocks: Dict[str, Any], *, rolled: Optional[List[int]] = None) -> tup
 # --- one reply ---
 
 def merge(held: Dict[str, Any], standing: Dict[str, Any], reply: Dict[str, Any], *, rolled: Optional[List[int]] = None,
-          previous=frozenset, alignments: Optional[List[str]] = None, held_preview_matches=None) -> Merge:
+          previous=frozenset, alignments: Optional[List[str]] = None, held_preview_matches=None,
+          wear_choice: Optional[List[str]] = None) -> Merge:
     """The blocks after this reply. previous(): the choice ids earlier scopes of this interview issued; a pick
     under one the new scope does not issue is a switch's leftover, dropped and never refused."""
     facts = _Facts()
@@ -444,7 +492,9 @@ def merge(held: Dict[str, Any], standing: Dict[str, Any], reply: Dict[str, Any],
     if sent.get("start_over") is True:
         # The player starts over: nothing of the old build stands or comes back; the engine's roll and the
         # adventure are not in the blocks and stay. The rest of this reply is the new character's.
-        held, standing = empty(), empty()
+        held, standing, wear_choice = empty(), empty(), None
+    if held["starting_equipment"]["equipped"] is None and wear_choice is None:
+        wear_choice = standing["starting_equipment"]["equipped"]
     out = copy.deepcopy(standing)
     intent, equipment = out["intent"], out["starting_equipment"]
     problems: List[Dict[str, Any]] = []
@@ -455,7 +505,7 @@ def merge(held: Dict[str, Any], standing: Dict[str, Any], reply: Dict[str, Any],
 
     for key in IDENTITY:
         if key in sent:
-            _switch(facts, out, key, sent[key] if sent[key] else held["intent"][key], held)
+            _switch(facts, out, key, sent[key] if sent[key] else held["intent"][key], held, wear_choice)
     lost.update(_lost(stood, _values(out)))
     if "considering" in sent:
         intent["considering"] = dict(intent["considering"], **copy.deepcopy(sent["considering"]))
@@ -472,11 +522,11 @@ def merge(held: Dict[str, Any], standing: Dict[str, Any], reply: Dict[str, Any],
         _settle(facts, out, rolled)
         for key, values in _lost(now, _values(out)).items():
             lost[key] = lost.get(key, []) + values
-        equipped = equipment["equipped"]
+        equipped = equipment["equipped"] or []
         if any(isinstance(i, str) and i in facts.d.carried for i in equipped):
             # Wait for normal validation to finish so a refused or waiting id keeps its usual path.
             carried = facts.d.carried.intersection(_gear(facts, out)["worn"])
-            equipment["equipped"] = [i for i in equipped if i not in carried]
+            equipment["equipped"] = _retained_wear(equipped, [i for i in equipped if i not in carried])
             carried_left = list(dict.fromkeys(
                 i for i in gear.get("equipped") or [] if isinstance(i, str) and i in carried
             ))
@@ -730,7 +780,7 @@ def _merge_gear(facts, held, out, gear, problems, aside, leftovers) -> None:
                 names = [v.get("slot") for v in refused]
                 have = [v["slot"] for v in kept]
                 kept += [v for v in before if v["slot"] in names and v["slot"] not in have]
-            equipment[field] = kept
+            equipment[field] = kept if field == "slot_picks" else _retained_wear(gear[field], kept)
 
 
 def _merge_creative(held, creative, sent, alignments) -> List[str]:
