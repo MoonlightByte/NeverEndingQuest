@@ -426,6 +426,7 @@ on('game_output', (m) => {
   else if (m.type === 'system' && isTransientNotice(m.content)) useConnectionNotice.getState().show(m.content)
   else useLog.getState().append(m)
 })
+on('opening_action_closed', ({ message_id }) => useLog.getState().closeOpeningAction(message_id))
 on('cached_messages', (ms) => {
   for (const [id, line] of pendingLines) {
     if (line.disconnected !== undefined) settleLine(id, 'lost')

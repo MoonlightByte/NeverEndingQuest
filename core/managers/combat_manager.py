@@ -1802,10 +1802,10 @@ def _offer_opening_action(text):
     if not has_player_output_sink():
         print(line.replace("Send it as is", "Press Enter to send it"))
         return
-    # An operational notice card (#1580), cached with its message id so a
-    # reload keeps it; a sink that rejects it gets no console copy.
-    show_player_notice(line)
-    emit_player_output({"type": "input_suggestion", "channel": "input_suggestion", "content": text})
+    # #882: both belong to this read. Only the notice survives a page reload.
+    show_player_notice(line, opening_action=True)
+    emit_player_output({"type": "input_suggestion", "channel": "input_suggestion",
+                        "content": text, "opening_action": True})
 
 
 def _open_weapon_roll_prompt(json_file_path):

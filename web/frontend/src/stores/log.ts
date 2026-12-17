@@ -29,6 +29,7 @@ export interface LogState {
   /** Inline generated images (image_generated). */
   images: GeneratedImage[]
 
+  closeOpeningAction: (id: string) => void
   append: (message: GameMessage) => void
   replaceAll: (messages: GameMessage[]) => void
   appendDebug: (message: ServerEvents['debug_output']) => void
@@ -53,6 +54,16 @@ export const useLog = create<LogState>((set, get) => ({
   tokens: { tpm: 0, rpm: 0, total_tokens: 0 },
   images: [],
 
+  closeOpeningAction: (id) =>
+    set((s) => {
+      const index = s.messages.findIndex((m) => m.opening_action && m.message_id === id)
+      if (!id || index < 0) return s
+      return {
+        messages: s.messages.filter((_, i) => i !== index),
+        previousSessionCount: s.previousSessionCount - Number(index < s.previousSessionCount),
+        historyPending: s.historyPending?.filter((m) => m.message_id !== id) ?? null,
+      }
+    }),
   append: (message) =>
     set((s) => {
       if (message.type === 'system' && isTransientNotice(message.content)) return {}

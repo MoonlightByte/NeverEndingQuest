@@ -34,7 +34,7 @@ def runtime(monkeypatch):
     source = ROOT / 'web/web_interface.py'
     node = next(n for n in ast.parse(source.read_text(encoding='utf-8')).body
                 if isinstance(n, ast.ClassDef) and n.name == 'WebInput')
-    env = {'queue': queue, '_web_gameplay_paused': lambda: paused[0]}
+    env = {'queue': queue, '_opening_action_notice': None, '_web_gameplay_paused': lambda: paused[0]}
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), env)
     return SimpleNamespace(sm=sm, manager=manager, events=events, provider=provider,
                            paused=paused, Input=env['WebInput'])

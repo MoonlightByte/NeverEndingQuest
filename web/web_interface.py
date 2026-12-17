@@ -1025,6 +1025,24 @@ def _web_status(message):
     return "" if getattr(message, "internal_progress", False) else message
 
 
+# #882: offer the notice to a reconnect only while its input is open.
+# Never write a one-use instruction into the saved story.
+_opening_action_notice = None
+
+
+def _close_opening_action(notice):
+    global _opening_action_notice
+    with message_cache_lock:
+        if _opening_action_notice is not notice:
+            return
+        _opening_action_notice = None
+        try:
+            socketio.emit('opening_action_closed', {'message_id': notice['message_id']})
+        except Exception:
+            # A disconnected page gets fresh history. Never lose the answer.
+            pass
+
+
 def _web_notice_hidden(payload):
     return isinstance(payload, dict) and (
         payload.get("library_import_success") is True or payload.get("internal_progress") is True
@@ -1033,11 +1051,22 @@ def _web_notice_hidden(payload):
 
 def _queue_safe_player_output(message, *, commit_guard=None):
     """Route normalized player output through the existing web game queue."""
+    global _opening_action_notice
     try:
         payload = dict(message)
         if _web_notice_hidden(payload):
             # Consume before cache and queue. False would trigger a console fallback.
             return True
+        if payload.get("opening_action") is True:
+            with message_cache_lock:
+                if _web_gameplay_paused():
+                    return False
+                if payload.get("type") == "system":
+                    _opening_action_notice = payload
+                elif _opening_action_notice is not None:
+                    payload["message_id"] = _opening_action_notice["message_id"]
+                game_output_queue.put_nowait(payload)
+                return True
         if payload.get("type") == "input_suggestion":
             # #882: offered live once; never cached, so a reload never replays it.
             status = "paused" if _web_gameplay_paused() else "live"
@@ -1084,6 +1113,11 @@ def _emit_pending_game_output(emit_function):
             except queue.Empty:
                 break
             try:
+                # The read may have closed before the queue drained.
+                if (isinstance(message, dict) and message.get("opening_action") is True
+                        and (_opening_action_notice is None
+                             or message.get("message_id") != _opening_action_notice["message_id"])):
+                    continue
                 emit_function("game_output", message)
                 emitted += 1
             except Exception:
@@ -1643,6 +1677,15 @@ class WebInput:
                     raise LiveProviderSuperseded("setup superseded")
     
     def readline(self):
+        # Only this game thread opens the offer and reads its answer.
+        notice = _opening_action_notice
+        try:
+            return self._readline()
+        finally:
+            if notice is not None:
+                _close_opening_action(notice)
+
+    def _readline(self):
         from utils.capture.live_provider_call import (
             LiveProviderSuperseded, service_live_input_boundary,
         )
@@ -3623,6 +3666,8 @@ def handle_connect(auth=None):
     with message_cache_lock:
         cached_messages = [] if _web_gameplay_paused() else list(message_cache)
         cached_messages = [m for m in cached_messages if not _web_notice_hidden(m)]
+        if _opening_action_notice is not None and not _web_gameplay_paused():
+            cached_messages.append(_opening_action_notice)
         emit('cached_messages', cached_messages)
         # #1640: late image answers whose narration is in this cache, to this client only.
         cached_ids = {m.get('message_id') for m in cached_messages
