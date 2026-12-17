@@ -27,8 +27,9 @@ import { EXIT_SAFE_MESSAGE, HeaderBar } from './HeaderBar'
 import { CoreHydrationOwner } from './CoreHydrationOwner'
 import { StartingPanel } from './StartingPanel'
 import { GameLog } from '../log/GameLog'
-import { InputBar, type RollInsertion } from '../log/InputBar'
-import { DiceStrip, useDiceRolls, type TrayDie } from '../log/DiceStrip'
+import { useRulesRoll } from '../../stores/rulesRoll'
+import { InputBar } from '../log/InputBar'
+import { DiceStrip, useDiceRolls } from '../log/DiceStrip'
 import { AdventureBox, InitiativeTracker, PartyStrip } from '../party'
 import { RightPanelTabs } from '../sheet/RightPanelTabs'
 import { SaveDialog } from '../dialogs/SaveDialog'
@@ -86,9 +87,7 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
   const location = useWorld(state => state.location)
   const dice = useDiceRolls()
   const { setD20Rolls, setDamageRolls } = dice
-  const [rollInsertion, setRollInsertion] = useState<RollInsertion>()
-  const insertSequence = useRef(0)
-  const insertRoll = (text: string, dice: TrayDie[]) => setRollInsertion({ id: ++insertSequence.current, text, dice })
+  const insertRoll = useRulesRoll(s => s.insertTray)
   const instance = useSession(state => state.serverInstanceId)
   const previous = useRef(instance)
   useEffect(() => {
@@ -125,7 +124,7 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
       </div>
       <ModuleProgressOverlay />
       {ember && <div className="ember-dice-dock"><DiceStrip state={dice} onInsertRoll={insertRoll} /><div id="neq-dice-results-host" /></div>}
-      <InputBar rollInsertion={rollInsertion} />
+      <InputBar />
     </div>
   )
 }

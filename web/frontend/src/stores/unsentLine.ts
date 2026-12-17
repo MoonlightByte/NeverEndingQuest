@@ -1,22 +1,26 @@
 import { create } from 'zustand'
 
+import type { TrayOrigin } from './rulesRoll'
+
+export type ReturnedLine = { input: string; origin?: TrayOrigin }
+
 /**
  * #1732: a player line the server never acknowledged (the connection dropped,
  * or its transport died unseen). The composer takes it back into the box once,
  * with a note; it is never sent again by itself.
  */
 export const useUnsentLine = create<{
-  line: string | null
+  lines: ReturnedLine[]
   stale: boolean
-  report: (text: string, stale?: boolean) => void
-  take: () => string | null
+  report: (input: string, stale?: boolean, origin?: TrayOrigin) => void
+  take: () => ReturnedLine[]
 }>((set, get) => ({
-  line: null,
+  lines: [],
   stale: false,
-  report: (text, stale = false) => set(s => ({ stale, line: s.line ? `${s.line} ${text}` : text })),
+  report: (input, stale = false, origin) => set(s => ({ stale, lines: [...s.lines, { input, origin }] })),
   take: () => {
-    const text = get().line
-    if (text !== null) set({ line: null })
-    return text
+    const lines = get().lines
+    if (lines.length) set({ lines: [] })
+    return lines
   },
 }))

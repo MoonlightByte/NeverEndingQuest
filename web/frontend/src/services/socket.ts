@@ -1,6 +1,6 @@
 import { heroes } from './heroes'
 import { isTransientNotice, useConnectionNotice } from '../stores/connectionNotices'
-import { useRulesRoll } from '../stores/rulesRoll'
+import { useRulesRoll, type TrayOrigin } from '../stores/rulesRoll'
 import { useInputSuggestion } from '../stores/inputSuggestion'
 import { useUnsentLine } from '../stores/unsentLine'
 import { useAllowance } from '../stores/allowance'
@@ -73,6 +73,7 @@ const hydration = new HydrationCoordinator((event, payload, arity) => {
 export const LINE_ACK_MS = 60_000
 const pendingLines = new Map<string, {
   input: string
+  origin?: TrayOrigin
   instance: string | null
   epoch: number
   buffered?: boolean
@@ -80,7 +81,7 @@ const pendingLines = new Map<string, {
 }>()
 
 heroes.draftReader(() => [...Array.from(pendingLines.values(), line => line.input),
-  useUnsentLine.getState().line].filter(Boolean).join('\n'))
+  ...useUnsentLine.getState().lines.map(line => line.input)].filter(Boolean).join('\n'))
 
 function currentAttempt(id: string): boolean {
   const line = pendingLines.get(id)
@@ -92,15 +93,15 @@ function settleLine(submission: string, handBack?: 'lost' | 'stale' | 'allowance
   if (!pending) return
   pendingLines.delete(submission)
   clearTimeout(pending.disconnected)
-  if (handBack === 'allowance') useAllowance.setState({ refused: pending.input })
-  else if (handBack) useUnsentLine.getState().report(pending.input, handBack === 'stale')
+  if (handBack === 'allowance') useAllowance.setState({ refused: { input: pending.input, origin: pending.origin } })
+  else if (handBack) useUnsentLine.getState().report(pending.input, handBack === 'stale', pending.origin)
 }
 
-function sendPlayerLine(payload: ClientEvents['user_input']): void {
+function sendPlayerLine(payload: ClientEvents['user_input'], origin?: TrayOrigin): void {
   // Nothing enters socket.io's send buffer while disconnected: it would be
   // replayed after the player was told the line was not sent.
   if (!socket.connected) {
-    useUnsentLine.getState().report(payload.input)
+    useUnsentLine.getState().report(payload.input, false, origin)
     return
   }
   const prompt = useSession.getState().inputPermission?.setup_prompt
@@ -108,14 +109,14 @@ function sendPlayerLine(payload: ClientEvents['user_input']): void {
     // Release servers acknowledge with an empty ACK and have no queue receipts.
     const line = prompt ? { ...payload, setup_prompt: prompt, submission: `${tabToken}-${++requestSequence}` } : payload
     socket.timeout(10_000).emit('user_input', line, (err: Error | null, result?: string) => {
-      if (err || result === 'return_draft') useUnsentLine.getState().report(payload.input, result === 'return_draft')
+      if (err || result === 'return_draft') useUnsentLine.getState().report(payload.input, result === 'return_draft', origin)
     })
     return
   }
   const submission = `${tabToken}-${++requestSequence}`
   const line = { ...payload, ...(prompt ? { setup_prompt: prompt } : {}), submission }
   pendingLines.set(submission, {
-    input: payload.input, instance: hydration.activeServerInstance(), epoch: hydration.currentEpoch(),
+    input: payload.input, origin, instance: hydration.activeServerInstance(), epoch: hydration.currentEpoch(),
   })
   socket.timeout(LINE_ACK_MS).emit('user_input', line, (err: Error | null, result?: string) => {
     const pending = pendingLines.get(submission)
@@ -146,7 +147,7 @@ function withRequestIdentity(event: string, payload: unknown): { payload: unknow
 }
 
 /** Typed emit: event names and payloads come from the frozen contract. */
-export function emitC<K extends keyof ClientEvents>(ev: K, payload: ClientEvents[K]): string | undefined {
+export function emitC<K extends keyof ClientEvents>(ev: K, payload: ClientEvents[K], origin?: TrayOrigin): string | undefined {
   if (isHydrationEvent(String(ev))) {
     if (!socket.connected) return
     return hydration.request(ev as HydrationEvent, payload as HydrationPayload)
@@ -155,13 +156,20 @@ export function emitC<K extends keyof ClientEvents>(ev: K, payload: ClientEvents
   const pair = heroes.binding()
   const read = ev.startsWith('request_') || ev.startsWith('get_')
   if (!read && (heroes.snapshot().blocked || (pair && !socket.connected))) {
-    if (ev === 'user_input') useUnsentLine.getState().report((payload as ClientEvents['user_input']).input)
+    if (ev === 'user_input') useUnsentLine.getState().report((payload as ClientEvents['user_input']).input, false, origin)
     return
   }
   if (!socket.connected && (ev === 'set_build_art' || ev === 'submit_check_roll' || ev === 'set_companion_voices')) return
   if (ev === 'user_input') {
-    sendPlayerLine({ ...(payload as ClientEvents['user_input']), ...pair })
+    sendPlayerLine({ ...(payload as ClientEvents['user_input']), ...pair }, origin)
     return
+  }
+  // Another Send can land before the card receipt. Hold only tray data.
+  if (ev === 'submit_check_roll') {
+    const { combat, prompt } = useRulesRoll.getState()
+    if ((combat ?? prompt)?.id === (payload as ClientEvents['submit_check_roll']).id) {
+      useRulesRoll.setState({ trayHeld: true })
+    }
   }
   if (ev === 'submit_check_roll' && hydration.supportsRollGenerationsAndReceipts()) {
     const roll = payload as ClientEvents['submit_check_roll']
@@ -383,11 +391,15 @@ on('roll_prompt', (p) => {
   if (p.server_instance_id && p.server_instance_id !== hydration.activeServerInstance()) return
   // Only an explicit refusal of this attempt may reopen an unchanged
   // waiting token. Equal snapshots and delayed earlier refusals cannot.
+  const reoffer = p.combat_roll ?? p.prompt
   if (p.roll_revision === rollRevision && pendingRoll && p.refused_submission === pendingRoll.submission
-      && p.prompt && p.prompt.id === pendingRoll.id && !p.prompt.submitted) {
-    const current = useRulesRoll.getState().prompt
+      && reoffer && reoffer.id === pendingRoll.id && !reoffer.submitted) {
+    const state = useRulesRoll.getState()
+    const current = state.combat ?? state.prompt
     pendingRoll = null
-    if (current?.id === p.prompt.id && !current.submitted) useRulesRoll.getState().setPrompt({ ...p.prompt })
+    if (current?.id === reoffer.id && !current.submitted) {
+      state.setPrompt(state.prompt && { ...state.prompt }, state.combat ?? undefined)
+    }
     return
   }
   applyRoll(p.prompt, p.roll_revision, p.combat_roll)

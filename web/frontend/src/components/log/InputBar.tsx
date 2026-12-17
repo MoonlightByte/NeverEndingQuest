@@ -4,7 +4,7 @@ import { Glyph, quill } from '../mobile/Phone'
 import { MobileCheck } from '../mobile/MobileDice'
 import { useRulesRoll } from '../../stores/rulesRoll'
 import { useInputSuggestion } from '../../stores/inputSuggestion'
-import { useUnsentLine } from '../../stores/unsentLine'
+import { useUnsentLine, type ReturnedLine } from '../../stores/unsentLine'
 import { useAllowance } from '../../stores/allowance'
 import { RulesRollPanel } from '../log/RulesRollPanel'
 /**
@@ -24,10 +24,6 @@ import { ThinkingMist, useDmBusy } from './ThinkingMist'
 import { useComposerGating } from '../../modes/useComposerGating'
 import { useEmberDesktop } from '../layout/EmberPresentation'
 import { EmberIcon } from '../layout/EmberIcon'
-import type { TrayDie } from './DiceStrip'
-
-/** A dice-tray insertion: its sentence and, #1750, the same faces as typed dice. */
-export interface RollInsertion { id: number; text: string; dice?: TrayDie[] }
 
 /** #1990: the line under the box while it holds the words given back after a turn the game could not carry out. */
 export const RETURNED_WORDS_HINT = 'Your last action is back here; press Send to try again.'
@@ -35,7 +31,21 @@ export const RETURNED_WORDS_HINT = 'Your last action is back here; press Send to
 const CONNECTION_NOTICE = 'Not sent: the connection to the game dropped. Your line is back in the box; press Send to try again.'
 const UNSENT_NOTICE = 'Your line is back in the box. Check the question before sending it again.'
 
-export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = {}) {
+// Restore the generated suffix separately even when several receipts were
+// lost together. A later card submission invalidates only generated text.
+function recover(lines: ReturnedLine[]) {
+  const { trayGeneration, trayDraft } = useRulesRoll.getState()
+  const trays = lines.flatMap(({ origin }) => origin?.generation === trayGeneration ? [origin.tray] : [])
+  if (trays.length) {
+    if (trayDraft) trays.push(trayDraft)
+    useRulesRoll.setState({ trayDraft: trays.length === 1 ? trays[0] : { text: trays.map(t => t.text).join(' ') } })
+  }
+  const text = lines.map(line => line.origin?.typed ?? line.input).filter(Boolean).join(' ')
+  // A newer tray in the box is not evidence that this handback restored anything.
+  return trays.length || text.trim() ? text : null
+}
+
+export function InputBar() {
   const ember = useEmberDesktop()
   const mobile = usePhone()?.active
   const turnStatus = useTurnStatus()
@@ -46,7 +56,16 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
   // #214: background welcome liveness - presentational, never locks input.
   // (The lock/canSend gate itself lives in useComposerGating, which already
   // folds in destructiveAction + the #214 startup lifecycle -- see useUiMode.)
-  const [draft, setDraft] = useState('')
+  // Keep the tray suffix separate so retiring a roll never removes typed words.
+  const [typed, setDraft] = useState('')
+  const tray = useRulesRoll(s => s.trayDraft)
+  const trayHeld = useRulesRoll(s => s.trayHeld)
+  const draft = tray ? (typed.trim() ? `${typed.trimEnd()} ${tray.text}` : tray.text) : typed
+  const edit = (value: string) => {
+    // Any edit makes the entire resulting line the player's own.
+    useRulesRoll.getState().clearTray()
+    setDraft(value)
+  }
   // #1990: the current draft for effects, read outside any setDraft updater.
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -63,23 +82,12 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
     area.style.height = 'auto'
     area.style.height = Math.min(area.scrollHeight, 108) + 'px'
   }, [draft, mobile])
-  const insertedRoll = useRef<number | null>(null)
-  // #1750: the tray sentence that filled an empty draft, with its typed dice;
-  // sent beside the line only while the draft is still exactly that sentence.
-  const trayLine = useRef<{ text: string; dice: TrayDie[] } | null>(null)
   const suggestion = useInputSuggestion((s) => s.suggestion)
-  const unsentLine = useUnsentLine((s) => s.line)
+  const unsentLines = useUnsentLine((s) => s.lines)
   const [unsent, setUnsent] = useState('')
   useEffect(() => {
-    if (!rollInsertion || insertedRoll.current === rollInsertion.id) return
-    insertedRoll.current = rollInsertion.id
-    setDraft((previous) => {
-      trayLine.current = !previous.trim() && rollInsertion.dice?.length
-        ? { text: rollInsertion.text.trim(), dice: rollInsertion.dice } : null
-      return previous.trim() ? `${previous.trimEnd()} ${rollInsertion.text}` : rollInsertion.text
-    })
-    inputRef.current?.focus()
-  }, [rollInsertion])
+    if (tray) inputRef.current?.focus()
+  }, [tray])
   // #882: an offered action fills an empty draft only; a typed draft stays.
   // #1990: decided here from the current draft, then both setters; a typed draft
   // keeps its hint state, so an earlier hint stays only while still true.
@@ -103,19 +111,22 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
   const refusedLine = useAllowance((s) => s.refused)
   useEffect(() => {
     if (refusedLine === null) return
-    const text = useAllowance.getState().takeRefused()
-    if (!text || draftRef.current.trim()) return
-    setDraft(text)
+    const line = useAllowance.getState().takeRefused()
+    if (!line || draftRef.current.trim()) return
+    const text = recover([line])
+    if (text !== null) setDraft(text)
   }, [refusedLine])
 
   // #1732: the unacknowledged line goes back in front of anything typed since.
   useEffect(() => {
-    if (unsentLine === null) return
-    const text = useUnsentLine.getState().take()
-    if (!text) return
-    setDraft((typed) => typed.trim() ? `${text} ${typed.trimStart()}` : text)
+    if (!unsentLines.length) return
+    const lines = useUnsentLine.getState().take()
+    if (!lines.length) return
+    const text = recover(lines)
+    if (text === null) return
+    if (text) setDraft((typed) => typed.trim() ? `${text} ${typed.trimStart()}` : text)
     setUnsent(useUnsentLine.getState().stale ? UNSENT_NOTICE : CONNECTION_NOTICE)
-  }, [unsentLine])
+  }, [unsentLines])
 
   // A card answers a roll without sending the draft. Retire the alert when
   // the box is cleared, even if the next line is typed before the next Send.
@@ -131,6 +142,9 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
   }, [gating.locked])
 
   const send = () => {
+    // A socket notification may have retired the tray before React repaints.
+    const current = useRulesRoll.getState()
+    if (tray && (current.trayHeld || tray !== current.trayDraft)) return
     const input = draft.trim()
     // Legacy may visually re-enable the controls after a failed startup when
     // status processing settles, but sendInput still refuses commands until a
@@ -139,9 +153,11 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
     if (!input || !gating.canSend) return
     setUnsent('')
     setOffered(null)
-    const tray = trayLine.current
-    trayLine.current = null
-    emitC('user_input', tray && input === tray.text ? { input, dice: tray.dice } : { input })
+    useRulesRoll.getState().clearTray()
+    if (tray) {
+      emitC('user_input', tray.dice?.length && !typed.trim() ? { input, dice: tray.dice } : { input },
+        { typed, tray, generation: current.trayGeneration })
+    } else emitC('user_input', { input })
     setDraft('')
   }
 
@@ -162,13 +178,13 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
       <div className="flex items-center">
         {mobile ? <textarea rows={1} ref={areaRef} aria-label="Player input" aria-describedby={returned ? hintId : undefined}
           value={draft} disabled={gating.locked} placeholder="What do you do?"
-          onChange={e => setDraft(e.target.value)}
+          onChange={e => edit(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
         /> : <input
           ref={inputRef}
           type="text"
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => edit(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') send()
           }}
@@ -182,7 +198,7 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
           type="button"
           aria-label="Send"
           onClick={send}
-          disabled={gating.locked}
+          disabled={gating.locked || (!!tray && trayHeld)}
           className="neq-send-button cursor-pointer rounded border-0 bg-[#4caf50] px-5 py-2 font-chrome text-sm font-bold text-white hover:bg-[#45a049] disabled:cursor-not-allowed disabled:bg-[#555]"
         >
           {mobile ? <Glyph d={quill}/> : <>{ember && <EmberIcon name="send" />}Send</>}

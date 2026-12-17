@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useSession, useDialogs } from '../../stores'
 import { useRulesRoll } from '../../stores/rulesRoll'
 import { emitC } from '../../services/socket'
@@ -102,4 +102,73 @@ it.each(['advantage', 'disadvantage'])('shows bound attack details with %s', (mo
   expect(screen.getByText('Trader Sila')).toBeTruthy()
   expect(screen.getByText(`Two d20s · ${mode}`)).toBeTruthy()
   expect(screen.queryByText('attack')).toBeNull()
+})
+
+const attack = {
+  id: 'attack', kind: 'combat' as const, phase: 'attack' as const, purposeLabel: 'to hit', submitted: false,
+  dice: [{ count: 1, sides: 20 }],
+}
+const trayText = 'I rolled a 12 on a d20.'
+const trayDice = [{ sides: 20, face: 12 }]
+
+it.each(['attack', 'check', 'replacement', 'clear'])('retires only the tray suffix after %s', kind => {
+  const store = useRulesRoll.getState()
+  if (kind !== 'check') store.setPrompt(null, attack)
+  render(<InputBar />)
+  const input = screen.getByLabelText('Player input') as HTMLInputElement
+  act(() => store.insertTray(trayText, trayDice))
+  expect(input.value).toBe(trayText)
+  fireEvent.click(screen.getByText('Roll for me'))
+  act(() => {
+    useRulesRoll.setState({ trayHeld: true }) // submit_check_roll is mocked here
+    if (kind === 'check') store.setPrompt({ ...store.prompt!, submitted: true })
+    else if (kind === 'attack') store.setPrompt(null, { ...attack, submitted: true })
+    else if (kind === 'clear') store.setPrompt(null)
+    else store.setPrompt(null, { ...attack, id: 'damage', phase: 'damage' })
+  })
+  expect(input.value).toBe('')
+  fireEvent.click(screen.getByLabelText('Send'))
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(emitC).toHaveBeenCalledTimes(1)
+  expect(emitC).toHaveBeenCalledWith('submit_check_roll', { id: kind === 'check' ? 'check' : 'attack', faces: null })
+})
+
+it('preserves typed words under repeated insertions and a same-token reoffer', () => {
+  const store = useRulesRoll.getState()
+  store.setPrompt(null, attack)
+  render(<InputBar />)
+  const input = screen.getByLabelText('Player input') as HTMLInputElement
+  fireEvent.change(input, { target: { value: 'Hold on  ' } })
+  act(() => {
+    store.insertTray(trayText, trayDice)
+    store.insertTray(trayText, trayDice)
+    store.setPrompt(null, { ...attack })
+  })
+  expect(input.value).toBe(`Hold on ${trayText} ${trayText}`)
+  act(() => store.setPrompt(null, { ...attack, submitted: true }))
+  expect(input.value).toBe('Hold on  ')
+})
+
+it('preserves edits even when the player retypes exactly the tray sentence', () => {
+  const store = useRulesRoll.getState()
+  store.setPrompt(null, attack)
+  store.insertTray(trayText, trayDice)
+  render(<InputBar />)
+  const input = screen.getByLabelText('Player input') as HTMLInputElement
+  fireEvent.change(input, { target: { value: 'Wait' } })
+  fireEvent.change(input, { target: { value: trayText } })
+  act(() => store.setPrompt(null, { ...attack, submitted: true }))
+  expect(input.value).toBe(trayText)
+  fireEvent.click(screen.getByLabelText('Send'))
+  expect(emitC).toHaveBeenCalledWith('user_input', { input: trayText })
+})
+
+it('sends an unchanged free tray line with typed dice while no roll is outstanding', () => {
+  const store = useRulesRoll.getState()
+  store.setPrompt(null)
+  store.insertTray(trayText, trayDice)
+  render(<InputBar />)
+  fireEvent.click(screen.getByLabelText('Send'))
+  expect(emitC).toHaveBeenCalledWith('user_input', { input: trayText, dice: trayDice },
+    { typed: '', tray: { text: trayText, dice: trayDice }, generation: store.trayGeneration })
 })

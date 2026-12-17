@@ -1,3 +1,4 @@
+import type { ReturnedLine } from './unsentLine'
 import { create } from 'zustand'
 import type { PlayAllowancePayload } from '../contract/events'
 
@@ -8,16 +9,16 @@ import type { PlayAllowancePayload } from '../contract/events'
  */
 export const useAllowance = create<{
   value: PlayAllowancePayload | null
-  refused: string | null
+  refused: ReturnedLine | null
   receive: (payload: PlayAllowancePayload) => void
-  takeRefused: () => string | null
+  takeRefused: () => ReturnedLine | null
   clear: () => void
 }>((set, get) => ({
   value: null,
   refused: null,
   receive: (payload) => {
     const { refused_input: refusedInput, ...value } = payload
-    set({ value, ...(typeof refusedInput === 'string' && refusedInput ? { refused: refusedInput } : {}) })
+    set({ value, ...(typeof refusedInput === 'string' && refusedInput ? { refused: { input: refusedInput } } : {}) })
   },
   takeRefused: () => {
     const text = get().refused
