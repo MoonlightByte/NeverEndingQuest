@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
+import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { speech } from './speech'
+import { StoryText } from './Story'
+import { useWorld } from '../../stores'
 
 describe('display-only dialogue in the mobile story', () => {
   const roster = ['Scout Kira', 'Marcus Silverbrook']
@@ -35,6 +38,56 @@ describe('display-only dialogue in the mobile story', () => {
     expect(speech('Kira glances up. "Wait!"', [...roster, 'Kira the Elder'])).toBeNull()
     expect(speech('Kira finds a sign. "Danger!"', roster)).toBeNull()
     expect(speech('Kira glances up. "Wait!" she reads aloud.', roster)).toBeNull()
+  })
+  it.each([
+    'Marcus crouches near the tracks, studying where they turn east.',
+    'Marcus Silverbrook studies the trail, then traces the bend with his eyes.',
+    'Marcus keeps low, his gaze moving from the ridge to the river.',
+    'Marcus gives a quick nod and moves ahead, searching the path while keeping low.',
+  ])('separates speech after %s without assigning it to the person mentioned inside', (beat) => {
+    expect(speech(beat + ' “Kira is up ahead.” The wind rises.', roster)).toEqual({
+      before: beat + ' ',
+      full: 'Marcus Silverbrook',
+      words: 'Kira is up ahead.',
+      after: 'The wind rises.',
+    })
+  })
+  it('renders an interrupted reply once and keeps the following check outside the speech', () => {
+    const state = useWorld.getState()
+    useWorld.setState({ party: [{ name: 'Scout Kira' }] })
+    const before = 'Kira gives a quick nod and moves toward the gate.'
+    const after = 'The mist thickens. Make a Survival check.'
+    const text = before + ' "Stay back," she murmurs. "There are wolves." ' + after
+    try {
+      const { container, unmount } = render(<StoryText text={text} />)
+      const blocks = container.querySelectorAll('.mq-talk')
+      expect(blocks).toHaveLength(1)
+      expect(blocks[0].querySelector('b')?.textContent).toBe('Kira')
+      expect(blocks[0].querySelector('em')?.textContent).toBe('she murmurs.')
+      expect(blocks[0].textContent).toContain('Stay back, she murmurs. There are wolves.')
+      expect(blocks[0].textContent).not.toContain(after)
+      expect(container.textContent?.startsWith(before)).toBe(true)
+      expect(container.textContent?.endsWith(after)).toBe(true)
+      unmount()
+    } finally {
+      useWorld.setState(state, true)
+    }
+  })
+  it.each([
+    'Kira crouches beside Marcus. "Go!"',
+    'Kira crouches and a guard whispers. "Go!"',
+    'Kira keeps low while he speaks. "Go!"',
+    'Kira studies the inscription. "Go!"',
+    'Kira looks at a sign. "Go!"',
+    'Kira keeps low. "Go!" Marcus shouts.',
+    'Kira crouches. “Go!” The guard calls.',
+    'Kira crouches. "Go," Marcus whispers. "Now."',
+    'Kira crouches. "Go," she whispers. "Now." "Why?"',
+    'Kira gives a nod. "Go," she murmurs. "Unfinished',
+    'Kira studies the clearing. "Go!" "Why?"',
+    'Kira crouches. A guard approaches. "Go!"',
+  ])('retains the original line when attribution is uncertain: %s', (line) => {
+    expect(speech(line, roster)).toBeNull()
   })
   it('keeps ambiguous names and multi-speaker prose in the original voice', () => {
     expect(speech('Marcus: "Wait!"', [...roster, 'Marcus the Third'])).toBeNull()

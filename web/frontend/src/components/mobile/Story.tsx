@@ -48,6 +48,13 @@ export function StoryText({ text }: { text: string }) {
                       : familiarName(match.full)}
                   </b>
                   <NarrationText text={match.words} />
+                  {match.continuation && (
+                    <>
+                      {' '}
+                      <em>{match.continuation.tag}</em>{' '}
+                      <NarrationText text={match.continuation.words} />
+                    </>
+                  )}
                 </span>
               </span>
               {match.after && <NarrationText text={match.after} />}
