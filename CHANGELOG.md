@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.30] - 2026-12-17
+
 - Travel narration and the game clock now use the same time for each leg of a journey (#2518).
 - The character creation guide can see which open choices it asked about last turn (#2519).
 - New heroes wear their starting armor and shield by default when their training and Strength allow it (#2522).
+- A hero keeps their class armor on after a change of background during creation (#2523).
+- Tidier header, character sheet and phone layout (#2520, #2524).
 
 ## [1.2.29] - 2026-12-16
 
