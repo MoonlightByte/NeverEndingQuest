@@ -16,7 +16,7 @@ from uuid import uuid4
 from utils.enhanced_logger import warning
 
 
-def show_player_notice(text, *, message_id=None, color=None, padded=False):
+def show_player_notice(text, *, message_id=None, color=None, padded=False, opening_action=False):
     """Show ``text`` to the player. False when nothing was shown: no text, or a
     frontend owns delivery but did not show it (paused or rejected). Either is
     logged, never printed.
@@ -37,6 +37,7 @@ def show_player_notice(text, *, message_id=None, color=None, padded=False):
         "channel": "system",
         "content": text,
         "message_id": message_id or "msg-%s" % uuid4().hex,
+        **({"opening_action": True} if opening_action else {}),
     }) is True:
         return True
     if has_sink:

@@ -189,3 +189,46 @@ def test_combat_enqueue_warning_never_logs_line_or_exception_text(game, monkeypa
     finally:
         sink.close()
         client.disconnect()
+
+
+@pytest.mark.parametrize("answer", ["I charge.", "I wait."])
+def test_opening_offer_expires_when_read_answered(game, monkeypatch, answer):
+    from core.managers.combat_manager import _offer_opening_action
+    from web import shared_state
+
+    web, queue = game
+    monkeypatch.setattr(shared_state, "_player_output_sink", web._queue_safe_player_output)
+    monkeypatch.setattr(web, "_opening_action_notice", None)
+    _offer_opening_action("I charge.")
+    client = web.socketio.test_client(web.app)
+    try:
+        history = received(client, "cached_messages")
+        offer = history[-1]
+        assert offer["type"] == "system" and offer["opening_action"] is True
+        assert offer not in web.message_cache
+        queue.put(answer)
+        assert web.WebInput(queue).readline().strip() == answer
+        assert received(client, "opening_action_closed") == {"message_id": offer["message_id"]}
+    finally:
+        client.disconnect()
+    again = web.socketio.test_client(web.app)
+    try:
+        assert offer not in received(again, "cached_messages")
+    finally:
+        again.disconnect()
+
+
+def test_early_answer_does_not_leave_an_offer_in_the_output_queue(game, monkeypatch):
+    from core.managers.combat_manager import _offer_opening_action
+    from web import shared_state
+
+    web, queue = game
+    monkeypatch.setattr(shared_state, "_player_output_sink", web._queue_safe_player_output)
+    monkeypatch.setattr(web, "_opening_action_notice", None)
+    monkeypatch.setattr(web, "game_output_queue", Queue())
+    _offer_opening_action("I charge.")
+    queue.put("I wait.")
+    assert web.WebInput(queue).readline() == "I wait.\n"
+    sent = []
+    web._emit_pending_game_output(lambda name, payload: sent.append(payload))
+    assert sent == []

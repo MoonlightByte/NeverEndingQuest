@@ -288,3 +288,22 @@ describe('socket reconnect synchronization', () => {
     expect(useDialogs.getState().compression.error).toBe('new')
   })
 })
+
+it('retires only the answered opening offer, including during a history sync', () => {
+  const log = useLog.getState()
+  log.clear()
+  const offer = { type: 'system', content: 'offer', opening_action: true, message_id: 'a' }
+  const other = { type: 'system', content: 'offer', message_id: 'b' }
+  socketMock.handlers.get('cached_messages')?.([offer, other])
+  socketMock.handlers.get('opening_action_closed')?.({ message_id: 'old' })
+  expect(useLog.getState().messages).toEqual([offer, other])
+  socketMock.handlers.get('opening_action_closed')?.({ message_id: 'a' })
+  expect(useLog.getState().messages).toEqual([other])
+  expect(useLog.getState().previousSessionCount).toBe(1)
+  log.beginHistorySync()
+  socketMock.handlers.get('game_output')?.(offer)
+  socketMock.handlers.get('opening_action_closed')?.({ message_id: 'a' })
+  socketMock.handlers.get('cached_messages')?.([other])
+  expect(useLog.getState().messages).toEqual([other])
+  log.clear()
+})

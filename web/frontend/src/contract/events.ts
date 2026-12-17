@@ -26,6 +26,7 @@ export interface GameMessage {
   timestamp?: string;
   /** Stable server identity used to merge cache/live/reconnect delivery. */
   message_id?: string;
+  opening_action?: boolean;
   /** #1990: on an input_suggestion only; "lost_words" for words given back after a turn the game could not carry out. */
   reason?: string;
 }
@@ -268,6 +269,7 @@ export interface ServerEvents {
   };
   version_status: { update_available: boolean; local_version: string; remote_version: string; message: string };
   cached_messages: GameMessage[];
+  opening_action_closed: { message_id: string };
   game_resumed: { is_processing: boolean; message: string; status_message?: string; status_sequence?: number | null; wait?: WaitRecord | null; input_permission?: InputPermission };
   game_loop_ended: { input_permission?: InputPermission };
   input_permission_changed: InputPermission;
