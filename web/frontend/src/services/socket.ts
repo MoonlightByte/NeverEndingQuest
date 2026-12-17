@@ -316,6 +316,7 @@ on('connected', (payload) => {
   const epoch = hydration.currentEpoch()
   const instance = hydration.activeServerInstance()
   useWorld.getState().bindServerInstance(epoch, payload.server_instance_id)
+  useSession.setState({ restartButtonLabel: payload.restart_button_label })
   usePlayer.getState().bindServerInstance(epoch, payload.server_instance_id)
   // Only the original process can confirm an earlier enqueue on rejoin.
   if (hydration.supportsRollGenerationsAndReceipts()) {

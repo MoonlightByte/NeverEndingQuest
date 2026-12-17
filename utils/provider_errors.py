@@ -435,8 +435,9 @@ def reissue_notice(disposition, http_status, provider, error_code=None,
 
 def player_exits_notice():
     """What the player can do while a turn keeps retrying (once per turn)."""
+    from utils.player_labels import restart_button_label
     return (
-        "Your turn is safe and will keep retrying. Load or Reset stop it "
+        f"Your turn is safe and will keep retrying. Load or {restart_button_label()} stop it "
         "now. A Save is accepted right away and lands when the turn ends."
     )
 

@@ -4454,7 +4454,7 @@
             <div class="save-load-buttons">
                 <button class="save-button" id="save-button" onclick="openSaveDialog()" disabled title="Save Game">Save</button>
                 <button class="load-button" id="load-button" onclick="openLoadDialog()" disabled title="Load Game">Load</button>
-                <button class="reset-button" id="reset-button" onclick="openResetDialog()" disabled title="Reset Campaign">Reset</button>
+                <button class="reset-button" id="reset-button" onclick="openResetDialog()" disabled title="{{ restart_button_label(' Campaign') }}">{{ restart_button_label() }}</button>
             </div>
             <div class="settings-dropdown">
                 <button class="settings-button" onclick="toggleSettingsDropdown()" title="Settings">
@@ -6523,7 +6523,7 @@
             document.getElementById('reset-button').disabled = !connected;
             document.getElementById('user-input').disabled = true;
             document.getElementById('send-button').disabled = true;
-            document.getElementById('user-input').placeholder = data.message || 'Gameplay is paused. Choose Load, Reset, or Exit.';
+            document.getElementById('user-input').placeholder = data.message || {{ web_pause_notice()|tojson }};
         }
 
         socket.on('ui_state_snapshot', (data) => {
@@ -7403,7 +7403,7 @@
                 recoveryNotice.className = 'combat-recovery-notice';
                 recoveryNotice.setAttribute('role', 'alert');
                 recoveryNotice.setAttribute('aria-live', 'assertive');
-                recoveryNotice.textContent = response.recovery.message || 'Combat recovery needs attention -- Load or Reset';
+                recoveryNotice.textContent = response.recovery.message || {{ combat_recovery_notice()|tojson }};
                 container.appendChild(recoveryNotice);
             }
             

@@ -133,9 +133,9 @@ from core.combat.down_scene import (
     CombatContinuationControl,
     MAIN_DOWN_BANNER,
     MAIN_DOWN_SINK_LINE,
-    TPK_BANNER_CONTROLS,
-    TPK_BANNER_TERMINAL,
-    TPK_PAUSE_TEXT,
+    tpk_banner_controls,
+    tpk_banner_terminal,
+    tpk_pause_text,
     confirm_terminal_reset,
     COMBAT_CONTINUATION_RECEIPT as _COMBAT_CONTINUATION_RECEIPT,
     read_combat_continuation,
@@ -355,6 +355,7 @@ status_manager.set_callback(status_callback)
 
 # Provider error classification lives in utils/provider_errors.py (stdlib
 # only, unit tested). Re-exported here so existing call sites keep working.
+from utils import player_labels
 from utils.provider_errors import (  # noqa: E402
     GATEWAY_PLAY_CODES,
     PROVIDER_MAX_FAILURES,
@@ -10923,7 +10924,7 @@ def _terminal_recovery_menu(manager):
             str(index): (save.get('save_module'), save['save_folder'])
             for index, save in enumerate(saves, 1) if save.get('save_folder')
         }
-        print('Gameplay is paused. Choose a saved game, Reset, or Quit.')
+        print(f'Gameplay is paused. Choose a saved game, {player_labels.restart_button_label()}, or Quit.')
         for index, (saved_module, saved_folder) in choices.items():
             print(index + ': ' + (saved_module + ': ' if saved_module else '') + saved_folder)
         try:
@@ -11012,8 +11013,8 @@ def _wait_for_travel_control(scope):
 
     scope.phase = "RECOVERY_REQUIRED"
     message = (
-        "The interrupted journey needs attention. Choose Load, Reset, or Quit. "
-        "Saves wait until this journey finishes safely. Choosing Load, Reset, "
+        f"The interrupted journey needs attention. Choose Load, {player_labels.restart_button_label()}, or Quit. "
+        f"Saves wait until this journey finishes safely. Choosing Load, {player_labels.restart_button_label()}, "
         "or Quit cancels those waiting saves."
     )
     if not hasattr(sys.stdin, "queue"):
@@ -11055,7 +11056,8 @@ def _travel_recovery_authority():
         _check_live_authority(scope)
         _safe_emit(_emit_working,
                    "Finishing the interrupted journey. Saves wait until this journey "
-                   "finishes safely. Choosing Load, Reset, or Quit cancels those waiting saves.")
+                   f"finishes safely. Choosing Load, {player_labels.restart_button_label()}, "
+                   "or Quit cancels those waiting saves.")
         yield scope
         _check_live_authority(scope)
         # A prerequisite's early return must not drain Saves of partial travel.
@@ -12749,9 +12751,9 @@ def _main_game_loop(startup_authority, turn_authority):
             pre_prompt_recovery = _active_combat_recovery(party_tracker_data)
             if pre_prompt_recovery and pre_prompt_recovery.get("reason") == "party_defeated":
                 tpk_banner = (
-                    TPK_BANNER_CONTROLS
+                    tpk_banner_controls()
                     if hasattr(sys.stdin, "queue")
-                    else TPK_BANNER_TERMINAL
+                    else tpk_banner_terminal()
                 )
                 input_prompt = f"{stats_display} {tpk_banner} "
             elif sheet_is_down(player_data_current):
@@ -12844,9 +12846,9 @@ def _main_game_loop(startup_authority, turn_authority):
                 # D-242 Task 6: the party-defeat pause is the ratified interim
                 # until #184's defeat scene; the text names what actually works.
                 show_player_notice(
-                    TPK_PAUSE_TEXT
+                    tpk_pause_text()
                     if hasattr(sys.stdin, "queue")
-                    else TPK_PAUSE_TEXT + " Close this window or press Ctrl+C, then use the launcher.",
+                    else tpk_pause_text() + " Close this window or press Ctrl+C, then use the launcher.",
                     color="yellow",
                 )
             else:

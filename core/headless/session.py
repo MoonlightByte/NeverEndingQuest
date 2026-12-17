@@ -29,6 +29,7 @@ import traceback
 from uuid import uuid4
 
 from core.headless import bootstrap as bootstrap_mod
+from utils import player_labels
 from core.headless.classifier import strip_ansi, looks_like_prompt
 from core.headless.protocol import PROTOCOL_VERSION
 from core.headless.state_reader import build_snapshot
@@ -394,7 +395,7 @@ class HeadlessSession:
 
     def _on_status(self, message, is_processing):
         if self._recovery_required and not is_processing:
-            message = "Gameplay is paused. Choose a save to Load, Reset, or Quit."
+            message = f"Gameplay is paused. Choose a save to Load, {player_labels.restart_button_label()}, or Quit."
         status_key = (str(message), bool(is_processing))
         if status_key == self._last_status:
             return
@@ -516,9 +517,9 @@ class HeadlessSession:
             self.writer.emit(
                 "result", id=None, ok=False,
                 error=(
-                    "Choose a save to Load, Reset, or Quit before continuing play."
+                    f"Choose a save to Load, {player_labels.restart_button_label()}, or Quit before continuing play."
                     if self._recovery_required else
-                    "Load or Reset is in progress; wait for its result before continuing."
+                    f"Load or {player_labels.restart_button_label()} is in progress; wait for its result before continuing."
                 ),
             )
             if self._recovery_required:
@@ -627,7 +628,7 @@ class HeadlessSession:
         # Before anything is asked to stop: the engine thread may finish its turn and end before _quitting is set.
         self._quit_intent = kind
         requested_id = str(operation_id or uuid4())
-        operation_name = "Reset" if kind == "reset" else "Quit"
+        operation_name = player_labels.restart_button_label() if kind == "reset" else "Quit"
         # #2018: a running in-game build stops at its next check.
         request_build_stop(kind)
         # #2021 J1b-2: a due announcement is dropped; a running one stops and
@@ -749,8 +750,8 @@ class HeadlessSession:
             waiting_for_current_operation=True,
             waiting_for_operation_id=owner.operation_id,
         )
-        label = {"save": "Save", "restore": "Load", "reset": "Reset"}[name]
-        owner_label = "Reset" if owner.kind == "reset" else "Load"
+        label = {"save": "Save", "restore": "Load", "reset": player_labels.restart_button_label()}[name]
+        owner_label = player_labels.restart_button_label() if owner.kind == "reset" else "Load"
         elapsed = 0
         while not follower["answered"]:
             with self._preflight_guard:
@@ -797,7 +798,7 @@ class HeadlessSession:
             if name in ("save", "restore", "reset"):
                 from utils.capture.live_provider_call import get_lifecycle_turn_scopes
 
-                label = {"save": "Save", "restore": "Load", "reset": "Reset"}[name]
+                label = {"save": "Save", "restore": "Load", "reset": player_labels.restart_button_label()}[name]
                 terminal = terminal or ("complete" if ok else "failed")
                 still_working = any(
                     not scope.quiescent.is_set()
@@ -833,7 +834,7 @@ class HeadlessSession:
                 self._follow_lifecycle_owner(holder, command, result)
                 return
             self._restart_in_progress.set()
-            self._on_status("Reset is starting safely", True)
+            self._on_status(f"{player_labels.restart_button_label()} is starting safely", True)
             try:
                 # The synchronous combat loop can retain module/campaign
                 # authority while it waits at a player prompt.  End and join
@@ -867,7 +868,7 @@ class HeadlessSession:
             return
 
         if self._recovery_required and name not in ("list_saves", "restore"):
-            result(False, error="Choose a save to Load, Reset, or Quit before continuing play.")
+            result(False, error=f"Choose a save to Load, {player_labels.restart_button_label()}, or Quit before continuing play.")
             return
 
         from utils.capture.live_provider_call import (

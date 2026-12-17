@@ -142,6 +142,15 @@ describe('socket reconnect synchronization', () => {
     }
   })
 
+  it('updates the reset caption on reconnect, including an older server', () => {
+    socketMock.handlers.get('connected')?.({
+      data: 'Connected', restart_button_label: 'Restart this adventure',
+    })
+    expect(useSession.getState().restartButtonLabel).toBe('Restart this adventure')
+    socketMock.handlers.get('connected')?.({ data: 'Connected' })
+    expect(useSession.getState().restartButtonLabel).toBeUndefined()
+  })
+
   it('adds request metadata only after the current connection advertises support', () => {
     socketMock.connected = true
     socketMock.handlers.get('connect')?.()

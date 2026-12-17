@@ -395,6 +395,27 @@ def _worker_env(sdk):
     return env
 
 
+def test_provider_child_waits_for_payload_outside_project(staged_project, tmp_path_factory):
+    """#2514: before the child reads stdin, the project is not on sys.path."""
+    env = _worker_env(staged_project)
+    del env['PYTHONPATH']
+    script = staged_project / 'utils/capture/live_provider_call.py'
+    with subprocess.Popen(
+        [sys.executable, str(script), '--provider-child'],
+        cwd=tmp_path_factory.mktemp('separate-game'), env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    ) as child:
+        try:
+            child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            # Stdin remains open with no request. Reap only this child.
+            child.kill()
+            child.wait(timeout=5)
+        else:
+            pytest.fail(f"Provider child exited before input ({child.returncode}): "
+                        f"{child.stderr.read().decode(errors='replace')}")
+
+
 @pytest.mark.parametrize('script,option', [
     ('core/generators/combat_builder.py', '--result-file'),
     ('core/generators/monster_builder.py', '--party-level'),

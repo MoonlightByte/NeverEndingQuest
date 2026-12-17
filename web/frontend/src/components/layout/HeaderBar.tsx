@@ -48,6 +48,8 @@ export function HeaderBar() {
   const { mode } = useUiMode()
   const games = useHeroes()
   const connected = useSession((s) => s.connected) && !games.blocked
+  // Before connection and with an older server, keep the original caption.
+  const restartButtonLabel = useSession((s) => s.restartButtonLabel) ?? 'Reset'
   const sessionMode = useSession((s) => s.mode)
   const recoveryRequired = useSession((s) => s.restoreRecoveryRequired)
   const restorePending = useSession((s) => s.restorePending)
@@ -204,7 +206,7 @@ export function HeaderBar() {
         </button>
         <button type="button" className={buttonClass} onClick={handleReset} disabled={resetPending || !connected || !recoveryControlsAvailable}
           style={{ backgroundColor: recoveryControlsAvailable ? '#f44336' : '#555', color: 'white' }}>
-          Reset
+          {restartButtonLabel}
         </button>
         {isLocalEdition && companionVoicesEnabled !== null && (
           <div className="w-64 min-w-0 max-w-full font-chrome text-xs text-secondary max-[761px]:col-span-2">

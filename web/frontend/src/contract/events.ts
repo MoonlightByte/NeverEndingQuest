@@ -261,6 +261,7 @@ export interface ServerEvents {
   roll_prompt: { prompt: RulesRollPrompt | null; combat_roll?: CombatRollPrompt; roll_revision?: number; server_instance_id?: string; refused_submission?: string };
   input_queued: { submission: string };
   connected: {
+    restart_button_label?: string;
     hero_bindings?: boolean;
     hero_binding?: { active: string | null; generation: number; original?: string | null; can_create?: boolean };
     data: string;

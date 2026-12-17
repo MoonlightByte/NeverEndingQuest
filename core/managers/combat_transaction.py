@@ -26,6 +26,7 @@ import threading
 import time
 import uuid
 
+from utils.player_labels import combat_recovery_notice
 from core.combat import (
     PersistedPrerollSource,
     apply_resolution,
@@ -379,7 +380,7 @@ def enter_recovery_conflict(encounter, pending, conflicts, applied_subset):
         "appliedMutationIndexes": sorted(set(applied_subset)),
         "conflicts": deepcopy(conflicts),
         "status": "pending",
-        "playerMessage": "Combat recovery needs attention -- Load or Reset",
+        "playerMessage": combat_recovery_notice(),
     }
     pending["stage"] = "recovery_conflict"
     atoms = pending.get("atoms")
@@ -2337,7 +2338,7 @@ def _commit_world_focus(encounter_path, encounter, pending, character_paths, lea
     if conflicts:
         enter_recovery_conflict(encounter, pending, conflicts, applied)
         _write_object(encounter_path, encounter, "combat recovery conflict")
-        raise CombatPreconditionChanged("Combat recovery needs attention -- Load or Reset")
+        raise CombatPreconditionChanged(combat_recovery_notice())
 
     for record in records:
         sheet = sheets[record["ownerName"]]
@@ -2418,7 +2419,7 @@ def apply_staged_turn(
                 )
                 _write_object(encounter_path, encounter, "combat recovery conflict")
                 raise CombatPreconditionChanged(
-                    "Combat recovery needs attention -- Load or Reset"
+                    combat_recovery_notice()
                 )
         elif not _validate_character_fingerprints(
             pending,

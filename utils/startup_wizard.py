@@ -227,8 +227,9 @@ def reset_foreign_save(module_name):
     from web.shared_state import message_log_reset
     message_log_reset()
     from utils.player_notice import show_player_notice
+    from utils.player_labels import restart_button_label
     show_player_notice("This save belonged to another adventure, so the campaign was reset "
-                       f"first, as Reset does. The old game is backed up in {backup_dir}.")
+                       f"first, as {restart_button_label()} does. The old game is backed up in {backup_dir}.")
     return True
 
 

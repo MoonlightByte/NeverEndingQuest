@@ -120,6 +120,7 @@ from core.npc import memory_wait_budget
 import random
 import subprocess
 from model_config import USE_COMPRESSED_COMBAT
+from utils.player_labels import combat_recovery_notice
 from datetime import datetime
 from core.ai import api_client
 from core.effects.model import without_stat_block_grant_proof
@@ -183,7 +184,7 @@ from core.combat.down_scene import (
     COMBAT_DOWN_SINK_LINE,
     GO_ON_TOKEN,
     TABLE_TALK_PREFIX,
-    TPK_PAUSE_TEXT,
+    tpk_pause_text,
     from_encounter as down_scene_rules_from_encounter,
     is_go_on,
     COMBAT_CONTINUATION_RECEIPT,
@@ -5486,7 +5487,7 @@ This is narration only. Do not advance the round or apply any combat action."""
            state["pauseReason"] = "party_defeated"
            if not safe_write_json(json_file_path, encounter_data):
                raise RuntimeError("Could not persist the party-defeat combat pause")
-           _display_combat_notice(TPK_PAUSE_TEXT)
+           _display_combat_notice(tpk_pause_text())
            try:
                from core.managers.status_manager import status_manager
                status_manager.update_status(
@@ -5671,7 +5672,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                    (agentic_recovery.get("recoveryConflict") or {}).get(
                        "playerMessage"
                    )
-                   or "Combat recovery needs attention -- Load or Reset"
+                   or combat_recovery_notice()
                )
                from core.managers.status_manager import status_manager
                status_manager.update_status(

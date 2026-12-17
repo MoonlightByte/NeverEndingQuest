@@ -47,6 +47,7 @@ export interface SessionState {
   version: ServerEvents['version_status'] | null
   snapshotRevision: number
   serverInstanceId: string | null
+  restartButtonLabel?: string
 
   beginConnection: () => void
   setConnected: (connected: boolean) => void
