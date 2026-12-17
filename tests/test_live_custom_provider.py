@@ -90,10 +90,13 @@ def installed_openai_sdk(tmp_path_factory):
                 next(iter(installed.submodule_search_locations)), destination / package,
                 ignore=shutil.ignore_patterns('__pycache__', '*.pyc'),
             )
+    # Only the HTTP stub and SDK belong on PYTHONPATH. Putting the copied
+    # project there hides broken by-path imports in the child (#2514).
+    (destination / 'sitecustomize.py').write_text(SITE_CUSTOMIZE)
     return destination
 
 SITE_CUSTOMIZE = r'''
-import json, socket
+import importlib.util, json, socket
 from pathlib import Path
 
 def forbidden(*a, **k):
@@ -102,11 +105,13 @@ socket.socket.connect = forbidden
 socket.create_connection = forbidden
 import httpx
 
+project_visible = importlib.util.find_spec('core') is not None
+
 def handler(request):
     body = json.loads(request.content)
     plan = json.loads(Path("http-plan.json").read_text())
     auth = request.headers.get("Authorization") or request.headers.get("x-goog-api-key")
-    record = {"url": str(request.url), "body": body,
+    record = {"project_visible_at_start":project_visible, "url": str(request.url), "body": body,
               "auth_matches": auth in ("Bearer fixture-token", "fixture-token"),
               "pid": __import__('os').getpid()}
     # One file per request: concurrent appends to a shared file can lose a record on Windows.
@@ -203,6 +208,7 @@ def spawn(*a,**k):
     if scenario.get('change_settings') and not children:
         Path('user_settings.json').write_text(json.dumps({'model_provider':'openai','local_base_url':'https://unavailable.invalid/v1','local_model':'wrong/model','local_api_key':'wrong-fixture-token'}))
         model_config.set_provider('openai')
+    assert list(a[0]) == [sys.executable, str(Path(live.__file__).resolve()), '--provider-child']
     p=original_popen(*a,**k);children.append(p)
     return p
 live.subprocess.Popen=spawn
@@ -353,7 +359,7 @@ try:
             result={'kind':'success','model':response.model,'provider':response.provider,'content':response.choices[0].message.content,'usage':response.usage.model_dump()}
 except Exception as exc:
     result={'kind':type(exc).__name__, 'error':str(exc)}
-result.update(envelopes=envelopes,statuses=statuses,children_reaped=all(p.poll() is not None for p in children),children=len(children),global_scope_untouched=live.get_live_turn_scope() is None,
+result.update(child_pids=[p.pid for p in children],envelopes=envelopes,statuses=statuses,children_reaped=all(p.poll() is not None for p in children),children=len(children),global_scope_untouched=live.get_live_turn_scope() is None,
     usage_rows=[json.loads(line) for line in Path('fixture-usage.jsonl').read_text().splitlines()] if Path('fixture-usage.jsonl').exists() else [])
 result['capture_records']=[json.loads(p.read_text()) for p in Path('model_captures').glob('T*.json')]
 for directory in ('debug','model_captures'):
@@ -366,7 +372,7 @@ Path('result.json').write_text(json.dumps(result))
 
 
 @pytest.fixture
-def run_case(tmp_path, installed_openai_sdk):
+def staged_project(tmp_path):
     for name in ('core', 'utils', 'updates', 'schemas'):
         shutil.copytree(ROOT / name, tmp_path / name,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
@@ -377,12 +383,50 @@ def run_case(tmp_path, installed_openai_sdk):
         "from model_config import *\nOPENAI_API_KEY='fixture-token'\nGEMINI_API_KEY='fixture-token'\n")
     (tmp_path / 'keyring.py').write_text(
         "def get_keyring(): raise RuntimeError('No credential backend in fixture')\n")
-    (tmp_path / 'sitecustomize.py').write_text(SITE_CUSTOMIZE)
+    return tmp_path
+
+
+def _worker_env(sdk):
+    # Inherit platform plumbing only, never operator credentials or proxies.
+    env = {key: value for key, value in os.environ.items() if key.upper() in
+           {'PATH','SYSTEMROOT','WINDIR','LANG','LC_ALL','TEMP','TMP','TMPDIR','LD_LIBRARY_PATH'}}
+    env.update(PYTHONPATH=str(sdk), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1',
+               NEQ_MULTI_MODEL_CAPTURE='0', NEQ_MODEL_EVAL_PRIMARY='')
+    return env
+
+
+@pytest.mark.parametrize('script,option', [
+    ('core/generators/combat_builder.py', '--result-file'),
+    ('core/generators/monster_builder.py', '--party-level'),
+    ('run_headless.py', 'serve'),
+    ('web/web_interface.py', '--toolkit'),
+])
+def test_script_child_reaches_argument_parser(staged_project, installed_openai_sdk,
+                                               tmp_path_factory, script, option):
+    cwd = tmp_path_factory.mktemp('game')
+    (cwd / 'modules/logs').mkdir(parents=True)
+    env = _worker_env(installed_openai_sdk)
+    if script.startswith('web/'):
+        (staged_project / 'web').mkdir()
+        for module in (ROOT / 'web').glob('*.py'):
+            shutil.copy2(module, staged_project / 'web')
+        engine = 'firelight-apply.exe' if os.name == 'nt' else 'firelight-apply'
+        env['FIRELIGHT_APPLY_BINARY'] = str(ROOT / 'bin' / engine)
+    proc = _run_fixture_worker([sys.executable, str(staged_project / script), '--help'],
+                               cwd=cwd, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert option in proc.stdout
+
+
+@pytest.fixture
+def run_case(staged_project, installed_openai_sdk):
+    tmp_path = staged_project
     (tmp_path / 'worker.py').write_text(WORKER)
     area=tmp_path/'modules/Fixture/areas'
     area.mkdir(parents=True)
     (area/'A.json').write_text(json.dumps({'areaId':'A','areaName':'Fixture Area','locations':[{'locationId':'A01','name':'Fixture Entry'}]}))
-    def run(scenario=None, plan=None, endpoint=None):
+    def run(scenario=None, plan=None, endpoint=None, *, cwd=None):
+        cwd = cwd or tmp_path
         scenario=scenario or {}
         if scenario.get('creator') == 'shipped':
             source = ROOT / 'modules' / 'Keep_of_Doom'
@@ -397,26 +441,20 @@ def run_case(tmp_path, installed_openai_sdk):
                   'local_model':'fixture/openrouter-model','local_api_key':'fixture-token'}
         settings.update(endpoint or {})
         (tmp_path / 'user_settings.json').write_text(json.dumps(settings))
-        (tmp_path / 'scenario.json').write_text(json.dumps(scenario))
-        (tmp_path / 'http-plan.json').write_text(json.dumps(plan or {}))
-        # Inherit platform plumbing only; never operator provider credentials,
-        # proxy credentials, cloud project selection or SDK configuration.
-        env={key:value for key,value in os.environ.items() if key.upper() in
-             {'PATH','SYSTEMROOT','WINDIR','LANG','LC_ALL','TEMP','TMP','TMPDIR','LD_LIBRARY_PATH'}}
-        env.update(PYTHONPATH=os.pathsep.join((str(tmp_path), str(installed_openai_sdk))),
-                   PYTHONDONTWRITEBYTECODE='1',PYTHONNOUSERSITE='1',
-                   NEQ_MULTI_MODEL_CAPTURE='0',NEQ_MODEL_EVAL_PRIMARY='')
+        (cwd / 'scenario.json').write_text(json.dumps(scenario))
+        (cwd / 'http-plan.json').write_text(json.dumps(plan or {}))
+        env = _worker_env(installed_openai_sdk)
         proc=_run_fixture_worker([sys.executable,str(tmp_path/'worker.py')],
-                                 cwd=tmp_path,env=env,timeout=WORKER_TIMEOUT)
+                                 cwd=cwd,env=env,timeout=WORKER_TIMEOUT)
         assert proc.returncode==0, proc.stderr
         assert 'fixture-token' not in proc.stdout + proc.stderr
-        records=sorted((tmp_path/'http-requests').glob('*.json'),key=lambda path:int(path.stem)) if (tmp_path/'http-requests').is_dir() else []
+        records=sorted((cwd/'http-requests').glob('*.json'),key=lambda path:int(path.stem)) if (cwd/'http-requests').is_dir() else []
         requests=[json.loads(path.read_text()) for path in records]
         for request in requests:
             assert '_request_local_endpoint' not in request['body']
-        result=json.loads((tmp_path/'result.json').read_text())
+        result=json.loads((cwd/'result.json').read_text())
         result['http_requests']=requests
-        result['fixture_dir']=str(tmp_path)
+        result['fixture_dir']=str(cwd)
         result['usage_rows']=[row for row in result['usage_rows'] if 'total_tokens' in row]
         assert result['children_reaped']
         assert result['global_scope_untouched']
@@ -510,14 +548,18 @@ def test_custom_superseded_authority_never_spawns(run_case):
 
 
 @pytest.mark.parametrize('provider',['openai','legacy','gemini'])
-def test_cloud_live_child_routing_unchanged(run_case,provider):
-    result=run_case({'provider':provider})
+def test_cloud_live_child_routing_unchanged(run_case,provider,tmp_path_factory):
+    # Keep the game directory outside the worker's source tree.
+    result=run_case({'provider':provider}, cwd=tmp_path_factory.mktemp('game'))
     assert result['kind']=='success',result
     assert result['provider']==provider
     assert result['children']==1
     assert len(result['http_requests'])==1
     assert len(result['usage_rows'])==1
     request=result['http_requests'][0]
+    assert json.loads(result['content']) == {'ok': True}
+    assert result['child_pids']==[request['pid']]
+    assert not request['project_visible_at_start']
     assert 'openrouter.invalid' not in request['url']
     assert request['auth_matches']
 
