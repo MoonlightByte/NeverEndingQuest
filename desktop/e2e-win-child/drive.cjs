@@ -104,6 +104,10 @@ async function stopped(label,offset) {
   collect(label)
 }
 async function quit(label) {
+  // Park the pointer over plain story text so no native tooltip window is open
+  // when the process main window is chosen for WM_CLOSE.
+  await page.mouse.move(700,450)
+  await new Promise(r=>setTimeout(r,3000))
   const close=await armClose()
   const offset=desktop().length
   await close()
