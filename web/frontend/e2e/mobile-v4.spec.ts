@@ -21,6 +21,20 @@ test.beforeEach(async ({ page }) => {
   await expect(draft(page)).toBeEnabled()
 })
 
+test('Story starts at 15px and respects saved reading sizes until restored', async ({ page }) => {
+  const story = page.locator('.neq-message-narration .neq-message-text').first()
+  await expect(story).toHaveCSS('font-size', '15px')
+  await button(page, 'Reading settings').click()
+  await page.getByLabel('Text size').selectOption('16')
+  await button(page, 'Close').click()
+  await page.reload()
+  await expect(story).toHaveCSS('font-size', '16px')
+  await button(page, 'Reading settings').click()
+  await button(page, 'Restore defaults').click()
+  await button(page, 'Close').click()
+  await expect(story).toHaveCSS('font-size', '15px')
+})
+
 test('Party folds away and restores the roster without touching the draft', async ({ page }) => {
   const toggle = button(page, 'Party')
   const tray = page.locator('#mq-party-tray')

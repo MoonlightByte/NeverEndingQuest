@@ -4,12 +4,12 @@ import { useSession } from '../../stores'
 
 export type Page = SheetTab | 'story' | 'dice'
 type Preferences = { size: number; spacious: boolean; original: boolean }
-export const defaults: Preferences = { size: 16, spacious: false, original: false }
+export const defaults: Preferences = { size: 15, spacious: false, original: false }
 function readPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem('neq.phone.reading') || '{}')
     return {
-      size: [15, 16, 18, 20, 22].includes(p.size) ? Number(p.size) : 16,
+      size: [15, 16, 18, 20, 22].includes(p.size) ? Number(p.size) : defaults.size,
       spacious: !!p.spacious,
       original: !!p.original,
     }
