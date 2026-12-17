@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - The reminder about your first action in a fight now disappears when you answer it (#882).
+- Clearing the input box now dismisses the notice about a returned line (#1732).
 ## [1.2.31] - 2026-12-17
 
 - The phone story log no longer announces a return to play after the whole party falls (#1403).

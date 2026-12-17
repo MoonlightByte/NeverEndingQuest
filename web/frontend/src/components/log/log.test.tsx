@@ -12,6 +12,7 @@ import { emitC } from '../../services/socket'
 import { GameLog } from './GameLog'
 import { MessageCard } from './MessageCard'
 import { InputBar } from './InputBar'
+import { useUnsentLine } from '../../stores/unsentLine'
 import { DiceStrip, rollDie } from './DiceStrip'
 import { TtsButton } from './TtsButton'
 import { GenerateImageButton, IMAGE_LATE_MESSAGE, IMAGE_WAIT_MS } from './GenerateImageButton'
@@ -132,6 +133,21 @@ describe('GameLog', () => {
 })
 
 describe('InputBar', () => {
+  it.each([true, false])('retires the returned-line alert when the draft is cleared (stale=%s)', (stale) => {
+    useSession.getState().setConnected(true)
+    useSession.getState().gameStarted('ready')
+    render(<InputBar />)
+    const input = screen.getByLabelText('Player input') as HTMLInputElement
+    act(() => useUnsentLine.getState().report('Wait', stale))
+    expect(input.value).toBe('Wait')
+    expect(screen.getByRole('alert')).toBeTruthy()
+    fireEvent.change(input, { target: { value: '  ' } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.change(input, { target: { value: 'Wait' } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(emitC).not.toHaveBeenCalled()
+  })
+
   it('emits user_input with the trimmed draft and clears the field', () => {
     useSession.getState().setConnected(true)
     useSession.getState().gameStarted('ready')
