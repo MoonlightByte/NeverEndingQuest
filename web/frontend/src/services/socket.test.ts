@@ -5,6 +5,7 @@ const socketMock = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => void>(),
   emit: vi.fn(),
   connected: false,
+  timeout() { return this },
   on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
     socketMock.handlers.set(event, handler)
   }),
@@ -18,6 +19,9 @@ vi.mock('socket.io-client', () => ({
   },
 }))
 
+import { createElement } from 'react'
+import { act, fireEvent, render } from '@testing-library/react'
+import { InputBar } from '../components/log/InputBar'
 import { emitC } from './socket'
 import { useDialogs, useLog, useSession, useSettings } from '../stores'
 import { useRulesRoll } from '../stores/rulesRoll'
@@ -63,6 +67,32 @@ describe('socket reconnect synchronization', () => {
     socketMock.handlers.get('roll_prompt')?.({ prompt: null, roll_revision: 9 })
     socketMock.handlers.get('roll_prompt')?.({ prompt: null, combat_roll: combat, roll_revision: 8 })
     expect(useRulesRoll.getState().combat).toBeNull()
+    socketMock.connected = false
+    socketMock.handlers.get('disconnect')?.()
+  })
+
+  it('holds a tray draft through a card send until a matching refusal or a new prompt', () => {
+    socketMock.connected = true
+    const fire = socketMock.handlers.get('roll_prompt')!
+    socketMock.handlers.get('connected')?.({ server_instance_id: 'tray', capabilities: { roll_generations_and_receipts: true } })
+    socketMock.handlers.get('connect')?.()
+    const combat = { kind: 'combat', id: 'a', phase: 'attack', purposeLabel: 'to hit',
+      submitted: false, dice: [{ count: 1, sides: 20 }] }
+    const attack = { prompt: null, combat_roll: combat, roll_revision: 8 }
+    fire(attack)
+    const read = useRulesRoll.getState
+    read().insertTray('A tray line', [{ sides: 20, face: 12 }])
+    emitC('submit_check_roll', { id: 'a', faces: null })
+    const submission = socketMock.emit.mock.calls.at(-1)![1].submission
+    expect(submission).toBeTruthy()
+    fire({ ...attack, refused_submission: 'stale' })
+    expect(read().trayHeld).toBe(true)
+    fire({ ...attack, refused_submission: submission })
+    expect(read().trayHeld).toBe(false)
+    expect(read().trayDraft?.text).toBe('A tray line')
+    emitC('submit_check_roll', { id: 'a', faces: null })
+    fire({ prompt: null, combat_roll: { ...combat, id: 'b', phase: 'damage' }, roll_revision: 10 })
+    expect(read().trayDraft).toBeNull()
     socketMock.connected = false
     socketMock.handlers.get('disconnect')?.()
   })
@@ -306,4 +336,72 @@ it('retires only the answered opening offer, including during a history sync', (
   socketMock.handlers.get('cached_messages')?.([other])
   expect(useLog.getState().messages).toEqual([other])
   log.clear()
+})
+
+describe('tray handback through the composer', () => {
+  it.each([
+    { prefix: '', late: false, newer: '' },
+    { prefix: 'Keep watch.', late: false, newer: '' },
+    { prefix: 'Keep watch.', late: true, newer: '' },
+    { prefix: '', late: true, newer: 'Wait here.' },
+    { prefix: '', late: true, newer: '', freshDie: true },
+  ])('retires returned dice before damage ($prefix, late=$late, $newer, fresh=$freshDie)', ({ prefix, late, newer, freshDie }) => {
+    const attack = { id: 'a', kind: 'combat', phase: 'attack', purposeLabel: 'to hit',
+      submitted: false, dice: [{ count: 1, sides: 20 }] }
+    const fire = (event: string, payload?: unknown) => socketMock.handlers.get(event)!(payload)
+    function attach() {
+      socketMock.connected = true
+      fire('connected', { server_instance_id: 'dice', queued_submissions: [],
+        capabilities: { roll_generations_and_receipts: true } })
+      fire('connect')
+      fire('cached_messages', [])
+      useSession.setState({ ...initialSession, connected: true, mode: 'play', inputAuthorized: true, startupStatus: 'ready' })
+      fire('roll_prompt', { prompt: null, combat_roll: attack, roll_revision: 1 })
+    }
+    socketMock.emit.mockClear()
+    attach()
+    const view = render(createElement(InputBar))
+    const input = view.getByLabelText('Player input') as HTMLInputElement
+    const send = () => fireEvent.click(view.getByLabelText('Send'))
+    const lines = () => socketMock.emit.mock.calls.filter(([event]) => event === 'user_input')
+    const dice = [{ sides: 20, face: 12 }]
+    const text = 'I rolled a 12 on a d20.'
+    if (prefix) fireEvent.change(input, { target: { value: prefix } })
+    act(() => useRulesRoll.getState().insertTray(text, dice))
+    const original = input.value
+    send()
+    const [, packet, ack] = lines()[0]
+    expect(packet.input).toBe(original)
+    expect(packet.dice).toEqual(prefix ? undefined : dice)
+    expect(packet).not.toHaveProperty('origin')
+    if (newer) fireEvent.change(input, { target: { value: newer } })
+    if (!late) {
+      act(() => {
+        socketMock.connected = false
+        fire('disconnect')
+        ack(new Error('disconnect'))
+        attach()
+      })
+      expect(input.value).toBe(original)
+      expect(useRulesRoll.getState().trayDraft?.dice).toEqual(dice)
+    }
+    fireEvent.click(view.getByText('Roll for me'))
+    act(() => {
+      fire('roll_prompt', { prompt: null, combat_roll: { ...attack, submitted: true }, roll_revision: 2 })
+      fire('roll_prompt', { prompt: null, roll_revision: 3 })
+      fire('roll_prompt', { prompt: null, combat_roll: { ...attack, id: 'd', phase: 'damage' }, roll_revision: 4 })
+    })
+    const damage = 'I rolled a 4 on a d8.'
+    if (freshDie) act(() => useRulesRoll.getState().insertTray(damage, [{ sides: 8, face: 4 }]))
+    if (late) act(() => ack(null, 'return_draft'))
+    if (freshDie) expect(view.container.querySelector('.neq-input-unsent')).toBeNull()
+    const remaining = freshDie ? damage : prefix || newer
+    expect(input.value).toBe(remaining)
+    send()
+    expect(lines().slice(1).map(([, p]) => p.input)).toEqual(remaining ? [remaining] : [])
+    if (remaining) act(() => lines()[1][2](null, 'queued'))
+    view.unmount()
+    socketMock.connected = false
+    fire('disconnect')
+  })
 })
