@@ -117,6 +117,12 @@ export function InputBar({ rollInsertion }: { rollInsertion?: RollInsertion } = 
     setUnsent(useUnsentLine.getState().stale ? UNSENT_NOTICE : CONNECTION_NOTICE)
   }, [unsentLine])
 
+  // A card answers a roll without sending the draft. Retire the alert when
+  // the box is cleared, even if the next line is typed before the next Send.
+  useEffect(() => {
+    if (unsent && !draft.trim()) setUnsent('')
+  }, [draft, unsent])
+
   // The legacy client places focus in the command field as soon as a live
   // game becomes interactive. Preserve that initial keyboard-ready state.
   useEffect(() => {
