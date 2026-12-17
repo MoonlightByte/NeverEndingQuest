@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Travel narration and the game clock now use the same time for each leg of a journey (#2518).
 - The character creation guide can see which open choices it asked about last turn (#2519).
 - New heroes wear their starting armor and shield by default when their training and Strength allow it (#2522).
 

@@ -3121,15 +3121,6 @@ def pre_validate_transition(
                         {
                             "travel_minutes": travel_minutes,
                             "min_travel_minutes": _travel.floor_minutes(travel_minutes),
-                            "travel_time_rule": (
-                                "travel_minutes is the trip at SRD normal pace, in game "
-                                "minutes: use it as the travel-owned updateTime. A slow "
-                                "pace, difficult terrain or a detour adds time. Only a "
-                                "fast pace the narration shows (the party hurries) may "
-                                "go lower, to min_travel_minutes. The code applies at "
-                                "least min_travel_minutes and raises a lower value "
-                                "itself."
-                            ),
                         }
                         if travel_minutes is not None
                         else {}

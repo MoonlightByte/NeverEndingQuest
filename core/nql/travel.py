@@ -46,7 +46,7 @@ present):
 C11, travel time: route ticks are seconds at SRD normal pace
 (utils/travel_map.py), so an engine-approved move's trip time is a time in
 game minutes (``minutes``). Its travel-owned updateTime is at least the
-SRD fast-pace time (``floor_minutes``); without one it is the normal-pace
+engine trip time (``floor_minutes``); without one it is the normal-pace
 time; a larger DM estimate stands as added time (``timed_deferred``). The
 committing trip's own ticks are compared with the approved time.
 
@@ -91,11 +91,6 @@ from utils.transient_filesystem import ReadOnlySaveStop
 # member plus its time; membership edits and the start moves take the rest.
 UNITS = 128
 
-# SRD fast pace: 4 miles an hour against the normal 3, so 3/4 of the time
-# (owner Q1/Q2, C11: the DM may travel at fast pace, never faster).
-FAST_PACE = (3, 4)
-
-
 def minutes(ticks: Any) -> Optional[int]:
     """Game minutes for a trip of `ticks` seconds (rounded up), or None."""
     if type(ticks) is not int or ticks < 0:
@@ -104,14 +99,14 @@ def minutes(ticks: Any) -> Optional[int]:
 
 
 def floor_minutes(travel_minutes: int) -> int:
-    """The least travel time at SRD fast pace (rounded up)."""
-    return -(-travel_minutes * FAST_PACE[0] // FAST_PACE[1])
+    """The engine commits this entire leg, without a pace override."""
+    return travel_minutes
 
 
 def timed_deferred(deferred: List[Any], travel_minutes: Optional[int]) -> List[Any]:
     """The deferred actions of an engine-approved move with its travel time
     applied (C11): the first travel-owned updateTime is raised to the
-    fast-pace floor when the DM's estimate is lower (or unreadable), and one
+    engine floor when the DM's estimate is lower (or unreadable), and one
     with the normal-pace time leads when there is none. A larger estimate
     stands (slow pace, terrain, detours). Without engine minutes the list is
     returned as it is (NEQ's own route check: the DM's estimate)."""
@@ -124,14 +119,14 @@ def timed_deferred(deferred: List[Any], travel_minutes: Optional[int]) -> List[A
             parameters = action.get("parameters") if isinstance(action.get("parameters"), dict) else {}
             try:
                 estimate = int(parameters.get("timeEstimate"))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 estimate = None
             if estimate is not None and estimate >= least:
                 info("TRAVEL: travel time %d min (engine %d min at normal pace, at least %d)"
                      % (estimate, travel_minutes, least), category="location_transitions")
                 return out
             out[index] = dict(action, parameters=dict(parameters, timeEstimate=least))
-            info("TRAVEL: travel time %d min: the DM's estimate %s is below the fast-pace time "
+            info("TRAVEL: travel time %d min: the DM's estimate %s is below the trip time "
                  "(engine %d min at normal pace)" % (least, parameters.get("timeEstimate"), travel_minutes),
                  category="location_transitions")
             return out

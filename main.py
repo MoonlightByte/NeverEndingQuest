@@ -2972,7 +2972,7 @@ def generate_arrival_narration(
 # <--- NEW FUNCTION to blend the departure and arrival narrations --->
 def generate_seamless_transition_narration(departure_narration, arrival_narration, dm_text="", party=None,
                                            down_rules=None, onward_goal=None, escorts=None, stayed=None,
-                                           origin_name=None):
+                                           origin_name=None, trip_minutes=None):
     """
     Run layer 3/3 (T064), preserving both accepted layers as one seamless turn.
     dm_text is the DM's accepted narration of the turn (#670): the closing
@@ -3073,6 +3073,9 @@ ARRIVAL NARRATION:
 Now, provide the rewritten, seamless narration.
 """
 
+    if trip_minutes is not None:
+        stitching_prompt += "\n" + json.dumps({"tripMinutes": trip_minutes})
+
     try:
         from model_config import MODEL_PROVIDER
         if MODEL_PROVIDER in ("openai", "claude"):
@@ -3161,6 +3164,7 @@ def _transition_narration_action_context(checkpoint):
             continue
         family = record.get("family")
         if family in {
+            "updateTime",  # elapsed time comes only from the committed receipt
             "saveGame",
             "listSaves",
             "deleteSave",
@@ -3198,11 +3202,6 @@ def _transition_narration_action_context(checkpoint):
             fact["receiptResult"] = {
                 "partyNPCNamesBefore": before_names,
                 "partyNPCNamesAfter": after_names,
-            }
-        elif family == "updateTime":
-            fact["receiptResult"] = {
-                "before": copy.deepcopy(receipt.get("before")),
-                "after": copy.deepcopy(receipt.get("after")),
             }
         elif family in (
             "moveOccupant",
@@ -3269,11 +3268,8 @@ def _record_transition_departure_text(operation_id, text):
 
 
 def _transition_trip_minutes(checkpoint):
-    """The trip time in minutes: what the clock moved for the turn's first
-    updateTime (the travel-owned one, C11/D4) from its receipt's `before` to
-    the tick recorded at its commit (#1420: the engine's trip can run past
-    the staged time), else that updateTime's minutes, else the staged engine
-    minutes; None when none is readable."""
+    """Only the first travel receipt measures the committed leg."""
+    from core.nql.travel import minutes
     from core.effects import clock as calendar
 
     deferred = checkpoint.get("deferred_actions")
@@ -3287,16 +3283,10 @@ def _transition_trip_minutes(checkpoint):
             start = calendar.scalar_from_calendar(receipt.get("before"))
         except (calendar.GameTimeError, TypeError, KeyError, AttributeError):
             start = None
-        if type(arrived) is int and type(start) is int and arrived > start:
-            return -(-(arrived - start) // 60)
-        action = record.get("action") if isinstance(record.get("action"), dict) else {}
-        try:
-            minutes = int((action.get("parameters") or {}).get("timeEstimate"))
-        except (TypeError, ValueError):
-            break
-        return minutes if minutes > 0 else None
-    minutes = checkpoint.get("travel_minutes")
-    return minutes if type(minutes) is int and minutes > 0 else None
+        if type(arrived) is int and type(start) is int:
+            return minutes(arrived - start)
+        break
+    return None
 
 
 def _transition_clock_text(tick):
@@ -3555,7 +3545,7 @@ def _transition_departure_prompt(checkpoint, party, dm_text="", down_rules=None,
     if destination.get("adventureSummary"):
         facts["destination"]["adventureSummary"] = destination["adventureSummary"]
     minutes = _transition_trip_minutes(checkpoint)
-    if minutes:
+    if minutes is not None:
         facts["tripMinutes"] = minutes
     visit = _transition_previous_visit(checkpoint, party)
     if visit:
@@ -3718,13 +3708,16 @@ def _run_transition_chain(checkpoint, party, history):
         onward_goal=goal,
     )
     arrival_facts = _transition_arrival_facts(party, checkpoint)
+    trip_minutes = _transition_trip_minutes(checkpoint)
+    if trip_minutes is not None:
+        arrival_facts += "\n" + json.dumps({"tripMinutes": trip_minutes}) + "\n"
     if down_rules:
         arrival_facts += "\n    " + down_rules + "\n"
     arrival = generate_arrival_narration(first, party, history, arrival_facts, escorts=escorts)
     return generate_seamless_transition_narration(
         first, arrival, dm_text, party=party, down_rules=down_rules,
         onward_goal=goal, escorts=escorts, stayed=stayed,
-        origin_name=checkpoint.get("origin_location_name"),
+        origin_name=checkpoint.get("origin_location_name"), trip_minutes=trip_minutes,
     )
 
 
@@ -10377,9 +10370,26 @@ def _review_check_receipt(binding, history, scope, claim, *, retry):
     return None
 
 
+def _adjacent_trip_minutes(snapshot, origin):
+    """Preview only outgoing edges. The route planner prices the approved stop."""
+    from core.nql.travel import minutes
+    from utils.roster_conversion import declared_routes
+    from utils.travel_map import edge_ticks
+
+    nodes = snapshot.get("nodes") or {}
+    invalid = snapshot.get("invalid_location_ids") or ()
+    if origin not in nodes or origin in invalid:
+        return {}
+    declared = declared_routes(os.path.join("modules", snapshot["module_name"]))
+    return {target: minutes(edge_ticks(nodes, declared, origin, target))
+            for target in (snapshot.get("edges") or {}).get(origin, ())
+            if target in nodes and target != origin and target not in invalid}
+
+
 def _build_dm_review_request(
     accepted_history, latest_candidate, review_feedback, planner_projection,
     *, module_snapshot=None, installed_module_references="", atlas_stamps=None, check_receipt=None,
+    origin=None,
 ):
     """Detached latest-draft correction packet (#193 D-NPC-PARTY-3).
 
@@ -10403,6 +10413,11 @@ def _build_dm_review_request(
         request_history.append({"role": "system", "content": format_atlas_for_conversation(atlas)})
         request_history.append({"role": "system", "content": installed_module_references})
     request_history = _order_dm_request(request_history)
+    if module_snapshot and origin:
+        times = _adjacent_trip_minutes(module_snapshot, origin)
+        if times:
+            request_history.insert(-1, {"role": "system", "content": json.dumps(
+                {"originLocationId": origin, "directTravelMinutes": times}, sort_keys=True)})
     if check_receipt:
         # At this point the original input is last. A correction adds another user.
         request_history.insert(-1, {"role": "system", "content": check_receipt})
@@ -14742,6 +14757,7 @@ def _review_dm_candidate_body(
                     module_snapshot=module_snapshot,
                     installed_module_references=installed_module_references,
                     atlas_stamps=atlas_stamps, check_receipt=check_receipt,
+                    origin=(party.get("worldConditions") or {}).get("currentLocationId"),
                 )
                 ai_response_content = _get_live_ai_response(
                     request_history, validation_retry_count=retry_count,
@@ -15092,6 +15108,16 @@ def _review_dm_candidate_body(
                             party_tracker_data, candidate_module, target_projection,
                             destination_chosen_by,
                         )
+                        from core.nql.travel import crossing
+                        trip = crossing(
+                            planner_projection["party_now_module"], planner_projection["party_now_location_id"],
+                            candidate_module, planner_projection["destination_location_id"], actions[1],
+                        )
+                        if trip["minutes"] is not None:
+                            if actions[1] != trip["clock_action"]:
+                                actions[1] = trip["clock_action"]
+                                ai_response_content = json.dumps(response_data)
+                            planner_projection["travel_minutes"] = trip["minutes"]
                     except OSError as exc:
                         return content_unavailable()
                     except action_handler.ModuleNotJoinedError as exc:
