@@ -67,6 +67,8 @@ if __name__ == "__main__" and os.environ.pop("NEQ_MANAGED_GAME", None) == "1":
 from utils.data_root import apply_data_root_path
 apply_data_root_path()
 from utils import activity
+from utils import player_labels
+from utils.player_labels import combat_recovery_notice, web_pause_notice
 
 from flask import Flask, render_template, request, jsonify, Response, abort, session, redirect
 from flask_socketio import SocketIO, emit
@@ -506,7 +508,7 @@ def _pause_web_gameplay(message):
     thread. Nothing is restored and the process keeps running.
     """
     payload = {
-        'message': message + ' Gameplay is paused. Choose Load, Reset, or Exit.',
+        'message': message + ' ' + web_pause_notice(),
         'restore_outcome': 'recovery_required',
         'can_resume': False,
         'restart_required': False,
@@ -527,7 +529,7 @@ def _finish_web_restore(manager, outcome, owner_id=None):
         'restart_required': outcome.can_resume,
     }
     if not outcome.can_resume:
-        payload['message'] += ' Gameplay is paused. Choose Load, Reset, or Exit.'
+        payload['message'] += ' ' + web_pause_notice()
     with _ui_operation_lock:
         _restore_manager = None if outcome.can_resume else manager
         _ui_operations['restore'] = payload
@@ -598,8 +600,8 @@ def _follow_web_lifecycle_owner(owner, kind, data, operation_id):
         return handle_action(data, operation_id)
     emit('system_message', {
         'content': '%s is waiting for the earlier %s to finish.' % (
-            'Reset' if kind == 'reset' else 'Load',
-            'Reset' if owner.kind == 'reset' else 'Load',
+            player_labels.restart_button_label() if kind == 'reset' else 'Load',
+            player_labels.restart_button_label() if owner.kind == 'reset' else 'Load',
         ),
         'operation_id': operation_id,
         'waiting_for_operation_id': owner.operation_id,
@@ -1129,7 +1131,7 @@ def emit_status_update(status_message, is_processing, wait=None, sequence=None):
         status_message = restore.get('message', 'The lifecycle operation is finishing safely.')
         is_processing = True
     if recovery_required and not is_processing:
-        status_message = restore.get('message', 'Gameplay is paused. Choose Load, Reset, or Exit.')
+        status_message = restore.get('message', web_pause_notice())
     payload = {
         'message': _web_status(status_message),
         'is_processing': is_processing,
@@ -1785,7 +1787,8 @@ def index():
     except:
         version = "0.3.2"
 
-    return render_template('game_interface.html', version=version)
+    return render_template('game_interface.html', version=version, restart_button_label=player_labels.restart_button_label,
+                           web_pause_notice=web_pause_notice, combat_recovery_notice=combat_recovery_notice)
 
 @app.route('/static/media/videos/<path:filename>')
 def serve_video(filename):
@@ -3600,6 +3603,7 @@ def handle_connect(auth=None):
             'capabilities': dict(_ui_protocol_capabilities),
             'server_instance_id': _server_instance_id,
             'queued_submissions': _recent_submissions(),
+            'restart_button_label': player_labels.restart_button_label(),
             **selection,
         })
 
@@ -3821,7 +3825,7 @@ def handle_user_input(data):
         emit('error', {'message': 'The game is closing; your last turn is being finished and saved.'})
         return
     if _web_gameplay_paused():
-        emit('error', {'message': 'Gameplay is paused. Choose Load, Reset, or Exit.'})
+        emit('error', {'message': web_pause_notice()})
         return
     user_input = data.get('input', '') if isinstance(data, dict) else ''
     if not isinstance(user_input, str):
@@ -3972,7 +3976,7 @@ def handle_action(data, _operation_id=None):
     debug(f"WEB_REQUEST: Received direct action from client: {action_type}", category="web_interface")
 
     if _web_gameplay_paused() and action_type in {'saveGame', 'deleteSave', 'recover_startup_handoff'}:
-        emit('error', {'message': 'Gameplay is paused. Choose Load, Reset, or Exit.'})
+        emit('error', {'message': web_pause_notice()})
         return
 
     if action_type in {'saveGame', 'nuclearReset'}:
@@ -4309,7 +4313,7 @@ def handle_action(data, _operation_id=None):
                         turn_scope.quiescent.wait()
                     return handle_action(data, _operation_id)
                 emit('system_message', {
-                    'content': 'Reset accepted. The current turn is stopping safely before reset.',
+                    'content': f'{player_labels.restart_button_label()} accepted. The current turn is stopping safely before reset.',
                     'operation_id': operation_id,
                 })
                 for turn_scope in turn_scopes:
@@ -4318,7 +4322,7 @@ def handle_action(data, _operation_id=None):
             announcement_scope = dm_main.supersede_announcement('reset', _operation_id)
             if announcement_scope is not None:
                 emit('system_message', {
-                    'content': 'Reset accepted. The announcement of the new place is stopping safely first.',
+                    'content': f'{player_labels.restart_button_label()} accepted. The announcement of the new place is stopping safely first.',
                     'operation_id': _operation_id,
                 })
                 announcement_scope.quiescent.wait(_ANNOUNCEMENT_STOP_SECONDS)
@@ -4378,7 +4382,7 @@ def handle_action(data, _operation_id=None):
                     welcome_scope.quiescent.wait()
                     return handle_action(data, _operation_id)
                 emit('system_message', {
-                    'content': 'Reset accepted. The welcome-back narration is stopping safely first.',
+                    'content': f'{player_labels.restart_button_label()} accepted. The welcome-back narration is stopping safely first.',
                     'operation_id': claim['operation_id'],
                 })
                 return
@@ -4648,7 +4652,7 @@ def handle_start_game():
     global game_thread, startup_handoff_active, startup_ready_emitted, startup_phase, _game_input_permission
     with _game_start_lock:
         if _web_gameplay_paused():
-            emit('error', {'message': 'Gameplay is paused. Choose Load, Reset, or Exit.'})
+            emit('error', {'message': web_pause_notice()})
             return
 
         if _game_thread_running():
@@ -4725,7 +4729,7 @@ def handle_start_game():
                 # The cache read and the lifecycle join both run outside this lock.
                 with _ui_operation_lock:
                     if _restore_pauses_gameplay(_ui_operations['restore']):
-                        emit('error', {'message': 'Gameplay is paused. Choose Load, Reset, or Exit.'})
+                        emit('error', {'message': web_pause_notice()})
                         return
 
                     previous_launch = (game_thread, startup_handoff_active, startup_ready_emitted, startup_phase)
@@ -5284,7 +5288,7 @@ def handle_initiative_data_request(data=None):
                 "required": True,
                 "message": str(
                     recovery_conflict.get("playerMessage")
-                    or "Combat recovery needs attention -- Load or Reset"
+                    or combat_recovery_notice()
                 ),
                 "actions": ["load", "reset"],
             }

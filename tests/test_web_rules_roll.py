@@ -232,3 +232,33 @@ def test_early_answer_does_not_leave_an_offer_in_the_output_queue(game, monkeypa
     sent = []
     web._emit_pending_game_output(lambda name, payload: sent.append(payload))
     assert sent == []
+
+
+def test_pause_and_button_share_the_edition_label(game, monkeypatch):
+    from utils import player_labels
+
+    web, _ = game
+    assert player_labels.web_pause_notice() == "Gameplay is paused. Choose Load, Reset, or Exit."
+    monkeypatch.setattr(player_labels, "restart_button_label", lambda local_suffix="": "Restart this adventure")
+    client = web.socketio.test_client(web.app)
+    try:
+        assert received(client, "connected")["restart_button_label"] == "Restart this adventure"
+        monkeypatch.setattr(web, "_web_gameplay_paused", lambda: True)
+        client.emit("user_input", {"input": "wait"})
+        assert received(client, "error")["message"] == "Gameplay is paused. Choose Load, Restart this adventure, or Exit."
+    finally:
+        client.disconnect()
+
+
+def test_late_restart_label_reaches_defeat_and_lifecycle_text(monkeypatch):
+    from core.combat import down_scene
+    from utils import player_labels
+    from utils.capture import live_provider_call
+
+    label = "Restart this adventure"
+    monkeypatch.setattr(player_labels, "restart_button_label", lambda local_suffix="": label)
+    assert label in down_scene.tpk_banner_controls()
+    assert label in down_scene.tpk_banner_terminal()
+    assert label in down_scene.tpk_pause_text()
+    assert live_provider_call.lifecycle_follower_text("reset", "quit").startswith(label)
+    assert label in live_provider_call.lifecycle_follower_text("restore", "restart", "reset")

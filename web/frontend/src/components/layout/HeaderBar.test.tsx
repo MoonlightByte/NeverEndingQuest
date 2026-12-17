@@ -28,6 +28,15 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('startup parity', () => {
+  it('uses the announced caption without changing the reset action', () => {
+    useSession.setState({ connected: true, mode: 'starting', startupStatus: 'failed', restartButtonLabel: 'Restart this adventure' })
+    uiModeMock.mode = 'starting'
+    render(<HeaderBar />)
+    fireEvent.click(screen.getByRole('button', { name: 'Restart this adventure' }))
+    expect(useDialogs.getState().open).toBe('reset')
+    useDialogs.setState({ open: null })
+  })
+
   it.each(['in_progress', 'failed'] as const)('keeps recovery lifecycle actions available during %s startup', (startupStatus) => {
     useSession.setState({ connected: true, mode: 'starting', startupStatus })
     uiModeMock.mode = 'starting'

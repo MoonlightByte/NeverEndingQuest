@@ -346,7 +346,8 @@ def seed_character(character_file, module_name):
         with contextlib.redirect_stdout(sys.stderr):
             reset_foreign_save(module_name)
     except StartupCancelled:
-        raise BootstrapError("Reset did not finish, so no game was started")
+        from utils.player_labels import restart_button_label
+        raise BootstrapError(f"{restart_button_label()} did not finish, so no game was started")
     # The loader's own form (#1288): the seed reads back equal after the save.
     from utils.encoding_utils import sanitize_dict
     character_data = sanitize_dict(character_data)

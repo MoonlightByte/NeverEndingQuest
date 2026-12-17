@@ -41,9 +41,10 @@ def _reset_wait_reporter():
             return
         last_second[0] = second
         from core.managers.status_manager import status_manager
+        from utils.player_labels import restart_button_label
 
         status_manager.update_status(
-            "Reset is waiting for a safe campaign boundary (%d seconds)" % second,
+            f"{restart_button_label()} is waiting for a safe campaign boundary ({second} seconds)",
             True,
         )
 

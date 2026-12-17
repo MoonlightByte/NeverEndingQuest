@@ -1190,7 +1190,6 @@ _lifecycle_owner = None
 # process; set once, never cleared (the process ends next).
 _restart_handoff = None
 _model_owner_id = None
-_LIFECYCLE_LABELS = {"restore": "Load", "reset": "Reset", "save": "Save"}
 
 
 def _hold_lifecycle_owner(kind, operation_id, claim, queued=False):
@@ -1342,13 +1341,17 @@ def leave_lifecycle_owner(owner, follower):
 
 
 def lifecycle_follower_text(kind, cause, owner_kind=None):
-    label = _LIFECYCLE_LABELS.get(str(kind), "This request")
+    # A provider child starts by path without the project on sys.path.
+    from utils.player_labels import restart_button_label
+
+    labels = {"restore": "Load", "reset": restart_button_label(), "save": "Save"}
+    label = labels.get(str(kind), "This request")
     if cause == "restart":
         return (
             "%s was not run: the earlier %s finished first and the game is "
             "restarting. Nothing was changed by this request; choose it again "
             "after the restart."
-            % (label, _LIFECYCLE_LABELS.get(str(owner_kind), "Load"))
+            % (label, labels.get(str(owner_kind), "Load"))
         )
     if cause == "quit":
         return (

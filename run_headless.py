@@ -41,6 +41,7 @@ from utils.data_root import apply_data_root_path
 apply_data_root_path()
 
 from core.headless.protocol import ProtocolWriter, parse_command_line
+from utils import player_labels
 
 EXIT_OK = 0
 EXIT_ENGINE_ERROR = 2
@@ -429,7 +430,8 @@ def cmd_saves(args):
             "next_action": (
                 "Start the game to resume the verified clean state."
                 if outcome.can_resume else
-                "Load an existing clean save or perform a confirmed Reset before starting gameplay."
+                "Load an existing clean save or perform a confirmed "
+                f"{player_labels.restart_button_label()} before starting gameplay."
             ),
         }))
         return EXIT_OK if ok else EXIT_ENGINE_ERROR

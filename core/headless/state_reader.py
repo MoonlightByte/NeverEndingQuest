@@ -14,6 +14,8 @@ are taken while the engine owns the files.
 import json
 import os
 
+from utils.player_labels import combat_recovery_notice
+
 
 def _load_json(path):
     try:
@@ -160,7 +162,7 @@ def _fill_snapshot(snapshot, tracker):
                     "required": True,
                     "message": str(
                         (pending and conflict.get("playerMessage"))
-                        or "Combat recovery needs attention -- Load or Reset"
+                        or combat_recovery_notice()
                     ),
                     "actions": ["load", "reset"],
                 }

@@ -39,8 +39,9 @@ def configuration_required_message(exc):
         reason = "The AI provider requires payment or credits (HTTP 402). Check the account balance and billing"
     else:
         return None
+    from utils.player_labels import restart_button_label
     return (reason + ". Open Settings and save the provider configuration to retry. "
-            "Your setup choices are retained. Load, Reset or Exit can stop setup.")
+            f"Your setup choices are retained. Load, {restart_button_label()} or Exit can stop setup.")
 
 
 def wait_for_configuration(provider, revision, scope, message, emit):

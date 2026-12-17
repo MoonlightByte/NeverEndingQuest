@@ -14,6 +14,7 @@ import time
 from types import MappingProxyType
 
 from core.ai.combat_diagnostics import record_combat_diagnostic
+from utils.player_labels import combat_recovery_notice
 from core.combat import (
     CombatIntentError,
     CombatPlayerInputRequired,
@@ -4208,7 +4209,7 @@ def execute_agentic_turn(
         raise CombatTurnPaused(
             str(
                 (recovery.get("recoveryConflict") or {}).get("playerMessage")
-                or "Combat recovery needs attention -- Load or Reset"
+                or combat_recovery_notice()
             )
         )
     if recovery["action"] == "deliver_committed_events":

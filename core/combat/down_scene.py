@@ -16,6 +16,7 @@ byte-identical on every surface.
 import re
 
 from core.managers.combat_state import is_down, normalize_status, sheet_is_down
+from utils import player_labels
 
 __all__ = [
     "GO_ON_TOKEN",
@@ -23,9 +24,9 @@ __all__ = [
     "MAIN_DOWN_SINK_LINE",
     "COMBAT_DOWN_BANNER",
     "MAIN_DOWN_BANNER",
-    "TPK_BANNER_CONTROLS",
-    "TPK_BANNER_TERMINAL",
-    "TPK_PAUSE_TEXT",
+    "tpk_banner_controls",
+    "tpk_banner_terminal",
+    "tpk_pause_text",
     "TABLE_TALK_PREFIX",
     "DOWN_RULES_MARKER",
     "PRESENT_DOWN_MARKER",
@@ -66,16 +67,6 @@ MAIN_DOWN_SINK_LINE = (
 # has none); the suffixes never change the prefix bytes.
 COMBAT_DOWN_BANNER = "{name} is down - table talk, or '{token}':"
 MAIN_DOWN_BANNER = "{name} is down - table talk:"
-TPK_BANNER_CONTROLS = "Your party has fallen - Load, Reset, or Quit:"
-TPK_BANNER_TERMINAL = (
-    "Your party has fallen - press Ctrl+C to close, then Load or Reset from "
-    "the launcher:"
-)
-TPK_PAUSE_TEXT = (
-    "Your whole party has fallen. No further turns were taken. This fight "
-    "cannot go on from here. Load a save to return to an earlier moment, or "
-    "Reset the campaign."
-)
 TABLE_TALK_PREFIX = (
     "Table talk from the player (the character is unconscious and cannot act; "
     "the tactical model may reflect it in companion intents as their own "
@@ -107,6 +98,25 @@ def is_go_on(text):
     return isinstance(text, str) and text.strip().lower() == GO_ON_TOKEN
 
 
+def tpk_banner_controls():
+    return f"Your party has fallen - Load, {player_labels.restart_button_label()}, or Quit:"
+
+
+def tpk_banner_terminal():
+    return (
+        "Your party has fallen - press Ctrl+C to close, then Load or "
+        f"{player_labels.restart_button_label()} from the launcher:"
+    )
+
+
+def tpk_pause_text():
+    return (
+        "Your whole party has fallen. No further turns were taken. This fight "
+        "cannot go on from here. Load a save to return to an earlier moment, or "
+        f"{player_labels.restart_button_label(' the campaign')}."
+    )
+
+
 class CombatContinuationControl(BaseException):
     """A terminal lifecycle command from the dedicated continuation read."""
 
@@ -119,7 +129,8 @@ def confirm_terminal_reset():
     from core.npc import memory_wait_budget
 
     with memory_wait_budget.player_prompt():
-        return input('Reset the campaign? Type RESET to confirm: ').strip() == 'RESET'
+        label = player_labels.restart_button_label(" the campaign")
+        return input(f"{label}? Type RESET to confirm: ").strip() == 'RESET'
 
 
 def read_combat_continuation(prompt, *, available=None):

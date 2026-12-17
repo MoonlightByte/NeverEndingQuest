@@ -55,7 +55,8 @@ def show_player_notice(text, *, message_id=None, color=None, padded=False, openi
 
 def show_reset_failed(exc):
     """The one Reset-failure notice (main menu, terminal restore, setup wizard)."""
-    return show_player_notice("Reset did not finish: " + str(exc))
+    from utils.player_labels import restart_button_label
+    return show_player_notice(f"{restart_button_label()} did not finish: " + str(exc))
 
 
 def show_player_wait(text):
