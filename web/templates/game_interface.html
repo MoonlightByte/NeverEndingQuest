@@ -25,6 +25,9 @@
         }
         
         .header {
+            flex: none;
+            flex-wrap: wrap;
+            row-gap: 8px;
             background-color: #2c2c2c;
             padding: 10px 20px;
             border-bottom: 2px solid #444;
@@ -86,7 +89,8 @@
             font-size: 14px;
             font-family: 'Courier New', Courier, monospace;
             text-align: center;
-            flex: 1;
+            flex: 1 0 9rem;
+            min-width: 0;
             margin: 0 20px;
         }
         
@@ -101,7 +105,18 @@
             margin-top: 2px;
         }
         
+        .location-info:has(.spend-line:not(:empty)) { flex: 1 1 22rem; }
+        .location-info .spend-line { display: block; overflow-wrap: anywhere; }
+        .location-info > :is(.location-name, .location-details) {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
         .status {
+            max-width: 100%;
+            flex-wrap: wrap;
+            margin-left: auto;
             display: flex;
             align-items: center;
             gap: 10px;
@@ -121,7 +136,7 @@
         .main-container {
             display: flex;
             flex: 1;
-            height: calc(100vh - 60px);
+            min-height: 0;
         }
         
         .panel {
@@ -1220,6 +1235,23 @@
             color: white;
         }
         
+        #hero-dialog {
+            margin: auto;
+            width: min(32rem, 90vw);
+            max-height: 85vh;
+            overflow: auto;
+            padding: 24px;
+            border: 1px solid #666;
+            border-radius: 8px;
+            background: #222;
+            color: white;
+            overflow-wrap: anywhere;
+        }
+        #hero-dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
+        #hero-dialog[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+        #hero-dialog .dialog-button.primary { color: #111; }
+        #hero-dialog textarea { width: 100%; padding: 8px; }
+
         .dialog-buttons {
             display: flex;
             justify-content: space-between;
@@ -1780,13 +1812,14 @@
             display: flex;
             background-color: #333;
             border-bottom: 1px solid #444;
-            height: 40px; /* Fixed height to prevent shift */
+            min-height: 40px;
+            flex-wrap: wrap;
             flex-shrink: 0; /* Don't allow shrinking */
         }
         
         .tab-button {
-            flex: 1;
-            padding: 10px;
+            flex: 1 1 auto;
+            padding: 10px 5px;
             background-color: #333;
             color: #888;
             border: none;
@@ -2427,7 +2460,9 @@
             overflow: hidden;
             padding: 0; /* Ensure no padding */
             margin: 0; /* Ensure no margin */
-            display: block; /* Block display to prevent inline spacing */
+            display: grid;
+            place-items: center;
+            font-size: 28px;
         }
 
         .character-portrait img {
@@ -2476,7 +2511,9 @@
             padding: 10px;
             display: flex;
             flex-direction: column;
-            height: 150px; /* Match portrait height */
+            min-height: 150px;
+            min-width: 0;
+            overflow-wrap: anywhere;
         }
         
         .character-sheet {
@@ -4400,15 +4437,15 @@
         </div>
     </div>
 
-    <dialog id="hero-dialog" aria-label="Heroes" style="max-width:min(32rem,90vw);background:#222;color:white"></dialog>
+    <dialog id="hero-dialog" aria-label="Heroes"></dialog>
     <div class="header">
         <h1>Never<span>Ending</span>Quest <small style="font-size: 0.4em; opacity: 0.7;" id="version-display">v{{ version }}</small><button id="update-button" style="display: none; margin-left: 10px; padding: 4px 12px; font-size: 11px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-family: Arial, sans-serif;" onclick="showUpdateDialog()">[UPDATE] Update Available</button></h1>
         <div class="location-info" id="location-info">
             <div class="location-name" id="location-name">Loading location...</div>
             <div class="location-details" id="location-details"></div>
+            <span id="spend-line" class="spend-line" tabindex="0" style="display:none; font-size:0.75em; opacity:0.8; color:#e0e0e0;"></span>
         </div>
         <div class="status">
-            <span id="spend-line" class="spend-line" tabindex="0" style="display:none; font-size:0.75em; opacity:0.8; margin-right:8px; white-space:nowrap;"></span>
             <span id="status-text">Disconnected</span>
             <div class="status-indicator" id="status-indicator"></div>
             <button hidden class="load-button" id="new-hero-button" onclick="games.show('confirm')">New hero</button>
@@ -4834,7 +4871,7 @@
                 const el = document.createElement(tag);
                 el.textContent = text;
                 if (click) {
-                    el.className = 'dialog-button';
+                    el.className = click === cancel ? 'dialog-button secondary' : 'dialog-button primary';
                     el.onclick = click;
                 }
                 heroDialog.append(el);
@@ -6843,7 +6880,10 @@
                         
                         <!-- COLUMN 1: PORTRAIT -->
                         <div class="character-portrait">
-                            <img id="char-portrait-img" src="/static/portraits/${escapeLegacyHtml(normalizedName)}.png" onerror="this.onerror=null;this.src='/static/icons/default_portrait.png';">
+                            <span aria-hidden="true">${escapeLegacyHtml(data.name.slice(0, 1))}</span>
+                            <img id="char-portrait-img" src="/static/portraits/${escapeLegacyHtml(normalizedName)}.png" style="opacity:0"
+                                onload="this.style.opacity=1"
+                                onerror="this.style.opacity=0;if(this.getAttribute('src')!='/static/icons/default_portrait.png')this.src='/static/icons/default_portrait.png';">
                             <div class="upload-overlay" onclick="uploadPortrait(${legacyJsonAttribute(normalizedName)})">
                                 <span>Upload Portrait</span>
                             </div>

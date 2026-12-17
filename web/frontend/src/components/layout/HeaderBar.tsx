@@ -177,11 +177,11 @@ export function HeaderBar() {
         ) : (
           <div className="neq-location-name truncate font-log text-sm font-bold">Loading location...</div>
         )}
+        {/* #2042 (D-SPEND-LINE-2): no session cost line on a hosted page build. */}
+        {isLocalEdition && <SpendLine />}
       </div>
 
       <div className="neq-header-actions flex items-center gap-2">
-        {/* #2042 (D-SPEND-LINE-2): no session cost line on a hosted page build. */}
-        {isLocalEdition && <SpendLine />}
         <ConnectionDot />
         {heroDialog}
         {createHero && <button type="button" className={buttonClass} onClick={createHero}>{heroes.words.create}</button>}
