@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.31] - 2026-12-17
+
 - The phone story log no longer announces a return to play after the whole party falls (#1403).
+- In a fight, an attack or damage roll you owe now shows a roll card with a Roll for me button, for weapons and spells (#2530, #2531).
+
 ## [1.2.30] - 2026-12-17
 
 - Travel narration and the game clock now use the same time for each leg of a journey (#2518).
