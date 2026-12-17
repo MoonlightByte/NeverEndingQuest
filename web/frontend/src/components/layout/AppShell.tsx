@@ -85,6 +85,9 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
   const mobile = phone?.active
   const inCombat = useWorld(state => state.initiative.active)
   const location = useWorld(state => state.location)
+  const starting = useSession(s => s.mode === 'starting' && s.startupStatus !== 'failed')
+  const locationError = useWorld(s => s.locationError)
+  const preparing = starting && !locationError && !location?.currentLocationId
   const dice = useDiceRolls()
   const { setD20Rolls, setDamageRolls } = dice
   const insertRoll = useRulesRoll(s => s.insertTray)
@@ -116,7 +119,7 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
       <FirstRunBanner />
       <ConnectionNotice />
       {ember && <div className="tavern-story-heading" style={storyBackdrop(location)}>
-        <div><span className="tavern-eyebrow">Your adventure</span><h2>{location?.currentLocation || 'The next chapter awaits'}</h2></div>
+        <div><span className="tavern-eyebrow">Your adventure</span><h2>{preparing ? 'Getting your adventure ready…' : location?.currentLocation || 'The next chapter awaits'}</h2></div>
         <button type="button" aria-pressed={focused} onClick={onToggleFocus}>{focused ? 'Show character & party' : 'Focus story'}<span aria-hidden="true">{focused ? ' ↙' : ' ↗'}</span></button>
       </div>}
       <div className="mq-log-host min-h-0 flex-1">

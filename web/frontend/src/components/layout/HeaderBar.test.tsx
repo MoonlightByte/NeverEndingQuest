@@ -84,6 +84,15 @@ describe('startup parity', () => {
     expect((screen.getByRole('button', { name: 'Starting...' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('hides blank location fields only during a live start', () => {
+    useSession.setState({ connected: true, mode: 'starting', startupStatus: 'in_progress' })
+    useWorld.setState({ location: { currentLocation: 'Unknown', currentArea: 'Unknown', currentLocationId: '', currentAreaId: '', time: '', day: '', month: '', year: '' } })
+    render(<HeaderBar />)
+    expect(screen.queryByText('Unknown (Unknown)')).toBeNull()
+    expect(screen.queryByText('Time Unknown')).toBeNull()
+    expect(screen.getByText('Getting your adventure ready…')).toBeTruthy()
+  })
+
   it('shows the legacy terminal location fallback after hydration fails', () => {
     useWorld.setState({ location: null, locationError: 'unavailable' })
     render(<HeaderBar />)

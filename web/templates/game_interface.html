@@ -5962,7 +5962,6 @@
 
         function showFirstRunWelcome() {
             if (!gameStarted && !startupAttaching) {
-                addMessage('game-output', { type: 'system', content: 'Welcome to NeverEndingQuest. Press the button at the top right to begin. New here? Open Settings (gear icon) to pick your AI provider -- Legacy (GPT-4.1) is the recommended default.' });
                 if (resumeGame) {
                     document.getElementById('start-button').textContent = 'Continue';
                 } else if (!localStorage.getItem('neq_hasPlayed')) {
@@ -6140,6 +6139,7 @@
                 startupAttaching = false;
                 addMessage('game-output', { type: 'error', content: RETRY_SETUP });
             }
+            displayLocationData(lastLocation);
             if (inputPermissionRequired) renderLegacyInput(false);
         });
 
@@ -6502,6 +6502,7 @@
             if (restoreRecoveryRequired || restorePending) return;
             gameStarted = false;
             startupAttaching = false;
+            displayLocationData(lastLocation);
             delete document.getElementById('start-button').dataset.resumeHint;
             document.getElementById('start-button').textContent = 'Start Game';
             document.getElementById('start-button').disabled = false;
@@ -6538,6 +6539,7 @@
             if (!legacyRestoreHeld()) {
                 gameStarted = inputAttached && data.startup?.status === 'ready';
                 startupAttaching = inputAttached && data.startup?.status === 'in_progress';
+                displayLocationData(lastLocation);
                 if (initialInputSnapshot) {
                     const start = document.getElementById('start-button');
                     start.textContent = inputAttached ? (gameStarted ? 'Game Running' : 'Starting...') : 'Start Game';
@@ -7286,11 +7288,23 @@
             }
         }
         
+        let lastLocation;
         function displayLocationData(data) {
+            lastLocation = data;
             const locationName = document.getElementById('location-name');
             const locationDetails = document.getElementById('location-details');
+            if (data === undefined) {
+                locationName.textContent = startupAttaching ? 'Getting your adventure ready…' : 'Loading location...';
+                locationDetails.textContent = '';
+                return;
+            }
             if (!data) {
                 locationName.textContent = 'Location Unknown';
+                locationDetails.textContent = '';
+                return;
+            }
+            if (startupAttaching && !data.currentLocationId) {
+                locationName.textContent = 'Getting your adventure ready…';
                 locationDetails.textContent = '';
                 return;
             }

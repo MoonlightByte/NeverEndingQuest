@@ -1048,7 +1048,7 @@ def _queue_safe_player_output(message, *, commit_guard=None):
                     payload["message_id"] = _opening_action_notice["message_id"]
                 game_output_queue.put_nowait(payload)
                 return True
-        if payload.get("type") == "input_suggestion":
+        if payload.get("type") == "input_suggestion" or payload.get("session_only") is True:
             # #882: offered live once; never cached, so a reload never replays it.
             status = "paused" if _web_gameplay_paused() else "live"
         else:

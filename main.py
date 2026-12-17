@@ -7154,6 +7154,30 @@ def _module_join_refusal_line(refusal):
     )
 
 
+def _show_module_refusals(refusals):
+    """Remember delivered check notices per installed adventure in this game root."""
+    from utils.player_notice import MODULE_CHECK_NOTICES, remember_module_notices
+
+    changed = False
+    delivered = None
+    for refusal in refusals:
+        module = refusal.get("module")
+        if refusal.get("cause") != "check_unavailable" or not isinstance(module, str) or not module:
+            show_player_notice(_module_not_joined_line(refusal))
+            continue
+        if delivered is None:
+            record = (safe_read_json(MODULE_CHECK_NOTICES, quiet=True)
+                      if os.path.isfile(MODULE_CHECK_NOTICES) else None)
+            delivered = record if isinstance(record, dict) else {}
+        if delivered.get(module) is True:
+            continue
+        if show_player_notice(_module_not_joined_line(refusal), session_only=True):
+            delivered[module] = True
+            changed = True
+    if changed:
+        remember_module_notices(delivered)
+
+
 def _module_not_joined_line(refusal):
     """Plain player line for an installed module publication refused.
 
@@ -7168,7 +7192,10 @@ def _module_not_joined_line(refusal):
             % _module_label(refusal.get("module"))
         )
     if cause == "check_unavailable":
-        return _module_unchecked_line(refusal, False)
+        return (
+            "We couldn\u2019t check %s. You can keep playing. We\u2019ll try again next time you start."
+            % _module_label(refusal.get("module"))
+        )
     if cause == "unproven":
         # Publication was indeterminate (issue #608): the files could not be
         # verified, and neither "nothing was changed" nor a retry is proven,
@@ -12380,8 +12407,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 _queue_library_notice(_module_joined_line(imported))
             for refusal in refresh_result.get("import_required", []):
                 show_player_notice(_module_join_refusal_line(refusal))
-            for refusal in refresh_result.get("not_joined", []):
-                show_player_notice(_module_not_joined_line(refusal))
+            _show_module_refusals(refresh_result.get("not_joined", []))
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception as refresh_exc:

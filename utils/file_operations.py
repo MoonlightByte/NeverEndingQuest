@@ -105,6 +105,15 @@ def _restore_owner_write_bit(path: str) -> None:
 
 
 
+def atomic_lock_paths(filepath):
+    """Return the canonical file and its shared transaction lock target."""
+    canonical = os.path.normcase(os.path.abspath(os.path.normpath(os.fspath(filepath))))
+    runtime_lock_target = os.path.join(
+        RUNTIME_LOCKS_DIR, "atomic", hashlib.sha256(os.fsencode(canonical)).hexdigest()
+    )
+    return canonical, runtime_lock_target
+
+
 class AtomicFileWriter:
     """Handles atomic file writing with automatic backups and locking"""
     
@@ -122,10 +131,7 @@ class AtomicFileWriter:
         recorded read-only stop end it; ``wait_reporter`` replaces the status
         line for a caller outside a live turn.
         """
-        canonical = os.path.normcase(os.path.abspath(os.path.normpath(os.fspath(filepath))))
-        runtime_lock_target = os.path.join(
-            RUNTIME_LOCKS_DIR, "atomic", hashlib.sha256(os.fsencode(canonical)).hexdigest()
-        )
+        canonical, runtime_lock_target = atomic_lock_paths(filepath)
         key = (os.getpid(), threading.get_ident(), canonical)
         contention = LockContention(
             filepath, check_save_stop=check_save_stop, wait_reporter=wait_reporter

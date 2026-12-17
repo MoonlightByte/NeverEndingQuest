@@ -11,12 +11,46 @@ it, React and the legacy page show it as a notice card, headless emits a
 as these notices always did. No text is parsed; the prefix is console rendering.
 """
 
+import json
+import os
+import tempfile
 from uuid import uuid4
 
 from utils.enhanced_logger import warning
 
 
-def show_player_notice(text, *, message_id=None, color=None, padded=False, opening_action=False):
+MODULE_CHECK_NOTICES = ".module-check-notices.json"
+
+
+def remember_module_notices(delivered):
+    """Optional display receipt. Never wait for a lock or retry a refusal."""
+    from utils.file_operations import atomic_lock_paths
+    from utils.path_transaction_lock import path_transaction_lock
+
+    temporary = None
+    try:
+        path = os.path.abspath(MODULE_CHECK_NOTICES)
+        _, target = atomic_lock_paths(path)
+        with path_transaction_lock(target, suffix=".lock", timeout_seconds=0) as owned:
+            if owned is None:
+                return
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(path),
+                                             prefix=MODULE_CHECK_NOTICES, delete=False) as output:
+                temporary = output.name
+                json.dump(delivered, output)
+            os.replace(temporary, path)
+            temporary = None
+    except (OSError, ValueError, RecursionError):
+        pass  # A future start may show the notice again.
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def show_player_notice(text, *, message_id=None, color=None, padded=False, opening_action=False, session_only=False):
     """Show ``text`` to the player. False when nothing was shown: no text, or a
     frontend owns delivery but did not show it (paused or rejected). Either is
     logged, never printed.
@@ -35,6 +69,7 @@ def show_player_notice(text, *, message_id=None, color=None, padded=False, openi
     if emit_player_output({
         "type": "system",
         "channel": "system",
+        **({"session_only": True} if session_only else {}),
         "content": text,
         "message_id": message_id or "msg-%s" % uuid4().hex,
         **({"opening_action": True} if opening_action else {}),

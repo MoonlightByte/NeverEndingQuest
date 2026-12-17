@@ -124,6 +124,7 @@ export function HeaderBar() {
   const missingTranscript = useSession(s => s.missingTranscript)
   const canStart = connected && !isStarting && !gameReady && !recoveryRequired && !restorePending && !startLockedByAllowance
   const startLabel = resume ? 'Continue' : connected && !localStorage.getItem('neq_hasPlayed') ? 'New Game' : 'Start Game'
+  const preparing = isStarting && startupStatus !== 'failed' && !locationError && !location?.currentLocationId
   const locationName = location
     ? `${location.currentLocation} (${location.currentArea})`
     : ''
@@ -175,7 +176,7 @@ export function HeaderBar() {
       </div>
 
       <div className="neq-header-location min-w-0 flex-1 text-center">
-        {location ? (
+        {preparing ? (ember ? null : <div className="neq-location-name">Getting your adventure ready…</div>) : location ? (
           <><div className="neq-location-name truncate font-log text-sm font-bold text-accent">{locationName}</div><div className="neq-location-details truncate font-log text-xs text-secondary" title={location.currentLocationId ? `${location.currentAreaId}:${location.currentLocationId}` : undefined}>{locationDetails}</div></>
         ) : locationError ? (
           <div className="neq-location-name truncate font-log text-sm font-bold">Location Unknown</div>
