@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- If the game cannot finish checking a reply, it now tells you whether to try again or keep playing (#735).
 - The reminder about your first action in a fight now disappears when you answer it (#882).
 - Clearing the input box now dismisses the notice about a returned line (#1732).
 ## [1.2.31] - 2026-12-17

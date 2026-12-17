@@ -8,10 +8,12 @@ when that legacy flag is set. T067's model is its registry binding either way, s
 prediction changed no request (#1313). T065 review attempts are capped: provider errors
 and unparseable verdicts count, and after _T065_ATTEMPT_LIMIT = 3 the review returns
 t065_exhausted (#1315). The OpenAI request carries the strict t065_verdict json_schema
-response_format, and Gemini the converted response_schema. On exhaustion the player gets
-one in-character line from the authored list data/dm_fail_forward_lines.json, never an
-error (#1317). This narrows item 18's "keep reissuing until useful output" for T065
-only; other required live tasks are unchanged.
+response_format, and Gemini the converted response_schema. When T065 gives
+no usable verdict, a system notice says the response was not applied. Only
+a replayable player action gets a retry invitation. The game keeps settled
+rolls and changes it already applied. Actual draft rejections retain the
+D-COST-4 narration policy (#1317). This narrows item 18's "keep reissuing
+until useful output" for T065 only. Other required live tasks are unchanged.
 
 ## Issue 400 compression delta (2026-09-14; live evidence in the PR)
 
