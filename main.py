@@ -431,6 +431,7 @@ class _WelcomeLifecycle:
         self.slot = None
         self.error = None
         self.review_failure_status = None
+        self.review_failure_reason = None
         self.refusal_category = None
         self.refusal_provider = None
         self.refusal_class = None  # #1981: the connection class, if any
@@ -504,6 +505,7 @@ def _welcome_worker_main(lifecycle):
             else:
                 lifecycle.error = reviewed["player_message"]
                 lifecycle.review_failure_status = reviewed["status"]
+                lifecycle.review_failure_reason = reviewed.get("reason")
                 if reviewed["status"] == "provider_error":
                     lifecycle.refusal_category = reviewed.get("category")
                     lifecycle.refusal_provider = reviewed.get("provider")
@@ -787,7 +789,9 @@ def _apply_welcome(lifecycle):
             failed_receipt.get("status") == "updated"
             and not lifecycle.scope.is_superseded()
         ):
-            if lifecycle.review_failure_status in {"travel_content_unavailable", "review_exhausted"}:
+            if lifecycle.review_failure_reason == _NO_VERDICT:
+                show_player_notice(lifecycle.error)
+            elif lifecycle.review_failure_status in {"travel_content_unavailable", "review_exhausted"}:
                 display_dm_narration(lifecycle.error)
             elif lifecycle.review_failure_status == "provider_error":
                 refusal_text = provider_refusal_line({
@@ -2123,6 +2127,7 @@ def _run_startup_kickoff_once(
 
     from utils.narration_prompt import is_opening_scene
 
+    failure_reason = "error"
     resume_request = claim_status == "claimed" and not is_opening_scene(conversation_history)
     try:
         if precomputed_response is not None:
@@ -2152,7 +2157,9 @@ def _run_startup_kickoff_once(
         if reviewed["status"] != "accepted":
             # A rejected draft and its notice both belong to this lease.
             # Existing exception cleanup owns its failure receipt/recovery.
-            if reviewed["status"] in {"travel_content_unavailable", "review_exhausted"}:
+            if reviewed.get("reason") == _NO_VERDICT:
+                failure_reason = _NO_VERDICT
+            elif reviewed["status"] in {"travel_content_unavailable", "review_exhausted"}:
                 display_dm_narration(reviewed["player_message"])
             elif reviewed.get("connection_class"):
                 # #1981: told once, by the kickoff's caller (#442).
@@ -2222,6 +2229,9 @@ def _run_startup_kickoff_once(
                 return "stale_discarded"
             # #1228: the welcome beat was applied before this follow-up failed.
             _kickoff_beat_kept = True
+            if process_result.get("reason") == _NO_VERDICT:
+                failure_reason = _NO_VERDICT
+                raise RuntimeError(process_result["player_message"])
             refusal_line = _welcome_followup_refusal_line(process_result)
             if refusal_line:
                 # #1228: told once, by the kickoff's caller after its forced retry (#442).
@@ -2288,7 +2298,7 @@ def _run_startup_kickoff_once(
             lease_owner=lease_owner,
             attempt_count=fail_result.get("state", {}).get("attempt_count"),
         )
-        return "error"
+        return failure_reason
 
 
 def run_startup_kickoff_with_recovery(
@@ -2335,6 +2345,8 @@ def run_startup_kickoff_with_recovery(
 
     consumed = try_consume_forced_recovery(current.get("startup_attempt_id", ""))
     if consumed.get("status") != "consumed":
+        if result == _NO_VERDICT:
+            return {"status": "failed", "reason": result, "player_message": _NO_VERDICT_KEPT}
         return {"status": "failed", "reason": result}
 
     emit_startup_marker(
@@ -2359,7 +2371,8 @@ def run_startup_kickoff_with_recovery(
     if retry_result == "done":
         return {"status": "done", "reason": retry_result}
     # #442: a refused opening call is told once, after its one retry.
-    return {"status": "failed", "reason": retry_result, "player_message": _kickoff_refusal_line}
+    line = _NO_VERDICT_KEPT if retry_result == _NO_VERDICT else _kickoff_refusal_line
+    return {"status": "failed", "reason": retry_result, "player_message": line}
 
 
 def _run_terminal_kickoff(conversation_history, party_tracker_data, location_data, *, main_rulebook=None):
@@ -2398,8 +2411,8 @@ def _run_terminal_kickoff(conversation_history, party_tracker_data, location_dat
 
 
 def _kickoff_failure_line(kickoff_result):
-    """#1233: the one line a failed synchronous kickoff ends on: its account
-    line, else the D-COST-4 line. "pending" and "done" show nothing."""
+    """#1233: the one line a failed synchronous kickoff ends on: its system
+    notice, else the D-COST-4 line. "pending" and "done" show nothing."""
     if not isinstance(kickoff_result, dict) or kickoff_result.get("status") != "failed":
         return None
     return kickoff_result.get("player_message") or _dm_fail_forward_line()
@@ -2441,7 +2454,7 @@ def recover_startup_handoff():
         return {"status": "recovered"}
     if result.get("status") == "pending":
         return {"status": "in_progress"}
-    # #1233: the account line, when the opening was refused, reaches the web.
+    # #1233: the account or review notice reaches the web.
     return {"status": "failed", "error": result.get("reason", "unknown"),
             "player_message": result.get("player_message")}
 
@@ -6297,7 +6310,7 @@ def validate_ai_response(
             # #1227: a refusal no attempt can heal (out of funds, a rejected
             # key, no model access, a 400) goes to the review's provider
             # policy, which names it at once. Everything else keeps the
-            # D-COST-4 attempt cap and its fail-forward line.
+            # D-COST-4 attempt cap.
             if (isinstance(provider_error, LiveProviderCompletedError)
                     and not classify_provider_error(provider_error)["retryable"]):
                 raise
@@ -13354,6 +13367,7 @@ def _main_game_loop(startup_authority, turn_authority):
         valid_response_received = False
         invocation_superseded = not initial_history_persisted and not turn_fence_busy
         review_failure_message = None
+        no_verdict = False
         review_failure_status = "fence_busy" if turn_fence_busy else None
         ai_response_content = None
         approved_transition_plan = None
@@ -13406,6 +13420,7 @@ def _main_game_loop(startup_authority, turn_authority):
             if review_result["status"] != "accepted":
                 review_failure_message = review_result["player_message"]
                 review_failure_status = review_result["status"]
+                no_verdict = review_result.get("reason") == _NO_VERDICT
                 if kept_result and review_failure_status == "provider_error":
                     review_failure_message = (
                         account_refusal_message(review_result.get("category"), review_result.get("provider"), "followup")
@@ -13702,7 +13717,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     warning("FAILURE: The transition lock stayed busy past the bound; the "
                             "turn ended before its reply was applied. No game state was changed.",
                             category="ai_validation")
-                elif kept_result:
+                elif kept_result or no_verdict:
                     warning("The draft was not applied.", category="ai_validation")
                 elif review_failure_status == "review_exhausted":
                     warning("Review rejection limit reached; no game state was changed.",
@@ -13720,13 +13735,12 @@ def _main_game_loop(startup_authority, turn_authority):
                     "call could not be completed. Try that action again; "
                     "if it keeps happening, Load your last save."
                 )
-                if review_failure_status in ("provider_error", "fence_busy"):
-                    # #1981: a provider give-up is a system notice, never
-                    # the Dungeon Master; the D-COST-4 line stays narration.
-                    # S8 R7: so is a turn the transition lock ended.
-                    show_player_notice(review_failure_line)
-                else:
-                    display_dm_narration(review_failure_line)
+                # The same decision governs both the invitation and the draft.
+                replayable = not kept_result
+                _show_turn_review_failure(
+                    review_failure_status, review_failure_line,
+                    no_verdict=no_verdict, replayable=replayable,
+                )
                 # #1960 (OWNER D-1960-1): nothing changed, so the player's own
                 # words come back exactly as typed. Not for a check continuation
                 # or a line that settled a waiting roll (it answered the roll),
@@ -14040,10 +14054,13 @@ _DM_REVIEW_LOCAL_FAULT_MESSAGE = (
 )
 # #735: a follow-up review's failure, shown after an earlier beat of the turn
 # may already have committed (so "Nothing in your game was changed" is false).
-_FOLLOWUP_NOT_APPLIED_MESSAGE = (
-    "That last response could not be completed, so it was not applied. "
-    "You can try that action again."
-)
+_KEEP_PLAYING = "What already happened in your game is kept. Just continue when you're ready."
+_NOT_APPLIED = "That last response could not be completed, so it was not applied. "
+_FOLLOWUP_NOT_APPLIED_MESSAGE = _NOT_APPLIED + "You can try that action again."
+# D-COST-4: only a missing T065 verdict changes speaker. Internal reviews
+# have no replayable player input and may follow a committed combat turn.
+_NO_VERDICT = "no_usable_verdict"
+_NO_VERDICT_KEPT = _NOT_APPLIED + _KEEP_PLAYING
 
 
 def _is_local_review_fault(exc, classification):
@@ -14146,13 +14163,23 @@ def _provider_refusal_followup(exc):
     }
 
 
+def _show_turn_review_failure(status, line, *, no_verdict, replayable):
+    """Only the turn owner knows whether the input can still be played."""
+    if no_verdict:
+        show_player_notice(_FOLLOWUP_NOT_APPLIED_MESSAGE if replayable else _NO_VERDICT_KEPT)
+    elif status in ("provider_error", "fence_busy"):
+        show_player_notice(line)
+    else:
+        display_dm_narration(line)
+
+
 def _show_followup_failure(line, result):
-    """#1981: a follow-up the provider refused is a system notice, never the
-    Dungeon Master, like every provider give-up; its text stays the follow-up's
-    own (the beat before it is kept). The review's local-fault line and the
-    content failures (review_exhausted, travel) keep their narration."""
-    if isinstance(result, dict) and result.get("status") == "provider_error" \
-            and result.get("category") != "local_fault":
+    """A missing verdict or provider refusal is a notice after a kept beat.
+    Local faults and actual content rejections keep their existing narration."""
+    if isinstance(result, dict) and (
+        result.get("reason") == _NO_VERDICT
+        or (result.get("status") == "provider_error" and result.get("category") != "local_fault")
+    ):
         show_player_notice(line)
     else:
         display_dm_narration(line)
@@ -14160,6 +14187,8 @@ def _show_followup_failure(line, result):
 
 def _followup_failure_message(result):
     """The line a failed follow-up result shows the player (#735)."""
+    if result.get("reason") == _NO_VERDICT:
+        return _NO_VERDICT_KEPT
     if result.get("status") == "review_exhausted":
         # D-COST-4: the authored in-character line, which claims nothing
         # about earlier beats, so it is true on a follow-up too. #2394 D: a
@@ -14738,7 +14767,7 @@ def _review_dm_candidate_body(
                         "refusal_line": refusal_line}
             return {
                 "status": "review_exhausted",
-                # D-COST-4: the same in-character fail-forward line as T065.
+                # D-COST-4: valid rejections keep the in-character line.
                 "player_message": _dm_fail_forward_line(last_category),
             }
         approved_transition_plan = None
@@ -15528,7 +15557,8 @@ def _review_dm_candidate_body(
             if validation_result is _T065_EXHAUSTED:
                 return {
                     "status": "review_exhausted",
-                    "player_message": _dm_fail_forward_line(),
+                    "reason": _NO_VERDICT,
+                    "player_message": _NO_VERDICT_KEPT,
                 }
             if isinstance(validation_result, tuple):
                 is_valid, validated_content = validation_result[:2]

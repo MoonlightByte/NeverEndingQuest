@@ -262,3 +262,46 @@ def test_late_restart_label_reaches_defeat_and_lifecycle_text(monkeypatch):
     assert label in down_scene.tpk_pause_text()
     assert live_provider_call.lifecycle_follower_text("reset", "quit").startswith(label)
     assert label in live_provider_call.lifecycle_follower_text("restore", "restart", "reset")
+
+
+@pytest.mark.parametrize("context", ["action", "settled_roll", "post_combat"])
+def test_missing_verdict_is_one_notice_and_only_replayable_input_gets_retry(game, monkeypatch, context):
+    from web import shared_state
+
+    web, _ = game
+    dm = web.dm_main
+    monkeypatch.setattr(shared_state, "_player_output_sink", web._queue_safe_player_output)
+    monkeypatch.setattr(web, "game_output_queue", Queue())
+    monkeypatch.setattr(dm, "_dm_fail_forward_line", Mock(side_effect=AssertionError("No narration")))
+    monkeypatch.setattr(dm, "validate_ai_response", Mock(return_value=dm._T065_EXHAUSTED))
+    monkeypatch.setattr(dm, "load_validation_prompt", lambda: "unused")
+    result = dm._review_fresh_membership_candidate(
+        '{"narration": "Draft", "actions": []}', {"module": "Test"}, [],
+        player_input="I wait.", require_full_review=True,
+    )
+    assert result["status"] == "review_exhausted"
+    assert result["reason"] == "no_usable_verdict"
+    if context == "post_combat":
+        dm._show_followup_failure(dm._followup_failure_message(result), result)
+    else:
+        dm._show_turn_review_failure(result["status"], result["player_message"],
+                                     no_verdict=True, replayable=context == "action")
+    sent = []
+    web._emit_pending_game_output(lambda name, payload: sent.append(payload))
+    expected = "That last response could not be completed, so it was not applied. "
+    expected += ("You can try that action again." if context == "action" else
+                 "What already happened in your game is kept. Just continue when you're ready.")
+    assert [(m["type"], m["content"]) for m in sent] == [("system", expected)]
+
+
+def test_negative_verdict_still_uses_narration(game, monkeypatch):
+    web, _ = game
+    dm = web.dm_main
+    narration = Mock()
+    monkeypatch.setattr(dm, "display_dm_narration", narration)
+    monkeypatch.setattr(dm, "show_player_notice", Mock(side_effect=AssertionError("Not a missing verdict")))
+    monkeypatch.setattr(dm, "_dm_fail_forward_line", lambda: "Existing narration")
+    result = {"status": "review_exhausted"}
+    dm._show_turn_review_failure(result["status"], "Existing narration", no_verdict=False, replayable=True)
+    dm._show_followup_failure(dm._followup_failure_message(result), result)
+    assert [call.args[0] for call in narration.call_args_list] == ["Existing narration"] * 2
