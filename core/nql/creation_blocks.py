@@ -314,6 +314,23 @@ def still_lost(lost: Dict[str, List[Any]], held: Dict[str, Any], standing: Dict[
     return {key: values for key, values in _lost(out, now).items()}
 
 
+def _remaining_equipped(facts: _Facts, blocks: Dict[str, Any]) -> List[str]:
+    """Keep hand order and only as many copies as the unchanged package grants."""
+    equipment = blocks["starting_equipment"]
+    slots = {p["slot"]: p.get("catalog_id") for p in equipment["slot_picks"]}
+    remaining = []
+    for _, item in _chosen_items(facts, blocks):
+        item_id = item.get("catalog_id") or slots.get(item.get("slot"))
+        if item_id:
+            remaining.extend([item_id] * (item.get("quantity") or 1))
+    kept = []
+    for item_id in equipment["equipped"]:
+        if item_id in remaining:
+            kept.append(item_id)
+            remaining.remove(item_id)
+    return kept
+
+
 def _switch(facts: _Facts, blocks: Dict[str, Any], key: str, value: Any, held: Dict[str, Any]) -> None:
     """Set an identity key. A change from one value to another drops the gear of the old one and the picks it
     issued; a change back to the held value brings back what the player had under it. Arrival (from null) drops
@@ -328,7 +345,8 @@ def _switch(facts: _Facts, blocks: Dict[str, Any], key: str, value: Any, held: D
         if kind:
             equipment[kind + "_package"] = None
             equipment["slot_picks"] = [p for p in equipment["slot_picks"] if p.get("slot") not in mine]
-            equipment["equipped"] = []
+            # On a correction back to the held identity, restore its full list below.
+            equipment["equipped"] = [] if value == held["intent"][key] else _remaining_equipped(facts, blocks)
     before = set(creation_scope.issued_points(intent, facts.d)) if old is not None else set()
     intent[key] = value
     if old is not None:
