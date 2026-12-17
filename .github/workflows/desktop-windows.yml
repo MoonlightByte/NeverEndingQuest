@@ -8,7 +8,7 @@ on:
         required: true
         type: choice
         default: v1.2.30
-        options: [v1.2.30, v1.2.29, v1.2.28, 2cd35cb1c324b520b124a5dcb21d96a65693cfe4, 7b4ff96157bd696b349d97cd0de264dd9b79a1bb, fbdc3ca224967b7bddc729826028e1d9e8c79351, add2c257cfb391e6c7710ec8e7fac0e64f1d6571, 059db00dcd103e52b673971b2202f6c0cf2c0538]
+        options: [v1.2.30, v1.2.29, v1.2.28, 2cd35cb1c324b520b124a5dcb21d96a65693cfe4, 7b4ff96157bd696b349d97cd0de264dd9b79a1bb, fbdc3ca224967b7bddc729826028e1d9e8c79351, add2c257cfb391e6c7710ec8e7fac0e64f1d6571, 059db00dcd103e52b673971b2202f6c0cf2c0538, adfc81d3bd42e33210e9b4a9a711e6844182ca86, 1f48207e9bc3d0bee3666c04f2ba805267108241]
 
 permissions:
   contents: read
@@ -37,6 +37,8 @@ jobs:
         run: |
           $pins = @{
             'v1.2.30' = 'a9c0991b0f9abcbdc6c2701589e8a50d151b343a'
+            'adfc81d3bd42e33210e9b4a9a711e6844182ca86' = 'adfc81d3bd42e33210e9b4a9a711e6844182ca86'
+            '1f48207e9bc3d0bee3666c04f2ba805267108241' = '1f48207e9bc3d0bee3666c04f2ba805267108241'
             '2cd35cb1c324b520b124a5dcb21d96a65693cfe4' = '2cd35cb1c324b520b124a5dcb21d96a65693cfe4'
             '7b4ff96157bd696b349d97cd0de264dd9b79a1bb' = '7b4ff96157bd696b349d97cd0de264dd9b79a1bb'
             'fbdc3ca224967b7bddc729826028e1d9e8c79351' = 'fbdc3ca224967b7bddc729826028e1d9e8c79351'
