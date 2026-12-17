@@ -52,6 +52,21 @@ describe('socket reconnect synchronization', () => {
     expect(useRulesRoll.getState().prompt).toBeNull()
   })
 
+  it('restores a combat prompt on reconnect and ignores an older prompt after a clear', () => {
+    socketMock.connected = true
+    socketMock.handlers.get('connect')?.()
+    const combat = { kind: 'combat', id: 'a', phase: 'attack', purposeLabel: 'to hit', label: 'Sword',
+      submitted: false, dice: [{ count: 1, sides: 20 }] }
+    socketMock.handlers.get('ui_state_snapshot')?.({ revision: 21, game_running: true,
+      is_processing: false, status_message: 'Ready', roll_prompt: null, combat_roll: combat, roll_revision: 8 })
+    expect(useRulesRoll.getState().combat).toEqual(combat)
+    socketMock.handlers.get('roll_prompt')?.({ prompt: null, roll_revision: 9 })
+    socketMock.handlers.get('roll_prompt')?.({ prompt: null, combat_roll: combat, roll_revision: 8 })
+    expect(useRulesRoll.getState().combat).toBeNull()
+    socketMock.connected = false
+    socketMock.handlers.get('disconnect')?.()
+  })
+
   it('allows Socket.IO to fall back to HTTP polling when WebSocket is unavailable', () => {
     expect(socketMock.io).toHaveBeenCalledWith({ auth: { hero_bindings: true } })
   })

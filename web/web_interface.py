@@ -1653,7 +1653,9 @@ class WebInput:
         close = self.park_input() if self.park_input is not None else None
         self.read_started = True
         try:
-            return self._read_queued_line(close)
+            from core.managers import roll_prompt
+            with roll_prompt.web_combat_card():
+                return self._read_queued_line(close)
         finally:
             if close is not None:
                 close()
@@ -1691,6 +1693,12 @@ class WebInput:
             try:
                 user_input = self.queue.get(timeout=0.5)
                 from web.hero_selection import Park
+                # A click racing an already queued command cannot answer the next read.
+                token = getattr(user_input, 'combat_roll_id', None)
+                if token is not None:
+                    from core.managers import roll_prompt
+                    if (roll_prompt.current() or {}).get('id') != token:
+                        continue
                 if isinstance(user_input, Park):
                     user_input.wait()
                     continue
@@ -3530,7 +3538,7 @@ def handle_ui_snapshot_request(data=None):
         'input_permission': permission,
         'startup': startup,
         'operations': operations,
-        'roll_prompt': prompt if running and _hero_gate.can_prompt() else None,
+        **_roll_fields(prompt if running and _hero_gate.can_prompt() else None, 'roll_prompt'),
         'roll_revision': roll_revision,
     }))
 
@@ -3651,9 +3659,16 @@ def handle_connect(auth=None):
 from core.managers import roll_prompt as rules_roll_prompt
 
 
+def _roll_fields(prompt, field='prompt'):
+    # Older pages assume every check takes individual d20s.
+    if prompt and prompt.get('kind') == 'combat':
+        return {field: None, 'combat_roll': prompt}
+    return {field: prompt}
+
+
 def _roll_update():
     prompt, revision = rules_roll_prompt.current_with_revision()
-    return {'prompt': prompt, 'roll_revision': revision, 'server_instance_id': _server_instance_id}
+    return {**_roll_fields(prompt), 'roll_revision': revision, 'server_instance_id': _server_instance_id}
 
 
 # Sample again under the roll lock. A delayed callback must not pair an
@@ -3661,7 +3676,7 @@ def _roll_update():
 def _broadcast_roll_prompt(_):
     update = _roll_update()
     # Keep receipts and clears visible. Only an open roll invites a write.
-    prompt = update['prompt']
+    prompt = update['prompt'] or update.get('combat_roll')
     audience = _hero_gate.grant_audience() if prompt and not prompt['submitted'] else {}
     socketio.emit('roll_prompt', update, **audience)
 
@@ -3754,7 +3769,10 @@ def handle_check_roll(data):
             # "Roll for me" posts nothing: the receipt shows the game's dice.
             if faces:
                 _post_player_line('I rolled ' + ' and '.join(f'{face} on a d20' for face in faces) + '.')
-            user_input_queue.put(play_allowance.AcceptedLine(line))
+            answer = play_allowance.AcceptedLine(line)
+            if rules_roll_prompt.current().get('kind') == 'combat':
+                answer.combat_roll_id = data['id']
+            user_input_queue.put(answer)
 
         rules_roll_prompt.submit(data.get('id'), faces, enqueue)
     except ValueError as exc:
@@ -3802,6 +3820,23 @@ def handle_user_input(data):
     from core.managers import tray_roll
     tray_roll.put(user_input, data.get('dice') if isinstance(data, dict) else None)
     pending_roll = rules_roll_prompt.current()
+    if pending_roll and pending_roll.get('kind') == 'combat':
+        if not user_input.strip():
+            return
+        if _play_allowance_refuses(user_input, submission):
+            return 'allowance_refused'
+
+        def manual(_):
+            _post_player_line(user_input)
+            _queue_player_line(user_input, submission)
+
+        try:
+            rules_roll_prompt.submit(pending_roll['id'], None, manual)
+        except ValueError:
+            return 'spent_roll'
+        except Exception:
+            return 'return_draft'
+        return 'queued'
     if pending_roll is not None:
         # #1118 item 4: while a check panel is published, a line of bare
         # numbers that fits it, or a blank line ("Roll for me"), answers the

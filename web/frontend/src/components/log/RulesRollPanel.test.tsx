@@ -75,3 +75,31 @@ it('docks desktop submission beside Clear, with no duplicate panel buttons', () 
   fireEvent.click(submit)
   expect(emitC).toHaveBeenCalledTimes(1)
 })
+
+it('offers a combat roll without treating damage as d20s or taking over the composer', () => {
+  useRulesRoll.getState().setPrompt(null, {
+    id: 'hit', kind: 'combat', phase: 'damage', purposeLabel: 'for damage', label: 'Sword', submitted: false,
+    dice: [{ count: 2, sides: 6 }, { count: 1, sides: 4, name: 'Fire' }],
+  })
+  render(<InputBar />)
+  expect(screen.getByText('2d6 + 1d4 Fire')).toBeTruthy()
+  expect(screen.queryByLabelText('Die 1')).toBeNull()
+  const input = screen.getByLabelText('Player input')
+  fireEvent.change(input, { target: { value: '7' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(emitC).toHaveBeenCalledWith('user_input', { input: '7' })
+  fireEvent.click(screen.getByText('Roll for me'))
+  expect(emitC).toHaveBeenCalledWith('submit_check_roll', { id: 'hit', faces: null })
+})
+
+it.each(['advantage', 'disadvantage'])('shows bound attack details with %s', (mode) => {
+  useRulesRoll.getState().setPrompt(null, {
+    id: 'bound', kind: 'combat', phase: 'attack', purposeLabel: 'to hit', submitted: false,
+    label: 'Longsword', target: 'Trader Sila', mode, dice: [{ count: 2, sides: 20 }],
+  })
+  render(<InputBar />)
+  expect(screen.getByText('Longsword')).toBeTruthy()
+  expect(screen.getByText('Trader Sila')).toBeTruthy()
+  expect(screen.getByText(`Two d20s · ${mode}`)).toBeTruthy()
+  expect(screen.queryByText('attack')).toBeNull()
+})

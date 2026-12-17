@@ -373,11 +373,11 @@ on('startup_recovery_response', (p) => useSession.getState().setRecovery(p))
 // Only compare generations taken under the same lock as the prompt.
 let rollRevision = -1
 let pendingRoll: { id: string; submission: string } | null = null
-function applyRoll(prompt: ServerEvents['roll_prompt']['prompt'], revision?: number): void {
+function applyRoll(prompt: ServerEvents['roll_prompt']['prompt'], revision?: number, combat?: ServerEvents['roll_prompt']['combat_roll']): void {
   if (revision === undefined ? rollRevision >= 0 : revision <= rollRevision) return
   if (revision !== undefined) rollRevision = revision
   pendingRoll = null
-  useRulesRoll.getState().setPrompt(prompt)
+  useRulesRoll.getState().setPrompt(prompt, combat)
 }
 on('roll_prompt', (p) => {
   if (p.server_instance_id && p.server_instance_id !== hydration.activeServerInstance()) return
@@ -390,7 +390,7 @@ on('roll_prompt', (p) => {
     if (current?.id === p.prompt.id && !current.submitted) useRulesRoll.getState().setPrompt({ ...p.prompt })
     return
   }
-  applyRoll(p.prompt, p.roll_revision)
+  applyRoll(p.prompt, p.roll_revision, p.combat_roll)
 })
 on('ui_state_snapshot', (p) => {
   const session = useSession.getState()
@@ -403,7 +403,7 @@ on('ui_state_snapshot', (p) => {
   if (!current && hydration.supportsRollGenerationsAndReceipts()) return
   if (!hydration.accept('request_ui_snapshot', p) || !current) return
   applyProcessingTransition(() => session.applySnapshot(p))
-  applyRoll(p.roll_prompt ?? null, p.roll_revision)
+  applyRoll(p.roll_prompt ?? null, p.roll_revision, p.combat_roll)
   if (p.operations) {
     if (p.operations.restore?.can_resume === false || p.operations.restore?.restart_required === false) cancelPendingRestart()
     const { compression, ...other } = p.operations
