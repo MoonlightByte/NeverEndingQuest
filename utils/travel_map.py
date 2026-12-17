@@ -98,6 +98,12 @@ def module_links(game, module: str) -> List[Tuple[str, str, int]]:
     return _module_links(game, module)[0]
 
 
+def edge_ticks(nodes, declared, source, target):
+    """Directed time used both in the engine map and its adjacent-edge preview."""
+    same = (nodes[source] or {}).get("area_id") == (nodes[target] or {}).get("area_id")
+    return declared.get((source, target), SAME_AREA if same else CROSS_AREA)
+
+
 def _module_links(game, module: str) -> Tuple[List[Tuple[str, str, int]], List[str]]:
     """(module_links, notes on the declared route times)."""
     from utils.path_encounter_analyzer import build_active_module_snapshot
@@ -118,8 +124,7 @@ def _module_links(game, module: str) -> Tuple[List[Tuple[str, str, int]], List[s
         for target in dict.fromkeys(targets):
             if source != target and source in nodes and target in nodes \
                     and source not in invalid and target not in invalid:
-                same = (nodes[source] or {}).get("area_id") == (nodes[target] or {}).get("area_id")
-                links.append((source, target, declared.get((source, target), SAME_AREA if same else CROSS_AREA)))
+                links.append((source, target, edge_ticks(nodes, declared, source, target)))
     linked = {(a, b) for a, b, _ in links}
     unmatched = ["%s -> %s: declared route time matches no link; not used" % pair
                  for pair in sorted(set(declared) - linked)]
