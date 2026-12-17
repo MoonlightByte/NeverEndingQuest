@@ -103,3 +103,93 @@ def test_actual_web_marker_keeps_startup_in_progress_without_game_started():
     assert namespace['startup_handoff_active']
     assert not namespace['startup_ready_emitted']
     assert events == [('startup_status', {'status': 'in_progress', 'phase': 'startup_configuration_required'})]
+
+
+@pytest.fixture
+def notice_start(tmp_path, monkeypatch):
+    import os
+    from utils.file_operations import safe_read_json
+
+    monkeypatch.chdir(tmp_path)
+    tree = ast.parse((ROOT / "main.py").read_bytes())
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                 and n.name in {"_show_module_refusals", "_module_not_joined_line", "_module_label"}]
+    notices = []
+
+    def start(rows, accepting=True):
+        def show(line, **kwargs):
+            if accepting:
+                notices.append((line, kwargs))
+            return accepting
+
+        ns = dict(show_player_notice=show, safe_read_json=safe_read_json, os=os)
+        exec(compile(ast.Module(functions, []), "main.py", "exec"), ns)
+        ns["_show_module_refusals"](rows)
+
+    return start, notices
+
+
+def test_unavailable_check_delivered_once_per_adventure_across_starts(notice_start):
+    start, notices = notice_start
+    row = dict(module="The_Thornwood_Watch", cause="check_unavailable")
+    start([row], accepting=False)
+    start([row, row, dict(row, module="Keep_of_Doom")])
+    assert len(notices) == 2 and all(options.get("session_only") for _, options in notices)
+    start([row])
+    assert len(notices) == 2
+    start([dict(row, cause="check_refused")])
+    assert len(notices) == 3 and not notices[-1][1]
+
+
+@pytest.mark.parametrize("winerror", [5, 32])
+def test_notice_replacement_refusal_does_not_retry(notice_start, monkeypatch, winerror):
+    import os
+    start, notices = notice_start
+    path = Path(".module-check-notices.json")
+    if winerror == 5:
+        path.mkdir()
+    attempts = []
+
+    def refuse(source, dest):
+        attempts.append(dest)
+        if len(attempts) > 1:
+            pytest.fail("optional notice retried replacement")
+        exc = PermissionError()
+        exc.winerror = winerror
+        raise exc
+
+    monkeypatch.setattr(os, "replace", refuse)
+    row = dict(module="Demo", cause="check_unavailable")
+    start([row, row])
+    assert len(notices) == len(attempts) == 1
+    assert not path.is_file()
+    assert not list(path.parent.glob(path.name + "?*"))
+
+
+def test_notice_skips_held_lock(notice_start):
+    from utils.file_operations import atomic_writer
+    start, notices = notice_start
+    path = Path(".module-check-notices.json")
+    ready, release = threading.Event(), threading.Event()
+
+    def hold():
+        atomic_writer.acquire_lock(path)
+        try:
+            ready.set()
+            release.wait(3)
+        finally:
+            atomic_writer.release_lock(path)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    row = dict(module="Demo", cause="check_unavailable")
+    try:
+        assert ready.wait(3)
+        start([row])
+        assert holder.is_alive() and not path.exists()
+    finally:
+        release.set()
+        holder.join()
+    start([row])
+    start([row])
+    assert len(notices) == 2

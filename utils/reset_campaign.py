@@ -459,6 +459,13 @@ def clear_all_files():
             report_wait(time.monotonic() - wait_started)
             time.sleep(0.1)
     
+    # A new campaign gets fresh notices. A busy display cache cannot veto Reset.
+    from utils.player_notice import MODULE_CHECK_NOTICES
+    try:
+        os.remove(MODULE_CHECK_NOTICES)
+    except OSError:
+        pass
+
     # Conversation files and caches
     conversation_files = [
         "modules/conversation_history/conversation_history.json", "modules/conversation_history/chat_history.json",

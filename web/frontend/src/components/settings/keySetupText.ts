@@ -7,7 +7,7 @@ import type { ProviderSettings } from '../../stores/dialogs'
  */
 
 export const KEY_HELP =
-  'Needed for the Legacy and OpenAI providers. Saved on this machine and sent only to OpenAI. Environment variables such as OPENAI_API_KEY are not used here -- paste the key in this box.'
+  'Paste your OpenAI key here for OpenAI or Legacy. It’s saved on this device for all heroes and sent only to OpenAI.'
 
 export const KEY_RESTART = 'Restart the game to start using the new key.'
 
@@ -52,7 +52,7 @@ export function keyCheckText(check: KeyCheck): string | null {
     case 'no_quota':
       return 'OpenAI accepted this key, but the account has no credit left. Add credit to your OpenAI account; the game will use this key once it can.'
     case 'unreachable':
-      return 'Could not reach OpenAI to check this key. It has been saved anyway; if it is wrong, the game will say so on your first turn.'
+      return 'Key saved. We couldn’t reach OpenAI to check it.'
     case 'no_new_key':
       // With no saved key the guided panel says what to do instead.
       return check.has_key ? 'No new key entered. Your saved key was kept.' : null

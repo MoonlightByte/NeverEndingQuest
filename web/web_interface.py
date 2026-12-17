@@ -1048,7 +1048,7 @@ def _queue_safe_player_output(message, *, commit_guard=None):
                     payload["message_id"] = _opening_action_notice["message_id"]
                 game_output_queue.put_nowait(payload)
                 return True
-        if payload.get("type") == "input_suggestion":
+        if payload.get("type") == "input_suggestion" or payload.get("session_only") is True:
             # #882: offered live once; never cached, so a reload never replays it.
             status = "paused" if _web_gameplay_paused() else "live"
         else:
@@ -5730,7 +5730,6 @@ def handle_set_provider(data):
         # handler runs on its own (the provider handler contract tests).
         server = current_app.extensions['socketio'] if has_request_context() else None
         session_id = (getattr(request, 'sid', None) if has_request_context() else None) or 'unknown-session'
-        boundary = 'the current turn' if turn_scopes else 'the welcome-back narration'
 
         def notify(event, payload, to_requester):
             if server is None:
@@ -5767,7 +5766,7 @@ def handle_set_provider(data):
             scope.quiescent.wait()
             return handle_set_provider(data)
         emit('system_message', {
-            'content': f'Provider change accepted and queued until {boundary} reaches a safe boundary.'
+            'content': 'Provider change pending.'
         })
 
     except ValueError as e:

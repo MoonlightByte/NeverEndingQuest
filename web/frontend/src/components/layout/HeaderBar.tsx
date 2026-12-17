@@ -124,6 +124,7 @@ export function HeaderBar() {
   const missingTranscript = useSession(s => s.missingTranscript)
   const canStart = connected && !isStarting && !gameReady && !recoveryRequired && !restorePending && !startLockedByAllowance
   const startLabel = resume ? 'Continue' : connected && !localStorage.getItem('neq_hasPlayed') ? 'New Game' : 'Start Game'
+  const preparing = isStarting && startupStatus !== 'failed' && !locationError && !location?.currentLocationId
   const locationName = location
     ? `${location.currentLocation} (${location.currentArea})`
     : ''
@@ -175,7 +176,7 @@ export function HeaderBar() {
       </div>
 
       <div className="neq-header-location min-w-0 flex-1 text-center">
-        {location ? (
+        {preparing ? (ember ? null : <div className="neq-location-name">Getting your adventure ready…</div>) : location ? (
           <><div className="neq-location-name truncate font-log text-sm font-bold text-accent">{locationName}</div><div className="neq-location-details truncate font-log text-xs text-secondary" title={location.currentLocationId ? `${location.currentAreaId}:${location.currentLocationId}` : undefined}>{locationDetails}</div></>
         ) : locationError ? (
           <div className="neq-location-name truncate font-log text-sm font-bold">Location Unknown</div>
@@ -210,8 +211,8 @@ export function HeaderBar() {
         </button>
         {isLocalEdition && companionVoicesEnabled !== null && (
           <div className="w-64 min-w-0 max-w-full font-chrome text-xs text-secondary max-[761px]:col-span-2">
-            <label className="flex items-center gap-2 whitespace-nowrap">
-              Companion voices
+            <label className="flex flex-wrap items-center gap-2">
+              Separate companion replies
               <select
                 aria-describedby="companion-voices-note"
                 className="rounded border border-card bg-panel px-1 py-1 text-primary"
@@ -224,7 +225,7 @@ export function HeaderBar() {
               </select>
             </label>
             <p id="companion-voices-note" className="mt-0.5 whitespace-normal leading-tight">
-              Off is recommended for local models. It sends fewer requests each turn.
+              Companions prepare their own replies. Turning this off uses fewer AI requests.
             </p>
           </div>
         )}

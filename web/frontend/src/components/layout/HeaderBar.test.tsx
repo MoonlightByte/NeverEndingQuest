@@ -62,6 +62,14 @@ describe('startup parity', () => {
     expect(screen.queryByText(/Choose Continue/)).toBeNull()
   })
 
+  it.skipIf((import.meta.env.VITE_EDITION ?? 'local') !== 'local')('explains the companion switch on desktop', () => {
+    useDialogs.setState(s => ({ settings: { ...s.settings, companionVoicesEnabled: true } }))
+    render(<HeaderBar />)
+    expect(screen.getByRole('combobox', { name: 'Separate companion replies' })).toBeTruthy()
+    expect(screen.getByText('Companions prepare their own replies. Turning this off uses fewer AI requests.')).toBeTruthy()
+    useDialogs.setState(s => ({ settings: { ...s.settings, companionVoicesEnabled: null } }))
+  })
+
   it('uses New Game for a connected first-run player', () => {
     useSession.getState().setConnected(true)
     render(<HeaderBar />)
@@ -82,6 +90,15 @@ describe('startup parity', () => {
     render(<HeaderBar />)
 
     expect((screen.getByRole('button', { name: 'Starting...' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('hides blank location fields only during a live start', () => {
+    useSession.setState({ connected: true, mode: 'starting', startupStatus: 'in_progress' })
+    useWorld.setState({ location: { currentLocation: 'Unknown', currentArea: 'Unknown', currentLocationId: '', currentAreaId: '', time: '', day: '', month: '', year: '' } })
+    render(<HeaderBar />)
+    expect(screen.queryByText('Unknown (Unknown)')).toBeNull()
+    expect(screen.queryByText('Time Unknown')).toBeNull()
+    expect(screen.getByText('Getting your adventure ready…')).toBeTruthy()
   })
 
   it('shows the legacy terminal location fallback after hydration fails', () => {

@@ -28,6 +28,16 @@ afterEach(() => {
 })
 
 describe('provider and voice settings behavior', () => {
+  it('distinguishes a saved key from an unreachable check', () => {
+    useDialogs.setState(s => ({ settings: { ...s.settings, provider: 'openai', openaiHasKey: true } }))
+    render(<SettingsMenu />)
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(screen.getByText('Key saved.')).toBeTruthy()
+    act(() => useDialogs.getState().setOpenaiKeyCheck({ result: 'unreachable' }))
+    expect(screen.getByText('Key saved. We couldn’t reach OpenAI to check it.')).toBeTruthy()
+    expect(screen.queryByText('Key saved.')).toBeNull()
+  })
+
   it('times out an unanswered endpoint probe and accepts a successful retry', () => {
     vi.useFakeTimers()
     useDialogs.getState().setProvider({ provider: 'lmstudio' })

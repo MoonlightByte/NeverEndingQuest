@@ -162,7 +162,7 @@ function LocalProviderPanelBody() {
   }
 
   const keyStatusText = (hasKey: boolean | null) =>
-    hasKey === null ? '' : hasKey ? ' (a key is set)' : ' (no key set)'
+    hasKey === null ? '' : hasKey ? ' Key saved.' : ' No key saved.'
 
   return (
     <div>
@@ -279,8 +279,8 @@ function LocalProviderPanelBody() {
         )}
         <div className={sectionTitleClass}>OpenAI API Key</div>
         <p className="neq-settings-help-parity">
+          {keyCheck?.result !== 'unreachable' && <strong className="block">{keyStatusText(settings.openaiHasKey)}</strong>}
           {KEY_HELP}
-          <span>{keyStatusText(settings.openaiHasKey)}</span>
         </p>
         {pricedAt && <p className="neq-settings-help-parity neq-spend-disclaimer">{spendDisclaimer(pricedAt)}</p>}
         <div className="neq-settings-item neq-settings-stack-parity"><input
