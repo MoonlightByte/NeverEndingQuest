@@ -1962,6 +1962,13 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     answers = _unwritten_told(own, replies, since) + answers
     if answers:
         note["engine_answer"] = answers
+    # Earlier asks give the guide context, not obligations. The player can defer any of them.
+    # Only completed picks contradict an ask (_asked_and_sent and turn_problems).
+    if "facts" not in tail and not turn.get("start_over"):
+        previous = _asked_last_turn(context[start:])
+        ids = [cid for cid in dict.fromkeys(previous) if cid in tail["blocks"]["needed"]]
+        if ids:
+            note["asked_last_turn"] = {"ids": ids}
     request.append({"role": "system", "content": json.dumps(note, ensure_ascii=False)})
     return request
 
