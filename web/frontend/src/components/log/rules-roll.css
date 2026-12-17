@@ -1,5 +1,5 @@
 .neq-rules-roll { flex-shrink: 0; padding: .7rem 1rem; color: #e9dfca; background: #24231c; border-top: 1px solid #89734c; font-size: .9rem; max-height: 45dvh; overflow-y: auto; }
-.neq-rules-roll-title { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
+.neq-rules-roll-title { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; overflow-wrap: anywhere; }
 .neq-rules-roll-title strong { color: #e6c580; font-size: 1.05rem; }
 .neq-rules-roll p { margin: .25rem 0; }
 .neq-rules-roll-reason { color: #c5bda9; }

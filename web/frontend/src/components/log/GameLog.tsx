@@ -8,6 +8,7 @@ import { usePhone } from '../mobile/phoneContext'
  * to the ending of a long response.
  */
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useRulesRoll } from '../../stores/rulesRoll'
 import { useLog, useWorld } from '../../stores'
 import type { GeneratedImage } from '../../stores'
 import { SceneImage } from './SceneImage'
@@ -21,6 +22,9 @@ const BOTTOM_PIN_THRESHOLD_PX = 48
 export function GameLog() {
   const ember = useEmberDesktop()
   const mobile = usePhone()?.active
+  // The combat card can shrink the log after the last message has arrived.
+  // Reuse the existing pinned/unread decision when the roll changes.
+  const combatRollId = useRulesRoll(s => s.combat?.id)
   const messages = useLog((s) => s.messages)
   const images = useLog((s) => s.images)
   const previousSessionCount = useLog((s) => s.previousSessionCount)
@@ -101,7 +105,7 @@ export function GameLog() {
     } else if (el && pinnedRef.current) {
       el.scrollTop = el.scrollHeight
     }
-  }, [messages, images, previousSessionCount, showDivider])
+  }, [messages, images, previousSessionCount, showDivider, combatRollId])
 
   return (
     <div
