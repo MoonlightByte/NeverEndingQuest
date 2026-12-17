@@ -159,6 +159,23 @@ describe('InputBar', () => {
     expect(input.value).toBe('')
   })
 
+  it('keeps a live retry visible on the phone after backoff has ended', () => {
+    function PhoneRetry() {
+      const phone = usePhoneLayout()
+      return <PhoneContext.Provider value={{ ...phone, active: true }}><InputBar /></PhoneContext.Provider>
+    }
+    useSession.setState({ connected: true, mode: 'play', startupStatus: 'ready' })
+    useSession.getState().setStatus({ message: 'Trying again. Please wait.', is_processing: true, wait: {
+      kind: 'provider_call', taskId: 'T067', purpose: 'turn', provider: 'openai', providerName: 'OpenAI',
+      attempt: 2, maxAttempts: 3, phase: 'working', elapsedMs: 3000, retryInMs: null,
+      lastActivityMs: 100, retryingTurn: true,
+    } })
+    render(<PhoneRetry />)
+    expect(screen.getAllByText('Trying again. Please wait.')).toHaveLength(1)
+    act(() => useSession.getState().setStatus({ message: '', is_processing: false }))
+    expect(screen.queryByText('Trying again. Please wait.')).toBeNull()
+  })
+
   it('does not emit when the draft is empty', () => {
     render(<InputBar />)
     fireEvent.click(screen.getByText('Send'))

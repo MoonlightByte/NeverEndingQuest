@@ -191,6 +191,7 @@ export interface RestoreResult {
  * maps and never reads the status text.
  */
 export interface WaitRecord {
+  retryingTurn?: boolean
   kind: 'provider_call';
   purpose: 'character_setup' | 'adventure_choice' | 'starting_location' | 'level_up' | 'combat' | 'turn' | string;
   taskId: string;
@@ -280,6 +281,7 @@ export interface ServerEvents {
   game_started: { message: string };
   startup_recovery_response: { status: string; error?: string; retryAfterSeconds?: number; expectedStartupAttemptId?: string; playerMessage?: string };
   ui_state_snapshot: {
+    resume_game?: boolean; missing_transcript?: boolean;
     roll_prompt?: RulesRollPrompt | null;
     combat_roll?: CombatRollPrompt;
     roll_revision?: number;

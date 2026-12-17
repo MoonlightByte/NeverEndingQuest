@@ -59,6 +59,14 @@ describe('useTurnStatus', () => {
   })
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 
+  it('shows the live retry once and clears it at rest', () => {
+    useSession.getState().setStatus({ message: 'Trying again. Please wait.', is_processing: true, wait: wait({ retryingTurn: true }) })
+    const { result } = renderHook(useTurnStatus)
+    expect(result.current).toBe('Trying again. Please wait.')
+    act(() => useSession.getState().setStatus({ message: '', is_processing: false }))
+    expect(result.current).toBeNull()
+  })
+
   it('ticks the elapsed time each second locally, with no network or store traffic', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
     useSession.getState().setStatus({ message: 'Attempt 1, 5 s: ...', is_processing: true, wait: wait() })

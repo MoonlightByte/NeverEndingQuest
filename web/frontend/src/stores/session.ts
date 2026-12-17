@@ -8,6 +8,8 @@ export type StartupStatus = 'idle' | 'in_progress' | 'ready' | 'failed'
 
 export interface SessionState {
   /** Socket transport connected. */
+  resumeGame: boolean
+  missingTranscript: boolean
   connected: boolean
   /** Coarse UI mode; MODAL overlays are orthogonal (dialogs store). */
   mode: UiMode
@@ -66,6 +68,7 @@ export interface SessionState {
 }
 
 export const useSession = create<SessionState>((set, get) => ({
+  resumeGame: false, missingTranscript: false,
   connected: false,
   mode: 'disconnected',
   isProcessing: false,
@@ -118,7 +121,7 @@ export const useSession = create<SessionState>((set, get) => ({
     })
     return true
   },
-  gameStarted: (message) => set({ mode: 'play', startupStatus: 'ready', statusMessage: message, inputAuthorized: true, startupInputReady: false }),
+  gameStarted: (message) => set({ missingTranscript: false, mode: 'play', startupStatus: 'ready', statusMessage: message, inputAuthorized: true, startupInputReady: false }),
   gameResumed: (isProcessing, event) => set(s => {
     const permission = event?.input_permission
     if (permission && !sameOrLaterLaunch(s.inputPermission, permission)) return {}
@@ -172,6 +175,8 @@ export const useSession = create<SessionState>((set, get) => ({
       if (!shouldAcceptSnapshot(s, snapshot)) return {}
       const startupStatus = snapshot.startup?.status ?? s.startupStatus
       return {
+        resumeGame: snapshot.resume_game === true,
+        missingTranscript: snapshot.missing_transcript === true,
         serverInstanceId: snapshot.server_instance_id,
         snapshotRevision: snapshot.revision,
         mode: snapshot.game_running ? (startupStatus === 'ready' ? 'play' : 'starting') : 'disconnected',

@@ -93,6 +93,7 @@ export function useTurnStatus(): string | null {
     return () => clearInterval(id)
   }, [busy, wait])
   if (recovery) return message || 'Gameplay is paused. Use the recovery controls to continue.'
+  if (busy && wait?.retryingTurn) return message
   if (busy && wait) return waitStatusText(wait, Math.max(0, now - receivedAt))
   if (busy) return message || 'Working…'
   if (welcome) return openingScene

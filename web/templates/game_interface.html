@@ -4682,6 +4682,11 @@
                 <span class="first-run-banner-text">Welcome to NeverEndingQuest! Before you start, open <strong>Settings</strong> (gear icon, top right) to choose your AI provider. Want local/zero-cost or a custom server? Pick <strong>Local / Custom Server</strong>, paste your endpoint URL, then click <strong>Test Connection</strong>. You can also set your OpenAI API key there -- no file editing needed.</span>
                 <button class="first-run-banner-dismiss" id="first-run-banner-dismiss" type="button">Dismiss</button>
             </div>
+            <style>
+                #resume-hint { display: none }
+                body:has(#start-button[data-resume-hint]:enabled) #resume-hint { display: block }
+            </style>
+            <div role="status" id="resume-hint">Earlier messages aren’t available. Choose Continue to pick up where you left off.</div>
             <div class="panel-content" id="game-output"></div>
             <div class="input-container">
                 <input 
@@ -4785,6 +4790,7 @@
         }
         let connected = false;
         let gameStarted = false;
+        let resumeGame = false;
         let startupAttaching = false;
         let inputPermissionRequired = false;
         let inputPermission = null;
@@ -5957,7 +5963,9 @@
         function showFirstRunWelcome() {
             if (!gameStarted && !startupAttaching) {
                 addMessage('game-output', { type: 'system', content: 'Welcome to NeverEndingQuest. Press the button at the top right to begin. New here? Open Settings (gear icon) to pick your AI provider -- Legacy (GPT-4.1) is the recommended default.' });
-                if (!localStorage.getItem('neq_hasPlayed')) {
+                if (resumeGame) {
+                    document.getElementById('start-button').textContent = 'Continue';
+                } else if (!localStorage.getItem('neq_hasPlayed')) {
                     document.getElementById('start-button').textContent = 'New Game';
                 }
             }
@@ -5968,6 +5976,7 @@
         }
 
         socket.on('disconnect', () => {
+            delete document.getElementById('start-button').dataset.resumeHint;
             connected = false;
             gameStarted = false;
             inputAttached = false;
@@ -6493,6 +6502,7 @@
             if (restoreRecoveryRequired || restorePending) return;
             gameStarted = false;
             startupAttaching = false;
+            delete document.getElementById('start-button').dataset.resumeHint;
             document.getElementById('start-button').textContent = 'Start Game';
             document.getElementById('start-button').disabled = false;
             document.getElementById('save-button').disabled = true;
@@ -6541,9 +6551,15 @@
             }
             receiveProcessing(data, data.status_message);
             renderLegacyInput(false);
+            resumeGame = data.resume_game === true;
             if (initialInputSnapshot && connected) {
                 initialInputSnapshot = false;
-                if (!data.game_running && !legacyRestoreHeld()) showFirstRunWelcome();
+                if (!data.game_running && !legacyRestoreHeld()) {
+                    showFirstRunWelcome();
+                    if (resumeGame && data.missing_transcript) {
+                        document.getElementById('start-button').dataset.resumeHint = '1';
+                    }
+                }
             }
         });
 
@@ -6627,6 +6643,7 @@
                     inputAttached = false;
                     renderLegacyInput(false);
                 }
+                delete document.getElementById('start-button').dataset.resumeHint;
                 heroWrite('start_game');
             }
         }

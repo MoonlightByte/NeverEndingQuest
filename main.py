@@ -13178,6 +13178,7 @@ def _main_game_loop(startup_authority, turn_authority):
         check_note = check_results_note(check_turn, settlement=roll_settle.get("settlement"))
         dm_note += check_note
         damage_rows = damage_for_turn(check_turn)
+        kept_result = bool(damage_rows or roll_settle.get("settled"))
         if damage_rows:
             live_turn_scope.check_damage_packet = {
                 "checkNote": check_note.lstrip("\n"), "rows": damage_rows,
@@ -13377,18 +13378,19 @@ def _main_game_loop(startup_authority, turn_authority):
             if review_result["status"] != "accepted":
                 review_failure_message = review_result["player_message"]
                 review_failure_status = review_result["status"]
-                if (
+                if kept_result and review_failure_status == "provider_error":
+                    review_failure_message = (
+                        account_refusal_message(review_result.get("category"), review_result.get("provider"), "followup")
+                        or "What already happened in your game is kept. Just continue when you're ready."
+                    )
+                elif (
                     review_result.get("connection_class")
+                    or review_result.get("category") == "reissue_limit"
                     or review_result.get("category") in QUIET_RETRY_CATEGORIES
                 ):
                     # #1981: a connection class ends on the turn's notice;
                     # #2046: so does a declined or unanswered turn.
                     review_failure_message = provider_refusal_line(review_result, "turn")
-                if damage_rows and review_failure_status == "provider_error":
-                    review_failure_message = (
-                        account_refusal_message(review_result.get("category"), review_result.get("provider"), "followup")
-                        or "What already happened in your game is kept. Just continue when you're ready."
-                    )
                 conversation_history[:] = pre_turn_accepted_history
                 main_rulebook = pre_turn_snapshot.get("main_rulebook")
                 if not restore_t067_history(conversation_history):
@@ -13672,7 +13674,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     warning("FAILURE: The transition lock stayed busy past the bound; the "
                             "turn ended before its reply was applied. No game state was changed.",
                             category="ai_validation")
-                elif damage_rows:
+                elif kept_result:
                     warning("The draft was not applied.", category="ai_validation")
                 elif review_failure_status == "review_exhausted":
                     warning("Review rejection limit reached; no game state was changed.",
@@ -13685,7 +13687,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     )
                 review_failure_line = review_failure_message or (
                     "What already happened in your game is kept. Just continue when you're ready."
-                    if damage_rows else
+                    if kept_result else
                     "Nothing in your game was changed. The AI provider "
                     "call could not be completed. Try that action again; "
                     "if it keeps happening, Load your last save."
@@ -13707,7 +13709,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 lost_words = turn_message.get(hm.PLAYER_INPUT_FIELD)
                 if (
                     _lost_words_offer_due(review_failure_status, lost_words, last_offered_words)
-                    and not roll_settle.get("settled")
+                    and not kept_result
                 ):
                     last_offered_words = lost_words
                     held_offer = lost_words if _offer_lost_words(lost_words) else None
