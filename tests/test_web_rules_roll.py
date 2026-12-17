@@ -152,3 +152,40 @@ def test_saved_contract_phases_use_only_unambiguous_attack_or_damage(monkeypatch
                 for p in ("attack", "healing")}
     monkeypatch.setattr(srd_roll_contracts, "load_spell_roll_contracts", lambda: {"contracts": conflict})
     assert card("spell_attack", "1d20") is None
+
+
+def test_combat_enqueue_warning_never_logs_line_or_exception_text(game, monkeypatch, tmp_path, capsys):
+    import errno
+    import logging
+    from utils.enhanced_logger import _GameLogFileHandler, game_logger
+
+    web, queue = game
+    client = web.socketio.test_client(web.app)
+    path = tmp_path / "submission.log"
+    sink = _GameLogFileHandler(path)
+    sink.setFormatter(logging.Formatter("%(levelname)s %(category)s %(message)s", defaults={"category": ""}))
+    monkeypatch.setattr(game_logger.logger, "handlers", [sink])
+    monkeypatch.setattr(logging, "raiseExceptions", True)
+    monkeypatch.setattr(web, "_queue_player_line", Mock(side_effect=OSError("private detail: private line")))
+    roll = {"kind": "phase", "phase": "attack", "label": "Sword", "dice": [{"count": 1, "sides": 20}]}
+    try:
+        with roll_prompt.reading_line(roll), roll_prompt.web_combat_card():
+            def submit():
+                assert client.emit("user_input", {"input": "private line"}, callback=True) == "return_draft"
+                assert not roll_prompt.current()["submitted"] and queue.empty()
+
+            submit()
+            healthy = path.read_text()
+            failed_write = Mock(side_effect=OSError(errno.ENOSPC, "disk full"))
+            monkeypatch.setattr(sink.stream, "write", failed_write)
+            capsys.readouterr()
+            submit()
+            failed_write.assert_called_once()
+            assert capsys.readouterr().err == ""
+            assert path.read_text() == healthy
+            assert healthy.startswith("WARNING web_interface ")
+            assert healthy.strip().endswith("Combat roll submission failed: OSError")
+            assert "private" not in healthy
+    finally:
+        sink.close()
+        client.disconnect()

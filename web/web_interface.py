@@ -3834,7 +3834,8 @@ def handle_user_input(data):
             rules_roll_prompt.submit(pending_roll['id'], None, manual)
         except ValueError:
             return 'spent_roll'
-        except Exception:
+        except Exception as exc:
+            file_only(f'Combat roll submission failed: {type(exc).__name__}', category='web_interface', warning=True)
             return 'return_draft'
         return 'queued'
     if pending_roll is not None:

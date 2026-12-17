@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useLog, useSession } from '../../stores'
+import { useRulesRoll } from '../../stores/rulesRoll'
 import { GameLog } from './GameLog'
 import { firstNewNarration, softenStoryArrival } from './storyReading'
 
@@ -32,6 +33,26 @@ describe('desktop reading position', () => {
     Object.defineProperty(log, 'scrollHeight', { configurable: true, writable: true, value: 2400 })
     return log
   }
+
+  it.each([true, false])('holds the reading position when a combat card opens (pinned=%s)', pinned => {
+    const log = setup()
+    const top = pinned ? 500 : 80
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, value: 900 })
+    log.scrollTop = top
+    fireEvent.scroll(log)
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 300 })
+    const scroll = vi.spyOn(log, 'scrollTop', 'set')
+    try {
+      act(() => useRulesRoll.getState().setPrompt(null, {
+        id: 'attack', kind: 'combat', phase: 'attack', purposeLabel: 'to hit',
+        dice: [{ count: 1, sides: 20 }], submitted: false,
+      }))
+      if (pinned) expect(scroll).toHaveBeenCalledWith(log.scrollHeight)
+      else expect(scroll).not.toHaveBeenCalled()
+    } finally {
+      act(() => useRulesRoll.getState().setPrompt(null))
+    }
+  })
 
   it('opens a long response at its first lines and holds through later output, images and status', () => {
     const log = setup()
