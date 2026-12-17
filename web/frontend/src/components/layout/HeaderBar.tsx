@@ -118,7 +118,10 @@ export function HeaderBar() {
   // Legacy changes the initial connected/pre-start label to "New Game" until
   // the first successful start records neq_hasPlayed. Subsequent fresh starts
   // retain the normal "Start Game" wording.
-  const startLabel = connected && !localStorage.getItem('neq_hasPlayed') ? 'New Game' : 'Start Game'
+  const resume = useSession(s => s.resumeGame)
+  const missingTranscript = useSession(s => s.missingTranscript)
+  const canStart = connected && !isStarting && !gameReady && !recoveryRequired && !restorePending && !startLockedByAllowance
+  const startLabel = resume ? 'Continue' : connected && !localStorage.getItem('neq_hasPlayed') ? 'New Game' : 'Start Game'
   const locationName = location
     ? `${location.currentLocation} (${location.currentArea})`
     : ''
@@ -151,7 +154,7 @@ export function HeaderBar() {
       exit={() => { exitSubmitted.current = false; setConfirmExit(true) }}
       landing={!games.blocked && !gameReady && !isStarting && (!games.ready || !!snapshot)} hasUpdate={version?.update_available === true}
       startLabel={gameReady ? 'Game running' : isStarting ? 'Starting…' : startLabel}
-      canStart={connected && !isStarting && !gameReady && !recoveryRequired && !restorePending && !startLockedByAllowance}
+      canStart={canStart}
       canSave={!resetPending && connected && lifecycleAvailable}
       canLoad={!resetPending && connected && loadAvailable}
       canReset={!resetPending && connected && recoveryControlsAvailable}
@@ -164,7 +167,7 @@ export function HeaderBar() {
   </>
 
   return (
-    <div className="neq-header flex items-center justify-between border-b-2 border-card bg-panel px-5 py-[10px]">
+    <div style={resume && missingTranscript && canStart ? { flexWrap: 'wrap' } : undefined} className="neq-header flex items-center justify-between border-b-2 border-card bg-panel px-5 py-[10px]">
       <div className="neq-header-brand flex items-baseline gap-2">
         <ShimmerTitle version={version?.local_version ?? injectedVersion} updateAvailable={version?.update_available === true} onUpdate={handleVersion} />
       </div>
@@ -187,7 +190,7 @@ export function HeaderBar() {
         {createHero && <button type="button" className={buttonClass} onClick={createHero}>{heroes.words.create}</button>}
         {picker && <button type="button" className={buttonClass} onClick={picker}>{heroes.words.list}</button>}
         <button type="button" className={buttonClass} onClick={handleStart}
-          disabled={!connected || isStarting || gameReady || recoveryRequired || restorePending || startLockedByAllowance}
+          disabled={!canStart}
           style={{ backgroundColor: isStarting ? '#1976d2' : '#2196f3', borderRadius: '3px', color: 'white', fontWeight: 700 }}>
           {gameReady ? 'Game Running' : isStarting ? 'Starting...' : startLabel}
         </button>
@@ -237,6 +240,7 @@ export function HeaderBar() {
         </button>
       </div>
       {confirmExit && <ConfirmDialog title="Exit Game" message="Are you sure you want to exit the game?" confirmLabel="Exit Game" onCancel={() => setConfirmExit(false)} onConfirm={handleExit} />}
+      {resume && missingTranscript && canStart && <div role="status" className="w-full">Earlier messages aren’t available. Choose Continue to pick up where you left off.</div>}
     </div>
   )
 }

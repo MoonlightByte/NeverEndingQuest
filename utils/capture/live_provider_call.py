@@ -3356,6 +3356,15 @@ def _call_live_provider(
     publish_wait = emit is _emit_working
     purpose = wait_purpose(task_id, purpose)
 
+    transient_turn = False
+    if publish_wait and player_turn and purpose == "turn" and not completion_required:
+        from web.shared_state import get_player_output_sink
+
+        # Both web editions own one transient wait. No provider or account
+        # setting decides whether a retry is recorded in the conversation.
+        transient_turn = getattr(get_player_output_sink(), "live_turn_status", False) is True
+    retrying_turn = False
+
     def wait_record(retry_until=None):
         reader = current_reader["reader"]
         state = reader.snapshot() if reader is not None else None
@@ -3385,12 +3394,23 @@ def _call_live_provider(
         # #2090: the page shows a wait record instead of the line, so the
         # silence line goes out without one.
         record = None if message == silence["line"] else wait_record(retry_until)
+        if retrying_turn:
+            record = record or wait_record(retry_until)
+            record["retryingTurn"] = True
+            message = "Trying again. Please wait."
         if "before" not in shown:
             shown["before"] = status_manager.get_status_detail()
         shown["record"] = record or shown.get("record")
         _safe_emit(lambda text: status_manager.update_status(text, True, wait=record), message)
 
+    def begin_web_retry():
+        nonlocal retrying_turn
+        retrying_turn = True
+        emit_status("")
+
     def retry_wait(seconds, message):
+        if transient_turn and not retrying_turn:
+            begin_web_retry()
         retry_until = time.monotonic() + max(0.0, float(seconds))
         _interruptible_wait(
             seconds, scope, message,
@@ -3429,6 +3449,10 @@ def _call_live_provider(
                 (silence_line(next_window=next_window) if cut_by is not None else None)
                 or wizard_heartbeat()
             )
+            return
+        if transient_turn:
+            quiet_turn_resend()
+            begin_web_retry()
             return
         if quiet_turn_resend():
             _provider_debug(
@@ -4337,6 +4361,13 @@ def _call_live_provider(
                 )
             except Exception:
                 pass
+            if transient_turn:
+                # The history cards (including the host's exits override)
+                # belong only to clients without this live turn status.
+                quiet_turn_resend()
+                retry_wait(ladder_delay if ladder_delay is not None
+                           else _delay_for_error(envelope, failure_count), "")
+                continue
             from utils.provider_errors import (
                 connection_class,
                 connection_retry_line,

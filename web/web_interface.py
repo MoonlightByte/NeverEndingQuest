@@ -740,17 +740,6 @@ def _publish_recovered_cache(path, candidate):
                         category='web_interface')
 
 
-def _tracker_names_module():
-    """True unless party_tracker.json is missing or names no module (#1689).
-    An unreadable tracker still counts as a save."""
-    from utils.module_path_manager import ActiveModuleUnavailable, ModulePathManager
-    try:
-        ModulePathManager()
-    except ActiveModuleUnavailable as exc:
-        return exc.reason not in ('missing', 'no_module')
-    return True
-
-
 def load_message_cache(on_recovery=None):
     """Load the display cache and deliver any recovery notice to the caller."""
     cached_messages, notice = _recover_message_cache()
@@ -786,20 +775,10 @@ def _recover_message_cache():
                     # its display later fails; never replay the abandoned deque.
                     message_cache.clear()
                     cached_messages = _saved_narration_messages()
-                    # #1659: a fresh install has no save, so there is nothing to recover.
-                    # The Windows installer writes an empty tracker, so a save is a tracker
-                    # that names a module, not one that exists (#1689).
-                    has_history = _tracker_names_module() or any(os.path.exists(path) for path in (
-                            'modules/conversation_history/conversation_history.json',
-                            'modules/conversation_history/startup_conversation.json'))
-                    if cached_messages or (has_history and not _game_thread_running()):
+                    if cached_messages:
                         notice = {
                             'type': 'system', 'message_id': f'msg-{uuid4().hex}',
-                            'content': (
-                                'Recovered narration from this save. The original on-screen transcript was not included.'
-                                if cached_messages else
-                                'This save has no recoverable on-screen transcript. Press Start Game (or New Game) to resume your saved game.'
-                            ),
+                            'content': 'Recovered narration from this save. The original on-screen transcript was not included.',
                         }
                         cached_messages.append(notice)
                 migrated = False
@@ -1131,6 +1110,9 @@ def log_web_audit(event_name, **fields):
     if details:
         message = f"{message} | {details}"
     debug(message, category="web_interface")
+
+_queue_safe_player_output.live_turn_status = True
+
 
 # Status callback function
 def emit_status_update(status_message, is_processing, wait=None, sequence=None):
@@ -3572,7 +3554,12 @@ def handle_ui_snapshot_request(data=None):
         is_processing = bool(restore.get('pending'))
         wait = None  # a lifecycle status, not a model call (#1271)
     prompt, roll_revision = rules_roll_prompt.current_with_revision()
+    from utils.hero_slots import local_selection_allowed
+    returning = (not running and not restore.get('pending') and local_selection_allowed()
+                 and _hero_gate.original_complete())
     emit('ui_state_snapshot', _ui_response(data, {
+        'resume_game': returning,
+        'missing_transcript': returning and not message_cache,
         'game_running': running,
         'is_processing': bool(is_processing),
         'status_message': _web_status(status_message) or '',

@@ -1171,6 +1171,10 @@ def provider_refusal_line(refusal, moment):
         if moment in ("turn", "level_up"):
             return quiet_retry_line(refusal.get("category"), refusal.get("provider"))
         return None
+    # Only here is this known to be an unapplied turn. The classifier's
+    # generic "turn" fallback is also used by level-up and other callers.
+    if moment == "turn" and refusal.get("category") == "reissue_limit":
+        return "Your turn didn\u2019t go through. Nothing changed. Wait a few minutes, then send it again."
     notice = connection_notice(refusal.get("connection_class"), refusal.get("provider"), moment)
     if notice is not None:
         return notice

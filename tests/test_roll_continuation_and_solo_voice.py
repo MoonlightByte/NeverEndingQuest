@@ -227,3 +227,27 @@ def test_an_ask_is_its_place_and_its_request_keys(tmp_path):
     assert ct.mark_pending_game_roll(str(path), "t", "you roll", [[9]],
                                      expected_ask=ct.ask_occurrence(read, answered=True)) is None
     assert _exchanges(path) == [other, {"playerInput": "you roll"}]
+
+
+@pytest.mark.parametrize("answer", ["7", ""])
+def test_reissue_limit_after_committed_insight(check_world, monkeypatch, answer):
+    from utils.provider_errors import account_refusal_message, provider_refusal_line
+    checks_state.add_pending({"characterName": "Hero", "stat": "insight", "faces": 1, "dc": 19})
+    monkeypatch.setattr(checks_runtime.checks, "resolve", Mock(return_value=
+                        checks_runtime.checks.CheckResult(True, "insight", "Hero", faces=[7])))
+    monkeypatch.setattr(checks_runtime.checks, "describe", lambda result: "Hero Insight: 7 vs 19")
+    settlement = checks_runtime.settle_pending_rolls(answer, [])
+    assert checks_state.consume_results(2) == ["Hero Insight: 7 vs 19"]
+    assert not checks_state.pending_checks()
+
+    # Exercise the loop's real pre-review decision and terminal message selection.
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_bytes())
+    decision = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "kept_result" for t in n.targets))
+    failure = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
+                   and "kept_result" in ast.unparse(n.test) and "provider_error" in ast.unparse(n.test))
+    ns = dict(roll_settle=settlement, damage_rows=[], review_failure_status="provider_error",
+              review_result={"category": "reissue_limit", "provider": "openai"},
+              account_refusal_message=account_refusal_message, provider_refusal_line=provider_refusal_line)
+    exec(compile(ast.Module([decision, failure], []), "main.py", "exec"), ns)
+    assert ns["review_failure_message"] == account_refusal_message("reissue_limit", "openai", "followup")

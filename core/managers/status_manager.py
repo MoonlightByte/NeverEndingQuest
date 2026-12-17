@@ -299,6 +299,7 @@ def wait_payload(wait, now=None):
 
     until = wait.get("retryUntil")
     return {
+        **({"retryingTurn": True} if wait.get("retryingTurn") else {}),
         "kind": "provider_call",
         "purpose": wait.get("purpose"),
         "taskId": wait.get("taskId"),

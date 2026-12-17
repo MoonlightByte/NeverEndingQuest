@@ -45,6 +45,14 @@ describe('startup parity', () => {
     expect(emitC).not.toHaveBeenCalledWith('start_game', undefined)
   })
 
+  it('offers Continue only for a returning game and retires the hint on start', () => {
+    useSession.setState({ connected: true, resumeGame: true, missingTranscript: true })
+    render(<HeaderBar />)
+    expect(screen.getByText(/Choose Continue/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(screen.queryByText(/Choose Continue/)).toBeNull()
+  })
+
   it('uses New Game for a connected first-run player', () => {
     useSession.getState().setConnected(true)
     render(<HeaderBar />)
@@ -91,6 +99,19 @@ describe('startup parity', () => {
 
     // #2067: the ids leave the visible line and sit in its title.
     expect(screen.getByText('Time Unknown').getAttribute('title')).toBe('EM001:MG01')
+  })
+
+  it('keeps Load, Reset and Save enabled throughout a retry', () => {
+    useSession.setState({ connected: true, mode: 'play', startupStatus: 'ready', isProcessing: true,
+      statusMessage: 'Trying again. Please wait.', wait: {
+        kind: 'provider_call', taskId: 'T067', purpose: 'turn', provider: 'openai', providerName: 'OpenAI',
+        attempt: 2, maxAttempts: 3, phase: 'working', elapsedMs: 3000, retryInMs: null,
+        lastActivityMs: 100, retryingTurn: true,
+      } })
+    render(<HeaderBar />)
+    for (const name of ['Save', 'Load', 'Reset']) {
+      expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(false)
+    }
   })
 
   it('locks save, load, and reset while a confirmed campaign reset is pending', () => {
