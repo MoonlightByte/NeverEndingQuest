@@ -8,7 +8,7 @@ import { usePhone } from '../mobile/phoneContext'
  * to the ending of a long response.
  */
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLog } from '../../stores'
+import { useLog, useWorld } from '../../stores'
 import type { GeneratedImage } from '../../stores'
 import { SceneImage } from './SceneImage'
 import { firstNewNarration, revealStoryStart, softenStoryArrival } from './storyReading'
@@ -24,6 +24,9 @@ export function GameLog() {
   const messages = useLog((s) => s.messages)
   const images = useLog((s) => s.images)
   const previousSessionCount = useLog((s) => s.previousSessionCount)
+  // Cached history can arrive before this connection's first initiative reply.
+  const canResume = useWorld((s) => s.revisions.initiative >= 0 && !s.initiativeError && !s.initiative.partyDefeated)
+  const showDivider = !mobile || (previousSessionCount > 0 && canResume)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const pinnedRef = useRef(true)
   const priorMessagesRef = useRef(messages)
@@ -98,7 +101,7 @@ export function GameLog() {
     } else if (el && pinnedRef.current) {
       el.scrollTop = el.scrollHeight
     }
-  }, [messages, images, previousSessionCount])
+  }, [messages, images, previousSessionCount, showDivider])
 
   return (
     <div
@@ -115,8 +118,8 @@ export function GameLog() {
       {messages.length > 0 || orphanImages.length > 0 ? (
         <>
           {!mobile && previousSessionCount > 0 && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">--- Previous Session Messages ---</div>}
-          {messages.map((message, index) => <div key={message.message_id ?? index} data-story-index={message.type === 'narration' ? index : undefined}>{index === previousSessionCount && (!mobile || previousSessionCount > 0) && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">{mobile ? 'Your tale resumes' : ember ? 'Current session' : '--- Current Session ---'}</div>}<MessageCard message={message} images={imagesByMessage.get(index)} /></div>)}
-          {previousSessionCount === messages.length && previousSessionCount > 0 && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">{mobile ? 'Your tale resumes' : '--- Current Session ---'}</div>}
+          {messages.map((message, index) => <div key={message.message_id ?? index} data-story-index={message.type === 'narration' ? index : undefined}>{index === previousSessionCount && showDivider && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">{mobile ? 'Your tale resumes' : ember ? 'Current session' : '--- Current Session ---'}</div>}<MessageCard message={message} images={imagesByMessage.get(index)} /></div>)}
+          {previousSessionCount === messages.length && previousSessionCount > 0 && showDivider && <div className="neq-session-divider mx-auto my-8 max-w-[500px] rounded border border-card py-2 text-center font-log text-sm italic text-secondary">{mobile ? 'Your tale resumes' : '--- Current Session ---'}</div>}
           {orphanImages.map((image, index) => (
             <div key={`${image.image_url}-${index}`} className="my-4 flex justify-center">
               <SceneImage

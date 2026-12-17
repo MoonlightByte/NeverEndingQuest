@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The phone story log no longer announces a return to play after the whole party falls (#1403).
 ## [1.2.30] - 2026-12-17
 
 - Travel narration and the game clock now use the same time for each leg of a journey (#2518).

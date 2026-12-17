@@ -5199,6 +5199,13 @@ def handle_initiative_data_request(data=None):
         # Downed party members stay in the bar, marked ``downed`` (#282).
         sorted_combatants = initiative_ui_projection(encounter_data, include_downed_party=True)
         combat_state = encounter_data.get("combatState") or {}
+        # Same persisted stop as main._active_combat_recovery, even when
+        # the initiative bar is empty. A downed hero alone is not proof.
+        defeat = {}
+        if (combat_state.get("pipelineMode") == "agentic"
+                and combat_state.get("phase") == "recovery_required"
+                and combat_state.get("pauseReason") == "party_defeated"):
+            defeat["party_defeated"] = True
         recovery_conflict = combat_state.get("recoveryConflict")
         recovery = None
         if (
@@ -5216,7 +5223,7 @@ def handle_initiative_data_request(data=None):
 
         if not any(not c.get("downed") for c in sorted_combatants):
             # Combat is over if no one is alive
-            emit('initiative_data_response', _ui_response(data, {'active': False, 'combatants': []}))
+            emit('initiative_data_response', _ui_response(data, {'active': False, 'combatants': [], **defeat}))
             return
 
         # Prepare clean data for frontend with full character data for tooltips
@@ -5348,6 +5355,7 @@ def handle_initiative_data_request(data=None):
             'combatants': combatant_list,
             'round': encounter_data.get('combat_round', 1),
             'recovery': recovery,
+            **defeat,
         }))
 
     except Exception as e:

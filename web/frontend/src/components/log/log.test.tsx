@@ -6,7 +6,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useDialogs, useLog, useSession, useSettings } from '../../stores'
+import { useDialogs, useLog, useSession, useSettings, useWorld } from '../../stores'
+import { PhoneContext, usePhoneLayout } from '../mobile/phoneContext'
 import { emitC } from '../../services/socket'
 import { GameLog } from './GameLog'
 import { MessageCard } from './MessageCard'
@@ -18,12 +19,14 @@ import { useSceneImages } from '../../stores/sceneImages'
 
 vi.mock('../../services/socket', () => ({ emitC: vi.fn() }))
 
+const initialWorld = useWorld.getState()
 const initialLog = useLog.getState()
 const initialSession = useSession.getState()
 const initialSettings = useSettings.getState()
 const initialSceneImages = useSceneImages.getState()
 
 beforeEach(() => {
+  useWorld.setState(initialWorld, true)
   useLog.setState(initialLog, true)
   useSession.setState(initialSession, true)
   useSettings.setState(initialSettings, true)
@@ -69,6 +72,24 @@ describe('MessageCard', () => {
 })
 
 describe('GameLog', () => {
+  it('waits for initiative and hides both phone resume dividers during a defeat pause', () => {
+    function PhoneLog() {
+      const phone = usePhoneLayout()
+      return <PhoneContext.Provider value={{ ...phone, active: true }}><GameLog /></PhoneContext.Provider>
+    }
+    const cached = { type: 'system' as const, content: 'Earlier notice' }
+    useLog.getState().replaceAll([cached])
+    render(<PhoneLog />)
+    expect(screen.queryByText('Your tale resumes')).toBeNull()
+    act(() => useWorld.getState().setInitiative({ revision: 1, active: true, combatants: [], party_defeated: true }))
+    expect(screen.getByText(cached.content)).toBeTruthy()
+    expect(screen.queryByText('Your tale resumes')).toBeNull()
+    act(() => useLog.getState().append({ type: 'system', content: 'Later notice' }))
+    expect(screen.queryByText('Your tale resumes')).toBeNull()
+    act(() => useWorld.getState().setInitiative({ revision: 2, active: false, combatants: [] }))
+    expect(screen.getByText('Your tale resumes')).toBeTruthy()
+  })
+
   it('keeps the legacy output area blank before transport hydration', () => {
     render(<GameLog />)
 
