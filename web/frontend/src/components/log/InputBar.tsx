@@ -1,6 +1,5 @@
 import { heroes } from '../../services/heroes'
 import { usePhone } from '../mobile/phoneContext'
-import { Glyph, quill } from '../mobile/Phone'
 import { MobileCheck } from '../mobile/MobileDice'
 import { useRulesRoll } from '../../stores/rulesRoll'
 import { useInputSuggestion } from '../../stores/inputSuggestion'
@@ -53,6 +52,7 @@ export function InputBar() {
   const retryingTurn = useSession(s => s.isProcessing && s.wait?.retryingTurn === true)
   const dmBusy = useDmBusy()
   const gating = useComposerGating()
+  const playing = useSession(s => s.mode === 'play')
   const rulesRoll = useRulesRoll((s) => s.prompt)
   const combatRoll = useRulesRoll((s) => s.combat)
   // #214: background welcome liveness - presentational, never locks input.
@@ -192,7 +192,7 @@ export function InputBar() {
             if (e.key === 'Enter') send()
           }}
           disabled={gating.locked}
-          placeholder={rulesRoll ? `${rulesRoll.faces === 2 ? 'Your rolls' : 'Your roll'}, or what you do next...` : 'Enter your command...'}
+          placeholder={rulesRoll ? `${rulesRoll.faces === 2 ? 'Your rolls' : 'Your roll'}, or what you do next...` : playing ? 'What do you say or do?' : 'Enter your command...'}
           aria-label="Player input"
           aria-describedby={returned ? hintId : undefined}
           className="neq-input-field min-w-0 flex-1 rounded border border-card bg-page px-3 py-2 font-log text-sm text-primary"
@@ -204,7 +204,7 @@ export function InputBar() {
           disabled={gating.locked || (!!tray && trayHeld)}
           className="neq-send-button cursor-pointer rounded border-0 bg-[#4caf50] px-5 py-2 font-chrome text-sm font-bold text-white hover:bg-[#45a049] disabled:cursor-not-allowed disabled:bg-[#555]"
         >
-          {mobile ? <Glyph d={quill}/> : <>{ember && <EmberIcon name="send" />}Send</>}
+          {!mobile && ember && <EmberIcon name="send" />}Send
         </button>
       </div>
       {/* #1990: under the box; always rendered, so a screen reader says the hint once; polite, never focus. */}

@@ -63,6 +63,15 @@ describe('MessageCard', () => {
     expect(screen.getByText('I draw my sword.')).toBeTruthy()
   })
 
+  it('labels only a typed completed check, keeping the arithmetic visible', () => {
+    const content = 'Rowan Survival check: 19'
+    const view = render(<MessageCard message={{ type: 'system', content }} />)
+    expect(screen.queryByText(/No need to roll again/)).toBeNull()
+    view.rerender(<MessageCard message={{ type: 'system', content, completed_check: 'Survival check' }} />)
+    expect(screen.getByText('Survival check complete. No need to roll again.')).toBeTruthy()
+    expect(screen.getByText(content)).toBeTruthy()
+  })
+
   it('styles error messages as centered system cards', () => {
     const { container } = render(
       <MessageCard message={{ type: 'error', content: 'Something failed.' }} />,
@@ -148,11 +157,21 @@ describe('InputBar', () => {
     expect(emitC).not.toHaveBeenCalled()
   })
 
+  it('shows Send on the phone and keeps its short prompt', () => {
+    function PhoneInput() {
+      const phone = usePhoneLayout()
+      return <PhoneContext.Provider value={{ ...phone, active: true }}><InputBar /></PhoneContext.Provider>
+    }
+    render(<PhoneInput />)
+    expect(screen.getByRole('button', { name: 'Send' }).textContent).toBe('Send')
+    expect(screen.getByPlaceholderText('What do you do?')).toBeTruthy()
+  })
+
   it('emits user_input with the trimmed draft and clears the field', () => {
     useSession.getState().setConnected(true)
     useSession.getState().gameStarted('ready')
     render(<InputBar />)
-    const input = screen.getByPlaceholderText('Enter your command...') as HTMLInputElement
+    const input = screen.getByPlaceholderText('What do you say or do?') as HTMLInputElement
     fireEvent.change(input, { target: { value: '  look around  ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(emitC).toHaveBeenCalledWith('user_input', { input: 'look around' })
@@ -235,17 +254,17 @@ describe('InputBar', () => {
     useDialogs.setState({ actionResult: { kind: 'reset', message: 'Reset pending' } })
     render(<InputBar />)
 
-    expect((screen.getByPlaceholderText('Enter your command...') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByPlaceholderText('What do you say or do?') as HTMLInputElement).disabled).toBe(true)
     expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('locks after exit without replacing the legacy command placeholder', () => {
+  it('locks after exit without replacing the play placeholder', () => {
     useSession.getState().setConnected(true)
     useSession.getState().gameStarted('ready')
     useDialogs.setState({ actionResult: { kind: 'exit', message: 'You can now safely close this browser tab.' } })
     render(<InputBar />)
 
-    expect((screen.getByPlaceholderText('Enter your command...') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByPlaceholderText('What do you say or do?') as HTMLInputElement).disabled).toBe(true)
     expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(true)
   })
 })

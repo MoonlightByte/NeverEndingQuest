@@ -145,12 +145,16 @@ def new_message_id() -> str:
     return f"msg-{uuid4().hex}"
 
 
-def _show_check_receipt(content: str, message_id: Optional[str] = None) -> None:
+def _show_check_receipt(content: str, message_id: Optional[str] = None, *, stat=None) -> None:
     """Show the player the scored check at once (#530). The DM narrates it next turn without the numbers.
     A record shown again under its own ``message_id`` (a dice card, #1118) is not shown twice on the web."""
     from web.shared_state import emit_player_output, has_player_output_sink
     has_sink = has_player_output_sink()
-    if emit_player_output({"type": "system", "content": content,
+    # Only a scored check has this typed stat. Leave the DM's result untouched.
+    heading = {}
+    if stat and stat.partition(":")[0] in ("skill", "check"):
+        heading["completed_check"] = checks.label(stat)
+    if emit_player_output({"type": "system", "content": content, **heading,
                            "message_id": message_id or new_message_id()}) is True:
         return
     if not has_sink:
@@ -318,7 +322,7 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
         if settlement is not None:
             result["settlement"] = settlement
         if scored.ok:
-            _show_check_receipt(checks.describe(scored))
+            _show_check_receipt(checks.describe(scored), stat=scored.stat)
         info(f"CHECK: {result_line}", category="character_updates")
         return result
     except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):

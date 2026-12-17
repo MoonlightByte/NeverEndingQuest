@@ -4567,8 +4567,8 @@
                         </div>
                         <div class="settings-section-title">OpenAI API Key</div>
                         <div class="settings-help">
-                            Needed for the Legacy and OpenAI providers. Saved on this machine and sent only to OpenAI. Environment variables such as OPENAI_API_KEY are not used here -- paste the key in this box.
-                            <span id="openai-key-status-text"></span>
+                            <strong id="openai-key-status-text" style="display:block"></strong>
+                            Paste your OpenAI key here for OpenAI or Legacy. It’s saved on this device for all heroes and sent only to OpenAI.
                         </div>
                         <div class="settings-help" id="spend-disclaimer" style="display:none;"></div>
                         <div class="settings-item" style="flex-direction:column; align-items:stretch; gap:6px;">
@@ -5494,6 +5494,11 @@
                 
             } else if (message.type === 'system' || message.type === 'error' || message.type === 'startup') {
                 const contentDiv = document.createElement('div');
+                if (message.type === 'system' && message.completed_check) {
+                    const heading = document.createElement('strong');
+                    heading.textContent = message.completed_check + ' complete. No need to roll again.';
+                    contentDiv.appendChild(heading);
+                }
                 contentDiv.className = 'message-content';
                 const text = document.createElement('div');
                 text.className = 'message-text';
@@ -6063,10 +6068,15 @@
                     && (inputPermission?.state === 'prompt' || inputPermission?.state === 'play')));
         }
 
+        function idlePlaceholder() {
+            return gameStarted ? 'What do you say or do?' : 'Enter your command...';
+        }
+
         function renderLegacyInput(focus, oldIdle = false) {
             const enabled = canSendLegacyInput() || (oldIdle && !inputPermissionRequired
                 && !legacyProcessing && !legacyRestoreHeld());
             const input = document.getElementById('user-input');
+            if (enabled && !legacyProcessing && (input.disabled || focus)) input.placeholder = idlePlaceholder();
             const wasDisabled = input.disabled;
             input.disabled = !enabled;
             document.getElementById('send-button').disabled = !enabled;
@@ -6080,7 +6090,7 @@
             if (typeof data.recovery_required === 'boolean') restoreRecoveryRequired = data.recovery_required;
             if (message !== undefined) {
                 document.getElementById('user-input').placeholder = legacyProcessing || restoreRecoveryRequired || restorePending
-                    ? message : "Enter your command...";
+                    ? message : idlePlaceholder();
             }
             applyNeqProcessingTransition(legacyProcessing);
             return true;
@@ -6577,7 +6587,7 @@
                     ? " (anything you type now happens right after it)"
                     : " (you can act anytime)");
             } else {
-                input.placeholder = "Enter your command...";
+                input.placeholder = idlePlaceholder();
             }
         });
         
@@ -6602,12 +6612,15 @@
                 case 'rate_limited': return 'Your key is saved. OpenAI is limiting how often this account can make requests right now; new accounts start with lower limits that rise as you use them. Wait ' + legacyWaitText(c.wait_seconds) + ', then carry on.';
                 case 'denied': return 'Your key is saved, but OpenAI refused access for this account. Check your OpenAI project settings at https://platform.openai.com/settings, or use a key from another project.';
                 case 'no_quota': return 'OpenAI accepted this key, but the account has no credit left. Add credit to your OpenAI account; the game will use this key once it can.';
-                case 'unreachable': return 'Could not reach OpenAI to check this key. It has been saved anyway; if it is wrong, the game will say so on your first turn.';
+                case 'unreachable': return 'Key saved. We couldn’t reach OpenAI to check it.';
                 case 'no_new_key': return c.has_key ? 'No new key entered. Your saved key was kept.' : null;
             }
             return null;
         }
         function renderLegacyKeyPanel() {
+            const keyStatus = document.getElementById('openai-key-status-text');
+            if (keyStatus) keyStatus.textContent = legacyKey.hasKey === null || legacyKey.check?.result === 'unreachable'
+                ? '' : legacyKey.hasKey ? 'Key saved.' : 'No key saved.';
             var guide = document.getElementById('openai-key-guide');
             if (guide) guide.style.display = legacyNeedsKey() ? '' : 'none';
             var line = document.getElementById('openai-key-check');
@@ -8046,8 +8059,6 @@
             // OpenAI key save + status (#1399: check on save, guided panel, keychain notice)
             socket.emit('get_openai_key');
             socket.on('openai_key_status', function (d) {
-                var el = document.getElementById('openai-key-status-text');
-                if (el) { el.textContent = (d && d.has_key) ? ' (a key is set)' : ' (no key set)'; }
                 legacyKey.hasKey = !!(d && d.has_key);
                 if (d && typeof d.keychain === 'boolean') legacyKey.keychain = d.keychain;
                 renderLegacyKeyPanel();
@@ -8078,7 +8089,7 @@
             socket.emit('get_gemini_key');
             socket.on('gemini_key_status', function (d) {
                 var el = document.getElementById('gemini-key-status-text');
-                if (el) { el.textContent = (d && d.has_key) ? ' (a key is set)' : ' (no key set)'; }
+                if (el) { el.textContent = (d && d.has_key) ? ' Key saved.' : ' No key saved.'; }
             });
             (function () {
                 var b = document.getElementById('gemini-key-save-btn');
@@ -8093,7 +8104,7 @@
             socket.emit('get_claude_key');
             socket.on('claude_key_status', function (d) {
                 var el = document.getElementById('claude-key-status-text');
-                if (el) { el.textContent = (d && d.has_key) ? ' (a key is set)' : ' (no key set)'; }
+                if (el) { el.textContent = (d && d.has_key) ? ' Key saved.' : ' No key saved.'; }
             });
             (function () {
                 var b = document.getElementById('claude-key-save-btn');

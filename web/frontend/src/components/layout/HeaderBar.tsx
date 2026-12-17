@@ -211,8 +211,8 @@ export function HeaderBar() {
         </button>
         {isLocalEdition && companionVoicesEnabled !== null && (
           <div className="w-64 min-w-0 max-w-full font-chrome text-xs text-secondary max-[761px]:col-span-2">
-            <label className="flex items-center gap-2 whitespace-nowrap">
-              Companion voices
+            <label className="flex flex-wrap items-center gap-2">
+              Separate companion replies
               <select
                 aria-describedby="companion-voices-note"
                 className="rounded border border-card bg-panel px-1 py-1 text-primary"
@@ -225,7 +225,7 @@ export function HeaderBar() {
               </select>
             </label>
             <p id="companion-voices-note" className="mt-0.5 whitespace-normal leading-tight">
-              Off is recommended for local models. It sends fewer requests each turn.
+              Companions prepare their own replies. Turning this off uses fewer AI requests.
             </p>
           </div>
         )}

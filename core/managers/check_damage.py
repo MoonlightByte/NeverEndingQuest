@@ -198,7 +198,7 @@ def settle(entry, faces=None, *, declined=False):
             return checks_state.complete_damage_score(check_id, line, None)
         outcome = _score(check_id, faces)
         if outcome.get("card"):
-            runtime._show_check_receipt(outcome["card"])
+            runtime._show_check_receipt(outcome["card"], stat=entry["stat"])
         return bool(outcome.get("settled"))
 
 

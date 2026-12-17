@@ -21,6 +21,7 @@ export type MessageType =
   /** #882: composer text offered by the game; never shown in the log. */
   | 'input_suggestion';
 export interface GameMessage {
+  completed_check?: string;
   type: MessageType;
   content: string;
   timestamp?: string;

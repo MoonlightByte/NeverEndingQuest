@@ -94,8 +94,8 @@ test('baseline scenario clears sticky processing before an initial capture', asy
 
   await expect(legacy.locator('#user-input')).toBeEnabled()
   await expect(react.getByLabel('Player input')).toBeEnabled()
-  await expect(legacy.locator('#user-input')).toHaveAttribute('placeholder', 'Enter your command...')
-  await expect(react.getByLabel('Player input')).toHaveAttribute('placeholder', 'Enter your command...')
+  await expect(legacy.locator('#user-input')).toHaveAttribute('placeholder', 'What do you say or do?')
+  await expect(react.getByLabel('Player input')).toHaveAttribute('placeholder', 'What do you say or do?')
 
   await Promise.all([legacy.close(), react.close()])
 })

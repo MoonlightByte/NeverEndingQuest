@@ -147,6 +147,9 @@ export function MessageCard({ message, images = [] }: MessageCardProps) {
             className="w-full min-w-0 max-w-[500px] flex-1 rounded-lg border px-3 py-2 text-center"
             style={{ backgroundColor: '#2a2a2a', borderColor: '#444' }}
           >
+            {message.type === 'system' && message.completed_check && (
+              <strong className="block text-base">{message.completed_check} complete. No need to roll again.</strong>
+            )}
             <div className="whitespace-pre-wrap font-log text-[13px] italic text-secondary" style={{ lineHeight: 1.4 }}>
               {message.content}
             </div>

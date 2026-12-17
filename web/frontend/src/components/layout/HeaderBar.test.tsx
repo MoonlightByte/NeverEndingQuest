@@ -62,6 +62,14 @@ describe('startup parity', () => {
     expect(screen.queryByText(/Choose Continue/)).toBeNull()
   })
 
+  it.skipIf((import.meta.env.VITE_EDITION ?? 'local') !== 'local')('explains the companion switch on desktop', () => {
+    useDialogs.setState(s => ({ settings: { ...s.settings, companionVoicesEnabled: true } }))
+    render(<HeaderBar />)
+    expect(screen.getByRole('combobox', { name: 'Separate companion replies' })).toBeTruthy()
+    expect(screen.getByText('Companions prepare their own replies. Turning this off uses fewer AI requests.')).toBeTruthy()
+    useDialogs.setState(s => ({ settings: { ...s.settings, companionVoicesEnabled: null } }))
+  })
+
   it('uses New Game for a connected first-run player', () => {
     useSession.getState().setConnected(true)
     render(<HeaderBar />)
