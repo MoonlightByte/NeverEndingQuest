@@ -210,7 +210,7 @@ async function run() {
   page.setDefaultTimeout(45000)
   await page.locator('.neq-character-name:visible, .tcs-name h3:visible').filter({hasText:name}).first().waitFor()
   await shot(phase+'-ready')
-  await page.getByRole('button',{name:/^(New Game|Start Game)$/i}).first().click()
+  await page.getByRole('button',{name:/^(New Game|Start Game|Continue)$/i}).first().click()
   const reply=page.locator('[data-message-type="narration"]:visible').filter({hasText:marker}).first()
   await reply.waitFor({state:'visible',timeout:105000})
   await reply.scrollIntoViewIfNeeded()
