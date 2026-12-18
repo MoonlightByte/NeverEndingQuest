@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.32] - 2026-12-18
+
 - A move takes its own turn. The Dungeon Master narrates the arrival and leaves further actions for your next decision.
 - If the game cannot finish checking a reply, it now tells you whether to try again or keep playing (#735).
 - The reminder about your first action in a fight now disappears when you answer it (#882).
 - Clearing the input box now dismisses the notice about a returned line (#1732).
+- A dice draft that was already used can no longer be sent against a later roll (#2535).
+- Clearer waiting and failure messages: one "Trying again" notice, and a plain line when a turn did not go through (#2536).
+- Plainer wording across notices and screens; the adventure-check notice shows once per adventure (#2538).
+
 ## [1.2.31] - 2026-12-17
 
 - The phone story log no longer announces a return to play after the whole party falls (#1403).
