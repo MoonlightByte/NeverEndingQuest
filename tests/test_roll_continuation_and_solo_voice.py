@@ -251,3 +251,529 @@ def test_reissue_limit_after_committed_insight(check_world, monkeypatch, answer)
               account_refusal_message=account_refusal_message, provider_refusal_line=provider_refusal_line)
     exec(compile(ast.Module([decision, failure], []), "main.py", "exec"), ns)
     assert ns["review_failure_message"] == account_refusal_message("reissue_limit", "openai", "followup")
+
+
+@pytest.fixture(scope="module")
+def project_move():
+    # Use the real player boundary without booting the game or a provider.
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                 and n.name in ("_player_move", "_travel_unsupported_siblings")]
+    env = {"_turn_check_outcomes": lambda history: history}
+    exec(compile(ast.Module(body=functions, type_ignores=[]), "move-boundary", "exec"), env)
+    party = {"module": "A", "worldConditions": {"currentLocationId": "C03"}}
+    return lambda actions, history=(), **kw: env["_player_move"](actions, party, history, **kw)
+
+
+def _row(kind, **params):
+    return {"action": kind, "parameters": params}
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_only_move_and_its_bookkeeping_survive(project_move, check):
+    move = _row("transitionLocation", newLocation="C05")
+    time = _row("updateTime", timeEstimate=5)
+    plot = _row("updatePlot")
+    escort = _row("moveOccupant", locationId="C05")
+    found = _row("updateCharacterInfo")
+    actions = [move, _row("transferItem"), _row("createEncounter"), time, plot, escort,
+               _row("moveOccupant", locationId="C07"), _row("updatePartyNPCs"), found]
+    result = project_move(actions, ["result"] if check else [])
+    assert actions == [move, time, plot, escort] + ([found] if check else [])
+    assert result == {"droppedActionTypes": [
+        "transferItem", "createEncounter", "moveOccupant", "updatePartyNPCs"
+    ] + ([] if check else ["updateCharacterInfo"])}
+
+
+def _review_body_nodes(*names):
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    body = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                and n.name == "_review_dm_candidate_body")
+    return tree, body
+
+
+def _order_check(actions, module="A"):
+    """main.py's own order checks, run on one draft: the correction or None."""
+    tree, body = _review_body_nodes()
+    nodes = []
+    for name in ("transition_indexes", "cross_module_indexes"):
+        assign = next(n for n in ast.walk(body) if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == name for t in n.targets))
+        check = next(n for n in ast.walk(body) if isinstance(n, ast.If)
+                     and ast.unparse(n.test).startswith(name + " and"))
+        nodes += [assign, check]
+    fact = next(n for n in tree.body if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "_TRAVEL_ORDER_FACT" for t in n.targets))
+    # The crossing check ends its branch with ``continue``: run it as a loop.
+    loop = ast.parse("for _ in (0,):\n    pass").body[0]
+    loop.body = nodes
+    env = {"actions": actions, "party_tracker_data": {"module": module}, "retry_count": 0,
+           "transition_check_passed": True, "retry_correction": None, "ai_response_content": "draft",
+           "info": lambda *a, **k: None}
+    exec(compile(ast.Module([fact, loop], []), "order-check", "exec"), env)
+    return env["retry_correction"]
+
+
+# Review of move-only14 (2026-12-18): first drafts replayed offline. On main
+# each goes back whole; none is projected, trimmed, reviewed or published.
+_FIRST_ROW_DRAFTS = {
+    # assess/move5/006 and move5/004: the X line, live stacked drafts.
+    "x_real006": [_row("updateCharacterInfo", characterName="Sable", changes="Equip Greatsword."),
+                  _row("transitionLocation", newLocation="C05", toward="C07"),
+                  _row("updateTime", timeEstimate=4)],
+    "x_real004": [_row("updateCharacterInfo", characterName="Sable", changes="Equip Greatsword."),
+                  _row("transitionLocation", newLocation="C05", toward="C07"),
+                  _row("updateTime", timeEstimate=4)],
+    "potion": [_row("updateCharacterInfo", characterName="Sable", changes="Drank one Potion of Healing."),
+               _row("transitionLocation", newLocation="C05"), _row("updateTime", timeEstimate=4)],
+    "hour_then_go": [_row("updateTime", timeEstimate=60), _row("transitionLocation", newLocation="C05")],
+    "rest_then_go": [_row("rest", restType="short"), _row("updateTime", timeEstimate=60),
+                     _row("transitionLocation", newLocation="C05")],
+    "plain_clock_first": [_row("updateTime", timeEstimate=4), _row("transitionLocation", newLocation="C05")],
+    "first_crossing_clock_first": [_row("updateTime", timeEstimate=12), _row("updatePartyTracker", module="B")],
+    "crossing_hour_first": [_row("updateTime", timeEstimate=60), _row("updatePartyTracker", module="B")],
+    "escort_first": [_row("moveOccupant", locationId="C05"), _row("transitionLocation", newLocation="C05")],
+    "plot_first": [_row("updatePlot"), _row("transitionLocation", newLocation="C05"),
+                   _row("updateTime", timeEstimate=4)],
+}
+
+
+@pytest.mark.parametrize("row", sorted(_FIRST_ROW_DRAFTS))
+@pytest.mark.parametrize("check", [False, True])
+def test_row_before_move_goes_back_whole(project_move, row, check):
+    import copy
+
+    actions = copy.deepcopy(_FIRST_ROW_DRAFTS[row])
+    # Owner 2026-12-18: the action placed first resolves, by main's own
+    # correction; no part of a stacked draft is applied or shown.
+    assert project_move(actions, ["result"] if check else []) is None
+    assert actions == _FIRST_ROW_DRAFTS[row]
+    correction = _order_check(actions)
+    assert correction is not None
+    if any(a["action"] == "transitionLocation" for a in actions):
+        assert "nearest step now, without transitionLocation" in correction
+
+
+@pytest.mark.parametrize("draft,expected", [
+    # assess/move14/001: the draw line, drafted as the move alone.
+    ([_row("transitionLocation", newLocation="C05"), _row("updateTime", timeEstimate=4)], []),
+    # assess/move11/002 and the plain M row: the move first is still projected.
+    ([_row("transitionLocation", newLocation="C05", toward="C07")], []),
+    ([_row("transitionLocation", newLocation="C05", toward="C07"),
+      _row("updateCharacterInfo", characterName="Sable"), _row("createEncounter"),
+      _row("updateTime", timeEstimate=5)], ["updateCharacterInfo", "createEncounter"]),
+    ([_row("updatePartyTracker", module="B"), _row("updateTime", timeEstimate=12)], []),
+])
+def test_move_first_draft_is_still_projected(project_move, draft, expected):
+    actions = list(draft)
+    assert project_move(actions) == {"droppedActionTypes": expected}
+    assert actions[0] is draft[0]
+    assert _order_check(actions) is None
+
+
+def test_order_verdict_is_an_ordinary_correction(project_move):
+    import json
+
+    tree, body = _review_body_nodes()
+    names = {"VALIDATION_CATEGORIES", "_T065_VERDICT_SCHEMA"}
+    nodes = [n for n in tree.body if isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id in names for t in n.targets)]
+    nodes += [n for n in tree.body if isinstance(n, ast.FunctionDef)
+              and n.name in ("_outside_move_scope", "_parse_dm_validation_verdict")]
+    env = {"json": json, "parse_json_safely": json.loads}
+    exec(compile(ast.Module(nodes, []), "order-verdict", "exec"), env)
+    assert "order" in env["VALIDATION_CATEGORIES"]
+    assert "order" in env["_T065_VERDICT_SCHEMA"]["properties"]["category"]["enum"]
+    # Review row draw_missing: live draft move14/001 (the move alone) for
+    # "I draw my greatsword, then head for the Field Gate.", with T065's
+    # demand for the draw labelled missing_action or order. The engine
+    # dropped nothing, so neither label is waived: the draw is drafted next.
+    draft = [_row("transitionLocation", newLocation="C05"), _row("updateTime", timeEstimate=4)]
+    facts = {"reason_code": "approved", "narrationStage": "after_commit", "travel_minutes": 4,
+             "travel_time": {"owner": "engine", "minutes_applied": 4},
+             "movementOnly": project_move(draft)}
+    assert facts["movementOnly"] == {"droppedActionTypes": []}
+    for category in ("missing_action", "order"):
+        assert not env["_outside_move_scope"](category, facts)
+    # A demanded row the engine itself removed is still waived (the loop guard).
+    stacked = dict(facts, movementOnly={"droppedActionTypes": ["updateCharacterInfo"]})
+    assert env["_outside_move_scope"]("missing_action", stacked)
+    assert not env["_outside_move_scope"]("order", stacked)
+    # No travel second opinion and no travel exhaustion line read it.
+    validate = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                    and n.name == "validate_ai_response")
+    second = next(n for n in ast.walk(validate) if isinstance(n, ast.If)
+                  and "claim_travel_second_opinion" in ast.unparse(n.test))
+    exhausted = next(n for n in ast.walk(body) if isinstance(n, ast.If)
+                     and "last_category in" in ast.unparse(n.test))
+    scope = Mock(claim_travel_second_opinion=lambda: True)
+    for category, travel in (("order", False), ("action_order", True), ("missing_action", False)):
+        test = compile(ast.Expression(second.test), "second", "eval")
+        assert eval(test, {"verdict_category": category, "travel_second_opinion_scope": scope}) is travel
+        test = compile(ast.Expression(exhausted.test), "exhausted", "eval")
+        assert eval(test, {"retry_stage": "validator", "last_category": category,
+                           "approved_transition_plan": object()}) is travel
+    verdict = json.dumps({"valid": False, "reason": "Draw first.", "category": "order"})
+    assert env["_parse_dm_validation_verdict"](verdict)[2] == "order"
+
+
+@pytest.mark.parametrize("path", ["prompts/validation/validation_prompt.txt",
+                                  "prompts/validation/validation_prompt_compressed.txt"])
+def test_reviewer_names_order_and_no_engine_deferral(path):
+    text = (Path(__file__).parents[1] / path).read_text(encoding="utf-8")
+    assert "moveDeferred" not in text
+    assert text.count("missing_action means only an extra action beside the move") == 1
+    assert text.count("a draft that moves instead is rejected as order. When you reject as order, "
+                      "say in the reason: resolve the step, do not move, end by asking if they are "
+                      "ready to go. Never reject a draft that resolves a step before leaving only for "
+                      "its closing question.") == 1
+    assert text.count("resolve that step with its action, do not move, and end by asking if they "
+                      "are ready to go.") == 1
+    # Move-only15 live M: the draft-narration scope covers every after-commit move.
+    assert text.count("On every move whose narrationStage is after_commit, trip stop or not") == 1
+    assert "When narrationStage is after_commit, the game writes" not in text
+
+
+def test_module_move_keeps_only_clock(project_move):
+    actions = [_row("updatePartyTracker", module="B"), _row("updatePlot"), _row("updateTime")]
+    assert project_move(actions) == {"droppedActionTypes": ["updatePlot"]}
+    assert [a["action"] for a in actions] == ["updatePartyTracker", "updateTime"]
+
+
+def test_no_choice_between_moves_or_same_place(project_move):
+    for destinations in (["C03"], ["C05", "C07"]):
+        actions = [_row("transitionLocation", newLocation=d) for d in destinations] + [_row("buy")]
+        original = list(actions)
+        assert project_move(actions) is None
+        assert actions == original
+
+
+def test_scene_encounter_at_destination_still_reaches_combat(project_move):
+    from core.combat.scene import validate_typed_encounter_actions
+
+    encounter = _row("createEncounter", player="Sable", npcs=[], monsters=["Wolf"], scene={
+        "participants": [
+            {"participantKey": key, "participation": "active", "initiativeEligible": True,
+             "controller": controller}
+            for key, controller in [("player:0", "human"), ("monster:0", "actor_agent")]
+        ], "relations": [], "objectives": [], "disclosureGrants": []})
+    actions = [encounter]
+    assert project_move(actions) is None
+    assert actions == [encounter]
+    validate_typed_encounter_actions({"actions": actions})
+
+
+@pytest.mark.parametrize("reason", ["unvisited", "hostile_presence", "route_halt", None, "untrusted"])
+def test_goal_only_carries_engine_stop_enum(reason):
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    goal = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_trip_goal")
+    env = {}
+    exec(compile(ast.Module(body=[goal], type_ignores=[]), "trip-goal", "exec"), env)
+    original = {"location_id": "C07", "name": "Corn"}
+    record = {**original, "hostiles": ["hidden"]}
+    if reason:
+        record["stop_reason"] = reason
+    expected = dict(original)
+    if reason and reason != "untrusted":
+        expected["stop_reason"] = reason
+    assert env["_trip_goal"]({"trip_goal": record}) == expected
+
+
+@pytest.mark.parametrize("line,down", [
+    ('I walk. "Wait!"\nWhat now?', False), (None, False), ("", False),
+    ({"action": "createEncounter"}, False), ("I walk.", True),
+])
+def test_stitch_line_last_or_missing(line, down):
+    import json
+
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    stitch = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                  and n.name == "generate_seamless_transition_narration")
+    # Stop at the provider boundary and exercise only the actual prompt builder.
+    stitch.body = [n for n in stitch.body if not isinstance(n, (ast.ImportFrom, ast.Try))]
+    stitch.body.append(ast.parse("return stitching_prompt").body[0])
+    env = {"json": json, "debug": Mock()}
+    exec(compile(ast.Module(body=[stitch], type_ignores=[]), "stitch", "exec"), env)
+    fact = '\n{"movementOnly": {"droppedActionTypes": []}}'
+    text = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact,
+                            down_rules="Down." if down else None)
+    if line and isinstance(line, str) and not down:
+        assert json.loads(text.splitlines()[-1]) == {"playerLine": line}
+        assert text.splitlines()[-2] == fact.strip()
+        # A manner in the player's line ("greatsword ready") is not a committed fact.
+        assert ("Do not state gear, position or condition beyond the committed facts, "
+                "including any the player's line describes.") in text
+    else:
+        assert text.endswith(fact)
+        assert "The player's line for this turn" not in text
+
+
+def test_move_review_missing_action_is_scoped_to_projected_turn():
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+              and n.name == "_outside_move_scope")
+    env = {}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "move-review", "exec"), env)
+    outside = env[fn.name]
+    for removed in ([], ["updateCharacterInfo"], ["createEncounter", "rollCheck"]):
+        facts = {"reason_code": "approved", "narrationStage": "after_commit", "travel_minutes": 4,
+                 "travel_time": {"owner": "engine", "minutes_applied": 4},
+                 "movementOnly": {"droppedActionTypes": removed}}
+        # Only rows the engine removed from this draft can be waived.
+        assert outside("missing_action", facts) == bool(removed)
+        for category in ("travel", "action_order", "order", "reference", "inventory",
+                         "unrequested_action", "other", None):
+            assert not outside(category, facts)
+        for key in facts:
+            assert not outside("missing_action", {k: v for k, v in facts.items() if k != key})
+        assert not outside("missing_action", dict(facts, reason_code="unvisited_stop"))
+        assert not outside("missing_action", dict(facts, narrationStage="before"))
+    assert not outside("missing_action", None)
+
+
+@pytest.fixture(scope="module")
+def travel_clock():
+    import json
+
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_bytes())
+    names = {"_bind_move_clock", "_engine_timed_candidate", "_outside_move_scope",
+             "_clean_move", "_transition_trip_minutes", "_move_repair_draft"}
+    functions = [fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name in names]
+    env = {"json": json}
+    exec(compile(ast.Module(functions, []), "move-clock", "exec"), env)
+    return env
+
+
+@pytest.mark.parametrize("estimates,rest,verdict,minutes,discarded", [
+    ([4], False, "none", 4, 0),  # main's corrected draft
+    ([4, 60], True, "none", 4, 1),
+    ([4, 60], True, "missing_action", 4, 1),
+    ([60, 4], True, "missing_action", 4, 1),
+    ([60], True, "none", 4, 1),
+    ([60, 90], True, "none", 4, 2),
+    ([4, 4], False, "none", 4, 1),
+    ([], True, "missing_action", 4, 0),
+    ([12], False, "none", 12, 0),
+    ([2], False, "none", 4, 0),
+])
+def test_one_committed_travel_clock(project_move, travel_clock, estimates, rest, verdict,
+                                    minutes, discarded):
+    import json
+    from updates.update_world_time import calculate_world_time_fields
+
+    bind = travel_clock["_bind_move_clock"]
+    time_candidate = travel_clock["_engine_timed_candidate"]
+    outside = travel_clock["_outside_move_scope"]
+    move = _row("transitionLocation", newLocation="C05")
+    actions = [move] + [_row("updateTime", timeEstimate=n) for n in estimates]
+    if rest:
+        actions.append(_row("rest", restType="short"))
+    movement = project_move(actions)
+    bound = bind(actions, movement, 4)
+    raw, applied = time_candidate(json.dumps({"actions": bound}), 4)
+    assert json.loads(raw)["actions"] == [move, _row("updateTime", timeEstimate=minutes)]
+    assert movement["droppedActionTypes"] == (["rest"] if rest else []) + ["updateTime"] * discarded
+    facts = {"reason_code": "approved", "narrationStage": "after_commit", "travel_minutes": 4,
+             "movementOnly": movement, "travel_time": {"owner": "engine", "minutes_applied": applied}}
+    assert verdict == "none" or outside(verdict, facts)
+    assert applied == minutes
+    arrival = calculate_world_time_fields({"time": "14:32:00", "day": 7}, applied)
+    assert arrival["time"] == ("14:44:00" if minutes == 12 else "14:36:00")
+    assert outside("missing_action", facts) == (applied == 4 and bool(movement["droppedActionTypes"]))
+
+
+def test_clock_ownership_and_sibling_boundaries(project_move, travel_clock):
+    bind = travel_clock["_bind_move_clock"]
+    outside = travel_clock["_outside_move_scope"]
+    move = _row("transitionLocation", newLocation="C05")
+    clock = _row("updateTime", timeEstimate=4)
+    for clocks in ([], [clock, clock], [clock, _row("rest")],
+                   [_row("updateTime", timeEstimate=60, restType="short")],
+                   [_row("updateTime", timeEstimate=True)]):
+        actions = [move] + clocks
+        movement = project_move(actions)
+        assert bind(actions, movement, None) == (None if clocks else [move])
+        assert not outside("missing_action", {"reason_code": "approved",
+                           "narrationStage": "after_commit", "movementOnly": movement})
+        assert bind(actions, movement, 4) == [move, clock]
+    for destination in ("C05", "C07"):
+        actions = [move, clock, _row("transitionLocation", newLocation=destination)]
+        assert project_move(actions) is None
+
+    # Multiple escorts and immediate plot effects are independent receipts.
+    siblings = [_row("moveOccupant", occupantId=x, locationId="C05") for x in ("A", "B")]
+    siblings += [_row("updatePlot", plotId=x) for x in ("X", "Y")]
+    actions = [move, clock, *siblings, _row("updateCharacterInfo"), _row("updateCharacterInfo")]
+    movement = project_move(actions)
+    assert bind(actions, movement, 4) == [move, clock, *siblings]
+    assert movement["droppedActionTypes"] == ["updateCharacterInfo"] * 2
+
+
+@pytest.mark.parametrize("path", ["direct", "overshoot", "redraft", "late", "reload", "cross"])
+def test_stacked_clock_is_stripped_and_repair_is_independent(path, project_move, travel_clock, monkeypatch):
+    import json
+    from core.effects.clock import scalar_from_calendar
+    from core.nql import travel
+    from updates.update_world_time import calculate_world_time_fields
+    from utils import module_joins
+
+    crossing = path == "cross"
+    move = (_row("updatePartyTracker", module="B") if crossing else
+            _row("transitionLocation", newLocation="C07" if path == "overshoot" else "C05"))
+    hour = _row("updateTime", timeEstimate=60)
+    actions = [move, hour, _row("rest", restType="short")]
+    movement = project_move(actions)
+    assert not travel_clock["_clean_move"](actions, movement)
+    if path in ("overshoot", "redraft", "late", "cross"):
+        packet = travel_clock["_move_repair_draft"](json.dumps({"actions": actions}), {"module": "A"})
+        actions = json.loads(packet)["actions"]
+        assert actions == [move]
+        if path == "overshoot":
+            actions[0]["parameters"] = {"newLocation": "C05", "toward": "C07"}
+        elif path != "cross":
+            actions.append(hour)  # Fresh clean estimate, even at the same number.
+        movement = project_move(actions)
+        assert travel_clock["_clean_move"](actions, movement)
+
+    duration = 4
+    if crossing:
+        join = module_joins.proposed("A", "C03", "B", "C05", 4, "")
+        monkeypatch.setattr(module_joins, "between", lambda *a: join)
+        view = {"destinations": [{"to": module_joins.place("B", "C05"), "ticks": 240}]}
+        monkeypatch.setattr(travel, "map_view", lambda *a, **kw: {"view": view})
+        trip = travel.crossing("A", "C03", "B", "C05", None)
+        assert trip["minutes"] == duration == travel.clock_minutes(trip["clock_action"])
+        assert travel.clock_minutes(travel.crossing("A", "C03", "B", "C05", hour)["clock_action"]) == 60
+    bound = travel_clock["_bind_move_clock"](actions, movement, duration)
+    if crossing:
+        applied = travel.clock_minutes(bound[1])
+    else:
+        _, applied = travel_clock["_engine_timed_candidate"](json.dumps({"actions": bound}), duration)
+    assert applied == (60 if path in ("redraft", "late") else duration)
+    facts = {"reason_code": "approved", "narrationStage": "after_commit", "movementOnly": movement,
+             "travel_minutes": duration, "travel_time": {"owner": "engine", "minutes_applied": 60}}
+    assert not travel_clock["_outside_move_scope"]("missing_action", facts)
+
+    before = {"time": "14:32:00", "day": 7}
+    deferred = travel.timed_deferred(bound[1:], duration)
+    assert deferred == [_row("updateTime", timeEstimate=applied)]
+    after = calculate_world_time_fields(before, travel.clock_minutes(deferred[0]))
+    record = {"family": "updateTime", "receipt": {"before": before, "arrivedTick": scalar_from_calendar(after)}}
+    checkpoint = {"deferred_actions": {"actions": [record]}}
+    if path == "reload":
+        checkpoint = json.loads(json.dumps(checkpoint))
+    assert travel_clock["_transition_trip_minutes"](checkpoint) == applied
+    assert after["time"] == ("15:32:00" if applied == 60 else "14:36:00")
+
+
+@pytest.mark.parametrize("initial", ["rest", "omit", "plot", "dirty", "double"])
+def test_first_crossing_accepts_clean_correction(project_move, travel_clock, monkeypatch, initial):
+    import json
+    from core.nql import travel
+    from utils import module_joins
+
+    monkeypatch.setattr(module_joins, "between", lambda *a: None)
+    move = _row("updatePartyTracker", module="B")
+    clean = _row("updateTime", timeEstimate=12)
+    first = [move] + {
+        "rest": [_row("updateTime", timeEstimate=60), _row("rest", restType="short")],
+        "omit": [],
+        "plot": [clean, _row("updatePlot", plotId="PP001")],
+        "dirty": [_row("updateTime", timeEstimate=60, restType="short")],
+        "double": [clean, clean],
+    }[initial]
+    for index, actions in enumerate((first, [move, clean])):
+        movement = project_move(actions)
+        proposed = actions[1] if len(actions) == 2 and travel_clock["_clean_move"](actions, movement) else None
+        trip = travel.crossing("A", "C03", "B", "C05", proposed)
+        if index == 0:
+            assert proposed is None and trip["join"] is None
+            packet = travel_clock["_move_repair_draft"](json.dumps({"actions": actions}), {"module": "A"})
+            assert json.loads(packet)["actions"] == [move]
+        else:
+            assert trip["minutes"] == trip["join"]["minutes"] == 12
+            assert travel_clock["_bind_move_clock"](actions, movement, trip["minutes"]) == actions
+    for row in (None, _row("updateTime", timeEstimate=60, restType="short"),
+                _row("updateTime", timeEstimate=True), _row("updateTime", timeEstimate=-1)):
+        assert travel.crossing("A", "C03", "B", "C05", row)["join"] is None
+
+
+def test_clean_careful_move_at_dusk(project_move, travel_clock):
+    import json
+    from core.effects.clock import day_night
+    from updates.update_world_time import calculate_world_time_fields
+
+    actions = [_row("transitionLocation", newLocation="C05"), _row("updateTime", timeEstimate=12)]
+    movement = project_move(actions)
+    bind = travel_clock["_bind_move_clock"]
+    assert bind(actions, movement, None) is actions
+    assert bind(actions, movement, 4) is actions
+    raw = json.dumps({"actions": actions})
+    assert travel_clock["_engine_timed_candidate"](raw, 4) == (raw, 12)
+    end = calculate_world_time_fields({"time": "18:52:00", "day": 7}, 12)
+    assert end["time"] == "19:04:00" and day_night(end["time"]) == "Night"
+    assert bind(actions, movement, 4, hosted_removed=True)[1] == _row("updateTime", timeEstimate=4)
+
+
+@pytest.mark.parametrize("route", ["local", "known", "first"])
+@pytest.mark.parametrize("shape,leg,first", [
+    # M move, T hour, R rest. None means a correction is required.
+    # O means a row before the move: main's order check sends it back whole.
+    ("M", 4, None), ("MT", 60, 60), ("TM", "O", "O"),
+    ("MTT", 4, None), ("TMT", "O", "O"), ("TTM", "O", "O"),
+    ("MR", 4, None), ("RM", "O", "O"),
+    ("MTR", 4, None), ("MRT", 4, None), ("TMR", "O", "O"),
+    ("TRM", "O", "O"), ("RMT", "O", "O"), ("RTM", "O", "O"),
+    ("MZ", 4, 1), ("MN", 4, None), ("MF", 4, None),
+    ("MS", 4, None), ("MB", 4, None), ("MP", 4, None),
+    ("ML", 4, 2), ("MM", None, None),
+    ("EM", "O", "O"), ("MQ", 4, None), ("MH", 4, None),
+])
+def test_original_travel_shape(project_move, travel_clock, monkeypatch, route, shape, leg, first):
+    import json
+    from core.nql import travel
+    from utils import module_joins
+
+    move = (_row("transitionLocation", newLocation="C05") if route == "local"
+            else _row("updatePartyTracker", module="B"))
+    rows = {"M": move, "R": _row("rest", restType="short"),
+            "P": _row("updateTime", timeEstimate=60, restType="short")}
+    values = {"T": 60, "Z": 0, "N": -2, "F": 12.5, "S": "12", "B": True, "L": 2, "E": 4}
+    rows.update({code: _row("updateTime", timeEstimate=n) for code, n in values.items()})
+    rows["Q"] = dict(rows["T"], restType="short")
+    rows["H"] = rows["T"]  # A shorthand row after structural repair.
+    actions = [rows[key].copy() for key in shape]
+    movement = project_move(actions, repaired="H" in shape)
+    if shape == "MM":
+        assert movement is None and actions == [move, move]
+        return
+    if leg == "O":
+        # Main's outcome: nothing is projected and the whole draft goes back.
+        assert movement is None and actions == [rows[key] for key in shape]
+        assert _order_check(actions) is not None
+        return
+    clean = travel_clock["_clean_move"](actions, movement)
+    assert clean == (shape in {"M", "MT", "ML", "MZ"})
+    expected = first if route == "first" else leg
+    duration = 4
+    if route != "local":
+        join = module_joins.proposed("A", "C03", "B", "C05", 4, "") if route == "known" else None
+        monkeypatch.setattr(module_joins, "between", lambda *a: join)
+        view = {"destinations": [{"to": module_joins.place("B", "C05"), "ticks": 240}]}
+        monkeypatch.setattr(travel, "map_view", lambda *a, **kw: {"view": view})
+        proposed = actions[1] if clean and len(actions) == 2 else None
+        trip = travel.crossing("A", "C03", "B", "C05", proposed)
+        duration = trip["minutes"]
+        assert duration == (first if route == "first" else 4)
+        if expected is None:
+            assert trip["join"] is None and proposed is None
+            repair = travel_clock["_move_repair_draft"](json.dumps({"actions": actions}), {"module": "A"})
+            assert json.loads(repair)["actions"] == [move]
+            return
+        assert trip["join"]["minutes"] == duration
+    bound = travel_clock["_bind_move_clock"](actions, movement, duration)
+    assert bound == [move, _row("updateTime", timeEstimate=expected)]
+    if not clean:
+        dropped = movement["droppedActionTypes"]
+        assert dropped.count("updateTime") == len(shape) - 1 - shape.count("R")
+        assert dropped.count("rest") == shape.count("R")

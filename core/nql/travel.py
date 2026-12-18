@@ -103,6 +103,17 @@ def floor_minutes(travel_minutes: int) -> int:
     return travel_minutes
 
 
+def clock_minutes(action):
+    """Only the typed travel estimate can seed an unknown journey."""
+    if not isinstance(action, dict) or set(action) != {"action", "parameters"}:
+        return None
+    params = action["parameters"]
+    if action["action"] != "updateTime" or not isinstance(params, dict) or set(params) != {"timeEstimate"}:
+        return None
+    value = params["timeEstimate"]
+    return value if type(value) is int and value >= 0 else None
+
+
 def timed_deferred(deferred: List[Any], travel_minutes: Optional[int]) -> List[Any]:
     """The deferred actions of an engine-approved move with its travel time
     applied (C11): the first travel-owned updateTime is raised to the
@@ -415,7 +426,7 @@ def stop_reason(verdict: Dict[str, Any]) -> str:
 
 
 def crossing(source_module: str, source_location: str, target_module: str, target_location: str,
-             clock_action: Dict[str, Any], *, root: str = ".") -> Dict[str, Any]:
+             clock_action: Optional[Dict[str, Any]], *, root: str = ".") -> Dict[str, Any]:
     """The join a module switch travels over, and its clock action (C12):
     {"join", "minutes", "clock_action"}. The first crossing between the two
     modules proposes the join (the place the party leaves, the place it
@@ -428,7 +439,9 @@ def crossing(source_module: str, source_location: str, target_module: str, targe
         from utils import module_joins
         join = module_joins.between(source_module, target_module, root)
         if join is None:
-            estimate = ((clock_action or {}).get("parameters") or {}).get("timeEstimate")
+            estimate = clock_minutes(clock_action)
+            if estimate is None or estimate > module_joins.MAX_MINUTES:
+                return none
             join = module_joins.proposed(source_module, source_location, target_module, target_location,
                                          estimate, "")
             if join is None:
