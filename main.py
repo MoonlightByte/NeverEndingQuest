@@ -5021,7 +5021,7 @@ def _strip_hosted_builds(response_text):
     return json.dumps(parsed, ensure_ascii=True), removed, len(kept)
 
 
-def _player_move(actions, party, history):
+def _player_move(actions, party, history, *, repaired=False):
     """Project a single destination before validating any discarded operation.
 
     Never choose between destinations or authorize a move here. The retained
@@ -5055,9 +5055,16 @@ def _player_move(actions, party, history):
     travel = {"action": "transitionLocation", "parameters": {"newLocation": destination}}
     outcomes = _turn_check_outcomes(history) if not crossing and any(
         row["action"] == "updateCharacterInfo" for row in actions) else []
+    # Bind ownership before projecting the move to index zero. A wait
+    # before departure cannot price this leg, even on a first crossing.
     kept, dropped = [move], []
+    before_move = True
     for row in actions:
         if row is move:
+            before_move = False
+            continue
+        if row["action"] == "updateTime" and (before_move or repaired):
+            dropped.append(row["action"])
             continue
         if crossing:
             allowed = row["action"] == "updateTime"
@@ -5148,7 +5155,7 @@ def validate_json_structure(response_text, *, party_tracker_data=None, project_m
         elif structure_issues:
             return False, None, f"Structure errors: {'; '.join(structure_issues)}"
 
-        if project_move and project_move(parsed["actions"]):
+        if project_move and project_move(parsed["actions"], repaired=bool(structure_issues)):
             validated_response = json.dumps(parsed, ensure_ascii=True)
 
         for action in parsed["actions"]:
@@ -5550,10 +5557,10 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
     # Pre-validate JSON structure
     movement = None
 
-    def project_move(actions):
+    def project_move(actions, *, repaired):
         nonlocal movement
         before = list(actions)
-        movement = _player_move(actions, party_tracker_data, player_history)
+        movement = _player_move(actions, party_tracker_data, player_history, repaired=repaired)
         return actions != before
 
     is_valid_structure, fixed_response, structure_message = validate_json_structure(

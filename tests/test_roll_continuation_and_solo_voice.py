@@ -253,7 +253,7 @@ def test_reissue_limit_after_committed_insight(check_world, monkeypatch, answer)
     assert ns["review_failure_message"] == account_refusal_message("reissue_limit", "openai", "followup")
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def project_move():
     # Use the real player boundary without booting the game or a provider.
     tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
@@ -262,7 +262,7 @@ def project_move():
     env = {"_turn_check_outcomes": lambda history: history}
     exec(compile(ast.Module(body=functions, type_ignores=[]), "move-boundary", "exec"), env)
     party = {"module": "A", "worldConditions": {"currentLocationId": "C03"}}
-    return lambda actions, history=(): env["_player_move"](actions, party, history)
+    return lambda actions, history=(), **kw: env["_player_move"](actions, party, history, **kw)
 
 
 def _row(kind, **params):
@@ -541,7 +541,7 @@ def test_first_crossing_accepts_clean_correction(project_move, travel_clock, mon
             assert trip["minutes"] == trip["join"]["minutes"] == 12
             assert travel_clock["_bind_move_clock"](actions, movement, trip["minutes"]) == actions
     for row in (None, _row("updateTime", timeEstimate=60, restType="short"),
-                _row("updateTime", timeEstimate=True), _row("updateTime", timeEstimate=0)):
+                _row("updateTime", timeEstimate=True), _row("updateTime", timeEstimate=-1)):
         assert travel.crossing("A", "C03", "B", "C05", row)["join"] is None
 
 
@@ -560,3 +560,61 @@ def test_clean_careful_move_at_dusk(project_move, travel_clock):
     end = calculate_world_time_fields({"time": "18:52:00", "day": 7}, 12)
     assert end["time"] == "19:04:00" and day_night(end["time"]) == "Night"
     assert bind(actions, movement, 4, hosted_removed=True)[1] == _row("updateTime", timeEstimate=4)
+
+
+@pytest.mark.parametrize("route", ["local", "known", "first"])
+@pytest.mark.parametrize("shape,leg,first", [
+    # M move, T hour, R rest. None means a correction is required.
+    ("M", 4, None), ("MT", 60, 60), ("TM", 4, None),
+    ("MTT", 4, None), ("TMT", 4, None), ("TTM", 4, None),
+    ("MR", 4, None), ("RM", 4, None),
+    ("MTR", 4, None), ("MRT", 4, None), ("TMR", 4, None),
+    ("TRM", 4, None), ("RMT", 4, None), ("RTM", 4, None),
+    ("MZ", 4, 1), ("MN", 4, None), ("MF", 4, None),
+    ("MS", 4, None), ("MB", 4, None), ("MP", 4, None),
+    ("ML", 4, 2), ("MM", None, None),
+    ("EM", 4, None), ("MQ", 4, None), ("MH", 4, None),
+])
+def test_original_travel_shape(project_move, travel_clock, monkeypatch, route, shape, leg, first):
+    import json
+    from core.nql import travel
+    from utils import module_joins
+
+    move = (_row("transitionLocation", newLocation="C05") if route == "local"
+            else _row("updatePartyTracker", module="B"))
+    rows = {"M": move, "R": _row("rest", restType="short"),
+            "P": _row("updateTime", timeEstimate=60, restType="short")}
+    values = {"T": 60, "Z": 0, "N": -2, "F": 12.5, "S": "12", "B": True, "L": 2, "E": 4}
+    rows.update({code: _row("updateTime", timeEstimate=n) for code, n in values.items()})
+    rows["Q"] = dict(rows["T"], restType="short")
+    rows["H"] = rows["T"]  # A shorthand row after structural repair.
+    actions = [rows[key].copy() for key in shape]
+    movement = project_move(actions, repaired="H" in shape)
+    if shape == "MM":
+        assert movement is None and actions == [move, move]
+        return
+    clean = travel_clock["_clean_move"](actions, movement)
+    assert clean == (shape in {"M", "MT", "ML", "MZ"})
+    expected = first if route == "first" else leg
+    duration = 4
+    if route != "local":
+        join = module_joins.proposed("A", "C03", "B", "C05", 4, "") if route == "known" else None
+        monkeypatch.setattr(module_joins, "between", lambda *a: join)
+        view = {"destinations": [{"to": module_joins.place("B", "C05"), "ticks": 240}]}
+        monkeypatch.setattr(travel, "map_view", lambda *a, **kw: {"view": view})
+        proposed = actions[1] if clean and len(actions) == 2 else None
+        trip = travel.crossing("A", "C03", "B", "C05", proposed)
+        duration = trip["minutes"]
+        assert duration == (first if route == "first" else 4)
+        if expected is None:
+            assert trip["join"] is None and proposed is None
+            repair = travel_clock["_move_repair_draft"](json.dumps({"actions": actions}), {"module": "A"})
+            assert json.loads(repair)["actions"] == [move]
+            return
+        assert trip["join"]["minutes"] == duration
+    bound = travel_clock["_bind_move_clock"](actions, movement, duration)
+    assert bound == [move, _row("updateTime", timeEstimate=expected)]
+    if not clean:
+        dropped = movement["droppedActionTypes"]
+        assert dropped.count("updateTime") == len(shape) - 1 - shape.count("R")
+        assert dropped.count("rest") == shape.count("R")

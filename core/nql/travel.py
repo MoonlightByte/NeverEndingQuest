@@ -440,7 +440,7 @@ def crossing(source_module: str, source_location: str, target_module: str, targe
         join = module_joins.between(source_module, target_module, root)
         if join is None:
             estimate = clock_minutes(clock_action)
-            if estimate is None or not 1 <= estimate <= module_joins.MAX_MINUTES:
+            if estimate is None or estimate > module_joins.MAX_MINUTES:
                 return none
             join = module_joins.proposed(source_module, source_location, target_module, target_location,
                                          estimate, "")
