@@ -7,8 +7,8 @@ on:
         description: Released product to package
         required: true
         type: choice
-        default: v1.2.31
-        options: [v1.2.31, v1.2.30, v1.2.29, v1.2.28, 2cd35cb1c324b520b124a5dcb21d96a65693cfe4, 7b4ff96157bd696b349d97cd0de264dd9b79a1bb, fbdc3ca224967b7bddc729826028e1d9e8c79351, add2c257cfb391e6c7710ec8e7fac0e64f1d6571, 059db00dcd103e52b673971b2202f6c0cf2c0538, adfc81d3bd42e33210e9b4a9a711e6844182ca86, 1f48207e9bc3d0bee3666c04f2ba805267108241, ff56ec22279a86c9150f341cb2b83a5f38e4ca9e, a170bc99a0fcff9a9de4a60707fcf38472ca021c, 0a4a6a46361f095ea64c35a6cdce52379f8fe4fe, 0cdb8e4902473f54dac89ee700ae400f3436ff32, b9ab0712adb42cb491faa69afb1e48350f75f7e7]
+        default: v1.2.32
+        options: [v1.2.32, v1.2.31, v1.2.30, v1.2.29, v1.2.28, 2cd35cb1c324b520b124a5dcb21d96a65693cfe4, 7b4ff96157bd696b349d97cd0de264dd9b79a1bb, fbdc3ca224967b7bddc729826028e1d9e8c79351, add2c257cfb391e6c7710ec8e7fac0e64f1d6571, 059db00dcd103e52b673971b2202f6c0cf2c0538, adfc81d3bd42e33210e9b4a9a711e6844182ca86, 1f48207e9bc3d0bee3666c04f2ba805267108241, ff56ec22279a86c9150f341cb2b83a5f38e4ca9e, a170bc99a0fcff9a9de4a60707fcf38472ca021c, 0a4a6a46361f095ea64c35a6cdce52379f8fe4fe, 0cdb8e4902473f54dac89ee700ae400f3436ff32, b9ab0712adb42cb491faa69afb1e48350f75f7e7]
 
 permissions:
   contents: read
@@ -36,6 +36,7 @@ jobs:
           TARGET: ${{ inputs.ref }}
         run: |
           $pins = @{
+            'v1.2.32' = 'b70b37f0b7664adf6629a3d3c8e479bdf7da4a2b'
             'v1.2.31' = '7824058ecf7aaf2102f177b77de6e5b346fb8471'
             'v1.2.30' = 'a9c0991b0f9abcbdc6c2701589e8a50d151b343a'
             '0cdb8e4902473f54dac89ee700ae400f3436ff32' = '0cdb8e4902473f54dac89ee700ae400f3436ff32'
