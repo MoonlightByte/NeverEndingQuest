@@ -285,52 +285,137 @@ def test_only_move_and_its_bookkeeping_survive(project_move, check):
     ] + ([] if check else ["updateCharacterInfo"])}
 
 
-@pytest.mark.parametrize("check", [False, True])
-def test_action_written_before_move_defers_the_move(project_move, check):
-    move = _row("transitionLocation", newLocation="C05")
-    escort = _row("moveOccupant", locationId="C05")
-    potion = _row("updateCharacterInfo", characterName="Sable")
-    hour = _row("updateTime", timeEstimate=60)
-    # Owner 2026-12-18: the action placed first resolves; the move waits.
-    for before in ([potion], [hour], [potion, escort], [escort, hour],
-                   [_row("moveOccupant", locationId="C07")], [_row("updatePlot")]):
-        actions = before + [move, _row("updateTime", timeEstimate=4), _row("updatePlot")]
-        assert project_move(actions, ["result"] if check else []) == {"moveDeferred": {
-            "droppedActionTypes": [r["action"] for r in [*before, move] if r is escort or r is move]
-            + ["updateTime", "updatePlot"]}}
-        assert actions == [r for r in before if r is not escort]
-    # Escort bookkeeping alone is not an action: the move still comes first.
-    actions = [escort, move, hour]
-    assert project_move(actions) == {"droppedActionTypes": []}
-    assert actions == [move, escort, hour]
-    # A first crossing has no escort bookkeeping; anything before it is the turn.
-    actions = [escort, _row("updatePartyTracker", module="B"), hour]
-    assert project_move(actions) == {"moveDeferred": {
-        "droppedActionTypes": ["updatePartyTracker", "updateTime"]}}
-    assert actions == [escort]
-    # #594 keeps working when the scored check is recorded after the move.
-    actions = [move, potion]
-    assert project_move(actions, ["result"]) == {"droppedActionTypes": []}
-    assert actions == [move, potion]
-
-
-def test_deferred_move_review_sets_aside_only_a_demand_for_the_move():
+def _review_body_nodes(*names):
     tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
-              and n.name == "_outside_deferred_scope")
-    env = {}
-    exec(compile(ast.Module(body=[fn], type_ignores=[]), "deferred-review", "exec"), env)
-    outside = env[fn.name]
-    written = {"moveDeferred": {"droppedActionTypes": []}}
-    stacked = {"moveDeferred": {"droppedActionTypes": ["transitionLocation", "updateTime"]}}
-    for category in ("travel", "action_order"):
-        assert outside(category, written)
-        # A draft the engine trimmed may narrate the departure: correct it.
-        assert not outside(category, stacked)
-    for category in ("missing_action", "inventory", "resources", "other", "none", None):
-        assert not outside(category, written)
-    for facts in (None, {}, {"moveDeferred": True}, {"movementOnly": {"droppedActionTypes": []}}):
-        assert not outside("travel", facts)
+    body = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                and n.name == "_review_dm_candidate_body")
+    return tree, body
+
+
+def _order_check(actions, module="A"):
+    """main.py's own order checks, run on one draft: the correction or None."""
+    tree, body = _review_body_nodes()
+    nodes = []
+    for name in ("transition_indexes", "cross_module_indexes"):
+        assign = next(n for n in ast.walk(body) if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == name for t in n.targets))
+        check = next(n for n in ast.walk(body) if isinstance(n, ast.If)
+                     and ast.unparse(n.test).startswith(name + " and"))
+        nodes += [assign, check]
+    fact = next(n for n in tree.body if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "_TRAVEL_ORDER_FACT" for t in n.targets))
+    # The crossing check ends its branch with ``continue``: run it as a loop.
+    loop = ast.parse("for _ in (0,):\n    pass").body[0]
+    loop.body = nodes
+    env = {"actions": actions, "party_tracker_data": {"module": module}, "retry_count": 0,
+           "transition_check_passed": True, "retry_correction": None, "ai_response_content": "draft",
+           "info": lambda *a, **k: None}
+    exec(compile(ast.Module([fact, loop], []), "order-check", "exec"), env)
+    return env["retry_correction"]
+
+
+# Review of move-only14 (2026-12-18): first drafts replayed offline. On main
+# each goes back whole; none is projected, trimmed, reviewed or published.
+_FIRST_ROW_DRAFTS = {
+    # assess/move5/006 and move5/004: the X line, live stacked drafts.
+    "x_real006": [_row("updateCharacterInfo", characterName="Sable", changes="Equip Greatsword."),
+                  _row("transitionLocation", newLocation="C05", toward="C07"),
+                  _row("updateTime", timeEstimate=4)],
+    "x_real004": [_row("updateCharacterInfo", characterName="Sable", changes="Equip Greatsword."),
+                  _row("transitionLocation", newLocation="C05", toward="C07"),
+                  _row("updateTime", timeEstimate=4)],
+    "potion": [_row("updateCharacterInfo", characterName="Sable", changes="Drank one Potion of Healing."),
+               _row("transitionLocation", newLocation="C05"), _row("updateTime", timeEstimate=4)],
+    "hour_then_go": [_row("updateTime", timeEstimate=60), _row("transitionLocation", newLocation="C05")],
+    "rest_then_go": [_row("rest", restType="short"), _row("updateTime", timeEstimate=60),
+                     _row("transitionLocation", newLocation="C05")],
+    "plain_clock_first": [_row("updateTime", timeEstimate=4), _row("transitionLocation", newLocation="C05")],
+    "first_crossing_clock_first": [_row("updateTime", timeEstimate=12), _row("updatePartyTracker", module="B")],
+    "crossing_hour_first": [_row("updateTime", timeEstimate=60), _row("updatePartyTracker", module="B")],
+    "escort_first": [_row("moveOccupant", locationId="C05"), _row("transitionLocation", newLocation="C05")],
+    "plot_first": [_row("updatePlot"), _row("transitionLocation", newLocation="C05"),
+                   _row("updateTime", timeEstimate=4)],
+}
+
+
+@pytest.mark.parametrize("row", sorted(_FIRST_ROW_DRAFTS))
+@pytest.mark.parametrize("check", [False, True])
+def test_row_before_move_goes_back_whole(project_move, row, check):
+    import copy
+
+    actions = copy.deepcopy(_FIRST_ROW_DRAFTS[row])
+    # Owner 2026-12-18: the action placed first resolves, by main's own
+    # correction; no part of a stacked draft is applied or shown.
+    assert project_move(actions, ["result"] if check else []) is None
+    assert actions == _FIRST_ROW_DRAFTS[row]
+    correction = _order_check(actions)
+    assert correction is not None
+    if any(a["action"] == "transitionLocation" for a in actions):
+        assert "nearest step now, without transitionLocation" in correction
+
+
+@pytest.mark.parametrize("draft,expected", [
+    # assess/move14/001: the draw line, drafted as the move alone.
+    ([_row("transitionLocation", newLocation="C05"), _row("updateTime", timeEstimate=4)], []),
+    # assess/move11/002 and the plain M row: the move first is still projected.
+    ([_row("transitionLocation", newLocation="C05", toward="C07")], []),
+    ([_row("transitionLocation", newLocation="C05", toward="C07"),
+      _row("updateCharacterInfo", characterName="Sable"), _row("createEncounter"),
+      _row("updateTime", timeEstimate=5)], ["updateCharacterInfo", "createEncounter"]),
+    ([_row("updatePartyTracker", module="B"), _row("updateTime", timeEstimate=12)], []),
+])
+def test_move_first_draft_is_still_projected(project_move, draft, expected):
+    actions = list(draft)
+    assert project_move(actions) == {"droppedActionTypes": expected}
+    assert actions[0] is draft[0]
+    assert _order_check(actions) is None
+
+
+def test_order_verdict_is_an_ordinary_correction():
+    import json
+
+    tree, body = _review_body_nodes()
+    names = {"VALIDATION_CATEGORIES", "_T065_VERDICT_SCHEMA"}
+    nodes = [n for n in tree.body if isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id in names for t in n.targets)]
+    nodes += [n for n in tree.body if isinstance(n, ast.FunctionDef)
+              and n.name in ("_outside_move_scope", "_parse_dm_validation_verdict")]
+    env = {"json": json, "parse_json_safely": json.loads}
+    exec(compile(ast.Module(nodes, []), "order-verdict", "exec"), env)
+    assert "order" in env["VALIDATION_CATEGORIES"]
+    assert "order" in env["_T065_VERDICT_SCHEMA"]["properties"]["category"]["enum"]
+    # Review row draw_missing: live draft move14/001 (the move alone) for
+    # "I draw my greatsword, then head for the Field Gate."
+    facts = {"reason_code": "approved", "narrationStage": "after_commit", "travel_minutes": 4,
+             "travel_time": {"owner": "engine", "minutes_applied": 4},
+             "movementOnly": {"droppedActionTypes": []}}
+    assert env["_outside_move_scope"]("missing_action", facts)
+    assert not env["_outside_move_scope"]("order", facts)
+    # No travel second opinion and no travel exhaustion line read it.
+    validate = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                    and n.name == "validate_ai_response")
+    second = next(n for n in ast.walk(validate) if isinstance(n, ast.If)
+                  and "claim_travel_second_opinion" in ast.unparse(n.test))
+    exhausted = next(n for n in ast.walk(body) if isinstance(n, ast.If)
+                     and "last_category in" in ast.unparse(n.test))
+    scope = Mock(claim_travel_second_opinion=lambda: True)
+    for category, travel in (("order", False), ("action_order", True), ("missing_action", False)):
+        test = compile(ast.Expression(second.test), "second", "eval")
+        assert eval(test, {"verdict_category": category, "travel_second_opinion_scope": scope}) is travel
+        test = compile(ast.Expression(exhausted.test), "exhausted", "eval")
+        assert eval(test, {"retry_stage": "validator", "last_category": category,
+                           "approved_transition_plan": object()}) is travel
+    verdict = json.dumps({"valid": False, "reason": "Draw first.", "category": "order"})
+    assert env["_parse_dm_validation_verdict"](verdict)[2] == "order"
+
+
+@pytest.mark.parametrize("path", ["prompts/validation/validation_prompt.txt",
+                                  "prompts/validation/validation_prompt_compressed.txt"])
+def test_reviewer_names_order_and_no_engine_deferral(path):
+    text = (Path(__file__).parents[1] / path).read_text(encoding="utf-8")
+    assert "moveDeferred" not in text
+    assert text.count("missing_action means only an extra action beside the move") == 1
+    assert text.count("a draft that moves instead is rejected as order") == 1
 
 
 def test_module_move_keeps_only_clock(project_move):
@@ -419,7 +504,7 @@ def test_move_review_missing_action_is_scoped_to_projected_turn():
                  "travel_time": {"owner": "engine", "minutes_applied": 4},
                  "movementOnly": {"droppedActionTypes": removed}}
         assert outside("missing_action", facts)
-        for category in ("travel", "action_order", "reference", "inventory",
+        for category in ("travel", "action_order", "order", "reference", "inventory",
                          "unrequested_action", "other", None):
             assert not outside(category, facts)
         for key in facts:
@@ -616,16 +701,16 @@ def test_clean_careful_move_at_dusk(project_move, travel_clock):
 @pytest.mark.parametrize("route", ["local", "known", "first"])
 @pytest.mark.parametrize("shape,leg,first", [
     # M move, T hour, R rest. None means a correction is required.
-    # D means the rows before the move are this turn and the move waits.
-    ("M", 4, None), ("MT", 60, 60), ("TM", "D", "D"),
-    ("MTT", 4, None), ("TMT", "D", "D"), ("TTM", "D", "D"),
-    ("MR", 4, None), ("RM", "D", "D"),
-    ("MTR", 4, None), ("MRT", 4, None), ("TMR", "D", "D"),
-    ("TRM", "D", "D"), ("RMT", "D", "D"), ("RTM", "D", "D"),
+    # O means a row before the move: main's order check sends it back whole.
+    ("M", 4, None), ("MT", 60, 60), ("TM", "O", "O"),
+    ("MTT", 4, None), ("TMT", "O", "O"), ("TTM", "O", "O"),
+    ("MR", 4, None), ("RM", "O", "O"),
+    ("MTR", 4, None), ("MRT", 4, None), ("TMR", "O", "O"),
+    ("TRM", "O", "O"), ("RMT", "O", "O"), ("RTM", "O", "O"),
     ("MZ", 4, 1), ("MN", 4, None), ("MF", 4, None),
     ("MS", 4, None), ("MB", 4, None), ("MP", 4, None),
     ("ML", 4, 2), ("MM", None, None),
-    ("EM", "D", "D"), ("MQ", 4, None), ("MH", 4, None),
+    ("EM", "O", "O"), ("MQ", 4, None), ("MH", 4, None),
 ])
 def test_original_travel_shape(project_move, travel_clock, monkeypatch, route, shape, leg, first):
     import json
@@ -645,13 +730,10 @@ def test_original_travel_shape(project_move, travel_clock, monkeypatch, route, s
     if shape == "MM":
         assert movement is None and actions == [move, move]
         return
-    if leg == "D":
-        # Main's outcome without its correction: the first rows apply as
-        # written, nothing is travelled and the move is offered next turn.
-        lead = shape.index("M")
-        assert actions == [rows[key] for key in shape[:lead]]
-        assert movement == {"moveDeferred": {"droppedActionTypes": [
-            rows[key]["action"] for key in shape[lead:]]}}
+    if leg == "O":
+        # Main's outcome: nothing is projected and the whole draft goes back.
+        assert movement is None and actions == [rows[key] for key in shape]
+        assert _order_check(actions) is not None
         return
     clean = travel_clock["_clean_move"](actions, movement)
     assert clean == (shape in {"M", "MT", "ML", "MZ"})

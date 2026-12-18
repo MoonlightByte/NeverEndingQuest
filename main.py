@@ -4486,9 +4486,11 @@ def parse_json_safely(text):
 # T065's typed category: which of the validator's rules it applied. Counted
 # in diagnostics, except ungrounded_destination (#1357): the review loop ends
 # the turn with a code-built destination question. It never reaches the DM.
+# order: the player's line starts with another step the draft must resolve
+# first. An ordinary correction: no waiver or travel second opinion reads it.
 VALIDATION_CATEGORIES = ("none", "reference", "missing_action", "unrequested_action", "action_order",
                          "travel", "combat", "resources", "inventory", "party", "module", "other",
-                         "ungrounded_destination")
+                         "ungrounded_destination", "order")
 
 # D-COST-4 (#193): T065 attempts (provider errors and unparseable verdicts
 # together) one review of one draft may spend before the turn fails forward.
@@ -4597,16 +4599,6 @@ def _outside_move_scope(category, facts):
         and facts["travel_time"]["minutes_applied"] == facts["travel_minutes"]
         and isinstance(facts.get("movementOnly"), dict)
         and isinstance(facts["movementOnly"].get("droppedActionTypes"), list)
-    )
-
-
-def _outside_deferred_scope(category, facts):
-    """With the move left for the next turn, a travel or order objection to a
-    draft written without the move asks for the move, never its narration."""
-    deferred = facts.get("moveDeferred") if isinstance(facts, dict) else None
-    return (
-        category in ("travel", "action_order") and isinstance(deferred, dict)
-        and deferred.get("droppedActionTypes") == []
     )
 
 
@@ -5064,28 +5056,18 @@ def _player_move(actions, party, history, *, repaired=False):
         return None
     # A pure tracker move is canonicalized by validate_json_structure below.
     travel = {"action": "transitionLocation", "parameters": {"newLocation": destination}}
-    # The draft's own order decides the turn. A player action written before
-    # the move is this turn; the move, its escorts and later rows wait.
-    first = [
-        row for row in actions[:next(i for i, row in enumerate(actions) if row is move)]
-        if crossing or row["action"] != "moveOccupant"
-        or _travel_unsupported_siblings([travel, row], [])
-    ]
-    if first:
-        dropped = [row["action"] for row in actions if not any(row is kept for kept in first)]
-        actions[:] = first
-        return {"moveDeferred": {"droppedActionTypes": dropped}}
+    # Only a draft that starts with the move is projected. Any row before it
+    # (a step, a clock, an escort) is left to the order check, which sends
+    # the whole draft back: no part of it is published or applied.
+    if actions[0] is not move:
+        return None
     outcomes = _turn_check_outcomes(history) if not crossing and any(
         row["action"] == "updateCharacterInfo" for row in actions) else []
-    # Bind ownership before projecting the move to index zero. A wait
-    # before departure cannot price this leg, even on a first crossing.
+    # A clock in a repaired draft cannot price this leg, even on a first
+    # crossing.
     kept, dropped = [move], []
-    before_move = True
-    for row in actions:
-        if row is move:
-            before_move = False
-            continue
-        if row["action"] == "updateTime" and (before_move or repaired):
+    for row in actions[1:]:
+        if row["action"] == "updateTime" and repaired:
             dropped.append(row["action"])
             continue
         if crossing:
@@ -5578,14 +5560,11 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
     """
     # Pre-validate JSON structure
     movement = None
-    deferred = None
 
     def project_move(actions, *, repaired):
-        nonlocal movement, deferred
+        nonlocal movement
         before = list(actions)
         movement = _player_move(actions, party_tracker_data, player_history, repaired=repaired)
-        if movement and "moveDeferred" in movement:
-            deferred, movement = movement["moveDeferred"], None
         return actions != before
 
     is_valid_structure, fixed_response, structure_message = validate_json_structure(
@@ -5601,7 +5580,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         return (False, f"JSON structure error: {structure_message}. Response must be valid JSON with 'narration' and 'actions' fields.")
     
     # Reconciliation is not a JSON repair. Review only the retained turn.
-    if movement or deferred:
+    if movement:
         primary_response = fixed_response
 
     # Use fixed response if structure was auto-corrected
@@ -5644,7 +5623,6 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
 
     return True, {
         "movement": movement,
-        "moveDeferred": deferred,
         "candidate": response_to_validate,
         "original_response": primary_response,
         "fixed_response": fixed_response,
@@ -6535,10 +6513,6 @@ def validate_ai_response(
                 # non-travel action cannot be supplied by another move draft.
                 if _outside_move_scope(verdict_category, transition_facts):
                     file_only("VALIDATION: outside move scope (missing_action)",
-                              category="ai_validation")
-                    return (True, response_to_validate)
-                if _outside_deferred_scope(verdict_category, transition_facts):
-                    file_only("VALIDATION: move deferred, %s set aside" % verdict_category,
                               category="ai_validation")
                     return (True, response_to_validate)
 
@@ -14938,8 +14912,6 @@ def _review_dm_candidate_body(
     pass_refusal = None
     approved_transition_plan = None
     first_semantic_repair = False
-    # Once a draft of this turn put an action before the move, the move waits.
-    move_deferred = False
     while True:
         require_current()
         if retry_count != counted_retry_count:
@@ -15105,7 +15077,6 @@ def _review_dm_candidate_body(
                     review_retry_status(retry_count)
                     continue
                 normalization["hosted_removed"] = bool(removed)
-                move_deferred = move_deferred or normalization.get("moveDeferred") is not None
             hosted_removed = normalization.get("hosted_removed", False)
             ai_response_content = normalization["candidate"]
 
@@ -15793,12 +15764,6 @@ def _review_dm_candidate_body(
                 review_facts = {**planner_projection, "narrationStage": "after_commit"}
                 if normalization.get("movement"):
                     review_facts["movementOnly"] = normalization["movement"]
-            deferred = normalization.get("moveDeferred")
-            if deferred is None and move_deferred and approved_transition_plan is None \
-                    and normalization.get("movement") is None:
-                deferred = {"droppedActionTypes": []}
-            if player_turn and deferred is not None:
-                review_facts = {**(review_facts or {}), "moveDeferred": deferred}
             retry_stage = "validator"
             validation_result = validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
@@ -15915,7 +15880,6 @@ def _review_dm_candidate_body(
                 "approved_transition_plan": approved_transition_plan,
                 "player_turn": player_turn,
                 "movement": normalization.get("movement"),
-                "moveDeferred": deferred if player_turn else None,
                 "review_feedback": copy.deepcopy(review_feedback),
             }
             if answered_check:
