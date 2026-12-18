@@ -365,6 +365,7 @@ def test_move_review_missing_action_is_scoped_to_projected_turn():
     outside = env[fn.name]
     for removed in ([], ["updateCharacterInfo"], ["createEncounter", "rollCheck"]):
         facts = {"reason_code": "approved", "narrationStage": "after_commit",
+                 "travel_time": {"owner": "engine", "minutes_applied": 4},
                  "movementOnly": {"droppedActionTypes": removed}}
         assert outside("missing_action", facts)
         for category in ("travel", "action_order", "reference", "inventory",
@@ -375,3 +376,76 @@ def test_move_review_missing_action_is_scoped_to_projected_turn():
         assert not outside("missing_action", dict(facts, reason_code="unvisited_stop"))
         assert not outside("missing_action", dict(facts, narrationStage="before"))
     assert not outside("missing_action", None)
+
+
+@pytest.fixture(scope="module")
+def travel_clock():
+    import json
+
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_bytes())
+    names = {"_bind_move_clock", "_engine_timed_candidate", "_outside_move_scope"}
+    functions = [fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name in names]
+    env = {"json": json}
+    exec(compile(ast.Module(functions, []), "move-clock", "exec"), env)
+    return env["_bind_move_clock"], env["_engine_timed_candidate"], env["_outside_move_scope"]
+
+
+@pytest.mark.parametrize("estimates,rest,verdict,minutes,discarded", [
+    ([4], False, "none", 4, 0),  # main's corrected draft
+    ([4, 60], True, "none", 4, 1),
+    ([4, 60], True, "missing_action", 4, 1),
+    ([60, 4], True, "missing_action", 4, 1),
+    ([60], True, "none", 4, 1),
+    ([60, 90], True, "none", 4, 2),
+    ([4, 4], False, "none", 4, 1),
+    ([], True, "missing_action", 4, 0),
+    ([12], False, "none", 12, 0),
+    ([2], False, "none", 4, 0),
+])
+def test_one_committed_travel_clock(project_move, travel_clock, estimates, rest, verdict,
+                                    minutes, discarded):
+    import json
+    from updates.update_world_time import calculate_world_time_fields
+
+    bind, time_candidate, outside = travel_clock
+    move = _row("transitionLocation", newLocation="C05")
+    actions = [move] + [_row("updateTime", timeEstimate=n) for n in estimates]
+    if rest:
+        actions.append(_row("rest", restType="short"))
+    movement = project_move(actions)
+    bound = bind(actions, movement, 4)
+    raw, applied = time_candidate(json.dumps({"actions": bound}), 4)
+    assert json.loads(raw)["actions"] == [move, _row("updateTime", timeEstimate=minutes)]
+    assert movement["droppedActionTypes"] == (["rest"] if rest else []) + ["updateTime"] * discarded
+    facts = {"reason_code": "approved", "narrationStage": "after_commit",
+             "movementOnly": movement, "travel_time": {"owner": "engine", "minutes_applied": applied}}
+    assert verdict == "none" or outside(verdict, facts)
+    assert applied == minutes
+    arrival = calculate_world_time_fields({"time": "14:32:00", "day": 7}, applied)
+    assert arrival["time"] == ("14:44:00" if minutes == 12 else "14:36:00")
+
+
+def test_clock_ownership_and_sibling_boundaries(project_move, travel_clock):
+    bind, _, outside = travel_clock
+    move = _row("transitionLocation", newLocation="C05")
+    clock = _row("updateTime", timeEstimate=4)
+    for clocks in ([], [clock, clock], [clock, _row("rest")],
+                   [_row("updateTime", timeEstimate=60, restType="short")],
+                   [_row("updateTime", timeEstimate=True)]):
+        actions = [move] + clocks
+        movement = project_move(actions)
+        assert bind(actions, movement, None) is None
+        assert not outside("missing_action", {"reason_code": "approved",
+                           "narrationStage": "after_commit", "movementOnly": movement})
+        assert bind(actions, movement, 4) == [move, clock]
+    for destination in ("C05", "C07"):
+        actions = [move, clock, _row("transitionLocation", newLocation=destination)]
+        assert project_move(actions) is None
+
+    # Multiple escorts and immediate plot effects are independent receipts.
+    siblings = [_row("moveOccupant", occupantId=x, locationId="C05") for x in ("A", "B")]
+    siblings += [_row("updatePlot", plotId=x) for x in ("X", "Y")]
+    actions = [move, clock, *siblings, _row("updateCharacterInfo"), _row("updateCharacterInfo")]
+    movement = project_move(actions)
+    assert bind(actions, movement, 4) == [move, clock, *siblings]
+    assert movement["droppedActionTypes"] == ["updateCharacterInfo"] * 2

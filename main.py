@@ -4589,6 +4589,9 @@ def _outside_move_scope(category, facts):
         category == "missing_action" and isinstance(facts, dict)
         and facts.get("reason_code") == "approved"
         and facts.get("narrationStage") == "after_commit"
+        and isinstance(facts.get("travel_time"), dict)
+        and facts["travel_time"].get("owner") == "engine"
+        and type(facts["travel_time"].get("minutes_applied")) is int
         and isinstance(facts.get("movementOnly"), dict)
         and isinstance(facts["movementOnly"].get("droppedActionTypes"), list)
     )
@@ -8137,6 +8140,7 @@ def process_ai_response(
         result = {"status": status, "retryable": True, **details}
         if status == "invalid_transition_actions" and review_context:
             result["player_turn"] = review_context.get("player_turn", False)
+            result["player_line"] = review_context.get("player_line")
         if status == "invalid_transition_actions" and (review_context or {}).get("answered_check"):
             result["answered_check"] = review_context["answered_check"]
         if processor_authority_context is not None:
@@ -9758,7 +9762,7 @@ def resolve_retryable_ai_result(
                 approved_transition_plan=reviewed["approved_transition_plan"],
                 review_context=_dm_review_context(
                     reviewed, conversation_history, turn_input,
-                    player_line=(authority_context or {}).get("player_line"),
+                    player_line=final_result.get("player_line"),
                     party_snapshot=party_tracker_data, campaign_end=False, main_rulebook=main_rulebook,
                 ),
                 detached_context=detached_context,
@@ -10410,6 +10414,38 @@ def _order_dm_request(messages):
     if rest and rest[-1].get("role") == "user":
         tail = [rest.pop()]
     return main + rare + rest + volatile + tail
+
+
+def _bind_move_clock(actions, movement, minutes):
+    """Bind a projected leg before T065 or any durable receipt.
+
+    Only a solitary clean travel estimate with no discarded siblings can
+    describe slower travel. Otherwise rebuild from the route. Never infer
+    ownership from adjacency (each clock stages an absolute target).
+    """
+    clocks = [row for row in actions if row["action"] == "updateTime"]
+    dropped = movement["droppedActionTypes"]
+
+    def estimate(row):
+        params = row.get("parameters")
+        if isinstance(params, dict) and set(params) == {"timeEstimate"}:
+            value = params["timeEstimate"]
+            if type(value) is int and value >= 0:
+                return value
+        return None
+
+    if len(clocks) == 1 and not dropped and estimate(clocks[0]) is not None:
+        return actions  # Existing timed_deferred still enforces the route floor.
+    if type(minutes) is not int:
+        return None
+    # Credit at most one exact match. No payload from a discarded clock
+    # survives, even if its numeric estimate agrees with the route.
+    unmatched = len(clocks) - int(any(estimate(row) == minutes for row in clocks))
+    dropped.extend(["updateTime"] * unmatched)
+    travel_clock = {"action": "updateTime", "parameters": {"timeEstimate": minutes}}
+    return [actions[0], travel_clock] + [
+        row for row in actions[1:] if row["action"] != "updateTime"
+    ]
 
 
 def _engine_timed_candidate(candidate, travel_minutes):
@@ -15220,6 +15256,9 @@ def _review_dm_candidate_body(
                         len(actions) != 2
                         or not isinstance(actions[1], dict)
                         or actions[1].get("action") != "updateTime"
+                        # A first crossing can learn its duration from this
+                        # estimate. Never teach it an orphaned rest clock.
+                        or bool((normalization.get("movement") or {}).get("droppedActionTypes"))
                     )
                 ):
                     retry_count += 1
@@ -15325,6 +15364,8 @@ def _review_dm_candidate_body(
                     # #594: a check scored for THIS turn may record its outcome.
                     check_outcomes = _turn_check_outcomes(conversation_history)
                     unsupported = _travel_unsupported_siblings(actions, check_outcomes)
+                    # Only outside the single player-move projection, which
+                    # already removed any later roster proposal.
                     # O1 (owner 2026-09-03): a roster change (updatePartyNPCs,
                     # remove OR add) co-emitted with a within-module travel must
                     # NOT be dropped in favor of the travel. Cancel the spurious
@@ -15618,8 +15659,20 @@ def _review_dm_candidate_body(
                 # #1348: T065 reviews the travel time the engine will apply
                 # (the same split and timed_deferred as the apply path), told
                 # as a typed fact that the engine owns it.
+                minutes = getattr(route_outcome.plan, "travel_minutes", None)
+                if normalization.get("movement"):
+                    bound = _bind_move_clock(validated_actions, normalization["movement"], minutes)
+                    if bound is None:
+                        retry_stage = "structure"
+                        rejected_candidate = ai_response_content
+                        retry_correction = _TRAVEL_ORDER_FACT
+                        retry_count += 1
+                        review_retry_status(retry_count)
+                        continue
+                    if bound is not validated_actions:
+                        ai_response_content = json.dumps(dict(validated_data, actions=bound))
                 ai_response_content, minutes_applied = _engine_timed_candidate(
-                    ai_response_content, getattr(route_outcome.plan, "travel_minutes", None))
+                    ai_response_content, minutes)
                 reviewed_normalization["candidate"] = ai_response_content
                 if minutes_applied is not None:
                     planner_projection["travel_time"] = {
