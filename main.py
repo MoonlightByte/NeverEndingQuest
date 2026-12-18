@@ -4913,6 +4913,8 @@ def normalize_character_names_in_response(response_text, party_tracker_data):
             fields = (('fromCharacter', True), ('toCharacter', True))
         elif action_type == 'splitCurrency':
             fields = (('fromCharacter', True), ('toCharacters', True))
+        elif action_type == 'useItem':
+            fields = (('characterName', True), ('targetName', True))
         elif action_type in ('removeEffect', 'awardExperience', 'rollCheck', 'expendCharges', 'acquireItem',
                              'storageInteraction'):
             fields = (('characterName', True),)
@@ -14501,6 +14503,62 @@ def _casting_resource_refusal(actions, last_attempt):
     return None
 
 
+def _item_use_check(actions, scores, last_attempt):
+    """potion1: score each useItem of a draft before review, or say why it cannot be used.
+
+    ``scores`` lives for one review: (owner, drinker, itemName) -> the
+    engine's outcome. A new use is rolled once (core/managers/item_use_runtime)
+    and the draft goes back so the storyteller narrates the engine's amount;
+    a use already scored gets its engineResult, written by code; a use
+    refused once and drafted again is dropped, so a refusal costs at most one
+    extra draft. On the last attempt nothing goes back: a new use keeps its
+    engineResult and a refused one is dropped. Only typed parameters are read.
+
+    Returns (correction text or None, whether the actions changed)."""
+    from core.managers.item_use_runtime import NO_USE, _norm, message, score
+
+    notes = []
+    changed = False
+    kept = []
+    for action in actions:
+        if not isinstance(action, dict) or action.get("action") != action_handler.ACTION_USE_ITEM:
+            kept.append(action)
+            continue
+        params = action.get("parameters")
+        params = params if isinstance(params, dict) else {}
+        action["parameters"] = params
+        owner = params.get("characterName")
+        target = params.get("targetName") or owner
+        item = params.get("itemName")
+        key = json.dumps([_norm(owner), _norm(target), _norm(item)])
+        known = scores.get(key)
+        fresh = known is None
+        if fresh:
+            known = scores[key] = score(owner, target, item)
+        if known["ok"]:
+            params["engineResult"] = dict(known["result"])
+            changed = True
+            kept.append(action)
+            if fresh and not last_attempt:
+                notes.append("The game used the item: %s Keep that useItem action and narrate this amount."
+                             % message(owner, target, known["result"]["item"], known["result"]))
+            continue
+        if fresh and not last_attempt:
+            kept.append(action)
+            if known["code"] == NO_USE:
+                notes.append("%s: drop the useItem and resolve the item as ordinary narration (an "
+                             "updateCharacterInfo that states any amount); never ask the player for a number."
+                             % known["reason"])
+            else:
+                notes.append("%s: drop the useItem and narrate why it cannot be used now; never ask the "
+                             "player for a number." % known["reason"])
+            continue
+        info("VALIDATION: useItem dropped after its refusal (%s)" % known["reason"], category="ai_validation")
+        changed = True
+    actions[:] = kept
+    return (" ".join(notes) if notes else None), changed
+
+
 def _origin_loot_incomplete(party, wait):
     """#2394 C: True only when the current location authors lootItems that did
     not all resolve (item_catalog.loot_resolution). An unreadable area or a
@@ -14906,6 +14964,8 @@ def _review_dm_candidate_body(
     # draft; only acceptance (the return) ends the count.
     rejected_drafts = 0
     counted_retry_count = 0
+    # potion1: each useItem the engine scored or refused in this review.
+    item_scores = {}
     counted_provider_failures = 0
     # #729: unusable T114 verdicts in this review; never reset before the
     # return, whichever draft drew them.
@@ -15240,6 +15300,29 @@ def _review_dm_candidate_body(
                     )
                     info(
                         f"VALIDATION: castingResource refused before review; retry {retry_count}",
+                        category="ai_validation",
+                    )
+                    review_retry_status(retry_count)
+
+                # potion1: a healing item is rolled by the engine before review;
+                # the storyteller narrates the engine's amount.
+                item_correction = None
+                if transition_check_passed:
+                    item_correction, item_changed = _item_use_check(
+                        actions, item_scores, rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1)
+                    if item_changed:
+                        ai_response_content = json.dumps(response_data)
+                if item_correction:
+                    retry_count += 1
+                    transition_check_passed = False
+                    rejected_candidate = ai_response_content
+                    retry_correction = (
+                        "The previous structured response was rejected before "
+                        "anything was shown: " + item_correction + " Return the "
+                        "complete corrected JSON."
+                    )
+                    info(
+                        f"VALIDATION: useItem scored by the engine before review; retry {retry_count}",
                         category="ai_validation",
                     )
                     review_retry_status(retry_count)

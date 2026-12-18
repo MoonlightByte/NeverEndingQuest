@@ -1,0 +1,245 @@
+# SPDX-FileCopyrightText: 2024 MoonlightByte
+# SPDX-License-Identifier: Fair-Source-1.0
+# License: See LICENSE file in the repository root
+"""A healing item used outside combat (the useItem action, potion1).
+
+The storyteller decides and narrates; the engine rolls and applies. Before the
+draft is reviewed, ``score`` rolls the item's catalog dice through the engine
+(core/nql/item_use.heal, a seeded world that also spends one) and applies the
+rolled total to a copy of the drinker's hit point pool through the engine pool
+path (core/nql/resources.apply_deltas: capped at the effective maximum, a
+character at 0 wakes). The result goes back to the storyteller, who narrates
+that number, and rides on the action as ``engineResult``. At commit,
+``apply_use`` repeats the same seeded roll on the stored sheets and writes the
+spend and the hit points, each sheet atomically, with a receipt (``itemUses``)
+that answers a retried request without a second spend.
+
+Identity is typed: the owner and drinker are exact sheet names (checked
+before review), the item is the owner's row whose item_name equals itemName
+(the expendCharges and transferItem convention), and the row's use comes from
+its catalog id or its D1 catalog link (item_use.catalog_link).
+"""
+import copy
+import os
+from datetime import datetime
+from typing import Any, Dict, Optional, Tuple
+
+from core.nql import checks, item_use
+from utils.encoding_utils import safe_json_load
+from utils.enhanced_logger import info, warning
+
+# Refusal codes; the reason text goes to the storyteller, never to the player.
+OWNER_DOWN = "owner_down"
+NO_ROW = "no_row"
+NONE_LEFT = "none_left"
+NO_USE = "no_use"
+NO_SHEET = "no_sheet"
+
+
+def _norm(text: Any) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def _resolve(name: Any) -> Optional[str]:
+    from core.managers.item_acquisition import _resolve as resolve
+    return resolve(name) if isinstance(name, str) else None
+
+
+def _refuse(code: str, reason: str) -> Dict[str, Any]:
+    return {"ok": False, "code": code, "reason": reason}
+
+
+def valid_seed(seed: Any) -> Optional[Tuple[int, int]]:
+    if (isinstance(seed, (list, tuple)) and len(seed) == 2
+            and all(type(w) is int and 0 <= w < 2 ** 63 for w in seed)):
+        return int(seed[0]), int(seed[1])
+    return None
+
+
+def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
+                 seed: Optional[Tuple[int, int]] = None) -> Dict[str, Any]:
+    """Roll and apply on copies. {"ok": True, "result", "owner", "target"} or a refusal.
+
+    ``result`` is the engineResult the action carries; ``owner`` and
+    ``target`` are the sheets as they would be written. ``target`` is
+    ``owner`` when one character drinks their own item."""
+    from core.effects.effective import effective_sheet
+    from core.nql import resources as nql_resources
+    from core.nql import stats as nql_stats
+    from updates.update_character_info import _copy_engine_pools
+
+    same = _norm(owner.get("name")) == _norm(target.get("name"))
+    owner_hp = owner.get("hitPoints")
+    if type(owner_hp) is not int or owner_hp <= 0:
+        # House rule (no death saves): a character at 0 is unconscious and cannot act.
+        return _refuse(OWNER_DOWN, "%s is at 0 hit points, unconscious, and cannot use an item; an ally can "
+                       "give it to them" % owner.get("name"))
+    wanted = _norm(item_name)
+    rows = [i for i, r in enumerate(owner.get("equipment") or [])
+            if isinstance(r, dict) and wanted and _norm(r.get("item_name")) == wanted]
+    if len(rows) != 1:
+        return _refuse(NO_ROW, "%s has %s item named %r" % (
+            owner.get("name"), "no" if not rows else "more than one", item_name))
+    index = rows[0]
+    row = owner["equipment"][index]
+    if type(row.get("quantity")) is not int or row["quantity"] <= 0:
+        return _refuse(NONE_LEFT, "%s has no %s left" % (owner.get("name"), row.get("item_name")))
+    use = item_use.use_data(row)
+    if use is None:
+        return _refuse(NO_USE, "the game has no rolled use for %s" % row.get("item_name"))
+    ref = item_use.reference(row)
+    found = item_use.resolve_row(owner, ref)
+    if found is None or found[0] != index:
+        return _refuse(NO_ROW, "%s's %s cannot be told apart from another row" % (owner.get("name"),
+                                                                                    row.get("item_name")))
+    seed = seed or checks.fresh_seed()
+    roll_owner = copy.deepcopy(owner)
+    roll_target = roll_owner if same else copy.deepcopy(target)
+    if type(roll_target.get("hitPoints")) is not int or roll_target["hitPoints"] <= 0:
+        # The roll world cannot declare a character at 0 (E_BATTLE creation
+        # health). Only the dice and the spend are taken from this world; the
+        # hit points are applied below by the engine pool path from the real
+        # sheet, which wakes a character at 0.
+        roll_target["hitPoints"] = 1
+    rolled = item_use.heal(roll_owner, roll_target, ref, seed=seed)
+    total = sum(int(r.get("requested")) for r in rolled["rolls"] if type(r.get("requested")) is int)
+    if total <= 0:
+        return _refuse(NO_USE, "the engine returned no healing roll for %s" % row.get("item_name"))
+
+    new_owner = copy.deepcopy(owner)
+    item_use.write_link(new_owner["equipment"][index])
+    new_owner["equipment"][index]["quantity"] = rolled["quantity"]
+    base = new_owner if same else copy.deepcopy(target)
+    effective_max = effective_sheet(base).get("maxHitPoints")
+    outcome = nql_resources.apply_deltas(base, {"hpDelta": total},
+                                         max_hp=effective_max if type(effective_max) is int else None)
+    if not outcome.ok:
+        return _refuse(NO_USE, "the engine refused the healing: %s" % outcome.reason)
+    before = base["hitPoints"]
+    _copy_engine_pools(outcome.sheet, base)
+    nql_stats.carry_states(outcome.sheet, base)
+    result = {
+        "item": row.get("item_name"),
+        "regained": base["hitPoints"] - before,
+        "rolled": total,
+        "dice": "%dd%d+%d" % (use["heal"]["count"], use["heal"]["sides"], use["heal"]["bonus"]),
+        "hitPointsBefore": before,
+        "hitPointsAfter": base["hitPoints"],
+        "maxHitPoints": effective_max if type(effective_max) is int else base.get("maxHitPoints"),
+        "left": rolled["quantity"],
+        "seed": [int(seed[0]), int(seed[1])],
+    }
+    return {"ok": True, "result": result, "owner": new_owner, "target": base, "same": same}
+
+
+def score(owner_name: Any, target_name: Any, item_name: Any,
+          seed: Optional[Tuple[int, int]] = None) -> Dict[str, Any]:
+    """``score_sheets`` on the stored sheets; nothing is written."""
+    owner_path, target_path = _resolve(owner_name), _resolve(target_name)
+    if owner_path is None or target_path is None:
+        return _refuse(NO_SHEET, "no character sheet for %r" % (owner_name if owner_path is None else target_name))
+    owner = safe_json_load(owner_path)
+    target = owner if owner_path == target_path else safe_json_load(target_path)
+    if not isinstance(owner, dict) or not isinstance(target, dict):
+        return _refuse(NO_SHEET, "the character sheet could not be read")
+    return score_sheets(owner, target, item_name, seed)
+
+
+def message(owner: Any, target: Any, item: Any, result: Dict[str, Any]) -> str:
+    """The engine's account of one use, for the storyteller's note."""
+    who = target if _norm(owner) == _norm(target) else "%s, given it by %s," % (target, owner)
+    return ("%s drank one %s: rolled %s = %d, regained %d hit points (now %d of %d); %s has %d left."
+            % (who, item, result["dice"], result["rolled"], result["regained"], result["hitPointsAfter"],
+               result["maxHitPoints"], owner, result["left"]))
+
+
+def _write(path: str, sheet: Dict[str, Any]) -> Optional[str]:
+    from core.managers.item_charges import _write_sheet
+    return _write_sheet(path, sheet)
+
+
+def apply_use(owner_name: Any, target_name: Any, item_name: Any, engine_result: Any = None,
+              request_id: Optional[str] = None) -> Dict[str, Any]:
+    """Commit one use: the scored seed again on the stored sheets, then the
+    writes. {"success": True, "message", "result"} or {"success": False, "error"}."""
+    from updates.update_character_info import (
+        _get_character_update_lock, read_sheet_waiting, wait_for_sheet_lease,
+    )
+
+    owner_path, target_path = _resolve(owner_name), _resolve(target_name)
+    if owner_path is None or target_path is None:
+        return {"success": False, "error": "no character sheet for %r" % (
+            owner_name if owner_path is None else target_name)}
+    request = request_id or "useItem:%s" % datetime.utcnow().strftime("%Y%m%d%H%M%S%f")
+    seed = valid_seed((engine_result or {}).get("seed")) if isinstance(engine_result, dict) else None
+    same = owner_path == target_path
+
+    def receipt_of(sheet):
+        for receipt in sheet.get("itemUses") or []:
+            if isinstance(receipt, dict) and receipt.get("request") == request:
+                return receipt
+        return None
+
+    with _get_character_update_lock(os.path.basename(owner_path)[:-5]):
+        with wait_for_sheet_lease(owner_path, owner_name):
+            owner = read_sheet_waiting(owner_path, owner_name)
+            if not owner:
+                return {"success": False, "error": "could not load the character sheet"}
+            done = receipt_of(owner)
+            if done is None:
+                target = owner if same else safe_json_load(target_path)
+                if not isinstance(target, dict):
+                    return {"success": False, "error": "could not load the character sheet"}
+                scored = score_sheets(owner, target, item_name, seed)
+                if not scored["ok"]:
+                    return {"success": False, "error": scored["reason"]}
+                result = scored["result"]
+                if isinstance(engine_result, dict) and any(
+                        engine_result.get(k) != result[k] for k in ("regained", "hitPointsAfter", "left")):
+                    warning("ITEM USE: the stored sheets changed after scoring; the engine's new result stands "
+                            "(%r -> %r)" % (engine_result, result), category="character_updates")
+                text = message(owner.get("name"), target.get("name"), result["item"], result)
+                done = {"request": request, "target": target.get("name"), "item": result["item"],
+                        "result": copy.deepcopy(result), "message": text}
+                written = scored["target"] if same else scored["owner"]
+                written["itemUses"] = [r for r in written.get("itemUses") or [] if isinstance(r, dict)] + [done]
+                error_text = _write(owner_path, written)
+                if error_text:
+                    return {"success": False, "error": error_text}
+    if not same:
+        # The drinker's hit points: the rolled total through the engine pool
+        # path on the sheet read under its own lock (the spend is already
+        # written with its receipt, so a retry applies only what is missing).
+        with _get_character_update_lock(os.path.basename(target_path)[:-5]):
+            with wait_for_sheet_lease(target_path, target_name):
+                target = read_sheet_waiting(target_path, target_name)
+                if not target:
+                    return {"success": False, "error": "could not load the character sheet"}
+                if receipt_of(target) is None:
+                    pending_target = _heal_only(target, done["result"]["rolled"])
+                    if pending_target is None:
+                        return {"success": False, "error": "the engine refused the healing"}
+                    pending_target["itemUses"] = [r for r in target.get("itemUses") or []
+                                                  if isinstance(r, dict)] + [dict(done)]
+                    error_text = _write(target_path, pending_target)
+                    if error_text:
+                        return {"success": False, "error": error_text}
+    info("ITEM USE: %s" % done["message"], category="character_updates")
+    return {"success": True, "message": done["message"], "result": done["result"]}
+
+
+def _heal_only(sheet: Dict[str, Any], total: int) -> Optional[Dict[str, Any]]:
+    from core.effects.effective import effective_sheet
+    from core.nql import resources as nql_resources
+    from core.nql import stats as nql_stats
+    from updates.update_character_info import _copy_engine_pools
+
+    base = copy.deepcopy(sheet)
+    effective_max = effective_sheet(base).get("maxHitPoints")
+    outcome = nql_resources.apply_deltas(base, {"hpDelta": total},
+                                         max_hp=effective_max if type(effective_max) is int else None)
+    if not outcome.ok:
+        return None
+    _copy_engine_pools(outcome.sheet, base)
+    nql_stats.carry_states(outcome.sheet, base)
+    return base

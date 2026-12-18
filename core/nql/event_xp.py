@@ -37,7 +37,7 @@ INCOMPATIBLE = frozenset((
     "transitionLocation", "moveToLocation", "createEncounter", "createNewModule",
     "updatePartyNPCs", "moveOccupant", "returnOccupant", "setOccupantAttitude",
     "updateCharacterInfo", "rollCheck", "campaignEnd", "levelUp", "updatePartyTracker",
-    "saveGame", "restoreGame", "rest", "moveBackgroundNPC", "exit",
+    "saveGame", "restoreGame", "rest", "moveBackgroundNPC", "exit", "useItem",
 ))
 
 
