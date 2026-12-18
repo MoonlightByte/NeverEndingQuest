@@ -423,8 +423,11 @@ def test_reviewer_names_order_and_no_engine_deferral(path):
     text = (Path(__file__).parents[1] / path).read_text(encoding="utf-8")
     assert "moveDeferred" not in text
     assert text.count("missing_action means only an extra action beside the move") == 1
-    assert text.count("a draft that moves instead, or that does not end by asking if they are "
-                      "ready to go, is rejected as order") == 1
+    assert text.count("a draft that moves instead is rejected as order; so is one that leaves "
+                      "nothing else open (no roll, fight or question) and does not end by asking "
+                      "if they are ready to go.") == 1
+    assert text.count("resolve that step with its action and do not move; unless the step leaves "
+                      "a roll, a fight or a question open, end by asking if they are ready to go.") == 1
     # Move-only15 live M: the draft-narration scope covers every after-commit move.
     assert text.count("On every move whose narrationStage is after_commit, trip stop or not") == 1
     assert "When narrationStage is after_commit, the game writes" not in text
