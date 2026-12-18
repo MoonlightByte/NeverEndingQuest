@@ -384,7 +384,7 @@ def travel_clock():
 
     tree = ast.parse((Path(__file__).parents[1] / "main.py").read_bytes())
     names = {"_bind_move_clock", "_engine_timed_candidate", "_outside_move_scope",
-             "_move_clock_key", "_transition_trip_minutes", "_move_repair_draft"}
+             "_clean_move", "_transition_trip_minutes", "_move_repair_draft"}
     functions = [fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name in names]
     env = {"json": json}
     exec(compile(ast.Module(functions, []), "move-clock", "exec"), env)
@@ -400,8 +400,8 @@ def travel_clock():
     ([60, 90], True, "none", 4, 2),
     ([4, 4], False, "none", 4, 1),
     ([], True, "missing_action", 4, 0),
-    ([12], False, "none", 4, 1),
-    ([2], False, "none", 4, 1),
+    ([12], False, "none", 12, 0),
+    ([2], False, "none", 4, 0),
 ])
 def test_one_committed_travel_clock(project_move, travel_clock, estimates, rest, verdict,
                                     minutes, discarded):
@@ -425,7 +425,8 @@ def test_one_committed_travel_clock(project_move, travel_clock, estimates, rest,
     assert verdict == "none" or outside(verdict, facts)
     assert applied == minutes
     arrival = calculate_world_time_fields({"time": "14:32:00", "day": 7}, applied)
-    assert arrival["time"] == "14:36:00"
+    assert arrival["time"] == ("14:44:00" if minutes == 12 else "14:36:00")
+    assert outside("missing_action", facts) == (applied == 4)
 
 
 def test_clock_ownership_and_sibling_boundaries(project_move, travel_clock):
@@ -438,7 +439,7 @@ def test_clock_ownership_and_sibling_boundaries(project_move, travel_clock):
                    [_row("updateTime", timeEstimate=True)]):
         actions = [move] + clocks
         movement = project_move(actions)
-        assert bind(actions, movement, None) is None
+        assert bind(actions, movement, None) == (None if clocks else [move])
         assert not outside("missing_action", {"reason_code": "approved",
                            "narrationStage": "after_commit", "movementOnly": movement})
         assert bind(actions, movement, 4) == [move, clock]
@@ -456,7 +457,7 @@ def test_clock_ownership_and_sibling_boundaries(project_move, travel_clock):
 
 
 @pytest.mark.parametrize("path", ["direct", "overshoot", "redraft", "late", "reload", "cross"])
-def test_stacked_rest_clock_never_sets_arrival(path, project_move, travel_clock, monkeypatch):
+def test_stacked_clock_is_stripped_and_repair_is_independent(path, project_move, travel_clock, monkeypatch):
     import json
     from core.effects.clock import scalar_from_calendar
     from core.nql import travel
@@ -469,18 +470,17 @@ def test_stacked_rest_clock_never_sets_arrival(path, project_move, travel_clock,
     hour = _row("updateTime", timeEstimate=60)
     actions = [move, hour, _row("rest", restType="short")]
     movement = project_move(actions)
-    key = travel_clock["_move_clock_key"](actions, movement)
-    assert key is None
+    assert not travel_clock["_clean_move"](actions, movement)
     if path in ("overshoot", "redraft", "late", "cross"):
         packet = travel_clock["_move_repair_draft"](json.dumps({"actions": actions}), {"module": "A"})
         actions = json.loads(packet)["actions"]
         assert actions == [move]
         if path == "overshoot":
             actions[0]["parameters"] = {"newLocation": "C05", "toward": "C07"}
-        else:
-            actions.append(hour)  # even a newly invented hour has no authority
+        elif path != "cross":
+            actions.append(hour)  # Fresh clean estimate, even at the same number.
         movement = project_move(actions)
-        assert travel_clock["_bind_move_clock"](actions, movement, None, key) is None
+        assert travel_clock["_clean_move"](actions, movement)
 
     duration = 4
     if crossing:
@@ -488,49 +488,75 @@ def test_stacked_rest_clock_never_sets_arrival(path, project_move, travel_clock,
         monkeypatch.setattr(module_joins, "between", lambda *a: join)
         view = {"destinations": [{"to": module_joins.place("B", "C05"), "ticks": 240}]}
         monkeypatch.setattr(travel, "map_view", lambda *a, **kw: {"view": view})
-        trip = travel.crossing("A", "C03", "B", "C05", hour)
+        trip = travel.crossing("A", "C03", "B", "C05", None)
         assert trip["minutes"] == duration == travel.clock_minutes(trip["clock_action"])
-    bound = travel_clock["_bind_move_clock"](actions, movement, duration, key)
+        assert travel.clock_minutes(travel.crossing("A", "C03", "B", "C05", hour)["clock_action"]) == 60
+    bound = travel_clock["_bind_move_clock"](actions, movement, duration)
     if crossing:
         applied = travel.clock_minutes(bound[1])
     else:
         _, applied = travel_clock["_engine_timed_candidate"](json.dumps({"actions": bound}), duration)
-    assert applied == duration
+    assert applied == (60 if path in ("redraft", "late") else duration)
     facts = {"reason_code": "approved", "narrationStage": "after_commit", "movementOnly": movement,
              "travel_minutes": duration, "travel_time": {"owner": "engine", "minutes_applied": 60}}
     assert not travel_clock["_outside_move_scope"]("missing_action", facts)
 
     before = {"time": "14:32:00", "day": 7}
     deferred = travel.timed_deferred(bound[1:], duration)
-    assert deferred == [_row("updateTime", timeEstimate=duration)]
+    assert deferred == [_row("updateTime", timeEstimate=applied)]
     after = calculate_world_time_fields(before, travel.clock_minutes(deferred[0]))
     record = {"family": "updateTime", "receipt": {"before": before, "arrivedTick": scalar_from_calendar(after)}}
     checkpoint = {"deferred_actions": {"actions": [record]}}
     if path == "reload":
         checkpoint = json.loads(json.dumps(checkpoint))
     assert travel_clock["_transition_trip_minutes"](checkpoint) == applied
-    assert after["time"] == "14:36:00"
+    assert after["time"] == ("15:32:00" if applied == 60 else "14:36:00")
 
 
-def test_first_crossing_requires_original_clean_clock(travel_clock, project_move, monkeypatch):
+@pytest.mark.parametrize("initial", ["rest", "omit", "plot", "dirty", "double"])
+def test_first_crossing_accepts_clean_correction(project_move, travel_clock, monkeypatch, initial):
+    import json
     from core.nql import travel
     from utils import module_joins
 
     monkeypatch.setattr(module_joins, "between", lambda *a: None)
     move = _row("updatePartyTracker", module="B")
     clean = _row("updateTime", timeEstimate=12)
-    dirty = _row("updateTime", timeEstimate=60, restType="short")
-    for row in (None, dirty, _row("updateTime", timeEstimate=True), _row("updateTime", timeEstimate=0)):
+    first = [move] + {
+        "rest": [_row("updateTime", timeEstimate=60), _row("rest", restType="short")],
+        "omit": [],
+        "plot": [clean, _row("updatePlot", plotId="PP001")],
+        "dirty": [_row("updateTime", timeEstimate=60, restType="short")],
+        "double": [clean, clean],
+    }[initial]
+    for index, actions in enumerate((first, [move, clean])):
+        movement = project_move(actions)
+        proposed = actions[1] if len(actions) == 2 and travel_clock["_clean_move"](actions, movement) else None
+        trip = travel.crossing("A", "C03", "B", "C05", proposed)
+        if index == 0:
+            assert proposed is None and trip["join"] is None
+            packet = travel_clock["_move_repair_draft"](json.dumps({"actions": actions}), {"module": "A"})
+            assert json.loads(packet)["actions"] == [move]
+        else:
+            assert trip["minutes"] == trip["join"]["minutes"] == 12
+            assert travel_clock["_bind_move_clock"](actions, movement, trip["minutes"]) == actions
+    for row in (None, _row("updateTime", timeEstimate=60, restType="short"),
+                _row("updateTime", timeEstimate=True), _row("updateTime", timeEstimate=0)):
         assert travel.crossing("A", "C03", "B", "C05", row)["join"] is None
-    assert travel.crossing("A", "C03", "B", "C05", clean)["join"]["minutes"] == 12
-    bind = travel_clock["_bind_move_clock"]
-    key = travel_clock["_move_clock_key"]
-    actions = [move, clean]
+
+
+def test_clean_careful_move_at_dusk(project_move, travel_clock):
+    import json
+    from core.effects.clock import day_night
+    from updates.update_world_time import calculate_world_time_fields
+
+    actions = [_row("transitionLocation", newLocation="C05"), _row("updateTime", timeEstimate=12)]
     movement = project_move(actions)
-    original = key(actions, movement)
-    assert bind(actions, movement, None, original) == actions
-    for first in ([move, dirty], [move, clean, clean], [move, clean, _row("rest")], [move]):
-        assert bind(actions, movement, None, key(first, project_move(first))) is None
-    for repaired in ([move, _row("updateTime", timeEstimate=60)],
-                     [_row("updatePartyTracker", module="C"), clean]):
-        assert bind(repaired, project_move(repaired), None, original) is None
+    bind = travel_clock["_bind_move_clock"]
+    assert bind(actions, movement, None) is actions
+    assert bind(actions, movement, 4) is actions
+    raw = json.dumps({"actions": actions})
+    assert travel_clock["_engine_timed_candidate"](raw, 4) == (raw, 12)
+    end = calculate_world_time_fields({"time": "18:52:00", "day": 7}, 12)
+    assert end["time"] == "19:04:00" and day_night(end["time"]) == "Night"
+    assert bind(actions, movement, 4, hosted_removed=True)[1] == _row("updateTime", timeEstimate=4)
