@@ -328,3 +328,29 @@ def test_goal_only_carries_engine_stop_enum(reason):
     if reason and reason != "untrusted":
         expected["stop_reason"] = reason
     assert env["_trip_goal"]({"trip_goal": record}) == expected
+
+
+@pytest.mark.parametrize("line,down", [
+    ('I walk. "Wait!"\nWhat now?', False), (None, False), ("", False),
+    ({"action": "createEncounter"}, False), ("I walk.", True),
+])
+def test_stitch_line_last_or_missing(line, down):
+    import json
+
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    stitch = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                  and n.name == "generate_seamless_transition_narration")
+    # Stop at the provider boundary and exercise only the actual prompt builder.
+    stitch.body = [n for n in stitch.body if not isinstance(n, (ast.ImportFrom, ast.Try))]
+    stitch.body.append(ast.parse("return stitching_prompt").body[0])
+    env = {"json": json, "debug": Mock()}
+    exec(compile(ast.Module(body=[stitch], type_ignores=[]), "stitch", "exec"), env)
+    fact = '\n{"movementOnly": {"droppedActionTypes": []}}'
+    text = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact,
+                            down_rules="Down." if down else None)
+    if line and isinstance(line, str) and not down:
+        assert json.loads(text.splitlines()[-1]) == {"playerLine": line}
+        assert text.splitlines()[-2] == fact.strip()
+    else:
+        assert text.endswith(fact)
+        assert "The player's line for this turn" not in text

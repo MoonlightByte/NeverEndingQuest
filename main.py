@@ -2984,15 +2984,13 @@ def generate_arrival_narration(
 
 
 # <--- NEW FUNCTION to blend the departure and arrival narrations --->
-def generate_seamless_transition_narration(departure_narration, arrival_narration, dm_text="", party=None,
+def generate_seamless_transition_narration(departure_narration, arrival_narration, player_line=None, party=None,
                                            down_rules=None, onward_goal=None, escorts=None, stayed=None,
-                                           origin_name=None, trip_minutes=None, move_fact="", intent_only=False):
+                                           origin_name=None, trip_minutes=None, move_fact=""):
     """
     Run layer 3/3 (T064), preserving both accepted layers as one seamless turn.
-    dm_text is the DM's accepted narration of the turn (#670): the closing
-    invitation keeps what it says the player asked for that waits for the next
-    turn. Empty dm_text leaves the prompt unchanged. party (#312) gives the
-    stitch the committed roster T063 has; without it the prompt is unchanged.
+    player_line is this turn's typed input, never reconstructed from history.
+    party (#312) gives the stitch the committed roster T063 has.
     down_rules (#1637) is the down-scene rules string while a party member is
     down: the closing invitation becomes the down closing and the rules ride
     after the roster. None leaves the prompt unchanged.
@@ -3009,16 +3007,7 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
     if not arrival_narration:
         return departure_narration
 
-    dm_text = str(dm_text or "").strip()
-    # Old checkpoints have only the approved draft's account of the stop.
     stop_reason = (onward_goal or {}).get("stop_reason")
-    stop_rule = (
-        "; and, because this move stops on the way to %s, keep the reason it gives "
-        "for stopping here (signs the party perceives here, or the player's own "
-        "plan) in the arrival, as signs even where they suggest someone is near, "
-        "never as a creature seen, named or counted, and never starting a fight; "
-        "if it gives no reason, add none" % onward_goal["name"]
-    ) if onward_goal else ""
     if stop_reason:
         stop_rule = (
             "; on the way to %s, use the recorded stop reason and the arrival scene, "
@@ -3026,19 +3015,6 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
             "For hostile_presence, give only perceptible signs, never name or count "
             "creatures or start a fight. For route_halt, invent no danger" % onward_goal["name"]
         )
-    dm_block = (
-        "\nTHE DM'S ACCEPTED NARRATION OF THIS TURN (use it only for this: if it "
-        "leaves something the player asked for to their next turn, the closing "
-        "invitation must name that action and offer it in story words, as what "
-        "they can do now or what lies ahead, never as something that has not "
-        "happened" + stop_rule + "; take nothing else from it):\n---\n" + dm_text + "\n---\n"
-    ) if dm_text else ""
-    if intent_only:
-        # Scenery in this draft is outside review. Do not present it as
-        # accepted narration. The only permitted use is the later choice.
-        dm_block = ""
-        if dm_text and not down_rules:
-            dm_block = "\n" + json.dumps({"draftForDeferredIntentOnly": dm_text}) + "\n"
     roster_block = ""
     if isinstance(party, dict):
         player_names, npc_names = _transition_roster(party)
@@ -3073,12 +3049,15 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
             "story words, as what lies ahead, never as reached." % (onward_goal["name"], onward_goal["name"])
         )
 
-    if intent_only and stop_reason:
+    if stop_reason:
         closing = closing.rstrip(".") + stop_rule + "."
-    if move_fact and not down_rules:
+    include_line = isinstance(player_line, str) and bool(player_line) and not down_rules
+    if include_line:
         closing += (
-            " If the player asked for more, name that choice in the story's voice, "
-            "politely leave it to them next turn, then ask what they do."
+            " The player's line for this turn is given last. If it asks for something "
+            "beyond the move, name that choice and its condition in the story's voice, "
+            "politely leave the decision to the player next turn, then ask what they "
+            "do. Never carry it out, and do not repeat the line."
         )
 
     stitching_prompt = f"""
@@ -3104,7 +3083,7 @@ ARRIVAL NARRATION:
 ---
 {arrival_narration}
 ---
-{dm_block}
+
 Now, provide the rewritten, seamless narration.
 """
 
@@ -3113,6 +3092,8 @@ Now, provide the rewritten, seamless narration.
     if stop_reason:
         stitching_prompt += "\n" + json.dumps({"stop_reason": stop_reason})
     stitching_prompt += move_fact
+    if include_line:
+        stitching_prompt += "\n" + json.dumps({"playerLine": player_line})
 
     try:
         from model_config import MODEL_PROVIDER
@@ -3556,10 +3537,9 @@ def _transition_stayed_behind(checkpoint, party):
         return []
 
 
-def _transition_departure_prompt(checkpoint, party, dm_text="", down_rules=None, stayed=None):
+def _transition_departure_prompt(checkpoint, party, down_rules=None, stayed=None):
     """Layer 1/3 (T013): the departure from the origin, the journey, and the
-    return or first arrival, from the committed trip facts and the DM's
-    accepted narration of the turn. The arrival scene is T063's. stayed
+    return or first arrival from committed trip facts. The arrival scene is T063's. stayed
     (#1869): the people from the last move who stay at the origin, as the
     stayedBehind fact; None or [] leaves the prompt unchanged."""
     world = party.get("worldConditions", {}) if isinstance(party, dict) else {}
@@ -3642,14 +3622,6 @@ def _transition_departure_prompt(checkpoint, party, dm_text="", down_rules=None,
             "move and stay at the origin: as the player leaves, say once that "
             "they stay behind; they are not travellers."
         )
-    dm_text = str(dm_text or "").strip()
-    if dm_text:
-        prompt += (
-            "\n\nTHE DM'S ACCEPTED NARRATION OF THIS TURN (keep its departure "
-            "and journey; leave the arrival scene to the arrival agent):\n---\n"
-            + dm_text
-            + "\n---"
-        )
     if down_rules:
         prompt += "\n\n" + down_rules
     return prompt + _transition_narration_action_context(checkpoint)
@@ -3729,12 +3701,8 @@ def _transition_arrival_facts(party, checkpoint=None):
 
 def _run_transition_chain(checkpoint, party, history):
     """One travel turn's three narration layers from the committed checkpoint
-    and the party after the move: T013 the departure (with the DM's accepted
-    narration of the turn: narration.departure_text in-module, source_prompt
-    at a module handoff), T063 the arrival grounded in the destination, T064
-    the stitch."""
+    and the party after the move. Only T064 receives the saved player line."""
     narration = checkpoint.get("narration") or {}
-    dm_text = narration.get("departure_text") or narration.get("source_prompt")
     # #1637: while a party member is down, every layer gets the down-scene rules.
     down_rules = _transition_down_rules(party)
     # #1869: this move's escorts travel; last move's escorts who are not
@@ -3744,10 +3712,9 @@ def _run_transition_chain(checkpoint, party, history):
     goal = _trip_goal(checkpoint)
     movement = narration.get("movement")
     move_fact = "\n" + json.dumps({"movementOnly": movement}) if movement else ""
-    intent_only = narration.get("narrationStage") == "after_commit"
     first = generate_transition_narration(
         _transition_departure_prompt(
-            checkpoint, party, "" if intent_only else dm_text, down_rules, stayed=stayed
+            checkpoint, party, down_rules, stayed=stayed
         ) + move_fact,
         party,
         escorts=escorts,
@@ -3761,10 +3728,9 @@ def _run_transition_chain(checkpoint, party, history):
         arrival_facts += "\n    " + down_rules + "\n"
     arrival = generate_arrival_narration(first, party, history, arrival_facts, escorts=escorts, move_fact=move_fact)
     return generate_seamless_transition_narration(
-        first, arrival, dm_text, party=party, down_rules=down_rules,
+        first, arrival, narration.get("playerLine"), party=party, down_rules=down_rules,
         onward_goal=goal, escorts=escorts, stayed=stayed,
         origin_name=checkpoint.get("origin_location_name"), trip_minutes=trip_minutes, move_fact=move_fact,
-        intent_only=intent_only,
     )
 
 
@@ -8485,6 +8451,7 @@ def process_ai_response(
                     parsed_response.get("narration", ""),
                     check_damage_receipts=publication_receipt_ids(),
                     movement=(review_context or {}).get("movement"),
+                    player_line=(review_context or {}).get("player_line"),
                 )
             except (ValueError, OSError) as exc:
                 return precommit_stale_result("transition_plan_stale", error=str(exc))
@@ -8636,6 +8603,7 @@ def process_ai_response(
                         "check_damage_receipts": publication_receipt_ids(),
                         "departure_narration": departure_narration,
                         "movement": (review_context or {}).get("movement"),
+                        "player_line": (review_context or {}).get("player_line"),
                     },
                     level_up_context=level_up_context,
                     turn_roster=turn_roster,
@@ -9686,6 +9654,7 @@ def resolve_retryable_ai_result(
                 "campaign_end": review_context["campaign_end"],
                 "player_turn": reviewed.get("player_turn", False),
                 "movement": reviewed.get("movement"),
+                "player_line": review_context.get("player_line"),
                 "event_xp_approval": reviewed.get("event_xp_approval"),
                 "answered_check": reviewed.get("answered_check"),
             }
@@ -9770,6 +9739,7 @@ def resolve_retryable_ai_result(
                 approved_transition_plan=reviewed["approved_transition_plan"],
                 review_context=_dm_review_context(
                     reviewed, conversation_history, turn_input,
+                    player_line=(authority_context or {}).get("player_line"),
                     party_snapshot=party_tracker_data, campaign_end=False, main_rulebook=main_rulebook,
                 ),
                 detached_context=detached_context,
@@ -12926,6 +12896,8 @@ def _main_game_loop(startup_authority, turn_authority):
         user_input_text = _read_ordinary_game_line(
             input, input_prompt, companion_advancement, conversation_history
         )
+        # Keep the submitted line before blank-input continuations can substitute text.
+        submitted_line = user_input_text
         # #2072 a1: a web line the handler already checked and accepted.
         read_accepted = play_allowance.take_read_note()
 
@@ -13629,7 +13601,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     player_input=user_input_text,
                     review_context=_dm_review_context(
                         review_result, conversation_history, user_input_text,
-                        npc_voice_batch,
+                        npc_voice_batch, player_line=submitted_line,
                         party_snapshot=party_tracker_data,
                         campaign_end=bool(module_creation_prompt), main_rulebook=main_rulebook,
                     ),
@@ -13971,7 +13943,7 @@ def _event_xp_repair_reasons():
 
 
 def _dm_review_context(
-    reviewed, accepted_history, player_input, npc_voice_batch=None, *,
+    reviewed, accepted_history, player_input, npc_voice_batch=None, *, player_line=None,
     party_snapshot, campaign_end, main_rulebook=None,
 ):
     """Transient processor handoff, not a persisted approval or story message."""
@@ -13983,6 +13955,7 @@ def _dm_review_context(
         "review_feedback": copy.deepcopy(reviewed["review_feedback"]),
         "player_turn": reviewed.get("player_turn", False),
         "movement": reviewed.get("movement"),
+        "player_line": player_line,
         "event_xp_approval": reviewed.get("event_xp_approval"),
         "answered_check": reviewed.get("answered_check"),
         **_snapshot_review_history(accepted_history, main_rulebook),

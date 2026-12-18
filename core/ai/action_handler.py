@@ -785,7 +785,7 @@ def stage_cross_module_root_checkpoint(
     party_tracker_data,
     narration_source,
     *,
-    check_damage_receipts=(), movement=None,
+    check_damage_receipts=(), movement=None, player_line=None,
 ):
     """Stage canonical updatePartyTracker -> updateTime module travel."""
     from core.ai.rolling_turn_ids import checkpoint_turn_ids
@@ -874,6 +874,8 @@ def stage_cross_module_root_checkpoint(
     checkpoint["narration"]["source_prompt"] = str(narration_source or "")
     if movement:
         checkpoint["narration"]["movement"] = movement
+        if isinstance(player_line, str) and player_line:
+            checkpoint["narration"]["playerLine"] = player_line
     if check_damage_receipts and checkpoint["narration"]["source_prompt"].strip():
         checkpoint["narration"]["check_damage_receipts"] = list(check_damage_receipts)
     checkpoint["narration"]["status"] = "deferred_to_module_handoff"
@@ -7205,7 +7207,9 @@ def process_action(
                 if approved_transition_plan.stop_reason:
                     transition_checkpoint["trip_goal"]["stop_reason"] = approved_transition_plan.stop_reason
             if action_context and action_context.get("movement"):
-                transition_checkpoint["narration"]["narrationStage"] = "after_commit"
+                player_line = action_context.get("player_line")
+                if isinstance(player_line, str) and player_line:
+                    transition_checkpoint["narration"]["playerLine"] = player_line
                 transition_checkpoint["narration"]["movement"] = action_context["movement"]
             if action_context and action_context.get("check_damage_receipts"):
                 departure_text = action_context["departure_narration"].strip()
