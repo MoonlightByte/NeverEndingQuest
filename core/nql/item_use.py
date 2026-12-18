@@ -5,8 +5,48 @@ import uuid
 from core.nql import apply, checks, genesis, item_catalog
 
 
+def catalog_link(row):
+    """D1 (owner, 2026-12-18): the catalog id of a carried row that has none, or None.
+
+    A key lookup on a typed sheet field, not prose matching: the row's
+    structured item_name, normalised the way the catalog keys its own names
+    (strip, casefold; startup_rows._base_entries), must equal the canonical
+    name of exactly one catalog entry, and that entry must have a typed use.
+    Descriptions, narration and player text are never read."""
+    if not isinstance(row, dict) or row.get("catalog_id"):
+        return None
+    name = str(row.get("item_name") or "").strip().casefold()
+    if not name:
+        return None
+    found = [e for e in item_catalog.entries().values()
+             if str(e.get("name", "")).strip().casefold() == name]
+    if len(found) != 1:
+        return None
+    use = found[0].get("use")
+    return found[0].get("id") if isinstance(use, dict) and use.get("activation") == "bonus_action" else None
+
+
+def write_link(row):
+    """Write the D1 link onto the sheet row, so the next use is by id. True when written."""
+    link = catalog_link(row)
+    if link is None:
+        return False
+    row["catalog_id"] = link
+    return True
+
+
+def reference(row):
+    """The stored-id reference of a row with a typed use: nqlId first, else its catalog id or D1 link."""
+    if row.get("nql_id"):
+        return {"nqlId": row["nql_id"]}
+    return {"catalog_id": row.get("catalog_id") or catalog_link(row)}
+
+
 def resolve_row(sheet, reference):
-    """Resolve exactly one equipment row by its stored id, never its name."""
+    """Resolve exactly one equipment row by its stored id, never its name.
+
+    A catalog_id reference no row carries resolves to the one untyped row
+    linked to that id by its structured item_name (catalog_link, D1)."""
     if not isinstance(reference, dict) or len(reference) != 1:
         return None
     if set(reference) == {"nqlId"}:
@@ -19,11 +59,14 @@ def resolve_row(sheet, reference):
         return None
     rows = [(i, r) for i, r in enumerate((sheet or {}).get("equipment") or [])
             if isinstance(r, dict) and r.get(field) == value]
+    if not rows and field == "catalog_id":
+        rows = [(i, r) for i, r in enumerate((sheet or {}).get("equipment") or [])
+                if isinstance(r, dict) and catalog_link(r) == value]
     return rows[0] if len(rows) == 1 else None
 
 
 def use_data(row):
-    entry = item_catalog.entry(row.get("catalog_id")) or {}
+    entry = item_catalog.entry(row.get("catalog_id") or catalog_link(row)) or {}
     use = entry.get("use")
     return use if isinstance(use, dict) and use.get("activation") == "bonus_action" else None
 
@@ -33,7 +76,7 @@ def available(sheet):
     for row in (sheet or {}).get("equipment") or []:
         if (isinstance(row, dict) and type(row.get("quantity")) is int
                 and row["quantity"] > 0 and use_data(row)):
-            ref = {"nqlId": row["nql_id"]} if row.get("nql_id") else {"catalog_id": row.get("catalog_id")}
+            ref = reference(row)
             if resolve_row(sheet, ref):
                 result.append({"item": ref, "name": row.get("item_name"), "use": use_data(row)})
     return result

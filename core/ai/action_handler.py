@@ -171,6 +171,7 @@ ACTION_STORAGE_INTERACTION = "storageInteraction"
 ACTION_TRANSFER_ITEM = "transferItem"
 ACTION_ACQUIRE_ITEM = "acquireItem"
 ACTION_EXPEND_CHARGES = "expendCharges"
+ACTION_USE_ITEM = "useItem"
 ACTION_TRANSFER_CURRENCY = "transferCurrency"
 ACTION_SPLIT_CURRENCY = "splitCurrency"
 ACTION_REST = "rest"
@@ -8610,6 +8611,46 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             import traceback
             traceback.print_exc()
             error_message = "Charges System Error: An unexpected error occurred while spending charges. Nothing changed. Later actions from this response have not executed; check current state before proposing further changes. Do not repeat earlier completed actions."
+            conversation_history.append({"role": "user", "content": error_message})
+            needs_conversation_history_update = True
+            return create_return(status="needs_response", needs_update=True)
+
+    elif action_type == ACTION_USE_ITEM:
+        # potion1: a healing item used outside combat. The engine rolled it
+        # before review (engineResult, written by code, never the model); the
+        # same seeded roll is made again here on the stored sheets and the
+        # spend and hit points are written. A retried turn is answered from
+        # the receipt on the sheet (itemUses).
+        status_updating_character()
+        try:
+            from core.managers.item_use_runtime import apply_use
+
+            result = apply_use(
+                parameters.get("characterName", ""),
+                parameters.get("targetName") or parameters.get("characterName", ""),
+                parameters.get("itemName", ""),
+                parameters.get("engineResult"),
+                _engine_request_id(invocation_claim, action_context, "useItem"),
+            )
+            if result.get("success"):
+                info(f"SUCCESS: {result.get('message')}", category="character_updates")
+                conversation_history.append({"role": "user", "content": f"Item used: {result.get('message')}"})
+                needs_conversation_history_update = True
+            else:
+                error_message = (
+                    f"Item Error: {result.get('error', 'the use was refused')}. Nothing changed. Later actions "
+                    "from this response have not executed. Do not repeat earlier completed actions; narrate why "
+                    "the item cannot be used, without asking the player for any number."
+                )
+                conversation_history.append({"role": "user", "content": error_message})
+                needs_conversation_history_update = True
+                return create_return(status="needs_response", needs_update=True)
+        except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+            raise
+        except Exception as e:
+            error("FAILURE: useItem failed safely", exception=e, category="character_updates")
+            error_message = ("Item System Error: the item could not be used safely. Nothing changed. Later actions "
+                             "from this response have not executed. Do not repeat earlier completed actions.")
             conversation_history.append({"role": "user", "content": error_message})
             needs_conversation_history_update = True
             return create_return(status="needs_response", needs_update=True)

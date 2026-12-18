@@ -10,7 +10,9 @@
   when its present armor fields equal the type's (a drifted row would be declared
   from its own fields with a gap, costing the startup AC certification); its
   absent armor fields are filled from the type and noted (#573). Ammunition
-  stays in the typed ``ammunition`` array (HC3).
+  stays in the typed ``ammunition`` array (HC3). A row whose item has a typed
+  use (Potion of Healing) gets its id by the same exact-name key lookup
+  (item_use.catalog_link, D1 2026-12-18).
 - ``release_carried``: a typed row the engine would leave unworn is set
   ``equipped`` false, so the sheet says what the engine holds and the
   projection carries no gap for it: a stack (quantity above 1; the engine
@@ -74,7 +76,7 @@ def _base_entries(kind: str) -> Dict[str, Dict[str, Any]]:
 
 def type_catalog_rows(character: Dict[str, Any],
                       filled: Optional[List[str]] = None) -> Tuple[List[str], List[str]]:
-    """Give exact-name weapon and armor rows their ``catalog_id`` in place.
+    """Give exact-name weapon and armor rows, and rows with a typed use, their ``catalog_id`` in place.
     An armor row's absent armor fields are filled from its type, each noted in
     ``filled`` when given (#573); a present field that differs leaves the row
     untyped. Returns (rows typed as "name: id", weapon and armor rows left untyped)."""
@@ -111,6 +113,13 @@ def type_catalog_rows(character: Dict[str, Any],
                                   + " (its SRD catalog type, exact name)")
         row["catalog_id"] = entry["id"]
         notes.append(f"{name}: {entry['id']}")
+    from core.nql import item_use
+    for row in character.get("equipment") or []:
+        # D1 (owner, 2026-12-18): a starting-kit item with a typed use (Potion
+        # of Healing) carries its catalog id from creation, by the same exact
+        # name key lookup item_use.catalog_link makes at use time.
+        if isinstance(row, dict) and row.get("item_type") not in tables and item_use.write_link(row):
+            notes.append(f"{row.get('item_name')}: {row['catalog_id']}")
     return notes, untyped
 
 

@@ -6119,10 +6119,12 @@ def _apply_resource(new_characters, resource):
                 break
     elif resource["kind"] == "item":
         if isinstance(resource.get("item"), dict):
-            from core.nql.item_use import resolve_row
+            from core.nql.item_use import resolve_row, write_link
             found = resolve_row(sheet, resource["item"])
             if found is not None:
                 index, item = found
+                # D1: an untyped row used by its catalog link keeps the link, so the next use is by id.
+                write_link(item)
                 # Keep zero-stock rows, as the existing item path does (#1121/#1197).
                 item["quantity"] = setter(item["quantity"])
             return
