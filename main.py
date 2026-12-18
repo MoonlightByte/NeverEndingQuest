@@ -2854,7 +2854,7 @@ def _transition_fallback_line(destination, escorts=None, onward_goal=None):
     return line
 
 def generate_arrival_narration(
-    departure_narration, party_tracker_data, conversation_history, arrival_facts="", escorts=None
+    departure_narration, party_tracker_data, conversation_history, arrival_facts="", escorts=None, move_fact=""
 ):
     """
     Run layer 2/3 (T063) from T013 plus the committed target/roster projection.
@@ -2912,7 +2912,7 @@ def generate_arrival_narration(
                 "actor, event, or location from earlier conversation."
             ),
         },
-        {"role": "user", "content": arrival_prompt}
+        {"role": "user", "content": arrival_prompt + move_fact}
     ]
 
     try:
@@ -2986,7 +2986,7 @@ def generate_arrival_narration(
 # <--- NEW FUNCTION to blend the departure and arrival narrations --->
 def generate_seamless_transition_narration(departure_narration, arrival_narration, dm_text="", party=None,
                                            down_rules=None, onward_goal=None, escorts=None, stayed=None,
-                                           origin_name=None, trip_minutes=None):
+                                           origin_name=None, trip_minutes=None, move_fact="", intent_only=False):
     """
     Run layer 3/3 (T064), preserving both accepted layers as one seamless turn.
     dm_text is the DM's accepted narration of the turn (#670): the closing
@@ -3010,8 +3010,8 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
         return departure_narration
 
     dm_text = str(dm_text or "").strip()
-    # #1883: on a move toward an onward goal (#1863) the DM's accepted
-    # narration also holds why the trip stops here (D-1862); the stitch keeps it.
+    # Old checkpoints have only the approved draft's account of the stop.
+    stop_reason = (onward_goal or {}).get("stop_reason")
     stop_rule = (
         "; and, because this move stops on the way to %s, keep the reason it gives "
         "for stopping here (signs the party perceives here, or the player's own "
@@ -3019,6 +3019,13 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
         "never as a creature seen, named or counted, and never starting a fight; "
         "if it gives no reason, add none" % onward_goal["name"]
     ) if onward_goal else ""
+    if stop_reason:
+        stop_rule = (
+            "; on the way to %s, use the recorded stop reason and the arrival scene, "
+            "never the draft's scenery. For unvisited, pause at the unfamiliar place. "
+            "For hostile_presence, give only perceptible signs, never name or count "
+            "creatures or start a fight. For route_halt, invent no danger" % onward_goal["name"]
+        )
     dm_block = (
         "\nTHE DM'S ACCEPTED NARRATION OF THIS TURN (use it only for this: if it "
         "leaves something the player asked for to their next turn, the closing "
@@ -3026,6 +3033,12 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
         "they can do now or what lies ahead, never as something that has not "
         "happened" + stop_rule + "; take nothing else from it):\n---\n" + dm_text + "\n---\n"
     ) if dm_text else ""
+    if intent_only:
+        # Scenery in this draft is outside review. Do not present it as
+        # accepted narration. The only permitted use is the later choice.
+        dm_block = ""
+        if dm_text and not down_rules:
+            dm_block = "\n" + json.dumps({"draftForDeferredIntentOnly": dm_text}) + "\n"
     roster_block = ""
     if isinstance(party, dict):
         player_names, npc_names = _transition_roster(party)
@@ -3060,6 +3073,14 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
             "story words, as what lies ahead, never as reached." % (onward_goal["name"], onward_goal["name"])
         )
 
+    if intent_only and stop_reason:
+        closing = closing.rstrip(".") + stop_rule + "."
+    if move_fact and not down_rules:
+        closing += (
+            " If the player asked for more, name that choice in the story's voice, "
+            "politely leave it to them next turn, then ask what they do."
+        )
+
     stitching_prompt = f"""
 You are a master storyteller and narrative editor. The following two text blocks describe a party's departure from one place and their subsequent arrival at another. The transition between them is abrupt because they were generated separately.
 
@@ -3089,6 +3110,9 @@ Now, provide the rewritten, seamless narration.
 
     if trip_minutes is not None:
         stitching_prompt += "\n" + json.dumps({"tripMinutes": trip_minutes})
+    if stop_reason:
+        stitching_prompt += "\n" + json.dumps({"stop_reason": stop_reason})
+    stitching_prompt += move_fact
 
     try:
         from model_config import MODEL_PROVIDER
@@ -3475,7 +3499,10 @@ def _trip_goal(checkpoint):
     location_id, name = goal.get("location_id"), goal.get("name")
     if not (isinstance(location_id, str) and location_id.strip() and isinstance(name, str) and name.strip()):
         return None
-    return {"location_id": location_id.strip(), "name": name.strip()}
+    result = {"location_id": location_id.strip(), "name": name.strip()}
+    if goal.get("stop_reason") in ("unvisited", "hostile_presence", "route_halt"):
+        result["stop_reason"] = goal["stop_reason"]
+    return result
 
 
 def _transition_escort_line(escorts):
@@ -3715,8 +3742,13 @@ def _run_transition_chain(checkpoint, party, history):
     escorts = _transition_escorts(checkpoint)
     stayed = _transition_stayed_behind(checkpoint, party)
     goal = _trip_goal(checkpoint)
+    movement = narration.get("movement")
+    move_fact = "\n" + json.dumps({"movementOnly": movement}) if movement else ""
+    intent_only = narration.get("narrationStage") == "after_commit"
     first = generate_transition_narration(
-        _transition_departure_prompt(checkpoint, party, dm_text, down_rules, stayed=stayed),
+        _transition_departure_prompt(
+            checkpoint, party, "" if intent_only else dm_text, down_rules, stayed=stayed
+        ) + move_fact,
         party,
         escorts=escorts,
         onward_goal=goal,
@@ -3727,11 +3759,12 @@ def _run_transition_chain(checkpoint, party, history):
         arrival_facts += "\n" + json.dumps({"tripMinutes": trip_minutes}) + "\n"
     if down_rules:
         arrival_facts += "\n    " + down_rules + "\n"
-    arrival = generate_arrival_narration(first, party, history, arrival_facts, escorts=escorts)
+    arrival = generate_arrival_narration(first, party, history, arrival_facts, escorts=escorts, move_fact=move_fact)
     return generate_seamless_transition_narration(
         first, arrival, dm_text, party=party, down_rules=down_rules,
         onward_goal=goal, escorts=escorts, stayed=stayed,
-        origin_name=checkpoint.get("origin_location_name"), trip_minutes=trip_minutes,
+        origin_name=checkpoint.get("origin_location_name"), trip_minutes=trip_minutes, move_fact=move_fact,
+        intent_only=intent_only,
     )
 
 
@@ -5005,7 +5038,57 @@ def _strip_hosted_builds(response_text):
     return json.dumps(parsed, ensure_ascii=True), removed, len(kept)
 
 
-def validate_json_structure(response_text, *, party_tracker_data=None):
+def _player_move(actions, party, history):
+    """Project a single destination before validating any discarded operation.
+
+    Never choose between destinations or authorize a move here. The retained
+    rows still have to pass the normal route, review and publication gates.
+    """
+    here = (party.get("worldConditions") or {}).get("currentLocationId")
+    module = party.get("module")
+    moves = []
+    for row in actions:
+        kind, params = row["action"], row.get("parameters")
+        if not isinstance(kind, str) or not kind.isascii() or not kind.isidentifier():
+            return None
+        if kind == "transitionLocation":
+            moves.append((row, False))
+        elif kind == "updatePartyTracker" and isinstance(params, dict):
+            crossing = params.get("module") not in (None, "", module)
+            if crossing or params.get("currentLocationId") not in (None, here):
+                moves.append((row, crossing))
+    if len(moves) != 1:
+        return None
+    move, crossing = moves[0]
+    params = move["parameters"]
+    if not isinstance(params, dict):
+        return None
+    destination = params.get(
+        "newLocation" if move["action"] == "transitionLocation" else "currentLocationId"
+    )
+    if not crossing and (not isinstance(destination, str) or not destination.strip() or destination == here):
+        return None
+    # A pure tracker move is canonicalized by validate_json_structure below.
+    travel = {"action": "transitionLocation", "parameters": {"newLocation": destination}}
+    outcomes = _turn_check_outcomes(history) if not crossing and any(
+        row["action"] == "updateCharacterInfo" for row in actions) else []
+    kept, dropped = [move], []
+    for row in actions:
+        if row is move:
+            continue
+        if crossing:
+            allowed = row["action"] == "updateTime"
+        else:
+            allowed = not _travel_unsupported_siblings([travel, row], outcomes)
+        if allowed:
+            kept.append(row)
+        else:
+            dropped.append(row["action"])
+    actions[:] = kept
+    return {"droppedActionTypes": dropped}
+
+
+def validate_json_structure(response_text, *, party_tracker_data=None, project_move=None):
     """
     Pre-validate JSON structure before sending to AI validator.
     Returns tuple: (is_valid, fixed_response, error_message)
@@ -5081,6 +5164,9 @@ def validate_json_structure(response_text, *, party_tracker_data=None):
             )
         elif structure_issues:
             return False, None, f"Structure errors: {'; '.join(structure_issues)}"
+
+        if project_move and project_move(parsed["actions"]):
+            validated_response = json.dumps(parsed, ensure_ascii=True)
 
         for action in parsed["actions"]:
             parameters = action.get("parameters")
@@ -5472,15 +5558,24 @@ def _down_companion_marks(party_tracker_data):
         return None
 
 
-def _normalize_dm_candidate(primary_response, party_tracker_data):
+def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_history=None):
     """One structural boundary before semantic review (#193 D-NPC-PARTY-3).
 
     Preserve repair provenance for T065 diagnostics without normalizing an
     already guardian-approved draft a second time.
     """
     # Pre-validate JSON structure
+    movement = None
+
+    def project_move(actions):
+        nonlocal movement
+        before = list(actions)
+        movement = _player_move(actions, party_tracker_data, player_history)
+        return actions != before
+
     is_valid_structure, fixed_response, structure_message = validate_json_structure(
         primary_response, party_tracker_data=party_tracker_data,
+        project_move=project_move if player_history is not None else None,
     )
     
     if not is_valid_structure:
@@ -5490,6 +5585,10 @@ def _normalize_dm_candidate(primary_response, party_tracker_data):
         print(f"ERROR: JSON structure invalid - {structure_message}")
         return (False, f"JSON structure error: {structure_message}. Response must be valid JSON with 'narration' and 'actions' fields.")
     
+    # Reconciliation is not a JSON repair. Review only the retained turn.
+    if movement:
+        primary_response = fixed_response
+
     # Use fixed response if structure was auto-corrected
     response_to_validate = fixed_response if fixed_response != primary_response else primary_response
 
@@ -5529,6 +5628,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data):
         return (False, f"Typed combat scene error: {exc}")
 
     return True, {
+        "movement": movement,
         "candidate": response_to_validate,
         "original_response": primary_response,
         "fixed_response": fixed_response,
@@ -8050,6 +8150,8 @@ def process_ai_response(
 
     def retryable_result(status, **details):
         result = {"status": status, "retryable": True, **details}
+        if status == "invalid_transition_actions" and review_context:
+            result["player_turn"] = review_context.get("player_turn", False)
         if status == "invalid_transition_actions" and (review_context or {}).get("answered_check"):
             result["answered_check"] = review_context["answered_check"]
         if processor_authority_context is not None:
@@ -8382,6 +8484,7 @@ def process_ai_response(
                     load_json_file("party_tracker.json") or party_tracker_data,
                     parsed_response.get("narration", ""),
                     check_damage_receipts=publication_receipt_ids(),
+                    movement=(review_context or {}).get("movement"),
                 )
             except (ValueError, OSError) as exc:
                 return precommit_stale_result("transition_plan_stale", error=str(exc))
@@ -8532,6 +8635,7 @@ def process_ai_response(
                     action_context={
                         "check_damage_receipts": publication_receipt_ids(),
                         "departure_narration": departure_narration,
+                        "movement": (review_context or {}).get("movement"),
                     },
                     level_up_context=level_up_context,
                     turn_roster=turn_roster,
@@ -9556,6 +9660,7 @@ def resolve_retryable_ai_result(
                 installed_module_references=prepared["installed_module_references"],
                 atlas_stamps=prepared.get("atlas_stamps"),
                 review_feedback=review_context["review_feedback"],
+                player_turn=review_context.get("player_turn", False),
                 answered_check=review_context.get("answered_check"),
                 correction_reason=(
                     "The travel records changed before this draft committed. "
@@ -9579,6 +9684,8 @@ def resolve_retryable_ai_result(
                 "npc_voice_batch": review_context["npc_voice_batch"],
                 "party_snapshot": copy.deepcopy(party_tracker_data),
                 "campaign_end": review_context["campaign_end"],
+                "player_turn": reviewed.get("player_turn", False),
+                "movement": reviewed.get("movement"),
                 "event_xp_approval": reviewed.get("event_xp_approval"),
                 "answered_check": reviewed.get("answered_check"),
             }
@@ -9633,6 +9740,7 @@ def resolve_retryable_ai_result(
                 **_snapshot_review_history(conversation_history, main_rulebook),
                 player_input=turn_input, party=party_tracker_data,
                 answered_check=final_result.get("answered_check"),
+                player_turn=final_result.get("player_turn", False),
                 validation_prompt=load_validation_prompt(),
                 npc_voice_batch=None, invocation_claim=invocation_claim,
                 live_turn_scope=get_live_provider_scope(),
@@ -13396,7 +13504,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     installed_module_references=prepared_context["installed_module_references"],
                     atlas_stamps=prepared_context.get("atlas_stamps"),
                     campaign_end=bool(module_creation_prompt),
-                    bounded_fence=True,
+                    bounded_fence=True, player_turn=True,
                 )
                 require_current_invocation(t067_claim)
                 if live_turn_scope.is_superseded():
@@ -13873,6 +13981,8 @@ def _dm_review_context(
     return {
         "candidate": reviewed["candidate"],
         "review_feedback": copy.deepcopy(reviewed["review_feedback"]),
+        "player_turn": reviewed.get("player_turn", False),
+        "movement": reviewed.get("movement"),
         "event_xp_approval": reviewed.get("event_xp_approval"),
         "answered_check": reviewed.get("answered_check"),
         **_snapshot_review_history(accepted_history, main_rulebook),
@@ -14020,6 +14130,7 @@ def _travel_unsupported_siblings(actions, check_outcomes):
             isinstance(item, dict)
             and item.get("action") == "moveOccupant"
             and bool(travel_destination)
+            and isinstance(item.get("parameters"), dict)
             and str(
                 (item.get("parameters") or {}).get("locationId") or ""
             ).strip() == travel_destination
@@ -14555,7 +14666,7 @@ def _review_dm_candidate_body(
     atlas_stamps=None,
     review_feedback=None, correction_reason=None, campaign_end,
     turn_roster=None, hosted_drops=None, main_rulebook=None, resume_request: bool = False, answered_check=None,
-    bounded_fence: bool = False,
+    bounded_fence: bool = False, player_turn=False,
 ):
     """One detached correction owner (#193 D-NPC-PARTY-2..4).
 
@@ -14873,7 +14984,8 @@ def _review_dm_candidate_body(
                         continue
             if normalization is None:
                 normalized, normalization = _normalize_dm_candidate(
-                    ai_response_content, party
+                    ai_response_content, party,
+                    player_history=accepted_history if player_turn else None,
                 )
                 if not normalized:
                     retry_stage = "structure"
@@ -15430,11 +15542,9 @@ def _review_dm_candidate_body(
                             "stops here this turn: transition only to "
                             f"{route_outcome.intermediate_destination_id} "
                             f"({route_outcome.intermediate_destination_name}). "
-                            "Narrate, in the story, why the party stops here (stop_reason "
-                            "in the facts), give cues the party could perceive and never "
-                            "name or count a creature, and end the reply with an "
-                            "invitation that keeps the player's goal as the way onward; "
-                            "never narrate reaching the goal. "
+                            "Keep the onward goal and any later intent in the draft. "
+                            "Leave the stop description and closing question to the "
+                            "narration after the move. "
                             f"Use that transitionLocation first{with_goal} and do not "
                             "transition to the original final destination in "
                             "this turn."
@@ -15459,11 +15569,9 @@ def _review_dm_candidate_body(
                                 "the first unvisited place on the way, or to another "
                                 f"unvisited place reachable now ({fresh}) if the "
                                 "player's intent fits it better. "
-                                "Narrate, in the story, why the party stops here (stop_reason "
-                                "in the facts), give cues the party could perceive and never "
-                                "name or count a creature, and end the reply with an "
-                                "invitation that keeps the player's goal as the way onward; "
-                                "never narrate reaching the goal. "
+                                "Keep the onward goal and any later intent in the draft. "
+                                "Leave the stop description and closing question to the "
+                                "narration after the move. "
                                 "Use that "
                                 f"transitionLocation first{with_goal} and do not transition to "
                                 "the original final destination in this turn."
@@ -15537,11 +15645,16 @@ def _review_dm_candidate_body(
                          for action in reviewed_actions) == ("transitionLocation", "updateTime"):
                     travel_second_opinion_scope = scope
 
+            # Review-only: don't turn a provisional decision into authority
+            # on a later draft via planner_projection or its retry feedback.
+            review_facts = planner_projection
+            if player_turn and approved_transition_plan is not None:
+                review_facts = {**planner_projection, "narrationStage": "after_commit"}
             retry_stage = "validator"
             validation_result = validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,
-                npc_voice_batch=npc_voice_batch, transition_facts=planner_projection,
+                npc_voice_batch=npc_voice_batch, transition_facts=review_facts,
                 invocation_claim=invocation_claim, normalization=reviewed_normalization,
                 review_feedback=review_feedback, detached_context=detached_context,
                 module_snapshot=module_snapshot,
@@ -15651,6 +15764,8 @@ def _review_dm_candidate_body(
             result = {
                 "status": "accepted", "candidate": ai_response_content,
                 "approved_transition_plan": approved_transition_plan,
+                "player_turn": player_turn,
+                "movement": normalization.get("movement"),
                 "review_feedback": copy.deepcopy(review_feedback),
             }
             if answered_check:

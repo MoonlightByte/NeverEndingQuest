@@ -251,3 +251,80 @@ def test_reissue_limit_after_committed_insight(check_world, monkeypatch, answer)
               account_refusal_message=account_refusal_message, provider_refusal_line=provider_refusal_line)
     exec(compile(ast.Module([decision, failure], []), "main.py", "exec"), ns)
     assert ns["review_failure_message"] == account_refusal_message("reissue_limit", "openai", "followup")
+
+
+@pytest.fixture
+def project_move():
+    # Use the real player boundary without booting the game or a provider.
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                 and n.name in ("_player_move", "_travel_unsupported_siblings")]
+    env = {"_turn_check_outcomes": lambda history: history}
+    exec(compile(ast.Module(body=functions, type_ignores=[]), "move-boundary", "exec"), env)
+    party = {"module": "A", "worldConditions": {"currentLocationId": "C03"}}
+    return lambda actions, history=(): env["_player_move"](actions, party, history)
+
+
+def _row(kind, **params):
+    return {"action": kind, "parameters": params}
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_only_move_and_its_bookkeeping_survive(project_move, check):
+    move = _row("transitionLocation", newLocation="C05")
+    time = _row("updateTime", timeEstimate=5)
+    plot = _row("updatePlot")
+    escort = _row("moveOccupant", locationId="C05")
+    found = _row("updateCharacterInfo")
+    actions = [_row("transferItem"), move, _row("createEncounter"), time, plot, escort,
+               _row("moveOccupant", locationId="C07"), _row("updatePartyNPCs"), found]
+    result = project_move(actions, ["result"] if check else [])
+    assert actions == [move, time, plot, escort] + ([found] if check else [])
+    assert result == {"droppedActionTypes": [
+        "transferItem", "createEncounter", "moveOccupant", "updatePartyNPCs"
+    ] + ([] if check else ["updateCharacterInfo"])}
+
+
+def test_module_move_keeps_only_clock(project_move):
+    actions = [_row("updatePartyTracker", module="B"), _row("updatePlot"), _row("updateTime")]
+    assert project_move(actions) == {"droppedActionTypes": ["updatePlot"]}
+    assert [a["action"] for a in actions] == ["updatePartyTracker", "updateTime"]
+
+
+def test_no_choice_between_moves_or_same_place(project_move):
+    for destinations in (["C03"], ["C05", "C07"]):
+        actions = [_row("transitionLocation", newLocation=d) for d in destinations] + [_row("buy")]
+        original = list(actions)
+        assert project_move(actions) is None
+        assert actions == original
+
+
+def test_scene_encounter_at_destination_still_reaches_combat(project_move):
+    from core.combat.scene import validate_typed_encounter_actions
+
+    encounter = _row("createEncounter", player="Sable", npcs=[], monsters=["Wolf"], scene={
+        "participants": [
+            {"participantKey": key, "participation": "active", "initiativeEligible": True,
+             "controller": controller}
+            for key, controller in [("player:0", "human"), ("monster:0", "actor_agent")]
+        ], "relations": [], "objectives": [], "disclosureGrants": []})
+    actions = [encounter]
+    assert project_move(actions) is None
+    assert actions == [encounter]
+    validate_typed_encounter_actions({"actions": actions})
+
+
+@pytest.mark.parametrize("reason", ["unvisited", "hostile_presence", "route_halt", None, "untrusted"])
+def test_goal_only_carries_engine_stop_enum(reason):
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    goal = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_trip_goal")
+    env = {}
+    exec(compile(ast.Module(body=[goal], type_ignores=[]), "trip-goal", "exec"), env)
+    original = {"location_id": "C07", "name": "Corn"}
+    record = {**original, "hostiles": ["hidden"]}
+    if reason:
+        record["stop_reason"] = reason
+    expected = dict(original)
+    if reason and reason != "untrusted":
+        expected["stop_reason"] = reason
+    assert env["_trip_goal"]({"trip_goal": record}) == expected
