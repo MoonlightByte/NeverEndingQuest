@@ -399,6 +399,9 @@ def test_stitch_line_last_or_missing(line, down):
     if line and isinstance(line, str) and not down:
         assert json.loads(text.splitlines()[-1]) == {"playerLine": line}
         assert text.splitlines()[-2] == fact.strip()
+        # A manner in the player's line ("greatsword ready") is not a committed fact.
+        assert ("Do not state gear, position or condition beyond the committed facts, "
+                "including any the player's line describes.") in text
     else:
         assert text.endswith(fact)
         assert "The player's line for this turn" not in text

@@ -3054,7 +3054,8 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
     include_line = isinstance(player_line, str) and bool(player_line) and not down_rules
     if include_line:
         closing += (
-            " State no change to gear, position or condition beyond the committed facts."
+            " Do not state gear, position or condition beyond the committed facts,"
+            " including any the player's line describes."
             " The player's line for this turn is given last. If it asks for something "
             "beyond the move, name that choice and its condition in the story's voice, "
             "politely leave the decision to the player next turn, then ask what they "
