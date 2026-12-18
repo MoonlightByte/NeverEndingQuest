@@ -3054,6 +3054,7 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
     include_line = isinstance(player_line, str) and bool(player_line) and not down_rules
     if include_line:
         closing += (
+            " State no change to gear, position or condition beyond the committed facts."
             " The player's line for this turn is given last. If it asks for something "
             "beyond the move, name that choice and its condition in the story's voice, "
             "politely leave the decision to the player next turn, then ask what they "
@@ -4582,11 +4583,22 @@ def _verdict_log_reason(reason, limit=200):
     return text if len(text) <= limit else text[:limit] + "..."
 
 
+def _outside_move_scope(category, facts):
+    """On this projection missing bookkeeping is travel, never missing_action."""
+    return (
+        category == "missing_action" and isinstance(facts, dict)
+        and facts.get("reason_code") == "approved"
+        and facts.get("narrationStage") == "after_commit"
+        and isinstance(facts.get("movementOnly"), dict)
+        and isinstance(facts["movementOnly"].get("droppedActionTypes"), list)
+    )
+
+
 def _parse_dm_validation_verdict(response_text):
     """Parse T065's exact semantic-validation response contract.
 
     ``valid`` (a boolean) and a nonempty ``reason`` decide, as before. At most
-    one more key is allowed: the counting-only ``category``. A category outside
+    one more key is allowed: the typed ``category``. A category outside
     VALIDATION_CATEGORIES, of another type, or under another key name reads
     "unrecognized"; with no third key it is None. It never refuses a verdict.
     """
@@ -6480,6 +6492,13 @@ def validate_ai_response(
                         log_file.write("\n")  # Add a newline for better readability
                 except Exception as log_error:
                     warning(f"VALIDATION: rejection log skipped: {log_error}", category="ai_validation")
+
+                # Keep the raw negative verdict in diagnostics. A missing
+                # non-travel action cannot be supplied by another move draft.
+                if _outside_move_scope(verdict_category, transition_facts):
+                    file_only("VALIDATION: outside move scope (missing_action)",
+                              category="ai_validation")
+                    return (True, response_to_validate)
 
                 if (
                     verdict_category in ("travel", "action_order")
@@ -15623,6 +15642,8 @@ def _review_dm_candidate_body(
             review_facts = planner_projection
             if player_turn and approved_transition_plan is not None:
                 review_facts = {**planner_projection, "narrationStage": "after_commit"}
+                if normalization.get("movement"):
+                    review_facts["movementOnly"] = normalization["movement"]
             retry_stage = "validator"
             validation_result = validate_ai_response(
                 ai_response_content, player_input, validation_prompt,

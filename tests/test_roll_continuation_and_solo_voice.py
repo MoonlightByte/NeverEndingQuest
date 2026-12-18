@@ -354,3 +354,24 @@ def test_stitch_line_last_or_missing(line, down):
     else:
         assert text.endswith(fact)
         assert "The player's line for this turn" not in text
+
+
+def test_move_review_missing_action_is_scoped_to_projected_turn():
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+              and n.name == "_outside_move_scope")
+    env = {}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "move-review", "exec"), env)
+    outside = env[fn.name]
+    for removed in ([], ["updateCharacterInfo"], ["createEncounter", "rollCheck"]):
+        facts = {"reason_code": "approved", "narrationStage": "after_commit",
+                 "movementOnly": {"droppedActionTypes": removed}}
+        assert outside("missing_action", facts)
+        for category in ("travel", "action_order", "reference", "inventory",
+                         "unrequested_action", "other", None):
+            assert not outside(category, facts)
+        for key in facts:
+            assert not outside("missing_action", {k: v for k, v in facts.items() if k != key})
+        assert not outside("missing_action", dict(facts, reason_code="unvisited_stop"))
+        assert not outside("missing_action", dict(facts, narrationStage="before"))
+    assert not outside("missing_action", None)
