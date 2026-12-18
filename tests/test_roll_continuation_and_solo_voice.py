@@ -371,7 +371,7 @@ def test_move_first_draft_is_still_projected(project_move, draft, expected):
     assert _order_check(actions) is None
 
 
-def test_order_verdict_is_an_ordinary_correction():
+def test_order_verdict_is_an_ordinary_correction(project_move):
     import json
 
     tree, body = _review_body_nodes()
@@ -385,12 +385,20 @@ def test_order_verdict_is_an_ordinary_correction():
     assert "order" in env["VALIDATION_CATEGORIES"]
     assert "order" in env["_T065_VERDICT_SCHEMA"]["properties"]["category"]["enum"]
     # Review row draw_missing: live draft move14/001 (the move alone) for
-    # "I draw my greatsword, then head for the Field Gate."
+    # "I draw my greatsword, then head for the Field Gate.", with T065's
+    # demand for the draw labelled missing_action or order. The engine
+    # dropped nothing, so neither label is waived: the draw is drafted next.
+    draft = [_row("transitionLocation", newLocation="C05"), _row("updateTime", timeEstimate=4)]
     facts = {"reason_code": "approved", "narrationStage": "after_commit", "travel_minutes": 4,
              "travel_time": {"owner": "engine", "minutes_applied": 4},
-             "movementOnly": {"droppedActionTypes": []}}
-    assert env["_outside_move_scope"]("missing_action", facts)
-    assert not env["_outside_move_scope"]("order", facts)
+             "movementOnly": project_move(draft)}
+    assert facts["movementOnly"] == {"droppedActionTypes": []}
+    for category in ("missing_action", "order"):
+        assert not env["_outside_move_scope"](category, facts)
+    # A demanded row the engine itself removed is still waived (the loop guard).
+    stacked = dict(facts, movementOnly={"droppedActionTypes": ["updateCharacterInfo"]})
+    assert env["_outside_move_scope"]("missing_action", stacked)
+    assert not env["_outside_move_scope"]("order", stacked)
     # No travel second opinion and no travel exhaustion line read it.
     validate = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                     and n.name == "validate_ai_response")
@@ -507,7 +515,8 @@ def test_move_review_missing_action_is_scoped_to_projected_turn():
         facts = {"reason_code": "approved", "narrationStage": "after_commit", "travel_minutes": 4,
                  "travel_time": {"owner": "engine", "minutes_applied": 4},
                  "movementOnly": {"droppedActionTypes": removed}}
-        assert outside("missing_action", facts)
+        # Only rows the engine removed from this draft can be waived.
+        assert outside("missing_action", facts) == bool(removed)
         for category in ("travel", "action_order", "order", "reference", "inventory",
                          "unrequested_action", "other", None):
             assert not outside(category, facts)
@@ -566,7 +575,7 @@ def test_one_committed_travel_clock(project_move, travel_clock, estimates, rest,
     assert applied == minutes
     arrival = calculate_world_time_fields({"time": "14:32:00", "day": 7}, applied)
     assert arrival["time"] == ("14:44:00" if minutes == 12 else "14:36:00")
-    assert outside("missing_action", facts) == (applied == 4)
+    assert outside("missing_action", facts) == (applied == 4 and bool(movement["droppedActionTypes"]))
 
 
 def test_clock_ownership_and_sibling_boundaries(project_move, travel_clock):

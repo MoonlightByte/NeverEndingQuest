@@ -4587,7 +4587,11 @@ def _verdict_log_reason(reason, limit=200):
 
 
 def _outside_move_scope(category, facts):
-    """On this projection missing bookkeeping is travel, never missing_action."""
+    """On this projection missing bookkeeping is travel, never missing_action.
+
+    Waived only when the engine removed rows from this draft: a demand for an
+    action no row of the draft carried (a step the player put first) is an
+    ordinary correction."""
     return (
         category == "missing_action" and isinstance(facts, dict)
         and facts.get("reason_code") == "approved"
@@ -4599,6 +4603,7 @@ def _outside_move_scope(category, facts):
         and facts["travel_time"]["minutes_applied"] == facts["travel_minutes"]
         and isinstance(facts.get("movementOnly"), dict)
         and isinstance(facts["movementOnly"].get("droppedActionTypes"), list)
+        and bool(facts["movementOnly"]["droppedActionTypes"])
     )
 
 
