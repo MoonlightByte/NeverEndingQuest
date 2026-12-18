@@ -4591,7 +4591,9 @@ def _outside_move_scope(category, facts):
         and facts.get("narrationStage") == "after_commit"
         and isinstance(facts.get("travel_time"), dict)
         and facts["travel_time"].get("owner") == "engine"
+        and type(facts.get("travel_minutes")) is int
         and type(facts["travel_time"].get("minutes_applied")) is int
+        and facts["travel_time"]["minutes_applied"] == facts["travel_minutes"]
         and isinstance(facts.get("movementOnly"), dict)
         and isinstance(facts["movementOnly"].get("droppedActionTypes"), list)
     )
@@ -10416,36 +10418,76 @@ def _order_dm_request(messages):
     return main + rare + rest + volatile + tail
 
 
-def _bind_move_clock(actions, movement, minutes):
-    """Bind a projected leg before T065 or any durable receipt.
+_CROSSING_SHAPE_CORRECTION = (
+    "The previous structured response was rejected: direct "
+    "travel to another existing module must contain exactly "
+    "two actions in this order: updatePartyTracker, then "
+    "updateTime. Do not add updatePlot or any later action. "
+    "Return the complete corrected JSON."
+)
 
-    Only a solitary clean travel estimate with no discarded siblings can
-    describe slower travel. Otherwise rebuild from the route. Never infer
-    ownership from adjacency (each clock stages an absolute target).
-    """
+
+def _move_clock_key(actions, movement):
+    """A fallback estimate belongs to this exact move, not a later repair."""
+    if not movement or movement["droppedActionTypes"]:
+        return None
+    from core.nql.travel import clock_minutes
+
     clocks = [row for row in actions if row["action"] == "updateTime"]
-    dropped = movement["droppedActionTypes"]
+    if len(clocks) == 1:
+        minutes = clock_minutes(clocks[0])
+        if minutes is not None:
+            return (actions[0], minutes)
+    return None
 
-    def estimate(row):
-        params = row.get("parameters")
-        if isinstance(params, dict) and set(params) == {"timeEstimate"}:
-            value = params["timeEstimate"]
-            if type(value) is int and value >= 0:
-                return value
+
+def _move_repair_draft(candidate, party):
+    """Never offer a rejected journey's clock as the next leg's estimate."""
+    try:
+        data = json.loads(candidate)
+    except (TypeError, ValueError):
+        return candidate
+    rows = data.get("actions") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return candidate
+
+    def kind(row):
+        if isinstance(row, dict):
+            return row.get("action", next(iter(row)) if len(row) == 1 else None)
         return None
 
-    if len(clocks) == 1 and not dropped and estimate(clocks[0]) is not None:
-        return actions  # Existing timed_deferred still enforces the route floor.
+    def moves(row):
+        if kind(row) == "transitionLocation":
+            return True
+        if kind(row) != "updatePartyTracker":
+            return False
+        params = row.get("parameters", row.get("updatePartyTracker"))
+        return isinstance(params, dict) and (
+            params.get("module") not in (None, "", party.get("module"))
+            or params.get("currentLocationId") not in (
+                None, (party.get("worldConditions") or {}).get("currentLocationId"))
+        )
+
+    if not any(moves(row) for row in rows):
+        return candidate
+    kept = [row for row in rows if kind(row) != "updateTime"]
+    return json.dumps(dict(data, actions=kept)) if len(kept) != len(rows) else candidate
+
+
+def _bind_move_clock(actions, movement, minutes, original_clock=None):
+    """No route time means no substitute from a correction or stripped stack."""
+    from core.nql.travel import clock_minutes, timed_deferred
+
     if type(minutes) is not int:
+        if original_clock is not None and _move_clock_key(actions, movement) == original_clock:
+            return actions
         return None
-    # Credit at most one exact match. No payload from a discarded clock
-    # survives, even if its numeric estimate agrees with the route.
-    unmatched = len(clocks) - int(any(estimate(row) == minutes for row in clocks))
-    dropped.extend(["updateTime"] * unmatched)
-    travel_clock = {"action": "updateTime", "parameters": {"timeEstimate": minutes}}
-    return [actions[0], travel_clock] + [
-        row for row in actions[1:] if row["action"] != "updateTime"
-    ]
+    clocks = [row for row in actions if row["action"] == "updateTime"]
+    matched = any(clock_minutes(row) == minutes for row in clocks)
+    movement["droppedActionTypes"].extend(["updateTime"] * (len(clocks) - int(matched)))
+    if matched and len(clocks) == 1 and actions[1] is clocks[0]:
+        return actions
+    return [actions[0]] + timed_deferred(actions[1:], minutes)
 
 
 def _engine_timed_candidate(candidate, travel_minutes):
@@ -10468,7 +10510,8 @@ def _engine_timed_candidate(candidate, travel_minutes):
     timed = timed_deferred(deferred, travel_minutes)
     minutes = next(int(action["parameters"]["timeEstimate"]) for action in timed
                    if isinstance(action, dict) and action.get("action") == "updateTime")
-    if timed == deferred:
+    # JSON distinguishes 1, 1.0 and true, which compare equal in Python.
+    if json.dumps(timed) == json.dumps(deferred):
         return candidate, minutes
     data["actions"] = actions[:index + 1] + timed
     return json.dumps(data), minutes
@@ -14821,6 +14864,9 @@ def _review_dm_candidate_body(
     ai_response_content = initial_candidate
     needs_generation = initial_candidate is None
     rejected_candidate = initial_candidate if correction_reason else None
+    # A renewed review after a processor or world-state failure is a repair.
+    first_draft = player_turn and initial_candidate is None and not correction_reason
+    original_clock = None
     retry_correction = correction_reason
     retry_stage = "publication" if correction_reason else "structure"
     review_feedback = copy.deepcopy(review_feedback or [])
@@ -14949,6 +14995,8 @@ def _review_dm_candidate_body(
                     request_feedback = review_feedback + [{
                         "stage": "guardian", "reason": guardian_redraft_reason,
                     }]
+                if player_turn and rejected_candidate is not None:
+                    rejected_candidate = _move_repair_draft(rejected_candidate, party)
                 request_history = _build_dm_review_request(
                     accepted_history, rejected_candidate, request_feedback,
                     planner_projection,
@@ -14989,6 +15037,7 @@ def _review_dm_candidate_body(
                 if roster_proposal is None:
                     planner_projection = None
             require_current()
+            capture_clock, first_draft = first_draft, False
             if normalization is None and hosted_drops is not None:
                 from utils.provider_gateway import in_play_builds_allowed
                 if not in_play_builds_allowed():
@@ -14998,6 +15047,8 @@ def _review_dm_candidate_body(
                         ai_response_content
                     )
                     hosted_drops["removed"] += removed
+                    if removed:
+                        capture_clock = False
                     if removed and remaining == 0 and not hosted_drops["redrafted"]:
                         # D-AUTH-1: a draft whose only action was the build
                         # narrates a departure to a place that will never
@@ -15037,6 +15088,8 @@ def _review_dm_candidate_body(
                 response_data = json.loads(ai_response_content)
 
                 actions = response_data.get("actions", [])
+                if capture_clock:
+                    original_clock = _move_clock_key(actions, normalization.get("movement"))
                 if event_origin is None and any(event_xp.is_puzzle(action) or event_xp.derived_method(action) for action in actions):
                     event_origin = event_xp.freeze(party)
                 event_refusal = event_xp.problem(actions, event_origin)
@@ -15250,27 +15303,18 @@ def _review_dm_candidate_body(
                     transition_check_passed
                     and first_candidate.get("action") == "updatePartyTracker"
                     and candidate_module
-                    and candidate_module
-                    != str(party_tracker_data.get("module") or "")
+                    and candidate_module != str(party_tracker_data.get("module") or "")
+                    and not normalization.get("movement")
                     and (
                         len(actions) != 2
                         or not isinstance(actions[1], dict)
                         or actions[1].get("action") != "updateTime"
-                        # A first crossing can learn its duration from this
-                        # estimate. Never teach it an orphaned rest clock.
-                        or bool((normalization.get("movement") or {}).get("droppedActionTypes"))
                     )
                 ):
                     retry_count += 1
                     transition_check_passed = False
                     rejected_candidate = ai_response_content
-                    retry_correction = (
-                        "The previous structured response was rejected: direct "
-                        "travel to another existing module must contain exactly "
-                        "two actions in this order: updatePartyTracker, then "
-                        "updateTime. Do not add updatePlot or any later action. "
-                        "Return the complete corrected JSON."
-                    )
+                    retry_correction = _CROSSING_SHAPE_CORRECTION
                     review_retry_status(retry_count)
 
                 if (
@@ -15311,14 +15355,33 @@ def _review_dm_candidate_body(
                             destination_chosen_by,
                         )
                         from core.nql.travel import crossing
+                        movement = normalization.get("movement")
+                        # A known join can supply its own time even if the
+                        # proposed clock is absent or unusable. Never let
+                        # such a clock propose a first join.
+                        proposed = actions[1] if not movement or (
+                            original_clock is not None
+                            and _move_clock_key(actions, movement) == original_clock
+                        ) else None
                         trip = crossing(
                             planner_projection["party_now_module"], planner_projection["party_now_location_id"],
-                            candidate_module, planner_projection["destination_location_id"], actions[1],
+                            candidate_module, planner_projection["destination_location_id"], proposed,
                         )
-                        if trip["minutes"] is not None:
-                            if actions[1] != trip["clock_action"]:
-                                actions[1] = trip["clock_action"]
+                        if movement:
+                            bound = _bind_move_clock(actions, movement, trip["minutes"], original_clock)
+                            if bound is None or (trip["minutes"] is None and trip["join"] is None):
+                                rejected_candidate = ai_response_content
+                                retry_correction = _CROSSING_SHAPE_CORRECTION
+                                retry_count += 1
+                                review_retry_status(retry_count)
+                                continue
+                            if bound is not actions:
+                                actions = response_data["actions"] = bound
                                 ai_response_content = json.dumps(response_data)
+                        elif trip["minutes"] is not None and actions[1] != trip["clock_action"]:
+                            actions[1] = trip["clock_action"]
+                            ai_response_content = json.dumps(response_data)
+                        if trip["minutes"] is not None:
                             planner_projection["travel_minutes"] = trip["minutes"]
                     except OSError as exc:
                         return content_unavailable()
@@ -15661,7 +15724,7 @@ def _review_dm_candidate_body(
                 # as a typed fact that the engine owns it.
                 minutes = getattr(route_outcome.plan, "travel_minutes", None)
                 if normalization.get("movement"):
-                    bound = _bind_move_clock(validated_actions, normalization["movement"], minutes)
+                    bound = _bind_move_clock(validated_actions, normalization["movement"], minutes, original_clock)
                     if bound is None:
                         retry_stage = "structure"
                         rejected_candidate = ai_response_content

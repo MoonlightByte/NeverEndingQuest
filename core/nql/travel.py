@@ -45,10 +45,8 @@ present):
 
 C11, travel time: route ticks are seconds at SRD normal pace
 (utils/travel_map.py), so an engine-approved move's trip time is a time in
-game minutes (``minutes``). Its travel-owned updateTime is at least the
-engine trip time (``floor_minutes``); without one it is the normal-pace
-time; a larger DM estimate stands as added time (``timed_deferred``). The
-committing trip's own ticks are compared with the approved time.
+game minutes (``minutes``). When known, this is the only duration.
+The committing trip's own ticks are compared with the approved time.
 
 C12, across modules (engine follows; owner O4/O5): a module switch travels
 over the join of its two modules (utils/module_joins.py), whose route is
@@ -57,8 +55,7 @@ declared only in the switch's own requests:
 - ``crossing``, at staging: the first crossing between two modules proposes
   the join, from the place the party leaves to the place it arrives at, its
   time the DM's updateTime; a later crossing reads the engine's time to the
-  target over the join (the map view) and applies C11's floor to the DM's
-  updateTime.
+  target over the join (the map view) and uses that exact time.
 - ``realign``, after the tracker is published: the party travels ``travel
   party to`` under ``travel:<checkpoint>``, and the join is recorded once
   the trip is on record. A refusal or a trip that ends elsewhere moves the
@@ -103,36 +100,24 @@ def floor_minutes(travel_minutes: int) -> int:
     return travel_minutes
 
 
+def clock_minutes(action):
+    """Only the typed travel estimate can seed an unknown journey."""
+    if not isinstance(action, dict) or set(action) != {"action", "parameters"}:
+        return None
+    params = action["parameters"]
+    if action["action"] != "updateTime" or not isinstance(params, dict) or set(params) != {"timeEstimate"}:
+        return None
+    value = params["timeEstimate"]
+    return value if type(value) is int and value >= 0 else None
+
+
 def timed_deferred(deferred: List[Any], travel_minutes: Optional[int]) -> List[Any]:
-    """The deferred actions of an engine-approved move with its travel time
-    applied (C11): the first travel-owned updateTime is raised to the
-    engine floor when the DM's estimate is lower (or unreadable), and one
-    with the normal-pace time leads when there is none. A larger estimate
-    stands (slow pace, terrain, detours). Without engine minutes the list is
-    returned as it is (NEQ's own route check: the DM's estimate)."""
+    """C11: one absolute clock, derived solely from the approved leg."""
     if type(travel_minutes) is not int:
         return deferred
-    least = floor_minutes(travel_minutes)
-    out = list(deferred or [])
-    for index, action in enumerate(out):
-        if isinstance(action, dict) and action.get("action") == "updateTime":
-            parameters = action.get("parameters") if isinstance(action.get("parameters"), dict) else {}
-            try:
-                estimate = int(parameters.get("timeEstimate"))
-            except (TypeError, ValueError, OverflowError):
-                estimate = None
-            if estimate is not None and estimate >= least:
-                info("TRAVEL: travel time %d min (engine %d min at normal pace, at least %d)"
-                     % (estimate, travel_minutes, least), category="location_transitions")
-                return out
-            out[index] = dict(action, parameters=dict(parameters, timeEstimate=least))
-            info("TRAVEL: travel time %d min: the DM's estimate %s is below the trip time "
-                 "(engine %d min at normal pace)" % (least, parameters.get("timeEstimate"), travel_minutes),
-                 category="location_transitions")
-            return out
-    info("TRAVEL: travel time %d min (engine, normal pace; the DM gave none)" % travel_minutes,
-         category="location_transitions")
-    return [{"action": "updateTime", "parameters": {"timeEstimate": travel_minutes}}] + out
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": travel_minutes}}
+    return [clock] + [row for row in deferred or []
+                      if not isinstance(row, dict) or row.get("action") != "updateTime"]
 
 
 def _members(tracker: Dict[str, Any]) -> List[str]:
@@ -415,20 +400,22 @@ def stop_reason(verdict: Dict[str, Any]) -> str:
 
 
 def crossing(source_module: str, source_location: str, target_module: str, target_location: str,
-             clock_action: Dict[str, Any], *, root: str = ".") -> Dict[str, Any]:
+             clock_action: Optional[Dict[str, Any]], *, root: str = ".") -> Dict[str, Any]:
     """The join a module switch travels over, and its clock action (C12):
     {"join", "minutes", "clock_action"}. The first crossing between the two
     modules proposes the join (the place the party leaves, the place it
     arrives at, the DM's updateTime); a later one reads the engine's time to
-    the target over the recorded join and floors the DM's updateTime
-    (``timed_deferred``). "join" is None when the switch cannot be one (it
-    then goes as before: the party is moved, not traveled)."""
+    the target over the recorded join and replaces the estimate.
+    Without a join there is no route to time. Only a validated original
+    estimate may propose a new connection."""
     none = {"join": None, "minutes": None, "clock_action": clock_action}
     try:
         from utils import module_joins
         join = module_joins.between(source_module, target_module, root)
         if join is None:
-            estimate = ((clock_action or {}).get("parameters") or {}).get("timeEstimate")
+            estimate = clock_minutes(clock_action)
+            if estimate is None or not 1 <= estimate <= module_joins.MAX_MINUTES:
+                return none
             join = module_joins.proposed(source_module, source_location, target_module, target_location,
                                          estimate, "")
             if join is None:
