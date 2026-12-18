@@ -276,13 +276,61 @@ def test_only_move_and_its_bookkeeping_survive(project_move, check):
     plot = _row("updatePlot")
     escort = _row("moveOccupant", locationId="C05")
     found = _row("updateCharacterInfo")
-    actions = [_row("transferItem"), move, _row("createEncounter"), time, plot, escort,
+    actions = [move, _row("transferItem"), _row("createEncounter"), time, plot, escort,
                _row("moveOccupant", locationId="C07"), _row("updatePartyNPCs"), found]
     result = project_move(actions, ["result"] if check else [])
     assert actions == [move, time, plot, escort] + ([found] if check else [])
     assert result == {"droppedActionTypes": [
         "transferItem", "createEncounter", "moveOccupant", "updatePartyNPCs"
     ] + ([] if check else ["updateCharacterInfo"])}
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_action_written_before_move_defers_the_move(project_move, check):
+    move = _row("transitionLocation", newLocation="C05")
+    escort = _row("moveOccupant", locationId="C05")
+    potion = _row("updateCharacterInfo", characterName="Sable")
+    hour = _row("updateTime", timeEstimate=60)
+    # Owner 2026-12-18: the action placed first resolves; the move waits.
+    for before in ([potion], [hour], [potion, escort], [escort, hour],
+                   [_row("moveOccupant", locationId="C07")], [_row("updatePlot")]):
+        actions = before + [move, _row("updateTime", timeEstimate=4), _row("updatePlot")]
+        assert project_move(actions, ["result"] if check else []) == {"moveDeferred": {
+            "droppedActionTypes": [r["action"] for r in [*before, move] if r is escort or r is move]
+            + ["updateTime", "updatePlot"]}}
+        assert actions == [r for r in before if r is not escort]
+    # Escort bookkeeping alone is not an action: the move still comes first.
+    actions = [escort, move, hour]
+    assert project_move(actions) == {"droppedActionTypes": []}
+    assert actions == [move, escort, hour]
+    # A first crossing has no escort bookkeeping; anything before it is the turn.
+    actions = [escort, _row("updatePartyTracker", module="B"), hour]
+    assert project_move(actions) == {"moveDeferred": {
+        "droppedActionTypes": ["updatePartyTracker", "updateTime"]}}
+    assert actions == [escort]
+    # #594 keeps working when the scored check is recorded after the move.
+    actions = [move, potion]
+    assert project_move(actions, ["result"]) == {"droppedActionTypes": []}
+    assert actions == [move, potion]
+
+
+def test_deferred_move_review_sets_aside_only_a_demand_for_the_move():
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+              and n.name == "_outside_deferred_scope")
+    env = {}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "deferred-review", "exec"), env)
+    outside = env[fn.name]
+    written = {"moveDeferred": {"droppedActionTypes": []}}
+    stacked = {"moveDeferred": {"droppedActionTypes": ["transitionLocation", "updateTime"]}}
+    for category in ("travel", "action_order"):
+        assert outside(category, written)
+        # A draft the engine trimmed may narrate the departure: correct it.
+        assert not outside(category, stacked)
+    for category in ("missing_action", "inventory", "resources", "other", "none", None):
+        assert not outside(category, written)
+    for facts in (None, {}, {"moveDeferred": True}, {"movementOnly": {"droppedActionTypes": []}}):
+        assert not outside("travel", facts)
 
 
 def test_module_move_keeps_only_clock(project_move):
@@ -565,15 +613,16 @@ def test_clean_careful_move_at_dusk(project_move, travel_clock):
 @pytest.mark.parametrize("route", ["local", "known", "first"])
 @pytest.mark.parametrize("shape,leg,first", [
     # M move, T hour, R rest. None means a correction is required.
-    ("M", 4, None), ("MT", 60, 60), ("TM", 4, None),
-    ("MTT", 4, None), ("TMT", 4, None), ("TTM", 4, None),
-    ("MR", 4, None), ("RM", 4, None),
-    ("MTR", 4, None), ("MRT", 4, None), ("TMR", 4, None),
-    ("TRM", 4, None), ("RMT", 4, None), ("RTM", 4, None),
+    # D means the rows before the move are this turn and the move waits.
+    ("M", 4, None), ("MT", 60, 60), ("TM", "D", "D"),
+    ("MTT", 4, None), ("TMT", "D", "D"), ("TTM", "D", "D"),
+    ("MR", 4, None), ("RM", "D", "D"),
+    ("MTR", 4, None), ("MRT", 4, None), ("TMR", "D", "D"),
+    ("TRM", "D", "D"), ("RMT", "D", "D"), ("RTM", "D", "D"),
     ("MZ", 4, 1), ("MN", 4, None), ("MF", 4, None),
     ("MS", 4, None), ("MB", 4, None), ("MP", 4, None),
     ("ML", 4, 2), ("MM", None, None),
-    ("EM", 4, None), ("MQ", 4, None), ("MH", 4, None),
+    ("EM", "D", "D"), ("MQ", 4, None), ("MH", 4, None),
 ])
 def test_original_travel_shape(project_move, travel_clock, monkeypatch, route, shape, leg, first):
     import json
@@ -592,6 +641,14 @@ def test_original_travel_shape(project_move, travel_clock, monkeypatch, route, s
     movement = project_move(actions, repaired="H" in shape)
     if shape == "MM":
         assert movement is None and actions == [move, move]
+        return
+    if leg == "D":
+        # Main's outcome without its correction: the first rows apply as
+        # written, nothing is travelled and the move is offered next turn.
+        lead = shape.index("M")
+        assert actions == [rows[key] for key in shape[:lead]]
+        assert movement == {"moveDeferred": {"droppedActionTypes": [
+            rows[key]["action"] for key in shape[lead:]]}}
         return
     clean = travel_clock["_clean_move"](actions, movement)
     assert clean == (shape in {"M", "MT", "ML", "MZ"})
