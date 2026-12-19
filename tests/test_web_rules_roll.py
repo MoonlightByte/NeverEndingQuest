@@ -307,27 +307,79 @@ def test_negative_verdict_still_uses_narration(game, monkeypatch):
     assert [call.args[0] for call in narration.call_args_list] == ["Existing narration"] * 2
 
 
-def test_welcome_note_names_the_people_the_panel_lists_nearby(game, monkeypatch):
-    """The welcome's resume note reads the party panel's nearby roster (the
-    engine's present people), less the party, so it cannot say no one is here."""
+@pytest.mark.parametrize("companions, nearby", [
+    ([], ["Scout Kira"]),
+    ([], []),
+    (["Mira"], ["Scout Kira"]),
+])
+def test_welcome_note_distinguishes_travellers_and_bystanders(game, monkeypatch, companions, nearby):
     from core.nql import occupants
 
     web, _ = game
     dm = web.dm_main
-    party = {"module": "The Watch", "partyMembers": ["Rowan"], "partyNPCs": [{"name": "Mira"}],
+    party = {"module": "The Watch", "partyMembers": ["Rowan"], "partyNPCs": [{"name": n} for n in companions],
              "worldConditions": {"currentLocationId": "B04"}}
     asked = []
 
     def roster(module, location_id):
         asked.append((module, location_id))
-        return {"people": ["Scout Kira", "Mira", "rowan"], "present": []}
+        present = [dict(id="occ:" + n, kind="person", name=n, attitude="friendly")
+                   for n in nearby + companions + ["rowan"]]
+        return occupants.place_summary({"present": present}, module, location_id)
 
     monkeypatch.setattr(occupants, "place_roster", roster)
-    assert dm._resume_people_here(party) == ["Scout Kira"]
+    monkeypatch.setattr(occupants, "party_world", lambda *a, **kw: None)
+    monkeypatch.setattr(dm, "_party_members_stats", lambda *a: ([{"name": "Rowan"}], False))
+    monkeypatch.setattr(dm, "_party_stats_text", lambda *a: "Rowan")
+    note = dm._resume_party_note(party)
     assert asked == [("The_Watch", "B04")]
+    closing = ("At this return, only the people named in this note travel with the player; anyone else named in "
+               if companions else "At this return, no one travels with the player; anyone named in ")
+    closing += "the history is not with them unless the Current Location's occupants list them here. "
+    line = "People here who do not travel with the player: "
+    assert note.endswith(closing + (line + "Scout Kira. " if nearby else ""))
+    assert note.count(line) == len(nearby)
+    history, injected = dm.check_and_inject_return_message([{"role": "user", "content": "Look."}], party_note=note)
+    assert injected and note in history[-1]["content"]
+    assert ("Give a brief present-tense reminder of where they are, who travels with them (exactly the people "
+            "this note names as travelling with the player, or no one), who else is present here (exactly the "
+            "people this note names as present, or no one) and what was just happening, without retelling the "
+            "whole adventure.") in history[-1]["content"]
+    assert "where they are, who is with them and what was just happening" in dm._resume_guidance()
     # The engine's view unavailable: no line, the note stays as it was.
     monkeypatch.setattr(occupants, "place_roster", lambda module, location_id: None)
     assert dm._resume_people_here(party) == []
+
+
+def test_welcome_uses_current_escort_and_party_ids_before_names(game, monkeypatch):
+    from core.nql import occupants
+
+    web, _ = game
+    dm = web.dm_main
+    party = {"module": "Watch", "partyMembers": ["Rowan"], "worldConditions": {"currentLocationId": "B04"},
+             "partyNPCs": [{"name": "Scout Mira", "occupantId": "occ:mira"}],
+             "lastMoveEscorts": {"module": "Watch", "locationId": "B04", "occupantIds": ["occ:rian"]}}
+    rows = [dict(id="occ:rian", name="Rian", attitude="friendly"),
+            dict(id="occ:mira", name="Mira", attitude="friendly"),
+            dict(id="occ:other", name="Scout Mira", attitude="indifferent"),
+            dict(name="Scout Mira", attitude="friendly"),
+            dict(id="occ:foe", name="Foe", attitude="hostile"),
+            dict(id="occ:unknown", name="Unknown", attitude="unknown"),
+            dict(id="occ:missing", name="Missing")]
+    present = [dict(row, kind="person", location="loc:Watch/B04", count=1) for row in rows]
+    present.append(dict(kind="creatures", name="Pack", attitude="friendly"))
+    monkeypatch.setattr(occupants, "party_world", lambda *a, **kw: {"occupants": present})
+    monkeypatch.setattr(occupants, "place_roster",
+                        lambda m, loc: occupants.place_summary({"present": present}, m, loc))
+    monkeypatch.setattr(dm, "_party_members_stats", lambda *a: ([{"name": "Rowan"}], False))
+    monkeypatch.setattr(dm, "_party_stats_text", lambda *a: "Rowan")
+    note = dm._resume_party_note(party)
+    assert "With you since your last move, not party members: occ:rian (Rian)." in note
+    assert note.count("Rian") == 1
+    assert note.endswith("People here who do not travel with the player: Scout Mira. ")
+    for key in ("locationId", "module"):
+        stale = dict(party["lastMoveEscorts"], **{key: "elsewhere"})
+        assert dm._resume_people_here(dict(party, lastMoveEscorts=stale)) == ["Rian", "Scout Mira"]
 
 
 def test_turn_narration_marks_the_turn_reply_shown(game, monkeypatch):
