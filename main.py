@@ -14514,8 +14514,14 @@ def _item_use_check(actions, scores, last_attempt):
     extra draft. On the last attempt nothing goes back: a new use keeps its
     engineResult and a refused one is dropped. Only typed parameters are read.
 
+    heal-items1 (trial): an item with no healing dice of its own is refused
+    once with the drinker's hit points; the next draft may set ``heal`` dice
+    (a typed "NdM" or "NdM+K" parameter, bounded by the engine), which are
+    scored once more. A use scored with set dice carries them as ``heal``,
+    written by code; a ``heal`` beside authored dice is removed (never used).
+
     Returns (correction text or None, whether the actions changed)."""
-    from core.managers.item_use_runtime import NO_USE, _norm, message, score
+    from core.managers.item_use_runtime import NO_USE, _norm, dice_bounds, message, score
 
     notes = []
     changed = False
@@ -14530,25 +14536,43 @@ def _item_use_check(actions, scores, last_attempt):
         owner = params.get("characterName")
         target = params.get("targetName") or owner
         item = params.get("itemName")
+        heal = params.get("heal")
         key = json.dumps([_norm(owner), _norm(target), _norm(item)])
         known = scores.get(key)
         fresh = known is None
+        if (not fresh and not known["ok"] and known["code"] == NO_USE and heal is not None
+                and heal != known.get("heal") and known.get("tries", 1) < 2):
+            # The storyteller answered a missing-dice refusal with dice: scored once more.
+            fresh, tries = True, known.get("tries", 1) + 1
+        else:
+            tries = 1
         if fresh:
-            known = scores[key] = score(owner, target, item)
+            known = scores[key] = dict(score(owner, target, item, heal=heal), heal=heal, tries=tries)
+            if known["ok"]:
+                info("VALIDATION: useItem scored by the engine before review (%s, %s dice)"
+                     % (known["result"]["dice"], known["result"]["diceSource"]), category="ai_validation")
+            else:
+                info("VALIDATION: useItem refused before review (%s)" % known["reason"], category="ai_validation")
         if known["ok"]:
             params["engineResult"] = dict(known["result"])
+            if known["result"]["diceSource"] == "storyteller":
+                params["heal"] = known["result"]["dice"]
+            else:
+                params.pop("heal", None)
             changed = True
             kept.append(action)
             if fresh and not last_attempt:
-                notes.append("The game used the item: %s Keep that useItem action and narrate this amount."
-                             % message(owner, target, known["result"]["item"], known["result"]))
+                notes.append("The game used the item: %s Keep that useItem action and say in the narration that "
+                             "%s regains %d hit points."
+                             % (message(owner, target, known["result"]["item"], known["result"]), target,
+                                known["result"]["regained"]))
             continue
         if fresh and not last_attempt:
             kept.append(action)
-            if known["code"] == NO_USE:
-                notes.append("%s: drop the useItem and resolve the item as ordinary narration (an "
-                             "updateCharacterInfo that states any amount); never ask the player for a number."
-                             % known["reason"])
+            if known["code"] == NO_USE and known["tries"] < 2:
+                notes.append("%s: if it restores hit points, keep the useItem and set heal to the dice you "
+                             "judge it gives (%s); otherwise drop the useItem and narrate the item without "
+                             "hit points; never ask the player for a number." % (known["reason"], dice_bounds()))
             else:
                 notes.append("%s: drop the useItem and narrate why it cannot be used now; never ask the "
                              "player for a number." % known["reason"])
@@ -15322,7 +15346,7 @@ def _review_dm_candidate_body(
                         "complete corrected JSON."
                     )
                     info(
-                        f"VALIDATION: useItem scored by the engine before review; retry {retry_count}",
+                        f"VALIDATION: useItem sent back before review; retry {retry_count}",
                         category="ai_validation",
                     )
                     review_retry_status(retry_count)

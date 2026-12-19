@@ -514,7 +514,8 @@
       "kind": "consumable",
       "magical": true,
       "consumable": true,
-      "equipment": null
+      "equipment": null,
+      "heal": {"count": 4, "sides": 4, "bonus": 4}
     },
     {
       "itemKey": "elens_journal",
@@ -1009,7 +1010,8 @@
       "kind": "consumable",
       "magical": true,
       "consumable": true,
-      "equipment": null
+      "equipment": null,
+      "heal": {"count": 2, "sides": 4, "bonus": 2}
     },
     {
       "itemKey": "alchemists_supplies",

@@ -8631,6 +8631,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 parameters.get("itemName", ""),
                 parameters.get("engineResult"),
                 _engine_request_id(invocation_claim, action_context, "useItem"),
+                parameters.get("heal"),
             )
             if result.get("success"):
                 info(f"SUCCESS: {result.get('message')}", category="character_updates")

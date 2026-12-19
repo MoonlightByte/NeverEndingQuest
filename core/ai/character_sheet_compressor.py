@@ -226,6 +226,7 @@ def format_flatlist(character: Dict[str, Any]) -> str:
     feats_out = ','.join(feats_out_parts)
 
     # Equipment
+    from core.nql import item_use
     equip = get_list(character, 'equipment')
     equip_names: List[str] = []
     for it in equip:
@@ -240,6 +241,10 @@ def format_flatlist(character: Dict[str, Any]) -> str:
         nm_qty = f"{nm} x{qty}" if qty and qty > 1 else nm
         if isinstance(it, dict) and it.get('equipped') is True:
             nm_qty = f"{nm_qty} [equipped]"
+        # heal-items2: the item's typed healing dice (catalog, module or set before).
+        dice = item_use.heal_text(it) if isinstance(it, dict) else None
+        if dice:
+            nm_qty = f"{nm_qty} [heal {dice}]"
         # D-242-D: the item's whole description after a colon.
         equip_names.append(f"{nm_qty}: {desc}" if desc else nm_qty)
     equip_out = '[' + ','.join(equip_names) + ']'

@@ -370,7 +370,8 @@
       "kind": "consumable",
       "magical": true,
       "consumable": true,
-      "equipment": null
+      "equipment": null,
+      "heal": {"count": 4, "sides": 4, "bonus": 4}
     },
     {
       "itemKey": "stone_carved_source_map",

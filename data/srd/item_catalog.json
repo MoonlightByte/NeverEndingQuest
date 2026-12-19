@@ -30,7 +30,7 @@
   "armor": 17,
   "miscellaneous": 62,
   "equipment": 79,
-  "consumable": 10,
+  "consumable": 13,
   "ammunition": 5,
   "charged": 74
  },
@@ -4164,6 +4164,63 @@
    "equipment": "gear:worn",
    "use": {"activation": "bonus_action", "heal": {"count": 2, "sides": 4, "bonus": 2},
     "source": "SRD 5.2.1 p.95", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
+  },
+  {
+   "id": "itemdef:srd/potion-of-greater-healing",
+   "name": "Potion of Greater Healing",
+   "kind": "consumable",
+   "subtype": "potion",
+   "magical": true,
+   "consumable": true,
+   "description": "Potion, Uncommon. This potion is a magic item. As a Bonus Action, you can drink it or administer it to another creature within 5 feet of yourself. The creature that drinks it regains 4d4 + 4 Hit Points. Whatever its potency, the potion's red liquid glimmers when agitated.",
+   "rarity": "Uncommon",
+   "category": "Potion, Uncommon",
+   "weight_lb": 0.5,
+   "source": {
+    "section": "Magic Items > Magic Items A-Z > Potion of Healing (Potions of Healing table)",
+    "page": 236
+   },
+   "equipment": "gear:worn",
+   "use": {"activation": "bonus_action", "heal": {"count": 4, "sides": 4, "bonus": 4},
+    "source": "SRD 5.2.1 p.236, Potion of Healing (greater)", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
+  },
+  {
+   "id": "itemdef:srd/potion-of-superior-healing",
+   "name": "Potion of Superior Healing",
+   "kind": "consumable",
+   "subtype": "potion",
+   "magical": true,
+   "consumable": true,
+   "description": "Potion, Rare. This potion is a magic item. As a Bonus Action, you can drink it or administer it to another creature within 5 feet of yourself. The creature that drinks it regains 8d4 + 8 Hit Points. Whatever its potency, the potion's red liquid glimmers when agitated.",
+   "rarity": "Rare",
+   "category": "Potion, Rare",
+   "weight_lb": 0.5,
+   "source": {
+    "section": "Magic Items > Magic Items A-Z > Potion of Healing (Potions of Healing table)",
+    "page": 236
+   },
+   "equipment": "gear:worn",
+   "use": {"activation": "bonus_action", "heal": {"count": 8, "sides": 4, "bonus": 8},
+    "source": "SRD 5.2.1 p.236, Potion of Healing (superior)", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
+  },
+  {
+   "id": "itemdef:srd/potion-of-supreme-healing",
+   "name": "Potion of Supreme Healing",
+   "kind": "consumable",
+   "subtype": "potion",
+   "magical": true,
+   "consumable": true,
+   "description": "Potion, Very Rare. This potion is a magic item. As a Bonus Action, you can drink it or administer it to another creature within 5 feet of yourself. The creature that drinks it regains 10d4 + 20 Hit Points. Whatever its potency, the potion's red liquid glimmers when agitated.",
+   "rarity": "Very Rare",
+   "category": "Potion, Very Rare",
+   "weight_lb": 0.5,
+   "source": {
+    "section": "Magic Items > Magic Items A-Z > Potion of Healing (Potions of Healing table)",
+    "page": 236
+   },
+   "equipment": "gear:worn",
+   "use": {"activation": "bonus_action", "heal": {"count": 10, "sides": 4, "bonus": 20},
+    "source": "SRD 5.2.1 p.236, Potion of Healing (supreme)", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
   },
   {
    "id": "itemdef:srd/pouch",

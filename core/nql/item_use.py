@@ -65,10 +65,85 @@ def resolve_row(sheet, reference):
     return rows[0] if len(rows) == 1 else None
 
 
-def use_data(row):
+def authored_use(row):
+    """The typed use the item's catalog entry gives (SRD pack or a module's
+    authored heal), or None."""
     entry = item_catalog.entry(row.get("catalog_id") or catalog_link(row)) or {}
     use = entry.get("use")
     return use if isinstance(use, dict) and use.get("activation") == "bonus_action" else None
+
+
+# heal-items3: a row's own typed weapon or armour fields (char_schema equipment).
+ARMS_FIELDS = ("damage", "attack_bonus", "weapon_type", "ac_base", "ac_bonus", "armor_category")
+ARMS_KINDS = ("weapon", "armor", "ammunition")
+
+
+def arms_data(row, sheet=None):
+    """heal-items3: which typed weapon or armour data the row carries, or None.
+
+    Typed data only, whatever the row's item_type says: the row's own
+    ARMS_FIELDS; its catalog entry's kind (by catalog_id, or the exact
+    canonical name key the D1 link uses) in ARMS_KINDS; or, with the sheet,
+    an attacksAndSpellcasting entry whose name key equals the row's
+    item_name key (the attack the sheet links to that item)."""
+    if not isinstance(row, dict):
+        return None
+    for field in ARMS_FIELDS:
+        if row.get(field) is not None:
+            return field
+    key = str(row.get("item_name") or "").strip().casefold()
+    entry = item_catalog.entry(row.get("catalog_id"))
+    found = [entry] if entry else [e for e in item_catalog.entries().values()
+                                   if key and str(e.get("name", "")).strip().casefold() == key]
+    for e in found:
+        if e.get("kind") in ARMS_KINDS:
+            return "catalog kind %s" % e["kind"]
+    for attack in (sheet or {}).get("attacksAndSpellcasting") or []:
+        if isinstance(attack, dict) and key and str(attack.get("name") or "").strip().casefold() == key:
+            return "attack entry"
+    return None
+
+
+def typed_consumable(row, sheet=None):
+    """heal-items2: the sheet row is typed as a consumable (item_type
+    "consumable" or consumable true, char_schema's own typed fields), and
+    (heal-items3) carries no typed weapon or armour data."""
+    return (isinstance(row, dict) and (row.get("item_type") == "consumable" or row.get("consumable") is True)
+            and arms_data(row, sheet) is None)
+
+
+def use_data(row):
+    """The row's typed use: its catalog entry's first; else the dice a
+    storyteller set on this row (heal-items1 trial, row "heal", bounded by
+    item_catalog.heal_dice). Set dice never override authored ones, and are
+    read only on a typed consumable with some left (heal-items2)."""
+    use = authored_use(row)
+    if use is not None:
+        return use
+    if not typed_consumable(row) or type(row.get("quantity")) is not int or row["quantity"] <= 0:
+        return None
+    dice = item_catalog.heal_dice(row.get("heal"))
+    return item_catalog.heal_use(dice, "storyteller") if dice else None
+
+
+def heal_text(row):
+    """heal-items2: the row's typed healing dice as "NdM+K" (catalog, module or
+    storyteller-set), for the sheet views the storyteller and reviewer read; or None."""
+    use = use_data(row) if isinstance(row, dict) else None
+    if use is None:
+        return None
+    heal = use["heal"]
+    return "%dd%d+%d" % (heal["count"], heal["sides"], heal["bonus"])
+
+
+def dice_source(row):
+    """"catalog", "module" or "storyteller": where the row's dice come from, or None."""
+    use = use_data(row)
+    if use is None:
+        return None
+    if use.get("source") in ("module", "storyteller"):
+        return use["source"]
+    return "catalog"
 
 
 def available(sheet):
@@ -87,7 +162,13 @@ def heal(owner, target, reference, *, seed=None):
     found = resolve_row(owner, reference)
     if found is None:
         raise ValueError("potion item id does not resolve to one owned row")
-    index, row = found
+    return heal_row(owner, target, found[0], seed=seed)
+
+
+def heal_row(owner, target, index, *, seed=None):
+    """``heal`` for the owner's row at ``index`` (a row the caller already
+    resolved by typed identity; a row with no stored id is reached this way)."""
+    row = (owner.get("equipment") or [])[index]
     use = use_data(row)
     if use is None:
         raise ValueError("item has no typed bonus-action use")
