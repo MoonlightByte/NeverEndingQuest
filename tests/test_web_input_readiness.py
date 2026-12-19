@@ -173,10 +173,12 @@ def test_after_reply_flag_only_for_finishing_work_never_for_narration_tasks():
     from utils.capture import live_provider_call as lpc
 
     shown = lpc.LiveTurnScope(reply_shown=True)
-    for task in ("T016", "T015", "T085", "T049"):
+    for task in sorted(lpc._FINISHING_TASK_IDS):
         assert lpc._after_reply_wait(task, "turn", shown) is True
-    for task in ("T067", "T065", "T114", "T082", "T112", "T013", "T063", "T064", "T132", "T133"):
-        assert lpc._after_reply_wait(task, "turn", shown) is False
+    assert lpc._FINISHING_TASK_IDS == {"T016", "T015", "T085", "T049"}
+    for task in ("T067", "T065", "T114", "T082", "T112", "T013", "T063", "T064", "T132", "T133",
+                 "T045", "T999", None):
+        assert lpc._after_reply_wait(task, "turn", shown) is False  # incl. legacy T045 and unknown ids
     # An advisory child reads its parent turn.
     assert lpc._after_reply_wait("T085", "turn", SimpleNamespace(parent=shown)) is True
     assert lpc._after_reply_wait("T016", "combat", shown) is False

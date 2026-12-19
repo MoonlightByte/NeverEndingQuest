@@ -379,22 +379,18 @@ _LEVEL_UP_BACKSTOP_SECONDS = 120.0
 # T040-T044, combat_agent.py T096/T097, roll_answer.py T126 (read only by the
 # combat orchestrator today).
 _COMBAT_TASK_IDS = frozenset({"T040", "T041", "T042", "T043", "T044", "T096", "T097", "T126"})
-# Tasks whose result the player sees as Dungeon Master narration, or that
-# make, review or voice that narration (T067 reply, T065 and T114 review, T082
-# route, T112/T105 voices, T013/T063/T064 and T132/T133 travel). A wait for
-# one is the Dungeon Master answering, even after an earlier reply in the turn
-# (a follow-up reply, the post-combat wrap-up).
-_REPLY_TASK_IDS = frozenset({
-    "T067", "T065", "T114", "T082", "T112", "T105",
-    "T013", "T063", "T064", "T132", "T133",
-})
+# The turn's finishing work that can run after its reply is on screen and
+# shows the player no narration: T016/T015 departure summary (#1633), T085
+# location compression (save_conversation_history), T049 storage operation.
+# Only these read "Finishing your turn"; any other or unknown task (a follow-up
+# reply, the post-combat wrap-up, combat narration) keeps the answering line.
+_FINISHING_TASK_IDS = frozenset({"T016", "T015", "T085", "T049"})
 
 
 def _after_reply_wait(task_id, purpose, scope):
-    """A turn wait after the turn's reply is on screen whose result is not
-    narration: the turn's finishing work (#1633 departure, records). A scope
+    """A finishing-work turn wait after the turn's reply is on screen. A scope
     from before the reply_shown field reads as not shown."""
-    return (purpose == "turn" and task_id not in _REPLY_TASK_IDS
+    return (purpose == "turn" and task_id in _FINISHING_TASK_IDS
             and getattr(getattr(scope, "parent", scope), "reply_shown", False) is True)
 
 
