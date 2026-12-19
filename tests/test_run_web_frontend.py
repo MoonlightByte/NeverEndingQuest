@@ -92,6 +92,21 @@ def test_failed_build_falls_back_to_legacy(tmp_path):
     ) is False
 
 
+def test_hero_seed_accepts_windows_marker_endings_only(tmp_path):
+    from utils import hero_seed
+
+    marker = tmp_path / ".gitkeep"
+    content = b"# Module-specific media assets"
+    expected = hero_seed._digest(marker.name, content + b"\n")
+    marker.write_bytes(content + b"\r\n")
+    assert hero_seed._verified(tmp_path.resolve(), marker.name, expected) == marker.read_bytes()
+
+    marker.write_bytes(b"changed\r\n")
+    with pytest.raises(hero_seed.SeedMismatch):
+        hero_seed._verified(tmp_path.resolve(), marker.name, expected)
+    assert hero_seed._digest("art.png", b"\r\n") != hero_seed._digest("art.png", b"\n")
+
+
 def test_hero_seed_manifest_matches_the_shipped_tree():
     """#2552: a second hero, Start fresh and switching to a non-original hero
     verify each shipped file against utils/hero_seed.json. A change to a
