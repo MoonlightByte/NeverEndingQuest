@@ -503,9 +503,20 @@ def test_stitch_line_last_or_missing(line, down):
         # A manner in the player's line ("greatsword ready") is not a committed fact.
         assert ("Do not state gear, position or condition beyond the committed facts, "
                 "including any the player's line describes.") in text
+        # One closing: on a trip stop the later step follows the road onward.
+        assert ("When the invitation also offers the road on, name that choice after "
+                "the road onward, in the same closing, and ask only one question.") in text
+        goal = {"name": "Corn", "stop_reason": "unvisited"}
+        stop = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact, onward_goal=goal)
+        assert json.loads(stop.splitlines()[-1]) == {"playerLine": line}
+        assert json.loads(stop.splitlines()[-3]) == {"stop_reason": "unvisited"}
+        assert (stop.index("the invitation offers the road on toward Corn")
+                < stop.index("The player's line for this turn is given last.")
+                < stop.index("When the invitation also offers the road on"))
     else:
         assert text.endswith(fact)
         assert "The player's line for this turn" not in text
+        assert "When the invitation also offers the road on" not in text
 
 
 def test_move_review_missing_action_is_scoped_to_projected_turn():

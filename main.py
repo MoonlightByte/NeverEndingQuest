@@ -3085,7 +3085,9 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
             " The player's line for this turn is given last. If it asks for something "
             "beyond the move, name that choice and its condition in the story's voice, "
             "politely leave the decision to the player next turn, then ask what they "
-            "do. Never carry it out, and do not repeat the line."
+            "do. Never carry it out, and do not repeat the line. When the invitation "
+            "also offers the road on, name that choice after the road onward, in the "
+            "same closing, and ask only one question."
         )
 
     stitching_prompt = f"""
