@@ -536,7 +536,8 @@ def _acquire(character_name, item_name, quantity, price, request_id, party_track
                     else " in the ammunition stock")
             elif stack is not None:
                 stack["quantity"] = int(created.get("quantity", 0))
-                landed = f"{quantity} {entry['name']} (now {stack['quantity']})"
+                total = acquisition.stock_total(working, stack, entry)
+                landed = f"{quantity} {entry['name']} (now {total})"
             else:
                 row = acquisition.row_from_views(created, definition, entry)
                 if rule is not None:

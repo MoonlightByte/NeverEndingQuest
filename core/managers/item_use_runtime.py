@@ -92,6 +92,7 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
     rows = [(i, r) for i, r in enumerate(owner.get("equipment") or [])
             if isinstance(r, dict) and wanted and _norm(r.get("item_name")) == wanted]
     # spent-item2: a spent row of the same name (hidden from the views) does not count.
+    stock_entry = None
     found = item_use.only_held(rows)
     if found is None:
         # Old purchases could leave multiple equivalent stacks. Spend one
@@ -102,6 +103,7 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
             if (entry and item_use.authored_use(held[0][1])
                     and all(r.get("nql_id") and acquisition.matches_consumable(r, entry) for _, r in held)):
                 found = held[0]
+                stock_entry = entry
     if found is None:
         return _refuse(NO_ROW, "%s has %s item named %r" % (
             owner.get("name"), "no" if not rows else "more than one", item_name))
@@ -179,7 +181,7 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
         "hitPointsBefore": before,
         "hitPointsAfter": base["hitPoints"],
         "maxHitPoints": effective_max if type(effective_max) is int else base.get("maxHitPoints"),
-        "left": rolled["quantity"],
+        "left": acquisition.stock_total(new_owner, new_owner["equipment"][index], stock_entry),
         "seed": [int(seed[0]), int(seed[1])],
     }
     return {"ok": True, "result": result, "owner": new_owner, "target": base, "same": same}

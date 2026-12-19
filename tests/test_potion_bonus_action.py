@@ -841,3 +841,59 @@ def test_held_sheet_delta_and_hand_over(tmp_path, monkeypatch, reverse):
     spent.update(quantity=1, heal={"sides": 8})
     with pytest.raises(HandOverRefused):
         stage_hand_over(encounter, characters, actor, hand, "test", set(characters))
+
+
+@pytest.mark.parametrize("counts", [(1, 1), (1, 2), (2, 1)])
+def test_separate_catalog_rows_receipt_totals(tmp_path, monkeypatch, counts):
+    from core.managers import item_acquisition as buy, item_use_runtime as use
+    from core.validation.compact_evidence import compact_sheet
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "characters" / "sable.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(hero(equipment=[], currency={"gold": 200, "silver": 0, "copper": 0})))
+    (tmp_path / "party_tracker.json").write_text(json.dumps({"module": "Keep_of_Doom", "partyMembers": ["Sable"],
+                                                             "partyNPCs": [], "worldConditions": {}}))
+    name = "Potion of Healing"
+    # Reproduce the old purchase policy. Both grants and their ids come from the engine.
+    with monkeypatch.context() as old:
+        old.setattr(buy, "_stack_row", lambda *args: None)
+        for i, quantity in enumerate(counts):
+            assert buy.execute_acquisition("Sable", name, quantity, request_id=f"old:{i}")["success"]
+    original = path.read_bytes()
+    sheet = json.loads(original)
+    ids = [r["nql_id"] for r in sheet["equipment"]]
+    assert len(set(ids)) == 2
+    assert [a["item"] for a in item_use.available(sheet)] == [{"nqlId": i} for i in ids]
+    assert item_use.resolve_row(sheet, {"catalog_id": POTION}) is None
+    monkeypatch.setattr(use, "_resolve", lambda who: str(path))
+    left = sum(counts) - 1
+    scored = use.score("Sable", "Sable", name, (1, 2))["result"]
+    assert scored["left"] == left
+    done = use.apply_use("Sable", "Sable", name, scored, "drink")
+    after = json.loads(path.read_bytes())
+    assert [r["nql_id"] for r in after["equipment"]] == ids
+    assert [r["quantity"] for r in after["equipment"]] == [counts[0] - 1, counts[1]]
+    receipt = after["itemUses"][-1]
+    assert receipt["result"]["left"] == left and receipt["message"] == done["message"]
+    assert done["message"].endswith(f"Sable has {left} left.")
+    assert use.apply_use("Sable", "Sable", name, request_id="again")["result"]["left"] == left - 1
+
+    path.write_bytes(original)
+    grant = buy.execute_acquisition("Sable", name, 1, request_id="third")
+    after = json.loads(path.read_bytes())
+    assert [r["nql_id"] for r in after["equipment"]] == ids
+    assert [r["quantity"] for r in after["equipment"]] == [counts[0] + 1, counts[1]]
+    assert f"(now {sum(counts) + 1})" in grant["message"]
+    assert "ACQUIRED=" + grant["message"] in compact_sheet(after).splitlines()
+
+
+def test_receipt_excludes_spent_incompatible_and_repeated_ids():
+    from core.nql import acquisition, item_catalog
+
+    row = dict(hero()["equipment"][0], nql_id="item:a", catalog_id=POTION)
+    second = dict(row, quantity=2, nql_id="item:b")
+    sheet = hero(equipment=[row, second, dict(second), dict(row, quantity=0, nql_id="item:c"),
+                            dict(row, equipped=True, nql_id="item:d"), dict(row, charges={}, nql_id="item:e"),
+                            dict(row, nql_id="item:f", heal={"sides": 8}), dict(row, nql_id="item:g", catalog_id="x")])
+    assert acquisition.stock_total(sheet, row, item_catalog.entry(POTION)) == 3

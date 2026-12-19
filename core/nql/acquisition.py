@@ -218,6 +218,20 @@ def matches_consumable(row: Dict[str, Any], entry: Dict[str, Any]) -> bool:
                for key, value in row.items())
 
 
+def stock_total(sheet, selected, entry):
+    """Receipt only: count interchangeable units once per engine id after the action."""
+    total = selected["quantity"]
+    if not entry or not matches_consumable(selected, entry):
+        return total
+    seen = {selected["nql_id"]}
+    for row in sheet.get("equipment") or []:
+        iid = row.get("nql_id") if isinstance(row, dict) else None
+        if isinstance(iid, str) and iid and iid not in seen and matches_consumable(row, entry) and row["quantity"] > 0:
+            seen.add(iid)
+            total += row["quantity"]
+    return total
+
+
 def describe_coins(delta: Dict[str, int]) -> str:
     paid = ", ".join(f"{-v} {k}" for k, v in delta.items() if v < 0)
     change = ", ".join(f"{v} {k}" for k, v in delta.items() if v > 0)
