@@ -417,10 +417,19 @@ def test_order_verdict_is_an_ordinary_correction(project_move):
     assert env["_parse_dm_validation_verdict"](verdict)[2] == "order"
 
 
-@pytest.mark.parametrize("path", ["prompts/validation/validation_prompt.txt",
-                                  "prompts/validation/validation_prompt_compressed.txt"])
-def test_reviewer_names_order_and_no_engine_deferral(path):
-    text = (Path(__file__).parents[1] / path).read_text(encoding="utf-8")
+@pytest.mark.parametrize("suffix", ["", "_compressed"])
+def test_reviewer_names_order_and_no_engine_deferral(suffix):
+    prompts = Path(__file__).parents[1] / "prompts"
+    text = (prompts / "validation" / f"validation_prompt{suffix}.txt").read_text(encoding="utf-8")
+    storyteller = (prompts / f"system_prompt{suffix}.txt").read_text(encoding="utf-8")
+    search = (
+        "For a mundane search in an established scene with no authored result and no check required "
+        "or pending, the DM may describe finding nothing useful or a trivial find with no mechanical "
+        "value on this attempt as a complete, valid outcome, without granting inventory or inventing "
+        "rewards, exits, creatures or plot facts."
+    )
+    assert text.count(search) == 1
+    assert storyteller.count(search) == 1
     assert "moveDeferred" not in text
     assert text.count("missing_action means only an extra action beside the move") == 1
     assert text.count("a draft that moves instead is rejected as order. When you reject as order, "
