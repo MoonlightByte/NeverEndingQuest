@@ -190,6 +190,58 @@ async function gateway(base) {
   page=await browser.newPage({viewport:{width:1400,height:900}})
   await page.goto(origin+'/play/',{waitUntil:'domcontentloaded'})
 }
+async function secondHero() {
+  // Reuse the completed original after the normal native quit. Do not seed again.
+  const label='second-hero'
+  const before=posts
+  await launch(label)
+  const pid=()=>read(path.join(root,'run','port')).pid
+  const oldPid=pid()
+  const button=name=>page.getByRole('button',{name,exact:true})
+  // Exercise the manual Start fallback on the landing page. The normal
+  // one-shot auto-start asks the provider to present the first setup menu.
+  await page.addInitScript(()=>sessionStorage.removeItem('neq_hero_start_once'))
+  await button('New hero').click()
+  await button('Start fresh').click()
+
+  const store=path.join(root,'.hero-games')
+  const state=await until('second hero committed',()=>{
+    const s=read(path.join(store,'registry.json'))
+    return s.generation===1 && s.last?.applied && !s.pending && s
+  },150000)
+  assert.equal(state.last.kind,'create')
+  assert.deepEqual(state.slots,[state.previous,state.active])
+  assert.notEqual(state.active,state.previous)
+  assert.equal(state.last.target,state.active)
+  assert.equal(state.last.source,state.previous)
+  const folder=path.join(store,state.active)
+  assert.equal(fs.readFileSync(path.join(folder,'.hero-id'),'ascii'),state.active)
+  assert.deepEqual(read(path.join(folder,'party_tracker.json')),{})
+  const replacement=pid()
+  assert.notEqual(replacement,oldPid)
+  const rows=processes(label+' replacement')
+  assert(!rows.some(r=>r.ProcessId===oldPid))
+  assert(rows.some(r=>r.ProcessId===replacement && r.ParentProcessId===app.pid))
+  assert.match(ready(),/server exited code=75\b/)
+
+  page=await until('bound second hero landing',async()=>{
+    const p=game()
+    if(p && await p.evaluate(id=>{
+      const h=window.neqHeroes
+      const current=h?.binding()
+      const view=h?.snapshot()
+      return current?.active===id && current.generation===1 && view.ready &&
+        !view.blocked && view.heroes.some(row=>row.id===id && row.draft)
+    },state.active)) return p
+  },90000)
+  await button('Heroes').click()
+  await button('Finish setup').waitFor({state:'visible'})
+  assert(await button('Finish setup').isEnabled())
+  await shot(label+'-ready')
+  await quit(label)
+  assert.equal(posts,before,'Second hero landing requested a model')
+  if(fault) throw fault
+}
 async function run() {
   await owner.ready()
   seed()
@@ -220,7 +272,11 @@ async function run() {
   if(fault) throw fault
   assert(stories>=1,'No T067 from frozen child')
   log(phase+' visible reply '+marker)
-  if(!responses) await quit(phase)
+  if(!responses) {
+    await quit(phase)
+    await browser.close()
+    await secondHero()
+  }
 }
 async function main() {
   try {
