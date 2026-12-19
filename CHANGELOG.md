@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.35] - 2026-12-19
+
+### Fixed
+- When a trip is cut short, the Dungeon Master still mentions the step you left for your next turn (#2548).
+
 ## [1.2.34] - 2026-12-19
 
 ### Added
