@@ -90,3 +90,29 @@ def test_failed_build_falls_back_to_legacy(tmp_path):
         npm_command="npm",
         runner=runner,
     ) is False
+
+
+def test_hero_seed_manifest_matches_the_shipped_tree():
+    """#2552: a second hero, Start fresh and switching to a non-original hero
+    verify each shipped file against utils/hero_seed.json. A change to a
+    shipped file without `python -m utils.hero_seed HEAD` (and the new pin in
+    _entries) breaks them with SeedMismatch; fail here instead, by name."""
+    import subprocess
+    from utils import hero_seed
+
+    root = Path(hero_seed.__file__).resolve().parents[1]
+    entries = hero_seed._entries()  # raises when the pin and the manifest disagree
+    stale = sorted(name for name, digest in entries.items()
+                   if not (root / name).is_file()
+                   or hero_seed._digest(name, (root / name).read_bytes()) != digest)
+    assert not stale, ("utils/hero_seed.json is stale. With the shipped changes committed, run "
+                       "`python -m utils.hero_seed HEAD`, put the new manifest sha256 in _entries() "
+                       "and commit both: %s" % stale)
+    try:
+        listed = subprocess.run(["git", "ls-files", "-z", "--", *hero_seed._TREES], cwd=root,
+                                capture_output=True, check=True).stdout.decode().split("\0")
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("not a git checkout: unlisted shipped files cannot be checked")
+    unlisted = sorted(name for name in listed if name and name not in entries
+                      and not name.endswith(("/module_context.json", "/image_metadata.json")))
+    assert not unlisted, "shipped files missing from utils/hero_seed.json: %s" % unlisted
