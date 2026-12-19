@@ -2577,9 +2577,8 @@ def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=T
 
 
 def _resume_people_here(party_tracker_data):
-    """The people the party panel lists as nearby: the engine's present people
-    at the party's place, less the party itself. [] when that view is
-    unavailable (the note is then the one it was before)."""
+    """T063's present nonhostile people, excluding travellers. At resume
+    require a known attitude and use the last move at this place for escorts."""
     from core.nql import occupants as _here_occupants
     from utils.encoding_utils import normalize_character_name
 
@@ -2587,16 +2586,35 @@ def _resume_people_here(party_tracker_data):
     module = str(party_tracker_data.get("module") or "").replace(" ", "_")
     location_id = str(world.get("currentLocationId") or "")
     here = _here_occupants.place_roster(module, location_id) if module and location_id else None
-    people = here.get("people") if isinstance(here, dict) else None
-    if not isinstance(people, list):
+    present = here.get("present") if isinstance(here, dict) else None
+    if not isinstance(present, list):
         return []
-    party = list(party_tracker_data.get("partyMembers") or []) + [
-        row.get("name") if isinstance(row, dict) else row
-        for row in party_tracker_data.get("partyNPCs") or []
-    ]
-    party_keys = {normalize_character_name(name) for name in party if isinstance(name, str) and name}
-    return [name for name in people
-            if isinstance(name, str) and name.strip() and normalize_character_name(name) not in party_keys]
+
+    move = party_tracker_data.get(action_handler.LAST_MOVE_ESCORTS_KEY)
+    escorts = []
+    if (isinstance(move, dict) and str(move.get("module") or "").replace(" ", "_") == module
+            and str(move.get("locationId") or "") == location_id and isinstance(move.get("occupantIds"), list)):
+        escorts = move["occupantIds"]
+
+    party = []
+    for row in list(party_tracker_data.get("partyMembers") or []) + list(party_tracker_data.get("partyNPCs") or []):
+        name = row.get("name") if isinstance(row, dict) else row
+        key = normalize_character_name(name) if isinstance(name, str) and name else None
+        party.append((action_handler._row_id(row), key))
+
+    nearby = []
+    for person in present:
+        if person.get("kind") != "person" or person.get("attitude") not in ("friendly", "indifferent"):
+            continue
+        oid, name = person.get("id"), person.get("name")
+        if not isinstance(name, str) or not name.strip() or (oid and oid in escorts):
+            continue
+        key = normalize_character_name(name)
+        if any((oid == member_id if oid and member_id else key == member_key)
+               for member_id, member_key in party):
+            continue
+        nearby.append(name)
+    return nearby
 
 
 def _resume_party_note(party_tracker_data):
