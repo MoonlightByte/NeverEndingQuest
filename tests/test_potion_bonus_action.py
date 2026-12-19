@@ -690,3 +690,39 @@ def test_spent_item1_restocking_a_spent_row_is_a_fresh_item(change):
                                                  "quantityDelta": 1}]}, "player", schema, "Sable", model_authored=True)
     assert checks["error_message"] is None
     assert [(e["item_name"], e["quantity"]) for e in cleared["equipment"]] == [("Torch", 2)]
+
+
+def test_spent_item1_n2_bought_and_given_items_restock_the_spent_row(tmp_path, monkeypatch):
+    from core.managers import item_acquisition
+    from core.managers import item_use_runtime as u
+    from core.nql import genesis, item_catalog, transfer
+
+    def holder(name, quantity, **extra):
+        return dict({"name": name, "hitPoints": 5, "maxHitPoints": 20, "equipment": [
+            {"item_name": "Potion of Healing", "item_type": "consumable", "catalog_id": POTION,
+             "quantity": quantity}]}, **extra)
+    # transferItem: the arriving potion folds into the receiver's spent row.
+    given = transfer.transact(holder("Kira", 1), holder("Sable", 0), "Potion of Healing", 1)
+    assert given.ok and [(e["item_name"], e["quantity"]) for e in given.receiver["equipment"]] == [
+        ("Potion of Healing", 1)]
+    # Typed loot and purchases share _stack_row: a magical consumable's one spent
+    # row is restocked (a held one still gets a new row, as before).
+    flask = item_catalog.entry("itemdef:module/keep_of_doom/antique_silver_flask")
+    for entry in (item_catalog.entry(POTION), flask):
+        spent = {"name": "Sable", "equipment": [{"item_name": entry["name"], "catalog_id": entry["id"],
+                                                 "quantity": 0}]}
+        genesis.assign_ids(spent)
+        assert item_acquisition._stack_row(spent, entry, None) is spent["equipment"][0]
+        spent["equipment"][0]["quantity"] = 1
+        assert item_acquisition._stack_row(spent, entry, None) is None
+    # A purchase through the real engine: one row, and it can be drunk by name.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "characters").mkdir()
+    (tmp_path / "characters" / "sable.json").write_text(json.dumps(holder(
+        "Sable", 0, currency={"gold": 100, "silver": 0, "copper": 0})))
+    (tmp_path / "party_tracker.json").write_text(json.dumps({"module": "Keep_of_Doom", "partyMembers": ["Sable"],
+                                                             "partyNPCs": [], "worldConditions": {}}))
+    assert item_acquisition.execute_acquisition("Sable", "Potion of Healing", 1)["success"]
+    bought = json.loads((tmp_path / "characters" / "sable.json").read_text())
+    assert [(e["item_name"], e["quantity"]) for e in bought["equipment"]] == [("Potion of Healing", 1)]
+    assert u.score_sheets(bought, bought, "Potion of Healing", (1, 2))["ok"]
