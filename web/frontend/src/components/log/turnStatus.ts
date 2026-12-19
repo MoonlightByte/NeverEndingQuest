@@ -16,6 +16,9 @@ const PURPOSE: Record<string, string> = {
   turn: 'The Dungeon Master is answering',
 }
 
+/** A turn's wait after its reply is on screen (typed `afterReply`). */
+const AFTER_REPLY = 'Finishing your turn'
+
 /** After this long, the line says the wait is normal and the turn is safe. */
 export const LONG_WAIT_MS = 60_000
 
@@ -61,7 +64,8 @@ function phaseText(wait: WaitRecord, sinceReceiptMs: number): string {
  * monotonic time since the record arrived; the server's heartbeat re-bases it. */
 export function waitStatusText(wait: WaitRecord, sinceReceiptMs: number): string {
   const elapsed = wait.elapsedMs + sinceReceiptMs
-  const purpose = PURPOSE[wait.purpose] ?? `Waiting for ${wait.providerName || 'the AI provider'}`
+  const purpose = wait.afterReply === true && wait.purpose === 'turn' ? AFTER_REPLY
+    : PURPOSE[wait.purpose] ?? `Waiting for ${wait.providerName || 'the AI provider'}`
   let detail: string
   if (wait.retryInMs !== null) {
     const of = wait.maxAttempts !== null ? ` of ${wait.maxAttempts}` : ''

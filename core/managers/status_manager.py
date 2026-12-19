@@ -300,6 +300,8 @@ def wait_payload(wait, now=None):
     until = wait.get("retryUntil")
     return {
         **({"retryingTurn": True} if wait.get("retryingTurn") else {}),
+        # The turn's reply is already on screen: this wait is its finishing work.
+        **({"afterReply": True} if wait.get("afterReply") else {}),
         "kind": "provider_call",
         "purpose": wait.get("purpose"),
         "taskId": wait.get("taskId"),

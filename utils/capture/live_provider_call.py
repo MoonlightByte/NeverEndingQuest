@@ -379,6 +379,21 @@ _LEVEL_UP_BACKSTOP_SECONDS = 120.0
 # T040-T044, combat_agent.py T096/T097, roll_answer.py T126 (read only by the
 # combat orchestrator today).
 _COMBAT_TASK_IDS = frozenset({"T040", "T041", "T042", "T043", "T044", "T096", "T097", "T126"})
+# The turn's finishing work that can run after its reply is on screen and
+# shows the player no narration: T016/T015 departure summary (#1633), T085
+# location compression (save_conversation_history), T049 storage operation.
+# Only these read "Finishing your turn"; any other or unknown task (a follow-up
+# reply, the post-combat wrap-up, combat narration) keeps the answering line.
+_FINISHING_TASK_IDS = frozenset({"T016", "T015", "T085", "T049"})
+
+
+def _after_reply_wait(task_id, purpose, scope):
+    """A finishing-work turn wait after the turn's reply is on screen. A scope
+    from before the reply_shown field reads as not shown."""
+    return (purpose == "turn" and task_id in _FINISHING_TASK_IDS
+            and getattr(getattr(scope, "parent", scope), "reply_shown", False) is True)
+
+
 # Tasks whose SUCCESS envelopes are also written to the master log by the
 # parent (their callers do not log_api_call themselves).
 _SUCCESS_LOG_TASK_IDS = frozenset({"T105", "T108", "T113", "T121", "T130", "T132", "T133"})
@@ -539,6 +554,9 @@ class LiveTurnScope:
     # #214: the line a caller-owned status sink shows on every provider tick of
     # this scope in place of the provider's wait line (the welcome's), or None.
     tick_line: str = None
+    # Set once this turn's narration is on screen: a later wait in the turn is
+    # its finishing work (#1633 departure, records), not the Dungeon Master's answer.
+    reply_shown: bool = False
 
     def count_turn_resend(self):
         """The owner (2026-12-13): count one more resend in this player turn
@@ -1377,6 +1395,13 @@ def open_live_turn_scope():
 def get_live_turn_scope():
     with _scope_guard:
         return _active_scope
+
+
+def mark_turn_reply_shown():
+    """The current player turn's narration has reached the player."""
+    scope = get_live_turn_scope()
+    if scope is not None:
+        scope.reply_shown = True
 
 
 def get_live_provider_scope():
@@ -3374,6 +3399,7 @@ def _call_live_provider(
         generation_started = current_reader["started"]
         last = state.get("last_progress") if state else None
         return {
+            **({"afterReply": True} if _after_reply_wait(task_id, purpose, scope) else {}),
             "purpose": purpose,
             "taskId": task_id,
             "provider": frozen_kwargs.get("_request_provider"),
