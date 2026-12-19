@@ -209,7 +209,7 @@ export function PhoneHeader(a: Actions) {
                 Text size{' '}
                 <select
                   value={reading.size}
-                  onChange={(e) => setReading({ ...reading, size: Number(e.target.value) })}
+                  onChange={(e) => setReading({ ...reading, size: Number(e.target.value), sizeChosen: true })}
                 >
                   {[15, 16, 18, 20, 22].map((n) => (
                     <option key={n} value={n}>

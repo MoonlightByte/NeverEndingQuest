@@ -35,6 +35,25 @@ test('Story starts at 15px and respects saved reading sizes until restored', asy
   await expect(story).toHaveCSS('font-size', '15px')
 })
 
+test('old automatic 16px becomes 15px without losing reading preferences or later choices', async ({ page }) => {
+  const key = 'neq.phone.reading'
+  const story = page.locator('.neq-message-narration .neq-message-text').first()
+  for (const size of [18, 20, 22, 16]) {
+    await page.evaluate(({ key, size }) => {
+      localStorage.setItem(key, JSON.stringify({ size, spacious: true, original: true }))
+    }, { key, size })
+    await page.reload()
+    await expect(story).toHaveCSS('font-size', size === 16 ? '15px' : size + 'px')
+  }
+  await button(page, 'Reading settings').click()
+  await expect(page.getByLabel('More line spacing')).toBeChecked()
+  await expect(page.getByLabel('Original narration')).toBeChecked()
+  await page.getByLabel('Text size').selectOption('16')
+  await page.getByLabel('More line spacing').uncheck()
+  await page.reload()
+  await expect(story).toHaveCSS('font-size', '16px')
+})
+
 test('Party folds away and restores the roster without touching the draft', async ({ page }) => {
   const toggle = button(page, 'Party')
   const tray = page.locator('#mq-party-tray')
@@ -113,6 +132,34 @@ test('reroll stays local until accepted and submits the result on the face once'
   await button(page, 'Use roll').click()
   await expect(page.getByText('Your submitted dice (' + result + ') reveal the concealed door.')).toHaveCount(1)
   await expect(page.locator('.mq-check')).toHaveCount(0)
+})
+
+test('unread action stays outside the story after a reroll and jumps to the response', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await ask(page)
+  await button(page, 'Roll d20').click()
+  await button(page, 'Reroll').click()
+  await expect(button(page, 'Use roll')).toBeEnabled()
+  const log = page.getByRole('log', { name: 'Game log' })
+  await log.evaluate(el => { el.scrollTop = 0 })
+  await expect.poll(() => log.evaluate(el => el.scrollTop)).toBe(0)
+  await button(page, 'Use roll').click()
+  const unread = page.getByRole('button', { name: /New from the DM/ })
+  await expect(unread).toBeVisible()
+  await draft(page).fill('I study the doorway.')
+  for (const [width, height] of [[320, 568], [844, 390], [384, 705]]) {
+    await page.setViewportSize({ width, height })
+    await expect(unread).toBeInViewport({ ratio: 1 })
+    const action = await unread.boundingBox()
+    const story = await log.boundingBox()
+    const input = await draft(page).boundingBox()
+    expect(story!.y + story!.height).toBeLessThanOrEqual(action!.y + 1)
+    expect(action!.y + action!.height).toBeLessThanOrEqual(input!.y + 1)
+  }
+  await unread.click()
+  await expect(unread).toBeHidden()
+  await expect(page.getByText(/Your submitted dice/)).toBeInViewport()
+  await expect(draft(page)).toHaveValue('I study the doorway.')
 })
 
 test('manual rolls validate range, then an automatic check delegates to the game', async ({ page }) => {

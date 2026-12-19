@@ -3,13 +3,18 @@ import type { SheetTab } from '../sheet/sheetRequests'
 import { useSession } from '../../stores'
 
 export type Page = SheetTab | 'story' | 'dice'
-type Preferences = { size: number; spacious: boolean; original: boolean }
-export const defaults: Preferences = { size: 15, spacious: false, original: false }
+type Preferences = { size: number; sizeChosen: boolean; spacious: boolean; original: boolean }
+export const defaults: Preferences = { size: 15, sizeChosen: false, spacious: false, original: false }
 function readPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem('neq.phone.reading') || '{}')
+    // Older clients saved 16px even when the player never opened the settings.
+    // Only a non-default legacy size is evidence of a prior choice.
+    const sizeChosen = [15, 16, 18, 20, 22].includes(p.size) &&
+      (p.sizeChosen === true || (p.sizeChosen === undefined && p.size !== 16 && p.size !== defaults.size))
     return {
-      size: [15, 16, 18, 20, 22].includes(p.size) ? Number(p.size) : defaults.size,
+      size: sizeChosen ? p.size : defaults.size,
+      sizeChosen,
       spacious: !!p.spacious,
       original: !!p.original,
     }
