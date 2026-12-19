@@ -706,7 +706,7 @@ def test_spent_item1_n2_bought_and_given_items_restock_the_spent_row(tmp_path, m
     assert given.ok and [(e["item_name"], e["quantity"]) for e in given.receiver["equipment"]] == [
         ("Potion of Healing", 1)]
     # Typed loot and purchases share _stack_row: a magical consumable's one spent
-    # row is restocked (a held one still gets a new row, as before).
+    # row is restocked and the matching held row tops up.
     flask = item_catalog.entry("itemdef:module/keep_of_doom/antique_silver_flask")
     for entry in (item_catalog.entry(POTION), flask):
         spent = {"name": "Sable", "equipment": [{"item_name": entry["name"], "catalog_id": entry["id"],
@@ -714,7 +714,7 @@ def test_spent_item1_n2_bought_and_given_items_restock_the_spent_row(tmp_path, m
         genesis.assign_ids(spent)
         assert item_acquisition._stack_row(spent, entry, None) is spent["equipment"][0]
         spent["equipment"][0]["quantity"] = 1
-        assert item_acquisition._stack_row(spent, entry, None) is None
+        assert item_acquisition._stack_row(spent, entry, None) is spent["equipment"][0]
     # A purchase through the real engine: one row, and it can be drunk by name.
     monkeypatch.chdir(tmp_path)
     (tmp_path / "characters").mkdir()
@@ -777,3 +777,67 @@ def test_spent_item2_a_row_below_zero_restocks_as_spent(change):
                                               model_authored=True)
     assert checks["error_message"] is None
     assert [(e["item_name"], e["quantity"]) for e in data["equipment"]] == [("Witch-hazel Poultice", 1)]
+
+
+def test_catalog_consumable_top_up_and_legacy_stacks(tmp_path, monkeypatch):
+    from core.managers import item_acquisition as buy, item_use_runtime as use
+    from core.nql import item_catalog
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "characters" / "sable.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(hero(equipment=[], currency={"gold": 150, "silver": 0, "copper": 0})))
+    (tmp_path / "party_tracker.json").write_text(json.dumps({"module": "Keep_of_Doom", "partyMembers": ["Sable"],
+                                                             "partyNPCs": [], "worldConditions": {}}))
+    for n in (1, 2):
+        assert buy.execute_acquisition("Sable", "Potion of Healing", 1)["success"]
+        sheet = json.loads(path.read_text())
+        assert [r["quantity"] for r in sheet["equipment"]] == [n]
+        row = sheet["equipment"][0]
+        if n == 1:
+            first_id = row["nql_id"]
+        assert row["nql_id"] == first_id
+    assert use.score_sheets(sheet, sheet, row["item_name"], (1, 2))["owner"]["equipment"][0]["quantity"] == 1
+    entry = item_catalog.entry(POTION)
+    old = dict(row, nql_id="item:potion:old", quantity=1)
+    sheet["equipment"].append(old)
+    assert buy._stack_row(sheet, entry, None) is row
+    assert buy._stack_row(hero(equipment=[dict(old, quantity=0), row]), entry, None) is row
+    result = use.score_sheets(sheet, sheet, row["item_name"], (1, 2))
+    assert [r["quantity"] for r in result["owner"]["equipment"]] == [1, 1]
+    for change in [dict(charges={"current": 1}), dict(equipped=True), dict(heal={"sides": 8}),
+                   dict(item_subtype="oil"), dict(effects=["other"])]:
+        other = dict(old, **change)
+        assert buy._stack_row(hero(equipment=[other]), entry, None) is None
+        pair = hero(equipment=[row, other])
+        assert use.score_sheets(pair, pair, row["item_name"])["code"] == use.NO_ROW
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_held_sheet_delta_and_hand_over(tmp_path, monkeypatch, reverse):
+    from core.combat.handover import stage_hand_over, HandOverRefused
+    from updates.update_character_info import prepare_character_delta
+
+    monkeypatch.chdir(tmp_path)
+    encounter, characters = world()
+    actor = encounter["creatures"][0]
+    encounter["creatures"].append(dict(actor, combatantId="s", name="Sable", type="npc"))
+    characters["Sable"] = hero(equipment=[])
+    sheet = characters["Mira"] = hero("Mira", equipment=characters["Mira"]["equipment"])
+    row = sheet["equipment"][0]
+    row.update(quantity=2, item_type="consumable", description="Potion.")
+    spent = dict(row, nql_id="item:potion:old", quantity=0)
+    sheet["equipment"].insert(int(reverse), spent)
+    schema = json.loads((Path(__file__).resolve().parents[1] / "schemas/char_schema.json").read_text())
+    schema.pop("required", None)
+    change = {"equipment": [{"item_name": "potion of healing", "quantityDelta": -1}]}
+    _, after, checks = prepare_character_delta(deepcopy(sheet), change, "player", schema, "Mira", model_authored=True)
+    assert checks["error_message"] is None
+    assert [(r["nql_id"], r["quantity"]) for r in after["equipment"] if r["quantity"]] == [(row["nql_id"], 1)]
+    hand = {"item": {"catalog_id": POTION}, "toId": "s"}
+    _, moved = stage_hand_over(encounter, characters, actor, hand, "test", set(characters))
+    assert sum(r["quantity"] for r in moved["Mira"]["equipment"]) == 1
+    assert moved["Sable"]["equipment"][0]["quantity"] == 1
+    spent.update(quantity=1, heal={"sides": 8})
+    with pytest.raises(HandOverRefused):
+        stage_hand_over(encounter, characters, actor, hand, "test", set(characters))

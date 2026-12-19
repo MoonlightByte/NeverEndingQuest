@@ -30,7 +30,7 @@ import os
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
-from core.nql import checks, item_catalog, item_use
+from core.nql import acquisition, checks, item_catalog, item_use
 from utils.encoding_utils import safe_json_load
 from utils.enhanced_logger import info, warning
 
@@ -93,6 +93,15 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
             if isinstance(r, dict) and wanted and _norm(r.get("item_name")) == wanted]
     # spent-item2: a spent row of the same name (hidden from the views) does not count.
     found = item_use.only_held(rows)
+    if found is None:
+        # Old purchases could leave multiple equivalent stacks. Spend one
+        # by its own id only when every held unit is interchangeable.
+        held = [(i, r) for i, r in rows if item_use.held(r)]
+        if held and isinstance(held[0][1].get("catalog_id"), str):
+            entry = item_catalog.entry(held[0][1]["catalog_id"])
+            if (entry and item_use.authored_use(held[0][1])
+                    and all(r.get("nql_id") and acquisition.matches_consumable(r, entry) for _, r in held)):
+                found = held[0]
     if found is None:
         return _refuse(NO_ROW, "%s has %s item named %r" % (
             owner.get("name"), "no" if not rows else "more than one", item_name))
