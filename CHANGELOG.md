@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.34] - 2026-12-19
+
+### Added
+- Greater, Superior and Supreme healing potions (#2545).
+- The Dungeon Master can give a healing item it invents its own healing dice, within the rules; the game rolls them and remembers them for that item (#2545).
+
+### Fixed
+- Every healing item now heals through the game outside a fight, including items from an adventure (#2545).
+- After the reply is shown, background work reads "Finishing your turn" instead of "The Dungeon Master is answering" (#2546).
+- The welcome-back message names who is nearby instead of saying no one is there (#2546).
+
 ## [1.2.33] - 2026-12-18
 
 ### Fixed
