@@ -275,12 +275,19 @@ def _ammunition_row(sheet: Dict[str, Any], entry: Dict[str, Any]) -> Optional[Di
 def _stack_row(sheet: Dict[str, Any], entry: Dict[str, Any], rule: Any) -> Optional[Dict[str, Any]]:
     """#1627: the one unequipped, charge-free row of this plain catalog gear that
     a purchase tops up. Magic, weapons, armor and charged items always get a new
-    row; zero or several such rows keep today's new row (as #552 does for ammunition)."""
-    if rule is not None or entry.get("magical") or entry.get("kind") in ("weapon", "armor"):
+    row; zero or several such rows keep today's new row (as #552 does for ammunition).
+    spent-item1: a magical consumable's one spent row (quantity 0, kept by the
+    engine and hidden from the views) is restocked, never left beside a new row
+    of the same name."""
+    if rule is not None or entry.get("kind") in ("weapon", "armor"):
         return None
     rows = [r for r in sheet.get("equipment") or []
             if isinstance(r, dict) and r.get("catalog_id") == entry["id"]
             and isinstance(r.get("nql_id"), str) and not r.get("equipped") and "charges" not in r]
+    if entry.get("magical"):
+        spent = entry.get("kind") == "consumable" and len(rows) == 1 and type(rows[0].get("quantity")) is int \
+            and rows[0]["quantity"] <= 0
+        return rows[0] if spent else None
     return rows[0] if len(rows) == 1 else None
 
 

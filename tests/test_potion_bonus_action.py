@@ -620,3 +620,109 @@ def test_heal_items3_retyped_weapon_or_armour_takes_no_set_dice(row, why):
     assert item_use.arms_data(poultice, sheet) is None
     assert u.score_sheets(hero(equipment=[poultice]), hero(equipment=[poultice]), "Witch-hazel Poultice", (1, 2),
                           heal="1d4")["ok"]
+
+
+POULTICE = {"item_name": "Witch-hazel Poultice", "item_type": "consumable", "quantity": 0,
+            "description": "A herbal poultice."}
+
+
+def test_spent_item1_spent_rows_leave_the_views_and_charged_rows_stay():
+    from core.ai.character_sheet_compressor import format_flatlist
+    wand = {"item_name": "Wand of Sparks", "quantity": 0, "charges": {"current": 0, "max": 3}}
+    rows = [dict(POULTICE), wand, {"item_name": "Rope, hempen (50 feet)"},
+            {"item_name": "Torch", "quantity": 2}, "Old Note"]
+    assert [item_use.held(r) for r in rows] == [False, True, True, True, True]
+    assert item_use.held(dict(POULTICE, quantity=-1)) is False and item_use.held(dict(POULTICE, quantity=1))
+    equip = next(line for line in format_flatlist(hero(equipment=rows[:4])).splitlines() if line.startswith("EQUIP="))
+    assert "Witch-hazel" not in equip and "Wand of Sparks" in equip and "Torch x2" in equip
+
+
+def test_spent_item1_player_panel_leaves_out_a_spent_row_and_keeps_the_saved_sheet():
+    import ast
+    source = Path(__file__).resolve().parents[1].joinpath("web", "web_interface.py").read_text(encoding="utf-8")
+    node = next(n for n in ast.parse(source).body
+                if isinstance(n, ast.FunctionDef) and n.name == "_effective_character_for_ui")
+    env = {}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "web_interface.py", "exec"), env)
+    # An old save that already holds a spent row is hidden, never rewritten.
+    saved = hero(equipment=[dict(POULTICE), {"item_name": "Torch", "item_type": "gear", "quantity": 2}])
+    before = deepcopy(saved)
+    shown = env["_effective_character_for_ui"](saved)
+    assert [r["item_name"] for r in shown["equipment"]] == ["Torch"] and saved == before
+
+
+def test_spent_item1_use_item_and_combat_spends_keep_the_row_without_set_dice():
+    from core.ai.character_sheet_compressor import format_flatlist
+    from core.managers import item_use_runtime as u
+    sheet = hero(hp=9, equipment=[dict(POULTICE, quantity=1)])
+    spent = u.score_sheets(sheet, sheet, "Witch-hazel Poultice", (1, 2), heal="1d4")["owner"]
+    assert spent["equipment"][0]["quantity"] == 0 and "heal" not in spent["equipment"][0]
+    assert "Witch-hazel" not in format_flatlist(spent)
+    encounter, characters = world()
+    characters["Mira"]["equipment"][0] = {"item_name": "Witch-hazel Poultice", "item_type": "consumable",
+                                          "nql_id": "item:potion:mira", "quantity": 1,
+                                          "heal": {"count": 1, "sides": 4, "bonus": 0}}
+    event = window(encounter, characters, cast())[0][0]
+    _, sheets = r.apply_resolution(encounter, characters, r.resolution_from_event(encounter, characters, event))
+    row = sheets["Mira"]["equipment"][0]
+    assert row["quantity"] == 0 and row["nql_id"] == "item:potion:mira" and "heal" not in row
+
+
+@pytest.mark.parametrize("change", [{"quantity": 1}, {"quantityDelta": 1}])
+def test_spent_item1_restocking_a_spent_row_is_a_fresh_item(change):
+    from updates.update_character_info import prepare_character_delta
+    # The equipment path only: the sheet schema without its required list, so this
+    # short sheet is not judged on fields it leaves out.
+    root = Path(__file__).resolve().parents[1]
+    schema = json.loads(root.joinpath("schemas", "char_schema.json").read_text(encoding="utf-8"))
+    schema.pop("required", None)
+    sheet = hero(hp=20, equipment=[{"item_name": "Torch", "item_type": "miscellaneous", "quantity": 1,
+                                    "description": "A torch."},
+                                   dict(POULTICE, heal={"count": 1, "sides": 4, "bonus": 0})])
+    entry = dict({"item_name": "Witch-hazel Poultice"}, **change)
+    _, data, checks = prepare_character_delta(deepcopy(sheet), {"equipment": [entry]}, "player", schema, "Sable",
+                                              model_authored=True)
+    assert checks["error_message"] is None
+    row = next(e for e in data["equipment"] if e["item_name"] == "Witch-hazel Poultice")
+    assert row["quantity"] == 1 and "heal" not in row
+    # Any other equipment change still clears a spent row (#1197).
+    _, cleared, checks = prepare_character_delta(deepcopy(sheet), {"equipment": [{"item_name": "Torch",
+                                                 "quantityDelta": 1}]}, "player", schema, "Sable", model_authored=True)
+    assert checks["error_message"] is None
+    assert [(e["item_name"], e["quantity"]) for e in cleared["equipment"]] == [("Torch", 2)]
+
+
+def test_spent_item1_n2_bought_and_given_items_restock_the_spent_row(tmp_path, monkeypatch):
+    from core.managers import item_acquisition
+    from core.managers import item_use_runtime as u
+    from core.nql import genesis, item_catalog, transfer
+
+    def holder(name, quantity, **extra):
+        return dict({"name": name, "hitPoints": 5, "maxHitPoints": 20, "equipment": [
+            {"item_name": "Potion of Healing", "item_type": "consumable", "catalog_id": POTION,
+             "quantity": quantity}]}, **extra)
+    # transferItem: the arriving potion folds into the receiver's spent row.
+    given = transfer.transact(holder("Kira", 1), holder("Sable", 0), "Potion of Healing", 1)
+    assert given.ok and [(e["item_name"], e["quantity"]) for e in given.receiver["equipment"]] == [
+        ("Potion of Healing", 1)]
+    # Typed loot and purchases share _stack_row: a magical consumable's one spent
+    # row is restocked (a held one still gets a new row, as before).
+    flask = item_catalog.entry("itemdef:module/keep_of_doom/antique_silver_flask")
+    for entry in (item_catalog.entry(POTION), flask):
+        spent = {"name": "Sable", "equipment": [{"item_name": entry["name"], "catalog_id": entry["id"],
+                                                 "quantity": 0}]}
+        genesis.assign_ids(spent)
+        assert item_acquisition._stack_row(spent, entry, None) is spent["equipment"][0]
+        spent["equipment"][0]["quantity"] = 1
+        assert item_acquisition._stack_row(spent, entry, None) is None
+    # A purchase through the real engine: one row, and it can be drunk by name.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "characters").mkdir()
+    (tmp_path / "characters" / "sable.json").write_text(json.dumps(holder(
+        "Sable", 0, currency={"gold": 100, "silver": 0, "copper": 0})))
+    (tmp_path / "party_tracker.json").write_text(json.dumps({"module": "Keep_of_Doom", "partyMembers": ["Sable"],
+                                                             "partyNPCs": [], "worldConditions": {}}))
+    assert item_acquisition.execute_acquisition("Sable", "Potion of Healing", 1)["success"]
+    bought = json.loads((tmp_path / "characters" / "sable.json").read_text())
+    assert [(e["item_name"], e["quantity"]) for e in bought["equipment"]] == [("Potion of Healing", 1)]
+    assert u.score_sheets(bought, bought, "Potion of Healing", (1, 2))["ok"]

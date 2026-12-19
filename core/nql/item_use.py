@@ -146,6 +146,18 @@ def dice_source(row):
     return "catalog"
 
 
+def held(row):
+    """spent-item1: the sheet still holds this equipment row. A row the engine
+    spent to quantity 0 stays on the sheet (combat and useItem keep it, and the
+    next equipment change clears it, #1197), but it is no longer carried, so the
+    player's panels and the storyteller's sheet lists leave it out. A charged
+    row at 0 is a destroyed unit with its own tag (H2b-3) and is still listed."""
+    if not isinstance(row, dict):
+        return True
+    quantity = row.get("quantity")
+    return not (type(quantity) is int and quantity <= 0 and not isinstance(row.get("charges"), dict))
+
+
 def available(sheet):
     result = []
     for row in (sheet or {}).get("equipment") or []:

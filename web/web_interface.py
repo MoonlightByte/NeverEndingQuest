@@ -1941,7 +1941,14 @@ def _effective_character_for_ui(character_data):
         character_data = effective_sheet(character_data)
     except Exception:
         pass
-    return without_stat_block_grant_proof(character_data)
+    character_data = without_stat_block_grant_proof(character_data)
+    # spent-item1: a row the engine spent to 0 is no longer carried; the
+    # panels leave it out (the saved sheet keeps it until the next
+    # equipment change clears it, #1197).
+    from core.nql.item_use import held
+    if isinstance(character_data, dict) and isinstance(character_data.get("equipment"), list):
+        character_data = dict(character_data, equipment=[row for row in character_data["equipment"] if held(row)])
+    return character_data
 
 from web.portrait_security import bounded_portrait_upload, decode_portrait
 from werkzeug.exceptions import HTTPException

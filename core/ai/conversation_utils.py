@@ -1283,7 +1283,11 @@ def update_character_data(conversation_history, party_tracker_data, *, bounded=F
                     
                     # Format equipment list with quantities
                     equipment_list = []
+                    from core.nql.item_use import held
                     for item in member_data['equipment']:
+                        if not held(item):
+                            # spent-item1: a row spent to 0 is no longer carried.
+                            continue
                         item_description = f"{item['item_name']} ({item['item_type']})"
                         if item['quantity'] > 1:
                             item_description = f"{item_description} x{item['quantity']}"
@@ -1385,7 +1389,11 @@ FLAWS: {member_data['flaws']}
                     
                     # Format equipment list with quantities
                     equipment_list = []
+                    from core.nql.item_use import held
                     for item in npc_data['equipment']:
+                        if not held(item):
+                            # spent-item1: a row spent to 0 is no longer carried.
+                            continue
                         item_description = f"{item['item_name']} ({item['item_type']})"
                         # Check if quantity exists before accessing it
                         if item.get('quantity', 1) > 1:
