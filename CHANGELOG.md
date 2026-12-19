@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.36] - 2026-12-19
+
+### Fixed
+- Making a new hero, starting fresh, opening a second hero and resetting a module work again; they failed since 1.2.32 (#2552).
+- A used-up item no longer stays in the inventory, and buying, looting or being given more of it works (#2551).
+- The "Finishing your turn" notice also shows while the character sheet updates after a reply (#2550).
+
 ## [1.2.35] - 2026-12-19
 
 ### Fixed
