@@ -103,7 +103,12 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
     if use is None:
         # heal-items1 (trial): no authored dice and none set before; the
         # storyteller's typed dice parameter, bounded, or a refusal.
-        if not item_use.typed_consumable(row):
+        arms = item_use.arms_data(row, owner)
+        if arms is not None:
+            # heal-items3: typed weapon or armour data wins over item_type.
+            return _refuse(NOT_CONSUMABLE, "%s is a weapon or armour on %s's sheet (%s), so it cannot be "
+                           "used up to restore hit points" % (row.get("item_name"), owner.get("name"), arms))
+        if not item_use.typed_consumable(row, owner):
             # heal-items2: only a row the sheet types as a consumable takes set dice.
             return _refuse(NOT_CONSUMABLE, "%s is not a consumable on %s's sheet (item_type %s), so it "
                            "cannot be used up to restore hit points" % (row.get("item_name"), owner.get("name"),

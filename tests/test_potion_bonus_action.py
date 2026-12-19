@@ -582,8 +582,7 @@ def test_heal_items2_set_dice_need_a_typed_consumable_with_some_left():
     sword = {"item_name": "Greatsword", "item_type": "weapon", "quantity": 1, "equipped": True}
     sheet = hero(equipment=[sword])
     refused = u.score_sheets(sheet, sheet, "Greatsword", (1, 2), heal="10d12+20")
-    assert refused["code"] == u.NOT_CONSUMABLE and "item_type weapon" in refused["reason"]
-    assert "hit points" not in refused["reason"].split("restore")[0]
+    assert refused["code"] == u.NOT_CONSUMABLE and "(catalog kind weapon)" in refused["reason"]
     # A stored-dice weapon row (from the heal-items1 trial) is not a use and not a bonus action.
     stored = dict(sword, nql_id="item:sword", heal={"count": 10, "sides": 12, "bonus": 20})
     assert item_use.use_data(stored) is None and item_use.available(hero(equipment=[stored])) == []
@@ -598,3 +597,26 @@ def test_heal_items2_set_dice_need_a_typed_consumable_with_some_left():
     for catalog_id in TIERS:
         assert "p.236" in item_catalog.entry(catalog_id)["use"]["source"]
         assert item_catalog.entry(catalog_id)["source"]["page"] == 236
+
+
+@pytest.mark.parametrize("row,why", [
+    ({"item_name": "Greatsword", "item_type": "consumable", "consumable": True}, "catalog kind weapon"),
+    ({"item_name": "Relic Blade", "item_type": "consumable", "consumable": True, "damage": "1d8 slashing"}, "damage"),
+    ({"item_name": "Ward Plate", "item_type": "consumable", "consumable": True, "ac_base": 14}, "ac_base"),
+    ({"item_name": "Odd Cleaver", "item_type": "consumable", "consumable": True}, "attack entry"),
+    ({"item_name": "Shield", "item_type": "consumable"}, "catalog kind armor"),
+])
+def test_heal_items3_retyped_weapon_or_armour_takes_no_set_dice(row, why):
+    from core.managers import item_use_runtime as u
+    row = dict(row, quantity=1)
+    sheet = hero(equipment=[row], attacksAndSpellcasting=[{"name": "Odd Cleaver", "damageDice": "1d12"}])
+    refused = u.score_sheets(sheet, sheet, row["item_name"], (1, 2), heal="10d12+20")
+    assert refused["code"] == u.NOT_CONSUMABLE and "(%s)" % why in refused["reason"]
+    assert item_use.arms_data(row, sheet) == why
+    if why != "attack entry":
+        stored = dict(row, nql_id="item:x", heal={"count": 10, "sides": 12, "bonus": 20})
+        assert item_use.use_data(stored) is None and item_use.available(hero(equipment=[stored])) == []
+    poultice = {"item_name": "Witch-hazel Poultice", "item_type": "consumable", "quantity": 1}
+    assert item_use.arms_data(poultice, sheet) is None
+    assert u.score_sheets(hero(equipment=[poultice]), hero(equipment=[poultice]), "Witch-hazel Poultice", (1, 2),
+                          heal="1d4")["ok"]

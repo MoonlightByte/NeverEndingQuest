@@ -73,10 +73,43 @@ def authored_use(row):
     return use if isinstance(use, dict) and use.get("activation") == "bonus_action" else None
 
 
-def typed_consumable(row):
+# heal-items3: a row's own typed weapon or armour fields (char_schema equipment).
+ARMS_FIELDS = ("damage", "attack_bonus", "weapon_type", "ac_base", "ac_bonus", "armor_category")
+ARMS_KINDS = ("weapon", "armor", "ammunition")
+
+
+def arms_data(row, sheet=None):
+    """heal-items3: which typed weapon or armour data the row carries, or None.
+
+    Typed data only, whatever the row's item_type says: the row's own
+    ARMS_FIELDS; its catalog entry's kind (by catalog_id, or the exact
+    canonical name key the D1 link uses) in ARMS_KINDS; or, with the sheet,
+    an attacksAndSpellcasting entry whose name key equals the row's
+    item_name key (the attack the sheet links to that item)."""
+    if not isinstance(row, dict):
+        return None
+    for field in ARMS_FIELDS:
+        if row.get(field) is not None:
+            return field
+    key = str(row.get("item_name") or "").strip().casefold()
+    entry = item_catalog.entry(row.get("catalog_id"))
+    found = [entry] if entry else [e for e in item_catalog.entries().values()
+                                   if key and str(e.get("name", "")).strip().casefold() == key]
+    for e in found:
+        if e.get("kind") in ARMS_KINDS:
+            return "catalog kind %s" % e["kind"]
+    for attack in (sheet or {}).get("attacksAndSpellcasting") or []:
+        if isinstance(attack, dict) and key and str(attack.get("name") or "").strip().casefold() == key:
+            return "attack entry"
+    return None
+
+
+def typed_consumable(row, sheet=None):
     """heal-items2: the sheet row is typed as a consumable (item_type
-    "consumable" or consumable true, char_schema's own typed fields)."""
-    return isinstance(row, dict) and (row.get("item_type") == "consumable" or row.get("consumable") is True)
+    "consumable" or consumable true, char_schema's own typed fields), and
+    (heal-items3) carries no typed weapon or armour data."""
+    return (isinstance(row, dict) and (row.get("item_type") == "consumable" or row.get("consumable") is True)
+            and arms_data(row, sheet) is None)
 
 
 def use_data(row):
