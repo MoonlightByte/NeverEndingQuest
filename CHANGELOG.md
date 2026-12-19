@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.38] - 2026-12-19
+
+### Fixed
+- Searching for something ordinary the adventure does not describe gets a plain answer instead of stalling the turn (#2562).
+- The welcome-back message mentions who else is at your location (#2564).
+
 ## [1.2.37] - 2026-12-19
 
 ### Fixed
