@@ -141,3 +141,24 @@ def test_startup_reclaims_callback_before_a_fast_worker_can_report_ready(monkeyp
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), env)
     env['handle_start_game']()
     assert events == ['launching', 'ready']
+
+
+def test_wait_after_the_turn_reply_is_marked_typed_not_answering(monkeypatch):
+    """A wait published after the turn's narration is on screen carries the
+    typed afterReply flag, so the page does not say the DM is still answering."""
+    from core.managers.status_manager import wait_payload
+    from utils.capture import live_provider_call as lpc
+
+    record = {"purpose": "turn", "taskId": "T016", "startedAt": 10.0, "phase": None}
+    assert "afterReply" not in wait_payload(record, now=11.0)
+    assert wait_payload(dict(record, afterReply=True), now=11.0)["afterReply"] is True
+
+    scope = lpc.LiveTurnScope()
+    assert scope.reply_shown is False
+    monkeypatch.setattr(lpc, "_active_scope", scope)
+    lpc.mark_turn_reply_shown()
+    assert scope.reply_shown is True
+    # A new player turn opens a new scope: its answer is not marked.
+    assert lpc.LiveTurnScope().reply_shown is False
+    monkeypatch.setattr(lpc, "_active_scope", None)
+    lpc.mark_turn_reply_shown()  # no turn: nothing to mark, no error

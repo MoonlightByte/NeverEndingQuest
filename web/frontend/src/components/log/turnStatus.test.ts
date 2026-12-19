@@ -47,6 +47,14 @@ describe('waitStatusText (#1271)', () => {
     expect(waitStatusText(wait({ providerName: null, phase: null }), 0))
       .toBe('The Dungeon Master is answering (5 s): waiting for the AI provider.')
   })
+
+  it('does not say the Dungeon Master is answering once the turn reply is on screen (typed afterReply)', () => {
+    expect(waitStatusText(wait({ afterReply: true, phase: null, elapsedMs: 1_000, providerName: "the game's AI service" }), 0))
+      .toBe("Finishing your turn (1 s): waiting for the game's AI service.")
+    // Only a turn wait is renamed; another purpose keeps its own line.
+    expect(waitStatusText(wait({ afterReply: true, purpose: 'combat' }), 0))
+      .toBe('Resolving the fight (5 s): OpenAI is working (last activity 2 s ago).')
+  })
 })
 
 describe('useTurnStatus', () => {

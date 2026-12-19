@@ -305,3 +305,38 @@ def test_negative_verdict_still_uses_narration(game, monkeypatch):
     dm._show_turn_review_failure(result["status"], "Existing narration", no_verdict=False, replayable=True)
     dm._show_followup_failure(dm._followup_failure_message(result), result)
     assert [call.args[0] for call in narration.call_args_list] == ["Existing narration"] * 2
+
+
+def test_welcome_note_names_the_people_the_panel_lists_nearby(game, monkeypatch):
+    """The welcome's resume note reads the party panel's nearby roster (the
+    engine's present people), less the party, so it cannot say no one is here."""
+    from core.nql import occupants
+
+    web, _ = game
+    dm = web.dm_main
+    party = {"module": "The Watch", "partyMembers": ["Rowan"], "partyNPCs": [{"name": "Mira"}],
+             "worldConditions": {"currentLocationId": "B04"}}
+    asked = []
+
+    def roster(module, location_id):
+        asked.append((module, location_id))
+        return {"people": ["Scout Kira", "Mira", "rowan"], "present": []}
+
+    monkeypatch.setattr(occupants, "place_roster", roster)
+    assert dm._resume_people_here(party) == ["Scout Kira"]
+    assert asked == [("The_Watch", "B04")]
+    # The engine's view unavailable: no line, the note stays as it was.
+    monkeypatch.setattr(occupants, "place_roster", lambda module, location_id: None)
+    assert dm._resume_people_here(party) == []
+
+
+def test_turn_narration_marks_the_turn_reply_shown(game, monkeypatch):
+    from utils.capture import live_provider_call as lpc
+
+    web, _ = game
+    scope = lpc.LiveTurnScope()
+    monkeypatch.setattr(lpc, "_active_scope", scope)
+    web.dm_main.display_dm_narration("   ")
+    assert scope.reply_shown is False  # no text, nothing shown
+    web.dm_main.display_dm_narration("The road bends north.")
+    assert scope.reply_shown is True

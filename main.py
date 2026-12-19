@@ -2576,6 +2576,29 @@ def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=T
     return text, company
 
 
+def _resume_people_here(party_tracker_data):
+    """The people the party panel lists as nearby: the engine's present people
+    at the party's place, less the party itself. [] when that view is
+    unavailable (the note is then the one it was before)."""
+    from core.nql import occupants as _here_occupants
+    from utils.encoding_utils import normalize_character_name
+
+    world = party_tracker_data.get("worldConditions") or {}
+    module = str(party_tracker_data.get("module") or "").replace(" ", "_")
+    location_id = str(world.get("currentLocationId") or "")
+    here = _here_occupants.place_roster(module, location_id) if module and location_id else None
+    people = here.get("people") if isinstance(here, dict) else None
+    if not isinstance(people, list):
+        return []
+    party = list(party_tracker_data.get("partyMembers") or []) + [
+        row.get("name") if isinstance(row, dict) else row
+        for row in party_tracker_data.get("partyNPCs") or []
+    ]
+    party_keys = {normalize_character_name(name) for name in party if isinstance(name, str) and name}
+    return [name for name in people
+            if isinstance(name, str) and name.strip() and normalize_character_name(name) not in party_keys]
+
+
 def _resume_party_note(party_tracker_data):
     """#1969 (OWNER D-1969-1): who travels with the player at this return, for
     the welcome's resume note: the turn note's own party fields (without the
@@ -2598,6 +2621,9 @@ def _resume_party_note(party_tracker_data):
         # S8 class 4: its engine read waits visibly and can be interrupted.
         with default_visible_waits("start"):
             fields, company = _party_note_fields(party, stats, record=False, orphans=False)
+            here = _resume_people_here(party)
+        if here:
+            fields += " People here who do not travel with the player: " + ", ".join(here) + "."
     except (LiveProviderSuperseded, ReadOnlySaveStop):
         raise
     except Exception as exc:
@@ -7163,6 +7189,12 @@ def display_dm_narration(content, channel="main", color="blue", message_id=None,
             rendered = (colored("Dungeon Master:", color), colored(content, color))
             with commit_guard() if commit_guard is not None else nullcontext():
                 print(*rendered)
+    try:
+        from utils.capture.live_provider_call import mark_turn_reply_shown
+
+        mark_turn_reply_shown()
+    except Exception:
+        pass  # presentation only: never the reason a turn stops
 
 
 def _module_display_title(module_id):

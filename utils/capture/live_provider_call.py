@@ -539,6 +539,9 @@ class LiveTurnScope:
     # #214: the line a caller-owned status sink shows on every provider tick of
     # this scope in place of the provider's wait line (the welcome's), or None.
     tick_line: str = None
+    # Set once this turn's narration is on screen: a later wait in the turn is
+    # its finishing work (#1633 departure, records), not the Dungeon Master's answer.
+    reply_shown: bool = False
 
     def count_turn_resend(self):
         """The owner (2026-12-13): count one more resend in this player turn
@@ -1377,6 +1380,13 @@ def open_live_turn_scope():
 def get_live_turn_scope():
     with _scope_guard:
         return _active_scope
+
+
+def mark_turn_reply_shown():
+    """The current player turn's narration has reached the player."""
+    scope = get_live_turn_scope()
+    if scope is not None:
+        scope.reply_shown = True
 
 
 def get_live_provider_scope():
@@ -3373,7 +3383,10 @@ def _call_live_provider(
         state = reader.snapshot() if reader is not None else None
         generation_started = current_reader["started"]
         last = state.get("last_progress") if state else None
+        after_reply = purpose == "turn" and getattr(
+            getattr(scope, "parent", scope), "reply_shown", False) is True
         return {
+            **({"afterReply": True} if after_reply else {}),
             "purpose": purpose,
             "taskId": task_id,
             "provider": frozen_kwargs.get("_request_provider"),
