@@ -726,3 +726,54 @@ def test_spent_item1_n2_bought_and_given_items_restock_the_spent_row(tmp_path, m
     bought = json.loads((tmp_path / "characters" / "sable.json").read_text())
     assert [(e["item_name"], e["quantity"]) for e in bought["equipment"]] == [("Potion of Healing", 1)]
     assert u.score_sheets(bought, bought, "Potion of Healing", (1, 2))["ok"]
+
+
+def test_spent_item2_old_save_spent_row_beside_a_held_one_resolves_to_the_held_row(tmp_path, monkeypatch):
+    from core.managers import item_acquisition
+    from core.managers import item_use_runtime as u
+    spent = {"item_name": "Potion of Healing", "item_type": "consumable", "catalog_id": POTION, "quantity": 0,
+             "nql_id": "item:potion:old"}
+    bought = dict(spent, quantity=1, nql_id="item:potion:new")
+    # useItem by name: the spent row of the same name does not count.
+    sheet = hero(equipment=[dict(spent), dict(bought)])
+    scored = u.score_sheets(sheet, sheet, "Potion of Healing", (1, 2))
+    assert scored["ok"] and [r["quantity"] for r in scored["owner"]["equipment"]] == [0, 0]
+    assert scored["owner"]["equipment"][1]["nql_id"] == "item:potion:new"
+    # By id (the combat bonus action and the use check): the same rule.
+    assert item_use.resolve_row(sheet, {"catalog_id": POTION})[1]["nql_id"] == "item:potion:new"
+    assert item_use.resolve_row(hero(equipment=[dict(bought), dict(bought, nql_id="x")]), {"catalog_id": POTION}) is None
+    assert item_use.resolve_row(hero(equipment=[dict(spent), dict(spent, nql_id="x")]), {"catalog_id": POTION}) is None
+    encounter, characters = world()
+    characters["Mira"]["equipment"] = [dict(spent, nql_id="item:potion:mira-old"),
+                                       dict(bought, nql_id="item:potion:mira")]
+    intent = cast()
+    intent["bonusAction"]["item"] = {"catalog_id": POTION}
+    event = window(encounter, characters, intent)[0][0]
+    _, sheets = r.apply_resolution(encounter, characters, r.resolution_from_event(encounter, characters, event))
+    assert [e["quantity"] for e in sheets["Mira"]["equipment"]] == [0, 0] and sheets["Mira"]["hitPoints"] == 8
+    # A malformed row below 0 is spent: a purchase takes a new row (the engine
+    # world leaves the malformed row out, #1490) and the name resolves to it.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "characters").mkdir()
+    (tmp_path / "characters" / "sable.json").write_text(json.dumps(hero(
+        equipment=[dict(spent, quantity=-1)], currency={"gold": 100, "silver": 0, "copper": 0})))
+    (tmp_path / "party_tracker.json").write_text(json.dumps({"module": "Keep_of_Doom", "partyMembers": ["Sable"],
+                                                             "partyNPCs": [], "worldConditions": {}}))
+    assert item_acquisition.execute_acquisition("Sable", "Potion of Healing", 1)["success"]
+    after = json.loads((tmp_path / "characters" / "sable.json").read_text())
+    assert [e["quantity"] for e in after["equipment"]] == [-1, 1]
+    assert u.score_sheets(after, after, "Potion of Healing", (1, 2))["ok"]
+
+
+@pytest.mark.parametrize("change", [{"quantity": 1}, {"quantityDelta": 1}])
+def test_spent_item2_a_row_below_zero_restocks_as_spent(change):
+    from updates.update_character_info import prepare_character_delta
+    schema = json.loads(Path(__file__).resolve().parents[1].joinpath("schemas", "char_schema.json").read_text(
+        encoding="utf-8"))
+    schema.pop("required", None)
+    sheet = hero(hp=20, equipment=[dict(POULTICE, quantity=-1)])
+    entry = dict({"item_name": "Witch-hazel Poultice"}, **change)
+    _, data, checks = prepare_character_delta(deepcopy(sheet), {"equipment": [entry]}, "player", schema, "Sable",
+                                              model_authored=True)
+    assert checks["error_message"] is None
+    assert [(e["item_name"], e["quantity"]) for e in data["equipment"]] == [("Witch-hazel Poultice", 1)]
