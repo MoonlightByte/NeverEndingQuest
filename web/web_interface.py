@@ -3565,10 +3565,10 @@ def handle_ui_snapshot_request(data=None):
         wait = None  # a lifecycle status, not a model call (#1271)
     prompt, roll_revision = rules_roll_prompt.current_with_revision()
     from utils.hero_slots import local_selection_allowed
-    returning = (not running and not restore.get('pending') and local_selection_allowed()
-                 and _hero_gate.original_complete())
+    idle_local = not running and not restore.get('pending') and local_selection_allowed()
+    returning = idle_local and _hero_gate.original_complete()
     emit('ui_state_snapshot', _ui_response(data, {
-        'resume_game': returning,
+        'resume_game': returning or (idle_local and _hero_gate.creation_in_progress()),
         'missing_transcript': returning and not message_cache,
         'game_running': running,
         'is_processing': bool(is_processing),
