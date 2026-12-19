@@ -6127,6 +6127,10 @@ def _apply_resource(new_characters, resource):
                 write_link(item)
                 # Keep zero-stock rows, as the existing item path does (#1121/#1197).
                 item["quantity"] = setter(item["quantity"])
+                if item["quantity"] <= 0:
+                    # spent-item1 (heal-items2 rule, as useItem): a spent row
+                    # keeps no set dice; a restock is judged fresh.
+                    item.pop("heal", None)
             return
         for item in sheet.get("equipment", []):
             if isinstance(item, dict) and item.get("item_name") == resource.get("name"):

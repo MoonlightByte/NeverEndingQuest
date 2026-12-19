@@ -3444,7 +3444,11 @@ def format_character_for_combat(char_data, char_type="player", role=None):
     equipment_str = "None"
     if char_data.get('equipment'):
         equipment_list = []
+        from core.nql.item_use import held
         for item in char_data['equipment']:
+            if not held(item):
+                # spent-item1: a row spent to 0 is no longer carried.
+                continue
             item_description = item['item_name']
             if item.get('quantity', 1) > 1:
                 item_description = f"{item_description} x{item['quantity']}"
@@ -3588,7 +3592,11 @@ def format_npc_for_combat(npc_data, npc_role=None):
     equipment_str = "None"
     if npc_data.get('equipment'):
         equipment_list = []
+        from core.nql.item_use import held
         for item in npc_data['equipment']:
+            if not held(item):
+                # spent-item1: a row spent to 0 is no longer carried.
+                continue
             item_description = item['item_name']
             if item.get('quantity', 1) > 1:
                 item_description = f"{item_description} x{item['quantity']}"

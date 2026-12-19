@@ -620,3 +620,73 @@ def test_heal_items3_retyped_weapon_or_armour_takes_no_set_dice(row, why):
     assert item_use.arms_data(poultice, sheet) is None
     assert u.score_sheets(hero(equipment=[poultice]), hero(equipment=[poultice]), "Witch-hazel Poultice", (1, 2),
                           heal="1d4")["ok"]
+
+
+POULTICE = {"item_name": "Witch-hazel Poultice", "item_type": "consumable", "quantity": 0,
+            "description": "A herbal poultice."}
+
+
+def test_spent_item1_spent_rows_leave_the_views_and_charged_rows_stay():
+    from core.ai.character_sheet_compressor import format_flatlist
+    wand = {"item_name": "Wand of Sparks", "quantity": 0, "charges": {"current": 0, "max": 3}}
+    rows = [dict(POULTICE), wand, {"item_name": "Rope, hempen (50 feet)"},
+            {"item_name": "Torch", "quantity": 2}, "Old Note"]
+    assert [item_use.held(r) for r in rows] == [False, True, True, True, True]
+    assert item_use.held(dict(POULTICE, quantity=-1)) is False and item_use.held(dict(POULTICE, quantity=1))
+    equip = next(line for line in format_flatlist(hero(equipment=rows[:4])).splitlines() if line.startswith("EQUIP="))
+    assert "Witch-hazel" not in equip and "Wand of Sparks" in equip and "Torch x2" in equip
+
+
+def test_spent_item1_player_panel_leaves_out_a_spent_row_and_keeps_the_saved_sheet():
+    import ast
+    source = Path(__file__).resolve().parents[1].joinpath("web", "web_interface.py").read_text(encoding="utf-8")
+    node = next(n for n in ast.parse(source).body
+                if isinstance(n, ast.FunctionDef) and n.name == "_effective_character_for_ui")
+    env = {}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "web_interface.py", "exec"), env)
+    # An old save that already holds a spent row is hidden, never rewritten.
+    saved = hero(equipment=[dict(POULTICE), {"item_name": "Torch", "item_type": "gear", "quantity": 2}])
+    before = deepcopy(saved)
+    shown = env["_effective_character_for_ui"](saved)
+    assert [r["item_name"] for r in shown["equipment"]] == ["Torch"] and saved == before
+
+
+def test_spent_item1_use_item_and_combat_spends_keep_the_row_without_set_dice():
+    from core.ai.character_sheet_compressor import format_flatlist
+    from core.managers import item_use_runtime as u
+    sheet = hero(hp=9, equipment=[dict(POULTICE, quantity=1)])
+    spent = u.score_sheets(sheet, sheet, "Witch-hazel Poultice", (1, 2), heal="1d4")["owner"]
+    assert spent["equipment"][0]["quantity"] == 0 and "heal" not in spent["equipment"][0]
+    assert "Witch-hazel" not in format_flatlist(spent)
+    encounter, characters = world()
+    characters["Mira"]["equipment"][0] = {"item_name": "Witch-hazel Poultice", "item_type": "consumable",
+                                          "nql_id": "item:potion:mira", "quantity": 1,
+                                          "heal": {"count": 1, "sides": 4, "bonus": 0}}
+    event = window(encounter, characters, cast())[0][0]
+    _, sheets = r.apply_resolution(encounter, characters, r.resolution_from_event(encounter, characters, event))
+    row = sheets["Mira"]["equipment"][0]
+    assert row["quantity"] == 0 and row["nql_id"] == "item:potion:mira" and "heal" not in row
+
+
+@pytest.mark.parametrize("change", [{"quantity": 1}, {"quantityDelta": 1}])
+def test_spent_item1_restocking_a_spent_row_is_a_fresh_item(change):
+    from updates.update_character_info import prepare_character_delta
+    # The equipment path only: the sheet schema without its required list, so this
+    # short sheet is not judged on fields it leaves out.
+    root = Path(__file__).resolve().parents[1]
+    schema = json.loads(root.joinpath("schemas", "char_schema.json").read_text(encoding="utf-8"))
+    schema.pop("required", None)
+    sheet = hero(hp=20, equipment=[{"item_name": "Torch", "item_type": "miscellaneous", "quantity": 1,
+                                    "description": "A torch."},
+                                   dict(POULTICE, heal={"count": 1, "sides": 4, "bonus": 0})])
+    entry = dict({"item_name": "Witch-hazel Poultice"}, **change)
+    _, data, checks = prepare_character_delta(deepcopy(sheet), {"equipment": [entry]}, "player", schema, "Sable",
+                                              model_authored=True)
+    assert checks["error_message"] is None
+    row = next(e for e in data["equipment"] if e["item_name"] == "Witch-hazel Poultice")
+    assert row["quantity"] == 1 and "heal" not in row
+    # Any other equipment change still clears a spent row (#1197).
+    _, cleared, checks = prepare_character_delta(deepcopy(sheet), {"equipment": [{"item_name": "Torch",
+                                                 "quantityDelta": 1}]}, "player", schema, "Sable", model_authored=True)
+    assert checks["error_message"] is None
+    assert [(e["item_name"], e["quantity"]) for e in cleared["equipment"]] == [("Torch", 2)]

@@ -230,6 +230,9 @@ def format_flatlist(character: Dict[str, Any]) -> str:
     equip = get_list(character, 'equipment')
     equip_names: List[str] = []
     for it in equip:
+        if not item_use.held(it):
+            # spent-item1: a row spent to 0 is no longer carried.
+            continue
         if isinstance(it, dict):
             raw = it.get('item_name') or it.get('name') or ''
             qty = it.get('quantity', 1)

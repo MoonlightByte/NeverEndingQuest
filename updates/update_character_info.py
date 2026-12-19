@@ -746,12 +746,16 @@ def merge_equipment_arrays(base_equipment, update_equipment):
             continue
             
         bound = update_item.get(_BOUND_ROW)
-        if type(bound) is int and 0 <= bound < len(result):
-            result[bound] = deep_merge_dict(result[bound], _drop_module_id(copy.deepcopy(update_item), result[bound]))
-        elif update_item_name in item_name_to_index:
+        index = bound if type(bound) is int and 0 <= bound < len(result) else item_name_to_index.get(update_item_name)
+        if index is not None:
             # Update existing item by merging dictionaries
-            index = item_name_to_index[update_item_name]
+            spent = result[index].get('quantity')
             result[index] = deep_merge_dict(result[index], _drop_module_id(copy.deepcopy(update_item), result[index]))
+            if type(spent) is int and spent <= 0 and 'heal' not in update_item \
+                    and type(result[index].get('quantity')) is int and result[index]['quantity'] > 0:
+                # spent-item1 (heal-items2 rule): a restocked spent row keeps no
+                # set dice; it is judged fresh.
+                result[index].pop('heal', None)
         else:
             # Add new item if it doesn't exist
             result.append(_drop_module_id(copy.deepcopy(update_item)))
@@ -1485,6 +1489,13 @@ def _split_equipment_quantity_deltas(character_data, updates, model_authored, bo
                 entry['quantity'] = delta          # a new item: the number acquired
                 continue
             entry['item_name'] = stored
+            held = rows[bound[position]].get('quantity', 1) if position in bound else stock.get(stored)
+            if type(held) is int and held <= 0 and delta > 0:
+                # spent-item1: a row spent to 0 is restocked with the number
+                # acquired, as a new item would be (the merge would otherwise
+                # clear the empty row before the change reached it, #1197).
+                entry['quantity'] = delta
+                continue
             key = (stored, bound[position]) if position in bound else stored
             if delta:
                 pending[key] = pending.get(key, 0) + delta
@@ -1494,6 +1505,10 @@ def _split_equipment_quantity_deltas(character_data, updates, model_authored, bo
                 entry['item_name'] = stored        # remove all: unambiguous
             elif entry['quantity'] == held:
                 entry.pop('quantity')              # unchanged count restated: no stock change
+                entry['item_name'] = stored
+            elif type(held) is int and held <= 0 and type(entry['quantity']) is int and entry['quantity'] > 0:
+                # spent-item1: the storyteller no longer sees a row spent to 0,
+                # so a stated count for it is the number acquired.
                 entry['item_name'] = stored
             elif model_authored:
                 return pending, (f"equipment quantity totals are not accepted for items already on the sheet "
