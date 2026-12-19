@@ -40,6 +40,7 @@ NO_ROW = "no_row"
 NONE_LEFT = "none_left"
 NO_USE = "no_use"
 NO_SHEET = "no_sheet"
+NOT_CONSUMABLE = "not_consumable"
 
 
 def _norm(text: Any) -> str:
@@ -67,13 +68,6 @@ def dice_bounds() -> str:
     return "NdM or NdM+K, N %d to %d, M one of %s, K %d to %d" % (
         item_catalog.HEAL_COUNT[0], item_catalog.HEAL_COUNT[1],
         ", ".join(str(m) for m in item_catalog.HEAL_SIDES), item_catalog.HEAL_BONUS[0], item_catalog.HEAL_BONUS[1])
-
-
-def _hp_facts(sheet: Dict[str, Any]) -> str:
-    from core.effects.effective import effective_sheet
-    top = effective_sheet(sheet).get("maxHitPoints")
-    top = top if type(top) is int else sheet.get("maxHitPoints")
-    return "%s has %s of %s hit points" % (sheet.get("name"), sheet.get("hitPoints"), top)
 
 
 def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
@@ -109,13 +103,16 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
     if use is None:
         # heal-items1 (trial): no authored dice and none set before; the
         # storyteller's typed dice parameter, bounded, or a refusal.
+        if not item_use.typed_consumable(row):
+            # heal-items2: only a row the sheet types as a consumable takes set dice.
+            return _refuse(NOT_CONSUMABLE, "%s is not a consumable on %s's sheet (item_type %s), so it "
+                           "cannot be used up to restore hit points" % (row.get("item_name"), owner.get("name"),
+                                                                       row.get("item_type")))
         set_dice = item_catalog.parse_dice(heal)
         if set_dice is None:
-            facts = _hp_facts(owner if same else target)
             if heal is None:
-                return _refuse(NO_USE, "%s has no healing dice of its own and the useItem set none (%s)"
-                               % (row.get("item_name"), facts))
-            return _refuse(NO_USE, "the heal dice %r are not %s (%s)" % (heal, dice_bounds(), facts))
+                return _refuse(NO_USE, "%s has no heal dice shown and the useItem set none" % row.get("item_name"))
+            return _refuse(NO_USE, "the heal dice %r are not %s" % (heal, dice_bounds()))
         use = item_catalog.heal_use(set_dice, "storyteller")
     ref = item_use.reference(row)
     if ref != {"catalog_id": None}:
@@ -144,6 +141,9 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
     if set_dice is not None:
         # The item's dice from now on (the same item heals the same way).
         new_owner["equipment"][index]["heal"] = dict(set_dice)
+    if rolled["quantity"] <= 0:
+        # heal-items2: a spent row keeps no set dice; a restock is judged fresh.
+        new_owner["equipment"][index].pop("heal", None)
     new_owner["equipment"][index]["quantity"] = rolled["quantity"]
     base = new_owner if same else copy.deepcopy(target)
     effective_max = effective_sheet(base).get("maxHitPoints")

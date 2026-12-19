@@ -332,9 +332,10 @@ def test_potion1_score_downed_ally_and_refusals():
     assert u.score_sheets(down, down, "Potion of Healing")["code"] == u.OWNER_DOWN
     assert u.score_sheets(hero(quantity=0), hero(quantity=0), "Potion of Healing")["code"] == u.NONE_LEFT
     assert u.score_sheets(hero(), hero(), "Healing Potion")["code"] == u.NO_ROW
-    odd = hero(equipment=[{"item_name": "Witch-hazel Poultice", "quantity": 1}])
+    odd = hero(equipment=[{"item_name": "Witch-hazel Poultice", "item_type": "consumable", "quantity": 1}])
     refused = u.score_sheets(odd, odd, "Witch-hazel Poultice")
-    assert refused["code"] == u.NO_USE and "Sable has 5 of 20 hit points" in refused["reason"]
+    assert refused["code"] == u.NO_USE and refused["reason"] == ("Witch-hazel Poultice has no heal dice shown and the "
+                                                                 "useItem set none")
 
 
 def test_potion1_apply_use_writes_once_and_replays(tmp_path, monkeypatch):
@@ -394,7 +395,7 @@ def test_potion1_check_scores_once_then_passes(monkeypatch):
 
 def test_potion1_unknown_item_costs_one_draft_at_most(monkeypatch):
     refusal = {"ok": False, "code": "no_use", "reason": "Odd Draught has no healing dice of its own and the "
-               "useItem set none (Sable has 5 of 20 hit points)"}
+               "useItem set none"}
     check, calls = item_check(monkeypatch, [dict(refusal), dict(refusal)])
     scores = {}
     note, _ = check([use("Odd Draught")], scores, False)
@@ -506,9 +507,9 @@ def test_heal_items1_module_item_scores_with_its_authored_dice():
 
 def test_heal_items1_storyteller_dice_roll_spend_and_stay_on_the_item():
     from core.managers import item_use_runtime as u
-    sheet = hero(hp=9, equipment=[{"item_name": "Witch-hazel Poultice", "quantity": 2}])
+    sheet = hero(hp=9, equipment=[{"item_name": "Witch-hazel Poultice", "item_type": "consumable", "quantity": 2}])
     bad = u.score_sheets(sheet, sheet, "Witch-hazel Poultice", (1, 2), heal="12d4")
-    assert bad["code"] == u.NO_USE and "'12d4' are not NdM or NdM+K" in bad["reason"]
+    assert bad["code"] == u.NO_USE and "'12d4' are not NdM or NdM+K" in bad["reason"] and "hit points" not in bad["reason"]
     first = u.score_sheets(sheet, sheet, "Witch-hazel Poultice", (1, 2), heal="1d8+1")
     result = first["result"]
     assert result["dice"] == "1d8+1" and result["diceSource"] == "storyteller" and result["left"] == 1
@@ -516,22 +517,25 @@ def test_heal_items1_storyteller_dice_roll_spend_and_stay_on_the_item():
     assert kept["heal"] == {"count": 1, "sides": 8, "bonus": 1} and first["owner"]["hitPoints"] == 9 + result["rolled"]
     again = u.score_sheets(first["owner"], first["owner"], "Witch-hazel Poultice", (3, 4), heal="10d12+20")
     assert again["result"]["dice"] == "1d8+1" and again["result"]["diceSource"] == "storyteller"
-    full = hero(hp=20, equipment=[{"item_name": "Witch-hazel Poultice", "quantity": 1}])
-    spent = u.score_sheets(full, full, "Witch-hazel Poultice", (1, 2), heal="1d8+1")["result"]
+    full = hero(hp=20, equipment=[{"item_name": "Witch-hazel Poultice", "consumable": True, "quantity": 1}])
+    last = u.score_sheets(full, full, "Witch-hazel Poultice", (1, 2), heal="1d8+1")
+    spent = last["result"]
     assert spent["regained"] == 0 and spent["left"] == 0 and spent["hitPointsAfter"] == 20
+    # heal-items2: the last one spent leaves no set dice; a restock is judged fresh.
+    assert "heal" not in last["owner"]["equipment"][0]
     potion = u.score_sheets(hero(), hero(), "Potion of Healing", (1, 2), heal="10d12+20")["result"]
     assert potion["dice"] == "2d4+2" and potion["diceSource"] == "catalog"
 
 
 def test_heal_items1_check_asks_for_dice_then_scores_them(monkeypatch):
-    refusal = {"ok": False, "code": "no_use", "reason": "Witch-hazel Poultice has no healing dice of its own and "
-               "the useItem set none (Sable has 9 of 20 hit points)"}
+    refusal = {"ok": False, "code": "no_use", "reason": "Witch-hazel Poultice has no heal dice shown and the useItem "
+               "set none"}
     result = {"item": "Witch-hazel Poultice", "regained": 5, "rolled": 5, "dice": "1d8+1", "diceSource": "storyteller",
               "hitPointsBefore": 9, "hitPointsAfter": 14, "maxHitPoints": 20, "left": 1, "seed": [1, 2]}
     check, calls = item_check(monkeypatch, [dict(refusal), {"ok": True, "result": result}])
     scores = {}
     note, _ = check([use("Witch-hazel Poultice")], scores, False)
-    assert "Sable has 9 of 20 hit points" in note and "set heal to the dice" in note
+    assert note.startswith("Witch-hazel Poultice has no heal dice shown") and "set heal to the dice" in note
     redraft = [use("Witch-hazel Poultice")]
     redraft[0]["parameters"]["heal"] = "1d8+1"
     note, changed = check(redraft, scores, False)
@@ -559,12 +563,38 @@ def test_heal_items2_sheet_views_show_typed_heal_dice():
     rows = [{"item_name": "Potion of Greater Healing", "quantity": 2},
             {"item_name": "Antique silver flask", "quantity": 1,
              "catalog_id": "itemdef:module/keep_of_doom/antique_silver_flask"},
-            {"item_name": "Witch-hazel Poultice", "quantity": 1, "heal": {"count": 1, "sides": 8, "bonus": 1}},
+            {"item_name": "Witch-hazel Poultice", "item_type": "consumable", "quantity": 1,
+             "heal": {"count": 1, "sides": 8, "bonus": 1}},
             {"item_name": "Rope, hempen (50 feet)", "quantity": 1},
-            {"item_name": "Odd Draught", "quantity": 1, "heal": {"count": 40, "sides": 8, "bonus": 1}}]
+            {"item_name": "Odd Draught", "item_type": "consumable", "quantity": 1,
+             "heal": {"count": 40, "sides": 8, "bonus": 1}}]
     flat = format_flatlist(hero(equipment=rows))
     equip = next(line for line in flat.splitlines() if line.startswith("EQUIP="))
     assert "Potion of Greater Healing x2 [heal 4d4+4]" in equip and "Antique silver flask [heal 2d4+2]" in equip
     assert "Witch-hazel Poultice [heal 1d8+1]" in equip and equip.count("[heal") == 3
     assert [item_use.heal_text(r) for r in rows] == ["4d4+4", "2d4+2", "1d8+1", None, None]
     assert "heal=2d4+2" in item_line(rows[1]) and "heal=" not in item_line(rows[3])
+
+
+def test_heal_items2_set_dice_need_a_typed_consumable_with_some_left():
+    from core.managers import item_use_runtime as u
+    from core.nql import item_catalog
+    sword = {"item_name": "Greatsword", "item_type": "weapon", "quantity": 1, "equipped": True}
+    sheet = hero(equipment=[sword])
+    refused = u.score_sheets(sheet, sheet, "Greatsword", (1, 2), heal="10d12+20")
+    assert refused["code"] == u.NOT_CONSUMABLE and "item_type weapon" in refused["reason"]
+    assert "hit points" not in refused["reason"].split("restore")[0]
+    # A stored-dice weapon row (from the heal-items1 trial) is not a use and not a bonus action.
+    stored = dict(sword, nql_id="item:sword", heal={"count": 10, "sides": 12, "bonus": 20})
+    assert item_use.use_data(stored) is None and item_use.available(hero(equipment=[stored])) == []
+    assert item_use.heal_text(stored) is None
+    # A spent consumable row with dice left over from an old save is judged fresh.
+    spent = {"item_name": "Witch-hazel Poultice", "item_type": "consumable", "quantity": 0,
+             "heal": {"count": 1, "sides": 8, "bonus": 1}}
+    assert item_use.use_data(spent) is None
+    # A stored-dice consumable with an nql_id is a combat bonus action (intended: the same item, same dice).
+    tonic = dict(spent, quantity=1, nql_id="item:tonic")
+    assert item_use.available(hero(equipment=[tonic]))[0]["use"]["source"] == "storyteller"
+    for catalog_id in TIERS:
+        assert "p.236" in item_catalog.entry(catalog_id)["use"]["source"]
+        assert item_catalog.entry(catalog_id)["source"]["page"] == 236

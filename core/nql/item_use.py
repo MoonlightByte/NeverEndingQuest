@@ -73,14 +73,23 @@ def authored_use(row):
     return use if isinstance(use, dict) and use.get("activation") == "bonus_action" else None
 
 
+def typed_consumable(row):
+    """heal-items2: the sheet row is typed as a consumable (item_type
+    "consumable" or consumable true, char_schema's own typed fields)."""
+    return isinstance(row, dict) and (row.get("item_type") == "consumable" or row.get("consumable") is True)
+
+
 def use_data(row):
     """The row's typed use: its catalog entry's first; else the dice a
     storyteller set on this row (heal-items1 trial, row "heal", bounded by
-    item_catalog.heal_dice). Set dice never override authored ones."""
+    item_catalog.heal_dice). Set dice never override authored ones, and are
+    read only on a typed consumable with some left (heal-items2)."""
     use = authored_use(row)
     if use is not None:
         return use
-    dice = item_catalog.heal_dice(row.get("heal")) if isinstance(row, dict) else None
+    if not typed_consumable(row) or type(row.get("quantity")) is not int or row["quantity"] <= 0:
+        return None
+    dice = item_catalog.heal_dice(row.get("heal"))
     return item_catalog.heal_use(dice, "storyteller") if dice else None
 
 

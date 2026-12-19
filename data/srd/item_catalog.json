@@ -4177,11 +4177,12 @@
    "category": "Potion, Uncommon",
    "weight_lb": 0.5,
    "source": {
-    "section": "Magic Items > Magic Items A-Z > Potion of Healing (Potions of Healing table)"
+    "section": "Magic Items > Magic Items A-Z > Potion of Healing (Potions of Healing table)",
+    "page": 236
    },
    "equipment": "gear:worn",
    "use": {"activation": "bonus_action", "heal": {"count": 4, "sides": 4, "bonus": 4},
-    "source": "SRD 5.2.1 Magic Items, Potion of Healing (Greater)", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
+    "source": "SRD 5.2.1 p.236, Potion of Healing (greater)", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
   },
   {
    "id": "itemdef:srd/potion-of-superior-healing",
@@ -4195,11 +4196,12 @@
    "category": "Potion, Rare",
    "weight_lb": 0.5,
    "source": {
-    "section": "Magic Items > Magic Items A-Z > Potion of Healing (Potions of Healing table)"
+    "section": "Magic Items > Magic Items A-Z > Potion of Healing (Potions of Healing table)",
+    "page": 236
    },
    "equipment": "gear:worn",
    "use": {"activation": "bonus_action", "heal": {"count": 8, "sides": 4, "bonus": 8},
-    "source": "SRD 5.2.1 Magic Items, Potion of Healing (Superior)", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
+    "source": "SRD 5.2.1 p.236, Potion of Healing (superior)", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
   },
   {
    "id": "itemdef:srd/potion-of-supreme-healing",
@@ -4213,11 +4215,12 @@
    "category": "Potion, Very Rare",
    "weight_lb": 0.5,
    "source": {
-    "section": "Magic Items > Magic Items A-Z > Potion of Healing (Potions of Healing table)"
+    "section": "Magic Items > Magic Items A-Z > Potion of Healing (Potions of Healing table)",
+    "page": 236
    },
    "equipment": "gear:worn",
    "use": {"activation": "bonus_action", "heal": {"count": 10, "sides": 4, "bonus": 20},
-    "source": "SRD 5.2.1 Magic Items, Potion of Healing (Supreme)", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
+    "source": "SRD 5.2.1 p.236, Potion of Healing (supreme)", "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"}
   },
   {
    "id": "itemdef:srd/pouch",
