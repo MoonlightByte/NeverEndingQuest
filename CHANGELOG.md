@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.33] - 2026-12-18
+
+### Fixed
+- A healing potion now works outside a fight: the game rolls it, applies the healing and removes the potion, and the Dungeon Master tells you the amount (#2542, #2543).
+- Healing potions from a starting kit or an older save now work in a fight too (#2542).
+
 ## [1.2.32] - 2026-12-18
 
 - A move takes its own turn. The Dungeon Master narrates the arrival and leaves further actions for your next decision.
