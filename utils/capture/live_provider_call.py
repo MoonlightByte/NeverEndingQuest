@@ -380,11 +380,14 @@ _LEVEL_UP_BACKSTOP_SECONDS = 120.0
 # combat orchestrator today).
 _COMBAT_TASK_IDS = frozenset({"T040", "T041", "T042", "T043", "T044", "T096", "T097", "T126"})
 # The turn's finishing work that can run after its reply is on screen and
-# shows the player no narration: T016/T015 departure summary (#1633), T085
-# location compression (save_conversation_history), T049 storage operation.
+# shows the player no narration: T016/T015 departure summary (#1633), T020
+# rolling location summary (save_conversation_history's compressor), T085
+# location compression, T049 storage operation, T079 character update, T078
+# effects and T107 party NPC profile seed (actions applied after the narration
+# is shown).
 # Only these read "Finishing your turn"; any other or unknown task (a follow-up
 # reply, the post-combat wrap-up, combat narration) keeps the answering line.
-_FINISHING_TASK_IDS = frozenset({"T016", "T015", "T085", "T049"})
+_FINISHING_TASK_IDS = frozenset({"T016", "T015", "T020", "T085", "T049", "T079", "T078", "T107"})
 
 
 def _after_reply_wait(task_id, purpose, scope):
