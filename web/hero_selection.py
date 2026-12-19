@@ -184,6 +184,18 @@ class Gate:
         except (OSError, ValueError, TypeError, RecursionError, SlotConflict):
             return False
 
+    def creation_in_progress(self):
+        # Use the wizard's checkpoint without importing or initializing the wizard.
+        from utils.startup_contract import parse_startup_checkpoint
+
+        try:
+            with open("modules/conversation_history/startup_conversation.json", encoding="utf-8") as src:
+                progress = parse_startup_checkpoint(json.load(src))
+            return bool(progress and progress["module"] and
+                        progress["phase"] in ("interview", "approved", "character_saved"))
+        except (OSError, ValueError, RecursionError):
+            return False
+
     def games(self):
         if not local_selection_allowed() or not self.slots:
             return {'status': 'unavailable'}

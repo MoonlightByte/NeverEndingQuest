@@ -340,3 +340,43 @@ def test_turn_narration_marks_the_turn_reply_shown(game, monkeypatch):
     assert scope.reply_shown is False  # no text, nothing shown
     web.dm_main.display_dm_narration("The road bends north.")
     assert scope.reply_shown is True
+
+
+def test_idle_snapshot_offers_continue_for_saved_creation(game, tmp_path, monkeypatch):
+    import json
+    web, _ = game
+    monkeypatch.setattr(web, "game_thread", None)
+    monkeypatch.setattr(web, "message_cache", [])
+    monkeypatch.setenv("VITE_EDITION", "local")
+    path = tmp_path / "modules/conversation_history/startup_conversation.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    client = web.socketio.test_client(web.app)
+
+    def snapshot(expected):
+        client.emit("request_ui_snapshot", {})
+        state = received(client, "ui_state_snapshot")
+        assert state["resume_game"] is expected
+        assert not state["missing_transcript"]
+
+    try:
+        snapshot(False)
+        path.write_text("{")
+        snapshot(False)
+        for phase in ("module_selection", "interview", "approved", "character_saved", "ready"):
+            record = dict(startup_checkpoint_version=1, startup_id="test", phase=phase,
+                          module="Demo", latest_user_index=None, candidate=None,
+                          location=None, character_path=None)
+            row = dict(role="system", content=json.dumps(record))
+            path.write_text(json.dumps([row]))
+            snapshot(phase in ("interview", "approved", "character_saved"))
+            if phase == "interview":
+                with monkeypatch.context() as m:
+                    m.setenv("VITE_EDITION", "hosted")
+                    snapshot(False)
+                with monkeypatch.context() as m:
+                    m.setattr(web, "game_thread", Mock(is_alive=lambda: True))
+                    snapshot(False)
+            path.write_text(json.dumps([dict(row, role="assistant")]))
+            snapshot(False)
+    finally:
+        client.disconnect()
