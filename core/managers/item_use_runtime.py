@@ -89,12 +89,14 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
         return _refuse(OWNER_DOWN, "%s is at 0 hit points, unconscious, and cannot use an item; an ally can "
                        "give it to them" % owner.get("name"))
     wanted = _norm(item_name)
-    rows = [i for i, r in enumerate(owner.get("equipment") or [])
+    rows = [(i, r) for i, r in enumerate(owner.get("equipment") or [])
             if isinstance(r, dict) and wanted and _norm(r.get("item_name")) == wanted]
-    if len(rows) != 1:
+    # spent-item2: a spent row of the same name (hidden from the views) does not count.
+    found = item_use.only_held(rows)
+    if found is None:
         return _refuse(NO_ROW, "%s has %s item named %r" % (
             owner.get("name"), "no" if not rows else "more than one", item_name))
-    index = rows[0]
+    index = found[0]
     row = owner["equipment"][index]
     if type(row.get("quantity")) is not int or row["quantity"] <= 0:
         return _refuse(NONE_LEFT, "%s has no %s left" % (owner.get("name"), row.get("item_name")))

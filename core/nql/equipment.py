@@ -132,8 +132,12 @@ def reconcile(before: Dict[str, Any], after: Dict[str, Any], *, location: str = 
     genesis.assign_ids(after, reserved=reserved)
 
     cid = genesis.character_id(before)
-    old = _index_by_id(before)
     new = _index_by_id(after)
+    # spent-item2: a malformed row below 0 is outside the world (#1490); when it
+    # holds stock again under its id it is created, not added to. A row that
+    # stays below 0 is left as before.
+    old = {iid: e for iid, e in _index_by_id(before).items()
+           if not (_stock(e) < 0 and iid in new and _stock(new[iid]) > 0)}
     created = [(iid, e) for iid, e in new.items() if iid not in old]
     world = genesis.build_world([before], location, definition_entries=created)
     ops: List[str] = []

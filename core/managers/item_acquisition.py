@@ -285,8 +285,11 @@ def _stack_row(sheet: Dict[str, Any], entry: Dict[str, Any], rule: Any) -> Optio
             if isinstance(r, dict) and r.get("catalog_id") == entry["id"]
             and isinstance(r.get("nql_id"), str) and not r.get("equipped") and "charges" not in r]
     if entry.get("magical"):
+        # spent-item2: exactly 0, the engine's spent row; a malformed negative row is
+        # outside the engine world (#1490), so the purchase takes a new row and
+        # item_use.only_held resolves the name to it.
         spent = entry.get("kind") == "consumable" and len(rows) == 1 and type(rows[0].get("quantity")) is int \
-            and rows[0]["quantity"] <= 0
+            and rows[0]["quantity"] == 0
         return rows[0] if spent else None
     return rows[0] if len(rows) == 1 else None
 

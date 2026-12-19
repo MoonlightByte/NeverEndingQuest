@@ -62,6 +62,16 @@ def resolve_row(sheet, reference):
     if not rows and field == "catalog_id":
         rows = [(i, r) for i, r in enumerate((sheet or {}).get("equipment") or [])
                 if isinstance(r, dict) and catalog_link(r) == value]
+    return only_held(rows)
+
+
+def only_held(rows):
+    """spent-item2: the one (index, row) of ``rows``, or None. Several rows
+    resolve to the one held row when every other is spent (held(), the same
+    typed rule the views use): an old save can hold a spent row beside a
+    bought one of the same item."""
+    if len(rows) > 1:
+        rows = [(i, r) for i, r in rows if held(r)]
     return rows[0] if len(rows) == 1 else None
 
 
