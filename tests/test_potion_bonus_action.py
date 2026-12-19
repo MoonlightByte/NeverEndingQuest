@@ -383,7 +383,8 @@ def test_potion1_check_scores_once_then_passes(monkeypatch):
     scores = {}
     draft = [use(), {"action": "updateTime", "parameters": {"timeEstimate": 1}}]
     note, changed = check(draft, scores, False)
-    assert changed and "regained 6 hit points (now 11 of 20)" in note and "narrate this amount" in note
+    assert changed and "regained 6 hit points (now 11 of 20)" in note
+    assert note.endswith("Keep that useItem action and say in the narration that Sable regains 6 hit points.")
     redraft = [use()]
     redraft[0]["parameters"]["engineResult"] = {"regained": 99}
     note, changed = check(redraft, scores, False)
@@ -550,3 +551,20 @@ def test_heal_items1_authored_dice_drop_a_storyteller_heal(monkeypatch):
     draft[0]["parameters"]["heal"] = "10d12+20"
     check(draft, {}, False)
     assert "heal" not in draft[0]["parameters"]
+
+
+def test_heal_items2_sheet_views_show_typed_heal_dice():
+    from core.ai.character_sheet_compressor import format_flatlist
+    from core.validation.compact_evidence import item_line
+    rows = [{"item_name": "Potion of Greater Healing", "quantity": 2},
+            {"item_name": "Antique silver flask", "quantity": 1,
+             "catalog_id": "itemdef:module/keep_of_doom/antique_silver_flask"},
+            {"item_name": "Witch-hazel Poultice", "quantity": 1, "heal": {"count": 1, "sides": 8, "bonus": 1}},
+            {"item_name": "Rope, hempen (50 feet)", "quantity": 1},
+            {"item_name": "Odd Draught", "quantity": 1, "heal": {"count": 40, "sides": 8, "bonus": 1}}]
+    flat = format_flatlist(hero(equipment=rows))
+    equip = next(line for line in flat.splitlines() if line.startswith("EQUIP="))
+    assert "Potion of Greater Healing x2 [heal 4d4+4]" in equip and "Antique silver flask [heal 2d4+2]" in equip
+    assert "Witch-hazel Poultice [heal 1d8+1]" in equip and equip.count("[heal") == 3
+    assert [item_use.heal_text(r) for r in rows] == ["4d4+4", "2d4+2", "1d8+1", None, None]
+    assert "heal=2d4+2" in item_line(rows[1]) and "heal=" not in item_line(rows[3])

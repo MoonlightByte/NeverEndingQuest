@@ -112,6 +112,11 @@ def item_line(row):
     for key, label in (("catalog_id", "catalog"), ("value", "value"), ("charges", "charges")):
         if key in row:
             parts.append("%s=%s" % (label, val(row[key])))
+    # heal-items2: the item's typed healing dice (catalog, module or set before).
+    from core.nql.item_use import heal_text
+    dice = heal_text(row)
+    if dice:
+        parts.append("heal=%s" % dice)
     if row.get("armor_category") is not None or row.get("ac_base") is not None:
         armor = "armor=%s base %s bonus %s" % (val(row.get("armor_category")), val(row.get("ac_base")),
                                                signed(row.get("ac_bonus", 0)))

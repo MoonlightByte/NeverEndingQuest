@@ -84,6 +84,16 @@ def use_data(row):
     return item_catalog.heal_use(dice, "storyteller") if dice else None
 
 
+def heal_text(row):
+    """heal-items2: the row's typed healing dice as "NdM+K" (catalog, module or
+    storyteller-set), for the sheet views the storyteller and reviewer read; or None."""
+    use = use_data(row) if isinstance(row, dict) else None
+    if use is None:
+        return None
+    heal = use["heal"]
+    return "%dd%d+%d" % (heal["count"], heal["sides"], heal["bonus"])
+
+
 def dice_source(row):
     """"catalog", "module" or "storyteller": where the row's dice come from, or None."""
     use = use_data(row)

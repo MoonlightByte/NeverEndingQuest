@@ -14562,8 +14562,10 @@ def _item_use_check(actions, scores, last_attempt):
             changed = True
             kept.append(action)
             if fresh and not last_attempt:
-                notes.append("The game used the item: %s Keep that useItem action and narrate this amount."
-                             % message(owner, target, known["result"]["item"], known["result"]))
+                notes.append("The game used the item: %s Keep that useItem action and say in the narration that "
+                             "%s regains %d hit points."
+                             % (message(owner, target, known["result"]["item"], known["result"]), target,
+                                known["result"]["regained"]))
             continue
         if fresh and not last_attempt:
             kept.append(action)
