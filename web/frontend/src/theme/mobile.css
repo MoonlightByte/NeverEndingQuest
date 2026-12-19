@@ -876,6 +876,8 @@ body[data-phone] .neq-input-container .neq-send-button {
   color: var(--metal);
 }
 body[data-phone] .mq-log-host {
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 body[data-phone] .neq-send-button svg {
@@ -2680,11 +2682,17 @@ body[data-phone] .mq-vitals strong {
   margin-right: 4px;
   font-variant-numeric: tabular-nums;
 }
-body[data-phone] .neq-game-log button.sticky {
-  border: 1px solid var(--rim);
-  background: #13232a;
-  color: var(--paper);
-  min-height: 40px;
+body[data-phone] .mq-log-host > .mq-unread {
+  flex: none;
+  min-height: 44px;
+  margin: 0 12px;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--rim);
+  border-radius: 0;
+  background: transparent;
+  color: var(--metal);
+  font: 600 14px var(--sans);
 }
 
 body[data-phone] .neq-debug-tab h3,

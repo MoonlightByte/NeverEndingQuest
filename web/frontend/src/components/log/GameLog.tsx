@@ -107,7 +107,17 @@ export function GameLog() {
     }
   }, [messages, images, previousSessionCount, showDivider, combatRollId])
 
-  return (
+  const jump = hasNew && (
+    <button type="button"
+      className={mobile ? 'mq-unread' : 'sticky bottom-2 mx-auto block rounded-full border border-card bg-panel px-4 py-2 text-sm text-primary'}
+      onClick={() => {
+        const el = containerRef.current
+        if (el && unreadRef.current && el.contains(unreadRef.current)) readFromStart(unreadRef.current)
+      }}
+    >New from the DM ↓</button>
+  )
+
+  const log = (
     <div
       ref={containerRef}
       onScroll={handleScroll}
@@ -132,13 +142,11 @@ export function GameLog() {
               />
             </div>
           ))}
-          {hasNew && <button type="button" className="sticky bottom-2 mx-auto block rounded-full border border-card bg-panel px-4 py-2 text-sm text-primary"
-            onClick={() => {
-              const el = containerRef.current
-              if (el && unreadRef.current && el.contains(unreadRef.current)) readFromStart(unreadRef.current)
-            }}>New from the DM ↓</button>}
+          {!mobile && jump}
         </>
       ) : null}
     </div>
   )
+  // On phones the unread action gets its own row outside the scrolling text.
+  return mobile ? <>{log}{jump}</> : log
 }
