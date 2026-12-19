@@ -1354,7 +1354,7 @@ def _stored_item_name(character_data, name):
     if name in names:
         return name, None
     folded = [n for n in names if str(n).strip().lower() == str(name).strip().lower()]
-    if len(folded) == 1:
+    if folded and all(n == folded[0] for n in folded):
         return folded[0], None
     if folded:
         return None, f"{name!r} matches several equipment entries; name it exactly as on the sheet"
@@ -1379,7 +1379,7 @@ def _bind_equipment_rows(character_data, updates):
     with an ``nql_id`` binds to the row holding that id under its name, and
     only that row; an id the sheet does not hold there is refused, never
     minted. An entry without one whose ``item_name`` several rows share binds
-    by ``equipped``: a flag change to a row whose flag differs (the largest
+    to the sole held row first, else by ``equipped``: a flag change to a row whose flag differs (the largest
     stack first), a ``quantityDelta`` to a row with that flag. On a shared
     name ``equipped`` beside ``quantityDelta`` only selects the row. A
     shared-name entry nothing selects is refused so the next attempt names
@@ -1389,6 +1389,8 @@ def _bind_equipment_rows(character_data, updates):
     entries = updates.get('equipment')
     if not isinstance(entries, list):
         return bound, None
+    from core.nql.item_use import held
+
     stored = [e if isinstance(e, dict) else {} for e in character_data.get('equipment') or []]
     by_id = _rows_by_nql_id(character_data)
     removals = []
@@ -1408,6 +1410,13 @@ def _bind_equipment_rows(character_data, updates):
             continue
         if len(rows) < 2:
             continue
+        available = [i for i in rows if held(stored[i])]
+        if len(available) == 1:
+            bound[position] = available[0]
+            if 'quantityDelta' in entry:
+                entry.pop('equipped', None)
+            continue
+        rows = available or rows
         if entry.get('quantity') == 0 and type(entry.get('quantity')) is int:
             bound[position] = rows[0]
             removals.extend((name, index) for index in rows[1:])

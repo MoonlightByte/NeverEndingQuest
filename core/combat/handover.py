@@ -68,7 +68,8 @@ def stage_hand_over(encounter, characters, actor, hand_over, event_id, durable_o
     name = row.get("item_name")
     same_name = [r for r in giver.get("equipment") or []
                  if isinstance(r, dict) and str(r.get("item_name", "")).strip().lower() == str(name).strip().lower()]
-    if len(same_name) != 1:
+    held = [r for r in same_name if item_use.held(r)]
+    if len(same_name) > 1 and (len(held) != 1 or held[0] is not row):
         # The engine moves the giver's row by name (core/nql/transfer.py).
         raise HandOverRefused("%s's sheet lists more than one %r row; the hand-over cannot tell which one moves"
                               % (giver_name, name))

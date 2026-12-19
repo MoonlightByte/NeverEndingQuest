@@ -53,14 +53,20 @@ def _find_entry(entries: List[Dict[str, Any]], ids: Dict[int, str], name: str) -
     Exact ``item_name`` first; otherwise a unique case-insensitive match on the
     same typed field. No other text is inspected.
     """
+    from core.nql.item_use import held
+
     wanted = str(name).strip()
-    for index, entry in enumerate(entries):
-        if isinstance(entry, dict) and entry.get("item_name") == wanted and index in ids:
+    # The hand-over already selected the held row. Do not let an
+    # earlier empty row shadow it in this second lookup by name.
+    matches = [(i, r) for i, r in enumerate(entries)
+               if i in ids and isinstance(r, dict) and str(r.get("item_name", "")).strip().lower() == wanted.lower()]
+    matches = [(i, r) for i, r in matches if held(r)] or matches
+    for index, entry in matches:
+        if entry.get("item_name") == wanted:
             return index, ids[index]
-    loose = [(i, ids[i]) for i, e in enumerate(entries)
-             if isinstance(e, dict) and i in ids and str(e.get("item_name", "")).strip().lower() == wanted.lower()]
-    if len(loose) == 1:
-        return loose[0]
+    if len(matches) == 1:
+        index = matches[0][0]
+        return index, ids[index]
     return None, None
 
 
