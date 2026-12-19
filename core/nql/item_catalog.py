@@ -133,6 +133,40 @@ _MODULES_DIR = "modules"
 _MODULE_ITEMS_FILE = "module_items.json"
 _KEY = re.compile(r"^[a-z0-9_]+$")
 _MODULE_KINDS = ("equipment", "consumable", "miscellaneous", "weapon")
+# heal-items1: the bounds of every healing dice the host accepts outside the
+# shipped SRD pack (a module item's authored heal, a storyteller's useItem heal):
+# count 1 to 10 dice, of 4, 6, 8, 10 or 12 sides, plus 0 to 20.
+HEAL_COUNT = (1, 10)
+HEAL_SIDES = (4, 6, 8, 10, 12)
+HEAL_BONUS = (0, 20)
+_DICE = re.compile(r"([0-9]{1,2})d([0-9]{1,2})(?:\+([0-9]{1,2}))?")
+
+
+def heal_dice(value: Any) -> Optional[Dict[str, int]]:
+    """A typed heal {count, sides, bonus} within the bounds above, or None."""
+    if not isinstance(value, dict) or set(value) != {"count", "sides", "bonus"}:
+        return None
+    if any(type(value[k]) is not int for k in value):
+        return None
+    if not (HEAL_COUNT[0] <= value["count"] <= HEAL_COUNT[1] and value["sides"] in HEAL_SIDES
+            and HEAL_BONUS[0] <= value["bonus"] <= HEAL_BONUS[1]):
+        return None
+    return {"count": value["count"], "sides": value["sides"], "bonus": value["bonus"]}
+
+
+def parse_dice(text: Any) -> Optional[Dict[str, int]]:
+    """A typed dice parameter "NdM" or "NdM+K" (a whole-string match of the
+    action's own field, never prose) as a bounded heal, or None."""
+    found = _DICE.fullmatch(text) if isinstance(text, str) else None
+    if found is None:
+        return None
+    return heal_dice({"count": int(found.group(1)), "sides": int(found.group(2)),
+                      "bonus": int(found.group(3) or 0)})
+
+
+def heal_use(heal: Dict[str, int], source: str) -> Dict[str, Any]:
+    """The typed use a heal gives, in the SRD pack's own use shape."""
+    return {"activation": "bonus_action", "heal": dict(heal), "source": source}
 _RESERVED_NAMESPACES = ("srd", "row")
 # Per module folder: (stamp, result) from the last read of its module_items.json;
 # result is ("ok", namespace, entries) or ("refused", reason).
@@ -217,6 +251,9 @@ def _module_entries(doc: Any, path: str, stamp: Any) -> Tuple:
             why = "a weapon names its weaponBase"
         elif item["kind"] == "weapon" and _weapon_bonus(item.get("magicBonus")) is None:
             why = "a weapon's magicBonus is {attack, damage}, each 0 to 3 and not both 0"
+        elif item.get("heal") is not None and (item["kind"] != "consumable" or item["consumable"] is not True
+                                               or heal_dice(item["heal"]) is None):
+            why = ("heal is {count 1-10, sides 4/6/8/10/12, bonus 0-20} on a consumable item only")
         cid = f"{MODULE_ID_PREFIX}{namespace}/{key}"
         if why is None:
             minted = next_item_id({}, {"id": cid})
@@ -234,6 +271,9 @@ def _module_entries(doc: Any, path: str, stamp: Any) -> Tuple:
                       "equipment": item.get("equipment")})
         if item["kind"] == "weapon":
             found[-1].update(weaponBase=item["weaponBase"], magicBonus=_weapon_bonus(item["magicBonus"]))
+        if item.get("heal") is not None:
+            # heal-items1: the authored dice, read as typed data (never from the description).
+            found[-1]["use"] = heal_use(heal_dice(item["heal"]), "module")
     return ("ok", namespace, found)
 
 
@@ -380,7 +420,42 @@ def _module_pack(wait=None) -> Dict[str, Any]:
             pack["entries"][item["id"]] = _module_item(item)
             keys[item["itemKey"]] = item["id"]
     _bridge_definitions(pack, claims, wait)
+    _install_heal(pack, claims, wait)
     return pack
+
+
+def _install_heal(pack: Dict[str, Any], claims: Dict[str, List[str]], wait) -> None:
+    """heal-items1: an older world keeps its own copy of module_items.json, made
+    before items carried heal. An entry of that copy with no use takes the
+    authored heal of the install's entry with the same typed id (namespace and
+    itemKey). Only a heal is added; nothing else of the world's entry changes,
+    and nothing is written to the world."""
+    for folder, held in list(_MODULE_FILES.items()):
+        result = held[1]
+        if result[0] != "ok" or len(claims.get(result[1], [])) > 1:
+            continue
+        path = os.path.join(_INSTALL_ROOT, _MODULES_DIR, folder, _MODULE_ITEMS_FILE)
+        if os.path.realpath(path) == os.path.realpath(os.path.join(_MODULES_DIR, folder, _MODULE_ITEMS_FILE)):
+            continue  # the world is the install
+        try:
+            st = os.stat(path)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+        cached = _BRIDGE_FILES.get(folder)
+        if cached is not None and cached[0] == stamp:
+            shipped = cached[1]
+        else:
+            shipped = _read_module_file(path, stamp, wait)
+            if shipped is None:
+                continue
+            _BRIDGE_FILES[folder] = (stamp, shipped)
+        if shipped[0] != "ok" or shipped[1] != result[1]:
+            continue
+        for item in shipped[2]:
+            held_entry = pack["entries"].get(item["id"])
+            if item.get("use") and held_entry is not None and not held_entry.get("use"):
+                pack["entries"][item["id"]] = dict(held_entry, use=copy.deepcopy(item["use"]))
 
 
 def _bridge_doc() -> Dict[str, Any]:

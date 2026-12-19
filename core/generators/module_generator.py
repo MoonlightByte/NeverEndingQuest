@@ -705,6 +705,11 @@ def location_loot_schema():
     definitions["items"].pop("allOf", None)
     properties["name"].pop("minLength", None)
     properties["equipment"]["type"] = ["string", "null"]
+    # heal-items1: typed healing dice, or null; the catalog loader enforces the bounds.
+    properties["heal"].pop("description", None)
+    for key in ("count", "bonus"):
+        properties["heal"]["properties"][key].pop("maximum", None)
+    properties["heal"]["properties"]["sides"] = {"type": "integer", "minimum": 4}
     definitions["items"]["required"] = sorted(properties)
     placements = {
         "type": "array",
@@ -1310,6 +1315,7 @@ def _retain_committed_puzzle_item_links(path, module, declaration, requests):
 def _stage_typed_loot(path, module, sidecar, normalization, declaration, requests, pack_path):
     from hashlib import sha256
 
+    from core.nql import item_catalog
     from core.validation.module_hazards import DECLARATION
     from core.validation.module_items import accepted_items, item_keys, pack_namespaces
 
@@ -1338,6 +1344,14 @@ def _stage_typed_loot(path, module, sidecar, normalization, declaration, request
             if final_area not in masters:
                 raise ValueError("unknown_final_location", final_area)
             definitions = batch["definitions"]
+            for row in definitions:
+                # heal-items1: dice out of bounds, or on an item that is not a
+                # consumable, are left out (the item stays, without healing).
+                if row.get("heal") is not None and (
+                        row.get("consumable") is not True or row.get("kind") != "consumable"
+                        or item_catalog.heal_dice(row["heal"]) is None):
+                    _loot_advisory(area_id, "invalid_heal", row.get("itemKey"))
+                    row["heal"] = None
             _, issues = accepted_items(dict(pack, items=definitions), pack_path)
             if issues:
                 raise ValueError(*issues[0])

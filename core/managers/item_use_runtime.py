@@ -18,13 +18,19 @@ Identity is typed: the owner and drinker are exact sheet names (checked
 before review), the item is the owner's row whose item_name equals itemName
 (the expendCharges and transferItem convention), and the row's use comes from
 its catalog id or its D1 catalog link (item_use.catalog_link).
+
+heal-items1: the dice come from the SRD catalog, from a module's authored
+``heal`` (both typed data), or, for an item with neither, from the dice the
+storyteller sets on the action (``heal``, "NdM" or "NdM+K" within
+item_catalog's HEAL_* bounds). Set dice are written onto the row and are the
+item's dice from then on; they never override authored dice.
 """
 import copy
 import os
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
-from core.nql import checks, item_use
+from core.nql import checks, item_catalog, item_use
 from utils.encoding_utils import safe_json_load
 from utils.enhanced_logger import info, warning
 
@@ -56,8 +62,22 @@ def valid_seed(seed: Any) -> Optional[Tuple[int, int]]:
     return None
 
 
+def dice_bounds() -> str:
+    """The storyteller dice bounds, as the refusal states them."""
+    return "NdM or NdM+K, N %d to %d, M one of %s, K %d to %d" % (
+        item_catalog.HEAL_COUNT[0], item_catalog.HEAL_COUNT[1],
+        ", ".join(str(m) for m in item_catalog.HEAL_SIDES), item_catalog.HEAL_BONUS[0], item_catalog.HEAL_BONUS[1])
+
+
+def _hp_facts(sheet: Dict[str, Any]) -> str:
+    from core.effects.effective import effective_sheet
+    top = effective_sheet(sheet).get("maxHitPoints")
+    top = top if type(top) is int else sheet.get("maxHitPoints")
+    return "%s has %s of %s hit points" % (sheet.get("name"), sheet.get("hitPoints"), top)
+
+
 def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
-                 seed: Optional[Tuple[int, int]] = None) -> Dict[str, Any]:
+                 seed: Optional[Tuple[int, int]] = None, heal: Any = None) -> Dict[str, Any]:
     """Roll and apply on copies. {"ok": True, "result", "owner", "target"} or a refusal.
 
     ``result`` is the engineResult the action carries; ``owner`` and
@@ -85,15 +105,28 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
     if type(row.get("quantity")) is not int or row["quantity"] <= 0:
         return _refuse(NONE_LEFT, "%s has no %s left" % (owner.get("name"), row.get("item_name")))
     use = item_use.use_data(row)
+    set_dice = None
     if use is None:
-        return _refuse(NO_USE, "the game has no rolled use for %s" % row.get("item_name"))
+        # heal-items1 (trial): no authored dice and none set before; the
+        # storyteller's typed dice parameter, bounded, or a refusal.
+        set_dice = item_catalog.parse_dice(heal)
+        if set_dice is None:
+            facts = _hp_facts(owner if same else target)
+            if heal is None:
+                return _refuse(NO_USE, "%s has no healing dice of its own and the useItem set none (%s)"
+                               % (row.get("item_name"), facts))
+            return _refuse(NO_USE, "the heal dice %r are not %s (%s)" % (heal, dice_bounds(), facts))
+        use = item_catalog.heal_use(set_dice, "storyteller")
     ref = item_use.reference(row)
-    found = item_use.resolve_row(owner, ref)
-    if found is None or found[0] != index:
-        return _refuse(NO_ROW, "%s's %s cannot be told apart from another row" % (owner.get("name"),
-                                                                                    row.get("item_name")))
+    if ref != {"catalog_id": None}:
+        found = item_use.resolve_row(owner, ref)
+        if found is None or found[0] != index:
+            return _refuse(NO_ROW, "%s's %s cannot be told apart from another row" % (owner.get("name"),
+                                                                                        row.get("item_name")))
     seed = seed or checks.fresh_seed()
     roll_owner = copy.deepcopy(owner)
+    if set_dice is not None:
+        roll_owner["equipment"][index]["heal"] = dict(set_dice)
     roll_target = roll_owner if same else copy.deepcopy(target)
     if type(roll_target.get("hitPoints")) is not int or roll_target["hitPoints"] <= 0:
         # The roll world cannot declare a character at 0 (E_BATTLE creation
@@ -101,13 +134,16 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
         # hit points are applied below by the engine pool path from the real
         # sheet, which wakes a character at 0.
         roll_target["hitPoints"] = 1
-    rolled = item_use.heal(roll_owner, roll_target, ref, seed=seed)
+    rolled = item_use.heal_row(roll_owner, roll_target, index, seed=seed)
     total = sum(int(r.get("requested")) for r in rolled["rolls"] if type(r.get("requested")) is int)
     if total <= 0:
         return _refuse(NO_USE, "the engine returned no healing roll for %s" % row.get("item_name"))
 
     new_owner = copy.deepcopy(owner)
     item_use.write_link(new_owner["equipment"][index])
+    if set_dice is not None:
+        # The item's dice from now on (the same item heals the same way).
+        new_owner["equipment"][index]["heal"] = dict(set_dice)
     new_owner["equipment"][index]["quantity"] = rolled["quantity"]
     base = new_owner if same else copy.deepcopy(target)
     effective_max = effective_sheet(base).get("maxHitPoints")
@@ -123,6 +159,7 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
         "regained": base["hitPoints"] - before,
         "rolled": total,
         "dice": "%dd%d+%d" % (use["heal"]["count"], use["heal"]["sides"], use["heal"]["bonus"]),
+        "diceSource": item_use.dice_source(roll_owner["equipment"][index]),
         "hitPointsBefore": before,
         "hitPointsAfter": base["hitPoints"],
         "maxHitPoints": effective_max if type(effective_max) is int else base.get("maxHitPoints"),
@@ -133,7 +170,7 @@ def score_sheets(owner: Dict[str, Any], target: Dict[str, Any], item_name: Any,
 
 
 def score(owner_name: Any, target_name: Any, item_name: Any,
-          seed: Optional[Tuple[int, int]] = None) -> Dict[str, Any]:
+          seed: Optional[Tuple[int, int]] = None, heal: Any = None) -> Dict[str, Any]:
     """``score_sheets`` on the stored sheets; nothing is written."""
     owner_path, target_path = _resolve(owner_name), _resolve(target_name)
     if owner_path is None or target_path is None:
@@ -142,13 +179,13 @@ def score(owner_name: Any, target_name: Any, item_name: Any,
     target = owner if owner_path == target_path else safe_json_load(target_path)
     if not isinstance(owner, dict) or not isinstance(target, dict):
         return _refuse(NO_SHEET, "the character sheet could not be read")
-    return score_sheets(owner, target, item_name, seed)
+    return score_sheets(owner, target, item_name, seed, heal)
 
 
 def message(owner: Any, target: Any, item: Any, result: Dict[str, Any]) -> str:
     """The engine's account of one use, for the storyteller's note."""
     who = target if _norm(owner) == _norm(target) else "%s, given it by %s," % (target, owner)
-    return ("%s drank one %s: rolled %s = %d, regained %d hit points (now %d of %d); %s has %d left."
+    return ("%s used one %s: rolled %s = %d, regained %d hit points (now %d of %d); %s has %d left."
             % (who, item, result["dice"], result["rolled"], result["regained"], result["hitPointsAfter"],
                result["maxHitPoints"], owner, result["left"]))
 
@@ -159,7 +196,7 @@ def _write(path: str, sheet: Dict[str, Any]) -> Optional[str]:
 
 
 def apply_use(owner_name: Any, target_name: Any, item_name: Any, engine_result: Any = None,
-              request_id: Optional[str] = None) -> Dict[str, Any]:
+              request_id: Optional[str] = None, heal: Any = None) -> Dict[str, Any]:
     """Commit one use: the scored seed again on the stored sheets, then the
     writes. {"success": True, "message", "result"} or {"success": False, "error"}."""
     from updates.update_character_info import (
@@ -190,7 +227,7 @@ def apply_use(owner_name: Any, target_name: Any, item_name: Any, engine_result: 
                 target = owner if same else safe_json_load(target_path)
                 if not isinstance(target, dict):
                     return {"success": False, "error": "could not load the character sheet"}
-                scored = score_sheets(owner, target, item_name, seed)
+                scored = score_sheets(owner, target, item_name, seed, heal)
                 if not scored["ok"]:
                     return {"success": False, "error": scored["reason"]}
                 result = scored["result"]

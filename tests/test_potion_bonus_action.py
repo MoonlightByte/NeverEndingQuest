@@ -281,7 +281,9 @@ def test_potion1_starting_kit_potion_heals_in_combat_and_keeps_its_link():
     ({"item_name": " potion of healing "}, POTION),
     ({"item_name": "Potion of Healing (red)"}, None),
     ({"item_name": "Healing Potion", "description": "Potion of Healing"}, None),
-    ({"item_name": "Potion of Greater Healing"}, None),
+    ({"item_name": "Potion of Greater Healing"}, "itemdef:srd/potion-of-greater-healing"),
+    ({"item_name": "Potion of Supreme Healing"}, "itemdef:srd/potion-of-supreme-healing"),
+    ({"item_name": "Potion of Greatest Healing"}, None),
     ({"item_name": "Antitoxin"}, None),
     ({"item_name": "Potion of Healing", "catalog_id": "itemdef:srd/antitoxin"}, None),
 ])
@@ -330,8 +332,9 @@ def test_potion1_score_downed_ally_and_refusals():
     assert u.score_sheets(down, down, "Potion of Healing")["code"] == u.OWNER_DOWN
     assert u.score_sheets(hero(quantity=0), hero(quantity=0), "Potion of Healing")["code"] == u.NONE_LEFT
     assert u.score_sheets(hero(), hero(), "Healing Potion")["code"] == u.NO_ROW
-    odd = hero(equipment=[{"item_name": "Potion of Greater Healing", "quantity": 1}])
-    assert u.score_sheets(odd, odd, "Potion of Greater Healing")["code"] == u.NO_USE
+    odd = hero(equipment=[{"item_name": "Witch-hazel Poultice", "quantity": 1}])
+    refused = u.score_sheets(odd, odd, "Witch-hazel Poultice")
+    assert refused["code"] == u.NO_USE and "Sable has 5 of 20 hit points" in refused["reason"]
 
 
 def test_potion1_apply_use_writes_once_and_replays(tmp_path, monkeypatch):
@@ -343,7 +346,7 @@ def test_potion1_apply_use_writes_once_and_replays(tmp_path, monkeypatch):
     scored = u.score("Sable", "Kira", "Potion of Healing", (1, 2))["result"]
     done = u.apply_use("Sable", "Kira", "Potion of Healing", scored, "dm:turn:0:useItem")
     assert done["success"] and done["result"]["hitPointsAfter"] == 4
-    assert "Kira, given it by Sable, drank one Potion of Healing" in done["message"]
+    assert "Kira, given it by Sable, used one Potion of Healing" in done["message"]
     again = u.apply_use("Sable", "Kira", "Potion of Healing", scored, "dm:turn:0:useItem")
     assert again["success"] and again["result"] == done["result"]
     owner, target = (json.loads(paths[n].read_text()) for n in ("sable", "kira"))
@@ -365,7 +368,7 @@ def item_check(monkeypatch, outcomes):
            "action_handler": types.SimpleNamespace(ACTION_USE_ITEM="useItem")}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "main.py", "exec"), env)
     calls = []
-    monkeypatch.setattr(u, "score", lambda *args: calls.append(args) or outcomes.pop(0))
+    monkeypatch.setattr(u, "score", lambda *args, **kw: calls.append((args, kw)) or outcomes.pop(0))
     return env["_item_use_check"], calls
 
 
@@ -374,8 +377,8 @@ def use(item="Potion of Healing"):
 
 
 def test_potion1_check_scores_once_then_passes(monkeypatch):
-    result = {"item": "Potion of Healing", "regained": 6, "rolled": 6, "dice": "2d4+2", "hitPointsBefore": 5,
-              "hitPointsAfter": 11, "maxHitPoints": 20, "left": 0, "seed": [1, 2]}
+    result = {"item": "Potion of Healing", "regained": 6, "rolled": 6, "dice": "2d4+2", "diceSource": "catalog",
+              "hitPointsBefore": 5, "hitPointsAfter": 11, "maxHitPoints": 20, "left": 0, "seed": [1, 2]}
     check, calls = item_check(monkeypatch, [{"ok": True, "result": result}])
     scores = {}
     draft = [use(), {"action": "updateTime", "parameters": {"timeEstimate": 1}}]
@@ -389,15 +392,161 @@ def test_potion1_check_scores_once_then_passes(monkeypatch):
 
 
 def test_potion1_unknown_item_costs_one_draft_at_most(monkeypatch):
-    refusal = {"ok": False, "code": "no_use", "reason": "the game has no rolled use for Potion of Greater Healing"}
+    refusal = {"ok": False, "code": "no_use", "reason": "Odd Draught has no healing dice of its own and the "
+               "useItem set none (Sable has 5 of 20 hit points)"}
     check, calls = item_check(monkeypatch, [dict(refusal), dict(refusal)])
     scores = {}
-    note, _ = check([use("Potion of Greater Healing")], scores, False)
-    assert "ordinary narration" in note and "never ask the player for a number" in note
-    redraft = [use("Potion of Greater Healing"), {"action": "updateTime", "parameters": {"timeEstimate": 1}}]
+    note, _ = check([use("Odd Draught")], scores, False)
+    assert "set heal to the dice you judge it gives (NdM or NdM+K, N 1 to 10, M one of 4, 6, 8, 10, 12, " \
+           "K 0 to 20)" in note and "never ask the player for a number" in note
+    redraft = [use("Odd Draught"), {"action": "updateTime", "parameters": {"timeEstimate": 1}}]
     note, changed = check(redraft, scores, False)
     assert note is None and changed and [a["action"] for a in redraft] == ["updateTime"]
-    last = [use("Potion of Greater Healing")]
+    last = [use("Odd Draught")]
     note, changed = check(last, {}, True)
     assert note is None and changed and last == []
     assert len(calls) == 2
+
+
+# heal-items1: the SRD tiers, module-authored heal, storyteller dice (trial).
+TIERS = {"itemdef:srd/potion-of-greater-healing": (4, 4, 4), "itemdef:srd/potion-of-superior-healing": (8, 4, 8),
+         "itemdef:srd/potion-of-supreme-healing": (10, 4, 20)}
+
+
+def test_heal_items1_srd_tiers_have_typed_dice_and_attribution():
+    from core.nql import item_catalog
+    for catalog_id, (count, sides, bonus) in TIERS.items():
+        found = item_catalog.entry(catalog_id)
+        assert found["use"]["heal"] == {"count": count, "sides": sides, "bonus": bonus}
+        assert found["use"]["activation"] == "bonus_action" and found["consumable"] is True
+        assert found["use"]["_srd_attribution"] == "Portions derived from SRD 5.2.1, CC BY 4.0"
+        assert "price" not in found and found["rarity"]
+    sheet = hero(equipment=[{"item_name": "Potion of Superior Healing", "quantity": 1}])
+    assert [e["item"] for e in item_use.available(sheet)] == [{"catalog_id": "itemdef:srd/potion-of-superior-healing"}]
+
+
+@pytest.mark.parametrize("text,dice", [
+    ("1d8", {"count": 1, "sides": 8, "bonus": 0}), ("2d4+2", {"count": 2, "sides": 4, "bonus": 2}),
+    ("10d12+20", {"count": 10, "sides": 12, "bonus": 20}), ("11d4", None), ("0d4", None), ("2d5", None),
+    ("2d20", None), ("2d4+21", None), ("2d4-1", None), ("d8", None), ("2d4 + 2", None), (" 2d4", None),
+    ("2D4", None), (3, None), (None, None), ({"count": 2, "sides": 4, "bonus": 2}, None),
+])
+def test_heal_items1_storyteller_dice_bounds(text, dice):
+    from core.nql import item_catalog
+    assert item_catalog.parse_dice(text) == dice
+
+
+def module_doc(**heal):
+    item = {"itemKey": "tonic", "name": "Marsh Tonic", "description": "", "kind": "consumable", "magical": False,
+            "consumable": True, "equipment": None}
+    item.update(heal)
+    return {"format": "neq-module-items", "version": 1, "namespace": "testmod", "items": [item]}
+
+
+def test_heal_items1_module_heal_is_typed_and_bounded():
+    from core.nql import item_catalog
+    from core.validation.module_items import flat_item_definition
+    ok = item_catalog._module_entries(module_doc(heal={"count": 2, "sides": 6, "bonus": 1}), "x", None)
+    assert ok[0] == "ok" and ok[2][0]["use"] == {"activation": "bonus_action", "source": "module",
+                                                  "heal": {"count": 2, "sides": 6, "bonus": 1}}
+    assert "use" not in item_catalog._module_entries(module_doc(heal=None), "x", None)[2][0]
+    for bad in ({"count": 12, "sides": 6, "bonus": 1}, {"count": 2, "sides": 6}, {"count": "2", "sides": 6, "bonus": 1}):
+        assert item_catalog._module_entries(module_doc(heal=bad), "x", None)[2] == []
+    assert item_catalog._module_entries(module_doc(heal={"count": 1, "sides": 4, "bonus": 0}, kind="miscellaneous",
+                                                   consumable=False), "x", None)[2] == []
+    assert flat_item_definition(module_doc(heal={"count": 2, "sides": 6, "bonus": 1})["items"][0])
+    assert flat_item_definition(module_doc(heal=None)["items"][0])
+    assert not flat_item_definition(module_doc(heal={"count": 2, "sides": 6, "bonus": "1"})["items"][0])
+
+
+def test_heal_items1_creator_schema_offers_nullable_heal():
+    from core.generators.module_generator import location_loot_schema
+    definition = location_loot_schema()["itemDefinitions"]["items"]
+    assert "heal" in definition["required"] and definition["properties"]["heal"]["type"] == ["object", "null"]
+
+
+SHIPPED = {"itemdef:module/keep_of_doom/potion_of_greater_healing": (4, 4, 4),
+           "itemdef:module/keep_of_doom/antique_silver_flask": (2, 4, 2),
+           "itemdef:module/thornwood_watch/harts_tears_vial": (4, 4, 4)}
+
+
+def test_heal_items1_shipped_items_and_old_world_copy(tmp_path, monkeypatch):
+    from core.nql import item_catalog
+    for catalog_id, (count, sides, bonus) in SHIPPED.items():
+        assert item_catalog.entry(catalog_id)["use"]["heal"] == {"count": count, "sides": sides, "bonus": bonus}
+    install = Path(item_catalog._INSTALL_ROOT) / "modules" / "Keep_of_Doom" / "module_items.json"
+    old = json.loads(install.read_text(encoding="utf-8"))
+    for item in old["items"]:
+        item.pop("heal", None)
+    (tmp_path / "modules" / "Keep_of_Doom").mkdir(parents=True)
+    (tmp_path / "modules" / "Keep_of_Doom" / "module_items.json").write_text(json.dumps(old))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(item_catalog, "_MODULE_FILES", {})
+    monkeypatch.setattr(item_catalog, "_BRIDGE_FILES", {})
+    flask = item_catalog.entry("itemdef:module/keep_of_doom/antique_silver_flask")
+    assert flask["use"]["heal"] == {"count": 2, "sides": 4, "bonus": 2} and flask["name"] == "Antique silver flask"
+    assert not item_catalog.entry("itemdef:module/keep_of_doom/elens_journal").get("use")
+    assert list((tmp_path / "modules" / "Keep_of_Doom").iterdir()) == [
+        tmp_path / "modules" / "Keep_of_Doom" / "module_items.json"]
+
+
+def test_heal_items1_module_item_scores_with_its_authored_dice():
+    from core.managers import item_use_runtime as u
+    row = {"item_name": "Vial of Hart's tears", "catalog_id": "itemdef:module/thornwood_watch/harts_tears_vial",
+           "quantity": 2}
+    sheet = hero(hp=3, equipment=[row])
+    scored = u.score_sheets(sheet, sheet, "Vial of Hart's tears", (1, 2), heal="1d4")
+    result = scored["result"]
+    assert result["dice"] == "4d4+4" and result["diceSource"] == "module" and result["left"] == 1
+    assert result["regained"] == result["rolled"] and scored["target"]["hitPoints"] == 3 + result["rolled"]
+    assert "heal" not in scored["target"]["equipment"][0]
+    assert [e["item"] for e in item_use.available(sheet)] == [{"catalog_id": row["catalog_id"]}]
+
+
+def test_heal_items1_storyteller_dice_roll_spend_and_stay_on_the_item():
+    from core.managers import item_use_runtime as u
+    sheet = hero(hp=9, equipment=[{"item_name": "Witch-hazel Poultice", "quantity": 2}])
+    bad = u.score_sheets(sheet, sheet, "Witch-hazel Poultice", (1, 2), heal="12d4")
+    assert bad["code"] == u.NO_USE and "'12d4' are not NdM or NdM+K" in bad["reason"]
+    first = u.score_sheets(sheet, sheet, "Witch-hazel Poultice", (1, 2), heal="1d8+1")
+    result = first["result"]
+    assert result["dice"] == "1d8+1" and result["diceSource"] == "storyteller" and result["left"] == 1
+    kept = first["owner"]["equipment"][0]
+    assert kept["heal"] == {"count": 1, "sides": 8, "bonus": 1} and first["owner"]["hitPoints"] == 9 + result["rolled"]
+    again = u.score_sheets(first["owner"], first["owner"], "Witch-hazel Poultice", (3, 4), heal="10d12+20")
+    assert again["result"]["dice"] == "1d8+1" and again["result"]["diceSource"] == "storyteller"
+    full = hero(hp=20, equipment=[{"item_name": "Witch-hazel Poultice", "quantity": 1}])
+    spent = u.score_sheets(full, full, "Witch-hazel Poultice", (1, 2), heal="1d8+1")["result"]
+    assert spent["regained"] == 0 and spent["left"] == 0 and spent["hitPointsAfter"] == 20
+    potion = u.score_sheets(hero(), hero(), "Potion of Healing", (1, 2), heal="10d12+20")["result"]
+    assert potion["dice"] == "2d4+2" and potion["diceSource"] == "catalog"
+
+
+def test_heal_items1_check_asks_for_dice_then_scores_them(monkeypatch):
+    refusal = {"ok": False, "code": "no_use", "reason": "Witch-hazel Poultice has no healing dice of its own and "
+               "the useItem set none (Sable has 9 of 20 hit points)"}
+    result = {"item": "Witch-hazel Poultice", "regained": 5, "rolled": 5, "dice": "1d8+1", "diceSource": "storyteller",
+              "hitPointsBefore": 9, "hitPointsAfter": 14, "maxHitPoints": 20, "left": 1, "seed": [1, 2]}
+    check, calls = item_check(monkeypatch, [dict(refusal), {"ok": True, "result": result}])
+    scores = {}
+    note, _ = check([use("Witch-hazel Poultice")], scores, False)
+    assert "Sable has 9 of 20 hit points" in note and "set heal to the dice" in note
+    redraft = [use("Witch-hazel Poultice")]
+    redraft[0]["parameters"]["heal"] = "1d8+1"
+    note, changed = check(redraft, scores, False)
+    assert changed and "regained 5 hit points (now 14 of 20)" in note
+    assert redraft[0]["parameters"]["heal"] == "1d8+1" and redraft[0]["parameters"]["engineResult"] == result
+    final = [use("Witch-hazel Poultice")]
+    note, changed = check(final, scores, False)
+    assert note is None and final[0]["parameters"]["heal"] == "1d8+1"
+    assert [c[1]["heal"] for c in calls] == [None, "1d8+1"]
+
+
+def test_heal_items1_authored_dice_drop_a_storyteller_heal(monkeypatch):
+    result = {"item": "Potion of Healing", "regained": 6, "rolled": 6, "dice": "2d4+2", "diceSource": "catalog",
+              "hitPointsBefore": 5, "hitPointsAfter": 11, "maxHitPoints": 20, "left": 0, "seed": [1, 2]}
+    check, _ = item_check(monkeypatch, [{"ok": True, "result": result}])
+    draft = [use()]
+    draft[0]["parameters"]["heal"] = "10d12+20"
+    check(draft, {}, False)
+    assert "heal" not in draft[0]["parameters"]

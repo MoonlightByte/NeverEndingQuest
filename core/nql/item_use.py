@@ -65,10 +65,33 @@ def resolve_row(sheet, reference):
     return rows[0] if len(rows) == 1 else None
 
 
-def use_data(row):
+def authored_use(row):
+    """The typed use the item's catalog entry gives (SRD pack or a module's
+    authored heal), or None."""
     entry = item_catalog.entry(row.get("catalog_id") or catalog_link(row)) or {}
     use = entry.get("use")
     return use if isinstance(use, dict) and use.get("activation") == "bonus_action" else None
+
+
+def use_data(row):
+    """The row's typed use: its catalog entry's first; else the dice a
+    storyteller set on this row (heal-items1 trial, row "heal", bounded by
+    item_catalog.heal_dice). Set dice never override authored ones."""
+    use = authored_use(row)
+    if use is not None:
+        return use
+    dice = item_catalog.heal_dice(row.get("heal")) if isinstance(row, dict) else None
+    return item_catalog.heal_use(dice, "storyteller") if dice else None
+
+
+def dice_source(row):
+    """"catalog", "module" or "storyteller": where the row's dice come from, or None."""
+    use = use_data(row)
+    if use is None:
+        return None
+    if use.get("source") in ("module", "storyteller"):
+        return use["source"]
+    return "catalog"
 
 
 def available(sheet):
@@ -87,7 +110,13 @@ def heal(owner, target, reference, *, seed=None):
     found = resolve_row(owner, reference)
     if found is None:
         raise ValueError("potion item id does not resolve to one owned row")
-    index, row = found
+    return heal_row(owner, target, found[0], seed=seed)
+
+
+def heal_row(owner, target, index, *, seed=None):
+    """``heal`` for the owner's row at ``index`` (a row the caller already
+    resolved by typed identity; a row with no stored id is reached this way)."""
+    row = (owner.get("equipment") or [])[index]
     use = use_data(row)
     if use is None:
         raise ValueError("item has no typed bonus-action use")

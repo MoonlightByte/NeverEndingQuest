@@ -756,6 +756,24 @@ item type "itemdef:srd/potion-of-healing" named "Potion of Healing" {
  equipment "gear:worn";
  price "gold" 50 per 1;
 }
+item type "itemdef:srd/potion-of-greater-healing" named "Potion of Greater Healing" {
+ description "Potion, Uncommon. This potion is a magic item. As a Bonus Action, you can drink it or administer it to another creature within 5 feet of yourself. The creature that drinks it regains 4d4 + 4 Hit Points. Whatever its potency, the potion's red liquid glimmers when agitated.";
+ kind "consumable"; subtype "potion";
+ magical true; consumable true;
+ equipment "gear:worn";
+}
+item type "itemdef:srd/potion-of-superior-healing" named "Potion of Superior Healing" {
+ description "Potion, Rare. This potion is a magic item. As a Bonus Action, you can drink it or administer it to another creature within 5 feet of yourself. The creature that drinks it regains 8d4 + 8 Hit Points. Whatever its potency, the potion's red liquid glimmers when agitated.";
+ kind "consumable"; subtype "potion";
+ magical true; consumable true;
+ equipment "gear:worn";
+}
+item type "itemdef:srd/potion-of-supreme-healing" named "Potion of Supreme Healing" {
+ description "Potion, Very Rare. This potion is a magic item. As a Bonus Action, you can drink it or administer it to another creature within 5 feet of yourself. The creature that drinks it regains 10d4 + 20 Hit Points. Whatever its potency, the potion's red liquid glimmers when agitated.";
+ kind "consumable"; subtype "potion";
+ magical true; consumable true;
+ equipment "gear:worn";
+}
 item type "itemdef:srd/pouch" named "Pouch" {
  description "A Pouch holds up to 6 pounds within one-fifth of a cubic foot.";
  kind "equipment"; subtype "other";

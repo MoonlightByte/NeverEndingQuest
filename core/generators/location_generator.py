@@ -490,7 +490,8 @@ _T026_LOOT_WORDS = (
     "zero-based lootTableIndex of its own fallback entry; type an item only when that entry "
     "describes it alone, and leave an entry that also holds coins or another find in lootTable. "
     "Put access conditions in dmInstructions. Leave coins, standard gear and flavor in lootTable, "
-    "and use empty arrays when no item needs tracking."
+    "and use empty arrays when no item needs tracking. A consumable that restores hit points gives "
+    "heal {count, sides, bonus}, its healing dice; otherwise heal is null."
 )
 
 
@@ -577,6 +578,7 @@ def _t026_request_options(
             equipment["nullable"] = True
             if None in equipment.get("enum", ()):
                 equipment["enum"].remove(None)
+            definitions["items"]["properties"]["heal"]["nullable"] = True
         response_format = {"type": "json_object"}
     elif provider == "lmstudio":
         # Local OpenAI-compatible servers disagree on schema-format support.

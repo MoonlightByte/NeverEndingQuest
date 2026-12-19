@@ -46,9 +46,13 @@ def pack_namespaces(root, *, except_directory):
 
 
 def flat_item_definition(row):
-    """Only known scalar fields can enter the creator checkpoint."""
-    return (isinstance(row, dict) and row.keys() <= _ITEM_FIELDS
-            and all(value is None or type(value) in (str, bool) for value in row.values()))
+    """Only known scalar fields can enter the creator checkpoint, and heal
+    (heal-items1): null or three integers, bounded by the catalog loader."""
+    if not isinstance(row, dict) or not row.keys() <= _ITEM_FIELDS | {"heal"}:
+        return False
+    heal = row.get("heal")
+    return ((heal is None or isinstance(heal, dict) and all(type(value) is int for value in heal.values()))
+            and all(value is None or type(value) in (str, bool) for key, value in row.items() if key != "heal"))
 
 
 def flat_weapon_definition(row):
