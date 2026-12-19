@@ -248,7 +248,7 @@ def main() -> None:
         "model": "",
         "api_key": "not-needed",
     }
-    model_config.has_openai_key = lambda: False
+    model_config.has_openai_key = lambda: parity_provider.get("configured", False)
     model_config.has_gemini_key = lambda: False
 
     # Replace destructive/paid handlers inside this disposable process.  The
@@ -326,7 +326,8 @@ def main() -> None:
         web.startup_handoff_active = False
         web.startup_ready_emitted = True
         parity_provider["value"] = "legacy"
-        if name in {"pre-start", "bootstrap-loading", "startup-in-progress", "startup-failed"}:
+        parity_provider["configured"] = name == "configured-pre-start"
+        if name in {"configured-pre-start", "pre-start", "bootstrap-loading", "startup-in-progress", "startup-failed"}:
             web.game_thread = None
             web.startup_ready_emitted = False
         if name in {"startup-in-progress", "startup-failed"}:

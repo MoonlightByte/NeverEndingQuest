@@ -21,7 +21,7 @@ _TREES = ("schemas", "prompts", "modules", "graphic_packs", "data", "config_temp
 
 
 def _digest(name, data):
-    if name.endswith((".txt", ".json", ".md", ".py", ".nql", ".gitignore")):
+    if name.endswith((".txt", ".json", ".md", ".py", ".nql", ".gitignore", ".gitkeep")):
         data = data.replace(b"\r\n", b"\n")
     return hashlib.sha256(data).hexdigest()
 
@@ -30,7 +30,7 @@ def _entries():
     # Pin the complete release inventory, including both shipped adventures.
     # Update the pin after independently checking a regenerated clean release.
     raw = _MANIFEST.read_bytes().replace(b"\r\n", b"\n")
-    if hashlib.sha256(raw).hexdigest() != "112d19fa53e5f3bb2528d22f3e60b8b6ffe3d3b95635626128adab8b5097233d":
+    if hashlib.sha256(raw).hexdigest() != "7747001b53c99e2a574a1261bf6e29aef2097606c0a71e91e4b1f9d3fbb6d064":
         raise ValueError("incomplete release manifest")
     entries = json.loads(raw)
     for name in entries:
