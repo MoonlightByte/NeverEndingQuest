@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.37] - 2026-12-19
+
+### Fixed
+- Making a new hero also works on a Windows download, where some shipped files have Windows line endings (#2557).
+- A player who left during character creation sees Continue and resumes the unfinished hero (#2493).
+- Buying or looting an item you already hold adds to it, and an old save with a used-up and a new copy of an item can use it (#2556, #2559).
+- On phones, unread narration keeps its space and the old Story text default is migrated (#2555).
+
 ## [1.2.36] - 2026-12-19
 
 ### Fixed
