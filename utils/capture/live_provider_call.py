@@ -379,6 +379,25 @@ _LEVEL_UP_BACKSTOP_SECONDS = 120.0
 # T040-T044, combat_agent.py T096/T097, roll_answer.py T126 (read only by the
 # combat orchestrator today).
 _COMBAT_TASK_IDS = frozenset({"T040", "T041", "T042", "T043", "T044", "T096", "T097", "T126"})
+# Tasks whose result the player sees as Dungeon Master narration, or that
+# make, review or voice that narration (T067 reply, T065 and T114 review, T082
+# route, T112/T105 voices, T013/T063/T064 and T132/T133 travel). A wait for
+# one is the Dungeon Master answering, even after an earlier reply in the turn
+# (a follow-up reply, the post-combat wrap-up).
+_REPLY_TASK_IDS = frozenset({
+    "T067", "T065", "T114", "T082", "T112", "T105",
+    "T013", "T063", "T064", "T132", "T133",
+})
+
+
+def _after_reply_wait(task_id, purpose, scope):
+    """A turn wait after the turn's reply is on screen whose result is not
+    narration: the turn's finishing work (#1633 departure, records). A scope
+    from before the reply_shown field reads as not shown."""
+    return (purpose == "turn" and task_id not in _REPLY_TASK_IDS
+            and getattr(getattr(scope, "parent", scope), "reply_shown", False) is True)
+
+
 # Tasks whose SUCCESS envelopes are also written to the master log by the
 # parent (their callers do not log_api_call themselves).
 _SUCCESS_LOG_TASK_IDS = frozenset({"T105", "T108", "T113", "T121", "T130", "T132", "T133"})
@@ -3383,10 +3402,8 @@ def _call_live_provider(
         state = reader.snapshot() if reader is not None else None
         generation_started = current_reader["started"]
         last = state.get("last_progress") if state else None
-        after_reply = purpose == "turn" and getattr(
-            getattr(scope, "parent", scope), "reply_shown", False) is True
         return {
-            **({"afterReply": True} if after_reply else {}),
+            **({"afterReply": True} if _after_reply_wait(task_id, purpose, scope) else {}),
             "purpose": purpose,
             "taskId": task_id,
             "provider": frozen_kwargs.get("_request_provider"),

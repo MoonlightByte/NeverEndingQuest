@@ -162,3 +162,25 @@ def test_wait_after_the_turn_reply_is_marked_typed_not_answering(monkeypatch):
     assert lpc.LiveTurnScope().reply_shown is False
     monkeypatch.setattr(lpc, "_active_scope", None)
     lpc.mark_turn_reply_shown()  # no turn: nothing to mark, no error
+
+
+def test_after_reply_flag_only_for_finishing_work_never_for_narration_tasks():
+    """Finishing work after the reply (T016, T015, T085) is marked; a wait whose
+    result is narration (a follow-up reply, the post-combat wrap-up: T067 and
+    its review, route and voices) keeps the answering line. Old scopes and
+    old records without the field read as not marked."""
+    from types import SimpleNamespace
+    from utils.capture import live_provider_call as lpc
+
+    shown = lpc.LiveTurnScope(reply_shown=True)
+    for task in ("T016", "T015", "T085", "T049"):
+        assert lpc._after_reply_wait(task, "turn", shown) is True
+    for task in ("T067", "T065", "T114", "T082", "T112", "T013", "T063", "T064", "T132", "T133"):
+        assert lpc._after_reply_wait(task, "turn", shown) is False
+    # An advisory child reads its parent turn.
+    assert lpc._after_reply_wait("T085", "turn", SimpleNamespace(parent=shown)) is True
+    assert lpc._after_reply_wait("T016", "combat", shown) is False
+    assert lpc._after_reply_wait("T016", "turn", lpc.LiveTurnScope()) is False
+    # A scope object without the field (older parent) and no scope at all.
+    assert lpc._after_reply_wait("T016", "turn", SimpleNamespace(phase="PRE_MUTATION")) is False
+    assert lpc._after_reply_wait("T016", "turn", None) is False
