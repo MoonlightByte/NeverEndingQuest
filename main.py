@@ -2622,8 +2622,7 @@ def _resume_party_note(party_tracker_data):
         with default_visible_waits("start"):
             fields, company = _party_note_fields(party, stats, record=False, orphans=False)
             here = _resume_people_here(party)
-        if here:
-            fields += " People here who do not travel with the player: " + ", ".join(here) + "."
+        nearby = "People here who do not travel with the player: " + ", ".join(here) + ". " if here else ""
     except (LiveProviderSuperseded, ReadOnlySaveStop):
         raise
     except Exception as exc:
@@ -2639,13 +2638,14 @@ def _resume_party_note(party_tracker_data):
             "At this return, no one travels with the player; anyone named in the history is not with them "
             "unless the Current Location's occupants list them here. "
         )
-    return fields + " " + closing
+    return fields + " " + closing + nearby
 
 
 def _resume_guidance(unresolved=False, roster=False):
     """How the returning-player narration should read; restates a check that still awaits the player's dice."""
     with_them = (
-        "who is with them (exactly the people this note names as travelling with the player, or no one)"
+        "who travels with them (exactly the people this note names as travelling with the player, or no one), "
+        "who else is present here (exactly the people this note names as present, or no one)"
         if roster else "who is with them"
     )
     guidance = (
