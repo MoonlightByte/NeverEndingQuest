@@ -261,8 +261,25 @@ io.on('connection', (socket) => {
       : `Your submitted dice (${faces.join(', ')}) reveal the concealed door.` })
     socket.emit('status_update', { message: 'Ready', is_processing: false })
   })
+  let returnedLookoutQuestion = false
   socket.on('user_input', ({ input }) => {
     socket.emit('game_output', { type: 'user-input', content: input })
+    if (emberVisual && input === 'I ask Rusk about the riders.') {
+      socket.emit('game_output', { type: 'narration', content: 'Rusk shifts against the chain, his broken arm held tight to his ribs. "Nobody had to tell me. We knew the routes from watching the dispatch riders and the wagons. You think I had some grand spy in your post?"' })
+      socket.emit('status_update', { message: 'Ready', is_processing: false })
+      return
+    }
+    if (emberVisual && input === 'I ask Rusk which stretch of the trail gave his lookouts the best view of the dispatch riders.') {
+      if (!returnedLookoutQuestion) {
+        returnedLookoutQuestion = true
+        socket.emit('game_output', { type: 'narration', content: 'Sorry, I was distracted by my pet dragon. Say that again?' })
+        socket.emit('game_output', { type: 'input_suggestion', channel: 'input_suggestion', reason: 'lost_words', content: input })
+      } else {
+        socket.emit('game_output', { type: 'narration', content: `Rusk rolls his shoulder against the chain, then gives a humorless little snort. "You want a stretch? I watched from wherever the brush gave me cover. I wasn't drawing maps for you." His eyes flick toward the guards, then back to you. "Ask me something worth answering."` })
+      }
+      socket.emit('status_update', { message: 'Ready', is_processing: false })
+      return
+    }
     if (input === 'Inspect the gate for a check') {
       pendingRoll = { id: `fixture-${Date.now()}`, characterName: 'Rowan Vale', label: 'Perception check', faces: 1,
         netMode: 'normal', reason: 'Inspect the gate.', submitted: false }

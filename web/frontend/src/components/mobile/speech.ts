@@ -3,7 +3,7 @@
 export function familiarName(full: string) {
   const words = full.trim().split(/[ _]+/)
   return words.length > 1 &&
-    /^(?:scout|captain|guard|sergeant|sir|lady|lord|dame|elder|father|sister|brother|master|ranger)$/i.test(
+    /^(?:scout|commander|captain|guard|sergeant|sir|lady|lord|dame|elder|father|sister|brother|master|ranger)$/i.test(
       words[0],
     )
     ? words[1]
@@ -21,7 +21,10 @@ type Speech = {
 const actionCues = [
   /^['’]s (?:gaze|eyes|voice|expression|hand|face)\b/u,
   /^ (?:glances|looks|turns|nods|pauses|smiles|grins|frowns|sighs|shrugs|points|steps|leans|kneels|gestures|raises|lowers|shakes|watches|scans|speaks|takes|draws|stops|laughs|stares|glanced|looked|turned|nodded|crouches)\b/u,
+  /^ (?:shifts|shifted|flinches|winces|straightens|hesitates|blinks|scowls|smirks|snorts|scoffs|chuckles|swallows|squints|grimaces|hesitated|flinched|winced|sighed|shrugged)\b/u,
+  /^ (?:rolls|rolled|squares|squared|rubs|rubbed|tilts|tilted|bows|bowed) (?:his|her|their) (?:shoulders?|eyes|head|chin|hands?|neck|brow)\b/u,
   /^ (?:keeps low|gives an? (?:\p{Ll}+ )?nod)\b/u,
+  /^ (?:traces|traced) (?:the |a )?(?:routes?|trails?|lines?|paths?|roads?)\b/u,
   /^ studies (?:the )?(?:clearing|terrain|ground|tracks|trail|horizon|path|area|room|surroundings)\b/u,
 ]
 const reportedSpeech =
@@ -32,8 +35,11 @@ const writtenText = /\b(?:reads?|reading|written|sign|inscription|letter|note|sc
 function isSpeakerAction(action: string) {
   const cue = actionCues.map((pattern) => pattern.exec(action)).find(Boolean)
   if (!cue) return false
-  const rest = action.slice(cue[0].length)
-  if (/\b(?:he|she)\b|\b(?:and|but|while|as|then)\s+(?:they|you)\b|\p{Lu}/u.test(rest)) return false
+  return unambiguousBeat(action.slice(cue[0].length))
+}
+
+function unambiguousBeat(rest: string) {
+  if (/\b(?:he|she)\b|\b(?:and|but|while|as|then)\s+(?:they|you|an?|the)\b|\p{Lu}/u.test(rest)) return false
   // Reported speech, writing and sounds from other sources stay with the DM.
   return !reportedSpeech.test(rest) && !writtenText.test(rest)
 }
@@ -47,12 +53,21 @@ export function speech(line: string, roster: string[]): Speech | null {
   const prefix = line.slice(0, quote.index)
   let suffix = line.slice(quote.index + quote[0].length)
   const words = quote[1] ?? quote[2]
-  // A short, lowercase speech tag may interrupt a single speaker. Don't join
-  // adjacent quotes or switch speakers based on a name inside the quote.
-  const link = words.endsWith(',')
-    ? /^\s+((?:she|he|they) (?:murmurs?|whispers?|says?|adds?|replies|answers?)\.)\s+(?:“([^“”"]+)”|"([^“”"]+)")/u.exec(suffix)
-    : null
-  if (link) suffix = suffix.slice(link[0].length)
+  // A speech tag can interrupt a sentence. Between complete sentences
+  // accept only a short gesture without another actor or speech source.
+  const link = /^\s+([^.!?"“”]{1,120}\.)\s+(?:“([^“”"]+)”|"([^“”"]+)")/u.exec(suffix)
+  if (link) {
+    const tag = link[1]
+    const speechTag =
+      words.endsWith(',') &&
+      /^(?:she|he|they) (?:murmurs?|whispers?|says?|adds?|replies|answers?)\.$/u.test(tag)
+    const gesture =
+      /[.!?]$/.test(words) &&
+      /^(?:His|Her|Their) (?:eyes|gaze|expression|face|jaw|brow|shoulders?|hands?) (?:flick|shift|move|narrow|tighten|fall|rise|soften|harden|drift|dart|return|wander)s?\b/u.test(tag) &&
+      unambiguousBeat(tag.slice(tag.indexOf(' ') + 1))
+    if (!speechTag && !gesture) return null
+    suffix = suffix.slice(link[0].length)
+  }
   if (/[“”"]/.test(prefix + suffix) || (suffix.trim() && !/^\s+[\p{Lu}\d]/u.test(suffix))) return null
   if ((link?.[2] ?? link?.[3] ?? words).endsWith(',')) return null
   // Don't credit a nearby action if the quote is followed by another speaker.
