@@ -1469,9 +1469,9 @@ def _validate_player_weapon_question(batch, encounter, characters):
         )
 
 
-def _bind_weapon_rows(batch, encounter, characters, unresolved):
-    """Use the ordinary bounded K1 correction for every ambiguous attempt,
-    including the last. Dropping a name in a correction cannot free a delta."""
+def _bind_weapon_rows(batch, encounter, characters, unresolved, refused_humans=None):
+    """Allow one correction per human per exchange. Keep the row requirement
+    separate from this limit so removing a name cannot free a damage delta."""
     for intent in (batch or {}).get("intents") or []:
         if not isinstance(intent, dict) or intent.get("mode") != "adjudicated":
             continue
@@ -1482,6 +1482,12 @@ def _bind_weapon_rows(batch, encounter, characters, unresolved):
         if problem:
             unresolved.add(actor_id)
             actor = combatant_by_id(encounter, actor_id) or {}
+            if (problem.get("weaponRowAmbiguous") is True and refused_humans is not None
+                    and _is_human_controlled(encounter, actor)):
+                if actor_id in refused_humans:
+                    raise CombatPlayerInputRequired(
+                        "weaponRowAmbiguous", actor_id, {"request": {"kind": "choice"}})
+                refused_humans.add(actor_id)
             raise CombatIntentError(
                 "%s has no listed attack at abilityRow %s (ability %r)"
                 % (actor.get("name"), json_ref(intent.get("abilityRow")), intent.get("ability")),
@@ -4646,7 +4652,9 @@ def execute_agentic_turn(
     asked_dc_corrected = set()
     damage_asked = False
     outcome_asked = False
-    unresolved_weapons = set()
+    unresolved_weapons = {x["weaponRowRequiredFor"] for x in live_exchanges(pending)
+                          if isinstance(x.get("weaponRowRequiredFor"), str)}
+    refused_weapon_humans = set()
     window_kind = _window_kind(encounter, pending.get("actorIds", []))
     capability_count, rule_count = _diagnostic_context_counts(spell_references)
     attempt_number = 0
@@ -4873,12 +4881,14 @@ def execute_agentic_turn(
                 # The re-rule answers a new input (the game's roll).
                 rejected_batches = []
                 refused_replies = 0
+                refused_weapon_humans.clear()
                 continue
             _keep_accepted_faces(pending, batch, accepted_faces)
             # A native takeover can persist the other actors' intents now.
             # Replace all provider roll claims before either path can use them.
             _attach_answered_rolls(batch, encounter, pending, accepted_faces)
-            _bind_weapon_rows(batch, encounter, characters, unresolved_weapons)
+            _bind_weapon_rows(batch, encounter, characters, unresolved_weapons,
+                              refused_weapon_humans)
             # Item 10 (r2): the answered save keeps the DC it was asked at.
             _check_asked_save_dc(batch, asked_dc_corrected)
             # R2: a bonusAction outside the actor's bonusActionNames is
@@ -5139,6 +5149,8 @@ def execute_agentic_turn(
             )
             typed_roll = _typed_roll(request)
             player_message = _request_text(request)
+            require_row = (exc.actor_id in refused_weapon_humans and isinstance(request, dict)
+                           and request.get("kind") == "choice")
             weapon_roll = exc.feedback.get("weaponRoll") or weapon_rolls.get(exc.actor_id)
             offer = _rider_offer(encounter, characters, pending, batch, exc.actor_id, request, weapon_roll)
             shown = player_message
@@ -5159,8 +5171,9 @@ def execute_agentic_turn(
                 weapon_roll=weapon_roll,
                 verified_faces=accepted_faces.get(len(pending.get("playerExchanges") or []) - 1),
                 attack_binding=binding,
-                expected_pending=pending if binding is not None else None,
-                invocation_claim=invocation_claim if binding is not None else None,
+                weapon_row_required_for=exc.actor_id if require_row else None,
+                expected_pending=pending if binding is not None or require_row else None,
+                invocation_claim=invocation_claim if binding is not None or require_row else None,
                 character_paths=character_paths,
             )
             raise CombatTurnPaused(

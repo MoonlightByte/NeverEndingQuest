@@ -162,7 +162,13 @@ def parse_dice(expression, flat_ok=False):
     return count, sides, modifier
 
 
+class _MissingRollSource(IndexError):
+    """An absent source is exhausted, never permission to invent a face."""
+
+
 def _take_roll(rolls, die, purpose, actor_id=None, target_id=None, ability=None):
+    if rolls is None:
+        raise _MissingRollSource("Roll pool exhausted for %s" % die)
     scoped = getattr(rolls, "take_for", None)
     if callable(scoped):
         return scoped(
@@ -5396,19 +5402,24 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
         hit_riders = riders
         try:
             weapon = _weapon_damage(encounter, characters, proposal, target, rolls, event, hp_delta < 0)
+            if weapon is not None:
+                damage, hit, critical = weapon
+                hp_delta = -damage
+                if hit and critical:
+                    riders_for_hit = attack_damage_riders(encounter, characters, proposal["actorId"], target)
+                    hit_riders = [critical_rider(r) for r in riders_for_hit]
+            if hit:
+                hp_delta -= _adjudicated_riders(encounter, characters, proposal, target, rolls, event, hit_riders)
         except _WeaponDiceNeeded as needed:
             # This is a preview. No partial resources, effects or HP may commit.
             return Resolution(event=event, charDeltas={}, creatureDeltas={}, effectOps=[],
                               violations=["Return a corrected full ordered intent batch."],
                               weaponRequest=needed.request)
-        if weapon is not None:
-            damage, hit, critical = weapon
-            hp_delta = -damage
-            if hit and critical:
-                riders_for_hit = attack_damage_riders(encounter, characters, proposal["actorId"], target)
-                hit_riders = [critical_rider(r) for r in riders_for_hit]
-        if hit:
-            hp_delta -= _adjudicated_riders(encounter, characters, proposal, target, rolls, event, hit_riders)
+        except _MissingRollSource:
+            # A rider or on-hit die after verified weapon damage cannot be
+            # requested as another weapon roll. Reject the entire preview.
+            return Resolution(event=event, charDeltas={}, creatureDeltas={}, effectOps=[],
+                              violations=["Return a corrected full ordered intent batch."])
         if heal_refusal is not None and hp_delta > 0:
             # F1: the spent pool pays for no heal named here; nothing is healed.
             continue

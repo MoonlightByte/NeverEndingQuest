@@ -324,6 +324,37 @@ def test_thrown_dagger_sneak_ask_and_hp_use_scored_dice(tmp_path, monkeypatch, o
                 assert outcome["sneakAttack"]["weapon"] == {"die": expected, "value": sum(weapon)}
 
 
+def test_adjudicated_weapon_without_roll_source_requests_only_missing_faces():
+    from core.combat import resolver
+
+    enc, sheets, intent, row = _rogue_swing()
+    intent.update(mode="adjudicated", attackMode="normal", targets=[{"combatantId": "b", "hpDelta": -23}])
+    for attack in ([], [{"purpose": "attack", "terms": [[1, 20]], "faces": [[19]]}]):
+        intent["answeredRolls"] = attack
+        absent = resolver.resolve_adjudicated(enc, sheets, intent, None, "turn")
+        empty = resolver.resolve_adjudicated(enc, sheets, intent, resolver.DeterministicRollSource({}), "turn")
+        assert absent["weaponRequest"] == empty["weaponRequest"]
+        assert absent["weaponRequest"]["request"] == dict(kind="roll", phase="damage", die="1d6",
+                                                          weaponName=row["name"])
+        assert absent["violations"] and not any(absent[k] for k in ("charDeltas", "creatureDeltas", "effectOps"))
+        intent["answeredRolls"] = attack + [{"purpose": "damage", "terms": [[1, 6]], "faces": [[4]]}]
+        scored = resolver.resolve_adjudicated(enc, sheets, intent, None, "turn")
+        assert not scored["violations"] and scored["event"]["outcome"]["targets"][0]["hpAfter"] == 23
+
+
+def test_missing_source_for_rider_does_not_reask_verified_weapon_damage():
+    from core.combat import resolver
+
+    enc, sheets, intent, _ = _rogue_swing()
+    enc["creatures"][1]["activeEffects"] = [dict(authoredBy="engine", sourceCombatantId="a",
+                        damageRider=dict(die="1d6", label="Hex", damageType="necrotic"))]
+    intent.update(mode="adjudicated", attackMode="normal", targets=[{"combatantId": "b", "hpDelta": -23}],
+                  answeredRolls=[{"purpose": "damage", "terms": [[1, 6]], "faces": [[4]]}])
+    result = resolver.resolve_adjudicated(enc, sheets, intent, None, "turn")
+    assert result["violations"] and not result.get("weaponRequest")
+    assert not any(result[k] for k in ("charDeltas", "creatureDeltas", "effectOps"))
+
+
 def test_unusable_trial_weapon_term_never_charges_the_declared_delta():
     from core.combat import resolver
 
@@ -364,3 +395,162 @@ def test_adjudicated_sneak_reserves_both_terms_and_treats_the_sum_once():
     outcome = result["event"]["outcome"]
     assert outcome["sneakAttack"]["rawDamage"] == 12
     assert outcome["targets"][0]["hpAfter"] == 24
+
+
+@pytest.fixture
+def weapon_window(tmp_path, monkeypatch):
+    import json
+    from copy import deepcopy
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.chdir(tmp_path)
+    enc, sheets, swing, _ = _rogue_swing()
+    sheets["Bram"]["equipment"].append(dict(item_name="Torch", nql_id="item:seat:4",
+                                            catalog_id="itemdef:srd/torch", quantity=2, equipped=False))
+    enc.update(encounterId="test", round=1, combatState={"pipelineMode": "agentic"})
+    for creature, initiative in zip(enc["creatures"], (17, 8)):
+        creature.update(status="alive", initiative=initiative, initiativeTieBreaker=initiative)
+    path = tmp_path / "fight.json"
+    path.write_text(json.dumps(enc))
+    swing.update(mode="adjudicated", attackMode="normal", attacks=1, targets=[], resources=[], effects=[])
+    original = deepcopy(sheets)
+    calls = []
+
+    def play(line, *drafts):
+        calls.clear()
+
+        def scripted(encounter, characters, pending, player_input, **kwargs):
+            calls.append((player_input, kwargs["correction"]))
+            if len(calls) > len(drafts):
+                pytest.fail("Unexpected resend")
+            draft = drafts[len(calls) - 1]
+            if isinstance(draft, Exception):
+                raise draft
+            intents = draft if isinstance(draft, list) else [draft, dict(actorId="b", mode="known", action="defend")]
+            return {"stateVersion": encounter["combatState"]["revision"], "intents": deepcopy(intents)}
+
+        with pytest.raises(co.CombatTurnPaused) as pause:
+            co.execute_agentic_turn(str(path), ["a", "b"], {}, sheets, line, intent_provider=scripted,
+                                    narrator=lambda *args: pytest.fail("Unexpected narration"))
+        saved = json.loads(path.read_text())
+        assert sheets == original and saved["creatures"] == enc["creatures"]
+        return pause.value.player_message, saved["combatState"]["pendingTurn"]
+
+    return play, calls, swing
+
+
+def _torch(prompt="Roll."):
+    return dict(actorId="a", mode="adjudicated", action="attack", ability="Improvised torch strike",
+                targetId="b", targets=[], resources=[],
+                requiresPlayerInput=dict(kind="roll", phase="attack", weaponName="Torch", die="1d20", prompt=prompt))
+
+
+@pytest.mark.parametrize("case", ["A1", "B1", "B2", "identical", "prompt"])
+def test_improvised_refusal_choice_then_reopen(weapon_window, case):
+    from core.managers import combat_orchestrator as co
+
+    # Typed portions of tickets 128/129, 134/135 and 144/145, with fixture ids.
+    play, calls, swing = weapon_window
+    first, second = _torch(), _torch("Again." if case != "identical" else "Roll.")
+    if case == "A1":
+        second["requiresPlayerInput"] = dict(kind="choice", prompt="Choose.")
+    elif case in ("B1", "B2"):
+        first["requiresPlayerInput"]["targetRef"] = {"publicObject": "adhesive filament"}
+        second["requiresPlayerInput"].update(itemRef="item:seat:4", targetRef={"publicObject": "adhesive filament"})
+        if case == "B1":
+            first.pop("targets")
+            first.pop("resources")
+        else:
+            second["effects"] = []
+    question = "I need one more detail before resolving that action. What do you do?"
+    shown, pending = play("Use the torch.", first, second)
+    assert len(calls) == 2 and not calls[0][1] and calls[1][1]["details"]["weaponRowAmbiguous"]
+    assert shown == question and not co.open_roll_request(pending)
+    assert pending["playerExchanges"] == [dict(playerInput="Use the torch.", dmRequest=question,
+                                               weaponRowRequiredFor="a")]
+    _, resumed = play("Use the sword instead.", swing)
+    assert len(calls) == 1 and resumed["turnId"] == pending["turnId"]
+    assert resumed["playerExchanges"][0] == pending["playerExchanges"][0]
+    assert co.open_roll_request(resumed)["label"] == swing["ability"]
+
+
+def test_improvised_refusal_cannot_free_a_delta_by_omission(weapon_window):
+    play, calls, _ = weapon_window
+    question, pending = play("Torch.", _torch(), _torch())
+    bare = dict(actorId="a", mode="adjudicated", action="attack", targetId="b",
+                targets=[dict(combatantId="b", hpDelta=-23)])
+    shown, resumed = play("Same.", bare, bare)
+    assert shown == question and len(calls) == 2 and resumed["turnId"] == pending["turnId"]
+    assert len(resumed["playerExchanges"]) == 2
+
+
+@pytest.mark.parametrize("repair", [False, True])
+def test_improvised_refusal_allows_legal_weapon(weapon_window, repair):
+    from core.managers import combat_orchestrator as co
+
+    play, calls, swing = weapon_window
+    _, pending = play("Sword.", *([_torch(), swing] if repair else [swing]))
+    assert len(calls) == 1 + repair and co.open_roll_request(pending)["phase"] == "attack"
+
+
+def test_improvised_refusal_automatic_actor_still_defends_at_three(weapon_window):
+    play, calls, swing = weapon_window
+    drafts = [[swing, dict(_torch(str(n)), actorId="b", targetId="a")] for n in range(3)]
+    _, pending = play("Sword.", *drafts)
+    assert len(calls) == 3 and pending["playerExchanges"][0]["requestedPhase"] == "attack"
+
+
+def test_improvised_refusal_provider_failure_is_not_a_second_refusal(weapon_window):
+    from utils.capture import live_provider_call as live
+
+    play, calls, _ = weapon_window
+    failure = live.LiveProviderCompletedError("T096", live._synthesized_envelope(
+        "timeout", "T096", {"_request_provider": "openai", "model": "stub"}, "trial", 1))
+    with pytest.raises(live.LiveProviderCompletedError) as caught:
+        play("Torch.", _torch(), failure)
+    assert caught.value is failure and len(calls) == 2
+
+
+@pytest.mark.parametrize("source", ["game", "player"])
+def test_improvised_refusal_retains_verified_answer(weapon_window, monkeypatch, source):
+    from core.managers import combat_orchestrator as co
+
+    play, calls, _ = weapon_window
+    draws = []
+
+    def roll(terms):
+        draws.append(terms)
+        return [[17]]
+
+    monkeypatch.setattr(co, "_roll_terms", roll)
+    _, asked = play("Try.", dict(actorId="a", mode="adjudicated", action="other", targets=[], resources=[],
+                                requiresPlayerInput=dict(kind="roll", phase="attack", die="1d20", prompt="Roll.")))
+    assert co.open_roll_request(asked)
+    answer = dict(_torch(), playerRoll=dict(phase="attack", faces=[[17]]))
+    drafts = [answer, answer]
+    _, pending = play("Roll for me." if source == "game" else "17", *drafts)
+    assert not co.open_roll_request(pending) and len(calls) == len(drafts)
+    assert len(draws) == (source == "game")
+    assert [(r["source"], r["faces"]) for r in co._answered_rolls(pending)] == [(source, [[17]])]
+
+
+def test_improvised_refusal_count_belongs_to_each_human():
+    from core.managers import combat_orchestrator as co
+
+    enc, sheets, _, _ = _rogue_swing()
+    enc["creatures"][1].update(type="player", faction="party")
+    unresolved, refused = set(), set()
+    for actor in ("a", "b"):
+        with pytest.raises(co.CombatIntentError) as correction:
+            co._bind_weapon_rows({"intents": [dict(_torch(), actorId=actor)]}, enc, sheets, unresolved, refused)
+        assert correction.value.feedback["weaponRowAmbiguous"]
+    assert refused == {"a", "b"}
+    with pytest.raises(co.CombatPlayerInputRequired) as choice:
+        co._bind_weapon_rows({"intents": [_torch()]}, enc, sheets, unresolved, refused)
+    assert choice.value.actor_id == "a" and choice.value.feedback["request"] == {"kind": "choice"}
+
+
+def test_improvised_refusal_unrelated_error_does_not_spend_repair(weapon_window):
+    play, calls, swing = weapon_window
+    _, pending = play("Try.", [], _torch(), swing)
+    assert len(calls) == 3 and pending["playerExchanges"][0]["requestedPhase"] == "attack"
