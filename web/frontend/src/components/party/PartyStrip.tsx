@@ -106,6 +106,8 @@ export function PartyStrip() {
   const renderMember = (member: Record<string, unknown>, isLocationNpc: boolean) => {
     const name = asString(member['name'])
     if (!name) return null
+    // Never fill an unbound bystander's card from a companion's cached sheet.
+    const bound = !isLocationNpc || (!!member['occupantId'] && member['currentHp'] !== undefined)
     const first = mobile ? familiarName(name) : name.split(/[ _]+/)[0]
     const repeated = mobile && (isLocationNpc ? locationNpcs : party).some((other) => (
       other !== member && familiarName(asString(other['name']) ?? '') === first
@@ -118,14 +120,14 @@ export function PartyStrip() {
         : 'party-npc'
     return (
       <CharacterChip
-        key={`${isLocationNpc ? 'location' : 'party'}:${name}`}
+        key={`${isLocationNpc ? 'location' : 'party'}:${asString(member['occupantId']) ?? name}`}
         name={name}
         displayName={name}
         shortName={repeated ? name : first}
         variant={variant}
-        stats={ember || mobile ? partySummary(member, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : member}
+        stats={bound && (ember || mobile) ? partySummary(member, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : member}
         showVitals
-        onOpenDetails={ember || mobile ? () => kind === 'player' ? mobile ? phone.go('character') : setSelectedPlayer(name) : setSelectedNpc(name) : undefined}
+        onOpenDetails={bound && (ember || mobile) ? () => kind === 'player' ? mobile ? phone.go('character') : setSelectedPlayer(name) : setSelectedNpc(name) : undefined}
         thumbCandidates={kind === 'player' ? playerThumbCandidates(name) : npcThumbCandidates(name)}
         clickMedia={partyClickMedia(name, kind)}
         onOpenMedia={setMedia}
