@@ -376,10 +376,34 @@ def test_welcome_uses_current_escort_and_party_ids_before_names(game, monkeypatc
     note = dm._resume_party_note(party)
     assert "With you since your last move, not party members: occ:rian (Rian)." in note
     assert note.count("Rian") == 1
-    assert note.endswith("People here who do not travel with the player: Scout Mira. ")
+    assert note.endswith("People here who do not travel with the player: Scout Mira, Unknown, Missing. ")
     for key in ("locationId", "module"):
         stale = dict(party["lastMoveEscorts"], **{key: "elsewhere"})
-        assert dm._resume_people_here(dict(party, lastMoveEscorts=stale)) == ["Rian", "Scout Mira"]
+        assert dm._resume_people_here(dict(party, lastMoveEscorts=stale)) == [
+            "Rian", "Scout Mira", "Unknown", "Missing"]
+
+
+def test_arrival_excludes_travellers_and_only_explicit_hostiles(game, monkeypatch):
+    import json
+    from core.nql import occupants
+
+    web, _ = game
+    dm = web.dm_main
+    party = {"module": "Watch", "partyMembers": ["Rowan"], "worldConditions": {"currentLocationId": "B04"},
+             "partyNPCs": [{"name": "Scout Mira", "occupantId": "occ:mira"}]}
+    receipt = dict(escort=True, status="committed", occupant_id="occ:rian")
+    checkpoint = {"deferred_actions": {"actions": [{"family": "moveOccupant", "receipt": receipt}]}}
+    present = [dict(kind="person", id="occ:mira", name="Mira"),
+               dict(kind="person", id="occ:rian", name="Rian"),
+               dict(kind="person", name="rowan"),
+               dict(kind="person", name="Foe", attitude="hostile"),
+               dict(kind="person", name="Unknown", attitude="unknown"),
+               dict(kind="person", name="Missing", count=2)]
+    monkeypatch.setattr(occupants, "view", lambda places: [{"present": present}])
+    monkeypatch.setattr(dm, "get_location_data_from_party_tracker", lambda p: {"locationId": "B04"})
+    monkeypatch.setattr(dm.location_manager, "get_storage_at_location", lambda loc: [])
+    facts = dm._transition_arrival_facts(party, checkpoint)
+    assert json.loads(facts.splitlines()[-1]) == [{"name": "Unknown"}, {"name": "Missing", "count": 2}]
 
 
 def test_panel_nearby_uses_welcome_membership_and_keeps_hostiles(game, monkeypatch, tmp_path):
@@ -395,9 +419,10 @@ def test_panel_nearby_uses_welcome_membership_and_keeps_hostiles(game, monkeypat
     (tmp_path / "party_tracker.json").write_text(json.dumps(party))
     rows = [("mira", "Mira", "friendly"), ("rian", "Rian", "friendly"), ("lee", "LEE", "friendly"),
             ("kira", "Scout Kira", "friendly"), ("other", "Scout Mira", "indifferent"),
-            ("foe", "Foe", "hostile"), ("unknown", "Unknown", None)]
+            ("foe", "Foe", "hostile"), ("unknown", "Unknown", "unknown")]
     present = [dict(id="occ:" + oid, name=name, kind="person", attitude=attitude)
                for oid, name, attitude in rows]
+    present.append(dict(id="occ:missing", name="Missing", kind="person"))
     present.append(dict(id="occ:pack", name="Pack", kind="creatures", attitude="hostile"))
     roster = occupants.place_summary({"present": present}, "The_Watch", "B04")
     monkeypatch.setattr(occupants, "place_roster", lambda module, location: roster)
@@ -412,11 +437,11 @@ def test_panel_nearby_uses_welcome_membership_and_keeps_hostiles(game, monkeypat
         return [row["name"] for row in response["location_npcs"]]
 
     try:
-        assert web.dm_main._resume_people_here(party) == ["Scout Kira", "Scout Mira"]
-        assert panel() == ["Scout Kira", "Scout Mira", "Foe"]
+        assert web.dm_main._resume_people_here(party) == ["Scout Kira", "Scout Mira", "Unknown", "Missing"]
+        assert panel() == ["Scout Kira", "Scout Mira", "Foe", "Unknown", "Missing"]
         party["lastMoveEscorts"]["locationId"] = "B03"
         (tmp_path / "party_tracker.json").write_text(json.dumps(party))
-        assert panel() == ["Rian", "Scout Kira", "Scout Mira", "Foe"]
+        assert panel() == ["Rian", "Scout Kira", "Scout Mira", "Foe", "Unknown", "Missing"]
         roster = {"present": [], "people": []}
         assert panel() == []
         authored.assert_not_called()

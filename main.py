@@ -2577,8 +2577,7 @@ def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=T
 
 
 def _resume_people_here(party_tracker_data):
-    """T063's present nonhostile people, excluding travellers. At resume
-    require a known attitude and use the last move at this place for escorts."""
+    """T063's present nonhostile people, using the last move here for escorts."""
     return nearby_people(party_tracker_data) or []
 
 
@@ -2586,7 +2585,6 @@ def nearby_people(party_tracker_data, *, include_hostile=False):
     """Present non-travellers in roster order. None means the engine view
     is unavailable. The party panel also shows known hostile people."""
     from core.nql import occupants as _here_occupants
-    from utils.encoding_utils import normalize_character_name
 
     world = party_tracker_data.get("worldConditions") or {}
     module = str(party_tracker_data.get("module") or "").replace(" ", "_")
@@ -2601,6 +2599,14 @@ def nearby_people(party_tracker_data, *, include_hostile=False):
     if (isinstance(move, dict) and str(move.get("module") or "").replace(" ", "_") == module
             and str(move.get("locationId") or "") == location_id and isinstance(move.get("occupantIds"), list)):
         escorts = move["occupantIds"]
+    return [person["name"] for person in _bystanders(party_tracker_data, present, escorts,
+                                                     include_hostile=include_hostile)]
+
+
+def _bystanders(party_tracker_data, present, escorts, *, include_hostile=False):
+    """Keep present people outside the travelling group. Only explicit
+    hostility excludes someone from narration. The panel shows them too."""
+    from utils.encoding_utils import normalize_character_name
 
     party = []
     for row in list(party_tracker_data.get("partyMembers") or []) + list(party_tracker_data.get("partyNPCs") or []):
@@ -2608,10 +2614,10 @@ def nearby_people(party_tracker_data, *, include_hostile=False):
         key = normalize_character_name(name) if isinstance(name, str) and name else None
         party.append((action_handler._row_id(row), key))
 
-    attitudes = _here_occupants.ATTITUDES if include_hostile else ("friendly", "indifferent")
-    nearby = []
     for person in present:
-        if not isinstance(person, dict) or person.get("kind") != "person" or person.get("attitude") not in attitudes:
+        if not isinstance(person, dict) or person.get("kind") != "person":
+            continue
+        if not include_hostile and person.get("attitude") == "hostile":
             continue
         oid, name = person.get("id"), person.get("name")
         if not isinstance(name, str) or not name.strip() or (oid and oid in escorts):
@@ -2620,8 +2626,7 @@ def nearby_people(party_tracker_data, *, include_hostile=False):
         if any((oid == member_id if oid and member_id else key == member_key)
                for member_id, member_key in party):
             continue
-        nearby.append(name)
-    return nearby
+        yield person
 
 
 def _resume_party_note(party_tracker_data):
@@ -3736,12 +3741,9 @@ def _transition_arrival_facts(party, checkpoint=None):
     # the deferred actions before the chain) is a traveller on the roster's
     # escorts line, not a person present here. By occupant id only.
     escort_ids = set(action_handler.transition_escort_ids(checkpoint))
-    for occupant in (views[0].get("present") or []) if views else []:
-        if occupant.get("kind") != "person" or occupant.get("attitude") == "hostile":
-            continue
-        if occupant.get("id") in escort_ids:
-            continue
-        entry = {"name": occupant.get("name")}
+    rows = (views[0].get("present") or []) if views else []
+    for occupant in _bystanders(party, rows, escort_ids):
+        entry = {"name": occupant["name"]}
         if isinstance(occupant.get("count"), int) and occupant["count"] != 1:
             entry["count"] = occupant["count"]
         present.append(entry)
