@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.40] - 2026-12-20
+
+### Added
+- Rogues now deal Sneak Attack damage: on a hit with a finesse or ranged weapon made with advantage, the extra dice are added automatically once per turn and shown on the damage roll and in the result line (#2568).
+
+### Fixed
+- Weapon damage always comes from the dice that were rolled, including on critical hits; a hit can no longer deal more or less than its dice show (#2568).
+- A turn that does one thing and then travels (search the body, then follow the trail) no longer ends in the "dice rolled off the table" line; the storyteller resolves the first step with the character you chose and asks before moving on (#2569).
+- A failed search no longer reads as proof that nothing is there, and spotting a trail no longer moves the party along it (#2569).
+- When a long journey stops at a place on the way, the arrival says so plainly and no longer suggests an item was left behind (#2569).
+
 ## [1.2.39] - 2026-12-19
 
 ### Fixed
