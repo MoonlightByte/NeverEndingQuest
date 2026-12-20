@@ -539,6 +539,9 @@ uses something not on their sheet (an improvised or picked-up weapon). A
 roll with phase 'save' sets saverId to the combatantId of the creature
 making the save, which is always the player actor itself, and dc, the
 save's DC as an integer; code scores the player's answer at that dc.
+When the player must choose between checks, use kind 'choice'.
+For the check roll, use kind 'roll', phase 'check', die and, when known,
+the chosen checkAbility and skill as lowercase SRD ids (e.g. dexterity and acrobatics).
 One requiresPlayerInput represents exactly ONE next player roll or choice.
 Never combine two rolls or two spells in one request. For a multi-action turn,
 ask only for the earliest unresolved player roll; after the player supplies it,

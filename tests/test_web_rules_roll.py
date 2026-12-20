@@ -545,3 +545,95 @@ def test_idle_snapshot_offers_continue_for_saved_creation(game, tmp_path, monkey
             snapshot(False)
     finally:
         client.disconnect()
+
+
+@pytest.mark.parametrize("choice_kind", ["choice", "check"])
+@pytest.mark.parametrize("ability,skill,label", [
+    ("strength", "athletics", "Strength (Athletics)"),
+    ("dexterity", "acrobatics", "Dexterity (Acrobatics)"),
+])
+def test_combat_choice_then_named_check_on_reconnect(game, tmp_path, ability, skill, label, choice_kind):
+    import json
+    from core.managers import combat_orchestrator as co
+
+    actor = {"name": "Ren", "type": "player", "combatantId": "a", "currentHitPoints": 8,
+             "status": "alive", "initiative": 15, "faction": "party"}
+    enemy = dict(actor, name="Bandit", type="enemy", combatantId="b", initiative=8, faction="hostile")
+    path = tmp_path / "fight.json"
+    path.write_text(json.dumps({"encounterId": "e", "round": 1, "creatures": [actor, enemy],
+                                "combatState": {"pipelineMode": "agentic"}}))
+    question = "Athletics or Acrobatics?"
+    calls = []
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        calls.append(player_input)
+        if len(calls) == 1:
+            ask = {"kind": choice_kind, "prompt": question}
+            if choice_kind == "check":
+                # Ticket 005 named only one alternative, without a die or phase.
+                ask.update(checkAbility="strength", skill="athletics")
+        elif len(calls) == 3:
+            return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+                {"actorId": "a", "mode": "adjudicated", "action": "check",
+                 "playerRoll": {"phase": "check", "faces": [[21]]}},
+                {"actorId": "b", "mode": "known", "action": "defend"}]}
+        elif len(calls) == 4:
+            assert kwargs["correction"]["openRollReply"]["unfitting"]
+            ask = {"kind": "roll", "prompt": "Roll again."}
+        else:
+            ask = {"kind": "roll", "phase": "check", "die": "1d20", "prompt": "Roll.",
+                   "checkAbility": ability, "skill": skill}
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            {"actorId": "a", "mode": "adjudicated", "action": "defend" if len(calls) == 1 else "check",
+             "requiresPlayerInput": ask, "targets": [], "resources": [], "effects": []},
+            {"actorId": "b", "mode": "known", "action": "defend"}]}
+
+    def submit(line):
+        with pytest.raises(co.CombatTurnPaused) as pause:
+            co.execute_agentic_turn(str(path), ["a", "b"], {}, {}, line, intent_provider=scripted,
+                                    narrator=lambda *args: pytest.fail("Unexpected narration"))
+        pending = json.loads(path.read_text())["combatState"]["pendingTurn"]
+        return pause.value.player_message, co.open_roll_request(pending)
+
+    assert submit("I twist free.") == (question, None)
+    web, queue = game
+    client = web.socketio.test_client(web.app)
+    try:
+        client.emit("user_input", {"input": skill.title()})
+        message, roll = submit(queue.get_nowait())
+        assert len(calls) == 2 and question in calls[1] and skill.title() in calls[1]
+        assert message == "Roll." and roll["label"] == label
+        if choice_kind == "check":
+            message, retried = submit("21")
+            assert len(calls) == 4 and message == "Roll again."
+            assert retried == roll
+            roll = retried
+        with roll_prompt.reading_line(roll), roll_prompt.web_combat_card():
+            client.disconnect()
+            client = web.socketio.test_client(web.app)
+            client.emit("request_ui_snapshot", {})
+            state = received(client, "ui_state_snapshot")
+            card = state["combat_roll"]
+            assert state["roll_prompt"] is None and card["phase"] == "check"
+            assert card["label"] == label and card["purposeLabel"] == "for your check"
+            assert card["dice"] == [{"count": 1, "sides": 20}] and "dc" not in card
+            for _ in range(2):
+                client.emit("submit_check_roll", {"id": card["id"], "faces": None})
+            assert queue.get_nowait() == "roll" and queue.empty()
+    finally:
+        client.disconnect()
+
+
+def test_legacy_and_malformed_combat_checks_keep_the_original_ask():
+    from core.managers.combat_orchestrator import open_roll_request
+
+    for identity in (None, {}, {"skill": "athletics"}, {"skill": [], "checkAbility": "strength"},
+                     {"skill": "acrobatics", "checkAbility": "unknown"}):
+        ask = {"dmRequest": "Roll.", "requestedPhase": "check", "requestedRoll": "1d20"}
+        if identity is not None:
+            ask["requestedCheck"] = identity
+        roll = open_roll_request({"playerExchanges": [ask]})
+        assert roll == {"kind": "ask", "phase": "check", "label": "check",
+                        "dice": [{"count": 1, "sides": 20}], "eachDie": False}
+        with roll_prompt.reading_line(roll), roll_prompt.web_combat_card():
+            assert roll_prompt.line_roll() == roll and roll_prompt.current() is None
