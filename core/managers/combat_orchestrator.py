@@ -37,6 +37,8 @@ from core.combat.pipeline import CombatBonusAttackRollRequired, _intent_for_acto
 from core.combat.resolver import (
     _action_entries,
     _sheet_combatants,
+    adjudicated_weapon,
+    bind_named_weapon,
     player_attack_view,
     declared_heal,
     feature_heal_key,
@@ -58,10 +60,10 @@ from core.combat.resolver import (
     player_weapon_attack_score,
     attack_damage_riders,
     critical_rider,
+    sneak_attack_rider,
     is_attack_roll_action,
     spell_attack_violations,
     attack_row,
-    attack_row_refs,
     json_ref,
     sent_row_lists,
     stale_row_refs,
@@ -665,7 +667,9 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
         if not terms or not _is_human_controlled(encounter, actor):
             intent.pop("playerRoll", None)
             continue
-        if last.get("rolledBy") == "game" and isinstance(last.get("rolledFaces"), list):
+        if last.get("verifiedWeaponFaces") and previous.get("weaponRoll"):
+            intent["playerRoll"] = {"phase": phase, "faces": deepcopy(last["verifiedWeaponFaces"])}
+        elif last.get("rolledBy") == "game" and isinstance(last.get("rolledFaces"), list):
             intent["playerRoll"] = {"phase": phase, "faces": deepcopy(last["rolledFaces"])}
         roll = intent.get("playerRoll")
         if roll is None:
@@ -741,6 +745,7 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
                 requested_slot_level=previous.get("requestedSlotLevel"),
                 requested_dc=previous.get("requestedDc"),
                 attack_binding=previous.get("attackBinding"),
+                weapon_roll=previous.get("weaponRoll"),
                 timeout_seconds=None,
             )
             message = str(previous.get("dmRequest") or "").strip()
@@ -804,10 +809,12 @@ def _answered_rolls(pending, kept=None):
         if answer.get("rolledBy") == "game" and isinstance(answer.get("rolledFaces"), list):
             faces, source = deepcopy(answer["rolledFaces"]), "game"
         else:
-            faces, source = deepcopy((kept or {}).get(index)), "player"
+            faces, source = deepcopy(answer.get("verifiedWeaponFaces") or (kept or {}).get(index)), "player"
         phase = str(request.get("requestedPhase") or "").strip().casefold()
         answered.append({"phase": phase, "requestedRoll": request.get("requestedRoll"),
                          "terms": [list(term) for term in terms], "faces": faces, "source": source})
+        if request.get("weaponRoll"):
+            answered[-1]["weaponRoll"] = deepcopy(request["weaponRoll"])
     return answered
 
 
@@ -874,6 +881,48 @@ def _keep_answered_roll(batch, encounter, pending, kept=None):
     return records
 
 
+def _weapon_target(intent):
+    if intent.get("targetId"):
+        return intent["targetId"]
+    targets = intent.get("targets")
+    if isinstance(targets, list) and len(targets) == 1 and isinstance(targets[0], dict):
+        return targets[0].get("combatantId")
+    return None
+
+
+def _bind_weapon_answer(intent, pending, answered):
+    """Only the same actor and target can use a weapon receipt. A later
+    declaration can omit the row, but cannot replace one already rolled."""
+    target = _weapon_target(intent)
+    last = next((x for x in reversed(live_exchanges(pending)) if x.get("codeWeaponDamage")), {})
+    native = last.get("codeWeaponDamage")
+    answered_row = next((a["weaponRoll"] for a in reversed(answered) if a.get("weaponRoll")), None)
+    bound = native or answered_row or next(
+        (x["weaponRoll"] for x in reversed(live_exchanges(pending)) if x.get("weaponRoll")), None)
+    if (not isinstance(bound, dict) or bound.get("actorId") != intent["actorId"]
+            or not isinstance(bound.get("abilityRow"), dict) or not bound.get("targetId")
+            or target and bound["targetId"] != target):
+        return
+    if not target and not intent.get("targets"):
+        intent["targetId"] = bound["targetId"]
+    if not intent.get("abilityRow") or intent.get("attacks", 1) == 1:
+        intent["abilityRow"] = deepcopy(bound["abilityRow"])
+    if bound is answered_row and "keptFaces" in bound and bound["abilityRow"] == intent["abilityRow"]:
+        # The recovery card was the missing damage term. A repeated T096
+        # request cannot replace that answer with another full roll.
+        request = intent.get("requiresPlayerInput")
+        if _roll_request_purpose(request) == "damage":
+            intent.pop("requiresPlayerInput")
+        if not intent.get("targets"):
+            intent["targets"] = [{"combatantId": bound["targetId"], "hpDelta": 0}]
+    if native and native["abilityRow"] == intent["abilityRow"]:
+        proof = deepcopy(native)
+        # Older game receipts kept the faces beside the proof.
+        if "damage" not in proof and last.get("rolledBy") == "game" and last.get("rolledFaces"):
+            proof["damageFaces"] = deepcopy(last["rolledFaces"][0])
+        intent["codeWeaponDamage"] = proof
+
+
 def _attach_answered_rolls(batch, encounter, pending, kept=None):
     """#1111: the human intent carries this turn's answered dice with faces as
     a typed record (answeredRolls), so its adjudicated event records the dice
@@ -886,14 +935,19 @@ def _attach_answered_rolls(batch, encounter, pending, kept=None):
     for intent in (batch or {}).get("intents", []) or []:
         if isinstance(intent, dict):
             intent.pop("riderRolls", None)
+            intent.pop("answeredRolls", None)
+            intent.pop("codeWeaponDamage", None)
         actor = combatant_by_id(encounter, intent.get("actorId")) if isinstance(intent, dict) else None
         if isinstance(actor, dict) and _is_human_controlled(encounter, actor) and intent.get("mode") == "adjudicated":
             if answered:
                 intent["answeredRolls"] = [
                     {"purpose": _roll_request_purpose({"phase": item["phase"]}) or item["phase"],
-                     "terms": deepcopy(item["terms"]), "faces": deepcopy(item["faces"]), "source": item["source"]}
+                     "terms": deepcopy(item["terms"]), "faces": deepcopy(item["faces"]), "source": item["source"],
+                     **({"weaponRoll": item["weaponRoll"]} if "weaponRoll" in item else {})}
                     for item in answered
                 ]
+            if intent.get("action") == "attack":
+                _bind_weapon_answer(intent, pending, answered)
             if riders:
                 intent["riderRolls"] = deepcopy(riders)
 
@@ -1415,49 +1469,25 @@ def _validate_player_weapon_question(batch, encounter, characters):
         )
 
 
-def _weapon_named_without_row(intent, encounter, characters):
-    """#2386: the actor's listed attack rows ([{rowRef, name}], every executable
-    row) when a human player's attack names a listed attack row in the typed
-    requiresPlayerInput.weaponName but carries no abilityRow; else None. Such a
-    reply is ruled on the model's own dice, so the planner is asked to point at
-    the row. The whole-name compare (case-folded, as #263 compares this field)
-    is owner-approved 2026-12-11 for #2386 only to decide whether to ask; the
-    row is never taken from the name, and the compare must not be widened."""
-    if not isinstance(intent, dict) or intent.get("action") != "attack" or intent.get("abilityRow") is not None:
-        return None
-    request = intent.get("requiresPlayerInput")
-    weapon = request.get("weaponName") if isinstance(request, dict) else None
-    if not isinstance(weapon, str) or not weapon.strip():
-        return None
-    actor = combatant_by_id(encounter, intent.get("actorId"))
-    if not isinstance(actor, dict) or actor.get("type") != "player" or not _is_human_controlled(encounter, actor):
-        return None
-    sheet = player_attack_view(encounter, actor, (characters or {}).get(actor.get("name")))
-    rows = attack_row_refs(sheet, actor.get("combatantId"))
-    wanted = weapon.strip().casefold()
-    if any(str(row.get("name") or "").strip().casefold() == wanted for row in rows):
-        return rows
-    return None
-
-
-def _validate_weapon_row_pointed(batch, encounter, characters):
-    """#2386: a player's attack that names a listed attack row only by
-    weaponName goes back to the model with the actor's listed rows (the K1
-    legal-rows correction), so the engine resolves the row. As #1606's ask,
-    it fires once per attempt loop (row_asked) and before the last attempt
-    only: the next batch stands as today, #1251 never counts the asked batch,
-    and this check never ends a turn."""
-    for intent in (batch or {}).get("intents", []) or []:
-        rows = _weapon_named_without_row(intent, encounter, characters)
-        if not rows:
+def _bind_weapon_rows(batch, encounter, characters, unresolved):
+    """Use the ordinary bounded K1 correction for every ambiguous attempt,
+    including the last. Dropping a name in a correction cannot free a delta."""
+    for intent in (batch or {}).get("intents") or []:
+        if not isinstance(intent, dict) or intent.get("mode") != "adjudicated":
             continue
-        actor = combatant_by_id(encounter, intent.get("actorId"))
-        raise CombatIntentError(
-            "%s has no listed attack at abilityRow %s (ability %r)"
-            % (actor.get("name"), json_ref(intent.get("abilityRow")), intent.get("ability")),
-            intent.get("actorId"),
-            {"legalRows": rows, "retryable": True, "issue": "2386"},
-        )
+        actor_id = intent.get("actorId")
+        if not isinstance(actor_id, str):
+            continue
+        bound, problem = bind_named_weapon(encounter, characters, intent, actor_id in unresolved)
+        if problem:
+            unresolved.add(actor_id)
+            actor = combatant_by_id(encounter, actor_id) or {}
+            raise CombatIntentError(
+                "%s has no listed attack at abilityRow %s (ability %r)"
+                % (actor.get("name"), json_ref(intent.get("abilityRow")), intent.get("ability")),
+                actor_id, problem)
+        if bound is not intent:
+            intent["abilityRow"] = bound["abilityRow"]
 
 
 def _guard_unarmed_damage(batch, encounter, characters):
@@ -1559,7 +1589,7 @@ def _damage_is_dice(intent, sheet, actor_id):
 
 
 def _has_code_weapon_damage(pending, intent, sheet):
-    """Only #1606 reads this proof from a completed code weapon fallback."""
+    """A completed native swing does not need a second damage request."""
     exchanges = (pending or {}).get("playerExchanges")
     actors = (pending or {}).get("actorIds")
     if (intent.get("action") != "attack"
@@ -1571,8 +1601,8 @@ def _has_code_weapon_damage(pending, intent, sheet):
         return False
     if (ask.get("withdrawn", False) is not False or answer.get("withdrawn", False) is not False
             or not isinstance(ask.get("dmRequest"), str) or not ask["dmRequest"] or "requestedRoll" in ask
-            or ask.get("requestedPhase") != "damage"
-            or "dmRequest" in answer or answer.get("rolledBy") != "game"):
+            or ask.get("requestedPhase") not in ("attack", "damage")
+            or "dmRequest" in answer):
         return False
     proof = answer.get("codeWeaponDamage")
     target = intent.get("targetId")
@@ -1589,13 +1619,18 @@ def _has_code_weapon_damage(pending, intent, sheet):
     row = attack_row(sheet, proof.get("abilityRow"), proof["actorId"])
     if row is None or row != proof.get("rowAtOpen"):
         return False
+    if ask.get("requestedPhase") == "attack":
+        return proof.get("hit") is False
     try:
         count, sides = player_weapon_attack_dice({"phase": "damage", "critical": proof["critical"]}, row)
     except ValueError:
         return False
+    total = proof.get("damage")
+    if type(total) is int and count <= total <= count * sides:
+        return True
     faces = answer.get("rolledFaces")
     return (
-        ask.get("requestedDie") == "%dd%d" % (count, sides)
+        answer.get("rolledBy") == "game" and ask.get("requestedDie") == "%dd%d" % (count, sides)
         and isinstance(faces, list) and len(faces) == 1
         and isinstance(faces[0], list) and len(faces[0]) == count
         and all(type(face) is int and 1 <= face <= sides for face in faces[0])
@@ -2095,7 +2130,9 @@ def _tray_faces(text, record, entry):
         taken = [index for index, (_face, die) in enumerate(dice) if die == rider_sides][-rider_count:]
         if len(taken) != rider_count or any(not 1 <= dice[index][0] <= rider_sides for index in taken):
             return "invalid"
-        totals.insert(0, sum(dice[index][0] for index in taken))
+        group = [dice[index][0] for index in taken]
+        rider = record["damageRiders"][-1 - len(totals)]
+        totals.insert(0, group if rider.get("sneakAttack") and len(group) > 1 else sum(group))
         dice = [item for index, item in enumerate(dice) if index not in taken]
     if len(dice) != count or any(die != wanted or not 1 <= face <= die for face, die in dice):
         return "invalid"
@@ -2139,7 +2176,46 @@ def _rider_answers(pending):
             for answer in exchange.get("riderAnswers") or [] if isinstance(answer, dict)]
 
 
-def _rider_offer(encounter, characters, pending, batch, actor_id, request):
+def _weapon_question(encounter, characters, intent):
+    """Normalize before repeat detection and publication. Preserve the DM's
+    own question only when its typed dice already fit the swing."""
+    request = intent.get("requiresPlayerInput")
+    purpose = _roll_request_purpose(request)
+    if (purpose not in ("attack", "damage") or request.get("kind") != "roll"
+            or intent.get("action") != "attack" or not intent.get("abilityRow")):
+        return None
+    aimed = _weapon_target(intent)
+    targets = intent.get("targets") or []
+    target = combatant_by_id(encounter, aimed)
+    attack = None
+    if purpose == "damage":
+        attack = next((a for a in reversed(intent.get("answeredRolls") or [])
+                       if a["purpose"] == "attack"
+                       and a.get("weaponRoll", {}).get("targetId", aimed) == aimed
+                       and a.get("weaponRoll", {}).get("abilityRow", intent["abilityRow"]) == intent["abilityRow"]), None)
+    record = adjudicated_weapon(encounter, characters, intent, target, attack,
+                                _fresh_rolls(encounter) if attack else None)
+    if not record:
+        return None
+    proof = {k: record[k] for k in ("actorId", "targetId", "abilityRow", "mode")}
+    if purpose == "attack" and not intent.get("codeWeaponDamage"):
+        return proof
+    row = record["rowAtOpen"]
+    if record.get("hit") is False or is_flat_attack(row) or intent.get("codeWeaponDamage"):
+        if "hit" in record or intent.get("codeWeaponDamage"):
+            intent.pop("requiresPlayerInput")
+            if not targets:
+                intent["targets"] = [{"combatantId": aimed, "hpDelta": 0}]
+        return None
+    proof["critical"] = record.get("critical", False)
+    die = "%dd%d" % player_weapon_attack_dice(record, row)
+    if _typed_roll(request) != die:
+        intent["requiresPlayerInput"] = {"kind": "roll", "phase": "damage", "die": die,
+                                          "weaponName": _spoken_weapon(record, row)}
+    return proof
+
+
+def _rider_offer(encounter, characters, pending, batch, actor_id, request, weapon_roll=None):
     """#1666: the riders code asks for beside T096's damage ask, or None. T096
     never gets the rider's die in an ask or its face in an answer: its ask is
     the main die, code adds its own sentence when showing it, and the answer is
@@ -2152,7 +2228,7 @@ def _rider_offer(encounter, characters, pending, batch, actor_id, request):
         return None
     intent = next((item for item in (batch or {}).get("intents", []) or []
                    if isinstance(item, dict) and item.get("actorId") == actor_id
-                   and isinstance(item.get("requiresPlayerInput"), dict)), None)
+                   and (weapon_roll or isinstance(item.get("requiresPlayerInput"), dict))), None)
     if intent is None or not is_attack_roll_action(intent):
         return None
     aimed = {entry.get("combatantId") for entry in intent.get("targets") or [] if isinstance(entry, dict)}
@@ -2166,6 +2242,18 @@ def _rider_offer(encounter, characters, pending, batch, actor_id, request):
               for rider in attack_damage_riders(encounter, characters, actor_id, target)
               if not any(item.get("label") == rider["label"] and item.get("combatantId") == target.get("combatantId")
                          for item in held)]
+    # The weapon question has already scored this swing. Double both
+    # groups once from that same verdict, never from the proposed die.
+    if (weapon_roll and weapon_roll["targetId"] == target["combatantId"]
+            and not weapon_roll.get("keptFaces") and not any(item.get("sneakAttack") for item in held)):
+        sheet = characters.get(actor["name"])
+        row = attack_row(sheet, weapon_roll["abilityRow"], actor_id)
+        sneak = sneak_attack_rider(sheet, row, weapon_roll["mode"]) if row else None
+        if sneak:
+            riders.insert(0, dict(sneak, combatantId=target["combatantId"],
+                                  abilityRow=weapon_roll["abilityRow"], rowAtOpen=row))
+    if weapon_roll and weapon_roll.get("critical"):
+        riders = [critical_rider(r) for r in riders]
     if not riders:
         return None
     named = next((request[field].strip() for field in ("spellName", "weaponName")
@@ -2182,6 +2270,10 @@ def _rider_each(terms, riders):
 def _rider_sentence(offer, terms):
     """#1666: code's own sentence after T096's ask, whose words it never edits."""
     riders = offer["riders"]
+    if riders[0].get("sneakAttack") and len(terms) == 1:
+        entry = riders[0]["rowAtOpen"]
+        return _rider_ask({"damageRiders": riders, "ability": entry["name"]}, entry,
+                          *terms[0], bool(_rider_each(terms, riders)))
     return "Roll %s too, one number for each%s." % (
         " and ".join("%s for %s" % (rider["die"], rider["label"]) for rider in riders), _rider_each(terms, riders))
 
@@ -2321,6 +2413,7 @@ def _answer_rider_offer(encounter_path, encounter, pending, text, invocation_cla
         encounter_path, pending.get("turnId"),
         " ".join(str(face) for group in faces[:len(terms)] for face in group),
         timeout_seconds=None, spoken=text, rider_answers=answers,
+        verified_faces=faces[:len(terms)] if last.get("weaponRoll") else None,
         invocation_claim=invocation_claim, expected_ask=ask_occurrence(pending),
     )
     return True
@@ -2517,6 +2610,15 @@ def _damage_receipt(record, entry, values, count, sides, added=""):
 _TRAIT_WORDS = {"resistance": "resistant", "vulnerability": "vulnerable", "immunity": "immune"}
 
 
+def _sneak_receipt(sneak, dice, rolled):
+    text = dice
+    bonus = sneak["rawDamage"] - rolled - sneak["rolled"]
+    if bonus:
+        text += ", %+d bonus" % bonus
+    return text + ", Sneak Attack %s = %d, total = %d %s" % (
+        sneak["die"], sneak["rolled"], sneak["rawDamage"], sneak["damageType"])
+
+
 def _scored_damage_line(scored, target_id, encounter, characters, off_hand=False):
     """#1721: the player's weapon hit as scored, from the typed journal only:
     the damage roll row (value, faces, facesTreated) and the swing (damage,
@@ -2539,7 +2641,10 @@ def _scored_damage_line(scored, target_id, encounter, characters, off_hand=False
     damage = int(swing.get("damage") or 0)
     raw = swing.get("rawDamage", damage)
     text = dice
-    if raw != rolled:
+    sneak = scored["outcome"].get("sneakAttack")
+    if sneak:
+        text = _sneak_receipt(sneak, dice, rolled)
+    elif raw != rolled:
         text += ", %+d bonus = %d" % (raw - rolled, raw)
     traits = [_TRAIT_WORDS.get(trait, trait) for trait in swing.get("damageTraits") or []]
     if traits:
@@ -2605,6 +2710,19 @@ def _ruled_damage_lines(event, encounter, characters):
         if not isinstance(record, dict):
             continue
         before, after = record.get("hpBefore"), record.get("hpAfter")
+        sneak = outcome.get("sneakAttack")
+        if sneak and sneak["combatantId"] == record.get("combatantId"):
+            target = combatant_by_id(encounter, record["combatantId"])
+            base = sneak["rawDamage"] - sneak["rolled"]
+            row = sneak.get("weapon")
+            text = (_sneak_receipt(sneak, "%s = %d" % (row["die"], row["value"]), row["value"])
+                    if row else _sneak_receipt(sneak, str(base), base))
+            traits = [_TRAIT_WORDS.get(t, t) for t in sneak["damageTraits"]]
+            if traits:
+                text += ", %s: %d" % (", ".join(traits), sneak["damage"])
+            lines.append("%s damage on %s%s: %s." % (
+                weapon, _spoken_name(target.get("name")), " (critical)" if sneak.get("critical") else "", text))
+            continue
         if type(before) is not int or type(after) is not int or after >= before:
             continue
         delta = ruled.get(record.get("combatantId"))
@@ -2670,7 +2788,10 @@ def _fitting_values(values, record, entry):
                 term_faces, tail = tail[:rider_count], tail[rider_count:]
                 if not all(1 <= value <= rider_sides for value in term_faces):
                     break
-                totals.append(sum(term_faces))
+                # Keep individual Sneak Attack faces when supplied, even
+                # though older rider terms are represented by their totals.
+                rider = record["damageRiders"][len(totals)]
+                totals.append(term_faces if rider.get("sneakAttack") and len(term_faces) > 1 else sum(term_faces))
             else:
                 return list(values[:count]) + totals
         # #1666: one number per term: the weapon's total (or its dice), then
@@ -2698,6 +2819,9 @@ def _term_values(faces, record, entry):
     if not riders or len(faces) != 1 + len(riders):
         return "invalid"
     count, _sides = player_weapon_attack_dice(record, entry)
+    if any(r.get("sneakAttack") for r in record["damageRiders"]) and len(faces[0]) == count and all(
+            len(group) == size for group, (size, _) in zip(faces[1:], riders)):
+        return _fitting_values([face for group in faces for face in group], record, entry)
     main = list(faces[0]) if _wants_each_die(record, count) else [sum(faces[0])]
     return _fitting_values(main + [sum(term) for term in faces[1:]], record, entry)
 
@@ -3186,6 +3310,8 @@ def _open_off_hand_phase(encounter_path, encounter, characters, pending, batch, 
     entry = weapon_attack_sheet_entry(encounter, characters, phase_intent)
     record = open_player_weapon_attack(encounter, characters, phase_intent, entry, _fresh_rolls(encounter))
     record["bonusAttack"] = True
+    if request.get("sneakAttackUsed"):
+        record["sneakAttackUsed"] = True
     record["batch"] = deepcopy(batch)
     if isinstance(main_swing, dict):
         record["mainSwing"] = {key: deepcopy(value) for key, value in main_swing.items()
@@ -3486,6 +3612,11 @@ def _score_weapon_d20(encounter, characters, record, entry):
                    "attackTotal": total, "targetAC": ac})
     marked = attack_damage_riders(encounter, characters, record.get("actorId"),
                                   combatant_by_id(encounter, record.get("targetId"))) if hit else []
+    if hit and not record.get("sneakAttackUsed") and not record.get("spell"):
+        actor = combatant_by_id(encounter, record.get("actorId"))
+        sneak = sneak_attack_rider((characters or {}).get(actor.get("name")), entry, record.get("mode"))
+        if sneak:
+            marked.insert(0, sneak)
     if critical:
         # #1890: marked once, doubled on a critical; every reader of the
         # card, the tray and the commit takes the die from this record.
@@ -3638,7 +3769,8 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
     game_card = None
     if values:
         source = "player"
-        rider_faces = [[value] for value in values[-len(riders):]] if riders else []
+        rider_faces = [value if isinstance(value, list) else [value]
+                       for value in values[-len(riders):]] if riders else []
         values = values[:-len(riders)] if riders else values
     else:
         die = 20 if phase == "attack" else sides
@@ -4514,7 +4646,7 @@ def execute_agentic_turn(
     asked_dc_corrected = set()
     damage_asked = False
     outcome_asked = False
-    row_asked = False
+    unresolved_weapons = set()
     window_kind = _window_kind(encounter, pending.get("actorIds", []))
     capability_count, rule_count = _diagnostic_context_counts(spell_references)
     attempt_number = 0
@@ -4667,6 +4799,7 @@ def execute_agentic_turn(
             _pause_for_refused_resource(encounter_path, pending, player_resource_refusal,
                                         immutable_voice_intents)
 
+        weapon_rolls = {}
         try:
             binding = _answered_attack_binding(pending) if isinstance(batch, dict) else None
             if binding and binding.get("kind") == "unproved":
@@ -4742,6 +4875,10 @@ def execute_agentic_turn(
                 refused_replies = 0
                 continue
             _keep_accepted_faces(pending, batch, accepted_faces)
+            # A native takeover can persist the other actors' intents now.
+            # Replace all provider roll claims before either path can use them.
+            _attach_answered_rolls(batch, encounter, pending, accepted_faces)
+            _bind_weapon_rows(batch, encounter, characters, unresolved_weapons)
             # Item 10 (r2): the answered save keeps the DC it was asked at.
             _check_asked_save_dc(batch, asked_dc_corrected)
             # R2: a bonusAction outside the actor's bonusActionNames is
@@ -4832,12 +4969,13 @@ def execute_agentic_turn(
                     continue
             _guard_unarmed_damage(batch, encounter, characters)
             _validate_player_input_request_ownership(batch, encounter)
+            for item in batch.get("intents") or []:
+                if isinstance(item, dict) and isinstance(item.get("actorId"), str):
+                    weapon_rolls[item["actorId"]] = _weapon_question(encounter, characters, item)
             if attempt_number < max(2, int(max_intent_attempts or 3)):
                 # The last attempt lets a genuine question through rather than
                 # leave the player's turn without an answer.
                 _validate_player_weapon_question(batch, encounter, characters)
-                if not row_asked:
-                    _validate_weapon_row_pointed(batch, encounter, characters)
                 _validate_flat_damage_request(batch, encounter, characters)
                 if not damage_asked:
                     _validate_unrolled_player_damage(batch, encounter, characters, pending, accepted_faces)
@@ -4912,7 +5050,6 @@ def execute_agentic_turn(
                         rules_contract_key=audit.get("contractKey"),
                         rules_contract_version=audit.get("version"),
                     )
-            _attach_answered_rolls(batch, encounter, pending, accepted_faces)
             batch = _with_scored_caster(batch, pending)
             rolls = _fresh_rolls(encounter)
             window_options = {
@@ -5001,10 +5138,13 @@ def execute_agentic_turn(
                 intents=len(batch.get("intents") or []) if isinstance(batch, dict) else None,
             )
             typed_roll = _typed_roll(request)
-            # #1118: the model's own request carries the offer to roll for the player.
             player_message = _request_text(request)
-            # #1666: dmRequest stays T096's own; only the shown line has code's sentence.
-            offer = _rider_offer(encounter, characters, pending, batch, exc.actor_id, request)
+            weapon_roll = exc.feedback.get("weaponRoll") or weapon_rolls.get(exc.actor_id)
+            offer = _rider_offer(encounter, characters, pending, batch, exc.actor_id, request, weapon_roll)
+            shown = player_message
+            if offer:
+                extra = _rider_sentence(offer, _roll_die_terms(typed_roll))
+                shown = extra if offer["riders"][0].get("sneakAttack") else _join_ask(player_message, extra)
             record_pending_player_request(
                 encounter_path,
                 pending.get("turnId"),
@@ -5016,6 +5156,8 @@ def execute_agentic_turn(
                 requested_slot_level=_asked_slot_level(encounter, batch, exc.actor_id, request),
                 requested_dc=_asked_save_dc(request),
                 rider_offer=offer,
+                weapon_roll=weapon_roll,
+                verified_faces=accepted_faces.get(len(pending.get("playerExchanges") or []) - 1),
                 attack_binding=binding,
                 expected_pending=pending if binding is not None else None,
                 invocation_claim=invocation_claim if binding is not None else None,
@@ -5023,8 +5165,7 @@ def execute_agentic_turn(
             )
             raise CombatTurnPaused(
                 "Combat resolution requires more player input",
-                player_message=(_join_ask(player_message, _rider_sentence(offer, _roll_die_terms(typed_roll)))
-                                if offer else player_message),
+                player_message=shown,
             ) from exc
         except (CombatIntentError, IndexError, TypeError, ValueError) as exc:
             refused = (getattr(exc, "feedback", None) or {}).get("playerChargeRefusal") \
@@ -5058,15 +5199,12 @@ def execute_agentic_turn(
                 # Item 10: one correction per actor; then the engine scores the asked DC.
                 asked_dc_corrected.add(exc.actor_id)
             asked_issue = exc.feedback.get("issue") if isinstance(getattr(exc, "feedback", None), dict) else None
-            asked_again = asked_issue in ("1606", "1781", "2386")
+            asked_again = asked_issue in ("1606", "1781")
             if asked_issue == "1606":
                 # #1606: one correction per attempt loop; the next batch stands.
                 damage_asked = True
             elif asked_issue == "1781":
                 outcome_asked = True
-            elif asked_issue == "2386":
-                # #2386: as #1606, one ask per attempt loop; the next batch stands.
-                row_asked = True
             correction = _intent_correction(exc, batch=batch)
             failure_class = _resolution_failure_class(exc)
             rules_drift = (
@@ -5099,7 +5237,7 @@ def execute_agentic_turn(
                 rules_contract_key=rules_drift.get("contractKey"),
                 rules_contract_version=rules_drift.get("version"),
             )
-            # #1606, #1781, #2386: their ask is not a rejection, so #1251 never counts that batch.
+            # #1606, #1781: their ask is not a rejection, so #1251 never counts that batch.
             # A reused batch is already logged: only a provider's reply is new.
             logged = provider_batch is not None and not asked_again and reused_batch is None
             repeated = logged and provider_batch in rejected_batches

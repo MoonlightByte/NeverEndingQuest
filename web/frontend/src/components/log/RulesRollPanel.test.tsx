@@ -76,13 +76,16 @@ it('docks desktop submission beside Clear, with no duplicate panel buttons', () 
   expect(emitC).toHaveBeenCalledTimes(1)
 })
 
-it('offers a combat roll without treating damage as d20s or taking over the composer', () => {
+it.each([
+  { count: 2, sides: 4, name: 'Fire' },
+  { count: 1, sides: 6, name: 'Sneak Attack' },
+])('offers a combat roll with $name without taking over the composer', ({ count, sides, name }) => {
   useRulesRoll.getState().setPrompt(null, {
     id: 'hit', kind: 'combat', phase: 'damage', purposeLabel: 'for damage', label: 'Sword', submitted: false,
-    dice: [{ count: 2, sides: 6 }, { count: 1, sides: 4, name: 'Fire' }],
+    dice: [{ count, sides: 6 }, { count: 1, sides, name }],
   })
   render(<InputBar />)
-  expect(screen.getByText('2d6 + 1d4 Fire')).toBeTruthy()
+  expect(screen.getByText(`${count}d6 + 1d${sides} ${name}`)).toBeTruthy()
   expect(screen.queryByLabelText('Die 1')).toBeNull()
   const input = screen.getByLabelText('Player input')
   fireEvent.change(input, { target: { value: '7' } })

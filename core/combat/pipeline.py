@@ -539,7 +539,7 @@ def _raise_bonus_problem(sheet, bonus, actor_id, problem):
         )
 
 
-def _resolve_off_hand(encounter, characters, actor, controller, bonus, event_id, roll_source, phase):
+def _resolve_off_hand(encounter, characters, actor, controller, bonus, event_id, roll_source, phase, sneak_used=False):
     """R3: the Off-hand Attack, after the Action (SRD Light: "later on the
     same turn"). A target already down is not attacked (nothing is spent). The
     player's swing is scored by code from the faces of its completed roll phase;
@@ -575,7 +575,8 @@ def _resolve_off_hand(encounter, characters, actor, controller, bonus, event_id,
     record["ability"] = weapon.get("name")
     if controller == "human" and not (isinstance(phase, dict) and phase.get("ready") is True):
         raise CombatBonusAttackRollRequired(
-            actor_id, {"ability": weapon.get("name"), "abilityRow": deepcopy(ref), "targetId": bonus.get("targetId")})
+            actor_id, {"ability": weapon.get("name"), "abilityRow": deepcopy(ref), "targetId": bonus.get("targetId"),
+                       "sneakAttackUsed": sneak_used})
     rows = hands.light_melee_rows(sheet)
     row = (rows or {}).get(weapon.get("name"))
     if row is None:
@@ -592,9 +593,10 @@ def _resolve_off_hand(encounter, characters, actor, controller, bonus, event_id,
     sub = {"actorId": actor_id, "action": "attack", "ability": weapon.get("name"), "abilityRow": deepcopy(ref),
            "targetId": bonus.get("targetId"), "description": record["description"]}
     if controller == "human":
-        resolution = resolve_player_weapon_attack(encounter, scoring, sub, phase, "%s-B" % event_id, roll_source)
+        resolution = resolve_player_weapon_attack(
+            encounter, scoring, sub, phase, "%s-B" % event_id, roll_source, sneak_used=sneak_used)
     else:
-        resolution = resolve_intent(encounter, scoring, sub, roll_source, "%s-B" % event_id)
+        resolution = resolve_intent(encounter, scoring, sub, roll_source, "%s-B" % event_id, sneak_used=sneak_used)
     if resolution.get("violations"):
         feedback = {"violations": ["bonusAction: %s" % v for v in resolution["violations"]], "retryable": True}
         raise CombatIntentError("; ".join(feedback["violations"]), actor_id, feedback)
@@ -1071,6 +1073,9 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
         else:
             raise CombatIntentError("Unknown intent mode %r" % mode, actor_id)
 
+        if resolution.get("weaponRequest") and controller == "human":
+            raise CombatPlayerInputRequired("The player's turn needs additional input", actor_id,
+                                            resolution["weaponRequest"])
         if stale_target_normalization:
             resolution["event"].setdefault("normalizations", []).append(
                 stale_target_normalization
@@ -1122,6 +1127,8 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             raise no_outcome
         if resolution.get("violations"):
             feedback = {"violations": list(resolution["violations"])}
+            if resolution.get("weaponRowAmbiguous"):
+                feedback.update(resolution["weaponRowAmbiguous"])
             if resolution.get("featureHealLimits"):
                 # #669: the typed limits the correction names; a player's
                 # actor keeps the choice (the orchestrator pauses for it).
@@ -1165,6 +1172,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
         if off_hand:
             resolution["event"]["bonusAction"], next_encounter, next_characters = _resolve_off_hand(
                 next_encounter, next_characters, actor, controller, bonus, event_id, roll_source, off_hand_phase,
+                sneak_used="sneakAttack" in resolution["event"]["outcome"],
             )
         # #1900 C4: a sleeper this event damaged and left above 0 wakes in the
         # same commit (the remove op is on the event, so the commit replay

@@ -2254,6 +2254,57 @@ def _rider_row(rider, faces, target, source=None):
     return row
 
 
+def sneak_attack_die(sheet):
+    """The typed grant and single-class level. Never guess a Rogue level."""
+    if not isinstance(sheet, dict):
+        return None
+    features = sheet.get("classFeatures")
+    if not isinstance(features, list) or not any(
+            isinstance(f, dict) and f.get("name") == "Sneak Attack" for f in features):
+        return None
+    from core.nql import class_conditions
+    from core.leveling.tables import tables
+
+    level = sheet.get("level")
+    if (type(level) is not int or not isinstance(sheet.get("classes") or [], list)
+            or class_conditions.class_names(sheet) != ["rogue"]):
+        return None
+    return tables()["classes"]["rogue"]["table_columns"]["Sneak Attack"].get(str(level))
+
+
+def sneak_attack_rider(sheet, entry, mode):
+    """SRD 5.2.1 Rogue. No ally distance is known yet. Only the final
+    mode (after cancellation) can establish the situational condition."""
+    if mode != "advantage" or not entry.get("damageType"):
+        return None
+    from core.nql import hands
+
+    die = sneak_attack_die(sheet)
+    if die and hands.sneak_attack_weapon(sheet, entry):
+        return {"label": "Sneak Attack", "die": die, "damageType": entry["damageType"], "sneakAttack": True}
+    return None
+
+
+def _sneak_damage(event, rider, target, trait_sheet, hp, base, rolls):
+    """One use on the actor's turn event. The dice are separate in the
+    journal but share the weapon's type, rounding, HP write and save."""
+    from core.nql import attacks
+
+    faces = rider.get("faces") or _rolled_rider_faces(
+        rider, rolls, event["actorId"], target["combatantId"])
+    event["rolls"].append(_rider_row(rider, faces, target, rider.get("source")))
+    raw = max(0, base + sum(faces))
+    kind = rider["damageType"]
+    result = attacks.treat(amount=raw, damage_type=kind, target_sheet=trait_sheet,
+                           target_hp=hp, target_max_hp=int(target.get("maxHitPoints") or 0))
+    damage, traits = ((result.damage, list(result.traits)) if result.ok
+                      else _typed_damage(trait_sheet, kind, raw))
+    event["outcome"]["sneakAttack"] = {
+        "combatantId": target["combatantId"], "die": rider["die"], "rolled": sum(faces),
+        "damageType": kind, "rawDamage": raw, "damage": damage, "damageTraits": traits}
+    return raw, damage, traits
+
+
 def critical_rider(rider):
     """#1890: a damage rider on a critical hit, its dice rolled twice (SRD
     Critical Hits: "you also roll those dice twice"). A copy; the flat term,
@@ -2424,7 +2475,7 @@ def _project_swing_target(target, sheet, preview, operations, wake_id):
 
 
 def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override=None, great_weapon=None, bonus_dice=None,
-                   riders=None, critical_override=None):
+                   riders=None, critical_override=None, sneak_used=False):
     """Resolve a validated attack intent into an event + deltas.
 
     Only 'attack' (and the no-op stances) resolve mechanically here;
@@ -2578,14 +2629,26 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         else:
             forced = auto_critical(swing_conditions, attack_kind(entry), not is_turn_eligible(swing_target))
         forced = forced and attack_die != 20
-        # Option 3: the rules engine scores the swing and its damage; today's
-        # arithmetic stays the fallback (engine false on the swing).
-        scored = _engine_swing(
-            rolls, entry, sheet, attack_bonus, attack_mode, attack_faces, target_ac,
-            target, hp_after, trait_sheet,
-            log_label="%s %s" % (actor.get("name"), entry.get("name")), treat=gwf,
-            forced_critical=forced,
-        )
+        # This actor's event identifies the actual turn, even when a
+        # window spans several actors. A miss leaves later swings eligible.
+        sneak = None
+        if not sneak_used and "sneakAttack" not in event["outcome"]:
+            if riders is None:
+                sneak = sneak_attack_rider(sheet, entry, attack_mode)
+            else:
+                # The saved ask is definitive. Never expand an old damage roll.
+                sneak = next((r for r in riders if r.get("sneakAttack")), None)
+        if sneak:
+            # Score the attack alone. Damage meets traits only after
+            # both terms are known, including on the arithmetic path.
+            scored = _engine_score_only(entry, attack_bonus, attack_mode, attack_faces, target_ac, target, sheet)
+        else:
+            scored = _engine_swing(
+                rolls, entry, sheet, attack_bonus, attack_mode, attack_faces, target_ac,
+                target, hp_after, trait_sheet,
+                log_label="%s %s" % (actor.get("name"), entry.get("name")), treat=gwf,
+                forced_critical=forced,
+            )
         if scored is not None:
             total, critical, hit = int(scored.total), bool(scored.critical), bool(scored.hit)
         else:
@@ -2616,6 +2679,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         swing_on_hit = None
         given = (riders if riders is not None else attack_damage_riders(
             encounter, characters, intent.get("actorId"), target)) if hit else ()
+        given = [r for r in given if not r.get("sneakAttack")]
         ordinary, separate = ([], []) if given and _concentration_record(working) else (None, None)
         if hit:
             count, sides, modifier = parse_dice(entry.get("damageDice", "1d4"), flat_ok=True)
@@ -2637,7 +2701,14 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                 if gwf:
                     roll_record.update(treated=used, rule=GREAT_WEAPON_RULE)
                 event["rolls"].append(roll_record)
-            if (scored is not None and scored.raw_damage is not None
+            if sneak:
+                if riders is None and critical:
+                    sneak = critical_rider(sneak)
+                base = (sum(treated) + modifier + int(entry.get("damageBonus", 0) or 0)
+                        + modifier_total(sheet, "damageRolls"))
+                raw_damage, damage, damage_traits = _sneak_damage(
+                    event, sneak, target, trait_sheet, hp_after, base, rolls)
+            elif (scored is not None and scored.raw_damage is not None
                     and scored.damage_rolled == sum(treated)):
                 # Option 3: the engine's damage, its traits applied.
                 raw_damage = scored.raw_damage
@@ -3287,7 +3358,7 @@ def player_great_weapon(encounter, characters, record, entry):
     return great_weapon_applies(sheet, entry)[0]
 
 
-def resolve_player_weapon_attack(encounter, characters, intent, record, event_id, roll_source=None):
+def resolve_player_weapon_attack(encounter, characters, intent, record, event_id, roll_source=None, sneak_used=False):
     """Score the player's swing from the typed faces on the completed roll
     phase through resolve_intent (crit, natural 1, typed damage traits, the
     event shape); the journal keeps the faces as typed."""
@@ -3318,7 +3389,7 @@ def resolve_player_weapon_attack(encounter, characters, intent, record, event_id
     resolution = resolve_intent(
         encounter, characters, scored, DeterministicRollSource(pools), event_id,
         mode_override=(record.get("mode"), list(record.get("modeSources") or [])),
-        great_weapon=great_weapon,
+        great_weapon=great_weapon, sneak_used=sneak_used,
         bonus_dice=added,
         # #1901: the critical asked for when the face was typed, never recomputed.
         critical_override=bool(record.get("critical")),
@@ -4540,6 +4611,7 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     whether it hit; an effect op with applyOn 'hit' is staged only on a hit,
     and is a violation on any other intent.
     """
+    proposal, ambiguity = bind_named_weapon(encounter, characters, proposal)
     event = {
         "eventId": event_id,
         "actorId": proposal.get("actorId"),
@@ -4553,8 +4625,19 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     }
     resolution = Resolution(event=event, charDeltas={}, creatureDeltas={},
                             effectOps=[], violations=[])
+    if ambiguity:
+        resolution["weaponRowAmbiguous"] = ambiguity
+        actor = combatant_by_id(encounter, proposal.get("actorId")) or {}
+        resolution["violations"].append("%s has no listed attack at abilityRow %s (ability %r)"
+                                        % (actor.get("name"), json_ref(proposal.get("abilityRow")),
+                                           proposal.get("ability")))
+        return resolution
+    event["intent"].pop("codeWeaponDamage", None)
+    for answer in event["intent"].get("answeredRolls") or []:
+        if isinstance(answer, dict):
+            answer.pop("weaponRoll", None)
     # #1111: the player's dice answered this turn are recorded with the ruling;
-    # the outcome still comes from its targets.
+    # listed weapon attacks also use them for scoring.
     for answered in proposal.get("answeredRolls") or []:
         if not isinstance(answered, dict):
             continue
@@ -5309,8 +5392,23 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
                 % target["combatantId"]
             )
             continue
-        if _hit_with_attack_roll(proposal, target, hp_delta, attack_hits):
-            hp_delta -= _adjudicated_riders(encounter, characters, proposal, target, rolls, event, riders)
+        hit = _hit_with_attack_roll(proposal, target, hp_delta, attack_hits)
+        hit_riders = riders
+        try:
+            weapon = _weapon_damage(encounter, characters, proposal, target, rolls, event, hp_delta < 0)
+        except _WeaponDiceNeeded as needed:
+            # This is a preview. No partial resources, effects or HP may commit.
+            return Resolution(event=event, charDeltas={}, creatureDeltas={}, effectOps=[],
+                              violations=["Return a corrected full ordered intent batch."],
+                              weaponRequest=needed.request)
+        if weapon is not None:
+            damage, hit, critical = weapon
+            hp_delta = -damage
+            if hit and critical:
+                riders_for_hit = attack_damage_riders(encounter, characters, proposal["actorId"], target)
+                hit_riders = [critical_rider(r) for r in riders_for_hit]
+        if hit:
+            hp_delta -= _adjudicated_riders(encounter, characters, proposal, target, rolls, event, hit_riders)
         if heal_refusal is not None and hp_delta > 0:
             # F1: the spent pool pays for no heal named here; nothing is healed.
             continue
@@ -5462,6 +5560,15 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
         # points first, clamps, the concentration save); the arithmetic below
         # stays for monsters and as the fallback when the engine is unavailable.
         target_sheet = _sheet_backed_target(characters, target)
+        if proposal.get("action") == "attack" and proposal.get("abilityRow") is None and hp_delta < 0:
+            # An unnamed improvisation has no dice contract. Bound the actual
+            # damage after saves to the HP the engine can take from this target.
+            limit = max(0, hp_before) + max(0, _temp_hp(target_sheet) or 0)
+            if -hp_delta > limit:
+                event.setdefault("normalizations", []).append({
+                    "kind": "unnamedDamageLimit", "combatantId": target["combatantId"],
+                    "supplied": hp_delta, "allowed": -limit})
+                hp_delta = -limit
         working = None
         temp_before = None
         engine_used = None
@@ -5800,6 +5907,251 @@ def _stamp_damage_rider(op, proposal, actor):
             pass
         return
     op["effect"]["damageRider"] = rider
+
+
+def _item_grants(sheet, labels):
+    """Map an exact inventory label to grant names through the item's own id.
+    Do not choose a preferred hand, ability or thrown mode."""
+    from core.nql import apply, genesis
+
+    ids = {item["nql_id"] for item in sheet.get("equipment") or []
+           if isinstance(item, dict) and isinstance(item.get("item_name"), str) and item["item_name"] in labels
+           and isinstance(item.get("nql_id"), str) and item["nql_id"]}
+    if not ids:
+        return set()
+    try:
+        world = genesis.build_world([deepcopy(sheet)], "Combat")
+        response = apply.call({"world": world.source, "world_name": "hands.nql",
+                               "attack_options": [genesis.character_id(sheet)]})
+    except (apply.EngineUnavailable, ValueError, TypeError, KeyError):
+        return set()
+    if not response.get("ok"):
+        return set()
+    return {grant["name"] for view in response.get("attack_options") or []
+            for option in view.get("options") or [] if option.get("item") in ids
+            for grant in option.get("grants") or [] if isinstance(grant.get("name"), str)}
+
+
+def bind_named_weapon(encounter, characters, intent, require_row=False):
+    """Return (intent, ambiguity). An exact actor-local row label has priority
+    over a short inventory label. Never interpret a prompt or description."""
+    if intent.get("action") != "attack":
+        return intent, None
+    request = intent.get("requiresPlayerInput")
+    labels = {name for name in (intent.get("ability"), intent.get("weaponName"),
+                                request.get("weaponName") if isinstance(request, dict) else None)
+              if isinstance(name, str) and name.strip()}
+    if not labels and not require_row and intent.get("abilityRow") is None:
+        return intent, None
+    actor_id = intent.get("actorId")
+    actor = combatant_by_id(encounter, actor_id)
+    sheet = player_attack_view(encounter, actor, _raw_combatant_sheet(encounter, characters, actor))
+    ref = intent.get("abilityRow")
+    if ref is not None:
+        row = row_at(sheet, ref, ROW_FAMILIES, actor_id)
+        if is_save_row(row) or is_executable_attack(attack_row(sheet, ref, actor_id)):
+            return intent, None
+    rows = attack_row_refs(sheet, actor_id, keep=lambda row: not is_save_row(row))
+    matches = [row for row in rows if isinstance(row["name"], str) and row["name"] in labels]
+    if not matches and labels and rows:
+        names = _item_grants(sheet, labels)
+        matches = [row for row in rows if isinstance(row["name"], str) and row["name"] in names]
+    if len(matches) == 1 and ref is None:
+        return dict(intent, abilityRow=matches[0]["rowRef"]), None
+    return intent, {"legalRows": rows, "retryable": True, "weaponRowAmbiguous": True}
+
+
+def adjudicated_weapon(encounter, characters, proposal, target, attack=None, rolls=None):
+    """Bind a listed attack and score the verified d20 for both ask and commit.
+    A negative ruling without an attack roll can state a hit, never its size."""
+    if proposal.get("action") != "attack":
+        return None
+    actor_id = proposal.get("actorId")
+    actor = combatant_by_id(encounter, actor_id)
+    if not actor or not target:
+        return None
+    sheet = player_attack_view(encounter, actor, _raw_combatant_sheet(encounter, characters, actor))
+    row = attack_row(sheet, proposal.get("abilityRow"), actor_id)
+    if not is_executable_attack(row) or is_save_row(row):
+        return None
+    swing = dict(proposal, targetId=target["combatantId"])
+    record = open_player_weapon_attack(encounter, characters, swing, row, rolls)
+    if attack:
+        binding = attack.get("weaponRoll") or {}
+        if binding.get("mode") in ("normal", "advantage", "disadvantage"):
+            record["mode"] = binding["mode"]
+        groups = attack.get("faces") or []
+        faces = groups[0] if groups else None
+        if (isinstance(faces, list) and len(faces) in (1, 2)
+                and (attack.get("terms") or [])[:1] == [[len(faces), 20]]
+                and all(type(f) is int and 1 <= f <= 20 for f in faces)):
+            if len(faces) == 1:
+                record["mode"] = "normal"
+            record["faces"]["attack"] = faces
+            record["hit"], record["critical"], *_ = player_weapon_attack_score(
+                encounter, characters, record, row)
+    if "hit" not in record:
+        # A stated hit on a held target can also be automatically critical.
+        record["critical"] = auto_critical(_stated_conditions(characters, encounter, target),
+                                            attack_kind(row), not is_turn_eligible(target))
+    record["phase"] = "damage"
+    return record
+
+
+def _weapon_answers(proposal, target):
+    """Pair consecutive attack/damage answers without lending dice to another target."""
+    swings = []
+    for answer in proposal.get("answeredRolls") or []:
+        if not isinstance(answer, dict):
+            continue
+        binding = answer.get("weaponRoll") or {}
+        if (binding.get("targetId", proposal.get("targetId") or target["combatantId"]) != target["combatantId"]
+                or binding.get("abilityRow", proposal.get("abilityRow")) != proposal.get("abilityRow")):
+            continue
+        if answer.get("purpose") == "attack":
+            swings.append([answer, None])
+        elif answer.get("purpose") == "damage":
+            if "keptFaces" in binding and swings:
+                # The new answer completes this swing, not a second hit.
+                swings[-1][1] = answer
+            elif not swings or swings[-1][1] is not None:
+                swings.append([None, answer])
+            else:
+                swings[-1][1] = answer
+    # Extra Attack needs separate pairs. An old repeated question for one
+    # swing must never turn that swing into multiple hits.
+    limit = proposal.get("attacks")
+    count = limit if type(limit) is int and limit > 0 else 1
+    return swings[-count:] or [(None, None)]
+
+
+class _WeaponDiceNeeded(Exception):
+    """An exhausted reserve can never stand in for a damage answer."""
+
+    def __init__(self, record, faces, count, sides):
+        proof = {key: deepcopy(record[key]) for key in ("actorId", "targetId", "abilityRow", "mode", "critical")}
+        proof["keptFaces"] = list(faces)
+        self.request = {"weaponRoll": proof, "request": {"kind": "roll", "phase": "damage",
+                        "die": "%dd%d" % (count - len(faces), sides), "weaponName": record["ability"]}}
+
+
+def _weapon_roll_total(record, sheet, row, native, answer, count, sides, rolls, event):
+    """Retain valid same-die faces from older asks. Draw only missing dice."""
+    faces = native.get("damageFaces") if native else None
+    if answer and not native:
+        terms = answer.get("terms") or []
+        groups = answer.get("faces") or []
+        if terms and groups and terms[0] == [len(groups[0]), sides]:
+            held = (answer.get("weaponRoll") or {}).get("keptFaces") or []
+            faces = (held + groups[0])[:count]
+    if not (isinstance(faces, list) and len(faces) <= count
+            and all(type(f) is int and 1 <= f <= sides for f in faces)):
+        faces = []
+    if native and len(faces) != count:
+        total = native.get("damage")
+        if type(total) is int and count <= total <= count * sides:
+            return total
+    die = "d%d" % sides
+    if native:
+        event["rolls"].extend({"die": die, "value": f, "purpose": "damage",
+                               "source": native.get("source") or "game"} for f in faces)
+    needed = count - len(faces)
+    if needed and hasattr(rolls, "peek") and len(rolls.peek(die, needed)) < needed:
+        raise _WeaponDiceNeeded(record, faces, count, sides)
+    try:
+        missing = [_take_roll(rolls, die, "damage", actor_id=record["actorId"], target_id=record["targetId"])
+                   for _ in range(needed)]
+    except IndexError as exhausted:
+        raise _WeaponDiceNeeded(record, faces, count, sides) from exhausted
+    event["rolls"].extend({"die": die, "value": f, "purpose": "damage", "source": "game"} for f in missing)
+    values = faces + missing
+    return sum(great_weapon_treated(values) if great_weapon_applies(sheet, row)[0] else values)
+
+
+def _swing_sneak(sheet, record, proposal, native, damage):
+    """Use the bound rider on a completed damage ask. Never expand an
+    older ask. With no damage answer, score from the swing itself."""
+    if proposal.get("save") or (record["faces"].get("attack") and record["mode"] != "advantage"):
+        return None
+    row = record["rowAtOpen"]
+    for answer in proposal.get("riderRolls") or []:
+        if (isinstance(answer, dict) and answer.get("sneakAttack")
+                and answer.get("combatantId") == record["targetId"]
+                and answer.get("abilityRow", native.get("abilityRow")) == record["abilityRow"]
+                and answer.get("rowAtOpen", native.get("rowAtOpen")) == row):
+            return answer
+    if native or damage:
+        return None
+    rider = sneak_attack_rider(sheet, row, record["mode"])
+    return critical_rider(rider) if rider and record.get("critical") else rider
+
+
+def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated_hit):
+    """None means there is no weapon formula. A scored miss is zero damage."""
+    if proposal.get("action") != "attack" or not proposal.get("abilityRow"):
+        return None
+    actor_id = proposal["actorId"]
+    actor = combatant_by_id(encounter, actor_id)
+    sheet = _raw_combatant_sheet(encounter, characters, actor)
+    traits = _raw_combatant_sheet(encounter, characters, target)
+    amount, hit, critical = 0, False, False
+    for attack, damage in _weapon_answers(proposal, target):
+        record = adjudicated_weapon(encounter, characters, proposal, target, attack, rolls if attack else None)
+        if record is None:
+            return None
+        row = record["rowAtOpen"]
+        recovery = (damage or {}).get("weaponRoll") or {}
+        # A resumed split ask may retain only the scored damage card.
+        # Its bound verdict still fixes both dice counts.
+        if "keptFaces" in recovery or (not attack and recovery.get("critical") is True):
+            record.update(hit=True, critical=recovery.get("critical") is True)
+        native = proposal.get("codeWeaponDamage") or {}
+        if (native.get("actorId") == actor_id and native.get("targetId") == target["combatantId"]
+                and native.get("abilityRow") == record["abilityRow"] and native.get("rowAtOpen") == row):
+            record.update(hit=native.get("hit", True), critical=native.get("critical") is True)
+        else:
+            native = {}
+        event["rolls"].extend(record["faces"].get("bonusDice") or [])
+        if not record.get("hit", stated_hit or damage is not None):
+            continue
+        hit = True
+        count, sides, modifier = parse_dice(row["damageDice"], flat_ok=True)
+        if count:
+            count, sides = player_weapon_attack_dice(record, row)
+        critical = critical or record.get("critical", False)
+        sneak = None if "sneakAttack" in event["outcome"] else _swing_sneak(sheet, record, proposal, native, damage)
+        if sneak and not sneak.get("faces") and count and hasattr(rolls, "peek"):
+            # Reserve both terms before consuming either. A shortsword
+            # shares the same d6 pool as the feature.
+            extra, size, _ = parse_dice(sneak["die"])
+            needed = extra + (count if sides == size else 0)
+            if len(rolls.peek("d%d" % size, needed)) < needed:
+                raise _WeaponDiceNeeded(record, [], count, sides)
+        total = _weapon_roll_total(record, sheet, row, native, damage, count, sides, rolls, event)
+        base = total + modifier + int(row.get("damageBonus") or 0) + modifier_total(sheet, "damageRolls")
+        if sneak:
+            _, dealt, _ = _sneak_damage(event, sneak, target, traits, int(target.get("currentHitPoints") or 0),
+                                         base, rolls)
+            receipt = event["outcome"]["sneakAttack"]
+            receipt["weapon"] = {"die": "%dd%d" % (count, sides), "value": total}
+            if record.get("critical"):
+                receipt["critical"] = True
+            amount += dealt
+        else:
+            amount += _typed_damage(traits, row.get("damageType"), max(0, base))[0]
+        if actor.get("type") == "enemy":
+            on_hit, _ = on_hit_spec(row)
+            for component in (on_hit or {}).get("damage") or []:
+                dice = component["count"] * (2 if record.get("critical") else 1)
+                die = "d%d" % component["sides"]
+                extra = [_take_roll(rolls, die, "damage", actor_id=actor_id,
+                                    target_id=target["combatantId"]) for _ in range(dice)]
+                raw = max(0, sum(extra) + component["damageBonus"])
+                amount += _typed_damage(traits, component["damageType"], raw)[0]
+                event["rolls"].append({"die": "%d%s" % (dice, die), "value": sum(extra), "faces": extra,
+                                       "purpose": "damage", "combatantId": target["combatantId"],
+                                       "onHit": row.get("name"), "damageType": component["damageType"]})
+    return amount, hit, critical
 
 
 def _hit_with_attack_roll(proposal, target, hp_delta, attack_hits):

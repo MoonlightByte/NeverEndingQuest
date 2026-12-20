@@ -98,11 +98,15 @@ def test_legacy_numeric_composer_still_resolves_once(game):
         client.disconnect()
 
 
-def test_combat_roll_button_and_typed_action_share_one_read(game):
+@pytest.mark.parametrize("dice", [
+    [{"count": 2, "sides": 6}],
+    [{"count": 1, "sides": 6}, {"count": 1, "sides": 6, "name": "Sneak Attack"}],
+])
+def test_combat_roll_button_and_typed_action_share_one_read(game, dice):
     web, queue = game
     client = web.socketio.test_client(web.app)
     roll = {"kind": "phase", "phase": "damage", "label": "Sword",
-            "dice": [{"count": 2, "sides": 6}]}
+            "dice": dice}
     try:
         with roll_prompt.reading_line(roll), roll_prompt.web_combat_card():
             client.emit("request_ui_snapshot", {})

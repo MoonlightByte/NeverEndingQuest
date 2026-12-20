@@ -78,3 +78,33 @@ def test_second_wind_face_alone_is_enough_and_the_use_is_spent_once():
     intent = {"resources": [dict(spend), {"owner": "Brannoc Vale", "kind": "ammunition", "name": "Bolt", "delta": -1}]}
     assert drop_bonus_spend(intent, {"resources": [dict(spend, after=0)]}, "Brannoc Vale") == [spend]
     assert intent["resources"] == [{"owner": "Brannoc Vale", "kind": "ammunition", "name": "Bolt", "delta": -1}]
+
+
+def test_sneak_attack_uses_the_rogue_table_and_the_granted_weapon():
+    from core.combat.resolver import sneak_attack_rider
+    from core.nql.startup_rows import attack_rows
+
+    sheet = {"class": "Rogue", "level": 1, "name": "Kai", "abilities": {"strength": 16},
+             "classFeatures": [{"name": "Sneak Attack"}]}
+
+    def options(slug):
+        sheet["equipment"] = [{"item_name": slug, "catalog_id": "itemdef:srd/" + slug,
+                               "nql_id": "item:test:1", "equipped": True, "quantity": 1, "item_type": "weapon"}]
+        return attack_rows(sheet, "Combat")[0]
+
+    for slug in ("longsword", "handaxe"):
+        assert all(sneak_attack_rider(sheet, row, "advantage") is None for row in options(slug))
+    dagger = next(row for row in options("dagger") if row.get("thrown"))
+    assert sneak_attack_rider(sheet, dagger, "advantage")["die"] == "1d6"
+    bow = next(row for row in options("light-crossbow") if row.get("type") == "ranged")
+    assert sneak_attack_rider(sheet, bow, "advantage")["die"] == "1d6"
+    sword = next(row for row in options("shortsword") if row["name"] == "Shortsword (Strength)")
+    for level, die in ((1, "1d6"), (2, "1d6"), (3, "2d6"), (20, "10d6")):
+        assert sneak_attack_rider(dict(sheet, level=level), sword, "advantage")["die"] == die
+    for change in ({"class": "Fighter"}, {"classFeatures": [{"name": "Rage"}]},
+                   {"level": "1"}, {"classes": ["Rogue", "Wizard"]}, {"equipment": []}):
+        assert sneak_attack_rider({**sheet, **change}, sword, "advantage") is None
+    assert sneak_attack_rider(sheet, dict(sword, damageType="fire"), "advantage") is None
+    assert sneak_attack_rider(sheet, sword, "disadvantage") is None
+    del sheet["level"]
+    assert sneak_attack_rider(sheet, sword, "advantage") is None
