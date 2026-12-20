@@ -1369,7 +1369,7 @@ def _recheck_bound_attack(encounter_path, encounter, pending, proof, character_p
 # them, so no key of an earlier ask there can stand for the new one; the
 # answer's own keys (playerInput, rolledBy, rolledFaces, ...) stay.
 _ASK_FIELDS = ("dmRequest", "requestedDie", "requestedPhase", "requestedRoll", "requestedSlotLevel",
-               "requestedDc", "riderOffer", "riderReasked", "attackBinding", "weaponRoll")
+               "requestedDc", "riderOffer", "riderReasked", "attackBinding", "weaponRoll", "weaponRowRequiredFor")
 
 
 def _clear_ask_fields(exchange):
@@ -1407,6 +1407,7 @@ def record_pending_player_request(
     character_paths=None,
     weapon_roll=None,
     verified_faces=None,
+    weapon_row_required_for=None,
 ):
     """Persist the DM's complete question beside the action it clarifies,
     with the typed die and (#853) the typed phase of a roll request,
@@ -1450,7 +1451,9 @@ def record_pending_player_request(
             exchanges[-1]["requestedDc"] = requested_dc
         if weapon_roll:
             exchanges[-1]["weaponRoll"] = deepcopy(weapon_roll)
-        if verified_faces and len(exchanges) > 1 and exchanges[-2].get("weaponRoll"):
+        if weapon_row_required_for:
+            exchanges[-1]["weaponRowRequiredFor"] = weapon_row_required_for
+        if verified_faces and len(exchanges) > 1 and (exchanges[-2].get("weaponRoll") or weapon_row_required_for):
             exchanges[-1]["verifiedWeaponFaces"] = deepcopy(verified_faces)
         if rider_offer:
             exchanges[-1]["riderOffer"] = deepcopy(rider_offer)
