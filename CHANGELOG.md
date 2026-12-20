@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.39] - 2026-12-19
+
+### Fixed
+- The side panel, the welcome-back message and arrival narration now agree on who is nearby; someone present is no longer left out of the welcome-back, and a bystander who shares a companion's name no longer shows that companion's health (#2566).
+
 ## [1.2.38] - 2026-12-19
 
 ### Fixed
