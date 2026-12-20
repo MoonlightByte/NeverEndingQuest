@@ -797,3 +797,174 @@ def test_original_travel_shape(project_move, travel_clock, monkeypatch, route, s
         dropped = movement["droppedActionTypes"]
         assert dropped.count("updateTime") == len(shape) - 1 - shape.count("R")
         assert dropped.count("rest") == shape.count("R")
+
+
+def _dagger_window():
+    dagger = {"name": "Dagger (thrown, Dexterity)", "type": "ranged", "damageDice": "1d4",
+              "damageType": "piercing", "damageBonus": 3, "attackBonus": 5, "thrown": True}
+    encounter = {"creatures": [
+        {"combatantId": _ACTOR, "name": "Sable", "type": "player", "currentHitPoints": 12, "faction": "party"},
+        {"combatantId": "b", "name": "Bandit", "type": "enemy", "armorClass": 12,
+         "currentHitPoints": 40, "maxHitPoints": 40, "faction": "hostile"}]}
+    intent = {"mode": "adjudicated", "action": "attack", "actorId": _ACTOR, "targetId": "b",
+              "abilityRow": {"family": "attacksAndSpellcasting", "index": 0, "combatantId": _ACTOR},
+              "targets": [{"combatantId": "b"}]}
+    return encounter, {"Sable": {"attacksAndSpellcasting": [dagger]}}, intent
+
+
+@pytest.mark.parametrize("mode,asked,expected,faces,hp", [
+    ("advantage", "1d4", "2d4", [3, 2], 32),
+    ("advantage", "2d4", "2d4", [3, 2], 32),
+    ("disadvantage", "2d8", "1d4", [3], 34),
+])
+def test_adjudicated_dagger_follows_the_roll_across_reload(tmp_path, mode, asked, expected, faces, hp):
+    from core.combat import resolver
+    from core.managers import combat_orchestrator as co, combat_transaction as ct
+
+    enc, sheets, intent = _dagger_window()
+    first = dict(intent, attackMode=mode, requiresPlayerInput={"kind": "roll", "phase": "attack", "die": "2d20"})
+    path = _pending_file(tmp_path, [{"playerInput": "Throw"}])
+    ct.record_pending_player_request(str(path), "t", "Attack", requested_roll="2d20", requested_phase="attack",
+                                     weapon_roll=co._weapon_question(enc, sheets, first))
+    assert ct.append_pending_player_input(str(path), "t", "8 20")
+    second = dict(intent, requiresPlayerInput={"kind": "roll", "phase": "damage", "die": asked, "prompt": asked})
+    co._attach_answered_rolls({"intents": [second]}, enc, {"playerExchanges": _exchanges(path)}, {1: [[8, 20]]})
+    proof = co._weapon_question(enc, sheets, second)
+    request = second["requiresPlayerInput"]
+    assert co._typed_roll(request) == expected
+    assert request.get("prompt") == (asked if asked == expected else None)
+    ct.record_pending_player_request(str(path), "t", co._request_text(request), requested_roll=expected,
+                                     requested_phase="damage", weapon_roll=proof, verified_faces=[[8, 20]])
+    assert ct.append_pending_player_input(str(path), "t", " ".join(map(str, faces)))
+    for declared in (-1, -23, 0, 8):
+        final = dict(intent, targets=[{"combatantId": "b", "hpDelta": declared}])
+        co._attach_answered_rolls({"intents": [final]}, enc, {"playerExchanges": _exchanges(path)}, {2: [faces]})
+        resolution = resolver.resolve_adjudicated(enc, sheets, final, resolver.DeterministicRollSource({}), "turn")
+        assert not resolution["violations"]
+        assert resolution["creatureDeltas"]["b"]["currentHitPoints"] == hp
+        assert [r["value"] for r in resolution["event"]["rolls"]] == [8, 20] + faces
+
+
+def test_adjudicated_weapon_miss_pool_and_rowless_control():
+    from core.combat import resolver
+    from core.managers import combat_orchestrator as co
+
+    enc, sheets, intent = _dagger_window()
+    intent["targets"][0]["hpDelta"] = -23
+    rolls = resolver.DeterministicRollSource({"d4": [3, 2]})
+
+    def hp():
+        result = resolver.resolve_adjudicated(enc, sheets, intent, rolls, "turn")
+        assert not result["violations"]
+        return result["creatureDeltas"]["b"]["currentHitPoints"]
+
+    intent["answeredRolls"] = [{"purpose": "attack", "terms": [[1, 20]], "faces": [[1]]}]
+    intent["requiresPlayerInput"] = {"kind": "roll", "phase": "damage", "die": "1d4"}
+    co._weapon_question(enc, sheets, intent)
+    assert "requiresPlayerInput" not in intent
+    assert hp() == 40
+    sheets["Bandit"] = {"damageResistances": ["piercing"]}
+    intent["answeredRolls"][0]["faces"] = [[20]]
+    assert hp() == 36
+    assert rolls.remaining("d4") == 0
+    intent.pop("abilityRow")
+    assert hp() == 17
+    intent["targets"][0]["hpDelta"] = -9999
+    assert hp() == 0
+
+
+@pytest.mark.parametrize("source", ["game", "player"])
+def test_adjudicated_native_fallback_keeps_damage(tmp_path, source):
+    from core.combat import resolver
+    from core.managers import combat_orchestrator as co, combat_transaction as ct
+
+    enc, sheets, intent = _dagger_window()
+    row = sheets["Sable"]["attacksAndSpellcasting"][0]
+    record = resolver.open_player_weapon_attack(enc, sheets, intent, row)
+    record.update(phase="damage", ready=True, critical=True, hit=True,
+                  faces={"attack": [20], "damageFaces": [3, 2], "damage": 5}, sources={"damage": source})
+    path = _pending_file(tmp_path, [{"playerInput": "Attack", "dmRequest": "Damage",
+                                    "requestedPhase": "damage", "requestedDie": "2d4"}])
+    ct.write_weapon_attack(str(path), "t", record, answer="3 2",
+                           rolled_faces=[[3, 2]] if source == "game" else None)
+    pending = ct.write_weapon_attack(str(path), "t", None, keep_damage_receipt=True)
+    intent["targets"][0]["hpDelta"] = -23
+    co._attach_answered_rolls({"intents": [intent]}, enc, pending)
+    co._validate_unrolled_player_damage({"intents": [intent]}, enc, sheets, pending)
+    result = resolver.resolve_adjudicated(enc, sheets, intent, resolver.DeterministicRollSource({}), "turn")
+    assert not result["violations"]
+    assert result["creatureDeltas"]["b"]["currentHitPoints"] == 32
+    assert "codeWeaponDamage" not in result["event"]["intent"]
+
+
+def test_adjudicated_weapon_ignores_invented_faces_and_uses_both_real_swings():
+    from core.combat import resolver
+    from core.managers import combat_orchestrator as co
+
+    enc, sheets, intent = _dagger_window()
+    intent.update(attacks=2, codeWeaponDamage={"damage": 20},
+                  answeredRolls=[{"purpose": "damage", "terms": [[1, 4]], "faces": [[4]]}])
+    intent["targets"][0]["hpDelta"] = -23
+    co._attach_answered_rolls({"intents": [intent]}, enc, {})
+    assert "answeredRolls" not in intent and "codeWeaponDamage" not in intent
+    intent["answeredRolls"] = [
+        {"purpose": "attack", "terms": [[1, 20]], "faces": [[20]]},
+        {"purpose": "damage", "terms": [[2, 4]], "faces": [[3, 2]]},
+        {"purpose": "attack", "terms": [[1, 20]], "faces": [[18]]},
+        {"purpose": "damage", "terms": [[1, 4]], "faces": [[1]]},
+    ]
+    result = resolver.resolve_adjudicated(enc, sheets, intent, resolver.DeterministicRollSource({}), "turn")
+    assert not result["violations"]
+    assert result["creatureDeltas"]["b"]["currentHitPoints"] == 28
+
+
+def test_old_short_critical_ask_keeps_the_face_and_draws_only_the_missing_die():
+    from core.combat import resolver
+
+    enc, sheets, intent = _dagger_window()
+    intent.update(answeredRolls=[{"purpose": "attack", "terms": [[1, 20]], "faces": [[20]]},
+                                 {"purpose": "damage", "terms": [[1, 4]], "faces": [[3]]}])
+    for declared in (-1, -23):
+        intent["targets"][0]["hpDelta"] = declared
+        rolls = resolver.DeterministicRollSource({"d4": [2]})
+        result = resolver.resolve_adjudicated(enc, sheets, intent, rolls, "turn")
+        assert not result["violations"]
+        assert result["creatureDeltas"]["b"]["currentHitPoints"] == 32
+        assert [r["value"] for r in result["event"]["rolls"]] == [20, 3, 2]
+
+
+def test_automatic_adjudicated_enemy_uses_sheet_and_persisted_dice():
+    from core.combat import resolver
+
+    enc, sheets, intent = _dagger_window()
+    enc["creatures"][0].update(type="enemy", faction="hostile")
+    row = sheets["Sable"]["attacksAndSpellcasting"][0]
+    row["onHit"] = {"damage": [{"damageDice": "1d6", "damageType": "fire"}]}
+    for declared in (-1, -23):
+        intent["targets"][0]["hpDelta"] = declared
+        rolls = resolver.DeterministicRollSource({"d4": [3], "d6": [5]})
+        result = resolver.resolve_adjudicated(enc, sheets, intent, rolls, "turn")
+        assert not result["violations"]
+        assert result["creatureDeltas"]["b"]["currentHitPoints"] == 29
+
+
+def test_adjudicated_native_miss_cannot_become_a_declared_hit(tmp_path):
+    from core.combat import resolver
+    from core.managers import combat_orchestrator as co, combat_transaction as ct
+
+    enc, sheets, intent = _dagger_window()
+    row = sheets["Sable"]["attacksAndSpellcasting"][0]
+    record = resolver.open_player_weapon_attack(enc, sheets, intent, row)
+    record["faces"]["attack"] = [1]
+    assert not co._finish_weapon_roll(enc, sheets, record, row, "attack")
+    assert record["ready"] and not record["hit"]
+    path = _pending_file(tmp_path, [{"playerInput": "Attack", "dmRequest": "Roll",
+                                    "requestedPhase": "attack", "requestedDie": "1d20"}])
+    ct.write_weapon_attack(str(path), "t", record, answer="1")
+    pending = ct.write_weapon_attack(str(path), "t", None, keep_damage_receipt=True)
+    intent["targets"][0]["hpDelta"] = -23
+    co._attach_answered_rolls({"intents": [intent]}, enc, pending)
+    co._validate_unrolled_player_damage({"intents": [intent]}, enc, sheets, pending)
+    result = resolver.resolve_adjudicated(enc, sheets, intent, resolver.DeterministicRollSource({}), "turn")
+    assert not result["violations"]
+    assert result["creatureDeltas"]["b"]["currentHitPoints"] == 40

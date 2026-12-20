@@ -4553,8 +4553,12 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     }
     resolution = Resolution(event=event, charDeltas={}, creatureDeltas={},
                             effectOps=[], violations=[])
+    event["intent"].pop("codeWeaponDamage", None)
+    for answer in event["intent"].get("answeredRolls") or []:
+        if isinstance(answer, dict):
+            answer.pop("weaponRoll", None)
     # #1111: the player's dice answered this turn are recorded with the ruling;
-    # the outcome still comes from its targets.
+    # listed weapon attacks also use them for scoring.
     for answered in proposal.get("answeredRolls") or []:
         if not isinstance(answered, dict):
             continue
@@ -5309,8 +5313,17 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
                 % target["combatantId"]
             )
             continue
-        if _hit_with_attack_roll(proposal, target, hp_delta, attack_hits):
-            hp_delta -= _adjudicated_riders(encounter, characters, proposal, target, rolls, event, riders)
+        hit = _hit_with_attack_roll(proposal, target, hp_delta, attack_hits)
+        hit_riders = riders
+        weapon = _weapon_damage(encounter, characters, proposal, target, rolls, event, hp_delta < 0)
+        if weapon is not None:
+            damage, hit, critical = weapon
+            hp_delta = -damage
+            if hit and critical:
+                riders_for_hit = attack_damage_riders(encounter, characters, proposal["actorId"], target)
+                hit_riders = [critical_rider(r) for r in riders_for_hit]
+        if hit:
+            hp_delta -= _adjudicated_riders(encounter, characters, proposal, target, rolls, event, hit_riders)
         if heal_refusal is not None and hp_delta > 0:
             # F1: the spent pool pays for no heal named here; nothing is healed.
             continue
@@ -5800,6 +5813,139 @@ def _stamp_damage_rider(op, proposal, actor):
             pass
         return
     op["effect"]["damageRider"] = rider
+
+
+def adjudicated_weapon(encounter, characters, proposal, target, attack=None, rolls=None):
+    """Bind a listed attack and score the verified d20 for both ask and commit.
+    A negative ruling without an attack roll can state a hit, never its size."""
+    if proposal.get("action") != "attack":
+        return None
+    actor_id = proposal.get("actorId")
+    actor = combatant_by_id(encounter, actor_id)
+    if not actor or not target:
+        return None
+    sheet = player_attack_view(encounter, actor, _raw_combatant_sheet(encounter, characters, actor))
+    row = attack_row(sheet, proposal.get("abilityRow"), actor_id)
+    if not is_executable_attack(row) or is_save_row(row):
+        return None
+    swing = dict(proposal, targetId=target["combatantId"])
+    record = open_player_weapon_attack(encounter, characters, swing, row, rolls)
+    if attack:
+        binding = attack.get("weaponRoll") or {}
+        if binding.get("mode") in ("normal", "advantage", "disadvantage"):
+            record["mode"] = binding["mode"]
+        groups = attack.get("faces") or []
+        faces = groups[0] if groups else None
+        if (isinstance(faces, list) and len(faces) in (1, 2)
+                and (attack.get("terms") or [])[:1] == [[len(faces), 20]]
+                and all(type(f) is int and 1 <= f <= 20 for f in faces)):
+            if len(faces) == 1:
+                record["mode"] = "normal"
+            record["faces"]["attack"] = faces
+            record["hit"], record["critical"], *_ = player_weapon_attack_score(
+                encounter, characters, record, row)
+    if "hit" not in record:
+        # A stated hit on a held target can also be automatically critical.
+        record["critical"] = auto_critical(_stated_conditions(characters, encounter, target),
+                                            attack_kind(row), not is_turn_eligible(target))
+    record["phase"] = "damage"
+    return record
+
+
+def _weapon_answers(proposal, target):
+    """Pair consecutive attack/damage answers without lending dice to another target."""
+    swings = []
+    for answer in proposal.get("answeredRolls") or []:
+        if not isinstance(answer, dict):
+            continue
+        binding = answer.get("weaponRoll") or {}
+        if (binding.get("targetId", proposal.get("targetId") or target["combatantId"]) != target["combatantId"]
+                or binding.get("abilityRow", proposal.get("abilityRow")) != proposal.get("abilityRow")):
+            continue
+        if answer.get("purpose") == "attack":
+            swings.append([answer, None])
+        elif answer.get("purpose") == "damage":
+            if not swings or swings[-1][1] is not None:
+                swings.append([None, answer])
+            else:
+                swings[-1][1] = answer
+    # Extra Attack needs separate pairs. An old repeated question for one
+    # swing must never turn that swing into multiple hits.
+    limit = proposal.get("attacks")
+    count = limit if type(limit) is int and limit > 0 else 1
+    return swings[-count:] or [(None, None)]
+
+
+def _weapon_roll_total(record, sheet, row, native, answer, count, sides, rolls, event):
+    """Retain valid same-die faces from older asks. Draw only missing dice."""
+    faces = native.get("damageFaces") if native else None
+    if answer and not native:
+        terms = answer.get("terms") or []
+        groups = answer.get("faces") or []
+        if terms and groups and terms[0] == [len(groups[0]), sides]:
+            faces = groups[0][:count]
+    if not (isinstance(faces, list) and len(faces) <= count
+            and all(type(f) is int and 1 <= f <= sides for f in faces)):
+        faces = []
+    if native and len(faces) != count:
+        total = native.get("damage")
+        if type(total) is int and count <= total <= count * sides:
+            return total
+    die = "d%d" % sides
+    if native:
+        event["rolls"].extend({"die": die, "value": f, "purpose": "damage",
+                               "source": native.get("source") or "game"} for f in faces)
+    missing = [_take_roll(rolls, die, "damage", actor_id=record["actorId"], target_id=record["targetId"])
+               for _ in range(count - len(faces))]
+    event["rolls"].extend({"die": die, "value": f, "purpose": "damage", "source": "game"} for f in missing)
+    values = faces + missing
+    return sum(great_weapon_treated(values) if great_weapon_applies(sheet, row)[0] else values)
+
+
+def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated_hit):
+    """None means there is no weapon formula. A scored miss is zero damage."""
+    if proposal.get("action") != "attack" or not proposal.get("abilityRow"):
+        return None
+    actor_id = proposal["actorId"]
+    actor = combatant_by_id(encounter, actor_id)
+    sheet = _raw_combatant_sheet(encounter, characters, actor)
+    traits = _raw_combatant_sheet(encounter, characters, target)
+    amount, hit, critical = 0, False, False
+    for attack, damage in _weapon_answers(proposal, target):
+        record = adjudicated_weapon(encounter, characters, proposal, target, attack, rolls if attack else None)
+        if record is None:
+            return None
+        row = record["rowAtOpen"]
+        native = proposal.get("codeWeaponDamage") or {}
+        if (native.get("actorId") == actor_id and native.get("targetId") == target["combatantId"]
+                and native.get("abilityRow") == record["abilityRow"] and native.get("rowAtOpen") == row):
+            record.update(hit=native.get("hit", True), critical=native.get("critical") is True)
+        else:
+            native = {}
+        event["rolls"].extend(record["faces"].get("bonusDice") or [])
+        if not record.get("hit", stated_hit or damage is not None):
+            continue
+        hit = True
+        count, sides, modifier = parse_dice(row["damageDice"], flat_ok=True)
+        if count:
+            count, sides = player_weapon_attack_dice(record, row)
+        critical = critical or record.get("critical", False)
+        total = _weapon_roll_total(record, sheet, row, native, damage, count, sides, rolls, event)
+        raw = max(0, total + modifier + int(row.get("damageBonus") or 0) + modifier_total(sheet, "damageRolls"))
+        amount += _typed_damage(traits, row.get("damageType"), raw)[0]
+        if actor.get("type") == "enemy":
+            on_hit, _ = on_hit_spec(row)
+            for component in (on_hit or {}).get("damage") or []:
+                dice = component["count"] * (2 if record.get("critical") else 1)
+                die = "d%d" % component["sides"]
+                extra = [_take_roll(rolls, die, "damage", actor_id=actor_id,
+                                    target_id=target["combatantId"]) for _ in range(dice)]
+                raw = max(0, sum(extra) + component["damageBonus"])
+                amount += _typed_damage(traits, component["damageType"], raw)[0]
+                event["rolls"].append({"die": "%d%s" % (dice, die), "value": sum(extra), "faces": extra,
+                                       "purpose": "damage", "combatantId": target["combatantId"],
+                                       "onHit": row.get("name"), "damageType": component["damageType"]})
+    return amount, hit, critical
 
 
 def _hit_with_attack_roll(proposal, target, hp_delta, attack_hits):

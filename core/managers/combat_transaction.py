@@ -1177,6 +1177,7 @@ def append_pending_player_input(
     rider_answers=None,
     invocation_claim=None,
     expected_ask=None,
+    verified_faces=None,
 ):
     """Durably add one clarification/roll to an unresolved player turn.
     #1666: a split rider answer stores the main faces as ``player_input``, the
@@ -1214,6 +1215,8 @@ def append_pending_player_input(
         if (not exchanges or exchanges[-1].get("dmRequest") or exchanges[-1].get("withdrawn") is True
                 or rendered not in (exchanges[-1].get("playerInput"), exchanges[-1].get("spokenInput"))):
             exchanges.append(_answer_exchange(rendered, spoken, rider_answers))
+            if verified_faces:
+                exchanges[-1]["verifiedWeaponFaces"] = deepcopy(verified_faces)
         pending["playerExchanges"] = exchanges
         _write_object(encounter_path, encounter, "pending player clarification")
         return True
@@ -1366,7 +1369,7 @@ def _recheck_bound_attack(encounter_path, encounter, pending, proof, character_p
 # them, so no key of an earlier ask there can stand for the new one; the
 # answer's own keys (playerInput, rolledBy, rolledFaces, ...) stay.
 _ASK_FIELDS = ("dmRequest", "requestedDie", "requestedPhase", "requestedRoll", "requestedSlotLevel",
-               "requestedDc", "riderOffer", "riderReasked", "attackBinding")
+               "requestedDc", "riderOffer", "riderReasked", "attackBinding", "weaponRoll")
 
 
 def _clear_ask_fields(exchange):
@@ -1402,6 +1405,8 @@ def record_pending_player_request(
     expected_pending=None,
     invocation_claim=None,
     character_paths=None,
+    weapon_roll=None,
+    verified_faces=None,
 ):
     """Persist the DM's complete question beside the action it clarifies,
     with the typed die and (#853) the typed phase of a roll request,
@@ -1443,6 +1448,10 @@ def record_pending_player_request(
             exchanges[-1]["requestedSlotLevel"] = requested_slot_level
         if type(requested_dc) is int and requested_dc > 0:
             exchanges[-1]["requestedDc"] = requested_dc
+        if weapon_roll:
+            exchanges[-1]["weaponRoll"] = deepcopy(weapon_roll)
+        if verified_faces and len(exchanges) > 1 and exchanges[-2].get("weaponRoll"):
+            exchanges[-1]["verifiedWeaponFaces"] = deepcopy(verified_faces)
         if rider_offer:
             exchanges[-1]["riderOffer"] = deepcopy(rider_offer)
         if attack_binding is not None:
@@ -1526,20 +1535,24 @@ def write_pending_stats(
 def _keep_code_weapon_damage(exchanges, record):
     """Retain the identity of a completed plain swing on its own answer."""
     if (not isinstance(record, dict) or record.get("ready") is not True
-            or record.get("phase") != "damage" or record.get("spell") is not None
-            or record.get("bonusAttack") or record.get("damageRiders")
-            or (record.get("sources") or {}).get("damage") != "game"
-            or not isinstance(record.get("abilityRow"), dict)
+            or record.get("phase") not in ("attack", "damage") or record.get("spell") is not None
+            or record.get("bonusAttack") or not isinstance(record.get("abilityRow"), dict)
             or len(exchanges) < 2):
         return
     ask, answer = exchanges[-2:]
     if (not isinstance(ask, dict) or not isinstance(answer, dict)
             or ask.get("withdrawn", False) is not False or answer.get("withdrawn", False) is not False
-            or ask.get("requestedPhase") != "damage" or answer.get("rolledBy") != "game"
-            or answer.get("rolledFaces") != [(record.get("faces") or {}).get("damageFaces")]):
+            or ask.get("requestedPhase") != record["phase"] or type(record.get("hit")) is not bool):
         return
-    answer["codeWeaponDamage"] = {key: deepcopy(record.get(key))
-                                  for key in ("actorId", "targetId", "abilityRow", "rowAtOpen", "critical")}
+    proof = {key: deepcopy(record.get(key))
+             for key in ("actorId", "targetId", "abilityRow", "rowAtOpen", "critical", "hit")}
+    faces = record.get("faces") or {}
+    proof.update(damage=faces.get("damage"), damageFaces=deepcopy(faces.get("damageFaces")),
+                 source=(record.get("sources") or {}).get("damage"))
+    answer["codeWeaponDamage"] = proof
+    if record.get("damageRiders"):
+        answer["riderAnswers"] = [
+            dict(deepcopy(r), combatantId=record["targetId"]) for r in record["damageRiders"] if r.get("faces")]
 
 
 def write_weapon_attack(
