@@ -2578,12 +2578,13 @@ def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=T
 
 def _resume_people_here(party_tracker_data):
     """T063's present nonhostile people, using the last move here for escorts."""
-    return nearby_people(party_tracker_data) or []
+    nearby, _ = nearby_roster(party_tracker_data)
+    return [person["name"] for person in nearby or []]
 
 
-def nearby_people(party_tracker_data, *, include_hostile=False):
-    """Present non-travellers in roster order. None means the engine view
-    is unavailable. The party panel also shows known hostile people."""
+def nearby_roster(party_tracker_data, *, include_hostile=False):
+    """Bystanders and the full roster from the same read, so the panel can
+    check sheet identities even against people filtered out as travellers."""
     from core.nql import occupants as _here_occupants
 
     world = party_tracker_data.get("worldConditions") or {}
@@ -2592,15 +2593,14 @@ def nearby_people(party_tracker_data, *, include_hostile=False):
     here = _here_occupants.place_roster(module, location_id) if module and location_id else None
     present = here.get("present") if isinstance(here, dict) else None
     if not isinstance(present, list):
-        return None
+        return None, []
 
     move = party_tracker_data.get(action_handler.LAST_MOVE_ESCORTS_KEY)
     escorts = []
     if (isinstance(move, dict) and str(move.get("module") or "").replace(" ", "_") == module
             and str(move.get("locationId") or "") == location_id and isinstance(move.get("occupantIds"), list)):
         escorts = move["occupantIds"]
-    return [person["name"] for person in _bystanders(party_tracker_data, present, escorts,
-                                                     include_hostile=include_hostile)]
+    return list(_bystanders(party_tracker_data, present, escorts, include_hostile=include_hostile)), present
 
 
 def _bystanders(party_tracker_data, present, escorts, *, include_hostile=False):

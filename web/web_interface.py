@@ -4966,6 +4966,28 @@ def handle_npc_inventory_request(data):
     _handle_npc_sheet_request(data, 'inventory')
 
 
+def _nearby_sheet_keys(party, present):
+    """Count each person's display and sheet keys once, including travellers."""
+    from collections import Counter
+    from core.nql.occupants import id_stem
+    from utils.encoding_utils import normalize_character_name
+
+    keys = Counter()
+
+    def count(name, oid):
+        values = (name, id_stem({"id": oid}))
+        keys.update({normalize_character_name(v) for v in values if isinstance(v, str) and v.strip()})
+
+    for name in party.get("partyMembers") or []:
+        count(name, None)
+    for member in party.get("partyNPCs") or []:
+        count(member.get("name"), member.get("occupantId"))
+    for person in present:
+        if isinstance(person, dict) and person.get("kind") == "person":
+            count(person.get("name"), person.get("id"))
+    return keys
+
+
 @socketio.on('request_party_data')
 def handle_party_data_request(data=None):
     """Handle requests for party member display and current location NPCs (non-combat)."""
@@ -5173,39 +5195,46 @@ def handle_party_data_request(data=None):
         current_location_id = world_conditions.get("currentLocationId")
 
         if current_module and current_location_id:
+            from core.nql.occupants import id_stem
+            from updates.update_character_info import character_sheet_matches_name
             try:
-                npc_names = dm_main.nearby_people(party_tracker, include_hostile=True)
+                nearby, present = dm_main.nearby_roster(party_tracker, include_hostile=True)
             except Exception:
-                npc_names = None
-            if npc_names is None:
-                # Only an unavailable roster permits the authored fallback.
-                # Those names have no engine IDs, so match by sheet key (#855).
+                nearby, present = None, []
+            if nearby is None:
+                # Authored fallback names have no engine ID and cannot claim a sheet.
                 from core.managers.current_location import current_location_data
                 here = current_location_data(party_tracker, consumer="party panel") if current_area_id else None
                 members = list(party_tracker.get('partyMembers') or [])
                 members.extend(row.get('name') for row in party_tracker.get('partyNPCs') or [])
                 party_keys = {normalize_character_name(name) for name in members if name}
-                npc_names = []
+                nearby = []
                 for npc in (here or {}).get('npcs') or []:
-                    npc_name = npc.get('name') if isinstance(npc, dict) else npc
-                    if npc_name and normalize_character_name(npc_name) not in party_keys:
-                        npc_names.append(npc_name)
-            for npc_name in npc_names:
-                # Try to load NPC data for HP info
-                npc_data_dict = {'name': npc_name, 'type': 'location_npc'}
+                    name = npc.get('name') if isinstance(npc, dict) else npc
+                    if name and normalize_character_name(name) not in party_keys:
+                        nearby.append({"name": name})
+            keys = _nearby_sheet_keys(party_tracker, present)
+            for person in nearby:
+                name = person["name"]
+                row = {"name": name, "type": "location_npc"}
+                location_npcs.append(row)
+                oid = person.get("id")
+                if not isinstance(oid, str) or not oid.strip():
+                    continue
+                row["occupantId"] = oid
+                stem = id_stem(person)
+                if not stem or keys[normalize_character_name(name)] != 1 or keys[normalize_character_name(stem)] != 1:
+                    continue
                 try:
-                    matched_name = find_character_file_fuzzy(npc_name)
-                    if matched_name:
-                        npc_file = path_manager.get_character_path(matched_name)
-                        if os.path.exists(npc_file):
-                            npc_data = safe_read_json(npc_file)
-                            if npc_data:
-                                npc_data = _effective_character_for_ui(npc_data)
-                                npc_data_dict['currentHp'] = npc_data.get('hitPoints', npc_data.get('currentHp', 0))
-                                npc_data_dict['maxHp'] = npc_data.get('maxHitPoints', npc_data.get('maxHp', 0))
-                except:
+                    # #1450: only the occupant ID's own sheet can supply HP.
+                    path = path_manager.get_character_path(stem)
+                    sheet = safe_read_json(path) if os.path.exists(path) else None
+                    if character_sheet_matches_name(sheet, name):
+                        sheet = _effective_character_for_ui(sheet)
+                        row["currentHp"] = sheet.get("hitPoints", sheet.get("currentHp", 0))
+                        row["maxHp"] = sheet.get("maxHitPoints", sheet.get("maxHp", 0))
+                except Exception:
                     pass
-                location_npcs.append(npc_data_dict)
 
         # Send both lists to the frontend
         emit('party_data_response', _ui_response(data, {'members': party_members, 'location_npcs': location_npcs}))

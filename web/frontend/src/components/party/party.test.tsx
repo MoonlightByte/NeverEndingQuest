@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { usePlayer, useSession, useWorld } from '../../stores'
+import { EmberPresentation } from '../layout/EmberPresentation'
 import { PartyStrip } from './PartyStrip'
 import { InitiativeTracker } from './InitiativeTracker'
 import { AdventureBox, timeOfDayImage } from './AdventureBox'
@@ -438,6 +439,18 @@ describe('timeOfDayImage', () => {
 })
 
 describe('PartyStrip', () => {
+  it('keeps a nearby namesake separate from the cached companion sheet', () => {
+    useWorld.getState().setParty({
+      members: [{ name: 'Scout Mira', type: 'npc' }],
+      location_npcs: [{ name: 'Scout Mira', type: 'location_npc', occupantId: 'occ:Watch/B04/other' }],
+    })
+    usePlayer.setState({ npcs: [{ name: 'Scout Mira', hitPoints: 7, maxHitPoints: 31 }] })
+    const { container } = render(<EmberPresentation.Provider value={true}><PartyStrip /></EmberPresentation.Provider>)
+    expect(container.querySelector('[data-chip="party-npc"]')?.textContent).toContain('7 / 31')
+    expect(container.querySelector('[data-chip="location-npc"] .ember-card-summary')?.textContent).toBe('Scout Mira')
+    expect(screen.getAllByRole('button', { name: 'Scout Mira full character details' })).toHaveLength(1)
+  })
+
   it('renders party member and location npc chips outside combat', () => {
     act(() => {
       useWorld.getState().setParty({

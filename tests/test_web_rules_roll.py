@@ -452,6 +452,45 @@ def test_panel_nearby_uses_welcome_membership_and_keeps_hostiles(game, monkeypat
         client.disconnect()
 
 
+def test_nearby_namesakes_never_inherit_sheet_stats(game, monkeypatch, tmp_path):
+    import json
+    from core.nql import occupants
+
+    web, _ = game
+    party = {"module": "Watch", "partyMembers": ["Rowan"],
+             "worldConditions": {"currentAreaId": "B", "currentLocationId": "B04"},
+             "partyNPCs": [{"name": "Scout Mira", "occupantId": "occ:Watch/A01/mira"}]}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    sheets = tmp_path / "characters"
+    sheets.mkdir(exist_ok=True)
+
+    def sheet(stem, name, hp):
+        (sheets / (stem + ".json")).write_text(json.dumps(dict(name=name, hitPoints=hp, maxHitPoints=31)))
+
+    rows = [("other", "Scout Mira"), ("lee", "Lee"), ("second", "Lee"),
+            (None, "Kim"), ("guide", "Rian"), ("scout_mira", "Alias")]
+    present = [dict(kind="person", name=name, id="occ:Watch/B04/" + key if key else None)
+               for key, name in rows]
+    monkeypatch.setattr(occupants, "place_roster", lambda *a: {"present": present})
+    for stem, name in [("other", "Scout Mira"), ("lee", "Lee"), ("kim", "Kim"), ("guide", "Rian")]:
+        sheet(stem, name, 4)
+    client = web.socketio.test_client(web.app)
+    try:
+        for hp in (7, 11):
+            sheet("scout_mira", "Scout Mira", hp)
+            client.emit("request_party_data", {})
+            data = received(client, "party_data_response")
+            assert not data.get("error")
+            assert next(m for m in data["members"] if m["name"] == "Scout Mira")["currentHp"] == hp
+            nearby = data["location_npcs"]
+            assert [m["name"] for m in nearby] == [name for _, name in rows]
+            assert [m.get("currentHp") for m in nearby] == [None, None, None, None, 4, None]
+            assert [m.get("maxHp") for m in nearby] == [None, None, None, None, 31, None]
+            assert [m.get("occupantId") for m in nearby] == [r["id"] for r in present]
+    finally:
+        client.disconnect()
+
+
 def test_turn_narration_marks_the_turn_reply_shown(game, monkeypatch):
     from utils.capture import live_provider_call as lpc
 
