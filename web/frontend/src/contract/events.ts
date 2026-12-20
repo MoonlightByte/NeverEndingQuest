@@ -70,7 +70,7 @@ export type PlayerDataResponse =
 
 // ---------- client -> server (31) ----------
 export interface CombatRollPrompt {
-  kind: 'combat'; id: string; phase: 'attack' | 'damage'; submitted: boolean;
+  kind: 'combat'; id: string; phase: 'attack' | 'damage' | 'check'; submitted: boolean;
   purposeLabel: string; label?: string; target?: string; mode?: string;
   dice: { count: number; sides: number; name?: string }[]
 }

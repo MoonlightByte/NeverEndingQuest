@@ -84,6 +84,7 @@ from core.managers.combat_transaction import (
     WorldFocusProofChanged,
     append_pending_player_input,
     ask_occurrence,
+    check_identity,
     mark_rider_reask,
     live_exchanges,
     mark_pending_game_roll,
@@ -3465,12 +3466,17 @@ def _open_ask_roll(last):
         record = binding["record"]
         roll.update(label=_phase_weapon(record, None), target=_spoken_name(record["targetName"]),
                     mode=record["mode"])
+    elif phase == "check":
+        check = check_identity(last.get("requestedCheck"))
+        if check:
+            skill = check["skill"].replace("-", " ").title().replace(" Of ", " of ")
+            roll.update(label="%s (%s)" % (check["checkAbility"].title(), skill), namedCheck=True)
     if last.get("requestedDc") is not None:
         roll["dc"] = last["requestedDc"]
     return roll
 
 
-def combat_card_purpose(phase):
+def combat_card_purpose(phase, *, named_check=False):
     """Return a public roll purpose and its existing receipt label, or None.
 
     A saved DM ask retains the phase id but may lack the spell key.
@@ -3490,7 +3496,7 @@ def combat_card_purpose(phase):
         if len(purposes) != 1:
             return None
         phase = purposes.pop()
-    if phase in ("attack", "damage"):
+    if phase in ("attack", "damage") or (phase == "check" and named_check):
         return phase, _GAME_ROLL_PURPOSE[phase]
     return None
 
@@ -5165,6 +5171,7 @@ def execute_agentic_turn(
                 requested_phase=request.get("phase") if isinstance(request, dict) else None,
                 npc_voice_intents=immutable_voice_intents,
                 requested_roll=typed_roll,
+                requested_check=request if typed_roll else None,
                 requested_slot_level=_asked_slot_level(encounter, batch, exc.actor_id, request),
                 requested_dc=_asked_save_dc(request),
                 rider_offer=offer,

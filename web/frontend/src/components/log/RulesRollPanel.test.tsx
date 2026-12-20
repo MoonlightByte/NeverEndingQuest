@@ -175,3 +175,16 @@ it('sends an unchanged free tray line with typed dice while no roll is outstandi
   expect(emitC).toHaveBeenCalledWith('user_input', { input: trayText, dice: trayDice },
     { typed: '', tray: { text: trayText, dice: trayDice }, generation: store.trayGeneration })
 })
+
+it('keeps named combat checks on the combat roll route', () => {
+  useRulesRoll.getState().setPrompt(null, {
+    id: 'balance', kind: 'combat', phase: 'check', purposeLabel: 'for your check', submitted: false,
+    label: 'Dexterity (Acrobatics)', dice: [{ count: 1, sides: 20 }],
+  })
+  render(<InputBar />)
+  expect(screen.getByText('Dexterity (Acrobatics)')).toBeTruthy()
+  expect(screen.getByText('for your check')).toBeTruthy()
+  expect(screen.queryByLabelText('Die 1')).toBeNull()
+  fireEvent.click(screen.getByText('Roll for me'))
+  expect(emitC).toHaveBeenCalledWith('submit_check_roll', { id: 'balance', faces: null })
+})

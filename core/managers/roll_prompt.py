@@ -108,7 +108,7 @@ def web_combat_card():
         yield
         return
     from core.managers.combat_orchestrator import combat_card_purpose
-    purpose = combat_card_purpose(roll.get("phase"))
+    purpose = combat_card_purpose(roll.get("phase"), named_check=bool(roll.pop("namedCheck", False)))
     if purpose is None:
         yield
         return

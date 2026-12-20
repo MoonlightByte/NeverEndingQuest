@@ -1369,7 +1369,19 @@ def _recheck_bound_attack(encounter_path, encounter, pending, proof, character_p
 # them, so no key of an earlier ask there can stand for the new one; the
 # answer's own keys (playerInput, rolledBy, rolledFaces, ...) stay.
 _ASK_FIELDS = ("dmRequest", "requestedDie", "requestedPhase", "requestedRoll", "requestedSlotLevel",
-               "requestedDc", "riderOffer", "riderReasked", "attackBinding", "weaponRoll", "weaponRowRequiredFor")
+               "requestedDc", "riderOffer", "riderReasked", "attackBinding", "weaponRoll", "weaponRowRequiredFor",
+               "requestedCheck")
+
+
+def check_identity(fields):
+    """A display pair only. Allow the storyteller to pair a skill with an alternate ability."""
+    from core.nql.srd_stats import ABILITIES, SKILLS
+
+    if isinstance(fields, dict):
+        ability, skill = fields.get("checkAbility"), fields.get("skill")
+        if ability in ABILITIES and isinstance(skill, str) and skill in SKILLS:
+            return {"checkAbility": ability, "skill": skill}
+    return None
 
 
 def _clear_ask_fields(exchange):
@@ -1408,6 +1420,7 @@ def record_pending_player_request(
     weapon_roll=None,
     verified_faces=None,
     weapon_row_required_for=None,
+    requested_check=None,
 ):
     """Persist the DM's complete question beside the action it clarifies,
     with the typed die and (#853) the typed phase of a roll request,
@@ -1445,6 +1458,10 @@ def record_pending_player_request(
         roll = str(requested_roll or "").strip().lower()
         if re.fullmatch(r"\d*d(?:4|6|8|10|12|20|100)(?:\+\d*d(?:4|6|8|10|12|20|100))*", roll):
             exchanges[-1]["requestedRoll"] = roll
+            if exchanges[-1].get("requestedPhase") == "check":
+                identity = check_identity(requested_check)
+                if identity:
+                    exchanges[-1]["requestedCheck"] = identity
         if type(requested_slot_level) is int and 1 <= requested_slot_level <= 9:
             exchanges[-1]["requestedSlotLevel"] = requested_slot_level
         if type(requested_dc) is int and requested_dc > 0:
