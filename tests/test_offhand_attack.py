@@ -324,6 +324,37 @@ def test_thrown_dagger_sneak_ask_and_hp_use_scored_dice(tmp_path, monkeypatch, o
                 assert outcome["sneakAttack"]["weapon"] == {"die": expected, "value": sum(weapon)}
 
 
+def test_adjudicated_weapon_without_roll_source_requests_only_missing_faces():
+    from core.combat import resolver
+
+    enc, sheets, intent, row = _rogue_swing()
+    intent.update(mode="adjudicated", attackMode="normal", targets=[{"combatantId": "b", "hpDelta": -23}])
+    for attack in ([], [{"purpose": "attack", "terms": [[1, 20]], "faces": [[19]]}]):
+        intent["answeredRolls"] = attack
+        absent = resolver.resolve_adjudicated(enc, sheets, intent, None, "turn")
+        empty = resolver.resolve_adjudicated(enc, sheets, intent, resolver.DeterministicRollSource({}), "turn")
+        assert absent["weaponRequest"] == empty["weaponRequest"]
+        assert absent["weaponRequest"]["request"] == dict(kind="roll", phase="damage", die="1d6",
+                                                          weaponName=row["name"])
+        assert absent["violations"] and not any(absent[k] for k in ("charDeltas", "creatureDeltas", "effectOps"))
+        intent["answeredRolls"] = attack + [{"purpose": "damage", "terms": [[1, 6]], "faces": [[4]]}]
+        scored = resolver.resolve_adjudicated(enc, sheets, intent, None, "turn")
+        assert not scored["violations"] and scored["event"]["outcome"]["targets"][0]["hpAfter"] == 23
+
+
+def test_missing_source_for_rider_does_not_reask_verified_weapon_damage():
+    from core.combat import resolver
+
+    enc, sheets, intent, _ = _rogue_swing()
+    enc["creatures"][1]["activeEffects"] = [dict(authoredBy="engine", sourceCombatantId="a",
+                        damageRider=dict(die="1d6", label="Hex", damageType="necrotic"))]
+    intent.update(mode="adjudicated", attackMode="normal", targets=[{"combatantId": "b", "hpDelta": -23}],
+                  answeredRolls=[{"purpose": "damage", "terms": [[1, 6]], "faces": [[4]]}])
+    result = resolver.resolve_adjudicated(enc, sheets, intent, None, "turn")
+    assert result["violations"] and not result.get("weaponRequest")
+    assert not any(result[k] for k in ("charDeltas", "creatureDeltas", "effectOps"))
+
+
 def test_unusable_trial_weapon_term_never_charges_the_declared_delta():
     from core.combat import resolver
 
