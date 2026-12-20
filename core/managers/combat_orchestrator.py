@@ -38,6 +38,7 @@ from core.combat.resolver import (
     _action_entries,
     _sheet_combatants,
     adjudicated_weapon,
+    bind_named_weapon,
     player_attack_view,
     declared_heal,
     feature_heal_key,
@@ -62,7 +63,6 @@ from core.combat.resolver import (
     is_attack_roll_action,
     spell_attack_violations,
     attack_row,
-    attack_row_refs,
     json_ref,
     sent_row_lists,
     stale_row_refs,
@@ -895,7 +895,9 @@ def _bind_weapon_answer(intent, pending, answered):
     target = _weapon_target(intent)
     last = next((x for x in reversed(live_exchanges(pending)) if x.get("codeWeaponDamage")), {})
     native = last.get("codeWeaponDamage")
-    bound = native or next((a["weaponRoll"] for a in reversed(answered) if a.get("weaponRoll")), None)
+    answered_row = next((a["weaponRoll"] for a in reversed(answered) if a.get("weaponRoll")), None)
+    bound = native or answered_row or next(
+        (x["weaponRoll"] for x in reversed(live_exchanges(pending)) if x.get("weaponRoll")), None)
     if (not isinstance(bound, dict) or bound.get("actorId") != intent["actorId"]
             or not isinstance(bound.get("abilityRow"), dict) or not bound.get("targetId")
             or target and bound["targetId"] != target):
@@ -904,6 +906,14 @@ def _bind_weapon_answer(intent, pending, answered):
         intent["targetId"] = bound["targetId"]
     if not intent.get("abilityRow") or intent.get("attacks", 1) == 1:
         intent["abilityRow"] = deepcopy(bound["abilityRow"])
+    if bound is answered_row and "keptFaces" in bound and bound["abilityRow"] == intent["abilityRow"]:
+        # The recovery card was the missing damage term. A repeated T096
+        # request cannot replace that answer with another full roll.
+        request = intent.get("requiresPlayerInput")
+        if _roll_request_purpose(request) == "damage":
+            intent.pop("requiresPlayerInput")
+        if not intent.get("targets"):
+            intent["targets"] = [{"combatantId": bound["targetId"], "hpDelta": 0}]
     if native and native["abilityRow"] == intent["abilityRow"]:
         proof = deepcopy(native)
         # Older game receipts kept the faces beside the proof.
@@ -1458,49 +1468,25 @@ def _validate_player_weapon_question(batch, encounter, characters):
         )
 
 
-def _weapon_named_without_row(intent, encounter, characters):
-    """#2386: the actor's listed attack rows ([{rowRef, name}], every executable
-    row) when a human player's attack names a listed attack row in the typed
-    requiresPlayerInput.weaponName but carries no abilityRow; else None. Such a
-    reply is ruled on the model's own dice, so the planner is asked to point at
-    the row. The whole-name compare (case-folded, as #263 compares this field)
-    is owner-approved 2026-12-11 for #2386 only to decide whether to ask; the
-    row is never taken from the name, and the compare must not be widened."""
-    if not isinstance(intent, dict) or intent.get("action") != "attack" or intent.get("abilityRow") is not None:
-        return None
-    request = intent.get("requiresPlayerInput")
-    weapon = request.get("weaponName") if isinstance(request, dict) else None
-    if not isinstance(weapon, str) or not weapon.strip():
-        return None
-    actor = combatant_by_id(encounter, intent.get("actorId"))
-    if not isinstance(actor, dict) or actor.get("type") != "player" or not _is_human_controlled(encounter, actor):
-        return None
-    sheet = player_attack_view(encounter, actor, (characters or {}).get(actor.get("name")))
-    rows = attack_row_refs(sheet, actor.get("combatantId"))
-    wanted = weapon.strip().casefold()
-    if any(str(row.get("name") or "").strip().casefold() == wanted for row in rows):
-        return rows
-    return None
-
-
-def _validate_weapon_row_pointed(batch, encounter, characters):
-    """#2386: a player's attack that names a listed attack row only by
-    weaponName goes back to the model with the actor's listed rows (the K1
-    legal-rows correction), so the engine resolves the row. As #1606's ask,
-    it fires once per attempt loop (row_asked) and before the last attempt
-    only: the next batch stands as today, #1251 never counts the asked batch,
-    and this check never ends a turn."""
-    for intent in (batch or {}).get("intents", []) or []:
-        rows = _weapon_named_without_row(intent, encounter, characters)
-        if not rows:
+def _bind_weapon_rows(batch, encounter, characters, unresolved):
+    """Use the ordinary bounded K1 correction for every ambiguous attempt,
+    including the last. Dropping a name in a correction cannot free a delta."""
+    for intent in (batch or {}).get("intents") or []:
+        if not isinstance(intent, dict) or intent.get("mode") != "adjudicated":
             continue
-        actor = combatant_by_id(encounter, intent.get("actorId"))
-        raise CombatIntentError(
-            "%s has no listed attack at abilityRow %s (ability %r)"
-            % (actor.get("name"), json_ref(intent.get("abilityRow")), intent.get("ability")),
-            intent.get("actorId"),
-            {"legalRows": rows, "retryable": True, "issue": "2386"},
-        )
+        actor_id = intent.get("actorId")
+        if not isinstance(actor_id, str):
+            continue
+        bound, problem = bind_named_weapon(encounter, characters, intent, actor_id in unresolved)
+        if problem:
+            unresolved.add(actor_id)
+            actor = combatant_by_id(encounter, actor_id) or {}
+            raise CombatIntentError(
+                "%s has no listed attack at abilityRow %s (ability %r)"
+                % (actor.get("name"), json_ref(intent.get("abilityRow")), intent.get("ability")),
+                actor_id, problem)
+        if bound is not intent:
+            intent["abilityRow"] = bound["abilityRow"]
 
 
 def _guard_unarmed_damage(batch, encounter, characters):
@@ -4602,7 +4588,7 @@ def execute_agentic_turn(
     asked_dc_corrected = set()
     damage_asked = False
     outcome_asked = False
-    row_asked = False
+    unresolved_weapons = set()
     window_kind = _window_kind(encounter, pending.get("actorIds", []))
     capability_count, rule_count = _diagnostic_context_counts(spell_references)
     attempt_number = 0
@@ -4834,6 +4820,7 @@ def execute_agentic_turn(
             # A native takeover can persist the other actors' intents now.
             # Replace all provider roll claims before either path can use them.
             _attach_answered_rolls(batch, encounter, pending, accepted_faces)
+            _bind_weapon_rows(batch, encounter, characters, unresolved_weapons)
             # Item 10 (r2): the answered save keeps the DC it was asked at.
             _check_asked_save_dc(batch, asked_dc_corrected)
             # R2: a bonusAction outside the actor's bonusActionNames is
@@ -4931,8 +4918,6 @@ def execute_agentic_turn(
                 # The last attempt lets a genuine question through rather than
                 # leave the player's turn without an answer.
                 _validate_player_weapon_question(batch, encounter, characters)
-                if not row_asked:
-                    _validate_weapon_row_pointed(batch, encounter, characters)
                 _validate_flat_damage_request(batch, encounter, characters)
                 if not damage_asked:
                     _validate_unrolled_player_damage(batch, encounter, characters, pending, accepted_faces)
@@ -5099,7 +5084,7 @@ def execute_agentic_turn(
             player_message = _request_text(request)
             # #1666: dmRequest stays T096's own; only the shown line has code's sentence.
             offer = _rider_offer(encounter, characters, pending, batch, exc.actor_id, request)
-            weapon_roll = weapon_rolls.get(exc.actor_id)
+            weapon_roll = exc.feedback.get("weaponRoll") or weapon_rolls.get(exc.actor_id)
             if offer and weapon_roll and weapon_roll.get("critical"):
                 offer["riders"] = [critical_rider(r) for r in offer["riders"]]
             record_pending_player_request(
@@ -5157,15 +5142,12 @@ def execute_agentic_turn(
                 # Item 10: one correction per actor; then the engine scores the asked DC.
                 asked_dc_corrected.add(exc.actor_id)
             asked_issue = exc.feedback.get("issue") if isinstance(getattr(exc, "feedback", None), dict) else None
-            asked_again = asked_issue in ("1606", "1781", "2386")
+            asked_again = asked_issue in ("1606", "1781")
             if asked_issue == "1606":
                 # #1606: one correction per attempt loop; the next batch stands.
                 damage_asked = True
             elif asked_issue == "1781":
                 outcome_asked = True
-            elif asked_issue == "2386":
-                # #2386: as #1606, one ask per attempt loop; the next batch stands.
-                row_asked = True
             correction = _intent_correction(exc, batch=batch)
             failure_class = _resolution_failure_class(exc)
             rules_drift = (
@@ -5198,7 +5180,7 @@ def execute_agentic_turn(
                 rules_contract_key=rules_drift.get("contractKey"),
                 rules_contract_version=rules_drift.get("version"),
             )
-            # #1606, #1781, #2386: their ask is not a rejection, so #1251 never counts that batch.
+            # #1606, #1781: their ask is not a rejection, so #1251 never counts that batch.
             # A reused batch is already logged: only a provider's reply is new.
             logged = provider_batch is not None and not asked_again and reused_batch is None
             repeated = logged and provider_batch in rejected_batches

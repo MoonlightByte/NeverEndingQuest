@@ -4540,6 +4540,7 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     whether it hit; an effect op with applyOn 'hit' is staged only on a hit,
     and is a violation on any other intent.
     """
+    proposal, ambiguity = bind_named_weapon(encounter, characters, proposal)
     event = {
         "eventId": event_id,
         "actorId": proposal.get("actorId"),
@@ -4553,6 +4554,13 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     }
     resolution = Resolution(event=event, charDeltas={}, creatureDeltas={},
                             effectOps=[], violations=[])
+    if ambiguity:
+        resolution["weaponRowAmbiguous"] = ambiguity
+        actor = combatant_by_id(encounter, proposal.get("actorId")) or {}
+        resolution["violations"].append("%s has no listed attack at abilityRow %s (ability %r)"
+                                        % (actor.get("name"), json_ref(proposal.get("abilityRow")),
+                                           proposal.get("ability")))
+        return resolution
     event["intent"].pop("codeWeaponDamage", None)
     for answer in event["intent"].get("answeredRolls") or []:
         if isinstance(answer, dict):
@@ -5315,7 +5323,13 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             continue
         hit = _hit_with_attack_roll(proposal, target, hp_delta, attack_hits)
         hit_riders = riders
-        weapon = _weapon_damage(encounter, characters, proposal, target, rolls, event, hp_delta < 0)
+        try:
+            weapon = _weapon_damage(encounter, characters, proposal, target, rolls, event, hp_delta < 0)
+        except _WeaponDiceNeeded as needed:
+            # This is a preview. No partial resources, effects or HP may commit.
+            return Resolution(event=event, charDeltas={}, creatureDeltas={}, effectOps=[],
+                              violations=["Return a corrected full ordered intent batch."],
+                              weaponRequest=needed.request)
         if weapon is not None:
             damage, hit, critical = weapon
             hp_delta = -damage
@@ -5475,6 +5489,15 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
         # points first, clamps, the concentration save); the arithmetic below
         # stays for monsters and as the fallback when the engine is unavailable.
         target_sheet = _sheet_backed_target(characters, target)
+        if proposal.get("action") == "attack" and proposal.get("abilityRow") is None and hp_delta < 0:
+            # An unnamed improvisation has no dice contract. Bound the actual
+            # damage after saves to the HP the engine can take from this target.
+            limit = max(0, hp_before) + max(0, _temp_hp(target_sheet) or 0)
+            if -hp_delta > limit:
+                event.setdefault("normalizations", []).append({
+                    "kind": "unnamedDamageLimit", "combatantId": target["combatantId"],
+                    "supplied": hp_delta, "allowed": -limit})
+                hp_delta = -limit
         working = None
         temp_before = None
         engine_used = None
@@ -5815,6 +5838,58 @@ def _stamp_damage_rider(op, proposal, actor):
     op["effect"]["damageRider"] = rider
 
 
+def _item_grants(sheet, labels):
+    """Map an exact inventory label to grant names through the item's own id.
+    Do not choose a preferred hand, ability or thrown mode."""
+    from core.nql import apply, genesis
+
+    ids = {item["nql_id"] for item in sheet.get("equipment") or []
+           if isinstance(item, dict) and isinstance(item.get("item_name"), str) and item["item_name"] in labels
+           and isinstance(item.get("nql_id"), str) and item["nql_id"]}
+    if not ids:
+        return set()
+    try:
+        world = genesis.build_world([deepcopy(sheet)], "Combat")
+        response = apply.call({"world": world.source, "world_name": "hands.nql",
+                               "attack_options": [genesis.character_id(sheet)]})
+    except (apply.EngineUnavailable, ValueError, TypeError, KeyError):
+        return set()
+    if not response.get("ok"):
+        return set()
+    return {grant["name"] for view in response.get("attack_options") or []
+            for option in view.get("options") or [] if option.get("item") in ids
+            for grant in option.get("grants") or [] if isinstance(grant.get("name"), str)}
+
+
+def bind_named_weapon(encounter, characters, intent, require_row=False):
+    """Return (intent, ambiguity). An exact actor-local row label has priority
+    over a short inventory label. Never interpret a prompt or description."""
+    if intent.get("action") != "attack":
+        return intent, None
+    request = intent.get("requiresPlayerInput")
+    labels = {name for name in (intent.get("ability"), intent.get("weaponName"),
+                                request.get("weaponName") if isinstance(request, dict) else None)
+              if isinstance(name, str) and name.strip()}
+    if not labels and not require_row and intent.get("abilityRow") is None:
+        return intent, None
+    actor_id = intent.get("actorId")
+    actor = combatant_by_id(encounter, actor_id)
+    sheet = player_attack_view(encounter, actor, _raw_combatant_sheet(encounter, characters, actor))
+    ref = intent.get("abilityRow")
+    if ref is not None:
+        row = row_at(sheet, ref, ROW_FAMILIES, actor_id)
+        if is_save_row(row) or is_executable_attack(attack_row(sheet, ref, actor_id)):
+            return intent, None
+    rows = attack_row_refs(sheet, actor_id, keep=lambda row: not is_save_row(row))
+    matches = [row for row in rows if isinstance(row["name"], str) and row["name"] in labels]
+    if not matches and labels and rows:
+        names = _item_grants(sheet, labels)
+        matches = [row for row in rows if isinstance(row["name"], str) and row["name"] in names]
+    if len(matches) == 1 and ref is None:
+        return dict(intent, abilityRow=matches[0]["rowRef"]), None
+    return intent, {"legalRows": rows, "retryable": True, "weaponRowAmbiguous": True}
+
+
 def adjudicated_weapon(encounter, characters, proposal, target, attack=None, rolls=None):
     """Bind a listed attack and score the verified d20 for both ask and commit.
     A negative ruling without an attack roll can state a hit, never its size."""
@@ -5865,7 +5940,10 @@ def _weapon_answers(proposal, target):
         if answer.get("purpose") == "attack":
             swings.append([answer, None])
         elif answer.get("purpose") == "damage":
-            if not swings or swings[-1][1] is not None:
+            if "keptFaces" in binding and swings:
+                # The new answer completes this swing, not a second hit.
+                swings[-1][1] = answer
+            elif not swings or swings[-1][1] is not None:
                 swings.append([None, answer])
             else:
                 swings[-1][1] = answer
@@ -5876,6 +5954,16 @@ def _weapon_answers(proposal, target):
     return swings[-count:] or [(None, None)]
 
 
+class _WeaponDiceNeeded(Exception):
+    """An exhausted reserve can never stand in for a damage answer."""
+
+    def __init__(self, record, faces, count, sides):
+        proof = {key: deepcopy(record[key]) for key in ("actorId", "targetId", "abilityRow", "mode", "critical")}
+        proof["keptFaces"] = list(faces)
+        self.request = {"weaponRoll": proof, "request": {"kind": "roll", "phase": "damage",
+                        "die": "%dd%d" % (count - len(faces), sides), "weaponName": record["ability"]}}
+
+
 def _weapon_roll_total(record, sheet, row, native, answer, count, sides, rolls, event):
     """Retain valid same-die faces from older asks. Draw only missing dice."""
     faces = native.get("damageFaces") if native else None
@@ -5883,7 +5971,8 @@ def _weapon_roll_total(record, sheet, row, native, answer, count, sides, rolls, 
         terms = answer.get("terms") or []
         groups = answer.get("faces") or []
         if terms and groups and terms[0] == [len(groups[0]), sides]:
-            faces = groups[0][:count]
+            held = (answer.get("weaponRoll") or {}).get("keptFaces") or []
+            faces = (held + groups[0])[:count]
     if not (isinstance(faces, list) and len(faces) <= count
             and all(type(f) is int and 1 <= f <= sides for f in faces)):
         faces = []
@@ -5895,8 +5984,14 @@ def _weapon_roll_total(record, sheet, row, native, answer, count, sides, rolls, 
     if native:
         event["rolls"].extend({"die": die, "value": f, "purpose": "damage",
                                "source": native.get("source") or "game"} for f in faces)
-    missing = [_take_roll(rolls, die, "damage", actor_id=record["actorId"], target_id=record["targetId"])
-               for _ in range(count - len(faces))]
+    needed = count - len(faces)
+    if needed and hasattr(rolls, "peek") and len(rolls.peek(die, needed)) < needed:
+        raise _WeaponDiceNeeded(record, faces, count, sides)
+    try:
+        missing = [_take_roll(rolls, die, "damage", actor_id=record["actorId"], target_id=record["targetId"])
+                   for _ in range(needed)]
+    except IndexError as exhausted:
+        raise _WeaponDiceNeeded(record, faces, count, sides) from exhausted
     event["rolls"].extend({"die": die, "value": f, "purpose": "damage", "source": "game"} for f in missing)
     values = faces + missing
     return sum(great_weapon_treated(values) if great_weapon_applies(sheet, row)[0] else values)
@@ -5916,6 +6011,9 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
         if record is None:
             return None
         row = record["rowAtOpen"]
+        recovery = (damage or {}).get("weaponRoll") or {}
+        if "keptFaces" in recovery:
+            record.update(hit=True, critical=recovery.get("critical") is True)
         native = proposal.get("codeWeaponDamage") or {}
         if (native.get("actorId") == actor_id and native.get("targetId") == target["combatantId"]
                 and native.get("abilityRow") == record["abilityRow"] and native.get("rowAtOpen") == row):

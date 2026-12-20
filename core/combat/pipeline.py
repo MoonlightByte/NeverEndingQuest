@@ -1071,6 +1071,9 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
         else:
             raise CombatIntentError("Unknown intent mode %r" % mode, actor_id)
 
+        if resolution.get("weaponRequest") and controller == "human":
+            raise CombatPlayerInputRequired("The player's turn needs additional input", actor_id,
+                                            resolution["weaponRequest"])
         if stale_target_normalization:
             resolution["event"].setdefault("normalizations", []).append(
                 stale_target_normalization
@@ -1122,6 +1125,8 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             raise no_outcome
         if resolution.get("violations"):
             feedback = {"violations": list(resolution["violations"])}
+            if resolution.get("weaponRowAmbiguous"):
+                feedback.update(resolution["weaponRowAmbiguous"])
             if resolution.get("featureHealLimits"):
                 # #669: the typed limits the correction names; a player's
                 # actor keeps the choice (the orchestrator pauses for it).
