@@ -18,7 +18,6 @@ import { useEmberDesktop } from '../layout/EmberPresentation'
 import { EmberIcon } from '../layout/EmberIcon'
 import dragonAvatar from '../../assets/dm-bronze-dragon.png'
 import { SceneImage } from './SceneImage'
-import { NarrationText } from './NarrationText'
 
 export interface MessageCardProps {
   message: GameMessage
@@ -79,10 +78,10 @@ export function MessageCard({ message, images = [] }: MessageCardProps) {
               className="neq-message-text whitespace-pre-wrap [overflow-wrap:anywhere] font-log text-[17px] leading-snug"
               style={{ color: '#ffa500' }}
             >
-              {mobile ? <StoryText text={message.content}/> : <NarrationText text={message.content.slice(0, paragraphEnd?.index ?? splitAt)} />}
+              <StoryText text={message.content.slice(0, paragraphEnd?.index ?? splitAt)} />
             </div>
             <InlineImages images={images} />
-            {splitAt < message.content.length && <div className="neq-message-text ember-narration-continuation whitespace-pre-wrap [overflow-wrap:anywhere]"><NarrationText text={message.content.slice(splitAt)} /></div>}
+            {splitAt < message.content.length && <div className="neq-message-text ember-narration-continuation whitespace-pre-wrap [overflow-wrap:anywhere]"><StoryText text={message.content.slice(splitAt)} /></div>}
           </div>
         </div>
       )

@@ -101,3 +101,40 @@ describe('display-only dialogue in the mobile story', () => {
     }
   })
 })
+
+describe('outpost dialogue', () => {
+  const nearby = ['Rusk', 'Ranger Elen', 'Scout Kira']
+  it.each([
+    ['Rusk shifts against the chain, his broken arm held tight to his ribs.', 'Rusk'],
+    ['Elen nods toward the chained holding area.', 'Ranger Elen'],
+    ['Elen traces the routes with one blunt fingernail.', 'Ranger Elen'],
+    ['Kira winces.', 'Scout Kira'],
+  ])('attributes only the words following %s', (beat, full) => {
+    expect(speech(beat + ' "Nobody had to tell me." The wind rises.', nearby)).toMatchObject({
+      full,
+      before: beat + ' ', words: 'Nobody had to tell me.', after: 'The wind rises.',
+    })
+  })
+  it.each([
+    ["Rusk's gaze slides from you to the chain at his wrist.", 'He leans back against the post.'],
+    ['Rusk shifts against the chain, his broken arm tucked close.', 'He meets your gaze.'],
+  ])('preserves both parts of the live reply after %s', (beat, tag) => {
+    const words = "I told you, I watched from wherever the brush gave me cover. I wasn't drawing maps for you."
+    const last = 'Ask me something worth answering.'
+    expect(speech(`${beat} "${words}" ${tag} "${last}"`, nearby)).toEqual({
+      before: beat + ' ', full: 'Rusk', words, continuation: { tag, words: last },
+    })
+  })
+  it.each([
+    'Rusk shifts. "Go!" He leans back while Elen replies. "Why?"',
+    'Rusk shifts beside Elen. "Go!"',
+    'Rusk shifts and a guard speaks. "Go!"',
+    'Rusk rolls his shoulder. "Go!" His eyes flick toward Elen. "Why?"',
+    'Rusk shifts. "Go!" His eyes narrow as a guard replies. "Why?"',
+    'Rusk shifts. "Go!" She turns. "Why?"',
+    'Rusk shifts. "Go!" His eyes narrow. "Why?" Elen asks.',
+    'Rusk shifts. "Go!" His eyes narrow. "Unfinished',
+  ])('keeps the original text for ambiguous or incomplete exchanges: %s', line => {
+    expect(speech(line, nearby)).toBeNull()
+  })
+})
