@@ -116,6 +116,17 @@ describe('outpost dialogue', () => {
     })
   })
   it.each([
+    ["Rusk's gaze slides from you to the chain at his wrist.", 'He leans back against the post.'],
+    ['Rusk shifts against the chain, his broken arm tucked close.', 'He meets your gaze.'],
+  ])('preserves both parts of the live reply after %s', (beat, tag) => {
+    const words = "I told you, I watched from wherever the brush gave me cover. I wasn't drawing maps for you."
+    const last = 'Ask me something worth answering.'
+    expect(speech(`${beat} "${words}" ${tag} "${last}"`, nearby)).toEqual({
+      before: beat + ' ', full: 'Rusk', words, continuation: { tag, words: last },
+    })
+  })
+  it.each([
+    'Rusk shifts. "Go!" He leans back while Elen replies. "Why?"',
     'Rusk shifts beside Elen. "Go!"',
     'Rusk shifts and a guard speaks. "Go!"',
     'Rusk rolls his shoulder. "Go!" His eyes flick toward Elen. "Why?"',

@@ -63,7 +63,8 @@ export function speech(line: string, roster: string[]): Speech | null {
       /^(?:she|he|they) (?:murmurs?|whispers?|says?|adds?|replies|answers?)\.$/u.test(tag)
     const gesture =
       /[.!?]$/.test(words) &&
-      /^(?:His|Her|Their) (?:eyes|gaze|expression|face|jaw|brow|shoulders?|hands?) (?:flick|shift|move|narrow|tighten|fall|rise|soften|harden|drift|dart|return|wander)s?\b/u.test(tag) &&
+      (/^(?:His|Her|Their) (?:eyes|gaze|expression|face|jaw|brow|shoulders?|hands?) (?:flick|shift|move|narrow|tighten|fall|rise|soften|harden|drift|dart|return|wander)s?\b/u.test(tag) ||
+        /^(?:He|She|They) (?:leans? (?:back|forward|closer)|meets? your (?:eyes|gaze)|nods?|shrugs?|sighs?|winces?|blinks?)\b/u.test(tag)) &&
       unambiguousBeat(tag.slice(tag.indexOf(' ') + 1))
     if (!speechTag && !gesture) return null
     suffix = suffix.slice(link[0].length)
