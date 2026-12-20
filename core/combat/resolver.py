@@ -2254,6 +2254,57 @@ def _rider_row(rider, faces, target, source=None):
     return row
 
 
+def sneak_attack_die(sheet):
+    """The typed grant and single-class level. Never guess a Rogue level."""
+    if not isinstance(sheet, dict):
+        return None
+    features = sheet.get("classFeatures")
+    if not isinstance(features, list) or not any(
+            isinstance(f, dict) and f.get("name") == "Sneak Attack" for f in features):
+        return None
+    from core.nql import class_conditions
+    from core.leveling.tables import tables
+
+    level = sheet.get("level")
+    if (type(level) is not int or not isinstance(sheet.get("classes") or [], list)
+            or class_conditions.class_names(sheet) != ["rogue"]):
+        return None
+    return tables()["classes"]["rogue"]["table_columns"]["Sneak Attack"].get(str(level))
+
+
+def sneak_attack_rider(sheet, entry, mode):
+    """SRD 5.2.1 Rogue. No ally distance is known yet. Only the final
+    mode (after cancellation) can establish the situational condition."""
+    if mode != "advantage" or not entry.get("damageType"):
+        return None
+    from core.nql import hands
+
+    die = sneak_attack_die(sheet)
+    if die and hands.sneak_attack_weapon(sheet, entry):
+        return {"label": "Sneak Attack", "die": die, "damageType": entry["damageType"], "sneakAttack": True}
+    return None
+
+
+def _sneak_damage(event, rider, target, trait_sheet, hp, base, rolls):
+    """One use on the actor's turn event. The dice are separate in the
+    journal but share the weapon's type, rounding, HP write and save."""
+    from core.nql import attacks
+
+    faces = rider.get("faces") or _rolled_rider_faces(
+        rider, rolls, event["actorId"], target["combatantId"])
+    event["rolls"].append(_rider_row(rider, faces, target, rider.get("source")))
+    raw = max(0, base + sum(faces))
+    kind = rider["damageType"]
+    result = attacks.treat(amount=raw, damage_type=kind, target_sheet=trait_sheet,
+                           target_hp=hp, target_max_hp=int(target.get("maxHitPoints") or 0))
+    damage, traits = ((result.damage, list(result.traits)) if result.ok
+                      else _typed_damage(trait_sheet, kind, raw))
+    event["outcome"]["sneakAttack"] = {
+        "combatantId": target["combatantId"], "die": rider["die"], "rolled": sum(faces),
+        "damageType": kind, "rawDamage": raw, "damage": damage, "damageTraits": traits}
+    return raw, damage, traits
+
+
 def critical_rider(rider):
     """#1890: a damage rider on a critical hit, its dice rolled twice (SRD
     Critical Hits: "you also roll those dice twice"). A copy; the flat term,
@@ -2424,7 +2475,7 @@ def _project_swing_target(target, sheet, preview, operations, wake_id):
 
 
 def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override=None, great_weapon=None, bonus_dice=None,
-                   riders=None, critical_override=None):
+                   riders=None, critical_override=None, sneak_used=False):
     """Resolve a validated attack intent into an event + deltas.
 
     Only 'attack' (and the no-op stances) resolve mechanically here;
@@ -2578,14 +2629,26 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         else:
             forced = auto_critical(swing_conditions, attack_kind(entry), not is_turn_eligible(swing_target))
         forced = forced and attack_die != 20
-        # Option 3: the rules engine scores the swing and its damage; today's
-        # arithmetic stays the fallback (engine false on the swing).
-        scored = _engine_swing(
-            rolls, entry, sheet, attack_bonus, attack_mode, attack_faces, target_ac,
-            target, hp_after, trait_sheet,
-            log_label="%s %s" % (actor.get("name"), entry.get("name")), treat=gwf,
-            forced_critical=forced,
-        )
+        # This actor's event identifies the actual turn, even when a
+        # window spans several actors. A miss leaves later swings eligible.
+        sneak = None
+        if not sneak_used and "sneakAttack" not in event["outcome"]:
+            if riders is None:
+                sneak = sneak_attack_rider(sheet, entry, attack_mode)
+            else:
+                # The saved ask is definitive. Never expand an old damage roll.
+                sneak = next((r for r in riders if r.get("sneakAttack")), None)
+        if sneak:
+            # Score the attack alone. Damage meets traits only after
+            # both terms are known, including on the arithmetic path.
+            scored = _engine_score_only(entry, attack_bonus, attack_mode, attack_faces, target_ac, target, sheet)
+        else:
+            scored = _engine_swing(
+                rolls, entry, sheet, attack_bonus, attack_mode, attack_faces, target_ac,
+                target, hp_after, trait_sheet,
+                log_label="%s %s" % (actor.get("name"), entry.get("name")), treat=gwf,
+                forced_critical=forced,
+            )
         if scored is not None:
             total, critical, hit = int(scored.total), bool(scored.critical), bool(scored.hit)
         else:
@@ -2616,6 +2679,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         swing_on_hit = None
         given = (riders if riders is not None else attack_damage_riders(
             encounter, characters, intent.get("actorId"), target)) if hit else ()
+        given = [r for r in given if not r.get("sneakAttack")]
         ordinary, separate = ([], []) if given and _concentration_record(working) else (None, None)
         if hit:
             count, sides, modifier = parse_dice(entry.get("damageDice", "1d4"), flat_ok=True)
@@ -2637,7 +2701,14 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                 if gwf:
                     roll_record.update(treated=used, rule=GREAT_WEAPON_RULE)
                 event["rolls"].append(roll_record)
-            if (scored is not None and scored.raw_damage is not None
+            if sneak:
+                if riders is None and critical:
+                    sneak = critical_rider(sneak)
+                base = (sum(treated) + modifier + int(entry.get("damageBonus", 0) or 0)
+                        + modifier_total(sheet, "damageRolls"))
+                raw_damage, damage, damage_traits = _sneak_damage(
+                    event, sneak, target, trait_sheet, hp_after, base, rolls)
+            elif (scored is not None and scored.raw_damage is not None
                     and scored.damage_rolled == sum(treated)):
                 # Option 3: the engine's damage, its traits applied.
                 raw_damage = scored.raw_damage
@@ -3287,7 +3358,7 @@ def player_great_weapon(encounter, characters, record, entry):
     return great_weapon_applies(sheet, entry)[0]
 
 
-def resolve_player_weapon_attack(encounter, characters, intent, record, event_id, roll_source=None):
+def resolve_player_weapon_attack(encounter, characters, intent, record, event_id, roll_source=None, sneak_used=False):
     """Score the player's swing from the typed faces on the completed roll
     phase through resolve_intent (crit, natural 1, typed damage traits, the
     event shape); the journal keeps the faces as typed."""
@@ -3318,7 +3389,7 @@ def resolve_player_weapon_attack(encounter, characters, intent, record, event_id
     resolution = resolve_intent(
         encounter, characters, scored, DeterministicRollSource(pools), event_id,
         mode_override=(record.get("mode"), list(record.get("modeSources") or [])),
-        great_weapon=great_weapon,
+        great_weapon=great_weapon, sneak_used=sneak_used,
         bonus_dice=added,
         # #1901: the critical asked for when the face was typed, never recomputed.
         critical_override=bool(record.get("critical")),
@@ -5997,6 +6068,24 @@ def _weapon_roll_total(record, sheet, row, native, answer, count, sides, rolls, 
     return sum(great_weapon_treated(values) if great_weapon_applies(sheet, row)[0] else values)
 
 
+def _swing_sneak(sheet, record, proposal, native, damage):
+    """Use the bound rider on a completed damage ask. Never expand an
+    older ask. With no damage answer, score from the swing itself."""
+    if proposal.get("save") or (record["faces"].get("attack") and record["mode"] != "advantage"):
+        return None
+    row = record["rowAtOpen"]
+    for answer in proposal.get("riderRolls") or []:
+        if (isinstance(answer, dict) and answer.get("sneakAttack")
+                and answer.get("combatantId") == record["targetId"]
+                and answer.get("abilityRow", native.get("abilityRow")) == record["abilityRow"]
+                and answer.get("rowAtOpen", native.get("rowAtOpen")) == row):
+            return answer
+    if native or damage:
+        return None
+    rider = sneak_attack_rider(sheet, row, record["mode"])
+    return critical_rider(rider) if rider and record.get("critical") else rider
+
+
 def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated_hit):
     """None means there is no weapon formula. A scored miss is zero damage."""
     if proposal.get("action") != "attack" or not proposal.get("abilityRow"):
@@ -6012,7 +6101,9 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
             return None
         row = record["rowAtOpen"]
         recovery = (damage or {}).get("weaponRoll") or {}
-        if "keptFaces" in recovery:
+        # A resumed split ask may retain only the scored damage card.
+        # Its bound verdict still fixes both dice counts.
+        if "keptFaces" in recovery or (not attack and recovery.get("critical") is True):
             record.update(hit=True, critical=recovery.get("critical") is True)
         native = proposal.get("codeWeaponDamage") or {}
         if (native.get("actorId") == actor_id and native.get("targetId") == target["combatantId"]
@@ -6028,9 +6119,26 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
         if count:
             count, sides = player_weapon_attack_dice(record, row)
         critical = critical or record.get("critical", False)
+        sneak = None if "sneakAttack" in event["outcome"] else _swing_sneak(sheet, record, proposal, native, damage)
+        if sneak and not sneak.get("faces") and count and hasattr(rolls, "peek"):
+            # Reserve both terms before consuming either. A shortsword
+            # shares the same d6 pool as the feature.
+            extra, size, _ = parse_dice(sneak["die"])
+            needed = extra + (count if sides == size else 0)
+            if len(rolls.peek("d%d" % size, needed)) < needed:
+                raise _WeaponDiceNeeded(record, [], count, sides)
         total = _weapon_roll_total(record, sheet, row, native, damage, count, sides, rolls, event)
-        raw = max(0, total + modifier + int(row.get("damageBonus") or 0) + modifier_total(sheet, "damageRolls"))
-        amount += _typed_damage(traits, row.get("damageType"), raw)[0]
+        base = total + modifier + int(row.get("damageBonus") or 0) + modifier_total(sheet, "damageRolls")
+        if sneak:
+            _, dealt, _ = _sneak_damage(event, sneak, target, traits, int(target.get("currentHitPoints") or 0),
+                                         base, rolls)
+            receipt = event["outcome"]["sneakAttack"]
+            receipt["weapon"] = {"die": "%dd%d" % (count, sides), "value": total}
+            if record.get("critical"):
+                receipt["critical"] = True
+            amount += dealt
+        else:
+            amount += _typed_damage(traits, row.get("damageType"), max(0, base))[0]
         if actor.get("type") == "enemy":
             on_hit, _ = on_hit_spec(row)
             for component in (on_hit or {}).get("damage") or []:

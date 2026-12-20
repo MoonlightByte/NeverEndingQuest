@@ -71,11 +71,7 @@ def _option_for(response: Dict[str, Any], row_name: str) -> Tuple[Optional[Dict[
     return option, grant, (own[0] if own else [])
 
 
-def two_handed(sheet: Dict[str, Any], row_name: str, *, binary: Optional[str] = None) -> Optional[bool]:
-    """Whether the engine option for the row ``row_name`` occupies two hands (#879:
-    a Two-Handed weapon, or a Versatile one in its two-handed mode); None when the
-    row has no engine option or the engine is unavailable. The option is matched as
-    ``after_swing`` matches it (the grant's exact name, the worn option first)."""
+def _swing_option(sheet, row_name, binary=None, *, entry=None):
     if not isinstance(sheet, dict) or not row_name:
         return None
     world = genesis.build_world([copy.deepcopy(sheet)], LOCATION)
@@ -87,7 +83,26 @@ def two_handed(sheet: Dict[str, Any], row_name: str, *, binary: Optional[str] = 
         return None
     if not response.get("ok"):
         return None
-    option, _grant, _own = _option_for(response, row_name)
+    option, grant, _own = _option_for(response, row_name)
+    if option and entry is not None:
+        # A carried copy of the same weapon is harmless. Two definitions
+        # sharing the grant name cannot prove the property on an old row.
+        definitions = {o.get("definition") for view in response.get("attack_options") or []
+                       for o in view.get("options") or [] for g in o.get("grants") or []
+                       if g.get("name") == row_name}
+        if (len(definitions) != 1 or grant.get("damage_kind") != entry.get("damageType")
+                or entry.get("damageDice") != "%sd%s" % (grant.get("damage_count"), grant.get("damage_sides"))
+                or bool(grant.get("thrown")) != bool(entry.get("thrown"))):
+            return None
+    return option
+
+
+def two_handed(sheet: Dict[str, Any], row_name: str, *, binary: Optional[str] = None) -> Optional[bool]:
+    """Whether the engine option for the row ``row_name`` occupies two hands (#879:
+    a Two-Handed weapon, or a Versatile one in its two-handed mode); None when the
+    row has no engine option or the engine is unavailable. The option is matched as
+    ``after_swing`` matches it (the grant's exact name, the worn option first)."""
+    option = _swing_option(sheet, row_name, binary)
     if option is None:
         return None
     return any(str(s.get("slot")) == "hand" and int(s.get("amount") or 0) == 2
@@ -161,16 +176,31 @@ def light_melee_definition(definition: Any) -> bool:
     property (typed catalog data): an SRD weapon (gear:srd/<slug>), or a module
     weapon (gear:module/<namespace>/<itemKey>, #2394), whose entry carries its
     base's weapon block."""
+    weapon = _weapon_definition(definition)
+    return weapon.get("kind") == "Melee" and any(
+        isinstance(p, dict) and p.get("name") == "Light" for p in weapon.get("properties") or [])
+
+
+def _weapon_definition(definition):
     candidates = item_catalog.weapon_entries()
     if isinstance(definition, str) and definition.startswith(_MODULE_DEFINITION):
         found = item_catalog.entry(item_catalog.MODULE_ID_PREFIX + definition[len(_MODULE_DEFINITION):])
         candidates = [found] if isinstance(found, dict) and found.get("kind") == "weapon" else []
     for entry in candidates:
         if entry.get("equipment") == definition:
-            weapon = entry["weapon"]
-            return weapon.get("kind") == "Melee" and any(
-                isinstance(p, dict) and p.get("name") == "Light" for p in weapon.get("properties") or [])
-    return False
+            return entry["weapon"]
+    return {}
+
+
+def sneak_attack_weapon(sheet, entry):
+    """Use the actual grant's catalog weapon. Throwing a melee weapon
+    does not make it a Ranged weapon."""
+    option = _swing_option(sheet, entry.get("name"), entry=entry)
+    if not option:
+        return False
+    weapon = _weapon_definition(option.get("definition"))
+    return weapon.get("kind") == "Ranged" or any(
+        isinstance(p, dict) and p.get("name") == "Finesse" for p in weapon.get("properties") or [])
 
 
 def _ability_modifier(grant: Dict[str, Any], stat: Any) -> int:
