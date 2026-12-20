@@ -430,6 +430,23 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
     )
     assert text.count(search) == 1
     assert storyteller.count(search) == 1
+    first_step = (
+        "When a search or other step comes before travel, open with the chosen actor's attempt "
+        "('you' for the player's own action), discard any companion suggestion that reassigns it, "
+        "and mention later steps only as intentions: nobody starts them, rolls for them or records "
+        "them as progress. For the first step, either ask only for its required roll and wait (a "
+        "rejected proposal is not pending) or give its grounded outcome now and ask if the player "
+        "is ready to go."
+    )
+    assert storyteller.count(first_step) == 1
+    review_step = (
+        "When a step comes before travel, require only the first step by the player's chosen actor: "
+        "accept its grounded outcome or a request for its needed roll (a rejected proposal is not "
+        "pending), regardless of the closing question. Reject starting a later step in narration or "
+        "actions, even by a companion, but never require that step or its check or reject a mere "
+        "intention."
+    )
+    assert text.count(review_step) == 1
     assert "moveDeferred" not in text
     assert text.count("missing_action means only an extra action beside the move") == 1
     assert text.count("a draft that moves instead is rejected as order. When you reject as order, "
