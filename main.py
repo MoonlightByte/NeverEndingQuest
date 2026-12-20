@@ -2579,6 +2579,12 @@ def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=T
 def _resume_people_here(party_tracker_data):
     """T063's present nonhostile people, excluding travellers. At resume
     require a known attitude and use the last move at this place for escorts."""
+    return nearby_people(party_tracker_data) or []
+
+
+def nearby_people(party_tracker_data, *, include_hostile=False):
+    """Present non-travellers in roster order. None means the engine view
+    is unavailable. The party panel also shows known hostile people."""
     from core.nql import occupants as _here_occupants
     from utils.encoding_utils import normalize_character_name
 
@@ -2588,7 +2594,7 @@ def _resume_people_here(party_tracker_data):
     here = _here_occupants.place_roster(module, location_id) if module and location_id else None
     present = here.get("present") if isinstance(here, dict) else None
     if not isinstance(present, list):
-        return []
+        return None
 
     move = party_tracker_data.get(action_handler.LAST_MOVE_ESCORTS_KEY)
     escorts = []
@@ -2602,9 +2608,10 @@ def _resume_people_here(party_tracker_data):
         key = normalize_character_name(name) if isinstance(name, str) and name else None
         party.append((action_handler._row_id(row), key))
 
+    attitudes = _here_occupants.ATTITUDES if include_hostile else ("friendly", "indifferent")
     nearby = []
     for person in present:
-        if person.get("kind") != "person" or person.get("attitude") not in ("friendly", "indifferent"):
+        if not isinstance(person, dict) or person.get("kind") != "person" or person.get("attitude") not in attitudes:
             continue
         oid, name = person.get("id"), person.get("name")
         if not isinstance(name, str) or not name.strip() or (oid and oid in escorts):

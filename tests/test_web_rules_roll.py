@@ -382,6 +382,51 @@ def test_welcome_uses_current_escort_and_party_ids_before_names(game, monkeypatc
         assert dm._resume_people_here(dict(party, lastMoveEscorts=stale)) == ["Rian", "Scout Mira"]
 
 
+def test_panel_nearby_uses_welcome_membership_and_keeps_hostiles(game, monkeypatch, tmp_path):
+    import json
+    from core.managers import current_location
+    from core.nql import occupants
+
+    web, _ = game
+    party = {"module": "The Watch", "partyMembers": ["Rowan"],
+             "worldConditions": {"currentAreaId": "B", "currentLocationId": "B04"},
+             "partyNPCs": [{"name": "Scout Mira", "occupantId": "occ:mira"}, {"name": "Lee"}],
+             "lastMoveEscorts": {"module": "The_Watch", "locationId": "B04", "occupantIds": ["occ:rian"]}}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    rows = [("mira", "Mira", "friendly"), ("rian", "Rian", "friendly"), ("lee", "LEE", "friendly"),
+            ("kira", "Scout Kira", "friendly"), ("other", "Scout Mira", "indifferent"),
+            ("foe", "Foe", "hostile"), ("unknown", "Unknown", None)]
+    present = [dict(id="occ:" + oid, name=name, kind="person", attitude=attitude)
+               for oid, name, attitude in rows]
+    present.append(dict(id="occ:pack", name="Pack", kind="creatures", attitude="hostile"))
+    roster = occupants.place_summary({"present": present}, "The_Watch", "B04")
+    monkeypatch.setattr(occupants, "place_roster", lambda module, location: roster)
+    authored = Mock(return_value={"npcs": [{"name": "Scout Mira"}, "rowan", {"name": "Post"}]})
+    monkeypatch.setattr(current_location, "current_location_data", authored)
+    client = web.socketio.test_client(web.app)
+
+    def panel():
+        client.emit("request_party_data", {})
+        response = received(client, "party_data_response")
+        assert not response.get("error")
+        return [row["name"] for row in response["location_npcs"]]
+
+    try:
+        assert web.dm_main._resume_people_here(party) == ["Scout Kira", "Scout Mira"]
+        assert panel() == ["Scout Kira", "Scout Mira", "Foe"]
+        party["lastMoveEscorts"]["locationId"] = "B03"
+        (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+        assert panel() == ["Rian", "Scout Kira", "Scout Mira", "Foe"]
+        roster = {"present": [], "people": []}
+        assert panel() == []
+        authored.assert_not_called()
+        roster = None
+        assert panel() == ["Post"]
+        authored.assert_called_once()
+    finally:
+        client.disconnect()
+
+
 def test_turn_narration_marks_the_turn_reply_shown(game, monkeypatch):
     from utils.capture import live_provider_call as lpc
 

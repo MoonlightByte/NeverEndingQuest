@@ -5172,33 +5172,25 @@ def handle_party_data_request(data=None):
         current_area_id = world_conditions.get("currentAreaId")
         current_location_id = world_conditions.get("currentLocationId")
 
-        if current_module and current_area_id and current_location_id:
-            # P4-f: the people here come from the engine's view; the authored
-            # list is read only while the view is unavailable.
-            npc_names = None
+        if current_module and current_location_id:
             try:
-                from core.nql import occupants as _occupants
-                _here = _occupants.place_roster(current_module, current_location_id)
-                if _here is not None:
-                    npc_names = list(_here["people"])
+                npc_names = dm_main.nearby_people(party_tracker, include_hostile=True)
             except Exception:
                 npc_names = None
             if npc_names is None:
-                npc_names = []
-                # The current location through #448's one reader (#850)
+                # Only an unavailable roster permits the authored fallback.
+                # Those names have no engine IDs, so match by sheet key (#855).
                 from core.managers.current_location import current_location_data
-                here = current_location_data(party_tracker, consumer="party panel")
+                here = current_location_data(party_tracker, consumer="party panel") if current_area_id else None
+                members = list(party_tracker.get('partyMembers') or [])
+                members.extend(row.get('name') for row in party_tracker.get('partyNPCs') or [])
+                party_keys = {normalize_character_name(name) for name in members if name}
+                npc_names = []
                 for npc in (here or {}).get('npcs') or []:
                     npc_name = npc.get('name') if isinstance(npc, dict) else npc
-                    if npc_name:
+                    if npc_name and normalize_character_name(npc_name) not in party_keys:
                         npc_names.append(npc_name)
-            # A person already in the party is not listed again: the same exact
-            # sheet key as a party member's name, never a part of it (#855).
-            party_keys = {normalize_character_name(member['name']) for member in party_members
-                          if member.get('name')}
             for npc_name in npc_names:
-                if normalize_character_name(npc_name) in party_keys:
-                    continue
                 # Try to load NPC data for HP info
                 npc_data_dict = {'name': npc_name, 'type': 'location_npc'}
                 try:
