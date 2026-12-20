@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.41] - 2026-12-20
+
+### Changed
+- Roll cards for a check in a fight now name the check, for example "Strength (Athletics)", and you are asked to choose when more than one check fits (#2573).
+
+### Fixed
+- Attacking with something that is not a weapon on your sheet no longer stalls the turn: after one correction the game asks you what you want to do (#2571).
+- NPC dialogue is formatted the same way on desktop and mobile (#2572).
+
 ## [1.2.40] - 2026-12-20
 
 ### Added
