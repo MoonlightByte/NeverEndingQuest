@@ -430,7 +430,30 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
     )
     assert text.count(search) == 1
     assert storyteller.count(search) == 1
+    first_step = (
+        "When a search or other step comes before travel, open with the chosen actor's attempt "
+        "('you' for the player's own action), discard any companion suggestion that reassigns it, "
+        "and mention later steps only as intentions: nobody starts them, rolls for them or records "
+        "them as progress. For the first step, either ask only for its required roll and wait (a "
+        "rejected proposal is not pending) or give its grounded outcome now and ask if the player "
+        "is ready to go."
+    )
+    assert storyteller.count(first_step) == 1
+    review_step = (
+        "When a step comes before travel, require only the first step by the player's chosen actor: "
+        "accept its grounded outcome or a request for its needed roll (a rejected proposal is not "
+        "pending), regardless of the closing question. Reject starting a later step in narration or "
+        "actions, even by a companion, but never require that step or its check or reject a mere "
+        "intention."
+    )
+    assert text.count(review_step) == 1
     assert "moveDeferred" not in text
+    finding = (
+        "A failed search leaves the clue undiscovered and proves no absence. Seeing a trail does not "
+        "tell you where it leads or move the party along it. Reveal a gated connection only when its "
+        "check succeeds, preserving what the party already knows."
+    )
+    assert storyteller.count(finding) == 1
     assert text.count("missing_action means only an extra action beside the move") == 1
     assert text.count("a draft that moves instead is rejected as order. When you reject as order, "
                       "say in the reason: resolve the step, do not move, end by asking if they are "
@@ -506,6 +529,16 @@ def test_stitch_line_last_or_missing(line, down):
     fact = '\n{"movementOnly": {"droppedActionTypes": []}}'
     text = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact,
                             down_rules="Down." if down else None)
+    line_rule = (
+        "Use the player's line only to offer a requested next action. Abandoning a search "
+        "does not establish where an object is or that anyone left it behind."
+    )
+    stop_rule = (
+        "Say plainly that the party stops here on the way to its destination and has not "
+        "yet continued."
+    )
+    assert text.count(line_rule) == int(bool(line) and isinstance(line, str) and not down)
+    assert stop_rule not in text
     if line and isinstance(line, str) and not down:
         assert json.loads(text.splitlines()[-1]) == {"playerLine": line}
         assert text.splitlines()[-2] == fact.strip()
@@ -517,6 +550,12 @@ def test_stitch_line_last_or_missing(line, down):
                 "the road onward, in the same closing, and ask only one question.") in text
         goal = {"name": "Corn", "stop_reason": "unvisited"}
         stop = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact, onward_goal=goal)
+        assert stop.count(line_rule) == 1
+        assert stop.count(stop_rule) == 1
+        for reason in ("hostile_presence", "route_halt"):
+            other = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact,
+                                     onward_goal=dict(goal, stop_reason=reason))
+            assert stop_rule not in other
         assert json.loads(stop.splitlines()[-1]) == {"playerLine": line}
         assert json.loads(stop.splitlines()[-3]) == {"stop_reason": "unvisited"}
         assert (stop.index("the invitation offers the road on toward Corn")

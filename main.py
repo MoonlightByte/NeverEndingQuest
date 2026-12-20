@@ -3107,11 +3107,18 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
 
     if stop_reason:
         closing = closing.rstrip(".") + stop_rule + "."
+        if stop_reason == "unvisited":
+            closing += (
+                " Say plainly that the party stops here on the way to its destination and has not "
+                "yet continued."
+            )
     include_line = isinstance(player_line, str) and bool(player_line) and not down_rules
     if include_line:
         closing += (
             " Do not state gear, position or condition beyond the committed facts,"
             " including any the player's line describes."
+            " Use the player's line only to offer a requested next action. Abandoning a "
+            "search does not establish where an object is or that anyone left it behind."
             " The player's line for this turn is given last. If it asks for something "
             "beyond the move, name that choice and its condition in the story's voice, "
             "politely leave the decision to the player next turn, then ask what they "
