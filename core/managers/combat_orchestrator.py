@@ -743,6 +743,7 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
                 requested_phase=previous.get("requestedPhase"),
                 npc_voice_intents=voice_intents,
                 requested_roll=previous.get("requestedRoll"),
+                requested_check=previous.get("requestedCheck"),
                 requested_slot_level=previous.get("requestedSlotLevel"),
                 requested_dc=previous.get("requestedDc"),
                 attack_binding=previous.get("attackBinding"),

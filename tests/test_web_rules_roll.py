@@ -547,11 +547,12 @@ def test_idle_snapshot_offers_continue_for_saved_creation(game, tmp_path, monkey
         client.disconnect()
 
 
+@pytest.mark.parametrize("choice_kind", ["choice", "check"])
 @pytest.mark.parametrize("ability,skill,label", [
     ("strength", "athletics", "Strength (Athletics)"),
     ("dexterity", "acrobatics", "Dexterity (Acrobatics)"),
 ])
-def test_combat_choice_then_named_check_on_reconnect(game, tmp_path, ability, skill, label):
+def test_combat_choice_then_named_check_on_reconnect(game, tmp_path, ability, skill, label, choice_kind):
     import json
     from core.managers import combat_orchestrator as co
 
@@ -567,7 +568,18 @@ def test_combat_choice_then_named_check_on_reconnect(game, tmp_path, ability, sk
     def scripted(encounter, characters, pending, player_input, **kwargs):
         calls.append(player_input)
         if len(calls) == 1:
-            ask = {"kind": "choice", "prompt": question}
+            ask = {"kind": choice_kind, "prompt": question}
+            if choice_kind == "check":
+                # Ticket 005 named only one alternative, without a die or phase.
+                ask.update(checkAbility="strength", skill="athletics")
+        elif len(calls) == 3:
+            return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+                {"actorId": "a", "mode": "adjudicated", "action": "check",
+                 "playerRoll": {"phase": "check", "faces": [[21]]}},
+                {"actorId": "b", "mode": "known", "action": "defend"}]}
+        elif len(calls) == 4:
+            assert kwargs["correction"]["openRollReply"]["unfitting"]
+            ask = {"kind": "roll", "prompt": "Roll again."}
         else:
             ask = {"kind": "roll", "phase": "check", "die": "1d20", "prompt": "Roll.",
                    "checkAbility": ability, "skill": skill}
@@ -591,6 +603,11 @@ def test_combat_choice_then_named_check_on_reconnect(game, tmp_path, ability, sk
         message, roll = submit(queue.get_nowait())
         assert len(calls) == 2 and question in calls[1] and skill.title() in calls[1]
         assert message == "Roll." and roll["label"] == label
+        if choice_kind == "check":
+            message, retried = submit("21")
+            assert len(calls) == 4 and message == "Roll again."
+            assert retried == roll
+            roll = retried
         with roll_prompt.reading_line(roll), roll_prompt.web_combat_card():
             client.disconnect()
             client = web.socketio.test_client(web.app)
