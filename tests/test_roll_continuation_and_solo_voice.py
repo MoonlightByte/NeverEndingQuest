@@ -448,6 +448,12 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
     )
     assert text.count(review_step) == 1
     assert "moveDeferred" not in text
+    finding = (
+        "A failed search leaves the clue undiscovered and proves no absence. Seeing a trail does not "
+        "tell you where it leads or move the party along it. Reveal a gated connection only when its "
+        "check succeeds, preserving what the party already knows."
+    )
+    assert storyteller.count(finding) == 1
     assert text.count("missing_action means only an extra action beside the move") == 1
     assert text.count("a draft that moves instead is rejected as order. When you reject as order, "
                       "say in the reason: resolve the step, do not move, end by asking if they are "
