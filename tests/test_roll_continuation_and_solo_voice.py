@@ -529,6 +529,16 @@ def test_stitch_line_last_or_missing(line, down):
     fact = '\n{"movementOnly": {"droppedActionTypes": []}}'
     text = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact,
                             down_rules="Down." if down else None)
+    line_rule = (
+        "Use the player's line only to offer a requested next action. Abandoning a search "
+        "does not establish where an object is or that anyone left it behind."
+    )
+    stop_rule = (
+        "Say plainly that the party stops here on the way to its destination and has not "
+        "yet continued."
+    )
+    assert text.count(line_rule) == int(bool(line) and isinstance(line, str) and not down)
+    assert stop_rule not in text
     if line and isinstance(line, str) and not down:
         assert json.loads(text.splitlines()[-1]) == {"playerLine": line}
         assert text.splitlines()[-2] == fact.strip()
@@ -540,6 +550,12 @@ def test_stitch_line_last_or_missing(line, down):
                 "the road onward, in the same closing, and ask only one question.") in text
         goal = {"name": "Corn", "stop_reason": "unvisited"}
         stop = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact, onward_goal=goal)
+        assert stop.count(line_rule) == 1
+        assert stop.count(stop_rule) == 1
+        for reason in ("hostile_presence", "route_halt"):
+            other = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact,
+                                     onward_goal=dict(goal, stop_reason=reason))
+            assert stop_rule not in other
         assert json.loads(stop.splitlines()[-1]) == {"playerLine": line}
         assert json.loads(stop.splitlines()[-3]) == {"stop_reason": "unvisited"}
         assert (stop.index("the invitation offers the road on toward Corn")
