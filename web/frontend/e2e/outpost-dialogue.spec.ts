@@ -24,8 +24,12 @@ for (const width of [1440, 390]) {
     await send.click()
     await expect(retry).toHaveCount(1)
     await expect(retry.locator('b')).toHaveText('Rusk')
-    await expect(retry.locator('em')).toHaveText('His eyes flick toward the guards, then back to you.')
-    await expect(retry).toContainText('Ask me something worth answering.')
+    const gesture = 'His eyes flick toward the guards, then back to you.'
+    await expect(page.locator('.mq-line').filter({ has: retry })).toContainText(
+      /You want a stretch\?.*His eyes flick toward the guards, then back to you\..*Ask me something worth answering\./s,
+    )
+    await expect(replies.filter({ hasText: gesture })).toHaveCount(0)
+    await expect(replies.filter({ hasText: 'Ask me something worth answering.' })).toHaveCount(1)
     await expect(retry).not.toContainText('Rusk rolls his shoulder')
     await expect(input).toHaveValue('')
     await expect(input).toBeEnabled()
