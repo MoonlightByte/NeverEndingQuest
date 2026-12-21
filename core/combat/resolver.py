@@ -2960,6 +2960,11 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
             "rowType": entry.get("type"),
             "thrown": entry.get("thrown") is True,
         }
+        # Keep the actual swing's kind for narration. A stat block can
+        # mix attacks in one sequence and has no weapon rowType.
+        kind = attack_kind(entry)
+        if kind is not None:
+            swing["attackKind"] = kind
         if forced and hit:
             # #1901: a hit below 20 made critical by the target's Paralyzed or
             # Unconscious (the reason is in attackModeSources).

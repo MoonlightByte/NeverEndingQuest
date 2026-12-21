@@ -358,6 +358,14 @@ def _fact_event(event, creatures, presentation=None):
         # #145: an item one party member handed another, before the Action
         "handOver": _hand_over_fact(event, creatures, presentation),
     }
+    # Contact describes only this direct attack, never a move. Old events
+    # and mixed attacks do not establish melee for the whole action.
+    swings = outcome.get("swings")
+    if (outcome.get("kind") == "attack" and len(targets) == 1
+            and isinstance(swings, list) and swings
+            and all(isinstance(s, dict) and s.get("attackKind") == "melee"
+                    and not s.get("thrown") and s.get("rowType") in (None, "melee") for s in swings)):
+        fact["attackKind"] = "melee"
     return {key: value for key, value in fact.items() if value is not None}
 
 
