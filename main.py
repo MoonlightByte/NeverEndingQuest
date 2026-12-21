@@ -5719,6 +5719,7 @@ def validate_ai_response(
     event_origin=None,
     travel_second_opinion_scope=None,
     check_receipt=None,
+    remaining_check="",
     bounded_fence=False,
 ):
     from core.combat.invocation import (
@@ -6059,7 +6060,8 @@ def validate_ai_response(
 
     # Engine-scored checks delivered with this turn's DM note (the sanitized history has no notes).
     from core.managers.checks_runtime import validation_context as _check_validation_context
-    check_context = _check_validation_context()
+    check_context = (_check_validation_context(remaining_check=remaining_check)
+                     if check_receipt and remaining_check else _check_validation_context())
     if check_context:
         validation_messages_to_send = list(validation_messages_to_send) + [{
             "role": "system", "content": check_context,
@@ -15028,8 +15030,12 @@ def _review_dm_candidate_body(
     check_receipt = _review_check_receipt(
         answered_check, accepted_history, scope, invocation_claim, retry=initial_candidate is not None,
     )
+    remaining_check = ""
     if not check_receipt:
         answered_check = None
+    else:
+        from core.managers.checks_runtime import remaining_check_line
+        remaining_check = remaining_check_line()
     ai_response_content = initial_candidate
     needs_generation = initial_candidate is None
     rejected_candidate = initial_candidate if correction_reason else None
@@ -15980,6 +15986,7 @@ def _review_dm_candidate_body(
                 turn_roster=turn_roster,
                 travel_second_opinion_scope=travel_second_opinion_scope,
                 check_receipt=check_receipt,
+                **({"remaining_check": remaining_check} if remaining_check else {}),
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
             )

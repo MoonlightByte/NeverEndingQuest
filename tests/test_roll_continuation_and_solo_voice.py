@@ -30,6 +30,31 @@ def test_roll_persists_once_and_returns_for_narration(check_world, monkeypatch, 
     assert checks_state.consume_results(4) == ["Hero Perception: 15 +4 = 19"]
     assert checks_state.consume_results(5) == []
 
+def test_review_names_remaining_check_without_rescoring(check_world, monkeypatch):
+    for skill in ("arcana", "investigation"):
+        checks_state.add_pending({"characterName": "Mira", "stat": "skill:" + skill,
+                                  "faces": 1, "dc": 12, "reason": "private"})
+    resolve = Mock(side_effect=[checks_runtime.checks.CheckResult(True, stat, "Mira", faces=[15])
+                                for stat in ("skill:arcana", "skill:investigation")])
+    monkeypatch.setattr(checks_runtime.checks, "resolve", resolve)
+    monkeypatch.setattr(checks_runtime.checks, "describe", lambda result: "scored")
+    assert checks_runtime.settle_pending_rolls("", [])["settled"]
+    line = checks_runtime.remaining_check_line()
+    assert line == checks_runtime.pending_roll_note().rstrip("\n")
+    assert "Mira's Investigation check" in line and "private" not in line
+    assert "A roll is pending." in checks_runtime.validation_context()
+    monkeypatch.setattr(checks_runtime, "LAST_NOTE", "scored")
+    for _ in range(5):
+        context = checks_runtime.validation_context(remaining_check=line)
+        assert context.count(line) == 1 and "A roll is pending." not in context
+    resolve.assert_called_once()
+    assert checks_runtime.settle_pending_rolls("15", [])["settled"]
+    assert resolve.call_count == 2 and not checks_runtime.remaining_check_line()
+    monkeypatch.setattr(checks_state, "pending_rest", lambda: {"die": 8})
+    assert not checks_runtime.remaining_check_line()
+    assert "pending short rest" in checks_runtime.validation_context()
+
+
 def test_invalid_dice_and_interruption_preserve_pending(check_world, monkeypatch):
     entry = {"characterName": "Hero", "stat": "perception", "faces": 2, "netMode": "advantage"}
     checks_state.add_pending(entry)
