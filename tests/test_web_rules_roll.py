@@ -303,6 +303,79 @@ def test_missing_verdict_is_one_notice_and_only_replayable_input_gets_retry(game
     assert [(m["type"], m["content"]) for m in sent] == [("system", expected)]
 
 
+def test_historical_settlement_repair_and_committed_notice(game, monkeypatch):
+    import json
+    from core.nql import event_xp as xp
+    from web import shared_state
+
+    web, _ = game
+    dm = web.dm_main
+    party = {"module": "Test", "worldConditions": {"currentLocationId": "RO06"}}
+    row = {"location": "loc:Test/RO06", "id": "bandits", "kind": "creatures", "count": 0,
+           "tally": [{"outcome": "defeated", "count": 1}, {"outcome": "fled", "count": 1}]}
+    live = {"format": "nql-live-state", "occupants": [row]}
+    monkeypatch.setattr(xp, "_puzzles", lambda *a: ())
+    origin = xp._origin(".", party, live, {})
+    assert origin.context() is None
+    settle = {"action": "resolveOccupant", "parameters": {
+        "occupantId": "bandits", "outcome": "defeated", "resolutionMethod": "takedown"}}
+    take = {"action": "acquireItem", "parameters": {"itemName": "Clapper"}}
+    assert xp.targets_history([settle], origin)
+    assert not xp.targets_history([take], origin)
+    for snapshot in (None, {}, {"format": "nql-live-state"}, dict(live, occupants=[row, row]),
+                     dict(live, occupants=[dict(row, tally=[])]), dict(live, occupants=[dict(row, count=None)])):
+        assert not xp.targets_history([settle], xp._origin(".", party, snapshot, {}))
+    active = xp.Origin("Test", row["location"], ("Hero",), (("bandits", 10),))
+    assert not xp.targets_history([settle], active)
+    assert active.context() == 'EVENT XP\n{"eligibleOccupantIds":["bandits"]}'
+    monkeypatch.setattr(xp, "freeze", lambda *a, **kw: origin)
+    monkeypatch.setattr(dm, "load_validation_prompt", lambda: "unused")
+    monkeypatch.setattr(dm, "validate_ai_response", Mock(side_effect=AssertionError("not eligible")))
+    requests = []
+
+    def draft(*actions):
+        return json.dumps({"narration": "Draft", "actions": actions})
+
+    def send(history, event_origin=None, **kwargs):
+        requests.append(event_origin.context() if event_origin else None)
+        if len(requests) == 4:
+            return draft(dict(settle, parameters=dict(settle["parameters"], outcome="died")), settle)
+        return draft(settle, take)
+
+    monkeypatch.setattr(dm, "_get_live_ai_response", send)
+    result = dm._review_fresh_membership_candidate(draft(settle, take), party, [])
+    assert requests == ['EVENT XP\n{"eligibleOccupantIds":[]}', None, None, None]
+    assert result["status"] == "review_exhausted" and result["generic_rejection"]
+    assert "candidate" not in result and "event_xp_approval" not in result
+    monkeypatch.setattr(shared_state, "_player_output_sink", web._queue_safe_player_output)
+    monkeypatch.setattr(web, "game_output_queue", Queue())
+    narration = Mock()
+    monkeypatch.setattr(dm, "display_dm_narration", narration)
+    roll_prompt.publish({"characterName": "Hero", "faces": 1, "label": "Investigation check"})
+    token = roll_prompt.current()["id"]
+    dm._show_committed_followup_failure(result)
+    dm._show_turn_review_failure(result["status"], result["player_message"],
+                                 no_verdict=False, replayable=False, generic_rejection=True)
+    sent = []
+    web._emit_pending_game_output(lambda name, payload: sent.append(payload))
+    assert [(m["type"], m["content"]) for m in sent] == [("system", dm._KEEP_PLAYING)] * 2
+    narration.assert_not_called()
+    dm._show_turn_review_failure(result["status"], "Retry", no_verdict=False,
+                                 replayable=True, generic_rejection=True)
+    dm._show_committed_followup_failure({"status": "review_exhausted", "refusal_line": "Specific"})
+    assert [call.args[0] for call in narration.call_args_list] == ["Retry", "Specific"]
+    assert dm._lost_words_offer_due(result["status"], "Retry", None)
+    assert not dm._lost_words_offer_due(result["status"], "Retry", "Retry")
+    assert roll_prompt.current()["id"] == token
+    client = web.socketio.test_client(web.app)
+    try:
+        client.emit("submit_check_roll", {"id": token, "faces": [15]})
+        assert web.user_input_queue.get_nowait() == "15"
+        assert web.user_input_queue.empty()
+    finally:
+        client.disconnect()
+
+
 def test_negative_verdict_still_uses_narration(game, monkeypatch):
     web, _ = game
     dm = web.dm_main

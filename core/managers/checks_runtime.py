@@ -479,6 +479,21 @@ def _apply_held_rest(entry: Dict[str, Any], faces: List[Any], conversation_histo
         _show_check_receipt(outcome["receipt"])
 
 
+def _waiting_check_line(check):
+    name = check.get("characterName")
+    return (f"\nPENDING ROLL: {name}'s {checks.label(check.get('stat'))} waits for the player's d20 answer. You "
+            "cannot roll it or state a result. If the player's words are not that answer, answer every part of them and "
+            "ask for this roll again in your narration, in your own words (the rollCheck is already open; do "
+            "not issue it again); if their line gave a number for this roll beside another answer, say it was "
+            "not taken and ask for it on its own.")
+
+
+def remaining_check_line():
+    """Freeze only the next player d20 after an answered check. Rest has its own rules."""
+    pending = checks_state.pending_checks()
+    return _waiting_check_line(pending[0]) if pending else ""
+
+
 def pending_roll_note(settle_result: Optional[Dict[str, Any]] = None) -> str:
     """The PENDING ROLL line for every DM turn while a roll waits (#1118 items 3 and 4): the check at the head
     of the queue, or else the held rest, never both; DM-only, never sliced."""
@@ -486,12 +501,8 @@ def pending_roll_note(settle_result: Optional[Dict[str, Any]] = None) -> str:
     pending = checks_state.pending_checks()
     if pending:
         check = pending[0]
-        name, faces = check.get("characterName"), check.get("faces")
-        note = (f"\nPENDING ROLL: {name}'s {checks.label(check.get('stat'))} waits for the player's d20 answer. You "
-                "cannot roll it or state a result. If the player's words are not that answer, answer every part of them and "
-                "ask for this roll again in your narration, in your own words (the rollCheck is already open; do "
-                "not issue it again); if their line gave a number for this roll beside another answer, say it was "
-                "not taken and ask for it on its own.")
+        faces = check.get("faces")
+        note = _waiting_check_line(check)
         if settle_result.get("kind") == "check":
             note += _last_answer_tail(settle_result, f"{faces}d20")
         return note + "\n"
@@ -764,10 +775,10 @@ def _levelup_offer_validation() -> str:
             "this same reply is invalid, because the player has not yet answered.")
 
 
-def validation_context() -> str:
+def validation_context(*, remaining_check="") -> str:
     """What the validator must know: the engine already scored these checks and the DM was told to narrate them."""
     if not LAST_NOTE:
-        return (_rest_offers_validation() + _pending_validation() + _quest_notes_validation()
+        return (_rest_offers_validation() + (remaining_check or _pending_validation()) + _quest_notes_validation()
                 + _levelup_offer_validation() + _standing_stealth_validation()).lstrip("\n")
     return ("The Dungeon Master Note for this turn carried the rules engine's scored check results below. The candidate "
             "is REQUIRED to narrate each outcome (success or failure and what it means in the scene) as a settled fact; "
@@ -776,7 +787,7 @@ def validation_context() -> str:
             "sees them on the dice receipt: do NOT require the narration to state any of these numbers, and do not reject "
             "a candidate for leaving them out. The DM never scores a number the player typed; only these lines are results. A READ "
             "line governs how its read is narrated: a candidate in which an NPC confesses, explains or names what they are "
-            "hiding in answer to that read is invalid." + LAST_NOTE + _rest_offers_validation() + _pending_validation()
+            "hiding in answer to that read is invalid." + LAST_NOTE + _rest_offers_validation() + (remaining_check or _pending_validation())
             + _quest_notes_validation() + _levelup_offer_validation() + _standing_stealth_validation())
 
 
