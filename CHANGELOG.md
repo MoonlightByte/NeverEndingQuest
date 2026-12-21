@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.42] - 2026-12-21
+
+### Changed
+- On a short rest, each hurt companion now uses one of their own Hit Dice automatically. Your own Hit Dice stay your choice (#2580).
+- The rest summary shows the health of anyone still wounded instead of "nothing to recover" (#2579), and tells you when someone is out of Hit Dice and needs a long rest (#2583).
+- In a fight you are told when your ammunition is nearly gone, for example "Mira: Arrows left: 1." (#2581).
+- The Shadow Corrupted Wolves in The Thornwood Watch bite for less damage. Games that already met them keep the old numbers (#2575).
+
+### Fixed
+- Every check roll in a fight now shows a roll card (#2576).
+- "Take something, then travel" no longer loses the action: the first step happens and the game asks if you are ready to go (#2578).
+- A second pending roll no longer stalls the turn (#2578).
+- No stray "say that again" line after a result that is already saved (#2578).
+- A companion who falls in a fight you retreat from stays with the party instead of being described as left behind (#2583).
+- Mobile and desktop story replies keep actions in the narration and show each speaker's quoted lines separately (#2582).
+
 ## [1.2.41] - 2026-12-20
 
 ### Changed
