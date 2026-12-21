@@ -1514,3 +1514,40 @@ def test_ammo_notice_requires_unambiguous_committed_debit():
     for other in (dict(row), dict(row, name="Spare"), {"name": "Unknown", "quantity": 1}):
         sheets["Sable"]["ammunition"] = [row, other]
         assert not list(_low_ammunition_lines([event], enc, sheets))
+
+
+@pytest.mark.parametrize("hp, maximum, pool, hint", [
+    (9, 20, {"d10": 0}, True), (10, 20, {"d10": 0}, False),
+    (5, 11, {"d10": 0}, True), (0, 20, {"d10": 0}, False),
+    (1, 20, {"d10": 1}, False), (1, 20, {}, False),
+    (1, 20, {"d10": False}, False), (1, 20, {"d10": -1}, False),
+    (1, 20, {"d10": 0, "d8": 1}, False),
+])
+def test_empty_dice_hint_only_in_player_summary(resting_party, hp, maximum, pool, hint):
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    _change_rest_sheet(read, "Mira", hitPoints=hp, maxHitPoints=maximum, hitDice=pool)
+    _change_rest_sheet(read, hitDice={"d10": 0})
+    result = rest.execute_rest("short", party)
+    assert result["success"], result
+    lines = rest.rest_outcome_lines(result)
+    sentence = "Mira has no Hit Dice left. A long rest restores HP and Hit Dice."
+    assert lines["summary"] == lines["line"] + (" " + sentence if hint else "")
+    assert "no Hit Dice left" not in lines["line"] + (lines["receipt"] or "")
+
+
+def test_empty_dice_hint_after_companion_and_player_spend(resting_party):
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    for name in ("Mira", "Gareth"):
+        _change_rest_sheet(read, name, hitPoints=1, maxHitPoints=30, hitDice={"d10": 1})
+    result = rest.execute_rest("short", party, hit_dice={"char:mira": 1}, faces={"Mira": [1]})
+    lines = rest.rest_outcome_lines(result)
+    for name in ("Mira", "Gareth"):
+        assert read(name)["hitDice"] == {"d10": 0}
+        assert lines["summary"].count(f"{name} has no Hit Dice left. A long rest restores HP and Hit Dice.") == 1
+    assert "no Hit Dice left" not in lines["line"] + lines["receipt"]
+    long = rest.rest_outcome_lines(rest.execute_rest("long", party))
+    assert long["summary"] is None and "no Hit Dice left" not in long["line"]

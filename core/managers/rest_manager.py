@@ -285,6 +285,50 @@ def _with_companion_dice(sheets, party, hit_dice):
     return spends
 
 
+def _verified_dice(sheet, *, legacy=False):
+    from core.nql import genesis
+
+    die, level = genesis.hit_die(sheet), sheet.get("level")
+    if not die or type(level) is not int or level <= 0:
+        return None
+    key = f"d{die}"
+    pool = sheet.get(genesis.HIT_DICE_FIELD, {key: level} if legacy else None)
+    if not isinstance(pool, dict) or set(pool) != {key} or type(pool[key]) is not int:
+        return None
+    expected = (genesis.hit_dice_resource_id(die), pool[key], level)
+    if 0 <= pool[key] <= level and expected in genesis.pool_resources(sheet, []):
+        return pool[key]
+    return None
+
+
+def _rest_hints(party, sheets, paths, verified):
+    from collections import Counter
+    from core.combat import sleeper
+    from core.managers.combat_state import sheet_is_down
+    from core.nql import genesis
+
+    roster = [{"name": name} for name in party.get("partyMembers") or []]
+    roster.extend(row for row in party.get("partyNPCs") or [] if isinstance(row, dict) and row.get("name"))
+    counts = Counter(genesis.character_id(row) for row in roster)
+    # Rest-bound effects have now expired. Check the current sheet before advising.
+    for sheet, path in zip(sheets, paths):  # _run commits in sorted path order
+        if sheet.get("name") not in verified or _verified_dice(sheet) != 0:
+            continue
+        cid = genesis.character_id(sheet)
+        if counts[cid] != 1 or len(_sheets_with_id(sheets, cid)) != 1:
+            continue
+        live = safe_json_load(path, quiet=True)
+        if not isinstance(live, dict) or live.get("name") != sheet["name"]:
+            continue
+        if live.get("temporaryEffects") and not isinstance(live["temporaryEffects"], list):
+            continue
+        hp, maximum = live.get("hitPoints"), live.get("maxHitPoints")
+        if (type(hp) is int and type(maximum) is int and 0 < 2 * hp < maximum
+                and not sheet_is_down(live) and not sleeper.states_unconscious(live)
+                and not sleeper.effect_states_unconscious(live) and _verified_dice(live) == 0):
+            yield f"{live['name']} has no Hit Dice left. A long rest restores HP and Hit Dice."
+
+
 def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
                  conversation_history: Optional[list] = None, hit_dice: Any = None,
                  faces: Optional[Dict[str, List[Any]]] = None, after_rest: Any = None,
@@ -321,6 +365,9 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
     spent: Dict[str, Any] = {}
 
     def build(sheets, location):
+        # Write-back can normalize malformed counters. Remember only sound input pools.
+        if kind == "short" and offer is None:
+            spent["verified"] = {s.get("name") for s in sheets if _verified_dice(s, legacy=True) is not None}
         root = _party_root(sheets, party)
         requested = hit_dice
         automatic_ids = ()
@@ -387,6 +434,9 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
                "hit dice spent at the end of the short rest already applied (no new rest, clock unmoved). ")
     message += "; ".join(parts) + "."
     summary = message if short_rest else None
+    if short_rest:
+        for hint in _rest_hints(party, outcome.sheets, paths, spent["verified"]):
+            summary += " " + hint
     receipts = []
     for name in dict.fromkeys(roll["name"] for roll in outcome.rolls):
         rolls = [roll for roll in outcome.rolls if roll["name"] == name]
