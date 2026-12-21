@@ -658,7 +658,7 @@ def _spend_hit_dice(sheets: List[Dict[str, Any]], ids: List[str], spenders: List
 def rest(sheets: List[Dict[str, Any]], kind: str, *, location: str = "party", request_id: Optional[str] = None,
          binary: Optional[str] = None, hit_dice: Optional[Dict[str, int]] = None,
          faces: Optional[List[Any]] = None, root: Optional[str] = None, clock_tick: int = 0,
-         refill: bool = True) -> RestOutcome:
+         refill: bool = True, automatic_ids: Tuple[str, ...] = ()) -> RestOutcome:
     """Refill every pool the rest recovers on every sheet, one engine request.
 
     The engine's ``restore`` sets a pool to its maximum; a pool already full is
@@ -667,10 +667,10 @@ def rest(sheets: List[Dict[str, Any]], kind: str, *, location: str = "party", re
     a Short Rest only) are rolled first by the engine in the hit-die world: the
     player's own dice (``root``, the player's sheet name) in one request with
     ``faces`` (one per die: a whole number the player typed, or "engine" to let
-    the engine roll), then every other character's in one request whose actor is
-    the first of them, so the engine rolls theirs. The player's request refused
-    refuses the rest; a refused second request leaves those characters'
-    hit points and hit dice as they were and names them in ``refused`` (D-KWA-7e).
+    the engine roll), then one request per explicit companion spend and one
+    batch for verified automatic spends. A player refusal refuses the rest.
+    A companion refusal leaves that request's characters unchanged and names
+    them in ``refused`` (D-KWA-7e).
     All sheets are rebuilt from the engine's values together. ``refill`` False
     spends the hit dice only, with no pool refilled: the spend at the end of a
     short rest already applied (#1472).
@@ -723,11 +723,17 @@ def rest(sheets: List[Dict[str, Any]], kind: str, *, location: str = "party", re
                 return RestOutcome(False, reason=why)
             rolls.extend(got)
         others = [index for index in rolls_by_die if index != root_index]
-        if others:
-            got, why = _spend_hit_dice(sheets, ids, others, others[0], rolls_by_die, hit_dice, location, clock_tick,
+        # Each engine request is all-or-nothing. An explicit overdraw must
+        # not cancel another companion's valid spend. Still publish once.
+        batches = [[i] for i in others if ids[i] not in automatic_ids]
+        automatic = [i for i in others if ids[i] in automatic_ids]
+        if automatic:
+            batches.append(automatic)
+        for batch in batches:
+            got, why = _spend_hit_dice(sheets, ids, batch, batch[0], rolls_by_die, hit_dice, location, clock_tick,
                                        ids[root_index], binary)
             if got is None:
-                refused.update({names[index]: why for index in others})
+                refused.update({names[index]: why for index in batch})
             else:
                 rolls.extend(got)
     if not refill:

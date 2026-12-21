@@ -758,3 +758,56 @@ def test_unnamed_combat_check_reconnect_and_manual_answer(game, die, count):
             assert queue.get_nowait() == line and queue.empty()
     finally:
         client.disconnect()
+
+
+def test_held_rest_only_asks_player_then_shows_companion_roll_once(game, tmp_path, monkeypatch):
+    import json
+    from core.managers import checks_runtime, checks_state, effects_runtime, rest_manager
+    from core.nql import checks, resources
+    from web import shared_state
+
+    web, _ = game
+    party = {"partyMembers": ["Mira"], "partyNPCs": [{"name": "Ranger Gareth"}]}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    paths = {}
+    for name in ("Mira", "Ranger Gareth"):
+        sheet = {"name": name, "class": "Ranger", "level": 1, "hitPoints": 6, "maxHitPoints": 12,
+                 "abilities": {"constitution": 14}, "hitDice": {"d10": 1},
+                 "spellcasting": {"spellSlots": {"level1": {"current": 2, "max": 2}}}}
+        if name == "Ranger Gareth":
+            cast = {"kind": "slot", "level": 1, "spell": "goodberry"}
+            result = resources.apply_deltas(sheet, resources.casting_resource_delta(cast, sheet))
+            assert result.ok and result.sheet["hitPoints"] == 6
+            sheet = result.sheet
+        path = tmp_path / (name + ".json")
+        path.write_text(json.dumps(sheet))
+        paths[name] = str(path)
+
+    monkeypatch.setattr(effects_runtime, "_party_sheets", lambda party: ({}, paths))
+    monkeypatch.setattr(effects_runtime, "process_effect_lifecycle", lambda *a, **kw: None)
+    monkeypatch.setattr(rest_manager.game_clock, "declared_tick", lambda party: 100)
+    monkeypatch.setattr(checks_state, "CHECKS_STATE_PATH", str(tmp_path / "checks_state.json"))
+    monkeypatch.setattr(checks, "fresh_seed", lambda: (1, 2))
+    monkeypatch.setattr(shared_state, "_player_output_sink", web._queue_safe_player_output)
+    monkeypatch.setattr(web, "game_output_queue", Queue())
+    checks_state.hold_rest({"characterName": "Mira", "die": 10, "count": 1, "restType": "short",
+                            "hitDice": {"char:mira": 1}})
+
+    def answer(prompt):
+        assert roll_prompt.line_roll()["label"] == "Hit die for Mira"
+        assert roll_prompt.line_roll()["dice"] == [{"count": 1, "sides": 10}]
+        return "7"
+
+    line = checks_runtime.read_player_line(answer, "")
+    assert checks_runtime.settle_pending_rest(line, [])["settled"]
+    assert roll_prompt.line_roll() is None
+    sent = []
+    web._emit_pending_game_output(lambda name, payload: sent.append(payload))
+    lines = [m["content"] for m in sent if m["type"] == "system"]
+    assert len(lines) == 2 and lines[0].count("Ranger Gareth: hit points (hit dice)") == 1
+    assert lines[1].count("Mira spends 1 hit die") == 1
+    assert lines[1].count("Ranger Gareth spends 1 hit die (d10 +2 Constitution each, at least 1): "
+                          "rolled 8 (the game rolled), regains 6 hit points (12/12); d10 hit dice left: 0.") == 1
+    saved = json.loads((tmp_path / "Ranger Gareth.json").read_text())
+    assert saved["hitDice"]["d10"] == 0 and saved["hitPoints"] == 12
+    assert saved["spellcasting"]["spellSlots"]["level1"]["current"] == 1
