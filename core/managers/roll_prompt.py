@@ -6,7 +6,7 @@
     #1811: line_roll() is the typed roll the line being read answers, for a
     client with no panel. A check's is built from the panel's own record; a
     hit die or a combat roll opens with open_line. Only a web read offers
-    a button for attack and damage, leaving the original line roll intact.
+    a button for attacks, damage and checks, leaving the line roll intact.
 """
 from contextlib import contextmanager
 from copy import deepcopy
@@ -108,7 +108,16 @@ def web_combat_card():
         yield
         return
     from core.managers.combat_orchestrator import combat_card_purpose
-    purpose = combat_card_purpose(roll.get("phase"), named_check=bool(roll.pop("namedCheck", False)))
+    # A check name is optional. Only an open ask supplies the dice to roll.
+    roll.pop("namedCheck", None)
+    dice = roll.get("dice")
+    allow_check = (
+        roll["kind"] == "ask" and roll.get("phase") == "check"
+        and isinstance(dice, list) and bool(dice)
+        and all(isinstance(term, dict) and type(term.get("count")) is int and term["count"] > 0
+                and type(term.get("sides")) is int and term["sides"] > 1 for term in dice)
+    )
+    purpose = combat_card_purpose(roll.get("phase"), allow_check=allow_check)
     if purpose is None:
         yield
         return

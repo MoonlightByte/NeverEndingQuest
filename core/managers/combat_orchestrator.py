@@ -3477,7 +3477,7 @@ def _open_ask_roll(last):
     return roll
 
 
-def combat_card_purpose(phase, *, named_check=False):
+def combat_card_purpose(phase, *, allow_check=False):
     """Return a public roll purpose and its existing receipt label, or None.
 
     A saved DM ask retains the phase id but may lack the spell key.
@@ -3486,6 +3486,8 @@ def combat_card_purpose(phase, *, named_check=False):
     phase = phase.strip().casefold() if isinstance(phase, str) else ""
     if not phase:
         return None
+    if phase == "check" and allow_check:
+        return phase, _GAME_ROLL_PURPOSE[phase]
     if phase not in _ROLL_PHASES:
         try:
             from core.ai.srd_roll_contracts import load_spell_roll_contracts
@@ -3497,7 +3499,7 @@ def combat_card_purpose(phase, *, named_check=False):
         if len(purposes) != 1:
             return None
         phase = purposes.pop()
-    if phase in ("attack", "damage") or (phase == "check" and named_check):
+    if phase in ("attack", "damage"):
         return phase, _GAME_ROLL_PURPOSE[phase]
     return None
 

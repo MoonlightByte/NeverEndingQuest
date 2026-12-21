@@ -188,3 +188,20 @@ it('keeps named combat checks on the combat roll route', () => {
   fireEvent.click(screen.getByText('Roll for me'))
   expect(emitC).toHaveBeenCalledWith('submit_check_roll', { id: 'balance', faces: null })
 })
+
+it.each([1, 2])('offers an unnamed combat check with %i d20 and leaves typing available', count => {
+  const prompt = {
+    id: 'unnamed', kind: 'combat' as const, phase: 'check' as const, purposeLabel: 'for your check',
+    submitted: false, dice: [{ count, sides: 20 }],
+  }
+  useRulesRoll.getState().setPrompt(null, prompt)
+  render(<InputBar />)
+  const panel = screen.getByRole('region', { name: 'Requested check' })
+  expect(panel.textContent).toBe('for your check' + (count === 1 ? 'One d20' : 'Two d20s') + 'Roll for me')
+  expect(screen.getByLabelText('Player input').hasAttribute('disabled')).toBe(false)
+  expect(screen.queryByLabelText('Die 1')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Roll for me' }))
+  expect(emitC).toHaveBeenCalledWith('submit_check_roll', { id: 'unnamed', faces: null })
+  act(() => useRulesRoll.getState().setPrompt(null, { ...prompt, submitted: true }))
+  expect(screen.getByRole('button', { name: 'Resolving…' }).hasAttribute('disabled')).toBe(true)
+})
