@@ -10,6 +10,21 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip()) and value.isprintable()
 
 
+def _valid_scene(row):
+    if (not isinstance(row, dict) or set(row) - {"locationId", "description", "omit", "dmInstructions"}
+            or not _text(row.get("locationId")) or not _text(row.get("description"))
+            or ("dmInstructions" in row and not _text(row["dmInstructions"]))):
+        return False
+    if "omit" not in row:
+        return True
+    omit = row["omit"]
+    return (isinstance(omit, dict) and bool(omit)
+            and not set(omit) - {"features", "dcChecks", "plotHooks"}
+            and all(isinstance(ids, list) and ids
+                    and all(type(i) is int and i >= 0 for i in ids)
+                    and len(set(ids)) == len(ids) for ids in omit.values()))
+
+
 def clean_scenes(plot, locations):
     """Filter an author's detached plot in place. Never choose between competing rows."""
     entries = quest_record.entries(plot)
@@ -25,9 +40,7 @@ def clean_scenes(plot, locations):
             dropped.append(key)
             continue
         for row in scenes:
-            if (isinstance(row, dict) and set(row) == {"locationId", "description"}
-                    and _text(row["description"]) and _text(row["locationId"])
-                    and rooms[row["locationId"]] == 1):
+            if _valid_scene(row) and rooms[row["locationId"]] == 1:
                 candidates.append((key, entry, row))
             else:
                 dropped.append(key)
@@ -48,7 +61,14 @@ def _direct(parent, name):
 
 
 def _folder(root, module):
-    return _direct(_direct(Path(root).resolve(strict=True), "modules"), module)
+    # Check the supplied path before resolving away a linked install root.
+    from utils.module_lifecycle import ModuleLifecycleStore
+
+    root = Path(root).absolute()
+    ModuleLifecycleStore._require_plain_directory(root, allow_mount=True)
+    if root.resolve(strict=True) != root:
+        raise ValueError("indirect scene root")
+    return _direct(_direct(root, "modules"), module)
 
 
 def _identity(folder, module):
@@ -73,7 +93,7 @@ def _bindings(plot):
     return result
 
 
-def _replacement(module, room):
+def _scene(module, room):
     from utils import shipped_modules
     from utils.module_lifecycle import validate_module_name
 
@@ -112,7 +132,7 @@ def _replacement(module, room):
                 qid = quest_record.quest_id(module, key)
                 states = [q["status"] for q in live["quests"] if q["id"] == qid]
                 if states == [quest_record.COMPLETED]:
-                    return row["description"]
+                    return row
     return None
 
 
@@ -121,12 +141,18 @@ def project(module, location):
     if not isinstance(location, dict) or not _text(location.get("locationId")):
         return location
     try:
-        text = _replacement(module, location["locationId"])
+        scene = _scene(module, location["locationId"])
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         return location
-    if not text:
+    if not scene:
         return location
-    result = dict(location, description=text)
+    result = dict(location, description=scene["description"])
+    for field, indexes in scene.get("omit", {}).items():
+        rows = location.get(field)
+        if isinstance(rows, list) and max(indexes) < len(rows):
+            result[field] = [value for i, value in enumerate(rows) if i not in indexes]
+    if "dmInstructions" in scene and "dmInstructions" in location:
+        result["dmInstructions"] = scene["dmInstructions"]
     result.pop("accessibility", None)
     result.pop("adventureSummary", None)
     return result

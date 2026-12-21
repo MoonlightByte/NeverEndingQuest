@@ -25,19 +25,40 @@
           "completedScenes": [
             {
               "locationId": "RO01",
-              "description": "A battered oak table holds blood-stained maps. The silver bells above it can relay the three towers’ warnings again."
+              "description": "A battered oak table holds blood-stained maps. The silver bells above it can relay the three towers’ warnings again.",
+              "omit": {
+                "features": [1],
+                "dcChecks": [2, 3],
+                "plotHooks": [2]
+              },
+              "dmInstructions": "PRIORITY STAGING: Elen should focus on the main crisis initially. She prioritizes: 1) Getting intel from Rusk about bandit command structure (main plot critical path). Whether or not Rusk talks, before the party first leaves the post Elen should: FIRST mention that Scout Kira is eager to help and can join the party for the expedition. And she advises the party to look into the Wolf's Den north of the Ambush Site, where her scout Ranger Gareth went after the bandits and has not come back (SQ004). The Bandit Trail and the stronghold are written for a party that has done both, about level 2. The merchant's problem (SQ002) can be mentioned if the party asks about supplies or other concerns. Emphasize the tense atmosphere and highlight Rusk's fear when speaking of Malarok. Elen is the outpost's commander. She does not join the party under any persuasion; her place is here until the debt is paid, and then she rides to Harrow's Hollow (PP005). HELP FOR THE ASSAULT: once the party has seen the stronghold for itself (been there or scouted it; Rusk's account does not count), and asks Elen for help with the assault, she sends Ranger Marcus, and Ranger Gareth too if he was rescued from the Wolf's Den, to fight beside the party at the stronghold. Add each with updatePartyNPCs (operation add): Marcus by his occupant id here, with helperTaskId quest:The_Thornwood_Watch/PP002 (he helps until that quest ends); Gareth by occ:The_Thornwood_Watch/TW06/ranger_gareth (if he was recorded departed when he went home, first bring him back with returnOccupant on that id, outcome departed). Both are temporary help. The game ends Marcus's help when the stronghold quest is completed or fails. When the game records him leaving the party, just narrate it with no party action. The assault ends when the party gives up or takes the stronghold (Gorvek beaten, captured or fled and his band no longer fighting). If the assault has ended and Marcus is still on the party roster, use updatePartyNPCs remove with his occupantId on a turn without travel. If he is off the roster, travel can go ahead without a party action for him. After his release, use the scene record for Marcus's whereabouts. Describe his return to the Command Post when the game records it. He is in service and holds the outpost when Elen leaves (PP005). Gareth stays if he was already a companion before Elen sent help. If Elen sent him just for the assault, he leaves when it ends unless the player asks him to stay and he agrees. Play a request to stay as any other recruitment, with Gareth answering in character and no automatic yes. If he leaves the party away from the Command Post, he intends to go back there with Marcus if they are together. For that assault-only departure, use updatePartyNPCs remove only if Gareth is still on the roster, on a turn without travel. Elen and Marcus want word of Ranger Corwin; his token or body brought home earns the rangers' trust, but it is not a condition for Marcus's help."
             },
             {
               "locationId": "RO04",
-              "description": "The East Tower bell hangs free of the vines."
+              "description": "The East Tower bell hangs free of the vines.",
+              "omit": {
+                "features": [3],
+                "dcChecks": [4, 5],
+                "plotHooks": [3]
+              }
             },
             {
               "locationId": "RO05",
-              "description": "The West Tower bell has its harmonic crystal in place."
+              "description": "The West Tower bell has its harmonic crystal in place.",
+              "omit": {
+                "features": [4],
+                "dcChecks": [4, 5]
+              }
             },
             {
               "locationId": "RO06",
-              "description": "The North Tower bell has its clapper back."
+              "description": "The North Tower bell has its clapper back.",
+              "omit": {
+                "features": [0, 3],
+                "dcChecks": [0, 4],
+                "plotHooks": [0, 3]
+              },
+              "dmInstructions": "A handful of bandits are stationed here to prevent repairs and watch for ranger activity. They have Perception +1 and will spot approaching parties on a roll of 12+ unless stealth is used. The bandits will flee if reduced to half health, preferring to report back to their superiors rather than fight to the death."
             }
           ],
           "title": "Restore the Silver Bell Network",
