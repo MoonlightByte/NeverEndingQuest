@@ -1137,3 +1137,88 @@ def test_adjudicated_unnamed_attack_damage_ceiling():
     result = resolver.resolve_adjudicated(enc, sheets, intent, resolver.DeterministicRollSource({}), "t")
     assert any(n["kind"] == "unnamedDamageLimit" and n["allowed"] == -45
                for n in result["event"]["normalizations"])
+
+
+@pytest.fixture
+def resting_party(check_world, tmp_path, monkeypatch):
+    import json
+    from core.managers import effects_runtime, rest_manager
+
+    monkeypatch.chdir(tmp_path)
+    party = {"partyMembers": ["Mira"], "partyNPCs": [{"name": "Gareth"}, {"name": "Kael"}],
+             "worldConditions": {"currentLocationId": "NC01"}}
+    for name, role, hp, maximum in (("Mira", "Ranger", 7, 12), ("Gareth", "Ranger", 6, 12),
+                                    ("Kael", "Bard", 9, 9)):
+        sheet = {"name": name, "class": role, "level": 1, "abilities": {"constitution": 14},
+                 "hitPoints": hp, "maxHitPoints": maximum,
+                 "spellcasting": {"spellSlots": {"level1": {"current": 1, "max": 2}}}}
+        (tmp_path / (name + ".json")).write_text(json.dumps(sheet))
+
+    def resolve(name):
+        path = tmp_path / (name + ".json")
+        return name, "player" if name == "Mira" else "npc", str(path), json.loads(path.read_text())
+
+    monkeypatch.setattr(effects_runtime, "_resolve_character", resolve)
+    monkeypatch.setattr(effects_runtime, "process_effect_lifecycle", lambda *a, **kw: None)
+    monkeypatch.setattr(rest_manager.game_clock, "clock_tick", lambda: 100)
+    monkeypatch.setattr(rest_manager.game_clock, "declared_tick", lambda party: 100)
+    return party, lambda name: resolve(name)[3]
+
+
+def test_rest_receipt_includes_wounded_companion_after_reload(resting_party, monkeypatch):
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    first = rest.execute_rest("short", party)
+    assert first["success"], first
+    lines = rest.rest_outcome_lines(first)
+    assert lines["summary"] == lines["line"] == (
+        "Rest: short rest applied by the rules engine. Gareth: HP 6/12; "
+        "Kael: nothing to recover; Mira: 1 Hit Die left to spend.")
+    assert not lines["receipt"] and read("Gareth")["hitPoints"] == 6
+    from web import shared_state
+    sent = []
+    monkeypatch.setattr(shared_state, "_player_output_sink", sent.append)
+    checks_runtime._show_check_receipt(lines["summary"])
+    assert [(e["type"], e["content"]) for e in sent] == [("system", lines["summary"])]
+    assert roll_prompt.current() is None
+    assert "hitDice" not in read("Gareth")
+    offer, = checks_state.settle_rest_offers(100)
+    assert offer["characterId"] == "char:mira"
+    delayed = rest.execute_rest("short", party, hit_dice={"char:mira": 1},
+                                faces={"Mira": [7]}, after_rest=offer["restId"])
+    assert delayed["success"], delayed
+    assert read("Mira")["hitPoints"] == 12 and read("Mira")["hitDice"]["d10"] == 0
+    assert not checks_state.rest_offers() and not rest.rest_outcome_lines(delayed)["summary"]
+    assert "Gareth: HP 6/12" in delayed["message"]
+    second = rest.execute_rest("short", party)
+    assert rest.rest_outcome_lines(second)["summary"] == (
+        "Rest: short rest applied by the rules engine. Gareth: HP 6/12; "
+        "Kael: nothing to recover; Mira: nothing to recover.")
+    assert read("Gareth")["spellcasting"]["spellSlots"]["level1"]["current"] == 1
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_rest_companion_spend_and_long_refill(resting_party, combined):
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    spend = {"char:gareth": 1}
+    if combined:
+        spend["char:mira"] = 1
+    assert rest.player_hit_dice(party, spend) == (("Mira", 10, 1) if combined else None)
+    result = rest.execute_rest("short", party, hit_dice=spend, faces={"Mira": [7]} if combined else None)
+    assert result["success"], result
+    assert len(result["hit_dice_receipts"]) == len(spend)
+    assert "Gareth: hit points (hit dice)" in result["message"]
+    assert 9 <= read("Gareth")["hitPoints"] <= 12 and read("Gareth")["hitDice"]["d10"] == 0
+    assert read("Mira")["hitPoints"] == (12 if combined else 7)
+    assert bool(checks_state.rest_offers()) == (not combined)
+    long = rest.execute_rest("long", party)
+    assert long["success"], long
+    assert not checks_state.rest_offers()
+    for name, die in (("Mira", "d10"), ("Gareth", "d10"), ("Kael", "d8")):
+        sheet = read(name)
+        assert sheet["hitPoints"] == sheet["maxHitPoints"]
+        assert sheet["spellcasting"]["spellSlots"]["level1"]["current"] == 2
+        assert sheet["hitDice"][die] == 1
