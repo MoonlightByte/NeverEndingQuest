@@ -36,6 +36,7 @@ from core.combat.bonus_actions import (
 from core.combat.pipeline import CombatBonusAttackRollRequired, _intent_for_actor, _ordered_intents
 from core.combat.resolver import (
     _action_entries,
+    _ammunition_row,
     _sheet_combatants,
     adjudicated_weapon,
     bind_named_weapon,
@@ -2742,9 +2743,56 @@ def _ruled_damage_lines(event, encounter, characters):
     return lines
 
 
+def _low_ammunition_lines(events, encounter, characters):
+    """Player receipts only. Cross-check the final spend against the committed sheet."""
+    from core.nql import genesis
+
+    latest = {}
+    for event in events or []:
+        if not isinstance(event, dict) or not isinstance(event.get("resources"), list):
+            continue
+        actor_id = event.get("actorId")
+        if not isinstance(actor_id, str) or not actor_id:
+            continue
+        actor = combatant_by_id(encounter, actor_id)
+        if not _is_human_controlled(encounter, actor) or actor.get("type") != "player":
+            continue
+        owner = actor.get("name")
+        if not isinstance(owner, str) or not owner:
+            continue
+        for row in event["resources"]:
+            if not isinstance(row, dict) or row.get("kind") != "ammunition" or row.get("owner") != owner:
+                continue
+            stock = row.get("name")
+            if isinstance(stock, str) and stock:
+                latest[actor_id, stock] = row
+
+    for (_, stock), row in latest.items():
+        before, delta, after = row.get("before"), row.get("delta"), row.get("after")
+        if not all(type(n) is int for n in (before, delta, after)):
+            continue
+        if delta >= 0 or not 0 <= after <= 2 or before + delta != after:
+            continue
+        owner = row["owner"]
+        sheet = (characters or {}).get(owner)
+        if not isinstance(sheet, dict) or sheet.get("name") != owner or not isinstance(sheet.get("ammunition"), list):
+            continue
+        gaps = []
+        rows = genesis.ammunition_rows(sheet, gaps)
+        spent = next((item for _, item in rows if item["name"] == stock), None)
+        if gaps or not spent or spent["quantity"] != after:
+            continue
+        # Another usable stack makes a single stack's count misleading.
+        others = dict(sheet, ammunition=[item for _, item in rows if item is not spent])
+        if _ammunition_row(others, {"ammunitionType": spent.get("catalog_id")}) is None:
+            yield "%s: %s left: %d." % (owner, stock, after)
+
+
 def _show_scored_damage(events, encounter, characters):
     from core.managers.checks_runtime import _show_check_receipt
     for line in _scored_damage_lines(events, encounter, characters):
+        _show_check_receipt(line)
+    for line in _low_ammunition_lines(events, encounter, characters):
         _show_check_receipt(line)
 
 

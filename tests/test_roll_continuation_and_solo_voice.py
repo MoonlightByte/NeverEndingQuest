@@ -1413,3 +1413,104 @@ def test_overdraw_spares_player_explicit_and_automatic_spends(resting_party, bad
     assert len(result["hit_dice_receipts"]) == 3
     assert result["message"].count("Scout spends 2 hit dice") == 1
     assert not checks_state.rest_offers()
+
+
+def _ammo_spend(after):
+    return {"owner": "Sable", "kind": "ammunition", "name": "Arrows", "delta": -1,
+            "before": after + 1, "after": after, "engine": False}
+
+
+@pytest.mark.parametrize("actor_type,after", [
+    ("player", 0), ("player", 1), ("player", 2), ("player", 3), ("npc", 1),
+])
+def test_ammo_notice_after_commit_only(tmp_path, monkeypatch, actor_type, after):
+    import json
+    from core.managers import combat_orchestrator as co, combat_transaction as ct
+    from web import shared_state
+
+    monkeypatch.chdir(tmp_path)
+    enc, sheets, intent = _dagger_window()
+    enc["creatures"][0]["type"] = actor_type
+    enc.update(encounterId="e", round=1, combatState={
+        "pipelineMode": "agentic", "controllers": {_ACTOR: {"controller": "human"}},
+    })
+    for actor, initiative in zip(enc["creatures"], (17, 8)):
+        actor.update(status="alive", initiative=initiative)
+    sheet = sheets["Sable"]
+    sheet.update(name="Sable", hitPoints=12, maxHitPoints=12,
+                 ammunition=[{"name": "Arrows", "quantity": after + 1}])
+    sheet["attacksAndSpellcasting"][0].update(name="Shortbow", thrown=False, damageDice="1d6")
+    fight = tmp_path / "fight.json"
+    hero = tmp_path / "hero.json"
+    fight.write_text(json.dumps(enc))
+    hero.write_text(json.dumps(sheet))
+    paths = {"Sable": str(hero)}
+    sent = []
+    monkeypatch.setattr(shared_state, "_player_output_sink", sent.append)
+    event = {"actorId": _ACTOR, "intent": intent, "outcome": {"hit": False},
+             "resources": [_ammo_spend(after)], "targets": [], "effects": []}
+    _, pending = ct.claim_turn(str(fight), [_ACTOR, "b"], turn_id="turn", player_input="Shoot")
+    events = [dict(event, eventId="e1"),
+              {"eventId": "e2", "actorId": "b", "outcome": {}, "intent": {"action": "defend"}}]
+    for item in events:
+        item["stateVersion"] = pending["baseRevision"]
+    post = {"Sable": dict(sheet, ammunition=[{"name": "Arrows", "quantity": after}])}
+    ct.stage_events(str(fight), "turn", events, character_paths=paths,
+                    character_preconditions=sheets, character_postconditions=post)
+    assert not sent
+
+    class Interrupted(BaseException):
+        pass
+
+    def narrate(*args, **kwargs):
+        assert "Arrows left:" not in repr((args, kwargs))
+        assert json.loads(hero.read_text())["ammunition"][0]["quantity"] == after
+        raise Interrupted
+
+    for _ in range(2):
+        with pytest.raises(Interrupted):
+            co.execute_agentic_turn(str(fight), [_ACTOR, "b"], paths, {}, "Shoot", narrator=narrate)
+        visible = actor_type == "player" and after <= 2
+        expected = [("system", "Sable: Arrows left: %d." % after)] if visible else []
+        assert [(e["type"], e["content"]) for e in sent] == expected
+        assert "Arrows left:" not in fight.read_text() + hero.read_text()
+
+
+def test_ammo_notice_uses_final_own_spend_per_stock_only():
+    from core.managers.combat_orchestrator import _low_ammunition_lines
+
+    enc, sheets, _ = _dagger_window()
+    arrows = {"name": "Arrows", "catalog_id": "arrows", "quantity": 1, "recoverable": 6}
+    bolts = {"name": "Bolts", "catalog_id": "bolts", "quantity": 2}
+    sheets["Sable"].update(name="Sable", ammunition=[arrows, bolts])
+    first = {"actorId": _ACTOR, "resources": [_ammo_spend(2)]}
+    last = {"actorId": _ACTOR, "resources": [dict(_ammo_spend(1), engine=True, recoverableAfter=6),
+                                              dict(_ammo_spend(2), name="Bolts")]}
+    events = [first, last]
+    assert list(_low_ammunition_lines(events, enc, sheets)) == [
+        "Sable: Arrows left: 1.", "Sable: Bolts left: 2."]
+    enc["combatState"] = {"controllers": {_ACTOR: {"controller": "actor_agent"}}}
+    assert not list(_low_ammunition_lines(events, enc, sheets))
+
+
+def test_ammo_notice_requires_unambiguous_committed_debit():
+    from core.managers.combat_orchestrator import _low_ammunition_lines
+
+    enc, sheets, _ = _dagger_window()
+    row = {"name": "Arrows", "catalog_id": "arrows", "quantity": 1}
+    sheets["Sable"].update(name="Sable", ammunition=[row])
+    spend = _ammo_spend(1)
+    event = {"actorId": _ACTOR, "resources": [spend]}
+    assert list(_low_ammunition_lines([event], enc, sheets)) == ["Sable: Arrows left: 1."]
+    for change in ({"kind": "charge"}, {"owner": "Other"}, {"name": "Other"},
+                   {"before": None}, {"before": 3}, {"after": True}, {"delta": -1.0},
+                   {"before": 0, "delta": 1}, {"before": 1, "delta": 0}):
+        assert not list(_low_ammunition_lines([dict(event, resources=[dict(spend, **change)])], enc, sheets))
+    proposed = {"actorId": _ACTOR, "intent": {"resources": [spend]}, "resourceRefusals": [spend]}
+    assert not list(_low_ammunition_lines([proposed, dict(event, actorId="b")], enc, sheets))
+    row["quantity"] = 2
+    assert not list(_low_ammunition_lines([event], enc, sheets))
+    row["quantity"] = 1
+    for other in (dict(row), dict(row, name="Spare"), {"name": "Unknown", "quantity": 1}):
+        sheets["Sable"]["ammunition"] = [row, other]
+        assert not list(_low_ammunition_lines([event], enc, sheets))
