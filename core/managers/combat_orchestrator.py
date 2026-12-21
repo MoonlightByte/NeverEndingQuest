@@ -1834,7 +1834,75 @@ def _validate_attack_count(batch, encounter, characters):
         )
 
 
-def _validate_player_input_request_ownership(batch, encounter):
+def _single_spell_target(intent):
+    """Require targetId and targets, when both supplied, to agree."""
+    target = intent.get("targetId")
+    listed = intent.get("targets")
+    if listed not in (None, []):
+        if not isinstance(listed, list) or len(listed) != 1 or not isinstance(listed[0], dict):
+            return None
+        if target is not None and target != listed[0].get("combatantId"):
+            return None
+        target = listed[0].get("combatantId")
+    if not isinstance(target, str) or not target or target == intent.get("actorId"):
+        return None
+    return target
+
+
+def _other_spell_saver(intent, encounter):
+    """One other creature owns this recorded spell's save, even if the
+    planner put the caster in saverId. Leave mixed or competing asks alone."""
+    request = intent.get("requiresPlayerInput")
+    if (intent.get("action") != "cast" or intent.get("mode") != "adjudicated"
+            or not isinstance(request, dict) or request.get("kind") != "roll"
+            or str(request.get("phase") or "").strip().lower() != "save"
+            or intent.get("bonusAction") or intent.get("playerRoll") or intent.get("abilityRow")):
+        return None
+    target = _single_spell_target(intent)
+    if target is None:
+        return None
+    creature = combatant_by_id(encounter, target)
+    if not creature or _is_human_controlled(encounter, creature):
+        return None
+    saver = request.get("saverId")
+    if isinstance(saver, str) and saver.strip() not in ("", target, intent.get("actorId")):
+        return None
+    from core.ai import srd_spell_saves
+    status, spell, _ = srd_spell_saves.lookup(intent.get("ability"))
+    # One listed target does not prove that the caster is outside an area.
+    # Only verified single-creature contracts qualify, including for correction.
+    if status != "recorded" or spell["contractKey"] not in ("sacred_flame", "inflict_wounds"):
+        return None
+    for part in (request, intent):
+        if part.get("spellName") and srd_spell_saves.lookup(part["spellName"])[1] != spell:
+            return None
+    return target
+
+
+def _bind_spell_save_targets(batch, encounter, bindings):
+    """A correction may drop the ask entirely or replace it with damage.
+    Bind before any preview, including when another actor needs correction."""
+    intents = batch.get("intents") if isinstance(batch, dict) else None
+    if not isinstance(intents, list) or batch.get("stateVersion") != encounter["combatState"]["revision"]:
+        return
+    for actor_id, (ability, target_id) in bindings.items():
+        matches = [i for i in intents if isinstance(i, dict) and i.get("actorId") == actor_id]
+        if (len(matches) != 1 or matches[0].get("action") != "cast"
+                or matches[0].get("ability") != ability or _single_spell_target(matches[0]) != target_id):
+            raise CombatPlayerInputRequired(
+                "non_player_save", actor_id, {"request": {"kind": "choice"}})
+    for intent in intents:
+        if not isinstance(intent, dict) or not isinstance(intent.get("actorId"), str):
+            continue
+        actor_id = intent["actorId"]
+        if actor_id in bindings or not _is_human_controlled(encounter, combatant_by_id(encounter, actor_id)):
+            continue
+        target = _other_spell_saver(intent, encounter)
+        if target:
+            bindings[actor_id] = (intent["ability"], target)
+
+
+def _validate_player_input_request_ownership(batch, encounter, corrected_saves=None):
     """A player roll request with phase 'save' names the creature making the
     save in the typed saverId. The player is only asked for their own save:
     another creature's save goes in the intent's save field, where code rolls
@@ -1852,7 +1920,14 @@ def _validate_player_input_request_ownership(batch, encounter):
             or str(request.get("phase") or "").strip().lower() != "save"
         ):
             continue
-        saver = request.get("saverId")
+        other = _other_spell_saver(intent, encounter)
+        if other and corrected_saves is not None:
+            actor_id = intent["actorId"]
+            if actor_id in corrected_saves:
+                raise CombatPlayerInputRequired(
+                    "non_player_save", actor_id, {"request": {"kind": "choice"}})
+            corrected_saves.add(actor_id)
+        saver = other or request.get("saverId")
         if not isinstance(saver, str) or not saver.strip():
             raise CombatIntentError(
                 "a requiresPlayerInput roll with phase 'save' must set saverId, the "
@@ -3250,7 +3325,11 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
     intent = intents[0] if intents and isinstance(intents[0], dict) else None
     if intent is None or intent.get("actorId") != actor_ids[0] or intent.get("mode") != "adjudicated":
         return None
-    if not _request_is_the_swings(intent.get("requiresPlayerInput")):
+    other_save = _other_spell_saver(intent, encounter)
+    if other_save and _answered_rolls(pending):
+        # A previous answer could be this spell's damage. Do not reopen its dice.
+        return None
+    if not other_save and not _request_is_the_swings(intent.get("requiresPlayerInput")):
         # #880: the intent carries another roll or a choice; the model's
         # path shows it, and the swing is asked for after it.
         return None
@@ -3294,7 +3373,7 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
             # prerolls (nothing is consumed until the window commits).
             record = (open_player_spell_save(encounter, characters, intent, save_spell, _fresh_rolls(encounter))
                       if save_spell is not None else None)
-            if record is None:
+            if record is None and not other_save:
                 auto_hit = player_spell_auto_hit_entry(encounter, characters, intent)
                 record = (open_player_spell_auto_hit(encounter, characters, intent, auto_hit)
                           if auto_hit is not None else None)
@@ -3338,6 +3417,8 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
         # is superseded by the code-issued roll phase.
         if isinstance(stored, dict) and stored.get("actorId") == record["actorId"]:
             stored.pop("requiresPlayerInput", None)
+            if other_save:
+                stored.pop("rollLead", None)
     if record.get("ready") is not True:
         record["prompt"] = _weapon_attack_prompt(record, entry)
     return record, entry
@@ -4712,6 +4793,8 @@ def execute_agentic_turn(
     unresolved_weapons = {x["weaponRowRequiredFor"] for x in live_exchanges(pending)
                           if isinstance(x.get("weaponRowRequiredFor"), str)}
     refused_weapon_humans = set()
+    corrected_saves = set()
+    save_targets = {}
     window_kind = _window_kind(encounter, pending.get("actorIds", []))
     capability_count, rule_count = _diagnostic_context_counts(spell_references)
     attempt_number = 0
@@ -4890,6 +4973,7 @@ def execute_agentic_turn(
                 if "playerRoll" in original_answer:
                     swing["playerRoll"] = original_answer["playerRoll"]
                 intents[0] = swing
+            _bind_spell_save_targets(batch, encounter, save_targets)
             # #1447: a sheetless observer the batch targets gets its sheet
             # (one build per fight) before any check or resolution reads it.
             encounter, built = _ensure_targeted_sheets(
@@ -4939,6 +5023,8 @@ def execute_agentic_turn(
                 rejected_batches = []
                 refused_replies = 0
                 refused_weapon_humans.clear()
+                corrected_saves.clear()
+                save_targets.clear()
                 continue
             _keep_accepted_faces(pending, batch, accepted_faces)
             # A native takeover can persist the other actors' intents now.
@@ -5035,7 +5121,7 @@ def execute_agentic_turn(
                 if events is not None:
                     continue
             _guard_unarmed_damage(batch, encounter, characters)
-            _validate_player_input_request_ownership(batch, encounter)
+            _validate_player_input_request_ownership(batch, encounter, corrected_saves)
             for item in batch.get("intents") or []:
                 if isinstance(item, dict) and isinstance(item.get("actorId"), str):
                     weapon_rolls[item["actorId"]] = _weapon_question(encounter, characters, item)

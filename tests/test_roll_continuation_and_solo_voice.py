@@ -1678,3 +1678,200 @@ def test_empty_dice_hint_after_companion_and_player_spend(resting_party):
     assert "no Hit Dice left" not in lines["line"] + lines["receipt"]
     long = rest.rest_outcome_lines(rest.execute_rest("long", party))
     assert long["summary"] is None and "no Hit Dice left" not in long["line"]
+
+
+@pytest.fixture
+def save_window(tmp_path, monkeypatch):
+    import json
+    from copy import deepcopy
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.chdir(tmp_path)
+    enc, _, _ = _dagger_window()
+    enc.update(encounterId="e", round=1, combatState={"pipelineMode": "agentic"})
+    for actor, initiative in zip(enc["creatures"], (17, 8)):
+        actor.update(status="alive", initiative=initiative)
+    enc["creatures"][0]["name"] = "Tessa"
+    sheet = {"name": "Tessa", "level": 1, "hitPoints": 12, "maxHitPoints": 12,
+             "spellcasting": {"spellSaveDC": 13, "spells": {"cantrips": ["Sacred Flame"]}}}
+    path = tmp_path / "fight.json"
+    calls = []
+    # Seat14, 375: the planner names the caster as saver, but targets the bandit.
+    cast = {"actorId": _ACTOR, "mode": "adjudicated", "action": "cast", "ability": "Sacred Flame",
+            "targetId": "b", "targets": [], "resources": [], "rollLead": "Wrong lead",
+            "requiresPlayerInput": {"kind": "roll", "phase": "save", "die": "1d20",
+                                    "saverId": _ACTOR, "dc": 0, "prompt": "Wrong request"}}
+
+    def play(line, *drafts, face=14, second=False):
+        if not path.exists():
+            if second:
+                enc["creatures"].append(dict(enc["creatures"][1], combatantId="c", name="Guard", initiative=5))
+            saves = {enemy["combatantId"]: {"DEX": [face, 20]} for enemy in enc["creatures"][1:]}
+            enc["preroll_cache"] = {"agenticRollReserve": {"saves": saves}}
+            path.write_text(json.dumps(enc))
+        remaining = list(drafts)
+
+        def scripted(encounter, characters, pending, player_input, **kwargs):
+            calls.append(kwargs["correction"])
+            if not remaining:
+                pytest.fail("Unexpected T096")
+            draft = deepcopy(remaining.pop(0))
+            if not isinstance(draft, list):
+                draft = [draft] + [dict(actorId=c["combatantId"], mode="known", action="defend")
+                                   for c in enc["creatures"][1:]]
+            return {"stateVersion": encounter["combatState"]["revision"], "intents": draft}
+
+        return co.execute_agentic_turn(str(path), [c["combatantId"] for c in enc["creatures"]], {},
+                                       {"Tessa": sheet, "Bandit": {"savingThrows": {"dexterity": 1}}},
+                                       line, intent_provider=scripted, narrator=lambda *a, **k: "The bandit turns.")
+
+    return play, calls, path, cast, sheet
+
+
+@pytest.mark.parametrize("face", [14, 4])
+def test_spell_save_owner_before_player_request(save_window, face):
+    import json
+    from core.managers import combat_orchestrator as co
+
+    play, calls, path, cast, _ = save_window
+    if face == 14:
+        result = play("Sacred Flame", cast)
+    else:
+        with pytest.raises(co.CombatTurnPaused) as pause:
+            play("Sacred Flame", cast, face=face)
+        assert pause.value.player_message is None
+        assert "1d8" in pause.value.card
+        pending = json.loads(path.read_text())["combatState"]["pendingTurn"]
+        assert co.open_roll_request(pending)["phase"] == "damage"
+        assert "Wrong" not in path.read_text()
+        result = play("5")
+    assert calls == [None]
+    event = result["events"][0]
+    saves = [r for r in event["rolls"] if r["purpose"] == "save"]
+    assert [(r["combatantId"], r["faces"], r["success"]) for r in saves] == [("b", [face], face == 14)]
+    target, = event["outcome"]["targets"]
+    assert target["combatantId"] == "b" and target["hpAfter"] == (40 if face == 14 else 35)
+
+
+def test_spell_save_owner_one_correction_then_choice(save_window):
+    import json
+    from core.managers import combat_orchestrator as co
+
+    play, calls, path, cast, sheet = save_window
+    del sheet["spellcasting"]["spellSaveDC"]
+    with pytest.raises(co.CombatTurnPaused) as pause:
+        play("Sacred Flame", cast, dict(cast, targets=[{"combatantId": "b"}]))
+    assert len(calls) == 2 and calls[0] is None
+    assert calls[1]["details"]["requestOwnership"] == "non_player_save"
+    assert calls[1]["details"]["nonPlayerCombatantId"] == "b"
+    assert pause.value.player_message == "I need one more detail before resolving that action. What do you do?"
+    saved = json.loads(path.read_text())
+    pending = saved["combatState"]["pendingTurn"]
+    assert co.open_roll_request(pending) is None
+    assert pending["playerExchanges"][0]["playerInput"] == "Sacred Flame"
+    assert saved["creatures"][1]["currentHitPoints"] == 40
+    assert not saved["preroll_cache"].get("consumed", {}).get("saves")
+
+
+@pytest.mark.parametrize("change", [
+    {"targetId": _ACTOR},
+    {"targets": [{"combatantId": "b"}, {"combatantId": _ACTOR}]},
+    {"targets": [{"combatantId": "b"}, {"combatantId": "c"}]},
+    {"targets": [{"combatantId": _ACTOR}]},
+    {"targetId": None},
+    {"ability": "Unlisted"},
+])
+def test_spell_save_owner_preserves_other_asks(save_window, change):
+    import json
+    from core.managers import combat_orchestrator as co
+
+    play, calls, path, cast, _ = save_window
+    cast["requiresPlayerInput"].update(prompt="Your save", dc=13)
+    with pytest.raises(co.CombatTurnPaused) as pause:
+        play("Cast", dict(cast, **change))
+    assert calls == [None] and pause.value.player_message == "Your save"
+    saved = json.loads(path.read_text())
+    assert co.open_roll_request(saved["combatState"]["pendingTurn"])["phase"] == "save"
+    assert not saved["preroll_cache"].get("consumed", {}).get("saves")
+
+
+def test_spell_save_owner_choice_before_cast(save_window):
+    from core.managers import combat_orchestrator as co
+
+    play, calls, _, cast, _ = save_window
+    choice = dict(cast, ability="Cure Wounds", targetId=_ACTOR,
+                  requiresPlayerInput={"kind": "choice", "prompt": "What do you do instead?"})
+    with pytest.raises(co.CombatTurnPaused) as pause:
+        play("Cure Wounds", choice)
+    assert pause.value.player_message == "What do you do instead?"
+    result = play("Then I use Sacred Flame on the nearest bandit.", cast)
+    assert calls == [None, None]
+    assert result["events"][0]["outcome"]["targets"][0]["hpAfter"] == 40
+
+
+def test_spell_save_owner_corrected_cast_keeps_damage(save_window):
+    from core.managers import combat_orchestrator as co
+
+    play, calls, _, cast, _ = save_window
+    # A nonzero proposal cannot open the native phase. Allow a corrected cast.
+    premature = dict(cast, targets=[{"combatantId": "b", "hpDelta": -8}])
+    corrected = dict(cast, targets=[{"combatantId": "b", "hpDelta": 0}], rollLead="")
+    corrected.pop("requiresPlayerInput")
+    with pytest.raises(co.CombatTurnPaused) as pause:
+        play("Sacred Flame", premature, corrected, face=4)
+    assert len(calls) == 2 and calls[1]["details"]["requestOwnership"] == "non_player_save"
+    assert "1d8" in pause.value.card
+    result = play("3")
+    assert result["events"][0]["outcome"]["targets"][0]["hpAfter"] == 37
+
+
+@pytest.mark.parametrize("face", [18, 3])
+@pytest.mark.parametrize("ask", [None, "damage", "save"])
+def test_spell_save_owner_correction_cannot_switch_target(save_window, face, ask):
+    import json
+    from core.managers import combat_orchestrator as co
+
+    play, calls, path, cast, _ = save_window
+    premature = dict(cast, targets=[{"combatantId": "b", "hpDelta": -8}])
+    changed = dict(cast, targetId="c", targets=[{"combatantId": "c", "hpDelta": 0}])
+    if ask is None:
+        changed.pop("requiresPlayerInput")
+    elif ask == "damage":
+        changed["requiresPlayerInput"] = dict(kind="roll", phase="damage", die="1d8", spellName="Sacred Flame")
+    with pytest.raises(co.CombatTurnPaused) as pause:
+        play("Sacred Flame", premature, changed, face=face, second=True)
+    assert len(calls) == 2 and calls[1]["details"]["nonPlayerCombatantId"] == "b"
+    assert pause.value.player_message == "I need one more detail before resolving that action. What do you do?"
+    saved = json.loads(path.read_text())
+    assert co.open_roll_request(saved["combatState"]["pendingTurn"]) is None
+    assert not saved["preroll_cache"].get("consumed", {}).get("saves")
+    assert [c["currentHitPoints"] for c in saved["creatures"][1:]] == [40, 40]
+
+
+def test_spell_save_owner_fireball_can_include_caster(save_window):
+    import json
+    from core.managers import combat_orchestrator as co
+
+    play, calls, path, cast, sheet = save_window
+    sheet["level"] = 5
+    sheet["spellcasting"]["spells"]["level3"] = ["Fireball"]
+    sheet["spellcasting"]["spellSlots"] = {"level3": {"current": 1, "max": 1}}
+    cast.update(ability="Fireball", slotLevel=3)
+    cast["requiresPlayerInput"].update(dc=13, prompt="Your save")
+    with pytest.raises(co.CombatTurnPaused) as pause:
+        play("Fireball", cast)
+    assert calls == [None] and pause.value.player_message == "Your save"
+    saved = json.loads(path.read_text())
+    assert co.open_roll_request(saved["combatState"]["pendingTurn"])["phase"] == "save"
+    assert not saved["preroll_cache"].get("consumed", {}).get("saves")
+
+
+def test_spell_save_owner_target_bound_before_other_actor_correction(save_window):
+    from core.managers import combat_orchestrator as co
+
+    play, calls, _, cast, _ = save_window
+    incomplete = [cast, dict(actorId="b", mode="known", action="defend")]
+    with pytest.raises(co.CombatTurnPaused) as pause:
+        play("Sacred Flame", incomplete, dict(cast, targetId="c"), second=True)
+    assert len(calls) == 2 and calls[1]["actorId"] == "c"
+    assert pause.value.player_message == "I need one more detail before resolving that action. What do you do?"
