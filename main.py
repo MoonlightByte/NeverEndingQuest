@@ -9431,7 +9431,7 @@ def process_ai_response(
                             return {"status": "review_exhausted", "player_message": repeated_line,
                                     "refusal_line": repeated_line, "refusal_stop": True}
                         return {"status": "review_exhausted", "player_message": _dm_fail_forward_line(),
-                                "refusal_stop": True}
+                                "generic_rejection": True, "refusal_stop": True}
 
                     # Now reload and get the new AI response
                     conversation_history = load_json_file("modules/conversation_history/conversation_history.json") or []
@@ -9795,7 +9795,8 @@ def resolve_retryable_ai_result(
                     category="ai_validation",
                 )
                 if final_result.get("error") in _event_xp_repair_reasons():
-                    final_result = {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}
+                    final_result = {"status": "review_exhausted", "generic_rejection": True,
+                                    "player_message": _dm_fail_forward_line()}
                 else:
                     final_result = {
                         "status": "error", "error": final_result.get("error"), "retryable": False,
@@ -12135,7 +12136,7 @@ def _resume_active_combat(
         if isinstance(post_combat_result, dict) and post_combat_result.get("status") in {
             "provider_error", "travel_content_unavailable", "review_exhausted",
         }:
-            _show_followup_failure(_followup_failure_message(post_combat_result), post_combat_result)
+            _show_committed_followup_failure(post_combat_result)
         if isinstance(post_combat_result, dict) and post_combat_result.get("status") == "error":
             # #442: the same line the turn loop prints for a failed action.
             _show_action_failure(post_combat_result)
@@ -13871,7 +13872,7 @@ def _main_game_loop(startup_authority, turn_authority):
             }:
                 # Only the new followup was refused. Its accepted parent beat
                 # remains committed; ordinary end-of-turn cleanup still runs.
-                _show_followup_failure(_followup_failure_message(final_result), final_result)
+                _show_committed_followup_failure(final_result)
 
             # After processing, we only need to check for control flow signals.
             # Everything else (including history updates) has been handled by process_ai_response.
@@ -14002,6 +14003,8 @@ def _main_game_loop(startup_authority, turn_authority):
                 _show_turn_review_failure(
                     review_failure_status, review_failure_line,
                     no_verdict=no_verdict, replayable=replayable,
+                    generic_rejection=(review_failure_status == "review_exhausted"
+                                       and review_result.get("generic_rejection", False)),
                 )
                 # #1960 (OWNER D-1960-1): nothing changed, so the player's own
                 # words come back exactly as typed. Not for a check continuation
@@ -14323,8 +14326,7 @@ _DM_REVIEW_LOCAL_FAULT_MESSAGE = (
 _KEEP_PLAYING = "What already happened in your game is kept. Just continue when you're ready."
 _NOT_APPLIED = "That last response could not be completed, so it was not applied. "
 _FOLLOWUP_NOT_APPLIED_MESSAGE = _NOT_APPLIED + "You can try that action again."
-# D-COST-4: only a missing T065 verdict changes speaker. Internal reviews
-# have no replayable player input and may follow a committed combat turn.
+# Internal reviews have no replayable input and may follow a committed combat turn.
 _NO_VERDICT = "no_usable_verdict"
 _NO_VERDICT_KEPT = _NOT_APPLIED + _KEEP_PLAYING
 
@@ -14429,14 +14431,23 @@ def _provider_refusal_followup(exc):
     }
 
 
-def _show_turn_review_failure(status, line, *, no_verdict, replayable):
+def _show_turn_review_failure(status, line, *, no_verdict, replayable, generic_rejection=False):
     """Only the turn owner knows whether the input can still be played."""
     if no_verdict:
         show_player_notice(_FOLLOWUP_NOT_APPLIED_MESSAGE if replayable else _NO_VERDICT_KEPT)
+    elif status == "review_exhausted" and not replayable and generic_rejection:
+        show_player_notice(_KEEP_PLAYING)
     elif status in ("provider_error", "fence_busy"):
         show_player_notice(line)
     else:
         display_dm_narration(line)
+
+
+def _show_committed_followup_failure(result):
+    if result.get("status") == "review_exhausted" and result.get("generic_rejection"):
+        show_player_notice(_KEEP_PLAYING)
+    else:
+        _show_followup_failure(_followup_failure_message(result), result)
 
 
 def _show_followup_failure(line, result):
@@ -15013,6 +15024,8 @@ def _review_dm_candidate_body(
         if initial_candidate is None or correction_reason else None
     )
     origin_without_reward_note = event_origin
+    eligibility_repair = False
+    eligibility_sent = False
     reward_note_keys = []
     if event_origin is not None and event_origin.puzzles:
         try:
@@ -15126,7 +15139,7 @@ def _review_dm_candidate_body(
                         "refusal_line": refusal_line}
             return {
                 "status": "review_exhausted",
-                # D-COST-4: valid rejections keep the in-character line.
+                "generic_rejection": True,
                 "player_message": _dm_fail_forward_line(last_category),
             }
         approved_transition_plan = None
@@ -15179,12 +15192,19 @@ def _review_dm_candidate_body(
                     atlas_stamps=atlas_stamps, check_receipt=check_receipt,
                     origin=(party.get("worldConditions") or {}).get("currentLocationId"),
                 )
+                request_origin = event_origin
+                if eligibility_repair:
+                    request_origin = replace(event_origin, show_empty_eligibility=True)
+                    eligibility_repair = False
+                    eligibility_sent = True
                 ai_response_content = _get_live_ai_response(
                     request_history, validation_retry_count=retry_count,
                     npc_voice_batch=npc_voice_batch,
                     detached_context=detached_context,
                     resume_request=resume_request,
-                    **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
+                    **({"event_origin": request_origin} if request_origin and (
+                        request_origin.eligible or request_origin.puzzles or request_origin.show_empty_eligibility
+                    ) else {}),
                 )
                 first_semantic_repair = (
                     rejected_drafts == 1 and retry_stage == "validator"
@@ -15270,6 +15290,8 @@ def _review_dm_candidate_body(
                         event_origin = event_xp.freeze(party)
                     rejected_candidate = ai_response_content
                     retry_correction = event_refusal
+                    if not eligibility_sent and event_xp.targets_history(actions, event_origin):
+                        eligibility_repair = True
                     retry_count += 1
                     review_retry_status(retry_count)
                     continue
@@ -16097,7 +16119,8 @@ def _review_dm_candidate_body(
             if any(event_xp.is_settlement(action, event_origin) for action in validated_actions):
                 if not (isinstance(validation_result, tuple)
                         and validation_result[:2] == (True, ai_response_content)):
-                    return {"status": "review_exhausted", "player_message": _dm_fail_forward_line()}
+                    return {"status": "review_exhausted", "generic_rejection": True,
+                            "player_message": _dm_fail_forward_line()}
                 result["event_xp_approval"] = event_xp.Approval(ai_response_content, event_origin)
             return result
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop, TransitionFenceBusy):

@@ -141,9 +141,13 @@ class Origin:
     puzzle_members: tuple = ()
     reward_note: str = field(default="", compare=False)
 
+    # Evidence for one correction only. Neither field grants settlement authority.
+    historical_ids: tuple = field(default=(), compare=False, repr=False)
+    show_empty_eligibility: bool = field(default=False, compare=False, repr=False)
+
     def context(self):
         context = {}
-        if self.eligible:
+        if self.eligible or (self.show_empty_eligibility and self.historical_ids):
             context["eligibleOccupantIds"] = [oid for oid, _ in self.eligible]
         if self.puzzles:
             context["puzzles"] = [puzzle.context() for puzzle in self.puzzles]
@@ -534,6 +538,36 @@ def _puzzles(root, module, place, rows, paid, local_types):
     return tuple(puzzles)
 
 
+def _historical_ids(live, rows, place):
+    """Only prove an empty roster from complete, unambiguous local records."""
+    raw = live.get("occupants")
+    if not isinstance(raw, list) or len(rows) != len(raw) or not place.split("/")[-1]:
+        return ()
+    ids = []
+    for oid, row in rows.items():
+        if not isinstance(row.get("location"), str) or not row["location"]:
+            return ()
+        if row["location"] != place:
+            continue
+        tally = row.get("tally")
+        if (not isinstance(oid, str) or not oid or row.get("kind") not in ("person", "creatures")
+                or type(row.get("count")) is not int or row["count"] != 0
+                or not isinstance(tally, list) or not tally
+                or not all(isinstance(item, dict) and item.get("outcome") in occupants.OUTCOMES
+                           and type(item.get("count")) is int and item["count"] > 0 for item in tally)):
+            return ()
+        ids.append(oid)
+    return tuple(ids)
+
+
+def targets_history(actions, origin):
+    if not origin or not origin.historical_ids or origin.eligible:
+        return False
+    return any(is_settlement(action, origin) and action.get("action") == "resolveOccupant"
+               and _resolution(action["parameters"])[0] in origin.historical_ids
+               for action in actions)
+
+
 def _origin(root, tracker, live, paid):
     module, place = _module_and_place(tracker)
     if (not module or not live or live.get("format") != "nql-live-state"
@@ -550,7 +584,8 @@ def _origin(root, tracker, live, paid):
     puzzles = _puzzles(root, module, place, rows, paid, local_types)
     if not locals_:
         members = _members(tracker, live, place, root) if puzzles else ()
-        return Origin(module, place, (), (), puzzles, _puzzle_members(tracker, members) if puzzles else ())
+        return Origin(module, place, (), (), puzzles, _puzzle_members(tracker, members) if puzzles else (),
+                      historical_ids=_historical_ids(live, rows, place))
     subjects = _subjects(root, module)
     eligible = {}
     for oid in locals_.keys() & subjects.keys():
