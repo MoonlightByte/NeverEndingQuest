@@ -14474,6 +14474,13 @@ def _welcome_followup_refusal_line(result):
     return account_refusal_message(result.get("category"), result.get("provider"), "followup")
 
 
+def _add_review_correction(feedback, stage, reason):
+    # A recurring pickup mistake needs one reminder, not copies on every repair.
+    if stage == "pickup_first" and any(row.get("stage") == stage for row in feedback):
+        return
+    feedback.append({"stage": stage, "reason": reason})
+
+
 # #488: the fact a misordered travel draft lacks. Code checks only the order.
 _TRAVEL_ORDER_FACT = (
     "Only the travel's own bookkeeping (such as updateTime) may follow it; "
@@ -15146,7 +15153,7 @@ def _review_dm_candidate_body(
         if retry_correction:
             if retry_stage == "validator" and roster_proposal is not None:
                 roster_feedback_indexes.add(len(review_feedback))
-            review_feedback.append({"stage": retry_stage, "reason": retry_correction})
+            _add_review_correction(review_feedback, retry_stage, retry_correction)
             retry_correction = None
             needs_generation = True
         try:
@@ -15286,6 +15293,22 @@ def _review_dm_candidate_body(
                         "appear only once. " + _TRAVEL_ORDER_FACT
                         + " Return the complete corrected JSON."
                     )
+                    if (len(transition_indexes) == 1
+                            and any(isinstance(row, dict) and row.get("action") == "acquireItem"
+                                    for row in actions[:transition_indexes[0]])
+                            and not any(isinstance(row, dict) and row.get("action") == "updatePartyTracker"
+                                        and (row.get("parameters") or {}).get("module")
+                                        not in (None, "", party_tracker_data.get("module"))
+                                        for row in actions)):
+                        retry_stage = "pickup_first"
+                        retry_correction = (
+                            "One step per turn, in the player's order. If the player's line starts "
+                            "with a step before leaving (draw, equip, drink, pay, pack), resolve "
+                            "that step with its action, do not move, and end by asking if they "
+                            "are ready to go. If it starts with the move, resolve only the movement "
+                            "and its travel bookkeeping and keep the rest as the player's intent "
+                            "for next turn. Return the complete corrected JSON."
+                        )
                     info(
                         "VALIDATION: Rejected unsafe transition action order; "
                         f"retry {retry_count}",

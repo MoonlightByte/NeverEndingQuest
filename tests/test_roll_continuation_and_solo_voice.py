@@ -292,7 +292,7 @@ def _review_body_nodes(*names):
     return tree, body
 
 
-def _order_check(actions, module="A"):
+def _order_check(actions, module="A", feedback=None):
     """main.py's own order checks, run on one draft: the correction or None."""
     tree, body = _review_body_nodes()
     nodes = []
@@ -311,7 +311,41 @@ def _order_check(actions, module="A"):
            "transition_check_passed": True, "retry_correction": None, "ai_response_content": "draft",
            "info": lambda *a, **k: None}
     exec(compile(ast.Module([fact, loop], []), "order-check", "exec"), env)
+    if feedback is not None and env["retry_correction"]:
+        add = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                   and n.name == "_add_review_correction")
+        exec(compile(ast.Module([add], []), "feedback", "exec"), env)
+        env[add.name](feedback, env.get("retry_stage", "structure"), env["retry_correction"])
     return env["retry_correction"]
+
+
+def test_pickup_repair_once_and_never_auto_applied(project_move):
+    import copy
+    badge = _row("acquireItem", catalogId="itemdef:module/thornwood_watch/patrol_badge")
+    slate = _row("acquireItem", itemName="Slate")
+    sheet = _row("updateCharacterInfo", characterName="Mira", changes="Add one slate")
+    move = _row("transitionLocation", newLocation="NC01")
+    clock = _row("updateTime", timeEstimate=15)
+    plot = _row("updatePlot")
+    feedback = [{"stage": "validator", "reason": "prior"}]
+    for prefix in ([badge], [badge, slate], [badge, slate]):
+        draft = prefix + [move, clock, plot]
+        original = copy.deepcopy(draft)
+        assert project_move(draft, []) is None
+        assert "or return the travel alone" not in _order_check(draft, feedback=feedback)
+        assert draft == original
+    assert [e["stage"] for e in feedback] == ["validator", "pickup_first"]
+    assert "do not move" in feedback[-1]["reason"]
+    assert "or return the travel alone" in _order_check([_row("updatePartyTracker", module="B"), badge, move])
+    assert "or return the travel alone" in _order_check([badge, move, move])
+    assert "or return the travel alone" in _order_check([clock, move, badge])
+    for draft in ([badge, sheet], [badge], []):
+        assert project_move(draft, []) is None
+        assert _order_check(draft) is None
+    travel = [move, clock, badge, sheet]
+    assert project_move(travel, [])["droppedActionTypes"] == ["acquireItem", "updateCharacterInfo"]
+    assert travel == [move, clock]
+    assert _order_check([_row("transitionLocation", newLocation="TW02", toward="NC01"), clock]) is None
 
 
 # Review of move-only14 (2026-12-18): first drafts replayed offline. On main
