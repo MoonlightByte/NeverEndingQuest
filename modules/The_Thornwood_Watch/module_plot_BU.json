@@ -22,6 +22,24 @@
       "sideQuests": [
         {
           "id": "SQ001",
+          "completedScenes": [
+            {
+              "locationId": "RO01",
+              "description": "A battered oak table holds blood-stained maps. The silver bells above it can relay the three towers’ warnings again."
+            },
+            {
+              "locationId": "RO04",
+              "description": "The East Tower bell hangs free of the vines."
+            },
+            {
+              "locationId": "RO05",
+              "description": "The West Tower bell has its harmonic crystal in place."
+            },
+            {
+              "locationId": "RO06",
+              "description": "The North Tower bell has its clapper back."
+            }
+          ],
           "title": "Restore the Silver Bell Network",
           "description": "The outpost's three silver bell towers, a magical long-range communication system, have been sabotaged by Malarok's agents. The North Tower's bell clapper was stolen. The East Tower is overgrown with magically enhanced, thorny vines. The West Tower's harmonic crystal has been shattered.",
           "involvedLocations": [

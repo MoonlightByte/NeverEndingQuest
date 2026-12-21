@@ -46,25 +46,25 @@
             },
             "description": "Plot point IDs that must be closed before this one can be (read by quest_record.declare)."
           },
+          "completedScenes": {
+            "description": "Optional public replacement descriptions after completion, one per room across the plot.",
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["locationId", "description"],
+              "properties": {
+                "locationId": {"type": "string", "minLength": 1},
+                "description": {"type": "string", "minLength": 1}
+              }
+            }
+          },
           "completion": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "version",
-              "impact"
-            ],
-            "anyOf": [
-              {
-                "required": [
-                  "visited"
-                ]
-              },
-              {
-                "required": [
-                  "resolved"
-                ]
-              }
-            ],
+            "required": ["version", "impact"],
+            "anyOf": [{"required": ["visited"]}, {"required": ["resolved"]}],
             "description": "Optional typed condition (#1122): the rules engine closes this entry when it is met.",
             "properties": {
               "version": {
@@ -142,25 +142,25 @@
                   },
                   "description": "Array of locationIds involved in the side quest"
                 },
+                "completedScenes": {
+                  "description": "Optional public replacement descriptions after completion, one per room across the plot.",
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["locationId", "description"],
+                    "properties": {
+                      "locationId": {"type": "string", "minLength": 1},
+                      "description": {"type": "string", "minLength": 1}
+                    }
+                  }
+                },
                 "completion": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": [
-                    "version",
-                    "impact"
-                  ],
-                  "anyOf": [
-                    {
-                      "required": [
-                        "visited"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "resolved"
-                      ]
-                    }
-                  ],
+                  "required": ["version", "impact"],
+                  "anyOf": [{"required": ["visited"]}, {"required": ["resolved"]}],
                   "description": "Optional typed condition (#1122): the rules engine closes this entry when it is met.",
                   "properties": {
                     "version": {
