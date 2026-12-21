@@ -8,9 +8,9 @@ request (core/nql/resources.rest): a long rest restores hit points, spell slots
 and every feature use pool; a short rest restores the pools tagged shortRest
 and, for a pact caster, spell slots. Hit dice are an engine pool per character
 (``hitdice:d<N>``, maximum = level, the sheet's ``hitDice``; a long rest restores
-all of them). A short rest may spend them: the rest action's ``hitDice`` names how
-many each character spends and the engine rolls them (7b-host): a hit-die Ability
-spends one die from the pool and heals the class die plus the Constitution
+all of them). On a short rest an eligible hurt companion spends one by
+default. Explicit ``hitDice`` counts take priority. The engine rolls them
+(7b-host): a hit-die Ability spends one die from the pool and heals the class die plus the Constitution
 modifier, at least 1, refusing a spend the pool cannot pay (#840, D-KWA-7). A die
 certain to heal nothing is never rolled: each die heals at least 1, so a
 character spends at most the hit points they are missing in dice, and the dice
@@ -237,6 +237,54 @@ def _offer_after_rest(party: Dict[str, Any], hit_dice: Any, grace_seconds: int,
         "operation": operation or None, "tick": None})
 
 
+def _can_spend_companion_die(sheet):
+    from core.combat import sleeper
+    from core.managers.combat_state import sheet_is_down
+    from core.nql import genesis
+
+    if not dice_that_can_heal(sheet) or sheet_is_down(sheet):
+        return False
+    if sheet.get("temporaryEffects") and not isinstance(sheet["temporaryEffects"], list):
+        return False
+    if sleeper.states_unconscious(sheet) or sleeper.effect_states_unconscious(sheet):
+        return False
+    abilities = sheet.get("abilities")
+    if not isinstance(abilities, dict) or type(abilities.get("constitution")) is not int:
+        return False
+    die = genesis.hit_die(sheet)
+    if not die:
+        return False
+    # A legacy sheet without the field starts full. Do not auto-spend
+    # a guessed or clamped value from a damaged stored pool.
+    key = f"d{die}"
+    stored = sheet.get(genesis.HIT_DICE_FIELD, {key: sheet.get("level")})
+    if not isinstance(stored, dict) or type(stored.get(key)) is not int:
+        return False
+    pool = genesis.hit_dice_resource_id(die)
+    return any(rid == pool and left == stored[key] and left > 0
+               for rid, left, _ in genesis.pool_resources(sheet, []))
+
+
+def _with_companion_dice(sheets, party, hit_dice):
+    """Decide once from the locked resting sheets. Never amend a held player request."""
+    from collections import Counter
+    from core.nql import genesis
+
+    if hit_dice is not None and not isinstance(hit_dice, dict):
+        return hit_dice
+    spends = dict(hit_dice or {})
+    players = {genesis.character_id({"name": name}) for name in party["partyMembers"]}
+    companions = Counter(genesis.character_id(row) for row in party.get("partyNPCs") or []
+                          if isinstance(row, dict) and row.get("name"))
+    for cid, count in companions.items():
+        if count != 1 or cid in players or cid in spends:
+            continue
+        matches = _sheets_with_id(sheets, cid)
+        if len(matches) == 1 and _can_spend_companion_die(matches[0]):
+            spends[cid] = 1
+    return spends
+
+
 def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
                  conversation_history: Optional[list] = None, hit_dice: Any = None,
                  faces: Optional[Dict[str, List[Any]]] = None, after_rest: Any = None,
@@ -273,7 +321,16 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
     spent: Dict[str, Any] = {}
 
     def build(sheets, location):
-        spends, refused, why = hit_dice_spends(sheets, hit_dice)
+        root = _party_root(sheets, party)
+        requested = hit_dice
+        automatic_ids = ()
+        if kind == "short" and offer is None and root is not None:
+            requested = _with_companion_dice(sheets, party, hit_dice)
+            # An explicit entry owns that member's spend even if refused.
+            # Never silently substitute a smaller roll for a refused request.
+            if isinstance(requested, dict):
+                automatic_ids = tuple(cid for cid in requested if cid not in (hit_dice or {}))
+        spends, refused, why = hit_dice_spends(sheets, requested)
         if spends is None:
             return nql_resources.RestOutcome(False, reason=why)
         if offer is not None and not spends:
@@ -282,10 +339,10 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
             for sheet in sheets:
                 repair_missing_second_wind_pool(sheet)
         spent["refused"] = refused
-        root = _party_root(sheets, party)
         root_name = str(root.get("name")) if root else None
         spent["before"] = {str(s.get("name")): s.get("hitPoints") for s in sheets}
         return nql_resources.rest(sheets, kind, location=location, hit_dice=spends, root=root_name,
+                                  automatic_ids=automatic_ids,
                                   faces=(faces or {}).get(root_name) if root_name in spends else None,
                                   clock_tick=game_clock.declared_tick(party), refill=offer is None)
 

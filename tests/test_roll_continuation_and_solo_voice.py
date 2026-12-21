@@ -1156,6 +1156,8 @@ def resting_party(check_world, tmp_path, monkeypatch):
 
     def resolve(name):
         path = tmp_path / (name + ".json")
+        if not path.exists():
+            raise effects_runtime.EffectsRuntimeError("Missing fixture sheet")
         return name, "player" if name == "Mira" else "npc", str(path), json.loads(path.read_text())
 
     monkeypatch.setattr(effects_runtime, "_resolve_character", resolve)
@@ -1165,10 +1167,16 @@ def resting_party(check_world, tmp_path, monkeypatch):
     return party, lambda name: resolve(name)[3]
 
 
+def _change_rest_sheet(read, name="Gareth", **changes):
+    import json
+    Path(name + ".json").write_text(json.dumps(dict(read(name), **changes)))
+
+
 def test_rest_receipt_includes_wounded_companion_after_reload(resting_party, monkeypatch):
     from core.managers import rest_manager as rest
 
     party, read = resting_party
+    _change_rest_sheet(read, hitDice={"d10": 0})
     first = rest.execute_rest("short", party)
     assert first["success"], first
     lines = rest.rest_outcome_lines(first)
@@ -1182,7 +1190,7 @@ def test_rest_receipt_includes_wounded_companion_after_reload(resting_party, mon
     checks_runtime._show_check_receipt(lines["summary"])
     assert [(e["type"], e["content"]) for e in sent] == [("system", lines["summary"])]
     assert roll_prompt.current() is None
-    assert "hitDice" not in read("Gareth")
+    assert read("Gareth")["hitDice"]["d10"] == 0
     offer, = checks_state.settle_rest_offers(100)
     assert offer["characterId"] == "char:mira"
     delayed = rest.execute_rest("short", party, hit_dice={"char:mira": 1},
@@ -1222,3 +1230,186 @@ def test_rest_companion_spend_and_long_refill(resting_party, combined):
         assert sheet["hitPoints"] == sheet["maxHitPoints"]
         assert sheet["spellcasting"]["spellSlots"]["level1"]["current"] == 2
         assert sheet["hitDice"][die] == 1
+
+
+def test_automatic_companion_die_once_from_legacy_sheet(resting_party, monkeypatch):
+    from core.managers import rest_manager as rest
+    from core.nql import checks
+
+    party, read = resting_party
+    seed = Mock(return_value=(1, 2))
+    monkeypatch.setattr(checks, "fresh_seed", seed)
+    assert "hitDice" not in read("Gareth")
+    assert rest.player_hit_dice(party, {}) is None
+    result = rest.execute_rest("short", party)
+    assert result["success"], result
+    receipt = rest.rest_outcome_lines(result)
+    assert "Gareth: hit points (hit dice)" in receipt["summary"]
+    assert receipt["receipt"] == (
+        "Gareth spends 1 hit die (d10 +2 Constitution each, at least 1): rolled 8 (the game rolled), "
+        "regains 6 hit points (12/12); d10 hit dice left: 0.")
+    assert receipt["line"].count(receipt["receipt"]) == 1
+    assert read("Gareth")["hitPoints"] == 12 and read("Gareth")["hitDice"] == {"d10": 0}
+    assert read("Mira")["hitPoints"] == 7 and "hitDice" not in read("Mira")
+    assert read("Kael")["hitPoints"] == 9 and "hitDice" not in read("Kael")
+    assert roll_prompt.current() is None
+    _change_rest_sheet(read, hitPoints=6)
+    again = rest.execute_rest("short", party)
+    assert again["success"] and not again["hit_dice_receipts"]
+    seed.assert_called_once()
+    long = rest.execute_rest("long", party)
+    assert long["success"] and not long["hit_dice_receipts"]
+    assert read("Gareth")["hitPoints"] == 12 and read("Gareth")["hitDice"]["d10"] == 1
+
+
+@pytest.mark.parametrize("changes", [
+    {"hitPoints": 12}, {"hitPoints": 0}, {"status": "dead"}, {"status": "unconscious"},
+    {"condition": "unconscious"}, {"condition_affected": ["Unconscious"]},
+    {"temporaryEffects": [{"conditions": ["unconscious"]}]}, {"class": None},
+    {"class": "Commoner"}, {"level": 0}, {"abilities": {}}, {"hitDice": {"d10": 0}},
+    {"hitDice": {"d10": 2}}, {"hitDice": {"d10": True}}, {"hitDice": {"d8": 1}},
+    {"hitDice": None},
+])
+def test_companion_auto_spend_requires_verified_pool_and_conscious_wound(resting_party, changes):
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    _change_rest_sheet(read, **changes)
+    before = read("Gareth")
+    result = rest.execute_rest("short", party)
+    assert result["success"], result
+    assert not result["hit_dice_receipts"] and read("Gareth") == before
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate", "player", "absent_root", "bystander"])
+def test_companion_auto_spend_requires_party_identity(resting_party, case):
+    from core.managers import effects_runtime, rest_manager as rest
+
+    party, read = resting_party
+    if case == "missing":
+        party["partyNPCs"] = [{"name": "Missing"}, {"name": "Kael"}]
+        with pytest.raises(effects_runtime.EffectsRuntimeError):
+            read("Missing")
+    elif case == "duplicate":
+        party["partyNPCs"].append({"name": "Gareth"})
+    elif case == "player":
+        party["partyMembers"].append("Gareth")
+        party["partyNPCs"].append({"name": "Mira"})
+    elif case == "absent_root":
+        party["partyMembers"] = []
+    else:
+        party["partyNPCs"] = [{"name": "Kael"}]
+    result = rest.execute_rest("short", party)
+    assert result["success"] and not result["hit_dice_receipts"]
+    assert read("Mira")["hitPoints"] == 7 and read("Gareth")["hitPoints"] == 6
+
+
+@pytest.mark.parametrize("explicit, left", [(None, 2), (1, 2), (2, 1)])
+def test_two_companions_and_explicit_override(resting_party, explicit, left):
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    _change_rest_sheet(read, level=3, maxHitPoints=28, hitDice={"d10": 3})
+    _change_rest_sheet(read, "Kael", hitPoints=8)
+    request = {} if explicit is None else {"char:gareth": explicit}
+    result = rest.execute_rest("short", party, hit_dice=request)
+    assert result["success"], result
+    assert read("Gareth")["hitDice"]["d10"] == left
+    assert read("Kael")["hitPoints"] == 9 and read("Kael")["hitDice"]["d8"] == 0
+    assert len(result["hit_dice_receipts"]) == 2
+    assert request == ({} if explicit is None else {"char:gareth": explicit})
+    offer, = checks_state.settle_rest_offers(100)
+    delayed = rest.execute_rest("short", party, hit_dice={"char:mira": 1},
+                                faces={"Mira": [7]}, after_rest=offer["restId"])
+    assert delayed["success"] and len(delayed["hit_dice_receipts"]) == 1
+    assert read("Gareth")["hitDice"]["d10"] == left
+
+
+def test_held_player_roll_delays_both_spends(resting_party, monkeypatch):
+    import json
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    Path("party_tracker.json").write_text(json.dumps(party))
+    request = {"char:mira": 1}
+    assert rest.player_hit_dice(party, request) == ("Mira", 10, 1)
+    checks_state.hold_rest({"characterName": "Mira", "die": 10, "count": 1,
+                            "restType": "short", "hitDice": request})
+    shown = []
+    monkeypatch.setattr(checks_runtime, "_show_check_receipt", shown.append)
+    assert read("Gareth")["hitPoints"] == 6
+    assert checks_runtime.settle_pending_rest("7", [])["settled"]
+    assert not checks_runtime.settle_pending_rest("7", [])["pending"]
+    assert read("Mira")["hitPoints"] == 12 and read("Gareth")["hitPoints"] >= 9
+    assert read("Mira")["hitDice"] == read("Gareth")["hitDice"] == {"d10": 0}
+    assert len(shown) == 2 and shown[1].count("spends 1 hit die") == 2
+    assert not checks_state.rest_offers()
+
+
+def test_automatic_spend_rolled_back_with_party_write(resting_party, monkeypatch):
+    from core.managers import currency_transfer, rest_manager as rest
+
+    party, read = resting_party
+    before = {name: read(name) for name in ("Gareth", "Mira", "Kael")}
+    write = currency_transfer.safe_write_json
+
+    def fail_last(path, data):
+        return False if Path(path).stem == "Mira" else write(path, data)
+
+    monkeypatch.setattr(currency_transfer, "safe_write_json", fail_last)
+    result = rest.execute_rest("short", party)
+    assert not result["success"] and not checks_state.rest_offers()
+    assert {name: read(name) for name in before} == before
+
+
+def test_refused_explicit_companion_spend_has_no_automatic_retry(resting_party):
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    result = rest.execute_rest("short", party, hit_dice={"char:gareth": 2})
+    assert result["success"] and "Gareth" in result["hit_dice_refused"]
+    assert not result["hit_dice_receipts"] and read("Gareth")["hitPoints"] == 6
+    assert rest.execute_rest("short", party)["hit_dice_receipts"]
+
+
+@pytest.mark.parametrize("left, requested", [(0, 1), (1, 2)])
+def test_explicit_companion_refusal_does_not_block_automatic_die(resting_party, left, requested):
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    _change_rest_sheet(read, hitDice={"d10": left})
+    _change_rest_sheet(read, "Kael", hitPoints=8, level=2, hitDice={"d8": 2})
+    result = rest.execute_rest("short", party, hit_dice={"char:gareth": requested})
+    assert result["success"], result
+    assert read("Kael")["hitPoints"] == 9 and read("Kael")["hitDice"] == {"d8": 1}
+    assert set(result["hit_dice_refused"]) == {"Gareth"}
+    assert f"cannot spend {requested}" in result["hit_dice_refused"]["Gareth"]
+    assert read("Gareth")["hitPoints"] == 6 and read("Gareth")["hitDice"] == {"d10": left}
+    assert read("Mira")["hitPoints"] == 7 and "hitDice" not in read("Mira")
+    assert len(result["hit_dice_receipts"]) == 1
+    assert rest.rest_outcome_lines(result)["line"].count("Kael spends 1 hit die") == 1
+    assert "Kael's hit dice were not spent" not in result["message"]
+
+
+@pytest.mark.parametrize("bad_first", [False, True])
+def test_overdraw_spares_player_explicit_and_automatic_spends(resting_party, bad_first):
+    import json
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    _change_rest_sheet(read, "Kael", hitPoints=8, level=2, hitDice={"d8": 2})
+    party["partyNPCs"].append({"name": "Scout"})
+    scout = dict(read("Gareth"), name="Scout", level=3, hitDice={"d10": 3}, maxHitPoints=30)
+    Path("Scout.json").write_text(json.dumps(scout))
+    request = {"char:gareth": 2, "char:scout": 2, "char:mira": 1}
+    if not bad_first:
+        request = dict(reversed(list(request.items())))
+    result = rest.execute_rest("short", party, hit_dice=request, faces={"Mira": [7]})
+    assert result["success"] and set(result["hit_dice_refused"]) == {"Gareth"}
+    assert read("Mira")["hitPoints"] == 12 and read("Mira")["hitDice"] == {"d10": 0}
+    assert read("Gareth")["hitPoints"] == 6 and "hitDice" not in read("Gareth")
+    assert read("Scout")["hitDice"] == {"d10": 1}
+    assert read("Kael")["hitPoints"] == 9 and read("Kael")["hitDice"] == {"d8": 1}
+    assert len(result["hit_dice_receipts"]) == 3
+    assert result["message"].count("Scout spends 2 hit dice") == 1
+    assert not checks_state.rest_offers()
