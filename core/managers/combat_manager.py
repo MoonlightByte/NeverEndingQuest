@@ -2505,26 +2505,88 @@ def _xp_message_saved(conversation_history, base_text):
     return False
 
 
-def combat_record_end_state(encounter_id):
-    """#1946: combat_end_state for the record of a closed fight (the
-    encounter file and the sheets), or None when the encounter is unreadable
-    or holds no entry."""
+_RETREAT_TOGETHER = (
+    "After this retreat the downed companions remain with the party, unconscious until actual recovery. "
+    "Do not describe them as left behind, captured or needing retrieval."
+)
+
+
+def _retreat_together(encounter, sheets):
+    """Only an actual flight with a still-down, still-rostered companion."""
+    from core.managers.combat_state import has_left_fight, party_withdrawn
+
+    if (combat_provenance(encounter) != "typed" or not sheets
+            or (encounter.get("combatState") or {}).get("pipelineMode") != "agentic"):
+        return False
+    rows = encounter.get("creatures") or []
+    if not all(isinstance(c, dict) and isinstance(c.get("combatantId"), str) for c in rows):
+        return False
+    if not party_withdrawn(encounter):
+        return False
+    members = initiative_eligible_ids(encounter)
+    fighters = [c for c in rows if c["combatantId"] in members
+                and c.get("faction") == "party"
+                and _stored_participation(encounter, c["combatantId"]) == "active"]
+    if not any(has_left_fight(c) and c.get("resolution") == "fled"
+               and type(c.get("currentHitPoints")) is int and c["currentHitPoints"] > 0
+               for c in fighters):
+        return False
+    companions = _party_companions() or []
+    for row in fighters:
+        name = row.get("name")
+        if (row.get("type") != "npc" or not isinstance(name, str) or not name or row.get("resolution")
+                or type(row.get("currentHitPoints")) is not int
+                or row.get("status") != "unconscious" or row.get("currentHitPoints") != 0):
+            continue
+        sheet = sheets.get(name)
+        if (isinstance(sheet, dict) and sheet.get("name") == name and sheet.get("status") == "unconscious"
+                and type(sheet.get("hitPoints")) is int and sheet["hitPoints"] == 0
+                and sum(_is_companion(row, [npc]) for npc in companions) == 1):
+            return True
+    return False
+
+
+def _combat_record_facts(encounter_id):
+    """Read the end state and retreat from the same closed encounter and sheets."""
     if not encounter_id:
-        return None
+        return None, False
     try:
         encounter = safe_json_load(
             os.path.join("modules", "encounters", "encounter_%s.json" % encounter_id)
         )
     except Exception:
-        return None
+        return None, False
     if not isinstance(encounter, dict):
-        return None
+        return None, False
     try:
         sheets = _end_state_sheets(encounter)
     except Exception as exc:
         debug("COMBAT_RECORD: end-state sheets unreadable (%s)" % exc, category="combat_events")
         sheets = {}
-    return combat_end_state(encounter, sheets) or None
+    end_state = combat_end_state(encounter, sheets) or None
+    try:
+        together = _retreat_together(encounter, sheets)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        # An incomplete older record must still deliver its original end state.
+        together = False
+    return end_state, together
+
+
+def combat_record_end_state(encounter_id):
+    return _combat_record_facts(encounter_id)[0]
+
+
+def closed_combat_marker(encounter_id, dialogue_summary):
+    """The same historical handoff for an ordinary or resumed close."""
+    end_state, together = _combat_record_facts(encounter_id)
+    marker = render_combat_record_marker(
+        "Combat Summary: " + dialogue_summary,
+        combat_record_exit_kind(encounter_id),
+        combat_record_xp_receipt(encounter_id),
+        combat_record_joined_against_party(encounter_id),
+        end_state,
+    )
+    return marker + "\n" + _RETREAT_TOGETHER if together else marker
 
 
 def render_combat_record_marker(summary_line, exit_kind=None, xp_receipt=None,
@@ -2603,6 +2665,7 @@ def summarize_dialogue(
     party_tracker_data,
     require_persistence=False,
     completion_record_id=None,
+    retreat_together=False,
 ):
     debug("AI_CALL: Activating the third model...", category="ai_operations")
     
@@ -2649,6 +2712,9 @@ def summarize_dialogue(
         {"role": "system", "content": "Your task is to create a vivid, colorful narrative summary of this combat encounter. Capture the dramatic highs and lows - critical hits, narrow misses, clever tactics, desperate moments, and heroic actions. Write an exciting story that captures the flow and feel of the battle. Include: the initial setup, key turning points, memorable moments, the final blow, total XP awarded, and what remains after combat (defeated foes, environmental changes). Write in past tense as a complete narrative summary, not a play-by-play. Make it engaging and memorable - this will be the permanent record of this battle. Do NOT use markdown formatting (no **, no headers, no bullet points) -- weave XP totals and aftermath into the flowing narrative prose. Use only standard ASCII characters -- no smart quotes, no Unicode, no non-English words."},
         {"role": "user", "content": clean_text}
     ]
+
+    if retreat_together:
+        dialogue_summary_prompt[0]["content"] += " " + _RETREAT_TOGETHER
 
     try:
         # Generate dialogue summary -- select model config per provider.
@@ -3097,11 +3163,11 @@ def _complete_agentic_combat(
             # resumed after it was saved adds no second XP message (#1952 C1:
             # whatever end state the saved one carried).
             earlier_message = xp_message
+            together = False
             try:
-                end_text = end_state_sentence(combat_end_state(
-                    receipt_encounter,
-                    _end_state_sheets(receipt_encounter, character_paths),
-                ))
+                sheets = _end_state_sheets(receipt_encounter, character_paths)
+                end_text = end_state_sentence(combat_end_state(receipt_encounter, sheets))
+                together = _retreat_together(receipt_encounter, sheets)
             except Exception as exc:
                 warning("#1946: end state not stated (%s)" % exc, category="combat_events")
                 end_text = ""
@@ -3124,6 +3190,7 @@ def _complete_agentic_combat(
                 party_tracker_data,
                 require_persistence=True,
                 completion_record_id=completion.get("recordId"),
+                retreat_together=together,
             )
             completion["dialogueSummary"] = dialogue_summary
             completion["summaryPublished"] = True

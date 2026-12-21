@@ -6886,21 +6886,10 @@ def process_action(
                 # record never comes from an earlier fight (#444).
                 print("[DEBUG ACTION_HANDLER] Appending this fight's combat summary to conversation history")
                 # Add clear historical marker to prevent Combat Commitment Point confusion
-                from core.managers.combat_manager import (
-                    combat_record_end_state,
-                    combat_record_exit_kind, combat_record_joined_against_party,
-                    combat_record_xp_receipt,
-                    render_combat_record_marker,
-                )
+                from core.managers.combat_manager import closed_combat_marker
                 modified_combat_summary = {
                     "role": "user",
-                    "content": render_combat_record_marker(
-                        "Combat Summary: " + dialogue_summary,
-                        combat_record_exit_kind(encounter_id),
-                        combat_record_xp_receipt(encounter_id),
-                        combat_record_joined_against_party(encounter_id),
-                        combat_record_end_state(encounter_id),
-                    )
+                    "content": closed_combat_marker(encounter_id, dialogue_summary),
                 }
                 conversation_history.append(modified_combat_summary)
                 # Import save_conversation_history from main

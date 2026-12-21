@@ -760,7 +760,8 @@ def test_unnamed_combat_check_reconnect_and_manual_answer(game, die, count):
         client.disconnect()
 
 
-def test_held_rest_only_asks_player_then_shows_companion_roll_once(game, tmp_path, monkeypatch):
+@pytest.mark.parametrize("player_max", [12, 40])
+def test_held_rest_only_asks_player_then_shows_companion_roll_once(game, tmp_path, monkeypatch, player_max):
     import json
     from core.managers import checks_runtime, checks_state, effects_runtime, rest_manager
     from core.nql import checks, resources
@@ -774,6 +775,8 @@ def test_held_rest_only_asks_player_then_shows_companion_roll_once(game, tmp_pat
         sheet = {"name": name, "class": "Ranger", "level": 1, "hitPoints": 6, "maxHitPoints": 12,
                  "abilities": {"constitution": 14}, "hitDice": {"d10": 1},
                  "spellcasting": {"spellSlots": {"level1": {"current": 2, "max": 2}}}}
+        if name == "Mira":
+            sheet["maxHitPoints"] = player_max
         if name == "Ranger Gareth":
             cast = {"kind": "slot", "level": 1, "spell": "goodberry"}
             result = resources.apply_deltas(sheet, resources.casting_resource_delta(cast, sheet))
@@ -805,6 +808,10 @@ def test_held_rest_only_asks_player_then_shows_companion_roll_once(game, tmp_pat
     web._emit_pending_game_output(lambda name, payload: sent.append(payload))
     lines = [m["content"] for m in sent if m["type"] == "system"]
     assert len(lines) == 2 and lines[0].count("Ranger Gareth: hit points (hit dice)") == 1
+    hint = "Mira has no Hit Dice left. A long rest restores HP and Hit Dice."
+    assert lines[0].count(hint) == int(player_max == 40)
+    assert hint not in lines[1]
+    assert all(hint not in line for line in checks_state.consume_results(1))
     assert lines[1].count("Mira spends 1 hit die") == 1
     assert lines[1].count("Ranger Gareth spends 1 hit die (d10 +2 Constitution each, at least 1): "
                           "rolled 8 (the game rolled), regains 6 hit points (12/12); d10 hit dice left: 0.") == 1
