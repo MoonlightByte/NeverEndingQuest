@@ -3,7 +3,7 @@
 export function familiarName(full: string) {
   const words = full.trim().split(/[ _]+/)
   return words.length > 1 &&
-    /^(?:scout|commander|captain|guard|sergeant|sir|lady|lord|dame|elder|father|sister|brother|master|ranger)$/i.test(
+    /^(?:scout|commander|captain|guard|sergeant|sir|lady|lord|dame|elder|father|sister|brother|master|ranger|messenger)$/i.test(
       words[0],
     )
     ? words[1]
@@ -19,7 +19,8 @@ type Speech = {
 }
 
 const actionCues = [
-  /^['’]s (?:gaze|eyes|voice|expression|hand|face)\b/u,
+  /^['’]s (?:gaze|eyes|voice|expression|hands?|face|fingers?|thumb)\b/u,
+  /^ (?:taps|rubs|gives|draws|runs|drags)\b(?=[^.!?]*\b(?:fingers?|thumb|knuckles?|palm|tug)\b)/u,
   /^ (?:glances|looks|turns|nods|pauses|smiles|grins|frowns|sighs|shrugs|points|steps|leans|kneels|gestures|raises|lowers|shakes|watches|scans|speaks|takes|draws|stops|laughs|stares|glanced|looked|turned|nodded|crouches)\b/u,
   /^ (?:shifts|shifted|flinches|winces|straightens|hesitates|blinks|scowls|smirks|snorts|scoffs|chuckles|swallows|squints|grimaces|hesitated|flinched|winced|sighed|shrugged)\b/u,
   /^ (?:rolls|rolled|squares|squared|rubs|rubbed|tilts|tilted|bows|bowed) (?:his|her|their) (?:shoulders?|eyes|head|chin|hands?|neck|brow)\b/u,
@@ -29,7 +30,7 @@ const actionCues = [
 ]
 const reportedSpeech =
   /\b(?:says?|said|asks?|asked|replies|replied|answers?|calls?|whispers?|murmurs?|shouts?|speaks?|cries|yells?|voices?|hears?|warns?|mutters?)\b/i
-const writtenText = /\b(?:reads?|reading|written|sign|inscription|letter|note|scroll|message|plaque)\b/i
+const writtenText = /\b(?:reads?|reading|written|sign|inscription|letter|note|scroll|message|plaque|label|writing|engraving|words|text)\b/i
 
 // Only infer a speaker from a nearby action when the subject stays unambiguous.
 function isSpeakerAction(action: string) {
@@ -96,11 +97,35 @@ export function speech(line: string, roster: string[]): Speech | null {
           tag,
         )
       ) {
-        matches.push(result(before, full))
+        matches.push(result(prefix, full))
       } else if (beat?.startsWith(name) && isSpeakerAction(beat.slice(name.length))) {
         matches.push(result(prefix, full))
       }
     }
   }
   return matches.length === 1 ? matches[0] : null
+}
+
+// A paragraph can switch speakers. Each new speaker needs independent
+// evidence in the prose between quotes. Leave uncertain exchanges intact.
+export function exchange(line: string, roster: string[]): Speech[] | null {
+  if (line.length > 5000) return null
+  const single = speech(line, roster)
+  if (single) return [single]
+  const quotes = [...line.matchAll(/“[^“”"]+”|"[^“”"]+"/gu)]
+  if (quotes.length < 2) return null
+  const parts: Speech[] = []
+  let start = 0
+  for (const quote of quotes) {
+    const end = quote.index + quote[0].length
+    const chunk = line.slice(start, quote === quotes.at(-1) ? undefined : end)
+    if (start && !/^\s+\p{Lu}/u.test(chunk)) return null
+    const part = speech(start ? chunk.trimStart() : chunk, roster)
+    if (!part) return null
+    // A trailing credit may identify the previous speaker instead.
+    if (start && reportedSpeech.test(part.before.split(/[.!?]/, 1)[0]) && /[.!?]/.test(part.before)) return null
+    parts.push(part)
+    start = end
+  }
+  return parts
 }
