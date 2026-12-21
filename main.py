@@ -9988,6 +9988,48 @@ def save_conversation_history(
         return False
 
 
+def _with_return_combat_state(messages, *, repair=False):
+    """Clarify only the current typed welcome, on a request-local copy."""
+    from core.managers import checks_state
+
+    # A welcome redraft may end in a rejected draft and review feedback.
+    turns = (i for i in reversed(range(len(messages)))
+             if isinstance(messages[i], dict) and messages[i].get("role") in ("user", "assistant"))
+    index = next(turns, None)
+    if index is None:
+        return messages
+    note = messages[index]
+    if (repair and note["role"] == "user" and hm.MARKER_FIELD not in note
+            and hm.PLAYER_INPUT_FIELD not in note):
+        draft = next(turns, None)
+        if draft is None or messages[draft]["role"] != "assistant":
+            return messages
+        index = next(turns, None)
+        if index is None:
+            return messages
+        note = messages[index]
+    if (note["role"] != "user" or note.get(hm.MARKER_FIELD) != hm.RETURN_NOTE
+            or not isinstance(note.get("content"), str)):
+        return messages
+    try:
+        world = quest_record.load("party_tracker.json")["worldConditions"]
+        if world["activeCombatEncounter"] != "":
+            return messages
+        try:
+            state = quest_record.load(checks_state.CHECKS_STATE_PATH)
+        except FileNotFoundError:
+            state = {"pending": []}
+        if state["pending"] != [] or state.get("pendingRest") is not None:
+            return messages
+    except (OSError, ValueError, KeyError, TypeError):
+        return messages
+    result = list(messages)
+    result[index] = dict(note, content=note["content"] + (
+        " No fight is in progress. Describe the danger without continuing an earlier fight."
+    ))
+    return result
+
+
 def _without_return_notes(messages):
     return [
         message for message in messages
@@ -10181,6 +10223,8 @@ def _get_ai_response_impl(
             except OSError as cleanup_error:
                 print(f"WARNING: Could not remove compression input: {cleanup_error}")
     messages_to_send = _with_boss_location_counts(messages_to_send)
+    if resume_request:
+        messages_to_send = _with_return_combat_state(messages_to_send, repair=validation_retry_count > 0)
     # T105 guidance is request-local and is inserted only after compression.
     # A missing, invalid, or failed batch returns the existing messages unchanged.
     messages_for_diagnostics = messages_to_send
