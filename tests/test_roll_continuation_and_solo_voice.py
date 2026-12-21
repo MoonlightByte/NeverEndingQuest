@@ -1139,6 +1139,133 @@ def test_adjudicated_unnamed_attack_damage_ceiling():
                for n in result["event"]["normalizations"])
 
 
+_RETREAT_TEXT = (
+    "After this retreat the downed companions remain with the party, unconscious until actual recovery. "
+    "Do not describe them as left behind, captured or needing retrieval."
+)
+
+
+@pytest.fixture
+def retreat_close(monkeypatch, tmp_path):
+    import json
+    from core.managers import combat_manager as combat
+
+    monkeypatch.chdir(tmp_path)
+    party = {"partyNPCs": [{"name": "Gareth", "occupantId": "occ:g"}]}
+    rows = [
+        dict(combatantId="p", name="Mira", faction="party", type="player",
+             currentHitPoints=5, status="defeated", resolution="fled"),
+        dict(combatantId="g", name="Gareth", faction="party", type="npc",
+             currentHitPoints=0, status="unconscious"),
+        dict(combatantId="e", name="Captain", faction="hostile", type="npc",
+             currentHitPoints=0, status="unconscious"),
+        dict(combatantId="w", name="Warrior", faction="hostile", type="enemy",
+             currentHitPoints=22, status="alive"),
+    ]
+    participants = [dict(combatantId=c["combatantId"], participation="active", initiativeEligible=True)
+                    for c in rows]
+    encounter = dict(creatures=rows, combatState={"pipelineMode": "agentic"},
+                     sceneFacts=dict(contractVersion="typed-agentic-v1", participants=participants))
+    sheets = {"Gareth": dict(name="Gareth", hitPoints=0, maxHitPoints=12, status="unconscious")}
+    monkeypatch.setattr(combat, "_end_state_sheets", lambda enc, paths=None: sheets)
+    path = Path("modules/encounters/encounter_TW05-E4.json")
+    path.parent.mkdir(parents=True)
+
+    def close():
+        path.write_text(json.dumps(encounter))
+        Path("party_tracker.json").write_text(json.dumps(party))
+        return combat.closed_combat_marker("TW05-E4", "Summary")
+
+    return encounter, sheets, party, close
+
+
+@pytest.mark.parametrize("case", [
+    "flight", "matched_id", "yield", "defeat", "still_fighting", "observer", "departed",
+    "hostile", "removed", "different_id", "duplicate", "unknown_sheet", "recovered", "dead", "legacy",
+])
+def test_retreat_close_only_names_real_withdrawal(retreat_close, case):
+    from core.managers import combat_manager as combat
+
+    encounter, sheets, party, close = retreat_close
+    player, npc = encounter["creatures"][:2]
+    member = encounter["sceneFacts"]["participants"][1]
+    if case == "matched_id":
+        npc["occupantId"] = "occ:g"
+    elif case == "yield":
+        player["resolution"] = "yielded"
+    elif case == "defeat":
+        player.update(currentHitPoints=0, status="unconscious", resolution=None)
+    elif case == "still_fighting":
+        player.update(status="alive", resolution=None)
+    elif case in ("observer", "departed"):
+        member.update(initiativeEligible=False, participation=case)
+    elif case == "hostile":
+        npc["faction"] = "hostile"
+    elif case == "removed":
+        party["partyNPCs"].clear()
+    elif case == "different_id":
+        npc["occupantId"] = "occ:other"
+    elif case == "duplicate":
+        party["partyNPCs"] *= 2
+    elif case == "unknown_sheet":
+        sheets.clear()
+    elif case == "recovered":
+        sheets["Gareth"].update(hitPoints=12, status="alive")
+    elif case == "dead":
+        npc["status"] = "dead"
+    elif case == "legacy":
+        encounter.pop("sceneFacts")
+    marker = close()
+    expected = case in ("flight", "matched_id")
+    assert combat._retreat_together(encounter, sheets) is expected
+    ordinary = combat.render_combat_record_marker("Combat Summary: Summary", "agentic",
+                                                  end_state=combat.combat_end_state(encounter, sheets))
+    assert marker == ordinary + ("\n" + _RETREAT_TEXT if expected else "")
+    assert close() == marker
+
+
+def test_retreat_summary_instruction_only_in_model_request(retreat_close, monkeypatch):
+    from contextlib import nullcontext
+    from core.managers import combat_manager as combat, combat_transaction
+    from core.effects import clock
+    from core.nql import event_xp
+    import model_config
+
+    encounter, sheets, party, close = retreat_close
+    close()
+    monkeypatch.setattr(model_config, "MODEL_PROVIDER", "openai")
+    monkeypatch.setattr(combat.config, "COMBAT_SUMMARY_GPT54MINI_NONE", {"model": "stub"}, raising=False)
+    calls = []
+
+    class StopAtSend(BaseException):
+        pass
+
+    def capture(task, sender, **kwargs):
+        assert task == "T041"
+        calls.append(kwargs["messages"])
+        raise StopAtSend()
+
+    monkeypatch.setattr(combat, "capture_and_fanout", capture)
+    monkeypatch.setattr(clock, "scalar_from_calendar", lambda world: 0)
+    monkeypatch.setattr(combat_transaction, "exit_effect_clock", lambda *a, **k: None)
+    monkeypatch.setattr(combat_transaction, "recover_ammunition", lambda *a, **k: {})
+    monkeypatch.setattr(event_xp, "settle_combat", lambda *a, **k: ("0", encounter, None))
+    monkeypatch.setattr(combat, "completion_lease", lambda *a, **k: nullcontext(encounter))
+    monkeypatch.setattr(combat, "safe_write_json", lambda *a, **k: True)
+    encounter["combatState"]["completion"] = {}
+    path = "modules/encounters/encounter_TW05-E4.json"
+    for resolution in ("yielded", "fled"):
+        encounter["creatures"][0]["resolution"] = resolution
+        history = []
+        for attempt in range(2):  # resume after the XP line was stored
+            with pytest.raises(StopAtSend):
+                combat._complete_agentic_combat(encounter, path, {}, history, {}, party, "TW05-E4", "")
+            assert len(history) == 1 and _RETREAT_TEXT not in history[0]["content"]
+    assert calls[0] == calls[1] and calls[2] == calls[3]
+    assert calls[2][0]["content"] == calls[0][0]["content"] + " " + _RETREAT_TEXT
+    assert calls[2][1:] == calls[0][1:]
+
+
 @pytest.fixture
 def resting_party(check_world, tmp_path, monkeypatch):
     import json

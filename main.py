@@ -124,10 +124,7 @@ except:
 
 # Import other necessary modules (config is now patched)
 from core.managers.combat_manager import (
-    combat_record_end_state,
-    combat_record_exit_kind, combat_record_joined_against_party,
-    combat_record_xp_receipt, run_combat_simulation,
-    render_combat_record_marker, _lifecycle_owns_supersession,
+    closed_combat_marker, run_combat_simulation, _lifecycle_owns_supersession,
 )
 from core.combat.down_scene import (
     CombatContinuationControl,
@@ -12037,13 +12034,7 @@ def _resume_active_combat(
     if dialogue_summary and not combat_still_active:
         # We create a clear, systemic message indicating combat is over.
         # The same record text as the handoff from action_handler (#253).
-        combat_summary_message = render_combat_record_marker(
-            "Combat Summary: " + dialogue_summary,
-            combat_record_exit_kind(active_encounter_id),
-            combat_record_xp_receipt(active_encounter_id),
-            combat_record_joined_against_party(active_encounter_id),
-            combat_record_end_state(active_encounter_id),
-        )
+        combat_summary_message = closed_combat_marker(active_encounter_id, dialogue_summary)
         conversation_history.append({"role": "user", "content": combat_summary_message})
         debug("STATE_CHANGE: Appended combat summary to main history after resumed session.", category="session_management")
         save_conversation_history(conversation_history)
