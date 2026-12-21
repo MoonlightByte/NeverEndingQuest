@@ -192,3 +192,23 @@ def test_updater_overrides_model_slot_payment_once(tmp_path, monkeypatch):
     assert result["after"]["spellcasting"]["spellSlots"]["level1"]["current"] == 2
     assert result["after"]["feats"][0]["usage"]["current"] == 0
     assert json.loads(path.read_text(encoding="utf-8")) == sheet  # preparation does not commit
+
+
+def test_goodberry_cast_and_short_rest_do_not_heal_the_caster():
+    from core.nql import resources
+
+    sheet = {"name": "Gareth", "level": 1, "class": "Ranger", "hitPoints": 6, "maxHitPoints": 12,
+             "hitDice": {"d10": 1}, "abilities": {"constitution": 14},
+             "spellcasting": {"spellSlots": {"level1": {"current": 2, "max": 2}}}}
+    cast = {"kind": "slot", "level": 1, "spell": "goodberry"}
+    with pytest.raises(ValueError):
+        resources.casting_resource_delta(dict(cast, level=0), sheet)
+    for expected in (1, 0):
+        result = resources.apply_deltas(sheet, resources.casting_resource_delta(cast, sheet))
+        assert result.ok, result.reason
+        rested = resources.rest([result.sheet], "short")
+        assert rested.ok, rested.reason
+        sheet, = rested.sheets
+        assert sheet["spellcasting"]["spellSlots"]["level1"]["current"] == expected
+        assert sheet["hitPoints"] == 6 and sheet["hitDice"] == {"d10": 1}
+        assert not rested.rolls

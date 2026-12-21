@@ -320,6 +320,11 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
         if spend is not None and name == spend[0]:
             count = spend[2]
             labels.append(f"{count} Hit {'Die' if count == 1 else 'Dice'} left to spend")
+        if not labels:
+            sheet = after.get(name) or {}
+            hp, maximum = sheet.get("hitPoints"), sheet.get("maxHitPoints")
+            if type(hp) is int and type(maximum) is int and 0 <= hp < maximum:
+                labels.append(f"HP {hp}/{maximum}")
         parts.append(f"{name}: {', '.join(labels) if labels else 'nothing to recover'}")
     message = (f"{kind} rest applied by the rules engine. " if offer is None else
                "hit dice spent at the end of the short rest already applied (no new rest, clock unmoved). ")
