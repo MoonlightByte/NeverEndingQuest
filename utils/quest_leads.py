@@ -63,10 +63,10 @@ _HARD_TOLD = (" The storyteller was also told this is beyond the hero's strength
               "may be too hard for them yet.")
 # The ways on, for its three readers. %s is the one list; %s before it is the companion's name.
 _WAYS_STORYTELLER = (
-    "Engine note: the ways on from here, by the game's map: %s. When the player looks for a way, asks about one or "
-    "keeps going without choosing, name them and ask which. When the player picks one or turns back the way they "
-    "came, move the party there. Name no other way unless the party has found it. On any other turn, leave these ways "
-    "out.")
+    "Engine note: the ways on from here, by the game's map: %s. When the player looks for a way, asks about one, "
+    "or keeps going without choosing or naming a place, name them and ask which. When the player picks one, turns back "
+    "the way they came or names a place further away, move the party there, or toward it, and do not ask. Name no other "
+    "way unless the party has found it. On any other turn, leave these ways out.")
 _WAYS_REVIEWER = (
     "Engine note for this review. The storyteller was given the ways on from here, by the game's map: %s. A character "
     "may name any of them, with these minutes, without a check and without having been shown learning them. Do not "

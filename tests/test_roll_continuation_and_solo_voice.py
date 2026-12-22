@@ -3186,9 +3186,10 @@ _GROVE = ("Corrupted Entry Cave (5 minutes, the way the party came), Doomed Expl
 _CAVE = ("Bandit Stronghold (90 minutes, the way the party came), Blighted Thornbriar Grove (5 minutes) and Hollow of the "
          "Withered Hart (5 minutes)")
 _WAYS_STORY = (
-    "Engine note: the ways on from here, by the game's map: " + _GROVE + ". When the player looks for a way, asks about one "
-    "or keeps going without choosing, name them and ask which. When the player picks one or turns back the way they came, "
-    "move the party there. Name no other way unless the party has found it. On any other turn, leave these ways out.")
+    "Engine note: the ways on from here, by the game's map: " + _GROVE + ". When the player looks for a way, asks about "
+    "one, or keeps going without choosing or naming a place, name them and ask which. When the player picks one, turns "
+    "back the way they came or names a place further away, move the party there, or toward it, and do not ask. Name no "
+    "other way unless the party has found it. On any other turn, leave these ways out.")
 _WAYS_REVIEW = (
     "Engine note for this review. The storyteller was given the ways on from here, by the game's map: " + _GROVE + ". A "
     "character may name any of them, with these minutes, without a check and without having been shown learning them. Do not "
