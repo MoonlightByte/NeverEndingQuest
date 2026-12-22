@@ -5741,6 +5741,7 @@ def validate_ai_response(
     check_receipt=None,
     remaining_check="",
     bounded_fence=False,
+    lead_note=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6419,6 +6420,13 @@ def validate_ai_response(
         npc_voice_batch=npc_voice_batch,
         local_template_tail=(_val_provider == "lmstudio"),
     )
+    if lead_note:
+        # #2577: directly before the player's words and the draft, after any
+        # voice block. Sent only when the storyteller was given the same leads.
+        validation_messages_to_send.insert(
+            len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
+            {"role": "system", "content": lead_note},
+        )
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
         try:
@@ -10167,6 +10175,7 @@ def _get_ai_response_impl(
     detached_context=None,
     event_origin=None,
     resume_request: bool = False,
+    lead_note=None,
 ):
     global should_inject_creation_prompt
     # This is the centralized terminal/web provider boundary. A transition
@@ -10479,6 +10488,9 @@ def _get_ai_response_impl(
             messages_to_send.insert(insertion + 1, {"role": "system", "content": event_origin.reward_note})
     if not resume_request:
         messages_to_send = _without_return_notes(messages_to_send)
+    if lead_note:
+        # #2577: the last message of this one request; never history.
+        messages_to_send = [*messages_to_send, {"role": "user", "content": lead_note}]
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
@@ -10919,6 +10931,7 @@ def _get_live_ai_response(
     detached_context=None,
     event_origin=None,
     resume_request: bool = False,
+    lead_note=None,
 ):
     """Send an already-prepared, detached outer-turn T067 request."""
     return _get_ai_response_impl(
@@ -10930,6 +10943,7 @@ def _get_live_ai_response(
         detached_context=detached_context,
         resume_request=resume_request,
         **({"event_origin": event_origin} if event_origin is not None else {}),
+        **({"lead_note": lead_note} if lead_note else {}),
     )
 
 def ensure_main_system_prompt(conversation_history, main_system_prompt_text):
@@ -13841,6 +13855,11 @@ def _main_game_loop(startup_authority, turn_authority):
                 )
                 if current_node is not None:
                     location_data = copy.deepcopy(current_node["location_data"])
+                live_turn_scope.lead_notes = _turn_lead_notes(
+                    party_tracker_data,
+                    settles_roll=bool(kept_result or check_note),
+                    campaign_end=bool(module_creation_prompt or should_inject_creation_prompt),
+                )
                 review_result = _review_dm_candidate(
                     None, **_snapshot_review_history(conversation_history, main_rulebook),
                     answered_check=_answered_check(roll_settle.get("settlement"), live_turn_scope, t067_claim),
@@ -15085,6 +15104,28 @@ def _clarify_destination_candidate(party_tracker_data, module_snapshot):
     return json.dumps({"narration": question, "actions": []})
 
 
+def _turn_lead_notes(party, *, settles_roll, campaign_end):
+    """#2577: the leads this player turn's requests carry, or None. A turn that
+    answers a roll and the campaign's end have their own story to tell."""
+    if settles_roll or campaign_end:
+        return None
+    from core.combat.invocation import InvocationSupersededError
+    from core.managers.campaign_manager import TransitionFenceBusy
+    from utils import quest_leads
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    try:
+        module = str(party.get("module") or "").replace(" ", "_")
+        # S8 R7: the read is bounded; a busy fence means no note, not a longer turn.
+        return quest_leads.notes(module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy))
+    except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+        raise
+    except Exception as exc:  # noqa: BLE001 - optional; the turn goes on as before
+        debug(f"Lead notes unavailable: {type(exc).__name__}", category="ai_routing")
+        return None
+
+
 def _review_dm_candidate(initial_candidate, **kwargs):
     """The shared review (_review_dm_candidate_body). #2065: on a hosted world
     an accepted result whose drafts had a build request removed carries
@@ -15139,6 +15180,7 @@ def _review_dm_candidate_body(
         turn_roster = action_handler.TurnRoster.get(action_handler.turn_key(invocation_claim))
     scope = (detached_context or {}).get("scope") or live_turn_scope
     detached_status = (detached_context or {}).get("status")
+    storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
 
     def require_current():
         if scope is not None and scope.is_superseded():
@@ -15399,6 +15441,7 @@ def _review_dm_candidate_body(
                     **({"event_origin": request_origin} if request_origin and (
                         request_origin.eligible or request_origin.puzzles or request_origin.show_empty_eligibility
                     ) else {}),
+                    **({"lead_note": storyteller_leads} if storyteller_leads else {}),
                 )
                 first_semantic_repair = (
                     rejected_drafts == 1 and retry_stage == "validator"
@@ -16210,6 +16253,7 @@ def _review_dm_candidate_body(
                 **({"remaining_check": remaining_check} if remaining_check else {}),
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
+                **({"lead_note": reviewer_leads} if reviewer_leads else {}),
             )
             require_current()
             if validation_result is _T065_EXHAUSTED:

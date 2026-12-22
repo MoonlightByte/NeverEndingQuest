@@ -2957,3 +2957,322 @@ def test_helper_tag_is_dropped_at_the_commit_and_before_travel(helper_game):
     receipt = handler.prepare_party_npc_update(game.add("gareth"), "op")
     assert receipt["roster_after"] == want and "npc_status" not in receipt
     assert handler.prepare_party_npc_update(game.add("marcus"), "op")["npc_status"] == "dropped"  # as before
+
+
+# #2577: the notes sent in the two replays (replay7 K1; replay8 R4b), byte for byte.
+_STORY_K1 = (
+    "Engine note for the storyteller. Leads this party may be told, from the game's own records: "
+    "(1) Scout the Bandit Trail beyond the Ambush Site at Bandit Trail (this is beyond the hero's strength for now, "
+    "so say it may be too hard for them yet). The road from here: Rangers' Command Post, then Trader's Rest. "
+    "(2) Get the East Tower's bell ringing again at Scout's Watch at the East Tower. The party is there now. "
+    "When the player asks where to go, what to do next or what to fight, the character who is speaking tells them these "
+    "leads plainly, in their own voice, and names the first stop on the road. If nobody is there to speak, the narration "
+    "tells them. Do not invent other places. When the player asks about something in the place where they are, answer only "
+    "that. Then, and on any other turn, do not bring these leads up.")
+_REVIEW_R4B = (
+    "Engine note for this review. The storyteller was given these public leads from the game's own records: "
+    "(1) Scout the Bandit Trail beyond the Ambush Site at Bandit Trail. The road from here: Ambush Site, then Bandit Trail. "
+    "The storyteller was also told this is beyond the hero's strength for now, so a character may warn that it may be too "
+    "hard for them yet. (2) Get the East Tower's bell ringing again at Scout's Watch at the East Tower. The road from here: "
+    "Trader's Rest, then Rangers' Command Post, then Scout's Watch at the East Tower. A character may tell the player any of "
+    "them, with the places and roads as listed, without a check and without having been shown learning them. Do not reject a "
+    "draft for that. The leads prove nothing else: no check passed, no hidden clue found, no travel made, no task finished, "
+    "no fight safe. Judge every other place, road or claim by the usual rules. A draft that leaves the leads out is not "
+    "wrong for that.")
+
+
+def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, monkeypatch):
+    import json
+    import shutil
+    from utils import quest_leads, quest_record
+
+    monkeypatch.chdir(tmp_path)
+    module = "The_Thornwood_Watch"
+    shipped, folder = Path(__file__).resolve().parents[1] / "modules" / module, tmp_path / "modules" / module
+    (folder / "areas").mkdir(parents=True)
+    seen, area = ("RO01", "RO03", "RO04", "RO06", "TW01"), "RO001"
+    for source in (shipped / "areas").glob("*_BU.json"):
+        shutil.copy(source, folder / "areas")
+        data = json.loads(source.read_text())
+        for room in data["locations"]:
+            room["explorationState"] = dict(status="visited" if room["locationId"] in seen else "unvisited")
+        (folder / "areas" / source.name.replace("_BU", "")).write_text(json.dumps(data))
+    for name in ("module_plot_BU.json", "module_declaration.json"):
+        shutil.copy(shipped / name, folder)
+    plot = json.loads((shipped / "module_plot_BU.json").read_text())
+    (folder / "module_plot.json").write_text(json.dumps(plot))
+    status = dict(PP001="completed", PP002="started")
+    words = dict(started="in progress", completed="completed", unstarted="not started")
+    for key, _, entry in quest_record.entries(plot):
+        entry.update(status=words[status.get(key, "unstarted")], open=[], ready=True)
+    Path("characters").mkdir()
+    Path("characters/hilda.json").write_text(json.dumps(dict(level=1)))
+
+    def stand(here, places):
+        Path("party_tracker.json").write_text(json.dumps(dict(
+            module="The Thornwood Watch", partyMembers=["Hilda"],
+            worldConditions=dict(currentLocationId=here, currentAreaId=area, activeCombatEncounter=""))))
+        Path("live_state.json").write_text(json.dumps(dict(
+            format="nql-live-state", characters=[dict(id="char:hilda", location="loc:%s/%s" % (module, here))],
+            quests=[dict(id="quest:%s/%s" % (module, key), status=status.get(key, "unstarted"),
+                         log=[dict(kind="started", tick=1)] if key in status else [])
+                    for key, _, _ in quest_record.entries(plot)],
+            journal=dict(entries=[]),
+            map=dict(party=["char:hilda"], closed=[], hazards=[],
+                     visited=["loc:%s/%s" % (module, place) for place in places]))))
+        return quest_leads.notes(module, plot)
+
+    assert stand("RO04", seen)[0] == _STORY_K1
+    assert stand("RO06", [place for place in seen if place != "RO04"])[1] == _REVIEW_R4B
+
+
+def _told(note):
+    """The leads between a note's fixed first and last sentences."""
+    return note.split("game's own records: ")[1].split(" When the player asks where")[0].split(" A character may tell")[0]
+
+
+def test_lead_notes_follow_the_journal_rows(waypoint_game, monkeypatch):
+    import json
+    game = waypoint_game
+
+    plots, leads = [], game.module.leads
+    monkeypatch.setattr(game.module, "leads", lambda m, p, **kw: plots.append(p) or leads(m, p, **kw))
+
+    def notes():
+        assert game.lines()  # the journal's rows for the same records
+        found = game.module.notes("Old World", plots[-1])
+        return found and tuple(_told(note) for note in found)
+
+    assert notes() is None  # a title alone has no label: the journal's row, no note
+    far = _way("Look into the crypt", "B02", publicRoad=["A01", "A02", "B01", "B02"], recommendedLevel=3)
+    game.author(P2=dict(waypoints=[far]), S1=dict(waypoints=[_way("Mend the ford's old marker", "A02")]),
+                S2=dict(waypoints=[_way()]))
+    game.status.update(S1="started", S2="started")
+    Path("characters").mkdir()
+    Path("characters/hilda.json").write_text(json.dumps(dict(level=1)))
+    story, review = notes()  # one main and one side; the reviewer's road has every stop
+    side = "(2) Mend the ford's old marker at Ford. The road from here: Ford."
+    assert story == ("(1) Look into the crypt at Secret Crypt (this is beyond the hero's strength for now, so say it may be "
+                     "too hard for them yet). The road from here: Ford, then Old Gate. " + side)
+    assert review == ("(1) Look into the crypt at Secret Crypt. The road from here: Ford, then Old Gate, then Secret Crypt. "
+                      "The storyteller was also told this is beyond the hero's strength for now, so a character may warn "
+                      "that it may be too hard for them yet. " + side)
+    game.live["map"]["closed"] = [dict(any="record")]
+    assert "road" not in "".join(notes())  # not simply open: no road is told
+    game.live["map"]["closed"] = []
+    game.status.update(P2="completed")
+    assert notes() == ("(1) " + side[4:],) * 2  # only a side lead: it is number one
+    game.stand("A02", "A001")
+    assert notes() == ("(1) Mend the ford's old marker at Ford. The party is there now.",) * 2
+
+
+def test_lead_note_over_its_size_drops_the_side_lead_then_the_note(waypoint_game, monkeypatch):
+    import json
+    game = waypoint_game
+    ford, gate = game.areas["A001"][1], game.areas["B001"][0]
+    game.author(P2=dict(waypoints=[_way()]), S1=dict(waypoints=[_way("Mend the ford's old marker", "A02")]))
+    game.status["S1"] = "started"
+    plots, leads = [], game.module.leads
+    monkeypatch.setattr(game.module, "leads", lambda m, p, **kw: plots.append(p) or leads(m, p, **kw))
+    for name, both in (("Ford", True), ("F" * 150, False)):
+        ford["name"] = name
+        assert len(game.lines()) == 2
+        story, review = game.module.notes("Old World", plots[-1])
+        assert ("(2)" in story, "(2)" in review) == (both, both) and name in story and name in review
+        assert len(json.dumps(story, ensure_ascii=False).encode()) <= 1024
+    ford["name"], gate["name"] = "F" * 160, "\u00e9" * 160
+    assert len(game.lines()) == 2  # the journal still shows them
+    assert game.module.notes("Old World", plots[-1]) is None
+
+
+@pytest.mark.parametrize("case", ["fight", "no_live", "damaged_live", "no_tracker", "other_place", "no_leads", "turned"])
+def test_lead_notes_need_sound_records_and_no_fight(waypoint_game, monkeypatch, case):
+    game = waypoint_game
+    game.author(P2=dict(waypoints=[_way()]))
+    plots, keep = [], game.module.leads
+    monkeypatch.setattr(game.module, "leads", lambda m, p, **kw: plots.append(p) or keep(m, p, **kw))
+    if case == "fight":
+        game.party["worldConditions"]["activeCombatEncounter"] = "A01-E1"
+    if case == "no_leads":
+        game.status["P2"] = "completed"
+    if case == "other_place":
+        game.live["characters"][0]["location"] = "loc:Old_World/B01"
+    game.lines()
+    if case == "no_live":
+        Path("live_state.json").unlink()
+    if case == "damaged_live":
+        Path("live_state.json").write_text("{")
+    if case == "no_tracker":
+        Path("party_tracker.json").unlink()
+    if case == "turned":
+        stamps = iter([1, 2])
+        monkeypatch.setattr(game.module, "_stamp", lambda root: next(stamps))
+    assert game.module.notes("Old World", plots[-1]) is None
+
+
+def test_turn_lead_notes_skip_rolls_campaign_end_and_faults(monkeypatch):
+    import main
+    from core.managers.campaign_manager import TransitionFenceBusy
+    from utils import quest_leads, quest_record
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+
+    calls = []
+    monkeypatch.setattr(quest_record, "module_plot", lambda m, **kw: calls.append((m, kw)) or {})
+    monkeypatch.setattr(quest_leads, "notes", lambda m, plot: ("S", "R"))
+    party = dict(module="Old World")
+    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=False) == ("S", "R")
+    assert calls == [("Old_World", dict(busy_raises=TransitionFenceBusy))]
+    assert main._turn_lead_notes(party, settles_roll=True, campaign_end=False) is None
+    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=True) is None
+    assert len(calls) == 1
+
+    def fail(error):
+        def read(*args, **kw):
+            raise error
+        monkeypatch.setattr(quest_record, "module_plot", read)
+
+    for error in (TransitionFenceBusy("busy"), KeyError("x")):
+        fail(error)
+        assert main._turn_lead_notes(party, settles_roll=False, campaign_end=False) is None
+    fail(LiveProviderSuperseded("a load"))
+    with pytest.raises(LiveProviderSuperseded):
+        main._turn_lead_notes(party, settles_roll=False, campaign_end=False)
+
+
+def test_storyteller_note_is_the_last_message_of_its_request_only(tmp_path, monkeypatch):
+    import copy
+    import main
+    from types import SimpleNamespace as Box
+    from unittest.mock import Mock
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    sent = []
+
+    class Sent(BaseException):
+        pass
+
+    def capture(task, *args, **kw):
+        sent.append(kw["messages"])
+        raise Sent
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    history = [dict(role="system", content="Rules"), dict(role="user", content="Hello."),
+               dict(role="assistant", content="Hi."), dict(role="user", content="Where to?")]
+    before = copy.deepcopy(history)
+    # An event block goes before the player's words, not between them and the note.
+    event = Box(context=lambda: "EVENT", puzzles=(), reward_note="")
+    for origin in (None, event):
+        sent.clear()
+        for note in ({}, dict(lead_note=None), dict(lead_note=_STORY_K1)):
+            with pytest.raises(Sent):
+                main._get_live_ai_response(history, detached_context={"status": Mock()}, event_origin=origin, **note)
+        plain, none, noted = sent
+        assert plain == none and noted == plain + [dict(role="user", content=_STORY_K1)]
+        if origin:
+            assert [m["content"] for m in plain if m["content"] in ("EVENT", "Where to?")] == ["EVENT", "Where to?"]
+    assert history == before
+
+
+@pytest.mark.parametrize("provider", ["openai", "lmstudio"])
+def test_reviewer_note_sits_before_the_players_words_and_the_draft(tmp_path, monkeypatch, restored_scene, provider):
+    import json
+    import main
+    import model_config
+
+    assemble = main._assemble_validation_messages
+    _scene_inputs(restored_scene[0], "Old_World", "R", monkeypatch)
+    voice = dict(role="system", content="VOICE")
+
+    def with_voice(*args, **kw):
+        messages = assemble(*args, **kw)
+        at = max(i for i, m in enumerate(messages) if m["content"] == "Wait")
+        return messages[:at] + [voice] + messages[at:]
+
+    monkeypatch.setattr(main, "_assemble_validation_messages", with_voice)
+    monkeypatch.setattr(model_config, "MODEL_PROVIDER", provider)
+    sent = []
+
+    class Sent(BaseException):
+        pass
+
+    def capture(task, *args, **kw):
+        assert task == "T065"
+        sent.append(kw["messages"])
+        raise Sent
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    draft = json.dumps(dict(narration="Here.", actions=[]))
+    normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+    party = dict(module="Old_World", partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="R", currentLocationId=restored_scene[0]["locationId"]))
+    for note in ({}, dict(lead_note=None), dict(lead_note=_REVIEW_R4B)):
+        with pytest.raises(Sent):
+            main.validate_ai_response(draft, "Wait", "Validate", [], party, normalization=normal,
+                                      module_snapshot=dict(module_name="Old_World", nodes={}), campaign_end=False, **note)
+    plain, none, noted = sent
+    tail = 3 if provider == "lmstudio" else 2
+    assert plain == none and plain[-tail - 1] == voice and [m["content"] for m in plain[-tail:]][:2] == ["Wait", draft]
+    assert noted == plain[:-tail] + [dict(role="system", content=_REVIEW_R4B)] + plain[-tail:]
+
+
+@pytest.mark.parametrize("player_turn", [True, False])
+def test_every_draft_and_review_of_one_turn_carries_the_same_frozen_leads(monkeypatch, player_turn):
+    """Only the player's own turn; a follow-up in the same scope (after a fight, on arrival) has none."""
+    import json
+    import main
+    from core.nql import event_xp
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    drafts, reviews = [], []
+    draft = json.dumps(dict(narration="Here.", actions=[]))
+    monkeypatch.setattr(event_xp, "freeze", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_build_dm_review_request", lambda history, *a, **kw: list(history))
+    monkeypatch.setattr(main, "_get_live_ai_response", lambda history, **kw: drafts.append(kw) or draft)
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
+
+    def review(*args, **kw):
+        reviews.append(kw)
+        return (False, "Say it again.") if len(reviews) < 3 else (True, args[0])
+
+    monkeypatch.setattr(main, "validate_ai_response", review)
+    scope = LiveTurnScope()
+    assert scope.lead_notes is None
+    scope.lead_notes = ("S", "R")
+    party = dict(module="Old_World", partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="R", currentLocationId="R01"))
+    history = [dict(role="user", content="Where to?")]
+    result = main._review_dm_candidate(
+        None, accepted_history=history, player_input="Where to?", party=party, validation_prompt="V",
+        npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None, location_graph=None,
+        module_snapshot=dict(module_name="Old_World", nodes={}, edges={}, read_errors=[]), campaign_end=False,
+        turn_roster={}, player_turn=player_turn)
+    assert result["status"] == "accepted" and len(drafts) == len(reviews) == 3
+    want = ("S", "R") if player_turn else (None, None)
+    assert {(a.get("lead_note"), b.get("lead_note")) for a, b in zip(drafts, reviews)} == {want}
+    assert history == [dict(role="user", content="Where to?")] and '"S"' not in json.dumps(result, default=str)
+
+
+def test_player_turn_freezes_its_leads_before_the_review():
+    """The game loop's own statement, run with each kind of turn."""
+    from types import SimpleNamespace as Box
+
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    loop = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_main_game_loop")
+    block = next(n.body for n in ast.walk(loop) if isinstance(n, ast.Try)
+                 and any("live_turn_scope.lead_notes" in ast.unparse(s).split("=")[0] for s in n.body))
+    texts = [ast.unparse(s) for s in block]
+    freeze = next(i for i, t in enumerate(texts) if t.startswith("live_turn_scope.lead_notes"))
+    review = next(i for i, t in enumerate(texts) if t.startswith("review_result = _review_dm_candidate("))
+    assert freeze < review and "player_turn=True" in texts[review]
+    code = compile(ast.Module([block[freeze]], []), "freeze", "exec")
+    plain = dict(kept_result=False, check_note="", module_creation_prompt="", should_inject_creation_prompt=False)
+    for change, rolls, ends in (({}, False, False), (dict(kept_result=True), True, False),
+                                (dict(check_note="\nCHECK RESULTS"), True, False),
+                                (dict(module_creation_prompt="New"), False, True),
+                                (dict(should_inject_creation_prompt=True), False, True)):
+        env = dict(plain, live_turn_scope=Box(), party_tracker_data="party",
+                   _turn_lead_notes=lambda party, **kw: (party, kw)) | change
+        exec(code, env)
+        assert env["live_turn_scope"].lead_notes == ("party", dict(settles_roll=rolls, campaign_end=ends))
