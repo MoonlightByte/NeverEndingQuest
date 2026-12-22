@@ -1091,15 +1091,68 @@ def test_group_beaten_in_part_still_pays_for_those_who_then_leave(group_game):
     # No settlement yet: the fight pays for each one beaten, as before.
     assert game.fight(1, 3, bind=False) == 75 // 2
     assert game.row()["count"] == 1
-    assert game.settle(1) is None and game.each() == [12, 12]
+    beaten = game.row()["tally"][0]
+    # Two of the beaten come back: the fight has paid for them already.
+    game.engine('return occupant "%%s" from %s by 2;' % beaten["outcome"])
+    assert game.settle(3) is None and game.row()["count"] == 0 and game.each() == [12, 12]
 
 
 def test_group_leaving_without_a_method_is_counted_and_earns_nothing(group_game):
     game = group_game
     act = game.action(3, method=None)
-    assert not game.xp.is_settlement(act, game.xp.freeze(game.party))
+    for outcome in ("departed", "surrendered", "defeated"):
+        assert not game.xp.is_settlement(game.action(3, outcome, None), game.xp.freeze(game.party))
     apply = game.occupants.apply_dm_action
     assert not apply("resolveOccupant", game.action(5, method=None)["parameters"], "dm:1", game.module, "RO06")["ok"]
     assert "count" not in game.row()
     assert apply("resolveOccupant", act["parameters"], "dm:2", game.module, "RO06")["ok"]
     assert game.row()["count"] == 0 and game.row()["tally"][0]["count"] == 3 and game.each() == [0, 0]
+
+
+def test_only_leading_settlements_may_share_a_reply_with_the_move(group_game):
+    game = group_game
+    origin, settle = game.xp.freeze(game.party), game.action(2)
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    assert game.xp.problem([settle, move, clock], origin) is None
+    for actions in ([move, settle], [settle, clock, move], [settle, move, move], [clock, settle, move],
+                    [game.action(5), move], [settle, settle, move]):
+        assert game.xp.problem(actions, origin) == game.xp.INVALID
+    # Leaving with no method is no settlement, so the move stays first as before.
+    assert game.xp.settled_before_travel([game.action(2, method=None), move], origin) == 0
+
+
+@pytest.mark.parametrize("plan_ok", [True, False])
+def test_settlement_is_paid_and_shown_before_the_move(group_game, monkeypatch, plan_ok):
+    import json
+    from types import SimpleNamespace
+    import main
+
+    game, seen = group_game, []
+    settle = game.action(2)
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    reply = json.dumps({"narration": "They agree and go.", "actions": [settle, move, clock]})
+
+    def travel(action, *args, transition_deferred_actions=None, **kwargs):
+        seen.append((action["action"], game.each(), [a["action"] for a in transition_deferred_actions]))
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (plan_ok, None if plan_ok else "changed"))
+    monkeypatch.setattr(main.action_handler, "plan_after_settlement", lambda plan: plan)
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: seen.append(text))
+    history = [{"role": "user", "content": "Player: Then go. I walk back."}]
+    result = main.process_ai_response(
+        reply, game.party, {}, history, player_input="Then go. I walk back.",
+        approved_transition_plan=SimpleNamespace(travel_minutes=8),
+        review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
+    assert result["status"] == "transition_plan_stale"
+    again = result["review_context"]["candidate"]
+    if not plan_ok:
+        assert seen == [] and game.each() == [0, 0] and again == reply
+        return
+    assert seen == ["They agree and go.", ("transitionLocation", [25, 25], ["updateTime"])]
+    # The move alone goes back to review; what was paid stays in the story.
+    assert [a["action"] for a in json.loads(again)["actions"]] == ["transitionLocation", "updateTime"]
+    assert result["review_context"]["event_xp_approval"] is None
+    assert [a["action"] for a in json.loads(history[-1]["content"])["actions"]] == ["resolveOccupant"]

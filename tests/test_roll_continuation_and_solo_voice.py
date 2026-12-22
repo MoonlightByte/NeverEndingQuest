@@ -332,7 +332,7 @@ def _order_check(actions, module="A", feedback=None):
     # The crossing check ends its branch with ``continue``: run it as a loop.
     loop = ast.parse("for _ in (0,):\n    pass").body[0]
     loop.body = nodes
-    env = {"actions": actions, "party_tracker_data": {"module": module}, "retry_count": 0,
+    env = {"actions": actions, "party_tracker_data": {"module": module}, "retry_count": 0, "leaving": 0,
            "transition_check_passed": True, "retry_correction": None, "ai_response_content": "draft",
            "info": lambda *a, **k: None}
     exec(compile(ast.Module([fact, loop], []), "order-check", "exec"), env)

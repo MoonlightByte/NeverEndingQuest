@@ -763,6 +763,17 @@ def is_settlement(action, origin=None):
     )
 
 
+def settled_before_travel(actions, origin):
+    """How many settlements open a reply that then makes its one move, else 0.
+    They are settled and paid where the party stands, before it leaves."""
+    kinds = [action.get("action") if isinstance(action, dict) else None for action in actions]
+    if kinds.count("transitionLocation") != 1:
+        return 0
+    lead = kinds.index("transitionLocation")
+    settlements = [index for index, action in enumerate(actions) if is_settlement(action, origin)]
+    return lead if settlements == list(range(lead)) and not any(map(is_puzzle, actions)) else 0
+
+
 def puzzle_plan(actions, origin):
     """Return the action positions for open puzzle settlements."""
     selected = [(index, action) for index, action in enumerate(actions) if is_puzzle(action)]
@@ -823,6 +834,7 @@ def puzzle_plan(actions, origin):
 
 def problem(actions, origin):
     actions = [action for action in actions if isinstance(action, dict)]
+    leaving = settled_before_travel(actions, origin)
     if any(action.get("action") == "awardExperience" for action in actions):
         return REFUSE_AWARD
     objection, puzzles = puzzle_plan(actions, origin)
@@ -836,7 +848,8 @@ def problem(actions, origin):
     allowed = dict(origin.eligible) if origin is not None else {}
     groups = dict(origin.groups) if origin is not None else {}
     action_names = (action.get("action") for action in actions)
-    if any(isinstance(name, str) and name in INCOMPATIBLE for name in action_names):
+    if any(isinstance(name, str) and name in INCOMPATIBLE
+           and not (leaving and name == "transitionLocation") for name in action_names):
         return INVALID
     targets = set()
     for action in selected:
