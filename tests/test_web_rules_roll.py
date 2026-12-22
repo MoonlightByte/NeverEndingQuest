@@ -1132,7 +1132,8 @@ def test_settlement_is_paid_and_shown_before_the_move(group_game, monkeypatch, p
     move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
     reply = json.dumps({"narration": "They agree and go.", "actions": [settle, move, clock]})
 
-    def travel(action, *args, transition_deferred_actions=None, **kwargs):
+    def travel(action, *args, transition_deferred_actions=None, action_context=None, **kwargs):
+        assert action_context["player_line"] is None  # the shown words answered it
         seen.append((action["action"], game.each(), [a["action"] for a in transition_deferred_actions]))
         return {"status": "error", "success": False, "response_data": {
             "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
@@ -1145,7 +1146,7 @@ def test_settlement_is_paid_and_shown_before_the_move(group_game, monkeypatch, p
     result = main.process_ai_response(
         reply, game.party, {}, history, player_input="Then go. I walk back.",
         approved_transition_plan=SimpleNamespace(travel_minutes=8),
-        review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
+        review_context={"candidate": reply, "player_line": "Then go. I walk back.", "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
     assert result["status"] == "transition_plan_stale"
     again = result["review_context"]["candidate"]
     if not plan_ok:
@@ -1154,5 +1155,39 @@ def test_settlement_is_paid_and_shown_before_the_move(group_game, monkeypatch, p
     assert seen == ["They agree and go.", ("transitionLocation", [25, 25], ["updateTime"])]
     # The move alone goes back to review; what was paid stays in the story.
     assert [a["action"] for a in json.loads(again)["actions"]] == ["transitionLocation", "updateTime"]
-    assert result["review_context"]["event_xp_approval"] is None
+    assert result["review_context"]["event_xp_approval"] is None and result["review_context"]["player_line"] is None
     assert [a["action"] for a in json.loads(history[-1]["content"])["actions"]] == ["resolveOccupant"]
+
+
+@pytest.mark.parametrize("player_turn", [True, False])
+def test_who_is_settled_here_is_settled_before_the_move_wherever_listed(group_game, player_turn):
+    import json
+    import main
+
+    game = group_game
+    settle = game.action(2)
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    tracker = {"action": "updatePartyTracker", "parameters": {"currentLocationId": "RO03"}}
+    plot = {"action": "createEncounter", "parameters": {}}
+    there = json.loads(json.dumps(settle).replace("RO06", "RO03"))
+    origin = game.xp.freeze(game.party)
+
+    def review(actions, event_origin=origin):
+        ok, record = main._normalize_dm_candidate(
+            json.dumps({"narration": "They go.", "actions": actions}), game.party,
+            player_history=[] if player_turn else None, event_origin=event_origin)
+        assert ok, record
+        return json.loads(record["candidate"])["actions"], record["movement"]
+
+    for actions in ([settle, move, clock], [move, settle, clock], [move, clock, settle], [tracker, settle, clock]):
+        assert review(actions) == ([settle, move, clock], None)
+    assert review([move, settle], None) == ([settle, move], None)
+    # A wrong count is still refused, not lost with the move.
+    assert game.xp.problem(review([move, game.action(5)])[0], origin) == game.xp.INVALID
+    if player_turn:
+        # Someone at the destination, or any later action, stays dropped as before.
+        assert review([move, there, clock]) == ([move, clock], {"droppedActionTypes": ["resolveOccupant"]})
+        kept, movement = review([move, plot, settle, clock])
+        assert kept == [settle, move, clock] and movement == {"droppedActionTypes": ["createEncounter"]}
+    else:
+        assert review([move, there, clock])[0] == [move, there, clock]

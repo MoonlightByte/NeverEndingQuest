@@ -5620,24 +5620,40 @@ def _down_companion_marks(party_tracker_data):
         return None
 
 
-def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_history=None):
+def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_history=None, event_origin=None):
     """One structural boundary before semantic review (#193 D-NPC-PARTY-3).
 
     Preserve repair provenance for T065 diagnostics without normalizing an
     already guardian-approved draft a second time.
     """
+    from core.nql import event_xp
+
     # Pre-validate JSON structure
-    movement = None
+    movement, settled_first = None, False
+    if event_origin is None and '"resolveOccupant"' in str(primary_response):
+        event_origin = event_xp.freeze(party_tracker_data)
 
     def project_move(actions, *, repaired):
-        nonlocal movement
+        nonlocal movement, settled_first
         before = list(actions)
-        movement = _player_move(actions, party_tracker_data, player_history, repaired=repaired)
+        # Who is settled here is settled before the party leaves, wherever
+        # the reply lists it; the rest is the move as any other.
+        settled = event_xp.take_departure_settlements(actions, party_tracker_data, event_origin)
+        if before[:len(settled)] == settled and settled:
+            actions[:] = before  # already in order: the order checks judge it whole
+            return False
+        if player_history is not None:
+            movement = _player_move(actions, party_tracker_data, player_history, repaired=repaired)
+        if settled:
+            actions[:0] = settled
+            settled_first = True
+            if movement and not movement["droppedActionTypes"]:
+                movement = None  # the same turn as one that listed it first
         return actions != before
 
     is_valid_structure, fixed_response, structure_message = validate_json_structure(
         primary_response, party_tracker_data=party_tracker_data,
-        project_move=project_move if player_history is not None else None,
+        project_move=project_move,
     )
     
     if not is_valid_structure:
@@ -5648,7 +5664,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         return (False, f"JSON structure error: {structure_message}. Response must be valid JSON with 'narration' and 'actions' fields.")
     
     # Reconciliation is not a JSON repair. Review only the retained turn.
-    if movement:
+    if movement or settled_first:
         primary_response = fixed_response
 
     # Use fixed response if structure was auto-corrected
@@ -8368,7 +8384,7 @@ def process_ai_response(
             if departure_settled:
                 # Paid already: only the move goes back to review.
                 result["review_context"] = dict(
-                    review_context, candidate=json.dumps(parsed_response), event_xp_approval=None)
+                    review_context, candidate=json.dumps(parsed_response), event_xp_approval=None, player_line=None)
         return result
 
     try:
@@ -8818,7 +8834,9 @@ def process_ai_response(
                         "check_damage_receipts": publication_receipt_ids(),
                         "departure_narration": departure_narration,
                         "movement": (review_context or {}).get("movement"),
-                        "player_line": (review_context or {}).get("player_line"),
+                        # The words shown before leaving have answered it: the
+                        # travel text would offer the farewell again.
+                        "player_line": None if departure_settled else (review_context or {}).get("player_line"),
                     },
                     level_up_context=level_up_context,
                     turn_roster=turn_roster,
@@ -15410,6 +15428,7 @@ def _review_dm_candidate_body(
                 normalized, normalization = _normalize_dm_candidate(
                     ai_response_content, party,
                     player_history=accepted_history if player_turn else None,
+                    event_origin=event_origin,
                 )
                 if not normalized:
                     retry_stage = "structure"
@@ -16113,8 +16132,10 @@ def _review_dm_candidate_body(
                 # as a typed fact that the engine owns it.
                 minutes = getattr(route_outcome.plan, "travel_minutes", None)
                 if normalization.get("movement"):
+                    leaving = event_xp.settled_before_travel(validated_actions, event_origin)
+                    settled, travel_actions = validated_actions[:leaving], validated_actions[leaving:]
                     bound = _bind_move_clock(
-                        validated_actions, normalization["movement"], minutes, hosted_removed=hosted_removed)
+                        travel_actions, normalization["movement"], minutes, hosted_removed=hosted_removed)
                     if bound is None:
                         retry_stage = "structure"
                         rejected_candidate = ai_response_content
@@ -16122,8 +16143,8 @@ def _review_dm_candidate_body(
                         retry_count += 1
                         review_retry_status(retry_count)
                         continue
-                    if bound is not validated_actions:
-                        ai_response_content = json.dumps(dict(validated_data, actions=bound))
+                    if bound is not travel_actions:
+                        ai_response_content = json.dumps(dict(validated_data, actions=settled + bound))
                 ai_response_content, minutes_applied = _engine_timed_candidate(
                     ai_response_content, minutes)
                 reviewed_normalization["candidate"] = ai_response_content

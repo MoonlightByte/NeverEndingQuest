@@ -763,6 +763,28 @@ def is_settlement(action, origin=None):
     )
 
 
+def take_departure_settlements(actions, party, origin):
+    """Take out of a reply that makes one move from here every settlement of
+    an occupant who stands here. The occupant's own place decides (the origin
+    holds only those present), never the row's position in the reply."""
+    world = party.get("worldConditions") or {}
+
+    def leaves(action):
+        params = action.get("parameters")
+        return action.get("action") == "transitionLocation" or (
+            action.get("action") == "updatePartyTracker" and isinstance(params, dict)
+            and params.get("module") in (None, "", party.get("module"))
+            and params.get("currentLocationId") not in (None, world.get("currentLocationId")))
+
+    if origin is None or sum(map(leaves, actions)) != 1 or any(map(is_puzzle, actions)):
+        return []
+    here = dict(origin.eligible)
+    taken = [action for action in actions
+             if is_settlement(action, origin) and _resolution(action["parameters"])[0] in here]
+    actions[:] = [action for action in actions if not any(action is row for row in taken)]
+    return taken
+
+
 def settled_before_travel(actions, origin):
     """How many settlements open a reply that then makes its one move, else 0.
     They are settled and paid where the party stands, before it leaves."""
