@@ -4323,6 +4323,10 @@ def _resume_v2_location_transition(
             return {"status": "blocked", "reason": "deferred action conflict"}
         checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
         deferred = checkpoint["deferred_actions"]
+    # After every staged sheet change: those were prepared before the move.
+    from core.nql import quest_xp
+
+    quest_xp.settle()
 
     checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
     narration_record = checkpoint["narration"]
@@ -8693,6 +8697,12 @@ def process_ai_response(
             return None
         # --- END OF FIX ---
 
+        # D-XP-9: who shares a side quest finished by this reply is fixed here,
+        # before its actions can change the party.
+        from core.nql import quest_xp
+
+        quest_xp.hold(actions)
+
         # --- NEW TRANSITION LOGIC ---
         is_transition = False
         transition_action_index = None
@@ -9321,6 +9331,8 @@ def process_ai_response(
                 release = run_outside_response_fence(party_helpers.release, party_tracker_data)
                 removed_helpers.extend(release.removed)
             actions_processed = True
+            if isinstance(action, dict) and action.get("action") == action_handler.ACTION_UPDATE_PLOT:
+                quest_xp.settle()  # before a later saveGame or exit of this reply
             if isinstance(result, dict) and (result.get("response_data") or {}).get("post_combat_refused"):
                 # #1730: the engine refused a non-recovery change; it is
                 # recorded as not applied, as the #841 filter records a drop.
@@ -13454,9 +13466,15 @@ def _main_game_loop(startup_authority, turn_authority):
         if (isinstance(latest_party, dict) and (party_helpers.tagged(latest_party.get("partyNPCs"))
                 or party_helpers.tagged(party_tracker_data.get("partyNPCs")))):
             party_tracker_data = latest_party
+        # D-XP-9: a side quest finished before a stop or during a fight is paid now;
+        # one the engine closes below is paid right after it.
+        from core.nql import quest_xp
+
+        quest_xp.settle()
         helper_close_first = bool(party_helpers.tagged(party_tracker_data.get("partyNPCs")))
         if helper_close_first:
-            quest_record.apply_typed_completions(party_tracker_data.get("module", "").replace(" ", "_"))
+            if quest_record.apply_typed_completions(party_tracker_data.get("module", "").replace(" ", "_")):
+                quest_xp.settle()
             party_helpers.release(party_tracker_data)
 
         # Remove duplicate NPCs if any exist
@@ -13500,8 +13518,12 @@ def _main_game_loop(startup_authority, turn_authority):
             current_plot_manager = ModulePathManager(current_module_for_plot)
             # #1733: a typed plot condition met since the last turn closes here,
             # so this turn's note and quest log already show it.
-            if not helper_close_first:
-                quest_record.apply_typed_completions(current_module_for_plot)
+            if (not helper_close_first and quest_record.apply_typed_completions(current_module_for_plot)
+                    and quest_xp.settle()):
+                # The note below shows the XP just paid.
+                party_members_stats, _ = _party_members_stats(party_tracker_data, path_manager)
+                party_stats_str = _party_stats_text(party_tracker_data, path_manager, party_members_stats)
+                party_stats_str += ". (These values reflect the state before the player's current action.)"
             try:
                 # S8 R7 (H2a): bounded like the party note below. A busy
                 # read ends the turn the same way (class 2), before any

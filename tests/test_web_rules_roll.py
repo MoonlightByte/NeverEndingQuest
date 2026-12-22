@@ -1209,3 +1209,240 @@ def test_who_is_settled_here_is_settled_before_the_move_wherever_listed(group_ga
         assert kept == [settle, move, clock] and movement == {"droppedActionTypes": ["createEncounter"]}
     else:
         assert review([move, there, clock])[0] == [move, there, clock]
+
+
+@pytest.fixture
+def quest_game(group_game, tmp_path, monkeypatch):
+    """The game above with side quests finished in the engine's own record (D-XP-9)."""
+    import json
+    from pathlib import Path
+    from core.nql import quest_xp
+    from utils import quest_record
+
+    game = group_game
+    game.quests, game.now = quest_xp, 0
+
+    def record(verb, ident):
+        game.now += 1
+        line = '%s quest "quest:%s/%s" %s "Done.";' % (
+            verb, game.module, ident, "because" if verb == "reopen" else "impact")
+        reply = game.occupants.request(line, "quest-test:%d" % game.now)
+        assert reply["ok"], reply
+
+    def sheet(name, xp=0):
+        path = tmp_path / "characters" / (name.lower() + ".json")
+        path.write_text(json.dumps({"name": name, "level": 1, "experience_points": xp, "hitPoints": 10, "maxHitPoints": 10}))
+        return path
+
+    def xp(*names):
+        return [json.loads((tmp_path / "characters" / (n.lower() + ".json")).read_text())["experience_points"]
+                for n in names or ("Mara", "Hilda")]
+
+    def tracker(**changes):
+        world = changes.pop("world", {})
+        game.party.update(changes)
+        game.party["worldConditions"].update(world)
+        (tmp_path / "party_tracker.json").write_text(json.dumps(game.party))
+
+    def plot(change):
+        path = tmp_path / "modules" / game.module / "module_plot_BU.json"
+        data = json.loads(path.read_text())
+        for ident, parent, entry in quest_record.entries(data):
+            change(ident, parent, entry)
+        path.write_text(json.dumps(data))
+
+    game.record, game.sheet, game.xp_of, game.tracker, game.plot = record, sheet, xp, tracker, plot
+    game.ledger = lambda: json.loads((tmp_path / "modules" / "event_xp.json").read_text())
+    game.root = tmp_path
+    return game
+
+
+def test_side_quest_pays_once_through_reopening_and_load(quest_game):
+    import json
+
+    game, files = quest_game, ("live_state.json", "modules/event_xp.json", "characters/mara.json", "characters/hilda.json")
+    game.record("complete", "SQ002")  # finished before this rule met the save: never paid
+    assert not game.quests.settle() and game.ledger()["quests"]["closed"] == {game.module: ["SQ002"]}
+    game.record("complete", "SQ001")
+    game.record("complete", "PP001")  # the main story pays nothing
+    unpaid = {name: (game.root / name).read_bytes() for name in files}
+    assert game.quests.settle() and game.xp_of() == [225, 225]
+    row = game.ledger()["subjects"]["quest:%s/SQ001" % game.module]
+    assert (row["source"], row["xp"], [r["xp"] for r in row["recipients"]]) == ("quest", 450, [225, 225])
+    game.record("reopen", "SQ001")
+    assert not game.quests.settle()
+    game.record("complete", "SQ001")
+    game.record("reopen", "SQ002")
+    game.record("complete", "SQ002")
+    assert not game.quests.settle() and game.xp_of() == [225, 225]
+    paid = {name: (game.root / name).read_bytes() for name in files}
+    for saved, before in ((unpaid, [0, 0]), (paid, [225, 225])):  # Load restores record, receipt and sheets together
+        for name, data in saved.items():
+            (game.root / name).write_bytes(data)
+        assert game.xp_of() == before
+        game.quests.settle()
+        assert not game.quests.settle() and game.xp_of() == [225, 225]
+    assert set(json.loads(paid["modules/event_xp.json"])) == {"version", "subjects", "quests"}
+
+
+@pytest.mark.parametrize("stop_after", ["nothing", "receipt", "one sheet", "all"])
+def test_a_stop_while_paying_never_pays_twice(quest_game, monkeypatch, stop_after):
+    """The writes land in order: receipt, then the sheets."""
+    from utils import state_transaction
+
+    game = quest_game
+    game.quests.settle()
+    game.record("complete", "SQ001")
+    written = []
+    allowed = {"nothing": 0, "receipt": 1, "one sheet": 2, "all": 3}[stop_after]
+
+    class Stop(BaseException):
+        """The process ends here."""
+
+    write = state_transaction._durable_write_json
+
+    def counted(path, value, *args, **kwargs):
+        if str(path).endswith(("event_xp.json", "mara.json", "hilda.json")):
+            if len(written) == allowed:
+                raise Stop
+            written.append(str(path))
+        elif len(written) == allowed == 3:
+            raise Stop
+        return write(path, value, *args, **kwargs)
+
+    monkeypatch.setattr(state_transaction, "_durable_write_json", counted)
+    with pytest.raises(Stop):
+        game.quests.settle()
+    monkeypatch.setattr(state_transaction, "_durable_write_json", write)
+    game.xp.recover_at_start()
+    game.quests.settle()
+    game.quests.settle()
+    total = sum(game.xp_of())
+    assert total == {"nothing": 450, "receipt": 450, "one sheet": 225, "all": 450}[stop_after]
+
+
+def test_who_shares_is_fixed_before_the_reply_and_a_fight_waits(quest_game):
+    game = quest_game
+    game.sheet("Kira"), game.sheet("Marcus"), game.sheet("Gareth")
+    kira, marcus = dict(name="Kira"), dict(name="Marcus", helperTaskId="quest:%s/PP002" % game.module)
+    game.tracker(partyMembers=["Mara"], partyNPCs=[kira, marcus])
+    game.record("start", "PP002")
+    game.quests.hold([dict(action="updatePlot")])
+    # The reply finishes the quest, adds a companion, and a fight begins; the game is stopped and started.
+    game.record("complete", "SQ004")
+    game.tracker(partyNPCs=[kira, marcus, dict(name="Gareth")], world=dict(activeCombatEncounter="RO06-E1"))
+    assert not game.quests.settle() and game.xp_of("Mara", "Kira") == [0, 0]
+    game.tracker(world=dict(activeCombatEncounter=""))
+    assert game.quests.settle()
+    assert game.xp_of("Mara", "Kira", "Marcus", "Gareth") == [50, 50, 0, 0]
+    game.quests.hold([dict(action="updateTime")])  # from the next reply on, Gareth has his part
+    game.record("complete", "SQ001")
+    assert game.quests.settle() and game.xp_of("Mara", "Kira", "Marcus", "Gareth") == [200, 200, 0, 150]
+    game.quests.hold([])
+    (game.root / "characters" / "gareth.json").unlink()  # a share that can no longer be paid does not stay stuck
+    game.record("complete", "SQ002")
+    assert not game.quests.settle()
+    game.tracker(partyNPCs=[kira])
+    game.quests.hold([dict(action="updateTime")])
+    assert game.quests.settle() and game.xp_of("Mara", "Kira") == [250, 250]
+
+
+def test_a_reply_that_finishes_a_quest_and_adds_a_companion(quest_game, monkeypatch):
+    """Seat 29's SQ004 reply, through the turn: the newcomer has no part, and nothing is told to anyone."""
+    import json
+    import main
+    from core.ai import action_handler
+    from utils import quest_record
+
+    game, seen = quest_game, []
+    game.sheet("Gareth")
+    game.quests.settle()
+
+    def apply(action, party, *args, **kwargs):
+        seen.append((action["action"], game.xp_of("Mara", "Hilda", "Gareth")))
+        if action["action"] == "updatePartyNPCs":
+            game.tracker(partyNPCs=[dict(name="Gareth")])
+        elif action["action"] == "updatePlot":
+            assert quest_record.apply_update(action["parameters"], "reply:1", game.module)["ok"]
+        return action_handler.create_return() if hasattr(action_handler, "create_return") else {"status": "continue"}
+
+    monkeypatch.setattr(main.action_handler, "process_action", apply)
+    shown = []
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: shown.append(text))
+    monkeypatch.setattr(main, "show_player_notice", lambda text, *a, **k: shown.append(text))
+    reply = json.dumps({"narration": "He is safe.", "actions": [
+        {"action": "updatePartyNPCs", "parameters": {"operation": "add"}},
+        {"action": "updatePlot", "parameters": {"plotPointId": "SQ004", "newStatus": "completed", "plotImpact": "Safe."}},
+        {"action": "saveGame", "parameters": {}}]})
+    history = [{"role": "user", "content": "Player: Come with us."}]
+    main.process_ai_response(reply, game.party, {}, history, player_input="Come with us.")
+    assert seen == [("updatePartyNPCs", [0, 0, 0]), ("updatePlot", [0, 0, 0]), ("saveGame", [50, 50, 0])]
+    assert shown == ["He is safe."] and "XP" not in json.dumps(history)
+
+
+def test_a_busy_record_waits(quest_game, monkeypatch):
+    from contextlib import nullcontext
+
+    game = quest_game
+    game.quests.settle()
+    game.record("complete", "SQ002")
+    with monkeypatch.context() as busy:
+        busy.setattr("core.managers.campaign_manager._bounded_transition_lock", lambda *a, **k: nullcontext(None))
+        assert not game.quests.settle()
+        game.quests.hold([dict(action="updatePlot")])
+    assert game.quests.settle() and game.xp_of() == [50, 50]
+
+
+@pytest.mark.parametrize("tier, total", [("none", 0), ("minor", 100), ("standard", 200), ("major", 450),
+                                         ("milestone", 1100), ("huge", 100), (None, 100)])
+@pytest.mark.parametrize("party", [1, 2, 3])
+def test_side_quest_sizes_and_shares(quest_game, tier, total, party):
+    game, names = quest_game, ["Mara", "Kira", "Tam"][:party]
+    for name in names:
+        game.sheet(name)
+    game.tracker(partyMembers=["Mara"], partyNPCs=[dict(name=name) for name in names[1:]])
+    game.plot(lambda ident, parent, entry: ident == "SQ001" and (
+        entry.pop("xpTier") if tier is None else entry.update(xpTier=tier)))
+    game.quests.settle()
+    game.record("complete", "SQ001")
+    assert game.quests.settle() is (total > 0)
+    assert game.xp_of(*names) == [total // party] * party
+    assert game.ledger()["subjects"]["quest:%s/SQ001" % game.module]["xp"] == total
+
+
+def test_a_module_without_sizes_gets_them_from_its_own_data(quest_game):
+    import json
+
+    game = quest_game
+    game.plot(lambda ident, parent, entry: entry.pop("xpTier", None))
+    folder = game.root / "modules" / game.module
+
+    def sizes(level):
+        for path in (folder / "areas").glob("*.json"):
+            area = json.loads(path.read_text())
+            area.pop("recommendedLevel", None)
+            path.write_text(json.dumps(dict(area, recommendedLevel=level) if level else area))
+        return [price for _, price in game.quests._prices(".", game.module, ["SQ001", "SQ003", "SQ004", "SQ005", "PP001"])]
+
+    # SQ003 and SQ004 end with creatures that pay their own XP, SQ005 with one that does not.
+    assert [sizes(level) for level in (None, 1, 2, 3, 4, 5, 9)] == [
+        [100] * 4, [100] * 4, [100] * 4, [200, 100, 100, 200], [200, 100, 100, 200], [450, 100, 100, 450], [450, 100, 100, 450]]
+
+
+def test_quest_xp_earns_the_level_the_storyteller_offers(quest_game):
+    import json
+
+    game = quest_game
+    path = game.sheet("Mara", 100)
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), abilities={"strength": 17, "dexterity": 13},
+                                    currency={"gold": 1, "copper": 2})))
+    order = list(json.loads(path.read_text()))
+    game.tracker(partyMembers=["Mara"])
+    game.quests.settle()
+    game.record("complete", "SQ001")
+    assert game.quests.settle()
+    sheet = json.loads(path.read_text())
+    # A model reads the sheet as before, but for the XP and level facts.
+    assert [key for key in sheet if key in order] == order
+    assert (list(sheet["abilities"]), list(sheet["currency"])) == (["strength", "dexterity"], ["gold", "copper"])
+    assert (sheet["experience_points"], sheet["level"], sheet["levelUpsPending"]) == (550, 1, 1)

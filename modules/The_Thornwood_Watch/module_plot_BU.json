@@ -25,6 +25,7 @@
       "sideQuests": [
         {
           "id": "SQ001",
+          "xpTier": "major",
           "publicLead": {"version": 1, "activation": "ready", "waypoints": [
             {"label": "Get the East Tower's bell ringing again", "destinationLocationId": "RO04", "publicRoad": ["RO01", "RO04"], "until": {"visited": ["RO04"]}},
             {"label": "Ask Quartermaster Brann for the spare crystal", "destinationLocationId": "RO02", "publicRoad": ["RO01", "RO02"], "until": {"visited": ["RO02"]}},
@@ -83,6 +84,7 @@
         },
         {
           "id": "SQ002",
+          "xpTier": "minor",
           "publicLead": {"version": 1, "activation": "ready", "waypoints": [
             {"label": "Ask Trader Sila about the stolen goods", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"], "until": {"visited": ["RO03"]}},
             {"label": "Ask Trader Sila where the goods were lost", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"], "activation": "started"}
@@ -128,6 +130,7 @@
       "sideQuests": [
         {
           "id": "SQ003",
+          "xpTier": "minor",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Help the hermit clear the spring", "destinationLocationId": "TW04", "publicRoad": ["TW01", "TW04"], "after": {"visited": ["TW04"]}}
           ]},
@@ -151,6 +154,7 @@
         },
         {
           "id": "SQ004",
+          "xpTier": "minor",
           "publicLead": {"version": 1, "activation": "ready", "waypoints": [
             {"label": "Look for Ranger Gareth at the Wolf's Den", "destinationLocationId": "TW06", "publicRoad": ["TW01", "TW06"]}
           ]},
@@ -199,6 +203,7 @@
       "sideQuests": [
         {
           "id": "SQ005",
+          "xpTier": "standard",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Help the Withered Hart", "destinationLocationId": "NC03", "publicRoad": ["NC01", "NC03"], "after": {"visited": ["NC03"]}}
           ]},
@@ -222,6 +227,7 @@
         },
         {
           "id": "SQ006",
+          "xpTier": "standard",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Help Ranger Thane at the camp", "destinationLocationId": "NC04", "publicRoad": ["NC01", "NC02", "NC04"], "after": {"visited": ["NC04"]}}
           ]},

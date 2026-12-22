@@ -7,6 +7,7 @@ from pathlib import Path
 import uuid
 from dataclasses import dataclass, field
 from functools import cached_property
+from types import SimpleNamespace
 
 from core.nql import experience, genesis, occupants
 from utils.enhanced_logger import warning
@@ -15,6 +16,7 @@ from utils.roster_conversion import Game, seeds
 from utils.state_transaction import (
     JournalPhase, ParticipantKind, StateTransactionCoordinator, TransactionError,
     TransactionBlockedError, TransactionRecoveryRequiredError, _durable_sync_directory, _durable_write_json,
+    _load_json_strict,
 )
 from utils.transient_filesystem import retry_transient_filesystem
 from utils.xp import combat_award, get_xp_for_cr, load_json_file
@@ -88,6 +90,17 @@ class _EventTransactions(StateTransactionCoordinator):
             if wanted.keys() & claims.keys():
                 raise TransactionBlockedError("XP subject has an unresolved receipt")
 
+    def _apply_snapshot(self, path, snapshot):
+        # A snapshot's fields are sorted. The file keeps its own order, so a paid
+        # sheet reads the same to every model but for the XP and level facts.
+        if snapshot.exists:
+            try:
+                current = _load_json_strict(path)
+            except (OSError, ValueError):
+                current = None
+            snapshot = SimpleNamespace(exists=True, value=_in_order(snapshot.value, current))
+        super()._apply_snapshot(path, snapshot)
+
     def _write_order(self, plan):
         ordered = sorted(super()._write_order(plan), key=lambda item: (
             item[1].canonical_path != self.ledger_path, item[1].kind is ParticipantKind.ENCOUNTER,
@@ -116,6 +129,16 @@ class _EventTransactions(StateTransactionCoordinator):
             return False
         claim = self._puzzle_claim_image(journal["transaction_id"], participant)
         return claim is not None and claim.digest == digest
+
+
+def _in_order(value, like):
+    """`value` with the fields of each object in the order `like` has them."""
+    if isinstance(value, dict) and isinstance(like, dict):
+        keys = [key for key in like if key in value] + [key for key in value if key not in like]
+        return {key: _in_order(value[key], like.get(key)) for key in keys}
+    if isinstance(value, list) and isinstance(like, list):
+        return [_in_order(item, like[index] if index < len(like) else None) for index, item in enumerate(value)]
+    return value
 
 
 @dataclass(frozen=True)
@@ -362,9 +385,11 @@ def _ledger(coordinator, root):
             raise ValueError("Invalid event XP subject")
         # Old private wildcard rows load without matching any payable subject.
         if row.get("source") == "abandoned" and row["xp"] == 0 and (
-                oid == "*" or oid.startswith(("occ:", "combat:", "puzzle:"))):
+                oid == "*" or oid.startswith(("occ:", "combat:", "puzzle:", "quest:"))):
             continue
         if oid.startswith("puzzle:") and row.get("source") == "puzzle" and row["xp"] >= 0:
+            continue
+        if oid.startswith("quest:") and row.get("source") == "quest" and row["xp"] >= 0:
             continue
         if not oid.startswith("occ:") or row.get("source") not in ("combat", "settlement") or row["xp"] <= 0:
             raise ValueError("Invalid event XP subject")
