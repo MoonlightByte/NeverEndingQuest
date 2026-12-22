@@ -23,7 +23,7 @@ and no model: ``strip`` takes it out where the plot is read.
 ``ways`` lists the places one step from the party's own, from the game's map,
 also places not seen yet: without them a player who looks for a way on is told
 there is none. A way the author keeps secret is left out until the party has
-walked it.
+walked it. Where only a door hints at one, nothing is listed.
 
 ``leads`` returns None when the records are busy, missing or disagree: the
 journal is then shown as before. ``notes`` and ``ways`` return None in the same
@@ -373,6 +373,8 @@ def _ways(module, _, party, live, folder, authored, root):
         # Without the author's list a secret door at either end may stand on this way.
         return (here, key) in marks if marks is not None else _secret_door(nodes[here]) or _secret_door(nodes[key])
 
+    if marks is None and any(map(secret, near)):
+        return None  # the door rule cannot tell which ways are honest: a short list would deny them
     out = []
     for key, minutes in near.items():
         name = _label(nodes[key]["location_data"].get("name")) if key == came else atlas.names.get(key)

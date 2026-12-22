@@ -3331,12 +3331,39 @@ def test_the_authors_secret_ways_stay_secret_until_walked(shipped_ways):
     marks = said.pop("hiddenWays")
     path.write_text(json.dumps(said))
     assert _held_back(game)[0] == _KEEP_SECRETS
-    # Another adventure under this name, or a list that cannot be read: the doors decide, and nothing secret slips out there.
+    # Another adventure under this name, or a list that cannot be read: a place beside a secret door says nothing at all,
+    # any other place names every way. No list is short, so none denies an honest way.
     other = dict(said, start=dict(said["start"], locationId="A02"))
     for broken in (other, dict(said, hiddenWays=[*marks, "A01"]), dict(said, hiddenWays=[dict(marks[0], to=3)])):
         path.write_text(json.dumps(broken))
-        by_door = _held_back(game)[0]
-        assert len(by_door) == 38 and _KEEP_SECRETS - by_door == {("B02", "B08")}
+        held = _held_back(game)[0]
+        assert held and _KEEP_SECRETS - held == {("B02", "B08")}  # that way has no door
+        assert all(game.stand(here) is None for here in {here for here, _ in held})
+
+
+def test_the_way_the_hart_shows_is_not_told_before_it_is_walked(shipped_ways):
+    """SQ005: healed, it guides the party to the Nexus by a hidden way. The Grove's own way there is no secret."""
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    held, total = _held_back(game)
+    assert held == {("NC03", "NC05")} and total == 42
+    came = [("NC01", "NC03")]
+    assert game.stand("NC03", came) == ("Corrupted Entry Cave (5 minutes, the way the party came) and Doomed Explorer's Camp "
+                                        "(5 minutes)")
+    assert "The Corrupted Nexus (8 minutes" in game.stand("NC02")
+    # Walked once, in either direction, it is named from then on.
+    for walk in ([("NC03", "NC05"), ("NC05", "NC02"), ("NC02", "NC01")], [("NC05", "NC03"), ("NC03", "NC01")]):
+        assert "The Corrupted Nexus (8 minutes)" in game.stand("NC03", walk + came)
+    # Nobody is stuck: over named ways alone, every place can be reached from every other.
+    named = {here: game.stand(here) for here in game.areas}
+    for start in game.areas:
+        seen, todo = {start}, [start]
+        while todo:
+            text = named[todo.pop()]
+            new = {key for key, (_, room) in game.areas.items() if room["name"] + " (" in text} - seen
+            seen |= new
+            todo += new
+        assert seen == set(game.areas), start
 
 
 def test_ways_of_an_adventure_without_the_list_follow_its_doors(waypoint_game):
@@ -3349,7 +3376,7 @@ def test_ways_of_an_adventure_without_the_list_follow_its_doors(waypoint_game):
 
     assert ways() == "Ford (5 minutes) and Hidden Vault (5 minutes)"  # a name is not read for its meaning
     vault["doors"] = [dict(name="Panel", type="secret", locked=False)]
-    assert ways() == "Ford (5 minutes)"
+    assert ways() is None  # the door does not say which way is the secret one: no list, rather than a short one
     trip = [dict(id="journal:Old_World/1/" + kind, kind=kind, place="loc:Old_World/" + end, tick=1)
             for kind, end in (("departure", "A03"), ("arrival", "A01"))]
     game.live["journal"]["entries"] = trip

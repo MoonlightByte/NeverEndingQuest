@@ -871,7 +871,7 @@
   "modules/The_Thornwood_Watch/media/npcs/trader_sila.jpg": "f815eedd300cb3dadc3d1138cc14bb602b262d07375a47671a3ea8c07c28b436",
   "modules/The_Thornwood_Watch/media/npcs/trader_sila_thumb.jpg": "91ea1c9b1500375fb77f00e740f2a9d83c2a0d646bb5f1293fc9a0422077d03a",
   "modules/The_Thornwood_Watch/module_context_BU.json": "07a2660e723ee60240b84505e633afd0654ca43c2acbd6959967064c56ef9db3",
-  "modules/The_Thornwood_Watch/module_declaration.json": "e18c91e8412965340cb5b19dcc6a2d3793dd5b71bce98038a9a65df47dc6efc8",
+  "modules/The_Thornwood_Watch/module_declaration.json": "ee6bfc4ff4d0c1d210b0b1b36b524dd4b6baee0d944e15821e1c1c6815148d6b",
   "modules/The_Thornwood_Watch/module_items.json": "6f62154e2dce9fb02ff86d7668433c251a367a5659a004fd97f5aaae3b757711",
   "modules/The_Thornwood_Watch/module_plot_BU.json": "4aa32e7e4710ca0104395b8ad5bd587432a1d0c6b8c686294ea7d2a05e386870",
   "modules/The_Thornwood_Watch/monsters/.gitkeep": "655ce723c81379d1d283cfb59b404605273b35565b546732ef830e9d6ffb2e47",
