@@ -1066,6 +1066,7 @@ def commit_all(game, actions, origin=None):
 @pytest.mark.parametrize("count, members", [(None, 2), (3, 3), (9, 2), ("3", 2)])
 @pytest.mark.parametrize("attitude", ["friendly", "indifferent"])
 def test_group_that_stands_down_is_paid_once_and_stays(group_game, count, members, attitude):
+    import json
     from core.nql import travel
 
     game = group_game
@@ -1075,6 +1076,8 @@ def test_group_that_stands_down_is_paid_once_and_stays(group_game, count, member
     row, pay = game.row(), [members * 25 // 2] * 2
     assert (row["count"], row["attitude"], row.get("tally")) == (members, attitude, None) and game.each() == pay
     assert travel._hostiles(game.place, ".") == []
+    with open("modules/event_xp.json", encoding="utf-8") as stream:
+        assert "owed" not in json.load(stream)
     # Said again, or after a betrayal, it is an attitude change and no more.
     for turn in range(2):
         assert not game.xp.is_settlement(act, game.xp.freeze(game.party))
@@ -1330,6 +1333,91 @@ def test_no_block_is_made_unless_a_reviewed_reply_settles(group_game, monkeypatc
     # A block that says no rating is no reason to make another.
     (tmp_path / "modules" / game.module / "monsters" / "bandit.json").write_text("{}")
     assert game.xp.freeze(game.party).eligible == ()
+
+
+@pytest.fixture
+def stat_block_route(group_game, monkeypatch, tmp_path):
+    """Two groups without stat blocks, and who was asked for one: the guarded route or the plain one."""
+    import json
+    import main
+    from types import SimpleNamespace
+    from core.ai import api_client
+    from utils.capture import live_provider_call as live
+
+    folder = tmp_path / "modules" / group_game.module / "monsters"
+    block = dict(json.loads((folder / "bandit_warrior.json").read_text(encoding="utf-8")), challengeRating=2)
+    for name in ("bandit_sentry", "bandit_warrior"):
+        (folder / (name + ".json")).unlink()
+    schemas = tmp_path / "schemas"
+    if not schemas.exists():
+        schemas.symlink_to(main.os.path.join(main.os.path.dirname(main.__file__), "schemas"))
+    route = SimpleNamespace(guarded=[], plain=[], silent=False, live=live)
+
+    def answer():
+        message = SimpleNamespace(content=json.dumps(block), refusal=None, tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None, model="stub")
+
+    def guarded(task_id, messages, kwargs, *, policy, **more):
+        route.guarded.append((task_id, policy))
+        if route.silent:
+            raise live.LiveProviderUnavailable(task_id)
+        return answer()
+
+    def plain(**kwargs):
+        route.plain.append(kwargs["task_id"])
+        return answer()
+
+    monkeypatch.setattr(live, "call_live_provider", guarded)
+    monkeypatch.setattr(api_client, "create_completion", plain)
+    monkeypatch.setattr(live, "_active_scope", None)
+    return route
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+@pytest.mark.parametrize("attitude", ["friendly", "indifferent"])
+def test_a_silent_model_is_asked_once_a_turn_and_the_pay_stays_open(group_game, stat_block_route, monkeypatch, attitude):
+    import json
+
+    game, route = group_game, stat_block_route
+    monkeypatch.setattr(route.live, "_active_scope", route.live.LiveTurnScope())
+    ids = [game.oid.rsplit("/", 1)[0] + "/" + name for name in ("bandit_sentry", "bandit_warrior")]
+    peace = [stand_down(oid, attitude) for oid in ids]
+
+    def turn():
+        """Who could be paid before this peace, and what each member has after it."""
+        route.guarded.clear()
+        origin = game.xp.freeze(game.party)
+        game.xp.rate(peace, origin)
+        assert commit_all(game, peace, origin) is None
+        assert game.row()["attitude"] == attitude and route.plain == []
+        return [oid for oid in ids if oid in dict(origin.eligible)], game.each()
+
+    route.silent = True
+    for _ in range(2):  # a second failure keeps it open too
+        assert turn() == (ids, [0, 0])
+        assert route.guarded == [("T034", "advisory")]
+        with open("modules/event_xp.json", encoding="utf-8") as stream:
+            assert json.load(stream) == {"version": 1, "subjects": {}, "owed": ids}
+    route.silent = False
+    assert turn() == (ids, [900, 900])
+    assert route.guarded == [("T034", "advisory")] * 2
+    assert turn() == ([], [900, 900]) and route.guarded == []
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+def test_a_fights_own_stat_block_keeps_the_plain_route(group_game, stat_block_route, monkeypatch):
+    """The fight asks in a child process, which has no player's turn."""
+    import sys
+    from core.generators import combat_builder, monster_builder
+
+    def child(argv, **kwargs):
+        monkeypatch.setattr(sys, "argv", ["monster_builder.py", *argv[-5:]])
+        monster_builder.main()
+        return 0, "", ""
+
+    monkeypatch.setattr(combat_builder, "run_fenced", child)
+    assert combat_builder.load_or_create_monster("bandit_warrior", "Bandit Warrior")["challengeRating"] == 2
+    assert (stat_block_route.plain, stat_block_route.guarded) == (["T034"], [])
 
 
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
