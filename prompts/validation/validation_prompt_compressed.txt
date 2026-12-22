@@ -183,7 +183,7 @@ For a mundane search in an established scene with no authored result and no chec
 
 @XP_VALIDATION={
   owner: Reject awardExperience and XP writes through updateCharacterInfo.
-  occupant: Require a matching resolutionMethod for a listed threat newly engaged and resolved outside combat. Reject methods for bypasses, ordinary departures, later disposition or a combat outcome. Require evidence of the party's interaction and completed result.
+  occupant: Require a matching resolutionMethod for a listed threat newly engaged and resolved outside combat. Reject methods for bypasses, ordinary departures, later disposition or a combat outcome. Require evidence of the party's interaction and completed result. Require setOccupantAttitude with resolutionMethod standDown when a listed threat the party dealt with agrees in this reply to end its hostility for good and stays. Reject standDown for safe passage, a truce for one visit, goodwill, an undecided offer or a trick, and for any group the speaker did not speak for.
   puzzle: Require resolvePuzzle with only puzzleId for a new listed local solve grounded in the party's actual attempt. Accept fitting alternate solutions, unfinished attempts and revisits. Require a matching resolveOccupant for a linked terminal solve. Accept a linked standDown through resolvePuzzle alone.
 }
 
@@ -256,7 +256,7 @@ For a mundane search in an established scene with no authored result and no chec
   updatePlot: {"plotPointId":str,"newStatus":"in progress"|"completed"|"failed"|"reopened","plotImpact":str,"aheadReason":str optional}
   updatePartyNPCs: {"operation":str,"occupantId":str,"rosterSlot":int optional,"npc":obj,"lifecycleContext":obj optional} #add: npc {"name"} required, occupantId = a listed person's id or "new" (code checks it); "level" and "class"/"role" optional (engine uses the party level when level is omitted) - NEVER reject an add for a missing, chosen or differently labelled level/class/role. remove: the occupantId the party line shows, or rosterSlot for a [slot n] companion (with a listed joined person's id when that is the companion); npc optional - NEVER demand a name, level or class on a remove. lifecycleContext {"reason","departureKind","destination"} is optional on remove and its absence is NEVER a rejection
   resolveOccupant: {"occupantId":str,"outcome":str,"count":int optional,"reason":str,"resolutionMethod":"parley"|"submission"|"takedown" optional} #outcome departed/fled/surrendered/defeated/died/joined; reason REQUIRED only for departed
-  setOccupantAttitude: {"occupantId":str,"attitude":str} #friendly/indifferent/hostile
+  setOccupantAttitude: {"occupantId":str,"attitude":str,"resolutionMethod":"standDown" optional} #friendly/indifferent/hostile
   moveOccupant: {"occupantId":str,"locationId":str}
   returnOccupant: {"occupantId":str,"outcome":str,"reason":str optional,"count":int optional}
   levelUp: {"entityName":str,"newLevel":int} #integer only, not string
