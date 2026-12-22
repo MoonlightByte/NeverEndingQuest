@@ -9387,7 +9387,8 @@ def process_ai_response(
                     post_combat_history
                 )
                 ai_response_after_combat = run_outside_response_fence(
-                    get_ai_response, post_combat_history, detached_context=detached_context,
+                    get_ai_response, _without_settled_check_note(post_combat_history),
+                    detached_context=detached_context,
                 )
                 
                 # Set flag to indicate we just finished combat (for XP display fix)
@@ -11060,6 +11061,24 @@ def _prepare_rebuilt_history_for_t067(
     return order_conversation_messages(detached_history, main_system_prompt_text), main_rulebook
 
 
+def _without_settled_check_note(history):
+    """#2597: the history for the request right after a fight. The turn's CHECK
+    RESULTS were answered by the reply that started the fight, and that reply is
+    not in the history, so the note would read as still open. A copy: the saved
+    history keeps the note."""
+    from core.managers.checks_runtime import settled_results_note
+
+    note = settled_results_note(sum(
+        1 for message in history if isinstance(message, dict) and message.get("role") == "assistant"))
+    for index in range(len(history) - 1, -1, -1) if note else ():
+        message = history[index]
+        if (isinstance(message, dict) and message.get("role") == "user"
+                and isinstance(message.get("content"), str) and note in message["content"]):
+            settled = dict(message, content=message["content"].replace(note, "", 1))
+            return [*history[:index], settled, *history[index + 1:]]
+    return history
+
+
 def _current_state_target(messages):
     """#223: the index of the flagged rebuilt message a request should carry
     the current state on, or None. A player turn after it means the history
@@ -12170,7 +12189,7 @@ def _resume_active_combat(
     ai_response_after_combat = None
     if not combat_still_active:
         try:
-            ai_response_after_combat = get_ai_response(conversation_history)
+            ai_response_after_combat = get_ai_response(_without_settled_check_note(conversation_history))
         except LiveProviderCompletedError as refused:
             # #442: the fight's result is kept; the turn loop starts.
             followup = _provider_refusal_followup(refused)

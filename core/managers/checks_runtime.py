@@ -604,13 +604,24 @@ def check_results_note(turn_marker=None, *, settlement=None) -> str:
     if not lines:
         LAST_NOTE = ""
         return ""
-    LAST_NOTE = ("\nCHECK RESULTS (the rules engine settled the rolls and actions you left open last turn; open this response by "
-                 "narrating each outcome in story terms, then answer every part of the new input; never re-roll or re-add; the player already "
-                 "sees these numbers on the dice receipt, so do not restate dice, bonus, total, DC or margin; a not-resolved, "
-                 "declined or Rest line has no success or failure: show in the scene what became of it (the character lets it go, moves on, "
-                 "is cut off, rests), in story words, never the line's words): "
-                 + " | ".join(lines) + "\n" + "".join(read_note(line) for line in lines))
+    LAST_NOTE = _results_text(lines)
     return LAST_NOTE
+
+
+def _results_text(lines: List[str]) -> str:
+    return ("\nCHECK RESULTS (the rules engine settled the rolls and actions you left open last turn; open this response by "
+            "narrating each outcome in story terms, then answer every part of the new input; never re-roll or re-add; the player already "
+            "sees these numbers on the dice receipt, so do not restate dice, bonus, total, DC or margin; a not-resolved, "
+            "declined or Rest line has no success or failure: show in the scene what became of it (the character lets it go, moves on, "
+            "is cut off, rests), in story words, never the line's words): "
+            + " | ".join(lines) + "\n" + "".join(read_note(line) for line in lines))
+
+
+def settled_results_note(turn_marker) -> str:
+    """#2597: the CHECK RESULTS text the DM turn ``turn_marker`` was given, rebuilt
+    from its saved lines; "" when it had none or a check's damage is still to be told."""
+    lines = checks_state.delivered_for_turn(turn_marker)
+    return _results_text(lines) if lines and not checks_state.damage_for_turn(turn_marker) else ""
 
 
 LAST_REST_OFFERS: List[Dict[str, Any]] = []  # the open Hit Die offers in the current turn's DM note (#1472)

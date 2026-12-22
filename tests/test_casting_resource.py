@@ -457,11 +457,11 @@ def after_fight(tmp_path, monkeypatch):
                         lambda message, is_processing: status.append(is_processing))
     monkeypatch.setattr(main.process_ai_response, "_just_finished_combat", False, raising=False)
 
-    def turn(first, *after):
+    def turn(first, *after, history=None):
         replies[:] = after
         for seen in (ran, shown, notices, asked, status):
             seen.clear()
-        history = [{"role": "user", "content": "Fixture"}]
+        history = [{"role": "user", "content": "Fixture"}] if history is None else history
         result = main.process_ai_response(first, copy.deepcopy(party), {}, history)
         assert not replies
         return result
@@ -564,3 +564,31 @@ def test_dropped_fight_stays_out_of_history_beside_a_dropped_change(after_fight,
     history = after_fight.saved()
     assert history[-1] == result and [m for m in history if m.get("post_combat_drop")]
     assert "createEncounter" not in json.dumps(history) and "burst from the thornbushes" not in json.dumps(history)
+
+
+@pytest.mark.parametrize("case", ["settled", "earlier_turn", "damage_untold"])
+def test_request_after_a_fight_drops_only_the_settled_check_note(after_fight, tmp_path, monkeypatch, case):
+    from core.managers import checks_runtime, checks_state
+
+    monkeypatch.setattr(checks_state, "CHECKS_STATE_PATH", str(tmp_path / "checks_state.json"))
+    line = ("Hilda Stealth check: the game rolled 10; 10 +1 = 11 vs DC 13: fails by 2 "
+            "[crossing the bandit trail quietly]")
+    checks_state.write_checks_state(dict(checks_state.load_checks_state(), results=[line]))
+    note = checks_runtime.check_results_note(0 if case == "earlier_turn" else 1)
+    assert note.startswith("\nCHECK RESULTS (") and note.endswith(line + "\n")
+    if case == "damage_untold":
+        state = checks_state.load_checks_state()
+        state["delivered"]["damageRows"] = [{"checkId": "c", "result": 1, "effect": "4 damage"}]
+        checks_state.write_checks_state(state)
+    told = "Dungeon Master Note: Current location: Bandit Trail (TW02)."
+    history = [{"role": "assistant", "content": "Kira slips ahead."},
+               {"role": "user", "content": told + note + " Player: roll"},
+               {"role": "user", "content": "[COMBAT CONCLUDED - HISTORICAL RECORD]"}]
+    quiet = json.dumps({"narration": "Quiet.", "actions": []})
+    after_fight.turn(AFTER_WON_FIGHT, quiet, history=history)
+    sent, = after_fight.asked
+    assert sent[1]["content"] == told + ("" if case == "settled" else note) + " Player: roll"
+    assert [sent[0], *sent[2:]] == [history[0], history[2]]
+    # Only the request leaves it out: the history the game keeps still has the turn as it was.
+    assert history[1]["content"] == told + note + " Player: roll"
+    assert history[-1] == {"role": "assistant", "content": quiet}
