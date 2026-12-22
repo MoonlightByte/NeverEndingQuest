@@ -560,6 +560,9 @@ class LiveTurnScope:
     # Set once this turn's narration is on screen: a later wait in the turn is
     # its finishing work (#1633 departure, records), not the Dungeon Master's answer.
     reply_shown: bool = False
+    # #2577: (the storyteller's note, its reviewer's note) with this player turn's
+    # leads, frozen before the first draft so every retry tells the same, or None.
+    lead_notes: tuple = None
 
     def count_turn_resend(self):
         """The owner (2026-12-13): count one more resend in this player turn
