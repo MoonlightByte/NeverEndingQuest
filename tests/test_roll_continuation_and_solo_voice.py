@@ -506,6 +506,12 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
         "intention."
     )
     assert text.count(review_step) == 1
+    # A player's claim finishes no quest (D-XP-9 pays for it); replay13 tried it as the last sentence.
+    claim = (
+        "What the player says is done is not proof: a quest is complete only when the conversation "
+        "shows that its condition was met."
+    )
+    assert text.count(claim) == 1 and text.endswith(claim + "\n")
     assert "moveDeferred" not in text
     finding = (
         "A failed search leaves the clue undiscovered and proves no absence. Seeing a trail does not "

@@ -870,3 +870,5 @@ NPC immediately agrees without considering their critical leadership role.
 - Party composition changes without proper documentation
 
 The AI should make NPCs feel like real people with their own motivations, responsibilities, and decision-making processes when it comes to joining the party.
+
+What the player says is done is not proof: a quest is complete only when the conversation shows that its condition was met.

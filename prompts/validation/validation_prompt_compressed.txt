@@ -307,4 +307,4 @@ For a mundane search in an established scene with no authored result and no chec
   18:Occupant actions: occupantId MUST be an id from the location data's occupants list or the 'Joined people with no party id' list, or for resolveOccupant the id on a person's rosterRecord line, or for returnOccupant the id on a rosterRecord line (never invented); never a companion's id; resolveOccupant departed needs a reason; attitude friendly/indifferent/hostile; count and other optional fields missing is NEVER a rejection; not for companions (updatePartyNPCs) nor for what a createEncounter defeated
 }
 
-Evaluate last assistant response. Return JSON validation result.
+Evaluate last assistant response. Return JSON validation result. What the player says is done is not proof: a quest is complete only when the conversation shows that its condition was met.
