@@ -26,7 +26,8 @@
         {
           "id": "SQ001",
           "publicLead": {"version": 1, "waypoints": [
-            {"label": "Ask Old Tommen about the shade on the moor", "destinationLocationId": "A02", "publicRoad": ["A01", "A02"], "until": {"visited": ["B06"]}}
+            {"label": "Ask Old Tommen about the shade on the moor", "destinationLocationId": "A02", "publicRoad": ["A01", "A02"], "until": {"visited": ["B06"]}},
+            {"label": "Speak with the spirit in the clearing", "destinationLocationId": "B06", "publicRoad": ["B03", "B06"], "after": {"visited": ["B06"]}}
           ]},
           "title": "Superstition and Shadows",
           "description": "Old Tommen warns of 'the shade on the moor', a restless spirit seen drifting toward the village at night. If the party follows his tale into the Gloamwood, it leads to the Mournful Ghost of the Spectral Clearing, whose cryptic words offer hints about the keep and the missing villagers.",
@@ -55,7 +56,9 @@
     {
       "id": "PP002",
       "publicLead": {"version": 1, "waypoints": [
-        {"label": "Follow the forest trail toward the keep", "destinationLocationId": "B03", "publicRoad": ["B01", "B03"], "until": {"visited": ["B03"]}}
+        {"label": "Follow the forest trail toward the keep", "destinationLocationId": "B03", "publicRoad": ["B01", "B03"], "until": {"visited": ["B03"]}},
+        {"label": "Keep looking for the way to the keep", "destinationLocationId": "B06", "publicRoad": ["B03", "B06"], "after": {"visited": ["B03"]}, "until": {"visited": ["B07"]}},
+        {"label": "Go on to the Keep of Doom", "destinationLocationId": "C01", "publicRoad": ["B07", "C01"], "after": {"visited": ["B07"]}, "recommendedLevel": 4}
       ]},
       "title": "The Road to Doom",
       "description": "Tracking clues and rumors, the party must brave the haunted forest and reach the Keep of Doom. Along the way, they navigate treacherous terrain, spectral ambushes, and lingering wards. The forest is alive with unnatural energies, and the party may encounter allies or enemies who help or hinder their journey.",
@@ -104,6 +107,9 @@
     },
     {
       "id": "PP003",
+      "publicLead": {"version": 1, "waypoints": [
+        {"label": "Find a way into the keep", "destinationLocationId": "C02", "publicRoad": ["C01", "C02"], "recommendedLevel": 4}
+      ]},
       "title": "Breach the Keep",
       "description": "The party must reach and enter the foreboding Keep of Doom. This quest completes when the party successfully enters the keep through any means.",
       "location": "SK001",
@@ -124,6 +130,9 @@
       "sideQuests": [
         {
           "id": "SQ005",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Settle matters with the Black Banner camp", "destinationLocationId": "D04", "publicRoad": ["D01", "D02", "D04"], "after": {"visited": ["D04"]}, "recommendedLevel": 5}
+          ]},
           "title": "The Black Banner Mercenaries",
           "description": "A band of mercenaries camps near the keep, seeking treasure. They may be allies, rivals, or obstacles depending on party interactions.",
           "involvedLocations": [
@@ -136,6 +145,10 @@
     },
     {
       "id": "PP004",
+      "publicLead": {"version": 1, "waypoints": [
+        {"label": "Search the keep for the source of the curse", "destinationLocationId": "C05", "publicRoad": ["C01", "C03", "C05"], "until": {"visited": ["C05"]}, "recommendedLevel": 4},
+        {"label": "End the curse in the Relic Chamber", "destinationLocationId": "E07", "publicRoad": ["E04", "E06", "E07"], "after": {"visited": ["E07"]}, "recommendedLevel": 4}
+      ]},
       "title": "The Heart of Darkness",
       "description": "Within the keep's depths lies the source of the curse: the vengeful spirit of Sir Garran Vael, corrupted by dark magic. The party must confront him, either by combat, exorcism, or fulfilling his final wish to find peace.",
       "location": "TCD001",

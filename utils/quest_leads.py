@@ -80,8 +80,11 @@ def _fault(row, rooms, quest_ids):
         return isinstance(value, str) and _ROOM.fullmatch(value) and len(rooms.get(value, ())) == 1
 
     if (not isinstance(row, dict) or not {"label", "destinationLocationId"} <= set(row)
-            or set(row) - {"label", "destinationLocationId", "publicRoad", "after", "until", "recommendedLevel"}):
+            or set(row) - {"label", "destinationLocationId", "publicRoad", "activation", "after", "until",
+                             "recommendedLevel"}):
         return "fields"
+    if row.get("activation", "started") not in ("started", "ready"):
+        return "activation"
     label = row["label"]
     if (not isinstance(label, str) or not 8 <= len(label) <= 60 or not label.isascii()
             or not label.isprintable() or label != label.strip() or label.endswith(".")):
@@ -265,11 +268,13 @@ def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
         plan = plans.get(key)
         if not plan or quests.is_closed(entry) or entry["open"]:
             continue
-        if entry["status"] != quests.IN_PROGRESS and not (
-                plan.get("activation") == "ready" and entry["ready"]
-                and (parent is None or status.get(parent) in (quests.IN_PROGRESS, quests.COMPLETED))):
+        begun = entry["status"] == quests.IN_PROGRESS
+        if not begun and not (entry["ready"] and (
+                parent is None or status.get(parent) in (quests.IN_PROGRESS, quests.COMPLETED))):
             continue
         for way in plan["waypoints"]:
+            if not begun and way.get("activation", plan.get("activation")) != "ready":
+                continue  # its own word first, then the quest's
             place, until = way["destinationLocationId"], way.get("until")
             # A visit retires a direction, not the task there: it stays until the party leaves.
             done = until and holds(until) and not (place == atlas.here and place in until.get("visited", ()))

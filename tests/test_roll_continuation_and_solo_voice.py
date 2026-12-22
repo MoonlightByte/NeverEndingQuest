@@ -2518,6 +2518,13 @@ def test_waypoints_run_in_order_and_retire(waypoint_game):
     assert game.lines() == [second + " Head to Old Gate."]
     game.status = dict(P1="completed", S1="completed")
     assert game.lines() == []
+    game.author(S1=dict(activation="ready", waypoints=[
+        _way("Mend the ford's old marker", "A02", until=dict(visited=["A02"])),
+        _way("Speak with the gate warden", "B01", activation="started")]))
+    game.status = dict(P1="completed")
+    assert game.lines() == []  # the second waits for the quest itself
+    game.status = dict(P1="completed", S1="started")
+    assert game.lines() == [second + " Head to Old Gate."]
     game.author(S1=dict(waypoints=[_way("Mend the ford's old marker", "A02")]))
     game.status = dict(P1="completed")
     assert game.lines() == []  # not begun, and not marked ready
@@ -2572,7 +2579,7 @@ GOOD_WAY = dict(label="Cross the ford to the old gate", destinationLocationId="B
     (dict(), True), (dict(label="Go east"), False), (dict(label="x" * 61), False), (dict(label="Cross the ford."), False),
     (dict(label="Cross the f\u00f6rd now"), False), (dict(destinationLocationId="gate"), False), (dict(extra=1), False),
     (dict(publicRoad=["B01"]), False), (dict(recommendedLevel=0), False), (dict(recommendedLevel=21), False),
-    (dict(after={}), False), (dict(until=dict(visited=[])), False), (dict(after=dict(seen=["A01"])), False),
+    (dict(activation="soon"), False), (dict(after={}), False), (dict(until=dict(visited=[])), False), (dict(after=dict(seen=["A01"])), False),
     (dict(destinationLocationId="Z09", publicRoad=["A01", "Z09"]), True), (dict(publicRoad=["A02", "B01", "A01"]), True),
     (dict(publicRoad=["A01", "B01"]), True), (dict(after=dict(completed=["P9"])), True),
     (dict(after=dict(visited=["B01"]), until=dict(visited=["B01"])), True)])
@@ -2621,8 +2628,11 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     before = copy.deepcopy(plot)
     assert clean_leads(plot, rooms) == [] and plot == before
     leads = {key: e["publicLead"] for key, _, e in quest_record.entries(plot) if "publicLead" in e}
-    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 9, "Keep_of_Doom": 7}[module]
-    assert not any("recommendedLevel" in w for lead in leads.values() for w in lead["waypoints"])
+    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 18, "Keep_of_Doom": 14}[module]
+    levels = {key: [w.get("recommendedLevel") for w in lead["waypoints"]] for key, lead in leads.items()
+              if any("recommendedLevel" in w for w in lead["waypoints"])}
+    assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP004=[3]), Keep_of_Doom=dict(
+        PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
     validator = ModuleValidator(folder, root / "schemas")
     validator.validate_typed_facts()
