@@ -47,6 +47,7 @@ class ModuleValidator:
         self.declaration_hazard_advisories = ()
         self.declaration_puzzle_advisories = ()
         self.module_item_advisories = ()
+        self.completed_scene_advisories = []
         
     def load_schemas(self, strict: bool = False):
         """Load all available schemas.
@@ -103,6 +104,11 @@ class ModuleValidator:
             if schema_type not in self.schemas:
                 return False, f"No schema available for type: {schema_type}"
 
+            if schema_type == "plot" and isinstance(data, dict):
+                # Optional scenery is checked separately against final room ids.
+                from utils.quest_record import entries
+                for _, _, entry in entries(data):
+                    entry.pop("completedScenes", None)
             if schema_type == "character" and isinstance(data, dict):
                 data, _ = repair_required_ammunition_field(data)
                 
@@ -911,6 +917,7 @@ class ModuleValidator:
                 files[stem] = path
             else:
                 files.setdefault(stem, path)
+        room_ids = []
         locations = {}
         for path in files.values():
             try:
@@ -920,6 +927,7 @@ class ModuleValidator:
             for location in data.get("locations") or [] if isinstance(data, dict) else []:
                 if isinstance(location, dict) and location.get("locationId"):
                     locations[location["locationId"]] = location
+                    room_ids.append(location["locationId"])
 
         def occupants_at(location):
             return set(occupant_ids(location))
@@ -947,6 +955,8 @@ class ModuleValidator:
             plot = json.loads(plot_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             plot = {}  # validate_plot_files reports it
+        from utils.completed_scenes import clean_scenes
+        self.completed_scene_advisories = clean_scenes(plot, room_ids)
         records = []
         for point in plot.get("plotPoints") or [] if isinstance(plot, dict) else []:
             if isinstance(point, dict):
@@ -1351,6 +1361,8 @@ class ModuleValidator:
             "declarationHazardAdvisories": self.declaration_hazard_advisories,
             "declarationPuzzleAdvisories": self.declaration_puzzle_advisories,
         }
+        if self.completed_scene_advisories:
+            report["completedSceneAdvisories"] = self.completed_scene_advisories
         if self.module_item_advisories:
             report["moduleItemAdvisories"] = self.module_item_advisories
         

@@ -985,6 +985,12 @@ class ModuleStitcher:
                 if not file_path.is_file():
                     return False, f"Required publication file is missing: {filename}"
                 data = load_object(file_path)
+                if schema_name == "plot_schema.json":
+                    # Optional scenery is not a publication gate. The typed
+                    # facts validator checks destinations against final ids.
+                    from utils.quest_record import entries
+                    for _, _, entry in entries(data):
+                        entry.pop("completedScenes", None)
                 validate_available_schema(data, schema_name, filename)
             for filename, schema_name in optional_files.items():
                 file_path = module_root / filename

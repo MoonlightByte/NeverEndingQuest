@@ -1875,3 +1875,302 @@ def test_spell_save_owner_target_bound_before_other_actor_correction(save_window
         play("Sacred Flame", incomplete, dict(cast, targetId="c"), second=True)
     assert len(calls) == 2 and calls[1]["actorId"] == "c"
     assert pause.value.player_message == "I need one more detail before resolving that action. What do you do?"
+
+
+@pytest.fixture
+def restored_scene(tmp_path, monkeypatch):
+    import json
+    from utils import shipped_modules
+
+    monkeypatch.chdir(tmp_path)
+    install = tmp_path / "install"
+    monkeypatch.setattr(shipped_modules, "install_root", lambda: str(install))
+    pair = dict(locationId="R01", description="The bridge stands again.")
+    side = dict(id="SQ001", involvedLocations=["R02"], status="completed")
+    point = dict(id="PP001", location="R", sideQuests=[side])
+    plot = dict(plotPoints=[point])
+    declaration = dict(format="neq-module-declaration", version=1, module="Old_World",
+                       start=dict(areaId="R", locationId="R01"))
+    for root in (tmp_path, install):
+        folder = root / "modules/Old_World"
+        folder.mkdir(parents=True)
+        (folder / "module_declaration.json").write_text(json.dumps(declaration))
+        if root == install:
+            side["completedScenes"] = [pair]
+        else:
+            (folder / "module_plot.json").write_text(json.dumps(plot))
+        (folder / "module_plot_BU.json").write_text(json.dumps(plot))
+    live = dict(format="nql-live-state", places=["loc:Old_World/R01", "loc:Old_World/R02"],
+                quests=[dict(id="quest:Old_World/SQ001", status="completed")])
+    Path("live_state.json").write_text(json.dumps(live))
+    room = dict(locationId="R01", description="Broken.", adventureSummary="Previously broken.",
+                accessibility="Blocked.", weatherConditions="Rain", typedFacts={"version": 1})
+    return room, live, folder, plot
+
+
+def test_completed_scene_upgrade_reopen_load_and_history(restored_scene, monkeypatch):
+    import json
+    from utils import completed_scenes, quest_record
+    room, live, folder, plot = restored_scene
+    previous = json.dumps(room)
+    saved = {p: p.read_bytes() for p in Path("modules").rglob("*.json")}
+    for status in ("started", "completed", "completed", "started", "failed", "completed"):
+        live["quests"][0]["status"] = status
+        Path("live_state.json").write_text(json.dumps(live))
+        view = completed_scenes.project("Old World", room)
+        if status == "completed":
+            assert view == dict(locationId="R01", description="The bridge stands again.",
+                                weatherConditions="Rain", typedFacts={"version": 1})
+        else:
+            assert view is room
+        assert json.dumps(room) == previous
+        assert all(p.read_bytes() == data for p, data in saved.items())
+    assert completed_scenes.project("Other", room) is room
+    monkeypatch.setattr(quest_record, "quest_view", lambda *a, **kw: None)
+    Path("modules/Old_World/module_plot.json").write_text(json.dumps(plot))
+    assert "completedScenes" not in json.dumps(quest_record.module_plot("Old World"))
+
+
+@pytest.mark.parametrize("fault", ["identity", "duplicate", "conflict", "unknown", "empty", "wrong_quest",
+                                   "wrong_module", "unreadable", "symlink", "parent", "absolute", "no_scene"])
+def test_completed_scene_ambiguous_or_missing_keeps_room(restored_scene, fault):
+    import json
+    from utils.completed_scenes import project
+    room, live, folder, plot = restored_scene
+    module = "Old_World"
+    point = plot["plotPoints"][0]
+    side = point["sideQuests"][0]
+    if fault == "identity":
+        (folder / "module_declaration.json").write_text("{}")
+    elif fault == "duplicate":
+        point["sideQuests"].append(side)
+    elif fault == "conflict":
+        point["completedScenes"] = side["completedScenes"]
+    elif fault == "unknown":
+        side["completedScenes"][0]["locationId"] = "X"
+    elif fault == "empty":
+        side["completedScenes"][0]["description"] = " "
+    elif fault == "wrong_quest":
+        live["quests"][0]["id"] = "quest:Old_World/SQ002"
+    elif fault == "wrong_module":
+        live["quests"][0]["id"] = "quest:New/SQ001"
+    elif fault == "parent":
+        module = "../Old_World"
+    elif fault == "absolute":
+        module = str(folder)
+    elif fault == "no_scene":
+        del side["completedScenes"]
+    Path("live_state.json").write_text("{" if fault == "unreadable" else json.dumps(live))
+    master = folder / "module_plot_BU.json"
+    master.write_text(json.dumps(plot))
+    if fault == "symlink":
+        other = folder.parent.parent / "elsewhere"
+        master.rename(other)
+        try:
+            master.symlink_to(other)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    assert project(module, room) is room
+
+
+def test_completed_scene_worker_and_admission(tmp_path, monkeypatch):
+    import json
+    from core.generators import module_generator as worker, plot_generator
+    from core.validation.validate_module_files import ModuleValidator
+
+    generator = plot_generator.PlotGenerator()
+    assert "completedScenes" not in json.dumps(plot_generator.model_facing_plot_schema(generator.schema))
+    good = dict(locationId="R01", description="The bridge stands again.")
+    scenes = [good, dict(good, locationId="X"), dict(good, description=None), 3]
+    point = dict(id="PP001", title="One", description="A", location="R01", nextPoints=[],
+                 status="not started", plotImpact="", sideQuests=[], completedScenes=scenes)
+    plot = dict(plotTitle="Bridge", mainObjective="Build", plotPoints=[point])
+    area = dict(locations=[dict(locationId="R01")])
+    assert not generator.validate_plot(plot, area)
+    assert point["completedScenes"] == [good]
+    assert worker._update_completion_ids(point, {"R01": "Z01"})
+    assert point["completedScenes"][0]["locationId"] == "Z01"
+    assert "completedScenes" not in json.dumps(worker._project_creator_plot(plot))
+    monkeypatch.chdir(tmp_path)
+    folder = Path("modules/Test")
+    (folder / "areas").mkdir(parents=True)
+    (folder / "R.json").write_text(json.dumps(area))
+    (folder / "areas/R_BU.json").write_text(json.dumps(area))
+    stage = dict(stageName="Bridge", completedScenes=[dict(good, locationId="R01"), {"bad": True}])
+    data = dict(mainPlot=dict(plotStages=[stage]))
+    worker.ModuleGenerator.generate_unified_plot_file(None, data, ["R"], "Test")
+    output = folder / "module_plot.json"
+    result = json.loads(output.read_bytes())
+    assert result["plotPoints"][0]["completedScenes"] == [stage["completedScenes"][0]]
+    result["plotPoints"][0]["completedScenes"] = [dict(good, locationId="X")]
+    output.write_text(json.dumps(result))
+    validator = ModuleValidator(folder, Path(__file__).parents[1] / "schemas")
+    validator.validate_typed_facts()
+    assert validator.completed_scene_advisories == ["PP001"]
+
+
+def _scene_inputs(room, module, area, monkeypatch):
+    import json
+    import main
+    from core.ai import conversation_utils as history
+    from core.nql import occupants
+    from utils import quest_record
+
+    here = room["locationId"]
+    party = dict(module=module, partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId=area, currentLocationId=here))
+    monkeypatch.setattr(history, "current_location_data", lambda *a, **kw: room)
+    monkeypatch.setattr(history, "_loot_for_view", lambda loc, *a: (loc, None, True))
+    monkeypatch.setattr(occupants, "location_record", lambda *a, **kw: None)
+    monkeypatch.setattr(occupants, "view", lambda *a, **kw: [])
+    monkeypatch.setattr(main, "get_location_data_from_party_tracker", lambda p: room)
+    monkeypatch.setattr(main.location_manager, "get_storage_at_location", lambda loc: [])
+    message = history._location_context_message(party, area, here)["content"]
+    arrival = main._transition_arrival_facts(party)
+    monkeypatch.setattr(main, "current_location_data", lambda *a, **kw: room)
+    monkeypatch.setattr(main, "create_module_validation_context", lambda *a, **kw: "")
+    monkeypatch.setattr(quest_record, "quest_view", lambda *a, **kw: None)
+    monkeypatch.setattr(quest_record, "typed_open_ids", lambda *a: [])
+    monkeypatch.setattr(occupants, "party_world", lambda *a, **kw: None)
+    monkeypatch.setattr(occupants, "place_roster", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_validation_storage_view", lambda *a: [])
+    candidate = json.dumps(dict(narration="Here.", actions=[]))
+    normal = dict(candidate=candidate, original_response=candidate, fixed_response=candidate, structure_message="")
+    node = dict(location_data=room, area_id=area, location_id=here)
+    snapshot = dict(module_name=module, nodes={here: node})
+    assembled = []
+
+    class StopBeforeProvider(Exception):
+        pass
+
+    def capture(messages, *args, **kw):
+        assembled.append(json.dumps(messages))
+        raise StopBeforeProvider
+
+    monkeypatch.setattr(main, "_assemble_validation_messages", capture)
+    for source in (snapshot, dict(module_name=module, nodes={})):
+        with pytest.raises(StopBeforeProvider):
+            main.validate_ai_response(candidate, "Wait", "Validate", [], party, normalization=normal,
+                                      module_snapshot=source, campaign_end=False)
+    return [message, arrival, *assembled]
+
+
+def test_completed_scene_story_arrival_and_review(restored_scene, monkeypatch):
+    room = restored_scene[0]
+    for body in _scene_inputs(room, "Old_World", "R", monkeypatch):
+        assert "The bridge stands again." in body
+        for hidden in ("Broken.", "Blocked.", "Previously broken.", "completedScenes"):
+            assert hidden not in body
+    assert room["description"] == "Broken."
+
+
+def test_completed_scene_does_not_trigger_plot_repair(monkeypatch):
+    import json
+    from types import SimpleNamespace as Box
+    from core.generators import module_generator, plot_generator
+    from utils import build_inputs
+
+    monster = {"completedScenes": [{"locationId": "R01"}]}
+    stage_schema = dict(type="array", items=dict(type="object", properties={"stageName": {"type": "string"}},
+                                               additionalProperties=False))
+    assert module_generator._parse_generated_field_value(
+        json.dumps([dict(monster, stageName="Bridge")]), "mainPlot.plotStages", stage_schema
+    ) == [{"stageName": "Bridge"}]
+    row = dict(monster, id="PP001", title="Bridge", description="River", location="R01",
+               status="not started", plotImpact="", nextPoints=[], sideQuests=[
+                   dict(monster, id="SQ001", title="Side", description="Flood", involvedLocations=["R01"],
+                        status="not started", plotImpact="")])
+    answer = Box(choices=[Box(message=Box(content=json.dumps(dict(plotPoints=[row]))))])
+    send = Mock(return_value=answer)
+    monkeypatch.setattr(plot_generator, "capture_and_fanout", send)
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "lmstudio")
+    monkeypatch.setattr(plot_generator.config, "DM_MAIN_LMSTUDIO", {"model": "stub"}, raising=False)
+    generator = plot_generator.PlotGenerator()
+    output = generator.generate_plot_structure(1, {}, valid_location_ids=["R01"])
+    assert not generator.validate_plot(dict(output, plotTitle="A", mainObjective="B"),
+                                       dict(locations=[dict(locationId="R01")]))
+    send.assert_called_once()
+    assert "completedScenes" not in json.dumps(output)
+
+
+def test_completed_scene_linked_install_root_zero_opens(restored_scene, monkeypatch):
+    import builtins
+    from utils.completed_scenes import project
+    room, _, folder, _ = restored_scene
+    install = folder.parents[1]
+    outside = install.with_name("elsewhere")
+    install.rename(outside)
+    try:
+        install.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    opened = []
+    original = builtins.open
+
+    def watch(path, *args, **kwargs):
+        if not isinstance(path, int) and outside in Path(path).resolve().parents:
+            opened.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", watch)
+    result = project("Old World", room)
+    assert opened == []
+    assert result is room
+
+
+@pytest.mark.parametrize("here,stale", [
+    ("RO01", ("They hang silent", "has fallen silent", "the silence comes", "The silent bells",
+              "SECONDARY CONCERN: The silver bell network")),
+    ("RO04", ("Thick, unnatural vines", "work the thorn splinters", "Find where the enhanced vines")),
+    ("RO05", ("requiring replacement to restore the tower", "Attune the spare", "Attune the crystal")),
+    ("RO06", ("Hidden Bell Clapper", "missing silver bell clapper", "missing bell clapper",
+              "missing clapper hidden", "Re-hang the recovered clapper", "damaged bell frame")),
+])
+def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here, stale):
+    import json
+    from utils import completed_scenes, shipped_modules
+    module = "The_Thornwood_Watch"
+    root = Path(__file__).parents[1]
+    src = root / "modules" / module
+    area = json.loads((src / "areas/RO001_BU.json").read_bytes())
+    room = next(row for row in area["locations"] if row["locationId"] == here)
+    before = json.dumps(room)
+    plot = json.loads((src / "module_plot_BU.json").read_bytes())
+    quest = plot["plotPoints"][0]["sideQuests"][0]
+    scene = next(row for row in quest.pop("completedScenes") if row["locationId"] == here)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(shipped_modules, "install_root", lambda: str(root))
+    local = Path("modules") / module
+    local.mkdir(parents=True)
+    (local / "module_declaration.json").write_bytes((src / "module_declaration.json").read_bytes())
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        (local / name).write_text(json.dumps(plot))
+    state = dict(format="nql-live-state", places=["loc:%s/%s" % (module, here)],
+                 quests=[dict(id="quest:%s/SQ001" % module, status="completed")])
+    Path("live_state.json").write_text(json.dumps(state))
+    bodies = _scene_inputs(room, module, "RO001", monkeypatch)
+    for body in bodies:
+        assert scene["description"][:35] in body
+        for old in stale:
+            assert old not in body
+    view = completed_scenes.project(module, room)
+    for field, rows in room.items():
+        if field in ("description", "accessibility", "adventureSummary", "dmInstructions"):
+            continue
+        if field in scene.get("omit", {}):
+            rows = [row for i, row in enumerate(rows) if i not in scene["omit"][field]]
+        assert view[field] == rows
+    assert view["dmInstructions"] == scene.get("dmInstructions", room["dmInstructions"])
+    assert json.dumps(room) == before
+    state["quests"][0]["status"] = "started"
+    Path("live_state.json").write_text(json.dumps(state))
+    assert completed_scenes.project(module, room) is room
+
+
+@pytest.mark.parametrize("omit", [{"typedFacts": [0]}, {"features": [-1]}, {"dcChecks": [True]},
+                                  {"features": [1, 1]}, {"plotHooks": ["0"]}, None, {}])
+def test_completed_scene_rejects_invalid_omissions(omit):
+    from utils.completed_scenes import clean_scenes
+    entry = dict(id="PP001", completedScenes=[dict(locationId="A01", description="Open.", omit=omit)])
+    assert clean_scenes(dict(plotPoints=[entry]), ["A01"]) == ["PP001"]
+    assert "completedScenes" not in entry

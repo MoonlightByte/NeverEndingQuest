@@ -213,6 +213,10 @@ def _parse_generated_field_value(
                 f"{field_path} must be valid JSON for schema type {expected_type}"
             ) from exc
 
+    if field_path == "mainPlot.plotStages" and isinstance(value, list):
+        for stage in value:
+            if isinstance(stage, dict):
+                stage.pop("completedScenes", None)  # author-only, never from T031
     try:
         jsonschema.validate(value, schema_info)
     except jsonschema.ValidationError as exc:
@@ -487,6 +491,12 @@ def _update_completion_ids(record, id_mappings):
     block = record.get("completion") or {}
     visited = block.get("visited") or []
     changed = False
+    scenes = record.get("completedScenes")
+    for scene in scenes if isinstance(scenes, list) else ():
+        room = scene.get("locationId") if isinstance(scene, dict) else None
+        if isinstance(room, str) and room in id_mappings:
+            scene["locationId"] = id_mappings[room]
+            changed = True
     for i, loc in enumerate(visited):
         if loc in id_mappings:
             visited[i] = id_mappings[loc]
@@ -2346,7 +2356,13 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
                 plot_point["sideQuests"].append(side_quest)
                 side_quest_counter += 1
             
+            if "completedScenes" in stage:
+                plot_point["completedScenes"] = stage["completedScenes"]
             module_plot["plotPoints"].append(plot_point)
+
+        from utils.completed_scenes import clean_scenes
+        clean_scenes(module_plot, [room.get("locationId") for area in area_files.values()
+                                   for room in area.get("locations", []) if isinstance(room, dict)])
         
         # Save unified plot file
         save_json_safely(f"{module_dir}/module_plot.json", module_plot)

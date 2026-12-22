@@ -638,7 +638,8 @@ def _location_context_message(party_tracker_data, current_area_id, current_locat
         current_location = current_location_data(party_tracker_data, consumer="update_conversation_history")
         if current_location is not None:
             current_location, loot, loot_complete = _loot_for_view(current_location, party_tracker_data)
-            current_location = sanitize_dict(current_location)
+            from utils.completed_scenes import project
+            current_location = project(party_tracker_data.get("module"), sanitize_dict(current_location))
     if not current_location:
         return None
     # Create a filtered copy for conversation history, omitting adventureSummary to reduce tokens.

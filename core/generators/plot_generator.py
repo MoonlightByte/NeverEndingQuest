@@ -70,6 +70,8 @@ def model_facing_plot_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     schema = copy.deepcopy(schema)
     point = schema.get("properties", {}).get("plotPoints", {}).get("items", {}).get("properties", {})
     point.pop("prerequisites", None)
+    point.pop("completedScenes", None)
+    point.get("sideQuests", {}).get("items", {}).get("properties", {}).pop("completedScenes", None)
     if isinstance(point.get("location"), dict):
         point["location"]["description"] = "The locationId where this plot point takes place"
     return schema
@@ -588,9 +590,13 @@ IMPORTANT: Each plot point should have its sideQuests array (can be empty). Side
 Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode symbols.
 """
         if repair:
+            from utils.quest_record import entries
+            previous = copy.deepcopy(repair["previous"])
+            for _, _, entry in entries(previous):
+                entry.pop("completedScenes", None)
             prompt += (
                 "\nREPAIR: your previous plot failed validation. Previous plot:\n"
-                + json.dumps({"plotPoints": repair["previous"].get("plotPoints", [])}, indent=2)
+                + json.dumps({"plotPoints": previous.get("plotPoints", [])}, indent=2)
                 + "\nVALIDATION ERRORS:\n- " + "\n- ".join(repair["errors"])
                 + "\nReturn the complete plotPoints again, changing only what the errors name.\n"
             )
@@ -654,6 +660,11 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             raise ValueError(f"Plot structure generation returned invalid JSON: {e}")
         if not isinstance(structure, dict):
             raise ValueError("Plot structure generation returned a non-object")
+        # A generated reply cannot authorize public post-quest disclosures.
+        # Even a malformed unsolicited field must not trigger a repair.
+        from utils.quest_record import entries
+        for _, _, entry in entries(structure):
+            entry.pop("completedScenes", None)
         structure = _drop_null_keys(structure)
         self.dropped_completions = _keep_typed_completions(structure)
         return structure
@@ -768,6 +779,9 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
         """Validate plot data against schema and logical consistency"""
         errors = []
         
+        from utils.completed_scenes import clean_scenes
+        clean_scenes(plot_data, [loc["locationId"] for loc in location_data.get("locations", [])])
+
         # Schema validation
         try:
             jsonschema.validate(plot_data, self.schema)

@@ -578,6 +578,7 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
     if not data:
         return None
     for _, _, record in entries(data):
+        record.pop("completedScenes", None)
         record.pop("completion", None)  # #1733: the engine's input, not a reader's
     view = quest_view(module, root=root, busy_raises=busy_raises)
     if view is None:

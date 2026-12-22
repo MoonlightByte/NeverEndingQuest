@@ -3607,7 +3607,8 @@ def _transition_departure_prompt(checkpoint, party, down_rules=None, stayed=None
     (#1869): the people from the last move who stay at the origin, as the
     stayedBehind fact; None or [] leaves the prompt unchanged."""
     world = party.get("worldConditions", {}) if isinstance(party, dict) else {}
-    destination_data = get_location_data_from_party_tracker(party) or {}
+    from utils.completed_scenes import project
+    destination_data = project(party.get("module"), get_location_data_from_party_tracker(party)) or {}
     destination = location_manager._transition_destination_facts(
         destination_data,
         area_id=world.get("currentAreaId"),
@@ -3702,7 +3703,8 @@ def _transition_arrival_facts(party, checkpoint=None):
     from utils import travel_map
 
     world = party.get("worldConditions", {}) if isinstance(party, dict) else {}
-    destination_data = get_location_data_from_party_tracker(party) or {}
+    from utils.completed_scenes import project
+    destination_data = project(party.get("module"), get_location_data_from_party_tracker(party)) or {}
     if not destination_data:
         return ""
     facts = location_manager._transition_destination_facts(
@@ -5764,6 +5766,8 @@ def validate_ai_response(
     path_manager = ModulePathManager(module_name)
     # #448's one reader; unsanitized, as this prompt always read it
     location_data = current_location_data(party_tracker_data, consumer="DM response validation")
+    from utils.completed_scenes import project
+    location_data = project(module_name, location_data)
 
     # Create the location details message
     if location_data:
@@ -6126,7 +6130,7 @@ def validate_ai_response(
                 _scene_data = _scene_catalog.bridged_location(_scene_data, scene_module, wait=_loot_wait)
                 if _scene_data.get("lootItems"):
                     _scene_loot = loot_view(_scene_data, scene_module, party_tracker_data, wait=_loot_wait)
-            _scene_location = _validation_location_view(_scene_data, _scene_loot)
+            _scene_location = _validation_location_view(project(scene_module, _scene_data), _scene_loot)
             # P4-f: presence is the engine's view; the authored lists are
             # not sent when the view answers.
             try:
@@ -13644,12 +13648,13 @@ def _main_game_loop(startup_authority, turn_authority):
         if initial_history_persisted:
             try:
                 from core.npc.voice_context import run_ooc_voice_stage
+                from utils.completed_scenes import project
 
                 npc_voice_batch = run_ooc_voice_stage(
                     party_tracker_data=party_tracker_data,
                     player_name=player_name_actual,
                     raw_input=user_input_text,
-                    location_data=location_data,
+                    location_data=project(party_tracker_data.get("module"), location_data),
                     conversation_prefix=conversation_history[:-1],
                     path_manager=path_manager,
                     recall=not check_continuation,
