@@ -333,6 +333,16 @@ def release(party, *, ident=None, reason=None):
                         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError, apply.EngineUnavailable):
         pass
+    # Only confirmed living, automatic departures, after releasing the
+    # transition lock. Explicit dismissal has its own action feedback.
+    if ident is None and result.departed:
+        from utils.player_notice import show_player_notice
+
+        for helper in result.departed:
+            show_player_notice(
+                f"{helper['name']}'s task has ended. They leave the party to return to their post.",
+                session_only=True,
+            )
     return result
 
 
@@ -361,9 +371,16 @@ def model_context(messages, *, tell_departures=False):
         receipts = posted_return._requests(live) if live else set()
         notes = tuple(text for request, text in _notes.get() if request in receipts)
         forget_notes()
-    if not any(facts.values()) and not notes:
+    lines = [json.dumps(facts, ensure_ascii=True), *notes] if any(facts.values()) or notes else []
+    # The one-shot departure note does not survive Load. The engine receipt
+    # does, but it proves no one's current whereabouts (they can rejoin).
+    if any(isinstance(row, dict) and isinstance(row.get("id"), str)
+           and row["id"].startswith("helper-release:") for row in (live or {}).get("requests", [])):
+        lines.append("Current party and local occupant records override earlier narration about who "
+                     "is present or travelling with the player.")
+    if not lines:
         return messages
-    addition = {"role": "system", "content": "\n".join((json.dumps(facts, ensure_ascii=True), *notes))}
+    addition = {"role": "system", "content": "\n".join(lines)}
     # Preserve the role of the packet's last message.
     return [*messages[:-1], addition, messages[-1]] if messages else [addition]
 

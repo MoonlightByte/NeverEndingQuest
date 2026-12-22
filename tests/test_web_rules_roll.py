@@ -894,3 +894,68 @@ def test_welcome_no_fight_needs_explicit_empty_and_no_roll(game, tmp_path):
     for state in ({"pending": [{"stat": "perception"}]}, {"pending": [], "pendingRest": {"count": 1}}, {}):
         checks.write_text(json.dumps(state))
         assert apply(history) is history
+
+
+@pytest.mark.parametrize("case", ["completed", "started", "dismissed", "unpublished"])
+def test_task_helper_leaving_at_cave(game, monkeypatch, case):
+    """Seat 21: PP002 ends on arrival, before the next departure or Load."""
+    import json
+    from pathlib import Path
+    from core.nql import party_helpers as helpers
+    from updates import update_character_info
+    from web import shared_state
+
+    module = "The_Thornwood_Watch"
+    name, oid = "Ranger Marcus", "occ:The_Thornwood_Watch/RO01/ranger_marcus"
+    task = "quest:The_Thornwood_Watch/PP002"
+    cave, post = "loc:The_Thornwood_Watch/NC01", "loc:The_Thornwood_Watch/RO01"
+    party = dict(module=module, partyMembers=["Sylwen"],
+                 partyNPCs=[dict(name=name, occupantId=oid, helperTaskId=task)],
+                 worldConditions=dict(currentLocationId="NC01", currentLocation="Corrupted Entry Cave"))
+    helpers.TRACKER.write_text(json.dumps(party))
+    status = "started" if case in ("started", "dismissed") else "completed"
+    live = dict(format="nql-live-state", checksum="stub", places=[post, cave], requests=[],
+                map=dict(party=["char:sylwen"]), characters=[dict(id="char:sylwen", location=cave)],
+                quests=[dict(id=task, status=status)],
+                occupants=[dict(id=oid, name=name, location=post, kind="person", count=0,
+                                attitude="indifferent", tally=[dict(outcome="joined", count=1)])])
+    path = Path(helpers.occupants.document_path())
+    path.write_text(json.dumps(live))
+    monkeypatch.setattr(helpers, "_checked_source", lambda state: "stub")
+    monkeypatch.setattr(helpers, "_named_travel_sheet", lambda person: ("marcus.json", True))
+    monkeypatch.setattr(update_character_info, "find_character_file_fuzzy", lambda *a, **kw: "marcus.json")
+    monkeypatch.setattr(helpers, "service_people", lambda *args: ({}, {}))
+    monkeypatch.setattr(helpers, "_notes", helpers.ContextVar("test_departures", default=()))
+
+    def apply(payload, **kwargs):
+        after = payload["live_state"]
+        after["occupants"][0].update(count=1, tally=[], location=cave)
+        after["requests"].append(dict(id=payload["request"]))
+        return dict(ok=True, live_state=after)
+
+    monkeypatch.setattr(helpers.apply, "call", apply)
+    if case == "unpublished":
+        monkeypatch.setattr(helpers.posted_return, "_publish_checked", lambda *args: False)
+    events = []
+    monkeypatch.setattr(shared_state, "_player_output_sink", events.append)
+    rule = ("Current party and local occupant records override earlier narration about who is present "
+            "or travelling with the player.")
+    history = [dict(role="user", content="Where is Marcus?")]
+    assert rule not in str(helpers.model_context(history))
+    release = helpers.release(party, ident=oid if case == "dismissed" else None)
+    assert bool(release.departed) == (case in ("completed", "dismissed"))
+    assert bool(party["partyNPCs"]) == (case == "started")
+    assert not helpers.release(party).departed
+    if case != "completed":
+        assert not events
+        return
+    assert [e["content"] for e in events] == [
+        "Ranger Marcus's task has ended. They leave the party to return to their post."]
+    assert events[0]["session_only"] and events[0]["type"] == "system"
+    helpers.forget_notes()  # Load has no prior invocation's in-memory notes.
+    for storyteller in (True, False, True, False):
+        messages = helpers.model_context(history, tell_departures=storyteller)
+        assert messages[-2]["content"] == rule
+        assert messages[-1] == history[0] and len(history) == 1
+    path.write_text(json.dumps(live))  # Restore a world without this release.
+    assert rule not in str(helpers.model_context(history))
