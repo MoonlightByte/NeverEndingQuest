@@ -366,6 +366,9 @@ def model_context(messages, *, tell_departures=False):
         }
     except (OSError, ValueError, KeyError, TypeError):
         return messages
+    # Shared late request context for T067 (with departures) and T065.
+    from utils.quest_record import open_quest_impacts
+    facts.update(open_quest_impacts(module, live, include_progress=tell_departures))
     notes = ()
     if tell_departures:
         receipts = posted_return._requests(live) if live else set()
