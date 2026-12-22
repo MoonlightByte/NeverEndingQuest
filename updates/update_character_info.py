@@ -2103,23 +2103,58 @@ def requested_character_update_fields(affects):
     return required
 
 
-def _can_wake(sheet):
-    return (type(sheet.get("hitPoints")) is int and sheet["hitPoints"] == 0
-            and sheet.get("status") != "dead")
+def _declared_wake_gain(sheet, affects, context):
+    """Only a structured HP + wake declaration can disambiguate condition.
+    Free-form changes could equally request a cure or a new condition.
+    """
+    if (not isinstance(affects, list) or len(affects) != 2 or "hitPoints" not in affects
+            or "condition" not in affects or not isinstance(context, dict)
+            or type(sheet.get("hitPoints")) is not int or sheet["hitPoints"] != 0
+            or sheet.get("status") != "unconscious"
+            or sheet.get("condition", "none") not in ("none", "unconscious")
+            or sheet.get("condition_affected", []) not in ([], ["unconscious"])):
+        return None
+    actions, index = context.get("actions"), context.get("current_index")
+    if not isinstance(actions, list) or type(index) is not int or not 0 <= index < len(actions):
+        return None
+    action = actions[index]
+    if not isinstance(action, dict) or action.get("action") != "updateCharacterInfo":
+        return None
+    params = action.get("parameters")
+    name = sheet.get("name")
+    if (not isinstance(params, dict) or params.get("affects") != affects
+            or not isinstance(name, str) or not name or params.get("characterName") != name):
+        return None
+    change = params.get("changes")
+    if (not isinstance(change, dict) or set(change) != {"hpDelta", "status"}
+            or change["status"] != "alive" or type(change["hpDelta"]) is not int or change["hpDelta"] <= 0):
+        return None
 
-
-def _wake_requirements(sheet, affects, updates):
-    """HP owns waking up. A separate condition change still needs both fields."""
-    if (not _can_wake(sheet) or "condition" not in requested_character_update_fields(affects)
-            or type(updates.get("hpDelta")) is not int or updates["hpDelta"] <= 0
-            or updates.get("condition", "none") not in ("none", "unconscious")
-            or updates.get("condition_affected", []) not in ([], ["unconscious"])):
-        return affects
-    # Do not let a partial echo of the wake clear other held conditions.
-    if "condition" not in updates or "condition_affected" not in updates:
-        updates.pop("condition", None)
-        updates.pop("condition_affected", None)
-    return [key for key in affects if key != "condition"]
+    party = safe_json_load("party_tracker.json")
+    if not isinstance(party, dict):
+        return None
+    players, roster = party.get("partyMembers"), party.get("partyNPCs")
+    if not isinstance(players, list) or not isinstance(roster, list):
+        return None
+    matches = [row for row in roster if isinstance(row, dict) and row.get("name") == name]
+    if players.count(name) + len(matches) != 1:
+        return None
+    if matches:
+        oid = matches[0].get("occupantId")
+        world = safe_json_load("live_state.json")
+        if not isinstance(oid, str) or not oid or not isinstance(world, dict):
+            return None
+        people = world.get("occupants")
+        if not isinstance(people, list):
+            return None
+        records = [row for row in people if isinstance(row, dict) and row.get("id") == oid]
+        if len(records) != 1 or records[0].get("kind") != "person":
+            return None
+        tally = records[0].get("tally")
+        if (not isinstance(tally, list) or not tally
+                or not all(isinstance(entry, dict) and entry.get("outcome") == "joined" for entry in tally)):
+            return None
+    return change["hpDelta"]
 
 
 def validate_requested_character_update_completeness(affects, updates, casting_resource=None):
@@ -3059,6 +3094,8 @@ Character Role: {character_role}
     bounded_failure_count = 0
     attempt = 1
     
+    wake_gain = _declared_wake_gain(character_data, affects, action_context)
+
     # T079 MIGRATION NOTE: Gemini requires response_schema forcing on this callsite.
     # The schema is auto-converted from schemas/char_schema.json at runtime and
     # passed via the config dict. purge_invalid_fields() strips spurious extra keys.
@@ -3072,7 +3109,7 @@ Character Role: {character_role}
         # Leave the condition pair available but optional for a possible wake.
         # Check completeness against the actual signed delta below.
         schema_affects = affects
-        if _can_wake(character_data) and "hitPoints" in requested_character_update_fields(affects):
+        if wake_gain is not None:
             schema_affects = [key for key in affects if key != "condition"]
         requested_delta_schema = build_requested_character_delta_gemini_schema(
             schema_affects,
@@ -3308,8 +3345,18 @@ Character Role: {character_role}
                     "a regained spell slot is paid by what regains it: castingResource with regainsSlots "
                     "(kind feature with featureName, or kind item after its expendCharges)")
 
+            required_affects = affects
+            if (wake_gain is not None and type(updates.get("hpDelta")) is int
+                    and updates["hpDelta"] == wake_gain
+                    and updates.get("status", "alive") in ("alive", "unconscious")
+                    and updates.get("condition", "none") in ("none", "unconscious")
+                    and updates.get("condition_affected", []) in ([], ["unconscious"])):
+                # Ignore only a redundant echo. Keep independent conditions.
+                updates.pop("condition", None)
+                updates.pop("condition_affected", None)
+                required_affects = ["hitPoints"]
             is_complete, missing_fields = validate_requested_character_update_completeness(
-                _wake_requirements(character_data, affects, updates),
+                required_affects,
                 updates,
                 casting_resource=casting_resource,
             )

@@ -214,10 +214,14 @@ def test_goodberry_cast_and_short_rest_do_not_heal_the_caster():
         assert not rested.rolls
 
 
-@pytest.mark.parametrize("extra", [{}, {"condition": "unconscious"}, {"condition_affected": []},
-                                   {"condition": "none", "condition_affected": []}])
+@pytest.mark.parametrize("case,accepted", [
+    ("wake", True), ("partial", True), ("complete", True), ("hp_only", True),
+    ("condition_only", False), ("non_party", False), ("defeated", False),
+    ("poison", False), ("held_poison", False), ("prone", False), ("ambiguous", False), ("wrong_amount", False),
+    ("dead", False), ("independent_complete", True),
+])
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, extra, provider):
+def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, case, accepted, provider):
     import model_config
     from core.managers import effects_state
 
@@ -227,30 +231,78 @@ def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, extra, 
         encoding="utf-8"))["character"]
     sheet.update(name="Scout Kira", hitPoints=0, maxHitPoints=11, status="unconscious",
                  condition="unconscious", condition_affected=["unconscious"])
+    affects = ["hitPoints", "condition"]
+    changes = {"hpDelta": 1, "status": "alive"}
+    extra = {}
+    if case == "condition_only":
+        changes, affects = "Becomes prone", ["condition"]
+    elif case == "hp_only":
+        changes, affects = "Regains 1 HP", ["hitPoints"]
+    elif case in ("poison", "held_poison"):
+        sheet["condition_affected"].append("poisoned")
+        if case == "poison":
+            changes = "Regains 1 HP and is cured of poison"
+    elif case in ("prone", "independent_complete"):
+        changes = "Regains 1 HP and becomes prone"
+        if case == "independent_complete":
+            extra = {"condition": "prone", "condition_affected": ["prone"]}
+    elif case == "ambiguous":
+        changes = "Regains 1 HP; wakes from unconsciousness"
+    elif case == "dead":
+        sheet["status"] = "dead"
+    elif case == "wrong_amount":
+        changes["hpDelta"] = 2
+    elif case == "partial":
+        extra = {"condition_affected": []}
+    elif case == "complete":
+        extra = {"condition": "none", "condition_affected": []}
+    params = dict(characterName="Scout Kira", affects=affects, changes=changes)
+    context = {"actions": [{"action": "updateCharacterInfo", "parameters": params}], "current_index": 0}
+    oid = "occ:trial/scout_kira"
+    party = {"partyMembers": ["Sylwen"], "partyNPCs": [] if case == "non_party" else [
+        {"name": "Scout Kira", "occupantId": oid}]}
+    outcome = "defeated" if case in ("non_party", "defeated") else "joined"
+    world = {"occupants": [{"id": oid, "kind": "person", "tally": [{"outcome": outcome}]}]}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    (tmp_path / "live_state.json").write_text(json.dumps(world))
     path = tmp_path / "scout_kira.json"
     path.write_text(json.dumps(sheet), encoding="utf-8")
     monkeypatch.setattr(updater, "get_character_path", lambda *args: str(path))
     monkeypatch.setattr(updater, "load_conversation_history", lambda: [])
     monkeypatch.setattr(effects_state, "campaign_effects_migrated", lambda: False)
     monkeypatch.setattr(updater, "USAGE_TRACKING_AVAILABLE", False)
-    calls = []
+    calls, schemas = [], []
 
     def scripted(task, client, **kwargs):
         calls.append(task)
-        if provider == "gemini":
-            schema = kwargs["response_schema"]
-            assert schema["required"] == ["hpDelta"]
-            assert {"condition", "condition_affected"} <= schema["properties"].keys()
+        schemas.append(kwargs.get("response_schema"))
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
             content=json.dumps({"hpDelta": 1, **extra})))], model="offline-script")
 
     monkeypatch.setattr(updater, "capture_and_fanout", scripted)
     monkeypatch.setattr(updater.AICharacterValidator, "validate_and_correct_character_smart_with_result",
                         lambda self, candidate, **kw: SimpleNamespace(data=candidate, changed=False, success=True))
-    updater.update_character_info("Scout Kira", "Regains 1 HP and wakes", "npc",
-                                  affects=["hitPoints", "condition"])
-    assert calls == ["T079"]
+    updater.update_character_info("Scout Kira", json.dumps(changes) if isinstance(changes, dict) else changes,
+                                  "npc", affects=affects, action_context=context)
+    if provider == "gemini":
+        required = {"hpDelta" if key == "hitPoints" else key for key in affects}
+        if case in ("wake", "partial", "complete", "wrong_amount"):
+            required.remove("condition")
+        if "condition" in required:
+            required.add("condition_affected")
+        assert schemas
+        for schema in schemas:
+            assert set(schema["required"]) == required
+            assert {"condition", "condition_affected"} <= schema["properties"].keys()
     saved = json.loads(path.read_text(encoding="utf-8"))
+    if not accepted:
+        assert calls == ["T079"] * 3 and saved == sheet
+        return
+    assert calls == ["T079"]
+    if case == "independent_complete":
+        assert saved["condition_affected"] == ["prone"] and saved["condition"] == "prone"
+        assert saved["hitPoints"] == 1
+        return
     assert saved["hitPoints"] == 1 and saved["status"] == "alive"
     assert "unconscious" not in saved["condition_affected"] and saved["condition"] == "none"
 
@@ -288,15 +340,3 @@ def test_short_rest_down_member_does_not_block_another(tmp_path, monkeypatch, do
             assert saved["hitPoints"] > 11 and list(saved["hitDice"].values()) == [1]
             if name == "Sylwen":
                 assert saved["hitPoints"] == 15
-
-
-@pytest.mark.parametrize("hp,status,delta", [
-    (1, "alive", {"hpDelta": 1}), (0, "dead", {"hpDelta": 1}),
-    (0, "unconscious", {"hpDelta": -1}), (0, "unconscious", {"hpDelta": True}),
-    (0, "unconscious", {"hpDelta": 1, "condition": "poisoned"}),
-])
-def test_wake_exception_does_not_accept_an_incomplete_condition(hp, status, delta):
-    updater = importlib.import_module("updates.update_character_info")
-    affects = ["hitPoints", "condition"]
-    required = updater._wake_requirements({"hitPoints": hp, "status": status}, affects, delta)
-    assert not updater.validate_requested_character_update_completeness(required, delta)[0]
