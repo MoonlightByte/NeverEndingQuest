@@ -44,6 +44,9 @@ INCOMPATIBLE = frozenset((
 # Beside settlements that open a travel reply: the move, and what may ride on
 # it. The travel checks own these rows (an escort's destination, a scored check).
 WITH_DEPARTURE = frozenset(("transitionLocation", "moveOccupant", "updateCharacterInfo"))
+# A threat that stands down stays, so the same reply may also heal someone.
+WITH_STAND_DOWN = frozenset(("updateCharacterInfo", "useItem"))
+STAND_DOWN = "standDown"
 
 
 class SettlementChanged(RuntimeError):
@@ -187,7 +190,12 @@ class Origin:
     puzzles: tuple = ()
     puzzle_members: tuple = ()
     reward_note: str = field(default="", compare=False)
-    groups: tuple = ()  # (occupant id, Group) of each eligible id that is a group
+    # (occupant id, Group) of each eligible id that is a group, and of each paid
+    # group that stood down and is still here: nothing more is payable for it.
+    groups: tuple = ()
+    # Who is here, payable or not, and who of them stood down for pay.
+    standing: tuple = field(default=(), compare=False, repr=False)
+    stood_down: tuple = field(default=(), compare=False, repr=False)
 
     # Evidence for one correction only. Neither field grants settlement authority.
     historical_ids: tuple = field(default=(), compare=False, repr=False)
@@ -677,6 +685,10 @@ def _origin(root, tracker, live, paid):
         if row.get("location") == place and row.get("kind") == "creatures"
     )
     puzzles = _puzzles(root, module, place, rows, paid, local_types)
+    standing = tuple(oid for oid, row in rows.items() if row.get("location") == place
+                     and (type(row.get("count")) is int and row["count"] > 0 or "count" not in row))
+    stood_down = tuple(oid for oid in standing if any(
+        row.get("method") == STAND_DOWN for key, row in paid.items() if key == oid or key.startswith(oid + "#")))
     group_rows = {oid: row for oid, row in rows.items()
                   if row.get("location") == place and row.get("kind") == "creatures"
                   and (type(row.get("count")) is int and row["count"] > 0
@@ -684,7 +696,7 @@ def _origin(root, tracker, live, paid):
     if not locals_ and not group_rows:
         members = _members(tracker, live, place, root) if puzzles else ()
         return Origin(module, place, (), (), puzzles, _puzzle_members(tracker, members) if puzzles else (),
-                      historical_ids=_historical_ids(live, rows, place))
+                      historical_ids=_historical_ids(live, rows, place), standing=standing, stood_down=stood_down)
     listed = _subjects(root, module, groups=True)
     subjects = {oid: seed for oid, seed in listed.items() if not _is_group(seed)}
     candidates = {**{oid: row for oid, row in locals_.items() if oid in subjects},
@@ -715,10 +727,14 @@ def _origin(root, tracker, live, paid):
             groups[oid] = group
         else:
             del eligible[oid]
+    for oid in stood_down:
+        row = rows[oid]
+        if oid not in eligible and oid in listed and _is_group(listed[oid]) and "count" in row:
+            groups[oid] = Group(row["count"], 1, row["count"], _gone(row), row["count"] + _gone(row))
     members = _members(tracker, live, place, root) if eligible or puzzles else ()
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
-                  groups=tuple(sorted(groups.items())) if members else ())
+                  groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down)
 
 
 def freeze(tracker, root=".", bounded=False):
@@ -754,7 +770,7 @@ def freeze(tracker, root=".", bounded=False):
 
 def _resolution(params):
     oid, outcome = params.get("occupantId"), params.get("outcome")
-    if "resolutionMethod" not in params:
+    if "resolutionMethod" not in params or params["resolutionMethod"] == STAND_DOWN:
         # Match the occupant engine's normalization of the two typed fields.
         oid = oid.strip() if isinstance(oid, str) else oid
         outcome = outcome.strip().lower() if isinstance(outcome, str) else outcome
@@ -775,9 +791,37 @@ def is_puzzle(action):
     return isinstance(action, dict) and action.get("action") == "resolvePuzzle"
 
 
+def is_stand_down(action):
+    """The typed claim that a threat gave up its hostility and stays. Any other
+    method on an attitude change is left alone, and pays nothing."""
+    if not isinstance(action, dict) or action.get("action") != "setOccupantAttitude":
+        return False
+    params = action.get("parameters")
+    return (isinstance(params, dict) and params.get("resolutionMethod") == STAND_DOWN
+            and str(params.get("attitude") or "").strip().lower() in ("friendly", "indifferent"))
+
+
+def needs_origin(action):
+    """Whether only the state of the place says if this action is a settlement."""
+    return is_puzzle(action) or is_stand_down(action) or bool(derived_method(action))
+
+
+def without_stand_downs(candidate):
+    """The reply with its stand-downs as ordinary attitude changes, unpaid."""
+    reply = json.loads(candidate)
+    for action in reply.get("actions", []):
+        if is_stand_down(action):
+            del action["parameters"]["resolutionMethod"]
+    return json.dumps(reply)
+
+
 def is_settlement(action, origin=None):
     if is_puzzle(action):
         return True
+    if is_stand_down(action):
+        # Where nobody here can be paid it is an attitude change like any other.
+        # Else whoever is here goes with the paid ones, all or none.
+        return origin is None or bool(origin.eligible) and _resolution(action["parameters"])[0] in origin.standing
     if not isinstance(action, dict) or action.get("action") != "resolveOccupant":
         return False
     params = action.get("parameters")
@@ -844,6 +888,24 @@ def settlements_before_goodbyes(actions, party, origin):
     return settlements
 
 
+def stand_downs_first(actions, origin):
+    """The settlements of a reply that stays here and lists a stand-down after
+    something else: they come first, so the order of the reply never matters.
+    A reply that is no use in that order is left as it stands."""
+    from utils import quest_record
+
+    settlements = [action for action in actions if is_settlement(action, origin)]
+    if (origin is None or not any(map(is_stand_down, settlements)) or any(map(is_puzzle, settlements))
+            or settlements == actions[:len(settlements)]):
+        return []
+    rest = [action for action in actions if not any(action is row for row in settlements)]
+    update = next((action for action in rest if action.get("action") == "updatePlot"), None)
+    if (problem(settlements + rest, origin) is not None
+            or update is not None and quest_record.refused(update.get("parameters"), origin.module)):
+        return []
+    return settlements
+
+
 def settled_before_travel(actions, origin):
     """How many settlements open a reply that then makes its one move, else 0.
     They are settled and paid where the party stands, before it leaves."""
@@ -863,7 +925,8 @@ def puzzle_plan(actions, origin):
     local = {puzzle.puzzle_id: puzzle for puzzle in origin.puzzles} if origin else {}
     if not local:
         return PUZZLE_ID, {}
-    action_names = (action.get("action") for action in actions if isinstance(action, dict))
+    action_names = (action.get("action") for action in actions
+                    if isinstance(action, dict) and not (is_stand_down(action) and is_settlement(action, origin)))
     incompatible = any(isinstance(name, str) and name in INCOMPATIBLE for name in action_names)
     plan, used, paired = {}, set(), set()
     for index, action in selected:
@@ -928,17 +991,24 @@ def problem(actions, origin):
         return None
     allowed = dict(origin.eligible) if origin is not None else {}
     groups = dict(origin.groups) if origin is not None else {}
-    action_names = (action.get("action") for action in actions)
-    if any(isinstance(name, str) and name in INCOMPATIBLE
-           and not (leaving and name in WITH_DEPARTURE) for name in action_names):
+    beside = WITH_DEPARTURE if leaving else (
+        WITH_STAND_DOWN if all(map(is_stand_down, selected)) and selected == actions[:len(selected)] else ())
+    action_names = (action.get("action") for action in actions if not is_settlement(action, origin))
+    if any(isinstance(name, str) and name in INCOMPATIBLE and name not in beside for name in action_names):
         return INVALID
     targets = set()
     for action in selected:
         params = action["parameters"]
         oid, outcome = _resolution(params)
+        if is_stand_down(action):
+            if origin is None or oid not in origin.standing or oid in targets:
+                return INVALID
+            targets.add(oid)
+            continue
         method = params.get("resolutionMethod", derived_method(action))
         count = params.get("count")
-        if (not isinstance(oid, str) or oid not in allowed or oid in targets
+        if (not isinstance(oid, str) or oid in targets
+                or oid not in allowed and (origin is None or oid not in origin.stood_down)
                 or not isinstance(method, str) or outcome not in OUTCOMES.get(method, ())
                 or (groups[oid].members(count) is None if oid in groups
                     else "count" in params and (type(count) is not int or count != 1))):
@@ -1032,6 +1102,48 @@ def _stage_terminal(root, live, origin, params, request, group=None):
     return after
 
 
+def _standing_count(group, params):
+    """How many a stand-down settles: all of them. An uncounted group is counted
+    as the reply says when it may be that size, else as the least written."""
+    if group is None:
+        return None
+    return group.members(params.get("count") if group.present is None else None) or group.members(None)
+
+
+def _stage_stand_down(root, live, origin, params, request, group=None):
+    oid, _ = _resolution(params)
+    before = occupants.world_occupant(live, oid) or {}
+    attitude = str(params["attitude"]).strip().lower()
+    line = ""
+    if group is not None and group.present is None:
+        line = occupants.count_line(oid, _standing_count(group, params))
+    if before.get("attitude") != attitude:
+        change, objection = occupants.dm_action_line("setOccupantAttitude", params, origin.module)
+        if objection:
+            raise SettlementChanged("Engine attitude arguments changed")
+        line += change
+    if not line:
+        return live
+    world, _, _ = occupants._world(root, probe_live=live)
+    reply = occupants._call(world, live, line, request, [origin.place])
+    after = reply.get("live_state")
+    if (not reply.get("ok") or reply.get("historical") or not isinstance(after, dict)
+            or after.get("clock") != live.get("clock")
+            or occupants._party_in_document(after) != occupants._party_in_document(live)):
+        raise SettlementChanged("Engine did not produce a fresh attitude")
+    row = occupants.world_occupant(after, oid) or {}
+    size = before.get("count") if group is None else _standing_count(group, params)
+    if (row.get("attitude") != attitude or row.get("count") != size or row.get("location") != origin.place
+            or row.get("tally") != before.get("tally")):
+        raise SettlementChanged("Engine did not record who stood down")
+    return after
+
+
+def _stage(root, live, origin, action, request, group=None):
+    stage = _stage_stand_down if is_stand_down(action) else _stage_terminal
+    return stage(root, live, origin, action["parameters"], request, group)
+
+
 def commit(candidate, action, approval, *, current, root="."):
     """Apply one settlement at its reviewed action position before publication."""
     from core.managers.campaign_manager import _visible_transition_lock
@@ -1051,19 +1163,23 @@ def commit(candidate, action, approval, *, current, root="."):
         before = coordinator.read_snapshot(live_path)
         live = before.value
         origin = _origin(root, tracker, live, ledger["subjects"])
-        if (origin.module, origin.place, origin.members) != (
-                approval.origin.module, approval.origin.place, approval.origin.members):
-            raise SettlementChanged("Event origin or party changed")
         params = action["parameters"]
         oid, _ = _resolution(params)
+        stands = is_stand_down(action)
         price = dict(origin.eligible).get(oid)
-        if price is None or price != dict(approval.origin.eligible)[oid]:
-            raise SettlementChanged("Event target changed")
+        # Who is here but cannot be paid (again) is recorded with the others, for nothing.
+        unpaid = price is None and oid in (origin.standing if stands else origin.stood_down)
+        if (origin.module, origin.place) != (approval.origin.module, approval.origin.place) or (
+                not unpaid and origin.members != approval.origin.members):
+            raise SettlementChanged("Event origin or party changed")
         group = dict(origin.groups).get(oid)
-        if group != dict(approval.origin.groups).get(oid):
-            raise SettlementChanged("Event group changed")
+        if not unpaid:
+            if price is None or price != dict(approval.origin.eligible).get(oid):
+                raise SettlementChanged("Event target changed")
+            if group != dict(approval.origin.groups).get(oid):
+                raise SettlementChanged("Event group changed")
         request = "event-xp:" + uuid.uuid4().hex
-        after = _stage_terminal(root, live, origin, params, request, group)
+        after = _stage(root, live, origin, action, request, group)
         # The reply's later settlements must be possible too, or none is made.
         paired = {other for _, other in puzzle_plan(actions, approval.origin)[1].values()}
         ahead = after
@@ -1071,11 +1187,13 @@ def commit(candidate, action, approval, *, current, root="."):
             later = actions[index]
             if index not in paired and not is_puzzle(later) and is_settlement(later, approval.origin):
                 target = _resolution(later["parameters"])[0]
-                ahead = _stage_terminal(root, ahead, origin, later["parameters"], "%s:%d" % (request, index),
-                                        dict(origin.groups).get(target))
+                ahead = _stage(root, ahead, origin, later, "%s:%d" % (request, index),
+                               dict(origin.groups).get(target))
         subject = oid
-        if group is not None:
-            payable = group.payable(group.members(params.get("count")))
+        if unpaid:
+            price = 0
+        elif group is not None:
+            payable = group.payable(_standing_count(group, params) if stands else group.members(params.get("count")))
             price *= payable
             already = _settled_members(ledger["subjects"], oid)
             subject = _group_key(oid, already + 1, already + payable)
@@ -1085,11 +1203,13 @@ def commit(candidate, action, approval, *, current, root="."):
                 "method": params.get("resolutionMethod", derived_method(action)),
                 "methodSource": "given" if "resolutionMethod" in params else "derived",
             }
-        parts = [
-            _participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after),
-            _participant(coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger),
-        ]
-        parts.extend(_sheet_parts(coordinator, origin.members, price // len(origin.members), request))
+        parts = [_participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after)] if after is not live else []
+        if not unpaid:
+            parts.append(_participant(
+                coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger))
+            parts.extend(_sheet_parts(coordinator, origin.members, price // len(origin.members), request))
+        if not parts:
+            return
         _execute(coordinator, "settlement-xp", parts, current, root)
 
 

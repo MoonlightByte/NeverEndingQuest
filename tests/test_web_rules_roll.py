@@ -970,7 +970,7 @@ def group_game(tmp_path, monkeypatch, request):
     from types import SimpleNamespace
     from core.nql import event_xp as xp, occupants
 
-    module = request.param
+    module, spot = request.param if isinstance(request.param, tuple) else (request.param, "RO06")
     source = pathlib.Path(__file__).resolve().parents[1] / "modules" / "The_Thornwood_Watch"
     folder = tmp_path / "modules" / module
     shutil.copytree(source, folder, ignore=shutil.ignore_patterns("media", "saved_games", "*.png", "*.jpg"))
@@ -984,11 +984,12 @@ def group_game(tmp_path, monkeypatch, request):
             {"name": name, "level": 1, "experience_points": 0, "hitPoints": 10, "maxHitPoints": 10}))
     party = {"module": module, "partyMembers": ["Mara", "Hilda"], "partyNPCs": [], "worldConditions": {
         "year": 1492, "month": "Springmonth", "day": 1, "time": "09:44:00",
-        "currentLocationId": "RO06", "currentLocation": "North Tower Overlook", "currentAreaId": "RO001"}}
+        "currentLocationId": spot, "currentLocation": "North Tower Overlook", "currentAreaId": spot[:2] + "001"}}
     (tmp_path / "party_tracker.json").write_text(json.dumps(party))
     (tmp_path / "modules" / "world_registry.json").write_text(json.dumps({"modules": {module: {}}}))
     monkeypatch.chdir(tmp_path)
-    place, oid = "loc:%s/RO06" % module, "occ:%s/RO06/bandit" % module
+    place = "loc:%s/%s" % (module, spot)
+    oid = "occ:%s/%s/%s" % (module, spot, "bandit" if spot == "RO06" else "bandit_warrior")
     assert occupants.request(view=(place,))["ok"]
     requests = iter(range(100))
 
@@ -1040,8 +1041,165 @@ def group_game(tmp_path, monkeypatch, request):
         live = json.loads((tmp_path / "live_state.json").read_text())
         return next(o for o in live["occupants"] if o["id"] == oid)
 
-    return SimpleNamespace(xp=xp, occupants=occupants, party=party, module=module, oid=oid, engine=engine,
+    return SimpleNamespace(place=place, xp=xp, occupants=occupants, party=party, module=module, oid=oid, engine=engine,
                            action=action, settle=settle, each=each, fight=fight, row=row)
+
+
+def stand_down(oid, attitude="indifferent", method="standDown", **more):
+    return {"action": "setOccupantAttitude", "parameters": {
+        "occupantId": oid, "attitude": attitude, **({"resolutionMethod": method} if method else {}), **more}}
+
+
+def commit_all(game, actions, origin=None):
+    """Every settlement of a reviewed reply, in its order. Returns the refusal."""
+    import json
+
+    origin = origin or game.xp.freeze(game.party)
+    refusal = game.xp.problem(actions, origin)
+    candidate = json.dumps({"narration": "Peace.", "actions": actions})
+    for act in [] if refusal else actions:
+        if game.xp.is_settlement(act, origin):
+            game.xp.commit(candidate, act, game.xp.Approval(candidate, origin), current=lambda: None)
+    return refusal
+
+
+@pytest.mark.parametrize("count, members", [(None, 2), (3, 3), (9, 2), ("3", 2)])
+@pytest.mark.parametrize("attitude", ["friendly", "indifferent"])
+def test_group_that_stands_down_is_paid_once_and_stays(group_game, count, members, attitude):
+    from core.nql import travel
+
+    game = group_game
+    assert travel._hostiles(game.place, ".") == ["Bandit"]
+    act = stand_down(game.oid, attitude, **({} if count is None else {"count": count}))
+    assert commit_all(game, [act]) is None
+    row, pay = game.row(), [members * 25 // 2] * 2
+    assert (row["count"], row["attitude"], row.get("tally")) == (members, attitude, None) and game.each() == pay
+    assert travel._hostiles(game.place, ".") == []
+    # Said again, or after a betrayal, it is an attitude change and no more.
+    for turn in range(2):
+        assert not game.xp.is_settlement(act, game.xp.freeze(game.party))
+        assert game.occupants.apply_dm_action(
+            "setOccupantAttitude", act["parameters"], "dm:%d" % turn, game.module, "RO06")["ok"]
+        assert game.row()["attitude"] == attitude and game.each() == pay
+        game.engine('set occupant "%s" attitude hostile;')
+    assert game.fight(1, 1) == 0 and game.fight(2, members - 1) == 0 and game.row()["count"] == 0
+
+
+def test_a_group_that_stood_down_may_leave_later_for_nothing(group_game):
+    game = group_game
+    assert commit_all(game, [stand_down(game.oid, count=4)]) is None and game.each() == [50, 50]
+    assert game.settle(1) is None and game.settle() is None
+    assert game.row()["count"] == 0 and game.each() == [50, 50]
+    assert game.settle() == game.xp.INVALID
+
+
+def test_only_those_still_here_and_unpaid_earn_a_stand_down(group_game):
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    assert game.fight(1, 1) == 25 // 2
+    assert game.settle(1) is None and game.each() == [12, 12]
+    assert commit_all(game, [stand_down(game.oid, count=1)]) is None
+    assert game.row()["count"] == 2 and game.each() == [37, 37]
+
+
+@pytest.mark.parametrize("method", [None, "parley", "standdown", ["standDown"]])
+def test_an_attitude_without_the_method_pays_nothing(group_game, method):
+    game = group_game
+    act = stand_down(game.oid, "friendly", method)
+    assert not game.xp.is_settlement(act, game.xp.freeze(game.party)) and game.xp.problem([act], None) is None
+    assert not game.xp.is_settlement(stand_down(game.oid, "hostile"), None)
+    assert game.occupants.apply_dm_action("setOccupantAttitude", act["parameters"], "dm:1", game.module, "RO06")["ok"]
+    assert game.row()["attitude"] == "friendly" and "count" not in game.row() and game.each() == [0, 0]
+    # Friendly already: nothing is left to pay for.
+    assert not game.xp.is_settlement(stand_down(game.oid), game.xp.freeze(game.party))
+
+
+CAMP = pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "TW05"), ("My_Own_Module", "TW05")], indirect=True)
+
+
+def camp(game):
+    import json
+
+    ids = [game.oid.rsplit("/", 1)[0] + "/" + name for name in ("bandit_captain_gorvek", "bandit_sentry", "bandit_warrior")]
+    with open("live_state.json") as stream:
+        rows = {o["id"]: o for o in json.load(stream)["occupants"]}
+    return ids, [(rows[oid]["attitude"], rows[oid].get("count")) for oid in ids]
+
+
+@CAMP
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (1, 2, 0)])
+def test_a_camp_stands_down_together(group_game, order):
+    game = group_game
+    ids, before = camp(game)
+    assert before == [("hostile", 1), ("hostile", None), ("hostile", None)]
+    acts = [stand_down(ids[i]) for i in order]
+    for bad in (acts + [acts[0]], acts + [stand_down("occ:nobody")], acts + [stand_down(ids[0], method=None)],
+                acts + [{"action": "rollCheck", "parameters": {}}]):
+        assert commit_all(game, bad) == game.xp.INVALID
+    assert commit_all(game, acts) is None
+    assert camp(game)[1] == [("indifferent", 1), ("indifferent", 2), ("indifferent", 2)]
+    assert game.each() == [225, 225]  # (200 + 2 x 25 + 2 x 100), shared by two
+    # No one is left to pay, so the storyteller is told of no one.
+    assert game.xp.freeze(game.party).context() is None
+
+
+@CAMP
+def test_a_camp_stands_down_together_or_not_at_all(group_game, monkeypatch):
+    game = group_game
+    ids, before = camp(game)
+    stage = game.xp._stage_stand_down
+
+    def refuse(root, live, origin, params, *rest):
+        if params["occupantId"] == ids[2]:
+            raise game.xp.SettlementChanged("The engine refused the last one")
+        return stage(root, live, origin, params, *rest)
+
+    monkeypatch.setattr(game.xp, "_stage_stand_down", refuse)
+    with pytest.raises(game.xp.SettlementChanged):
+        commit_all(game, [stand_down(oid) for oid in ids])
+    assert camp(game)[1] == before and game.each() == [0, 0]
+
+
+@CAMP
+@pytest.mark.parametrize("first", [0, 2])
+def test_a_camp_with_one_already_paid_still_stands_down(group_game, first):
+    game = group_game
+    ids, _ = camp(game)
+    assert commit_all(game, [stand_down(ids[first])]) is None
+    paid = game.each()[0]
+    game.occupants.request('set occupant "%s" attitude hostile;' % ids[first], "again", view=(game.place,))
+    assert commit_all(game, [stand_down(oid, "friendly") for oid in ids]) is None
+    assert [attitude for attitude, _ in camp(game)[1]] == ["friendly"] * 3
+    assert paid == 100 and game.each() == [225, 225]
+
+
+@CAMP
+def test_a_stand_down_comes_first_wherever_the_reply_lists_it(group_game, monkeypatch):
+    import json
+    import main
+
+    game = group_game
+    acts = [stand_down(oid) for oid in camp(game)[0]]
+    heal = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Expended 1 slot."}}
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "TW02"}}
+    origin = game.xp.freeze(game.party)
+
+    def review(actions):
+        ok, normal = main._normalize_dm_candidate(
+            json.dumps({"narration": "Peace.", "actions": actions}), game.party, event_origin=origin)
+        assert ok
+        return json.loads(normal["candidate"])["actions"]
+
+    assert review([heal, acts[0], clock, *acts[1:]]) == [*acts, heal, clock]
+    assert review([move, *acts, clock]) == [*acts, move, clock]
+    assert review([*acts, heal]) == [*acts, heal] and game.xp.problem([*acts, heal], origin) is None
+    assert game.xp.problem([heal, *acts], origin) == game.xp.INVALID
+    # Beside someone who leaves, the older rule holds.
+    left = {"action": "resolveOccupant", "parameters": {
+        "occupantId": game.oid, "outcome": "departed", "reason": "gone", "resolutionMethod": "parley"}}
+    assert game.xp.problem([acts[0], left], origin) is None
+    assert game.xp.problem([acts[0], left, heal], origin) == game.xp.INVALID
 
 
 @pytest.mark.parametrize("count, outcome, method, members", [

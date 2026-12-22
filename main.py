@@ -5634,7 +5634,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
 
     # Pre-validate JSON structure
     movement, settled_first = None, False
-    if event_origin is None and '"resolveOccupant"' in str(primary_response):
+    if event_origin is None and any(word in str(primary_response) for word in ('"resolveOccupant"', '"standDown"')):
         event_origin = event_xp.freeze(party_tracker_data)
 
     def project_move(actions, *, repaired):
@@ -5648,6 +5648,8 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
                 rest, party_tracker_data, player_history, repaired=repaired))
         # So is who is settled before a finished task sends its helper home.
         settled = settled or event_xp.settlements_before_goodbyes(actions, party_tracker_data, event_origin)
+        # So is a threat that stands down beside the reply's other changes.
+        settled = settled or event_xp.stand_downs_first(actions, event_origin)
         actions[:] = [action for action in actions if not any(action is row for row in settled)]
         if player_history is not None:
             movement = _player_move(actions, party_tracker_data, player_history, repaired=repaired)
@@ -8294,7 +8296,7 @@ def process_ai_response(
 
     event_approval = (review_context or {}).get("event_xp_approval")
     event_origin = event_approval.origin if event_approval is not None else None
-    if event_origin is None and any(event_xp.is_puzzle(action) or event_xp.derived_method(action) for action in actions):
+    if event_origin is None and any(event_xp.needs_origin(action) for action in actions):
         # S8 R7 (H2b): bounded like the response fence after it. On a busy
         # fence nothing of this reply is applied (no XP, no settlement), and
         # the turn ends with the existing action failure line.
@@ -14390,7 +14392,7 @@ def _review_fresh_membership_candidate(
         normalized, record = False, None
     if normalized and not require_full_review:
         actions = json.loads(record["candidate"]).get("actions", [])
-        requires_origin = any(event_xp.is_puzzle(action) or event_xp.derived_method(action) for action in actions)
+        requires_origin = any(event_xp.needs_origin(action) for action in actions)
         origin = event_xp.freeze(party) if requires_origin else None
         require_full_review = bool(event_xp.problem(actions, None)) or any(
             event_xp.is_settlement(action, origin) for action in actions
@@ -15524,9 +15526,18 @@ def _review_dm_candidate_body(
                 response_data = json.loads(ai_response_content)
 
                 actions = response_data.get("actions", [])
-                if event_origin is None and any(event_xp.is_puzzle(action) or event_xp.derived_method(action) for action in actions):
+                if event_origin is None and any(event_xp.needs_origin(action) for action in actions):
                     event_origin = event_xp.freeze(party)
                 event_refusal = event_xp.problem(actions, event_origin)
+                if event_refusal and rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1:
+                    # The turn is not lost on a stand-down beside something it
+                    # cannot share a reply with: the last draft keeps the attitude.
+                    unpaid_reply = event_xp.without_stand_downs(ai_response_content)
+                    unpaid = json.loads(unpaid_reply)
+                    if unpaid != response_data and event_xp.problem(unpaid["actions"], event_origin) is None:
+                        warning("EVENT XP: a stand-down was kept unpaid on the last draft", category="xp_tracking")
+                        ai_response_content = normalization["candidate"] = unpaid_reply
+                        response_data, actions, event_refusal = unpaid, unpaid["actions"], None
                 if event_refusal:
                     if event_origin is None:
                         event_origin = event_xp.freeze(party)
