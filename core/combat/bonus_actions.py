@@ -342,10 +342,13 @@ def bonus_record(bonus: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]
 
 
 
+_INVALID_ITEM_TARGET = "item bonusAction targetId must name a present, living encounter participant"
+
+
 def item_bonus_problem(sheet, bonus, encounter):
     """P3/r3: only owned stock and present living targets; reach stays agentic."""
     from core.nql.item_use import resolve_row, use_data
-    from core.managers.combat_state import combatant_by_id, normalize_status
+    from core.managers.combat_state import combatant_by_id, is_party_member, normalize_status
     if set(bonus) != {"item", "targetId"}:
         return "item bonusAction must contain only item and targetId; one Bonus Action per turn"
     found = resolve_row(sheet, bonus["item"])
@@ -357,8 +360,9 @@ def item_bonus_problem(sheet, bonus, encounter):
     if use_data(row) is None:
         return "item has no typed bonus-action use"
     target = combatant_by_id(encounter or {}, bonus.get("targetId"))
-    if target is None or normalize_status(target.get("status")) not in ("alive", "unconscious"):
-        return "item bonusAction targetId must name a present, living encounter participant"
+    if (target is None or normalize_status(target.get("status")) not in ("alive", "unconscious")
+            or (target.get("currentHitPoints") == 0 and not is_party_member(target))):
+        return _INVALID_ITEM_TARGET
     return None
 
 
@@ -375,7 +379,23 @@ def resolve_item_bonus(encounter, characters, actor, intent, bonus, event_id):
     owner_sheet["hitPoints"] = actor["currentHitPoints"]
     if target["combatantId"] == actor["combatantId"]:
         target_sheet = owner_sheet
-    result = item_use.heal(owner_sheet, target_sheet, bonus["item"])
+    if target_sheet["hitPoints"] == 0:
+        from core.managers.combat_state import normalize_status
+        from core.nql import resources
+
+        if normalize_status(target_sheet.get("status")) not in ("alive", "unconscious"):
+            raise ValueError(_INVALID_ITEM_TARGET)
+        # Battle creation needs positive HP. Use its roll and spend only,
+        # then let the real pool cap the requested healing from zero.
+        result = item_use.heal(owner_sheet, dict(target_sheet, hitPoints=1), bonus["item"])
+        roll, = result["rolls"]
+        healed = resources.apply_deltas(target_sheet, {"hpDelta": roll["requested"]})
+        if not healed.ok:
+            raise ValueError(healed.reason)
+        result["hitPoints"] = healed.sheet["hitPoints"]
+        roll["actual"] = str(result["hitPoints"])
+    else:
+        result = item_use.heal(owner_sheet, target_sheet, bonus["item"])
     row = item_use.resolve_row(sheet, bonus["item"])[1]
     event = {"eventId": event_id + "-B", "actorId": actor["combatantId"],
              "stateVersion": intent["stateVersion"],

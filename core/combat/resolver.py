@@ -6578,6 +6578,18 @@ def apply_resolution(encounter, characters, resolution, *, concentration_owners=
             sheet["status"] = delta["status"]
 
     bonus = event.get("bonusAction") if isinstance(event.get("bonusAction"), dict) else {}
+    # During staging the potion is its own useItem event. Recovery reads
+    # the same target record nested under the committed action.
+    potion = event if (event.get("intent") or {}).get("action") == "useItem" else bonus
+    if potion is event or potion.get("item"):
+        from core.nql import stats as nql_stats
+
+        for record in (potion.get("outcome") or {}).get("targets") or []:
+            if record["hpBefore"] == 0 and record["hpAfter"] > 0 and record["statusAfter"] == "alive":
+                target = combatant_by_id(new_encounter, record["combatantId"])
+                sheet = _sheet_backed_target(new_characters, target)
+                if sheet is not None:
+                    nql_stats.carry_states({"status": record["statusAfter"]}, sheet)
     hand_over = event.get("handOver") if isinstance(event.get("handOver"), dict) else None
     # R2: the bonus action's spends come first (its absolute 'after' values
     # are already on the sheet when the live path applied it). #145: with a
