@@ -18,13 +18,12 @@ import uuid
 from core.nql import event_xp, occupants
 from utils import quest_record
 from utils.enhanced_logger import info, warning
-from utils.state_transaction import ParticipantKind, TransactionError, _durable_write_json
+from utils.state_transaction import ParticipantKind, _durable_write_json
 from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
 from utils.xp import get_xp_for_cr
 
 FIELD = "xpTier"
 TIERS = ("none",) + tuple(event_xp.PUZZLE_CR)
-_FAULTS = (OSError, ValueError, TypeError, KeyError, AttributeError, TransactionError, event_xp.SettlementChanged)
 
 
 def settle(root="."):
@@ -40,7 +39,9 @@ def hold(actions, root="."):
 
 
 def _run(root, holding):
+    from core.combat.invocation import InvocationSupersededError
     from core.managers.campaign_manager import _bounded_transition_lock
+    from utils.capture.live_provider_call import LiveProviderSuperseded
 
     try:
         with _bounded_transition_lock(os.path.join(root, "party_tracker.json")) as held:
@@ -48,14 +49,17 @@ def _run(root, holding):
                 return False
             event_xp.recover_locked(root)
             return _settle_locked(root, holding)
-    except ReadOnlySaveStop:
-        raise
-    except _FAULTS as exc:
+    except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+        raise  # these end the turn by design (#1108)
+    except Exception as exc:  # any other fault costs only the payment, for now
         warning("QUEST XP: left for the next turn (%s: %s)" % (type(exc).__name__, exc), category="xp_tracking")
         return False
 
 
 def _settle_locked(root, holding):
+    from core.combat.invocation import InvocationSupersededError
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+
     coordinator = event_xp._coordinator(root)
     live = coordinator.read_snapshot(occupants.document_path(root)).value
     if not isinstance(live, dict) or live.get("format") != "nql-live-state":
@@ -81,9 +85,9 @@ def _settle_locked(root, holding):
         for ident, price in _prices(root, module, due) if share and due else ():
             try:
                 paid = _pay(coordinator, root, module, ident, price, share) or paid
-            except ReadOnlySaveStop:
+            except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
                 raise
-            except _FAULTS as exc:
+            except Exception as exc:  # who shares is still refreshed below
                 warning("QUEST XP: %s/%s left for the next turn (%s: %s)"
                         % (module, ident, type(exc).__name__, exc), category="xp_tracking")
     rows = [[os.path.relpath(path, os.path.realpath(root)).replace(os.sep, "/"), cid] for path, cid in party]

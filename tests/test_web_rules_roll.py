@@ -1393,6 +1393,35 @@ def test_a_busy_record_waits(quest_game, monkeypatch):
     assert game.quests.settle() and game.xp_of() == [50, 50]
 
 
+@pytest.mark.parametrize("where", ["record", "sheet"])
+@pytest.mark.parametrize("fault", [RecursionError, IndexError, MemoryError])
+def test_an_unexpected_fault_costs_only_the_payment_for_now(quest_game, monkeypatch, where, fault):
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    game = quest_game
+    game.quests.settle()
+    game.record("complete", "SQ002")
+    before = game.ledger()
+
+    def broken(error):
+        def fail(*args, **kwargs):
+            raise error
+
+        name = "_ledger" if where == "record" else "_sheet_parts"
+        return lambda patch: patch.setattr(game.xp, name, fail)
+
+    with monkeypatch.context() as patch:
+        broken(fault("odd"))(patch)
+        assert game.quests.settle() is False
+        game.quests.hold([dict(action="updateTime")])
+    assert game.ledger()["subjects"] == before["subjects"] == {} and game.xp_of() == [0, 0]
+    with monkeypatch.context() as patch:
+        broken(ReadOnlySaveStop("live_state.json"))(patch)
+        with pytest.raises(ReadOnlySaveStop):
+            game.quests.settle()
+    assert game.quests.settle() and game.xp_of() == [50, 50]
+
+
 @pytest.mark.parametrize("tier, total", [("none", 0), ("minor", 100), ("standard", 200), ("major", 450),
                                          ("milestone", 1100), ("huge", 100), (None, 100)])
 @pytest.mark.parametrize("party", [1, 2, 3])
