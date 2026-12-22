@@ -7,6 +7,7 @@ from pathlib import Path
 import uuid
 from dataclasses import dataclass, field
 from functools import cached_property
+from types import SimpleNamespace
 
 from core.nql import experience, genesis, occupants
 from utils.enhanced_logger import warning
@@ -15,6 +16,7 @@ from utils.roster_conversion import Game, seeds
 from utils.state_transaction import (
     JournalPhase, ParticipantKind, StateTransactionCoordinator, TransactionError,
     TransactionBlockedError, TransactionRecoveryRequiredError, _durable_sync_directory, _durable_write_json,
+    _load_json_strict,
 )
 from utils.transient_filesystem import retry_transient_filesystem
 from utils.xp import combat_award, get_xp_for_cr, load_json_file
@@ -39,6 +41,9 @@ INCOMPATIBLE = frozenset((
     "updateCharacterInfo", "rollCheck", "campaignEnd", "levelUp", "updatePartyTracker",
     "saveGame", "restoreGame", "rest", "moveBackgroundNPC", "exit", "useItem",
 ))
+# Beside settlements that open a travel reply: the move, and what may ride on
+# it. The travel checks own these rows (an escort's destination, a scored check).
+WITH_DEPARTURE = frozenset(("transitionLocation", "moveOccupant", "updateCharacterInfo"))
 
 
 class SettlementChanged(RuntimeError):
@@ -85,6 +90,17 @@ class _EventTransactions(StateTransactionCoordinator):
             if wanted.keys() & claims.keys():
                 raise TransactionBlockedError("XP subject has an unresolved receipt")
 
+    def _apply_snapshot(self, path, snapshot):
+        # A snapshot's fields are sorted. The file keeps its own order, so a paid
+        # sheet reads the same to every model but for the XP and level facts.
+        if snapshot.exists:
+            try:
+                current = _load_json_strict(path)
+            except (OSError, ValueError):
+                current = None
+            snapshot = SimpleNamespace(exists=True, value=_in_order(snapshot.value, current))
+        super()._apply_snapshot(path, snapshot)
+
     def _write_order(self, plan):
         ordered = sorted(super()._write_order(plan), key=lambda item: (
             item[1].canonical_path != self.ledger_path, item[1].kind is ParticipantKind.ENCOUNTER,
@@ -115,6 +131,16 @@ class _EventTransactions(StateTransactionCoordinator):
         return claim is not None and claim.digest == digest
 
 
+def _in_order(value, like):
+    """`value` with the fields of each object in the order `like` has them."""
+    if isinstance(value, dict) and isinstance(like, dict):
+        keys = [key for key in like if key in value] + [key for key in value if key not in like]
+        return {key: _in_order(value[key], like.get(key)) for key in keys}
+    if isinstance(value, list) and isinstance(like, list):
+        return [_in_order(item, like[index] if index < len(like) else None) for index, item in enumerate(value)]
+    return value
+
+
 @dataclass(frozen=True)
 class Puzzle:
     puzzle_id: str
@@ -132,6 +158,27 @@ class Puzzle:
 
 
 @dataclass(frozen=True)
+class Group:
+    """A listed creature group here, for paying its members once each."""
+    present: object  # None until counted; then low and high bound the first count
+    low: int
+    high: int
+    gone: int
+    paid: int
+
+    def members(self, count):
+        """How many members a settlement with this count settles, or None."""
+        if count is None:
+            return self.low if self.present is None else self.present
+        low, high = (self.low, self.high) if self.present is None else (1, self.present)
+        return count if type(count) is int and low <= count <= high else None
+
+    def payable(self, members):
+        size = members if self.present is None else self.present
+        return max(0, min(members, size + self.gone - self.paid))
+
+
+@dataclass(frozen=True)
 class Origin:
     module: str
     place: str
@@ -140,6 +187,7 @@ class Origin:
     puzzles: tuple = ()
     puzzle_members: tuple = ()
     reward_note: str = field(default="", compare=False)
+    groups: tuple = ()  # (occupant id, Group) of each eligible id that is a group
 
     # Evidence for one correction only. Neither field grants settlement authority.
     historical_ids: tuple = field(default=(), compare=False, repr=False)
@@ -337,9 +385,11 @@ def _ledger(coordinator, root):
             raise ValueError("Invalid event XP subject")
         # Old private wildcard rows load without matching any payable subject.
         if row.get("source") == "abandoned" and row["xp"] == 0 and (
-                oid == "*" or oid.startswith(("occ:", "combat:", "puzzle:"))):
+                oid == "*" or oid.startswith(("occ:", "combat:", "puzzle:", "quest:"))):
             continue
         if oid.startswith("puzzle:") and row.get("source") == "puzzle" and row["xp"] >= 0:
+            continue
+        if oid.startswith("quest:") and row.get("source") == "quest" and row["xp"] >= 0:
             continue
         if not oid.startswith("occ:") or row.get("source") not in ("combat", "settlement") or row["xp"] <= 0:
             raise ValueError("Invalid event XP subject")
@@ -380,14 +430,30 @@ def _members(tracker, live, place, root):
     return tuple(sorted(paths.items()))
 
 
-def _subjects(root, module):
+def _is_group(seed):
+    return seed.kind == "creatures" and seed.range not in (None, (1, 1))
+
+
+def _subjects(root, module, *, groups=False):
     game = Game(root, [module])
     return {
         seed.id: seed
         for seed in seeds(game, [])
         if (seed.kind == "creatures" and seed.range == (1, 1))
         or (seed.kind == "person" and seed.attitude == "hostile")
+        or (groups and _is_group(seed))
     }
+
+
+def _group_key(oid, first, last):
+    """The ledger key of one group payment. Each payment is its own subject, so
+    an interrupted one is closed like any other, and the key counts it."""
+    return "%s#%d-%d" % (oid, first, last)
+
+
+def _settled_members(paid, oid):
+    return sum(int(last) - int(first) + 1 for first, last in (
+        key[len(oid) + 1:].split("-") for key in paid if key.startswith(oid + "#")))
 
 
 def _price(seed, root):
@@ -447,6 +513,35 @@ def _combat_ids(encounter, subjects, rows, place):
         if len(same_type) == 1 and same_type[0] in subjects:
             result[index] = same_type[0]
     return result
+
+
+def _fallen_members(root, groups, rows, place, *, skip=None):
+    """Members of each group beaten in recorded fights, by the test that pays
+    them (utils.xp), so a member who came back is not paid again."""
+    from utils.xp import is_defeated
+
+    fallen = collections.Counter()
+    location = place.rsplit("/", 1)[-1]
+    for path in glob.iglob(os.path.join(root, "modules", "encounters", "encounter_*.json")):
+        try:
+            with open(path, encoding="utf-8") as stream:
+                encounter = json.load(stream)
+        except (OSError, ValueError):
+            continue
+        if skip is not None and encounter.get("encounterId") == skip:
+            continue
+        same_place = str(encounter.get("encounterId") or "").rsplit("-E", 1)[0] == location
+        bound = _combat_ids(encounter, groups, rows, place) if same_place else {}
+        for index, row in enumerate(encounter.get("creatures") or []):
+            if isinstance(row, dict) and row.get("type") == "enemy" and is_defeated(str(row.get("status") or "")):
+                oid = row.get("occupantId") or bound.get(index)
+                if isinstance(oid, str) and oid in groups:
+                    fallen[oid] += 1
+    return fallen
+
+
+def _gone(row):
+    return sum(entry["count"] for entry in row.get("tally") or [])
 
 
 def _previous_combat(root, subjects, rows, place):
@@ -582,14 +677,21 @@ def _origin(root, tracker, live, paid):
         if row.get("location") == place and row.get("kind") == "creatures"
     )
     puzzles = _puzzles(root, module, place, rows, paid, local_types)
-    if not locals_:
+    group_rows = {oid: row for oid, row in rows.items()
+                  if row.get("location") == place and row.get("kind") == "creatures"
+                  and (type(row.get("count")) is int and row["count"] > 0
+                       or "count" not in row and isinstance(row.get("range"), dict))}
+    if not locals_ and not group_rows:
         members = _members(tracker, live, place, root) if puzzles else ()
         return Origin(module, place, (), (), puzzles, _puzzle_members(tracker, members) if puzzles else (),
                       historical_ids=_historical_ids(live, rows, place))
-    subjects = _subjects(root, module)
+    listed = _subjects(root, module, groups=True)
+    subjects = {oid: seed for oid, seed in listed.items() if not _is_group(seed)}
+    candidates = {**{oid: row for oid, row in locals_.items() if oid in subjects},
+                  **{oid: row for oid, row in group_rows.items() if oid in listed and oid not in subjects}}
     eligible = {}
-    for oid in locals_.keys() & subjects.keys():
-        seed, row = subjects[oid], locals_[oid]
+    for oid, row in candidates.items():
+        seed = listed[oid]
         if (row.get("kind") != seed.kind or row.get("attitude") == "friendly"
                 or seed.entry.get("disposition") in ("friendly", "indifferent")):
             continue
@@ -602,9 +704,21 @@ def _origin(root, tracker, live, paid):
     if eligible:
         for oid in _previous_combat(root, subjects, rows, place):
             eligible.pop(oid, None)
+    groups = {}
+    local_groups = {oid: listed[oid] for oid in eligible if oid not in subjects}
+    fallen = _fallen_members(root, local_groups, rows, place) if local_groups else {}
+    for oid in local_groups:
+        row = rows[oid]
+        low, high = (row["range"]["min"], row["range"]["max"]) if "count" not in row else (1, row["count"])
+        group = Group(row.get("count"), low, high, _gone(row), _settled_members(paid, oid) + fallen[oid])
+        if group.payable(high) > 0:
+            groups[oid] = group
+        else:
+            del eligible[oid]
     members = _members(tracker, live, place, root) if eligible or puzzles else ()
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
-                  _puzzle_members(tracker, members) if puzzles else ())
+                  _puzzle_members(tracker, members) if puzzles else (),
+                  groups=tuple(sorted(groups.items())) if members else ())
 
 
 def freeze(tracker, root=".", bounded=False):
@@ -670,9 +784,53 @@ def is_settlement(action, origin=None):
     if not isinstance(params, dict):
         return False
     return "resolutionMethod" in params or (
+        # A group needs its method: without one its members leave as before, unpaid.
         origin is not None and derived_method(action) is not None
         and any(oid == _resolution(params)[0] for oid, _ in origin.eligible)
+        and not any(oid == _resolution(params)[0] for oid, _ in origin.groups)
     )
+
+
+def departure_settlements(actions, party, origin, project):
+    """The settlements a reply that makes one move from here lists after that
+    move but can only mean here: those accepted before it, beside the rows
+    `project` keeps for the travel. Only occupants of this place are payable,
+    so the occupant's own place decides, never the row's position. Every other
+    row, an unusable settlement too, is left to the caller as it stands."""
+    here = (party.get("worldConditions") or {}).get("currentLocationId")
+
+    def leaves(action):
+        params = action.get("parameters")
+        return action.get("action") == "transitionLocation" or (
+            action.get("action") == "updatePartyTracker" and isinstance(params, dict)
+            and params.get("module") in (None, "", party.get("module"))
+            and params.get("currentLocationId") not in (None, here))
+
+    moves = [index for index, action in enumerate(actions) if leaves(action)]
+    if origin is None or len(moves) != 1 or any(map(is_puzzle, actions)):
+        return []
+    settlements = [action for action in actions if is_settlement(action, origin)]
+    if settlements == actions[:len(settlements)]:
+        return []  # none is listed after the move
+    rest = [action for action in actions if not any(action is row for row in settlements)]
+    project(rest)
+    rest = [{"action": "transitionLocation", "parameters": {}} if leaves(action) else action for action in rest]
+    usable = []
+    for action in settlements:
+        if problem(usable + [action] + rest, origin) is None:
+            usable.append(action)
+    return usable
+
+
+def settled_before_travel(actions, origin):
+    """How many settlements open a reply that then makes its one move, else 0.
+    They are settled and paid where the party stands, before it leaves."""
+    kinds = [action.get("action") if isinstance(action, dict) else None for action in actions]
+    if kinds.count("transitionLocation") != 1:
+        return 0
+    lead = kinds.index("transitionLocation")
+    settlements = [index for index, action in enumerate(actions) if is_settlement(action, origin)]
+    return lead if settlements == list(range(lead)) and not any(map(is_puzzle, actions)) else 0
 
 
 def puzzle_plan(actions, origin):
@@ -735,6 +893,7 @@ def puzzle_plan(actions, origin):
 
 def problem(actions, origin):
     actions = [action for action in actions if isinstance(action, dict)]
+    leaving = settled_before_travel(actions, origin)
     if any(action.get("action") == "awardExperience" for action in actions):
         return REFUSE_AWARD
     objection, puzzles = puzzle_plan(actions, origin)
@@ -746,8 +905,10 @@ def problem(actions, origin):
     if not selected:
         return None
     allowed = dict(origin.eligible) if origin is not None else {}
+    groups = dict(origin.groups) if origin is not None else {}
     action_names = (action.get("action") for action in actions)
-    if any(isinstance(name, str) and name in INCOMPATIBLE for name in action_names):
+    if any(isinstance(name, str) and name in INCOMPATIBLE
+           and not (leaving and name in WITH_DEPARTURE) for name in action_names):
         return INVALID
     targets = set()
     for action in selected:
@@ -757,15 +918,16 @@ def problem(actions, origin):
         count = params.get("count")
         if (not isinstance(oid, str) or oid not in allowed or oid in targets
                 or not isinstance(method, str) or outcome not in OUTCOMES.get(method, ())
-                or ("count" in params and (type(count) is not int or count != 1))):
+                or (groups[oid].members(count) is None if oid in groups
+                    else "count" in params and (type(count) is not int or count != 1))):
             return INVALID
         if occupants.dm_action_line("resolveOccupant", params, origin.module)[1]:
             return INVALID
         targets.add(oid)
     for action in actions:
         params = action.get("parameters")
-        if (action.get("action") == "resolveOccupant" and not is_settlement(action, origin)
-                and isinstance(params, dict)):
+        if (isinstance(params, dict) and (action.get("action") == "moveOccupant"
+                or action.get("action") == "resolveOccupant" and not is_settlement(action, origin))):
             oid, _ = _resolution(params)
             if isinstance(oid, str) and oid in targets:
                 return INVALID
@@ -810,14 +972,18 @@ def _execute(coordinator, operation, parts, current, root):
         raise
 
 
-def _stage_terminal(root, live, origin, params, request):
+def _stage_terminal(root, live, origin, params, request, group=None):
     oid, outcome = _resolution(params)
     occupant = occupants.world_occupant(live, oid)
+    if group is not None:
+        params = dict(params, count=group.members(params.get("count")))
     if outcome == "died" and (occupants._present_person_hp(occupant, origin.place, root) or 0) > 0:
         raise SettlementChanged("Living person cannot be resolved as died")
     line, objection = occupants.dm_action_line("resolveOccupant", params, origin.module)
     if objection:
         raise SettlementChanged("Engine settlement arguments changed")
+    if group is not None and group.present is None:
+        line = occupants.count_line(oid, params["count"]) + line
     world, _, _ = occupants._world(root, probe_live=live)
     reply = occupants._call(world, live, line, request, [origin.place])
     after = reply.get("live_state")
@@ -827,6 +993,17 @@ def _stage_terminal(root, live, origin, params, request):
         raise SettlementChanged("Engine did not produce a fresh settlement")
     row = occupants.world_occupant(after, oid) or {}
     tally = row.get("tally") or []
+    if group is not None:
+        def settled(entries):
+            return sum(entry["count"] for entry in entries or [] if entry.get("outcome") == outcome)
+
+        members = params["count"]
+        size = members if group.present is None else group.present
+        if (row.get("count") != size - members or row.get("location") != origin.place
+                or _gone(row) != group.gone + members
+                or settled(tally) != settled(occupant.get("tally")) + members):
+            raise SettlementChanged("Engine did not settle the exact members")
+        return after
     if (row.get("count") != 0 or row.get("location") != origin.place or len(tally) != 1
             or tally[0].get("outcome") != outcome or tally[0].get("count") != 1):
         raise SettlementChanged("Engine did not settle the exact target")
@@ -860,13 +1037,23 @@ def commit(candidate, action, approval, *, current, root="."):
         price = dict(origin.eligible).get(oid)
         if price is None or price != dict(approval.origin.eligible)[oid]:
             raise SettlementChanged("Event target changed")
+        group = dict(origin.groups).get(oid)
+        if group != dict(approval.origin.groups).get(oid):
+            raise SettlementChanged("Event group changed")
         request = "event-xp:" + uuid.uuid4().hex
-        after = _stage_terminal(root, live, origin, params, request)
-        ledger["subjects"][oid] = {
-            "source": "settlement", "xp": price,
-            "method": params.get("resolutionMethod", derived_method(action)),
-            "methodSource": "given" if "resolutionMethod" in params else "derived",
-        }
+        after = _stage_terminal(root, live, origin, params, request, group)
+        subject = oid
+        if group is not None:
+            payable = group.payable(group.members(params.get("count")))
+            price *= payable
+            already = _settled_members(ledger["subjects"], oid)
+            subject = _group_key(oid, already + 1, already + payable)
+        if price:
+            ledger["subjects"][subject] = {
+                "source": "settlement", "xp": price,
+                "method": params.get("resolutionMethod", derived_method(action)),
+                "methodSource": "given" if "resolutionMethod" in params else "derived",
+            }
         parts = [
             _participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after),
             _participant(coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger),
@@ -934,6 +1121,24 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
         _execute(coordinator, "puzzle-xp", parts, current, root)
 
 
+def _paid_members_in_fight(root, encounter, bound, groups, rows, place, paid):
+    """Creatures of a group that was settled before, past its unpaid members."""
+    from utils.xp import is_defeated
+
+    settled = {oid: groups[oid] for oid in set(bound.values()) if oid in groups and _settled_members(paid, oid)}
+    if not settled:
+        return set()
+    earlier = _fallen_members(root, settled, rows, place, skip=encounter.get("encounterId"))
+    excluded = set()
+    for oid in settled:
+        size = rows[oid].get("count", 0) + _gone(rows[oid])
+        unpaid = max(0, size - _settled_members(paid, oid) - earlier[oid])
+        fallen = [index for index, found in sorted(bound.items())
+                  if found == oid and is_defeated(str(encounter["creatures"][index].get("status") or ""))]
+        excluded.update(fallen[unpaid:])
+    return excluded
+
+
 def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
     """Price only unpaid subjects and let the normal combat journal apply XP."""
     from core.combat.invocation import fence_mark
@@ -949,14 +1154,19 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
         epoch, known_epoch = None, False
     encounter = load_json_file(encounter_path)
     tracker = load_json_file(os.path.join(root, "party_tracker.json"))
-    bound, paid = {}, {}
+    bound, paid, settled_members = {}, {}, set()
     try:
         _, ledger = _ledger(coordinator, root)
         paid = ledger["subjects"]
         live = coordinator.read_snapshot(occupants.document_path(root)).value
         module, place = _module_and_place(tracker)
         if live:
-            bound = _combat_ids(encounter, _subjects(root, module), _exact_rows(live), place)
+            rows = _exact_rows(live)
+            listed = _subjects(root, module, groups=True)
+            groups = {oid: seed for oid, seed in listed.items() if _is_group(seed)}
+            found = _combat_ids(encounter, listed, rows, place)
+            bound = {index: oid for index, oid in found.items() if oid not in groups}
+            settled_members = _paid_members_in_fight(root, encounter, found, groups, rows, place, paid)
     except (OSError, ValueError, TransactionError, TypeError, AttributeError, KeyError) as exc:
         warning("EVENT XP: combat credit lookup skipped (%s)" % type(exc).__name__, category="xp_tracking")
 
@@ -965,6 +1175,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
     previous = set(completion.get("eventXpSubjects") or ())
     excluded = {index for index, oid in bound.items()
                 if oid in paid and oid not in previous and paid[oid].get("encounterId", "") != encounter_id}
+    excluded |= settled_members
     priced = {}
     narrative, amount = combat_award(encounter, tracker, excluded=excluded, priced=priced)
     credits = {oid: {"source": "combat", "xp": priced[index], "encounterId": encounter_id}

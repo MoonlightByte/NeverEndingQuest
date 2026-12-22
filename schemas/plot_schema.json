@@ -158,6 +158,11 @@
                   "type": "string",
                   "description": "Brief description of the side quest"
                 },
+                "xpTier": {
+                  "type": "string",
+                  "description": "Author-only (D-XP-9): the XP the engine pays once, shared by the party, when this side quest is completed. none 0, minor 100, standard 200, major 450, milestone 1100. Left out, the engine picks a size. Never sent to a model.",
+                  "enum": ["none", "minor", "standard", "major", "milestone"]
+                },
                 "involvedLocations": {
                   "type": "array",
                   "items": {

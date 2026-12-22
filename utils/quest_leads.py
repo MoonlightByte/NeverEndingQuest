@@ -58,7 +58,7 @@ def leads(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[Lis
 
 
 def strip(plot):
-    """Take the author-only field out of a detached plot. Any shape is safe."""
+    """Take the author-only fields out of a detached plot. Any shape is safe."""
     if isinstance(plot, dict) and isinstance(plot.get("plotPoints"), list):
         for point in plot["plotPoints"]:
             if isinstance(point, dict):
@@ -66,6 +66,7 @@ def strip(plot):
                 for side in point["sideQuests"] if isinstance(point.get("sideQuests"), list) else ():
                     if isinstance(side, dict):
                         side.pop(FIELD, None)
+                        side.pop("xpTier", None)  # D-XP-9: read by core/nql/quest_xp.py alone
     return plot
 
 

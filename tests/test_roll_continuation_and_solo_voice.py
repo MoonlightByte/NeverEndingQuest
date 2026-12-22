@@ -332,7 +332,7 @@ def _order_check(actions, module="A", feedback=None):
     # The crossing check ends its branch with ``continue``: run it as a loop.
     loop = ast.parse("for _ in (0,):\n    pass").body[0]
     loop.body = nodes
-    env = {"actions": actions, "party_tracker_data": {"module": module}, "retry_count": 0,
+    env = {"actions": actions, "party_tracker_data": {"module": module}, "retry_count": 0, "leaving": 0,
            "transition_check_passed": True, "retry_correction": None, "ai_response_content": "draft",
            "info": lambda *a, **k: None}
     exec(compile(ast.Module([fact, loop], []), "order-check", "exec"), env)
@@ -2769,8 +2769,10 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
     files = [Path("modules/Old_World/module_plot.json"), Path("modules/Old_World/module_plot_BU.json")]
     for path in files:
         plot = json.loads(path.read_text())
-        for _, _, entry in quest_record.entries(plot):
+        for _, parent, entry in quest_record.entries(plot):
             entry.update(publicLead=lead, status="in progress")
+            if parent is not None:
+                entry["xpTier"] = "milestone"  # D-XP-9: read by core/nql/quest_xp.py alone
         path.write_text(json.dumps(plot))
     assert all("Sentinel" in path.read_text() for path in files)
     bodies = _scene_inputs(room, "Old_World", "R", monkeypatch)
@@ -2804,4 +2806,5 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
         with pytest.raises(Sent):
             send()
     assert [b[:4] for b in bodies[-4:]] == ["T090", "T093", "T059", "T037"]
-    assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b]
+    assert all("xpTier" in path.read_text() for path in files)
+    assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b or "xpTier" in b or "milestone" in b]

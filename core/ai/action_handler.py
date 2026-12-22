@@ -3380,6 +3380,25 @@ def verify_approved_transition_plan(
     )
 
 
+def plan_after_settlement(approved_plan):
+    """The approved plan once the party has settled who stands where it starts.
+    Their leaving changes the origin's roster, which the plan's evidence
+    includes. Call only right after verify_approved_transition_plan passed; the
+    route, module and topology are checked again before movement."""
+    from dataclasses import replace
+    from utils import quest_record as _quest_record
+    from utils.path_encounter_analyzer import analyze_path_for_encounters, build_active_module_snapshot
+
+    module = approved_plan.module_name
+    try:
+        analysis = analyze_path_for_encounters(
+            list(approved_plan.path), None, module, snapshot=build_active_module_snapshot(module))
+        evidence = _transition_evidence_identity(analysis, _quest_record.module_plot(module) or {})
+    except OSError:
+        return approved_plan  # the move is then found stale and reviewed again
+    return replace(approved_plan, evidence_identity=evidence)
+
+
 def validate_location_transition(location_graph, current_location_id, destination_location_id):
     """
     Validate that a location transition is possible using the location graph.

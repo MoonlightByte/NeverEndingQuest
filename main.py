@@ -4323,6 +4323,10 @@ def _resume_v2_location_transition(
             return {"status": "blocked", "reason": "deferred action conflict"}
         checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
         deferred = checkpoint["deferred_actions"]
+    # After every staged sheet change: those were prepared before the move.
+    from core.nql import quest_xp
+
+    quest_xp.settle()
 
     checkpoint = action_handler.load_current_transition_checkpoint(operation_id)
     narration_record = checkpoint["narration"]
@@ -5620,24 +5624,41 @@ def _down_companion_marks(party_tracker_data):
         return None
 
 
-def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_history=None):
+def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_history=None, event_origin=None):
     """One structural boundary before semantic review (#193 D-NPC-PARTY-3).
 
     Preserve repair provenance for T065 diagnostics without normalizing an
     already guardian-approved draft a second time.
     """
+    from core.nql import event_xp
+
     # Pre-validate JSON structure
-    movement = None
+    movement, settled_first = None, False
+    if event_origin is None and '"resolveOccupant"' in str(primary_response):
+        event_origin = event_xp.freeze(party_tracker_data)
 
     def project_move(actions, *, repaired):
-        nonlocal movement
+        nonlocal movement, settled_first
         before = list(actions)
-        movement = _player_move(actions, party_tracker_data, player_history, repaired=repaired)
+        # Who is settled here is settled before the party leaves, wherever
+        # the reply lists it; the rest is the move as any other.
+        settled = event_xp.departure_settlements(
+            actions, party_tracker_data, event_origin,
+            lambda rest: player_history is not None and _player_move(
+                rest, party_tracker_data, player_history, repaired=repaired))
+        actions[:] = [action for action in actions if not any(action is row for row in settled)]
+        if player_history is not None:
+            movement = _player_move(actions, party_tracker_data, player_history, repaired=repaired)
+        if settled:
+            actions[:0] = settled
+            settled_first = True
+            if movement and not movement["droppedActionTypes"]:
+                movement = None  # the same turn as one that listed it first
         return actions != before
 
     is_valid_structure, fixed_response, structure_message = validate_json_structure(
         primary_response, party_tracker_data=party_tracker_data,
-        project_move=project_move if player_history is not None else None,
+        project_move=project_move,
     )
     
     if not is_valid_structure:
@@ -5648,7 +5669,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         return (False, f"JSON structure error: {structure_message}. Response must be valid JSON with 'narration' and 'actions' fields.")
     
     # Reconciliation is not a JSON repair. Review only the retained turn.
-    if movement:
+    if movement or settled_first:
         primary_response = fixed_response
 
     # Use fixed response if structure was auto-corrected
@@ -8278,6 +8299,14 @@ def process_ai_response(
     event_refusal = event_xp.problem(actions, event_origin)
     if event_refusal:
         return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
+    # Settlements that open a travel reply are committed just before the move;
+    # everything below handles the reply as the travel that is left.
+    event_candidate = response
+    leaving = event_xp.settled_before_travel(actions, event_origin)
+    departure_settlements, actions = actions[:leaving], actions[leaving:]
+    departure_settled = False
+    if departure_settlements:
+        parsed_response = dict(parsed_response, actions=actions)
     _, puzzle_dispatch = event_xp.puzzle_plan(actions, event_origin)
     puzzle_positions = {index for index, _ in puzzle_dispatch.values()}
     # The second half is recorded with the pair and never dispatched again.
@@ -8357,6 +8386,10 @@ def process_ai_response(
         result = retryable_result(status, **details)
         if is_travel_workflow and review_context is not None:
             result["review_context"] = review_context
+            if departure_settled:
+                # Paid already: only the move goes back to review.
+                result["review_context"] = dict(
+                    review_context, candidate=json.dumps(parsed_response), event_xp_approval=None, player_line=None)
         return result
 
     try:
@@ -8664,6 +8697,12 @@ def process_ai_response(
             return None
         # --- END OF FIX ---
 
+        # D-XP-9: who shares a side quest finished by this reply is fixed here,
+        # before its actions can change the party.
+        from core.nql import quest_xp
+
+        quest_xp.hold(actions)
+
         # --- NEW TRANSITION LOGIC ---
         is_transition = False
         transition_action_index = None
@@ -8692,9 +8731,69 @@ def process_ai_response(
                     candidate=response,
                 )
         
+        if has_settlement or departure_settlements:
+            from utils.capture.live_provider_call import get_live_provider_scope
+            from utils.state_transaction import TransactionError
+            from utils.transient_filesystem import raise_if_save_stopped
+
+            def settlement_authority():
+                raise_if_save_stopped()
+                if invocation_claim is not None:
+                    require_current_invocation(invocation_claim)
+                scope = (detached_context or {}).get("scope") or get_live_provider_scope()
+                if scope is not None and scope.is_superseded():
+                    raise LiveProviderSuperseded("event XP settlement superseded")
+
         # If it's a transition, handle it with the special two-step process
         if is_transition:
             from core.managers.check_damage import publication_receipt_ids
+
+            if departure_settlements:
+                # Settle and pay first, then travel: a move that can no longer
+                # be made goes back to review before anyone is settled.
+                try:
+                    plan_valid, plan_error = action_handler.verify_approved_transition_plan(
+                        approved_transition_plan,
+                        party_tracker_data=load_json_file("party_tracker.json") or party_tracker_data,
+                        destination_location_id=(actions[0].get("parameters") or {}).get("newLocation"),
+                        location_graph=None,
+                    )
+                except OSError as exc:
+                    plan_valid, plan_error = False, str(exc)
+                if not plan_valid:
+                    return precommit_stale_result("transition_plan_stale", error=plan_error)
+                for position, settlement in enumerate(departure_settlements):
+                    try:
+                        event_xp.commit(event_candidate, settlement, event_approval, current=settlement_authority)
+                        settlement_authority()
+                    except (LiveProviderSuperseded, InvocationSupersededError):
+                        return {"status": "superseded_invocation", "retryable": False}
+                    except ReadOnlySaveStop:
+                        raise
+                    except (event_xp.SettlementChanged, TransactionError, OSError, ValueError) as exc:
+                        warning("EVENT XP: private draft held (%s)" % type(exc).__name__, category="xp_tracking")
+                        if not departure_settled and isinstance(exc, event_xp.SettlementChanged):
+                            return retryable_result("invalid_transition_actions", error=event_xp.STALE,
+                                                    candidate=event_candidate)
+                        applied = json.dumps(
+                            dict(parsed_response, narration="", actions=departure_settlements[:position]))
+                        return _handle_ordinary_action_failure(
+                            {"status": "error", "success": False}, applied, settlement, conversation_history,
+                        )
+                    departure_settled = needs_conversation_history_update = True
+                # The reviewed words tell the settlement, and the travel texts
+                # never do: they are shown and kept here, as after any settlement.
+                conversation_history.append({
+                    "role": "assistant",
+                    "content": json.dumps(dict(parsed_response, actions=departure_settlements)),
+                })
+                _strictly_persist_conversation_history(conversation_history)
+                display_dm_narration(sanitize_text(departure_narration))
+                if str(departure_narration or "").strip():
+                    from core.managers.check_damage import acknowledge_publication
+                    acknowledge_publication()
+                response = json.dumps(parsed_response)
+                approved_transition_plan = action_handler.plan_after_settlement(approved_transition_plan)
 
             debug("STATE_CHANGE: Transition action detected. Holding departure narration.", category="location_transitions")
             location_transition_id = None
@@ -8746,7 +8845,9 @@ def process_ai_response(
                         "check_damage_receipts": publication_receipt_ids(),
                         "departure_narration": departure_narration,
                         "movement": (review_context or {}).get("movement"),
-                        "player_line": (review_context or {}).get("player_line"),
+                        # The words shown before leaving have answered it: the
+                        # travel text would offer the farewell again.
+                        "player_line": None if departure_settled else (review_context or {}).get("player_line"),
                     },
                     level_up_context=level_up_context,
                     turn_roster=turn_roster,
@@ -8956,20 +9057,7 @@ def process_ai_response(
         # --- END NEW TRANSITION LOGIC ---
 
         if has_settlement:
-            from utils.capture.live_provider_call import get_live_provider_scope
-            from utils.state_transaction import TransactionError
-            from utils.transient_filesystem import raise_if_save_stopped
-
-            event_candidate = response
             remaining_settlements = len(settlement_indexes)
-
-            def settlement_authority():
-                raise_if_save_stopped()
-                if invocation_claim is not None:
-                    require_current_invocation(invocation_claim)
-                scope = (detached_context or {}).get("scope") or get_live_provider_scope()
-                if scope is not None and scope.is_superseded():
-                    raise LiveProviderSuperseded("event XP settlement superseded")
 
             def held_event_reply(applied_count):
                 applied = [action for i, action in enumerate(actions)
@@ -9243,6 +9331,8 @@ def process_ai_response(
                 release = run_outside_response_fence(party_helpers.release, party_tracker_data)
                 removed_helpers.extend(release.removed)
             actions_processed = True
+            if isinstance(action, dict) and action.get("action") == action_handler.ACTION_UPDATE_PLOT:
+                quest_xp.settle()  # before a later saveGame or exit of this reply
             if isinstance(result, dict) and (result.get("response_data") or {}).get("post_combat_refused"):
                 # #1730: the engine refused a non-recovery change; it is
                 # recorded as not applied, as the #841 filter records a drop.
@@ -13376,9 +13466,15 @@ def _main_game_loop(startup_authority, turn_authority):
         if (isinstance(latest_party, dict) and (party_helpers.tagged(latest_party.get("partyNPCs"))
                 or party_helpers.tagged(party_tracker_data.get("partyNPCs")))):
             party_tracker_data = latest_party
+        # D-XP-9: a side quest finished before a stop or during a fight is paid now;
+        # one the engine closes below is paid right after it.
+        from core.nql import quest_xp
+
+        quest_xp.settle()
         helper_close_first = bool(party_helpers.tagged(party_tracker_data.get("partyNPCs")))
         if helper_close_first:
-            quest_record.apply_typed_completions(party_tracker_data.get("module", "").replace(" ", "_"))
+            if quest_record.apply_typed_completions(party_tracker_data.get("module", "").replace(" ", "_")):
+                quest_xp.settle()
             party_helpers.release(party_tracker_data)
 
         # Remove duplicate NPCs if any exist
@@ -13422,8 +13518,12 @@ def _main_game_loop(startup_authority, turn_authority):
             current_plot_manager = ModulePathManager(current_module_for_plot)
             # #1733: a typed plot condition met since the last turn closes here,
             # so this turn's note and quest log already show it.
-            if not helper_close_first:
-                quest_record.apply_typed_completions(current_module_for_plot)
+            if (not helper_close_first and quest_record.apply_typed_completions(current_module_for_plot)
+                    and quest_xp.settle()):
+                # The note below shows the XP just paid.
+                party_members_stats, _ = _party_members_stats(party_tracker_data, path_manager)
+                party_stats_str = _party_stats_text(party_tracker_data, path_manager, party_members_stats)
+                party_stats_str += ". (These values reflect the state before the player's current action.)"
             try:
                 # S8 R7 (H2a): bounded like the party note below. A busy
                 # read ends the turn the same way (class 2), before any
@@ -15351,6 +15451,7 @@ def _review_dm_candidate_body(
                 normalized, normalization = _normalize_dm_candidate(
                     ai_response_content, party,
                     player_history=accepted_history if player_turn else None,
+                    event_origin=event_origin,
                 )
                 if not normalized:
                     retry_stage = "structure"
@@ -15402,9 +15503,11 @@ def _review_dm_candidate_body(
                     if isinstance(candidate_action, dict)
                     and candidate_action.get("action") == "transitionLocation"
                 ]
+                # Settlements at the place being left come before the move.
+                leaving = event_xp.settled_before_travel(actions, event_origin)
                 if transition_indexes and (
                     len(transition_indexes) != 1
-                    or transition_indexes[0] != 0
+                    or transition_indexes[0] != leaving
                 ):
                     retry_count += 1
                     transition_check_passed = False
@@ -15591,12 +15694,12 @@ def _review_dm_candidate_body(
                     review_retry_status(retry_count)
 
                 if transition_check_passed and transition_indexes:
-                    new_location = actions[0].get("parameters", {}).get("newLocation", "")
+                    new_location = actions[leaving].get("parameters", {}).get("newLocation", "")
                     current_location_id = party_tracker_data["worldConditions"]["currentLocationId"]
                     if new_location == current_location_id:
                         info(f"VALIDATION: Same-location transition detected ({current_location_id}), stripping action", category="location_transitions")
                         print(f"DEBUG: [SAME-LOCATION] Stripping transitionLocation({current_location_id}) from response")
-                        del actions[0]
+                        del actions[leaving]
                         transition_indexes = []
                         ai_response_content = json.dumps(response_data)
                         info("VALIDATION: Same-location action stripped, continuing with narration only", category="location_transitions")
@@ -15754,7 +15857,7 @@ def _review_dm_candidate_body(
                     # from becoming additional post-arrival turns.
                     # #594: a check scored for THIS turn may record its outcome.
                     check_outcomes = _turn_check_outcomes(conversation_history)
-                    unsupported = _travel_unsupported_siblings(actions, check_outcomes)
+                    unsupported = _travel_unsupported_siblings(actions[leaving:], check_outcomes)
                     # Only outside the single player-move projection, which
                     # already removed any later roster proposal.
                     # O1 (owner 2026-09-03): a roster change (updatePartyNPCs,
@@ -15836,7 +15939,7 @@ def _review_dm_candidate_body(
                         review_retry_status(retry_count)
                     escort_refusal = (
                         _escort_refusal(
-                            actions,
+                            actions[leaving:],
                             str(party_tracker_data.get("module") or ""),
                             str((party_tracker_data.get("worldConditions") or {}).get("currentLocationId") or ""),
                             rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1,
@@ -16052,8 +16155,10 @@ def _review_dm_candidate_body(
                 # as a typed fact that the engine owns it.
                 minutes = getattr(route_outcome.plan, "travel_minutes", None)
                 if normalization.get("movement"):
+                    leaving = event_xp.settled_before_travel(validated_actions, event_origin)
+                    settled, travel_actions = validated_actions[:leaving], validated_actions[leaving:]
                     bound = _bind_move_clock(
-                        validated_actions, normalization["movement"], minutes, hosted_removed=hosted_removed)
+                        travel_actions, normalization["movement"], minutes, hosted_removed=hosted_removed)
                     if bound is None:
                         retry_stage = "structure"
                         rejected_candidate = ai_response_content
@@ -16061,8 +16166,8 @@ def _review_dm_candidate_body(
                         retry_count += 1
                         review_retry_status(retry_count)
                         continue
-                    if bound is not validated_actions:
-                        ai_response_content = json.dumps(dict(validated_data, actions=bound))
+                    if bound is not travel_actions:
+                        ai_response_content = json.dumps(dict(validated_data, actions=settled + bound))
                 ai_response_content, minutes_applied = _engine_timed_candidate(
                     ai_response_content, minutes)
                 reviewed_normalization["candidate"] = ai_response_content
@@ -16178,7 +16283,7 @@ def _review_dm_candidate_body(
             ]
             if validated_transition_indexes and (
                 len(validated_transition_indexes) != 1
-                or validated_transition_indexes[0] != 0
+                or validated_transition_indexes[0] != event_xp.settled_before_travel(validated_actions, event_origin)
             ):
                 retry_stage = "structure"
                 rejected_candidate = ai_response_content
