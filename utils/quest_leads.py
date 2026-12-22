@@ -23,7 +23,9 @@ and no model: ``strip`` takes it out where the plot is read.
 ``ways`` lists the places one step from the party's own, from the game's map,
 also places not seen yet: without them a player who looks for a way on is told
 there is none. A way the author keeps secret is left out until the party has
-walked it. Where only a door hints at one, nothing is listed.
+walked it. Where only a door hints at one, nothing is listed. The same holds,
+until it is walked, for a place whose secret way is marked `quiet`: somebody
+there shows it, and a list without it would speak against them.
 
 ``leads`` returns None when the records are busy, missing or disagree: the
 journal is then shown as before. ``notes`` and ``ways`` return None in the same
@@ -76,7 +78,8 @@ _WAYS_COMPANION = (
     "none. Otherwise do not bring them up.")
 _WAY_BACK = ", the way the party came"
 _WAY_HARD = "; it may be too hard for the hero yet, say so"
-HIDDEN_WAYS = "hiddenWays"  # in module_declaration.json: [{"from": place id, "to": place id}]
+# In module_declaration.json: [{"from": place id, "to": place id, "quiet": true or left out}]
+HIDDEN_WAYS = "hiddenWays"
 _ROOM = re.compile(r"[A-Z]{1,3}[0-9]{2}")
 _WORD = {"unstarted": quests.NOT_STARTED, "started": quests.IN_PROGRESS,
          "completed": quests.COMPLETED, "failed": "failed"}
@@ -375,6 +378,8 @@ def _ways(module, _, party, live, folder, authored, root):
 
     if marks is None and any(map(secret, near)):
         return None  # the door rule cannot tell which ways are honest: a short list would deny them
+    if marks and any(marks.get((here, key)) and secret(key) for key in near):
+        return None  # a quiet way: somebody here shows it, and a list without it would speak against them
     out = []
     for key, minutes in near.items():
         name = _label(nodes[key]["location_data"].get("name")) if key == came else atlas.names.get(key)
@@ -400,9 +405,10 @@ def _came_from(module, live, here) -> Optional[str]:
     return None
 
 
-def _hidden_ways(module, root) -> Optional[Set[Tuple[str, str]]]:
-    """The author's list of secret ways, or None when there is none to use. A game
-    begun before the list existed reads the installed copy of the same adventure."""
+def _hidden_ways(module, root) -> Optional[Dict[Tuple[str, str], bool]]:
+    """The author's list of secret ways, each with its `quiet` mark, or None when there
+    is none to use. A game begun before the list existed reads the installed copy of
+    the same adventure."""
     from utils import shipped_modules
     from utils.completed_scenes import _direct, _folder, _identity
 
@@ -414,7 +420,7 @@ def _hidden_ways(module, root) -> Optional[Set[Tuple[str, str]]]:
             if not installed.is_dir() or _identity(installed, module) != _identity(local, module):
                 return None
             said = quests.load(_direct(installed, "module_declaration.json"))
-        pairs = {(row["from"], row["to"]) for row in said[HIDDEN_WAYS]}
+        pairs = {(row["from"], row["to"]): row.get("quiet") is True for row in said[HIDDEN_WAYS]}
         return pairs if all(isinstance(end, str) for pair in pairs for end in pair) else None
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
         return None

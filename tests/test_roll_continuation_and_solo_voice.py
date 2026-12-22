@@ -3348,21 +3348,36 @@ def test_the_authors_secret_ways_stay_secret_until_walked(shipped_ways):
         assert all(game.stand(here) is None for here in {here for here, _ in held})
 
 
-def test_the_way_the_hart_shows_is_not_told_before_it_is_walked(shipped_ways):
+def test_the_hollow_tells_no_ways_until_the_way_the_hart_shows_is_walked(shipped_ways):
     """SQ005: healed, it guides the party to the Nexus by a hidden way. The Grove's own way there is no secret."""
+    import json
     game = shipped_ways
     game.load("The_Thornwood_Watch")
     held, total = _held_back(game)
-    assert held == {("NC03", "NC05")} and total == 42
+    assert held == {("NC03", "NC01"), ("NC03", "NC04"), ("NC03", "NC05")} and total == 42
     came = [("NC01", "NC03")]
-    assert game.stand("NC03", came) == ("Corrupted Entry Cave (5 minutes, the way the party came) and Doomed Explorer's Camp "
-                                        "(5 minutes)")
+    assert game.stand("NC03") is None and game.stand("NC03", came) is None
     assert "The Corrupted Nexus (8 minutes" in game.stand("NC02")
-    # Walked once, in either direction, it is named from then on.
+    # Walked once, in either direction, the list is back with that way in it.
+    known = "Corrupted Entry Cave (5 minutes, the way the party came), Doomed Explorer's Camp (5 minutes)"
     for walk in ([("NC03", "NC05"), ("NC05", "NC02"), ("NC02", "NC01")], [("NC05", "NC03"), ("NC03", "NC01")]):
-        assert "The Corrupted Nexus (8 minutes)" in game.stand("NC03", walk + came)
-    # Nobody is stuck: over named ways alone, every place can be reached from every other.
+        assert game.stand("NC03", walk + came) == known + " and The Corrupted Nexus (8 minutes)"
+    # A game begun before the list: the installed copy has the mark too. A list of its own without a sound mark: the
+    # way is only hidden, as in the Keep.
+    path = game.folder / "module_declaration.json"
+    said = json.loads(path.read_text())
+    (mark,) = said.pop("hiddenWays")
+    path.write_text(json.dumps(said))
+    assert game.stand("NC03", came) is None
+    plain = {key: mark[key] for key in ("from", "to")}
+    for row in (plain, *(dict(plain, quiet=wrong) for wrong in (False, None, 1, "true", [True]))):
+        path.write_text(json.dumps(dict(said, hiddenWays=[row])))
+        assert game.stand("NC03", came) == known.replace("came), ", "came) and "), row
+    path.write_text(json.dumps(dict(said, hiddenWays=[mark])))
+    # Nobody is stuck: over named ways alone, every place can be reached from every other. The Hollow names none and
+    # denies none.
     named = {here: game.stand(here) for here in game.areas}
+    named["NC03"] = game.stand("NC03", [("NC03", "NC05"), ("NC05", "NC03")])
     for start in game.areas:
         seen, todo = {start}, [start]
         while todo:
