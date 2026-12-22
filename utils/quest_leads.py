@@ -20,9 +20,14 @@ label the player may be told, its place, and optionally the public road there.
 Such a row shows the label, never the title. The raw field reaches no reader
 and no model: ``strip`` takes it out where the plot is read.
 
+``ways`` lists the places one step from the party's own, from the game's map,
+also places not seen yet: without them a player who looks for a way on is told
+there is none. A way the author keeps secret is left out until the party has
+walked it.
+
 ``leads`` returns None when the records are busy, missing or disagree: the
-journal is then shown as before. ``notes`` returns None in the same cases, and
-the requests are then sent as before.
+journal is then shown as before. ``notes`` and ``ways`` return None in the same
+cases, and the requests are then sent as before.
 """
 import heapq
 import json
@@ -56,6 +61,22 @@ _REVIEWER = (
 _HARD = " (this is beyond the hero's strength for now, so say it may be too hard for them yet)"
 _HARD_TOLD = (" The storyteller was also told this is beyond the hero's strength for now, so a character may warn that it "
               "may be too hard for them yet.")
+# The ways on, for its three readers. %s is the one list; %s before it is the companion's name.
+_WAYS_STORYTELLER = (
+    "Engine note: the ways on from here, by the game's map: %s. When the player looks for a way, asks about one or "
+    "keeps going without choosing, name them and ask which. When the player picks one or turns back the way they "
+    "came, move the party there. Name no other way unless the party has found it. On any other turn, leave these ways "
+    "out.")
+_WAYS_REVIEWER = (
+    "Engine note for this review. The storyteller was given the ways on from here, by the game's map: %s. A character "
+    "may name any of them, with these minutes, without a check and without having been shown learning them. Do not "
+    "reject a draft for that. Naming a way moves nobody and proves nothing else.")
+_WAYS_COMPANION = (
+    "The ways on from here, as %s can see them: %s. When you are asked for a way, name these; never say there is "
+    "none. Otherwise do not bring them up.")
+_WAY_BACK = ", the way the party came"
+_WAY_HARD = "; it may be too hard for the hero yet, say so"
+HIDDEN_WAYS = "hiddenWays"  # in module_declaration.json: [{"from": place id, "to": place id}]
 _ROOM = re.compile(r"[A-Z]{1,3}[0-9]{2}")
 _WORD = {"unstarted": quests.NOT_STARTED, "started": quests.IN_PROGRESS,
          "completed": quests.COMPLETED, "failed": "failed"}
@@ -71,6 +92,24 @@ def notes(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[Tup
     """(the storyteller's note, its reviewer's note) with the same leads, or None:
     a fight, no lead with a place, or unusable records."""
     return _read(module, plot, root, _notes)
+
+
+def ways(module: str, *, root: str = ".") -> Optional[str]:
+    """The ways on from the party's place as one list in words, or None: a fight, no
+    way to name, or unusable records."""
+    return _read(module, None, root, _ways)
+
+
+def with_ways(notes, listed):
+    """(the storyteller's note, its reviewer's note) with the ways on after the leads."""
+    if not listed:
+        return notes
+    own = _WAYS_STORYTELLER % listed, _WAYS_REVIEWER % listed
+    return tuple("%s %s" % pair for pair in zip(notes, own)) if notes else own
+
+
+def companion_ways(name, listed):
+    return _WAYS_COMPANION % (name, listed)
 
 
 def _read(module, plot, root, build):
@@ -300,6 +339,88 @@ def _notes(module, plot, party, *records):
             return first, second
         told.pop()  # too long: the side lead goes, then the note; no name is ever cut
     return None
+
+
+def _ways(module, _, party, live, folder, authored, root):
+    from utils.roster_conversion import declared_routes
+    from utils.travel_map import adjacent_minutes, edge_ticks
+
+    if party["worldConditions"].get("activeCombatEncounter"):
+        return None
+    atlas = _Atlas(module, party, live, folder)
+    if not atlas.ready or not atlas.open:
+        return None
+    here, nodes, declared = atlas.here, atlas.nodes, declared_routes(folder, [])
+    near = adjacent_minutes(atlas.snapshot, here, declared)
+    walked, marks = _walked(module, live), _hidden_ways(module, root)
+    came = _came_from(module, live, here)
+    if came in nodes and came not in near:
+        # One move over several stops: the way back is the last of them, on the engine's
+        # quickest road, unless two are as quick.
+        back: Dict[str, Set[str]] = {}
+        for start in nodes:
+            for end in adjacent_minutes(atlas.snapshot, start, declared):
+                back.setdefault(end, set()).add(start)
+        came = (_quickest(back, here, came, lambda a, b: edge_ticks(nodes, declared, b, a)) or [None])[0]
+    clean_leads(authored, [node["location_data"] for node in nodes.values()])
+    level = _hero_level(party, root)
+    hard = {way["destinationLocationId"] for _, _, entry in quests.entries(authored) if FIELD in entry
+            for way in entry[FIELD]["waypoints"] if _too_hard(way, level)}
+
+    def secret(key):
+        if frozenset((here, key)) in walked:
+            return False
+        # Without the author's list a secret door at either end may stand on this way.
+        return (here, key) in marks if marks is not None else _secret_door(nodes[here]) or _secret_door(nodes[key])
+
+    out = []
+    for key, minutes in near.items():
+        name = _label(nodes[key]["location_data"].get("name")) if key == came else atlas.names.get(key)
+        if name and minutes is not None and not secret(key):
+            out.append((key != came, "%s (%d minute%s%s%s)" % (
+                name, minutes, "" if minutes == 1 else "s", _WAY_BACK if key == came else "",
+                _WAY_HARD if key in hard and not atlas.been(key) else "")))
+    told = [text for _, text in sorted(out, key=lambda row: row[0])]  # the way back first
+    return " and ".join([", ".join(told[:-1]), told[-1]] if told[1:] else told) or None
+
+
+def _came_from(module, live, here) -> Optional[str]:
+    """Where the party's last move began, when that move ended here."""
+    prefix = "loc:%s/" % module
+    moves = [e for e in (live.get("journal") or {}).get("entries") or [] if e["kind"] in ("departure", "arrival")]
+    if len(moves) < 2:
+        return None
+    start, end = moves[-2:]
+    one_trip = start["id"].rpartition("/")[0] == end["id"].rpartition("/")[0]
+    if (one_trip and (start["kind"], end["kind"]) == ("departure", "arrival")
+            and end["place"] == prefix + here and start["place"].startswith(prefix)):
+        return start["place"][len(prefix):]
+    return None
+
+
+def _hidden_ways(module, root) -> Optional[Set[Tuple[str, str]]]:
+    """The author's list of secret ways, or None when there is none to use. A game
+    begun before the list existed reads the installed copy of the same adventure."""
+    from utils import shipped_modules
+    from utils.completed_scenes import _direct, _folder, _identity
+
+    try:
+        local = _folder(Path(root).absolute(), module)
+        said = quests.load(_direct(local, "module_declaration.json"))
+        if HIDDEN_WAYS not in said:
+            installed = _folder(shipped_modules.install_root(), module)
+            if not installed.is_dir() or _identity(installed, module) != _identity(local, module):
+                return None
+            said = quests.load(_direct(installed, "module_declaration.json"))
+        pairs = {(row["from"], row["to"]) for row in said[HIDDEN_WAYS]}
+        return pairs if all(isinstance(end, str) for pair in pairs for end in pair) else None
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return None
+
+
+def _secret_door(node):
+    return any(isinstance(door, dict) and door.get("type") in ("secret", "hidden")
+               for door in node["location_data"].get("doors") or [])
 
 
 def _told(way, atlas, level) -> Optional[Tuple[str, str]]:

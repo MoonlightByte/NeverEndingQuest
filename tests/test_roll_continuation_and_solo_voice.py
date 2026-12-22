@@ -3180,6 +3180,323 @@ def test_turn_lead_notes_skip_rolls_campaign_end_and_faults(monkeypatch):
         main._turn_lead_notes(party, settles_roll=False, campaign_end=False)
 
 
+# #2577: the ways on, as replay14 sent them.
+_GROVE = ("Corrupted Entry Cave (5 minutes, the way the party came), Doomed Explorer's Camp (5 minutes) and The Corrupted "
+          "Nexus (8 minutes; it may be too hard for the hero yet, say so)")
+_CAVE = ("Bandit Stronghold (90 minutes, the way the party came), Blighted Thornbriar Grove (5 minutes) and Hollow of the "
+         "Withered Hart (5 minutes)")
+_WAYS_STORY = (
+    "Engine note: the ways on from here, by the game's map: " + _GROVE + ". When the player looks for a way, asks about one "
+    "or keeps going without choosing, name them and ask which. When the player picks one or turns back the way they came, "
+    "move the party there. Name no other way unless the party has found it. On any other turn, leave these ways out.")
+_WAYS_REVIEW = (
+    "Engine note for this review. The storyteller was given the ways on from here, by the game's map: " + _GROVE + ". A "
+    "character may name any of them, with these minutes, without a check and without having been shown learning them. Do not "
+    "reject a draft for that. Naming a way moves nobody and proves nothing else.")
+_WAYS_KIRA = (
+    "The ways on from here, as Scout Kira can see them: " + _GROVE + ". When you are asked for a way, name these; never say "
+    "there is none. Otherwise do not bring them up.")
+
+
+@pytest.fixture
+def shipped_ways(tmp_path, monkeypatch):
+    """A shipped adventure on disk, the party anywhere in it, with the moves it made."""
+    import json
+    import shutil
+    from types import SimpleNamespace
+    from utils import quest_leads
+
+    monkeypatch.chdir(tmp_path)
+    Path("characters").mkdir()
+    game = SimpleNamespace(module=None, folder=None, areas={}, live=None)
+
+    def load(module):
+        shipped = Path(__file__).resolve().parents[1] / "modules" / module
+        game.module, game.folder = module, tmp_path / "modules" / module
+        (game.folder / "areas").mkdir(parents=True)
+        for source in (shipped / "areas").glob("*_BU.json"):
+            shutil.copy(source, game.folder / "areas")
+            shutil.copy(source, game.folder / "areas" / source.name.replace("_BU", ""))
+            data = json.loads(source.read_text())
+            game.areas.update({room["locationId"]: (data["areaId"], room) for room in data["locations"]})
+        for name in ("module_plot_BU.json", "module_declaration.json"):
+            shutil.copy(shipped / name, game.folder)
+        shutil.copy(shipped / "module_plot_BU.json", game.folder / "module_plot.json")
+
+    def stand(here, moves=(), level=1, fight="", **map_view):
+        """The ways on from `here`; each move is (from, to)."""
+        place = lambda key: "loc:%s/%s" % (game.module, key)
+        Path("characters/pip.json").write_text(json.dumps(dict(level=level)))
+        Path("party_tracker.json").write_text(json.dumps(dict(
+            module=game.module.replace("_", " "), partyMembers=["Pip"], worldConditions=dict(
+                currentLocationId=here, currentAreaId=game.areas[here][0], activeCombatEncounter=fight))))
+        game.live = dict(
+            format="nql-live-state", characters=[dict(id="char:pip", location=place(here))], quests=[],
+            journal=dict(entries=[dict(id="journal:%s/%d/%s" % (game.module, n, kind), kind=kind, place=place(end), tick=n)
+                                  for n, move in enumerate(moves) for kind, end in zip(("departure", "arrival"), move)]),
+            map=dict(dict(party=["char:pip"], closed=[], hazards=[],
+                          visited=[place(key) for move in moves for key in move]), **map_view))
+        Path("live_state.json").write_text(json.dumps(game.live))
+        return quest_leads.ways(game.module)
+
+    game.load, game.stand = load, stand
+    return game
+
+
+def test_ways_are_the_replayed_texts_for_the_replayed_states(shipped_ways):
+    from utils import quest_leads
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    walk = [("TW05", "NC01"), ("NC01", "NC02")]
+    assert game.stand("NC01", walk[:1]) == _CAVE
+    listed = game.stand("NC02", walk)
+    assert listed == _GROVE
+    assert quest_leads.with_ways(None, listed) == (_WAYS_STORY, _WAYS_REVIEW)
+    assert quest_leads.with_ways(("S", "R"), listed) == ("S " + _WAYS_STORY, "R " + _WAYS_REVIEW)
+    assert quest_leads.with_ways(("S", "R"), None) == ("S", "R") and quest_leads.with_ways(None, None) is None
+    assert quest_leads.companion_ways("Scout Kira", listed) == _WAYS_KIRA
+
+
+def test_ways_warn_and_name_the_way_back_from_the_records(shipped_ways):
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    hard = "; it may be too hard for the hero yet, say so"
+    walk = [("NC01", "NC02")]
+    assert game.stand("NC02", walk, level=3) == _GROVE.replace(hard, "")
+    assert game.stand("NC02", [("NC02", "NC05"), ("NC05", "NC01"), *walk]) == _GROVE.replace(hard, "")  # been there
+    # A new game: no move yet. A place left by some other means: no claim about the way back.
+    for moves in ((), [("NC02", "NC01")], [("NC01", "NC02"), ("NC02", "NC01")]):
+        assert "the way the party came" not in game.stand("NC02", moves)
+    # One move over two stops: the last stop is the way back, though the move began further off.
+    assert game.stand("TW02", [("RO06", "TW02")]).startswith("Ambush Site (5 minutes, the way the party came), ")
+
+
+@pytest.mark.parametrize("case", ["fight", "closed", "hazard", "no_live", "other_place", "no_map", "turned"])
+def test_ways_need_sound_records_and_no_fight(shipped_ways, monkeypatch, case):
+    import json
+    from utils import quest_leads
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    moves = [("NC01", "NC02")]
+    assert game.stand("NC02", moves)
+    change = dict(fight=dict(fight="NC02-E1"), closed=dict(closed=[dict(any="record")]),
+                  hazard=dict(hazards=[dict(any="record")])).get(case)
+    if change:
+        assert game.stand("NC02", moves, **change) is None
+        return
+    if case == "no_live":
+        Path("live_state.json").unlink()
+    if case == "other_place":
+        game.live["characters"][0]["location"] = "loc:The_Thornwood_Watch/NC01"
+    if case == "no_map":
+        del game.live["map"]
+    if case in ("other_place", "no_map"):
+        Path("live_state.json").write_text(json.dumps(game.live))
+    if case == "turned":
+        stamps = iter([1, 2])
+        monkeypatch.setattr(quest_leads, "_stamp", lambda root: next(stamps))
+    assert quest_leads.ways("The_Thornwood_Watch") is None
+
+
+_KEEP_SECRETS = {("A03", "A06"), ("A05", "A06"), ("B02", "B08"), ("C01", "C08"), ("C07", "E01"), ("E04", "E06"), ("E06", "E04")}
+
+
+def _held_back(game):
+    """Every way of the map that the note leaves out, over all places."""
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+
+    edges = build_active_module_snapshot(game.module, roster=False)["edges"]
+    named = {here: game.stand(here) or "" for here in edges}
+    return {(here, end) for here, ends in edges.items() for end in ends
+            if end != here and "%s (" % game.areas[end][1]["name"] not in named[here]}, sum(map(len, edges.values()))
+
+
+def test_the_authors_secret_ways_stay_secret_until_walked(shipped_ways):
+    import json
+    game = shipped_ways
+    game.load("Keep_of_Doom")
+    held, total = _held_back(game)
+    assert held == _KEEP_SECRETS and total == 88
+    for start, end in sorted(_KEEP_SECRETS):
+        name = game.areas[end][1]["name"]
+        assert "%s (" % name in game.stand(start, [(end, start)])  # the way the party came
+        assert "%s (" % name in game.stand(start, [(start, end), (end, "A01"), ("A01", start)])  # walked before
+    # A move over several stops may pass a secret way unseen: it is not given away as the way back.
+    held_now = {(a, b) for a, b in _KEEP_SECRETS for start in game.areas
+                if "%s (" % game.areas[b][1]["name"] in (game.stand(a, [(start, a)]) or "") and start != b}
+    assert held_now == set()
+    # A game begun before the list: the installed copy of the same adventure has it.
+    path = game.folder / "module_declaration.json"
+    said = json.loads(path.read_text())
+    marks = said.pop("hiddenWays")
+    path.write_text(json.dumps(said))
+    assert _held_back(game)[0] == _KEEP_SECRETS
+    # Another adventure under this name, or a list that cannot be read: the doors decide, and nothing secret slips out there.
+    other = dict(said, start=dict(said["start"], locationId="A02"))
+    for broken in (other, dict(said, hiddenWays=[*marks, "A01"]), dict(said, hiddenWays=[dict(marks[0], to=3)])):
+        path.write_text(json.dumps(broken))
+        by_door = _held_back(game)[0]
+        assert len(by_door) == 38 and _KEEP_SECRETS - by_door == {("B02", "B08")}
+
+
+def test_ways_of_an_adventure_without_the_list_follow_its_doors(waypoint_game):
+    game = waypoint_game
+    ford, gate, vault = game.areas["A001"][1], game.areas["B001"][0], game.areas["A001"][2]
+
+    def ways():
+        game.lines()
+        return game.module.ways("Old World")
+
+    assert ways() == "Ford (5 minutes) and Hidden Vault (5 minutes)"  # a name is not read for its meaning
+    vault["doors"] = [dict(name="Panel", type="secret", locked=False)]
+    assert ways() == "Ford (5 minutes)"
+    trip = [dict(id="journal:Old_World/1/" + kind, kind=kind, place="loc:Old_World/" + end, tick=1)
+            for kind, end in (("departure", "A03"), ("arrival", "A01"))]
+    game.live["journal"]["entries"] = trip
+    assert ways() == "Hidden Vault (5 minutes, the way the party came) and Ford (5 minutes)"
+    game.live["journal"]["entries"] = []
+    vault["doors"] = [dict(name="Iron door", type="heavy", locked=True)]
+    assert ways() == "Ford (5 minutes) and Hidden Vault (5 minutes)"  # a locked way is named; the lock stands on it
+    game.stand("A02", "A001")
+    assert ways() == "Camp (5 minutes) and Old Gate (30 minutes)"
+    gate["name"] = "Camp"
+    assert ways() is None  # a name that means two places is not told
+    ford["doors"] = [dict(name="Panel", type="hidden", locked=False)]
+    gate["name"] = "Old Gate"
+    assert ways() is None
+
+
+def test_turn_notes_keep_the_ways_on_a_roll_and_share_one_list(monkeypatch):
+    import main
+    from utils import quest_leads, quest_record
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+
+    asked = []
+    monkeypatch.setattr(quest_record, "module_plot", lambda m, **kw: {})
+    monkeypatch.setattr(quest_leads, "notes", lambda m, plot: ("S", "R"))
+    monkeypatch.setattr(quest_leads, "ways", lambda m: asked.append(m) or _GROVE)
+    party = dict(module="Old World")
+    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=False) == ("S " + _WAYS_STORY, "R " + _WAYS_REVIEW)
+    assert main._turn_lead_notes(party, settles_roll=True, campaign_end=False) == (_WAYS_STORY, _WAYS_REVIEW)
+    assert main._turn_ways(party, campaign_end=False) == _GROVE and asked == ["Old World"] * 3
+    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=True) is None
+    assert main._turn_ways(party, campaign_end=True) is None and len(asked) == 3
+
+    def fail(error):
+        def read(*args):
+            raise error
+        monkeypatch.setattr(quest_leads, "ways", read)
+
+    fail(IndexError("x"))
+    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=False) == ("S", "R")
+    fail(LiveProviderSuperseded("a load"))
+    with pytest.raises(LiveProviderSuperseded):
+        main._turn_ways(party, campaign_end=False)
+
+
+def _voice_packet(ident="kira", name="Scout Kira", evidence=None):
+    return dict(npc=dict(id=ident, name=name), mode="OUT_OF_COMBAT", beat=dict(id="beat", relationshipEvidence=evidence),
+                relationship=dict(counterpartyId="pip"), scene=dict(module="M", locationId="NC02"),
+                working=dict(currentGoal="", openQuestion="", moodTags=[], expiresAfterTurn=None))
+
+
+def test_companion_request_ends_with_the_ways_and_a_new_list_asks_again(monkeypatch):
+    import copy
+    from types import SimpleNamespace as Box
+    from utils.capture import live_provider_call as live
+
+    monkeypatch.setattr(voice_service, "validate_packet", copy.deepcopy)
+    monkeypatch.setattr(voice_service, "validate_thought_response", lambda raw, packet: dict(
+        thought="t", say="s", do="d", want="w", affinityEvent=None))
+    monkeypatch.setattr(voice_service.model_config, "get_provider", lambda: "openai")
+    monkeypatch.setattr(voice_service.model_config, "COMPANION_DIARY_ENABLED", False, raising=False)
+    sent = []
+
+    def capture(task, fn, **kw):
+        sent.append(kw["messages"])
+        if len(sent) == 1:
+            raise ValueError("a first reply that breaks the contract")
+        return Box(model="m", usage=None, choices=[Box(message=Box(content="{}"))])
+
+    service = voice_service.NpcVoiceService(capture_fn=capture)
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_turn_scope", lambda: scope)
+
+    def ask(packets, **ways):
+        sent.clear()
+        handle = service.dispatch_batch(packets, parent_scope=scope, completion_required=True, **ways)
+        assert len(handle.collect_to_completion(lambda *a: None).results) == len(packets)
+        return sent[:]
+
+    kira, gareth = _voice_packet(evidence=dict(summary="Pip helped.")), _voice_packet("gareth", "Ranger Gareth")
+    line = dict(role="user", content=_WAYS_KIRA)
+    first, again, classified = ask([kira], ways=_GROVE)
+    assert first[-1] == again[-1] == line and len(again) == len(first) + 1  # the retry has it too, still last
+    assert line not in classified  # the small relationship question does not
+    assert ask([kira], ways=_GROVE) == []  # the same beat and list: the kept answer
+    sent.append(None)  # no failing first reply from here on
+    monkeypatch.setattr(voice_service, "_classification_prompt_text", lambda: "C")
+    other = service._cache_key(kira, "openai", None, _CAVE)
+    assert len({other, service._cache_key(kira, "openai", None, _GROVE), service._cache_key(kira, "openai")}) == 3
+    plain = voice_service.build_messages(gareth)
+    assert voice_service.build_messages(gareth, ways=None) == plain and "ways" not in service._cache_key(kira, "openai")
+    assert voice_service.build_messages(gareth, ways=_GROVE) == plain + [
+        dict(role="user", content=_WAYS_KIRA.replace("Scout Kira", "Ranger Gareth"))]
+
+
+@pytest.mark.parametrize("ways", [None, _GROVE])
+def test_every_dispatch_of_the_companion_stage_carries_the_ways(monkeypatch, ways):
+    """Without old memories, and after a memory search that worked, found nothing to use, or failed."""
+    from core.npc import episode_recall
+    from utils.capture import live_provider_call as live
+
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_turn_scope", lambda: scope)
+    monkeypatch.setattr(voice_context, "validate_packet", lambda packet: packet)
+    packet = dict(_voice_packet(), context={})
+    monkeypatch.setattr(voice_context, "build_ooc_packets_for_turn", lambda **kw: [packet])
+
+    def fail(*args, **kw):
+        raise ValueError("no search")
+
+    want = dict(ways=ways) if ways else {}
+    for memories, search in ((None, None), (({}, "NC02"), lambda *a, **kw: {}), (({}, "NC02"), lambda *a, **kw: None),
+                             (({}, "NC02"), fail)):
+        monkeypatch.setattr(voice_context.PreparedOocVoiceHandle, "_recall_candidates", lambda self, packets: memories)
+        monkeypatch.setattr(episode_recall, "select_recalled_episodes", search)
+        service = Mock()
+        handle = voice_context.run_ooc_voice_stage(
+            party_tracker_data=dict(module="M", partyNPCs=[dict(name="Scout Kira")]), player_name="Pip", raw_input="Which way?",
+            location_data={}, conversation_prefix=[], path_manager=None, service=service, relationship_store=Mock(),
+            **(dict(ways=ways) if ways else {}))
+        handle.collect(lambda *a: None)
+        (sent,) = service.dispatch_batch.call_args_list
+        assert sent.kwargs == dict(parent_scope=scope, completion_required=True, **want)
+    # The rarer ways into the same call: no authority for a search, no thread for it, its time limit.
+    source = ast.parse(Path(voice_context.__file__).read_text(encoding="utf-8"))
+    stage = next(n for n in source.body if isinstance(n, ast.ClassDef) and n.name == "PreparedOocVoiceHandle")
+    calls = [n for n in ast.walk(stage) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "dispatch_batch"]
+    assert len(calls) == 7 and all(ast.unparse(c.keywords[-1]) == "**self._ways" for c in calls)
+
+
+def test_player_turn_gives_the_companions_the_same_ways():
+    """The game loop's own statements for the companion call."""
+    tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
+    loop = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_main_game_loop")
+    block = next(n.body for n in ast.walk(loop) if isinstance(n, ast.Try)
+                 and any(ast.unparse(s).startswith("npc_voice_batch = run_ooc_voice_stage(") for s in n.body))
+    code = compile(ast.Module([s for s in block if not isinstance(s, ast.ImportFrom)], []), "voice", "exec")
+    for ends, listed in ((False, _GROVE), (False, None), (True, None)):
+        stage, ways = Mock(), Mock(return_value=listed)
+        party = dict(module="Old World")
+        exec(code, dict(run_ooc_voice_stage=stage, _turn_ways=ways, project=lambda m, l: l, party_tracker_data=party,
+                        module_creation_prompt="New" if ends else "", should_inject_creation_prompt=False,
+                        player_name_actual="Pip", user_input_text="Which way?", location_data={}, path_manager=None,
+                        conversation_history=[1], check_continuation=False, companion_voices_enabled=True))
+        ways.assert_called_once_with(party, campaign_end=ends)
+        assert stage.call_args.kwargs.get("ways", "none given") == (listed or "none given")
+
+
 def test_storyteller_note_is_the_last_message_of_its_request_only(tmp_path, monkeypatch):
     import copy
     import json
