@@ -912,6 +912,7 @@ def settlements_first(actions, origin):
             taken.append(action)
         elif not is_settlement(action, origin) and action.get("action") not in PASSED:
             break
+    taken = _taken_along(taken, settlements)
     first = settlements + taken
     if (origin is None or not settlements or any(map(is_puzzle, settlements)) or first == actions[:len(first)]
             or not taken and not any(map(is_stand_down, settlements))):
@@ -940,6 +941,15 @@ def is_attitude_change(action, origin):
             and not occupants.dm_action_line("setOccupantAttitude", params, origin.module)[1])
 
 
+def _taken_along(changes, settlements):
+    """The changes that are one with these settlements. A peace holds by
+    itself: a heal or coins beside it follow it, as any other sheet change,
+    and may fail alone."""
+    if all(map(is_stand_down, settlements)):
+        return [change for change in changes if not is_sheet_change(change)]
+    return changes
+
+
 def carried(actions, origin):
     """The sheet changes, and the attitudes of others who are here, right
     behind the settlements that open a reply. They are written with the first
@@ -953,7 +963,7 @@ def carried(actions, origin):
     end = lead
     while end < len(actions) and (is_sheet_change(actions[end]) or is_attitude_change(actions[end], origin)):
         end += 1
-    return actions[lead:end]
+    return _taken_along(actions[lead:end], actions[:lead])
 
 
 def settled_before_travel(actions, origin):

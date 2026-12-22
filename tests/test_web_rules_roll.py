@@ -1426,7 +1426,8 @@ def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_ga
 
 @pytest.fixture
 def bargain(group_game, monkeypatch):
-    """Two bandits here, and a stand-in for the sheet updater: "5" gives the named one five silver."""
+    """Two bandits here, and a stand-in for the sheet updater: "5" gives the named one five silver,
+    whether the change goes with the payment or follows it as any other."""
     import json
     import main
     from core.managers import effects_runtime
@@ -1448,9 +1449,20 @@ def bargain(group_game, monkeypatch):
         return {"kind": "updateCharacterInfo", "owner": name, "path": "characters/%s.json" % name.lower(),
                 "before": before, "after": after}
 
+    def update(name, changes, party, **kwargs):
+        if game.fail:
+            raise game.fail
+        game.order.append(("followed", list(game.shown)))
+        with open("characters/%s.json" % name.lower(), "r+") as stream:
+            after = json.load(stream)
+            after["silver"] = after.get("silver", 0) + int(changes)
+            stream.seek(0), json.dump(after, stream), stream.truncate()
+        return True
+
     award = experience.award
     monkeypatch.setattr(experience, "award", lambda *a, **k: (game.order.append("paid"), award(*a, **k))[1])
     monkeypatch.setattr(effects_runtime, "prepare_character_update", prepare)
+    monkeypatch.setattr(effects_runtime, "update_character_with_effects", update)
     monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: game.shown.append(text))
 
     def give(name, silver):
@@ -1554,7 +1566,7 @@ def test_what_changes_hands_goes_behind_the_settlement_wherever_it_is_listed(bar
 
 
 @pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
-def test_every_settlement_of_a_bargain_is_kept_when_the_first_carries_coins(bargain):
+def test_every_stand_down_is_kept_and_coins_beside_it_follow(bargain):
     import json
 
     game = bargain
@@ -1566,6 +1578,36 @@ def test_every_settlement_of_a_bargain_is_kept_when_the_first_carries_coins(barg
     game.occupants.request('set occupant "%s" attitude hostile;' % ids[0], "again", view=(game.place,))
     game.play(stand_down(ids[0]), game.give("Mara", 1))
     assert game.purses() == [(125, 1), (125, 5)]
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+@pytest.mark.parametrize("cause", ["no answer", "provider"])
+def test_a_heal_that_cannot_be_made_costs_the_heal_and_never_the_peace(bargain, cause):
+    import json
+    import main
+    from core.managers.effects_runtime import CharacterProposalDropped
+
+    game = bargain
+    ids, _ = camp(game)
+    game.fail = {"no answer": CharacterProposalDropped("Mara"), "provider": RuntimeError("down")}[cause]
+    other = {"action": "setOccupantAttitude", "parameters": {"occupantId": ids[2], "attitude": "friendly"}}
+    quest = {"action": "updatePlot", "parameters": {"plotPointId": "PP002", "newStatus": "in progress", "plotImpact": "Peace."}}
+    origin, heal = game.xp.freeze(game.party), game.give("Mara", 1)
+
+    def review(*actions):
+        ok, normal = main._normalize_dm_candidate(
+            json.dumps({"narration": "Peace.", "actions": actions}), game.party, event_origin=origin)
+        assert ok
+        return json.loads(normal["candidate"])["actions"]
+
+    # A heal that fails ends the reply, so it is not taken past the quest either.
+    assert review(stand_down(ids[0]), quest, heal) == [stand_down(ids[0]), quest, heal]
+    reply = review(heal, other, stand_down(ids[0]), stand_down(ids[1]))
+    assert reply == [stand_down(ids[0]), stand_down(ids[1]), other, heal]
+    assert game.xp.carried(reply, origin) == [other]
+    game.play(*reply)
+    assert [attitude for attitude, _ in camp(game)[1]] == ["indifferent", "indifferent", "friendly"]
+    assert game.purses() == [(125, 0), (125, 0)] and game.shown == ["They go."]
 
 
 @pytest.mark.parametrize("cause", ["refused", "after a fight", "no answer", "provider"])
