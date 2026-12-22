@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.44] - 2026-12-22
+
+### Fixed
+- Resting, potions and revival work when a party member is down: a conscious member can spend their own Hit Dice on a short rest, a healing potion given to a downed ally in combat heals them, and a heal from 0 HP no longer fails on an undeclared condition (#2592).
+- The player is told when a helper's task ends and they leave the party, and the story stops describing them as still present (#2593).
+- Side quests close when their authored requirements are met: the storyteller and its review now see the quest's authored outcome, so repaired places are described as repaired (#2594).
+
 ## [1.2.43] - 2026-12-22
 
 ### Fixed
