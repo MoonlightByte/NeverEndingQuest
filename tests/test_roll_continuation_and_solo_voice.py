@@ -2886,6 +2886,36 @@ def test_helper_tag_on_the_dead_is_still_refused(helper_game):
     assert refused == game.plan(game.add("kael", tag=False))
 
 
+def test_helper_tag_on_a_goodbye(helper_game):
+    """Review of seat 29's fix, note 1: Gareth's row has no tag, so a tagged remove is an ordinary one."""
+    import json
+    game = helper_game
+    handler = game.handler
+    gareth = dict(name="Ranger Gareth", role="Ranger", occupantId=game.ids["gareth"])
+    old = dict(name="Merchant Orrin", role="Merchant")  # a row from before occupant ids: only a slot names it
+    marcus = dict(name="Ranger Marcus", role="Ranger", occupantId=game.ids["marcus"], helperTaskId=game.task)
+
+    def goodbye(rows, tag=True, **who):
+        party = dict(json.loads(json.dumps(game.party)), partyNPCs=rows)
+        Path("party_tracker.json").write_text(json.dumps(party))
+        asked = dict(operation="remove", lifecycleContext=dict(reason="The assault is over."),
+                     **who, **(dict(helperTaskId=game.task) if tag else {}))
+        staged = handler.prepare_party_npc_update(asked, "op")
+        done = handler.update_party_npcs(party, asked, turn_roster=rows, request_id="r")
+        return done, staged, json.loads(Path("party_tracker.json").read_text())["partyNPCs"]
+
+    for who in (dict(occupantId=game.ids["gareth"], npc=dict(name="Ranger Gareth")), dict(rosterSlot=1)):
+        done, staged, left = goodbye([gareth, old], **who)
+        plain, plain_staged, _ = goodbye([gareth, old], tag=False, **who)
+        assert done == plain and done["kind"] == "leave" and "npc_status" not in staged
+        assert left == staged["roster_after"] == plain_staged["roster_after"] == (
+            [old] if "occupantId" in who else [gareth])
+    # In service, with or without a tag on the row: as before.
+    for row in (marcus, {key: value for key, value in marcus.items() if key != "helperTaskId"}):
+        done, staged, left = goodbye([row], occupantId=game.ids["marcus"])
+        assert done["kind"] == "correction" and left == [row] and staged["npc_status"] == "dropped"
+
+
 def test_helper_tag_is_dropped_at_the_commit_and_before_travel(helper_game):
     import json
     game = helper_game

@@ -159,15 +159,27 @@ def admission(module, location, live, parameters, ident, name, sheet_path, carri
     return refusal, row.get("location") == place and _failed_join(live, row, _module(module))
 
 
-def ordinary_add(module, parameters):
-    """The add without its helper tag when the tag has no meaning: neither the id
-    nor the name is a person marked in service. The ordinary join rules then decide.
-    Anyone in service keeps the tag, and so does an add while the world cannot be read."""
-    if not isinstance(parameters, dict) or parameters.get("operation") != "add" or FIELD not in parameters:
+def ordinary_change(module, parameters, roster=None, turn_roster=None):
+    """The add or remove without its helper tag when the tag has no meaning: neither the
+    id nor the name is a person marked in service, and a remove's roster row carries no tag.
+    The ordinary join or leave rules then decide. Anyone in service keeps the tag, and so
+    does any change while the world cannot be read."""
+    if not isinstance(parameters, dict) or FIELD not in parameters:
         return parameters
-    npc = parameters.get("npc")
-    name = npc.get("name") if isinstance(npc, dict) else None
     ident = parameters.get("occupantId")
+    if parameters.get("operation") == "add":
+        npc = parameters.get("npc")
+        name = npc.get("name") if isinstance(npc, dict) else None
+    elif parameters.get("operation") == "remove":
+        from core.ai.action_handler import _removed_row
+
+        row = _removed_row(parameters, roster, turn_roster)
+        if row is None or FIELD in row:
+            return parameters
+        name = row.get("name")
+        ident = "" if ident is None else ident  # a row without an id is named by its slot
+    else:
+        return parameters
     live = primary()
     if live is None or not isinstance(name, str) or not isinstance(ident, str):
         return parameters

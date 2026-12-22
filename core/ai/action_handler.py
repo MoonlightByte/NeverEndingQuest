@@ -1197,9 +1197,9 @@ def prepare_current_transition_actions(operation_id):
                 }
         elif family == "updatePartyNPCs":
             try:
-                from core.nql.party_helpers import ordinary_add
+                from core.nql.party_helpers import ordinary_change
 
-                parameters = ordinary_add(checkpoint.get("module_name"), parameters)
+                parameters = ordinary_change(checkpoint.get("module_name"), parameters)
                 commit_guard = _party_add_commit_guard(parameters)
                 receipt = prepare_party_npc_update(
                     parameters, record["operation_id"], commit_guard=commit_guard
@@ -3959,7 +3959,7 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
 
     from core.nql import party_helpers
 
-    p = party_helpers.ordinary_add(module, p)
+    p = party_helpers.ordinary_change(module, p, roster, turn_roster)
     carried = _roster_ids(roster)
     if operation == "add":
         name = str(npc.get("name") or "")
@@ -4073,6 +4073,17 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
     return outcome("noop", "noop", occupant_id=None)
 
 
+def _removed_row(parameters, roster, turn_roster):
+    """The roster row a remove's occupantId or rosterSlot points at, or None."""
+    oid = parameters.get("occupantId")
+    oid = oid.strip() if isinstance(oid, str) else oid
+    row = next((entry for entry in roster or [] if oid and _row_id(entry) == oid), None)
+    slot = _roster_slot(parameters.get("rosterSlot"))
+    if row is None and slot is not None:
+        row = next((entry for entry, n in _slot_numbers(_turn_rows(turn_roster, roster)) if n == slot), None)
+    return row if isinstance(row, dict) else None
+
+
 def party_change_companion(parameters, roster, turn_roster):
     """The companion an updatePartyNPCs names, for the review facts: the
     added npc's name, or the name of the roster row a remove's occupantId
@@ -4080,12 +4091,8 @@ def party_change_companion(parameters, roster, turn_roster):
     p = parameters if isinstance(parameters, dict) else {}
     npc = p.get("npc") if isinstance(p.get("npc"), dict) else {}
     if p.get("operation") == "remove":
-        oid = p.get("occupantId")
-        row = next((entry for entry in roster or [] if oid and _row_id(entry) == oid), None)
-        slot = _roster_slot(p.get("rosterSlot"))
-        if row is None and slot is not None:
-            row = next((entry for entry, n in _slot_numbers(_turn_rows(turn_roster, roster)) if n == slot), None)
-        if isinstance(row, dict) and row.get("name"):
+        row = _removed_row(p, roster, turn_roster)
+        if row and row.get("name"):
             return row["name"]
     return npc.get("name")
 
@@ -4302,7 +4309,6 @@ def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id
 
     module = str(party_tracker_data.get("module") or "")
     location = str((party_tracker_data.get("worldConditions") or {}).get("currentLocationId") or "")
-    parameters = party_helpers.ordinary_add(module, parameters)
     roster = party_tracker_data.get("partyNPCs")
     latest = safe_read_json("party_tracker.json")
     latest_roster = latest.get("partyNPCs") if isinstance(latest, dict) else None
@@ -4311,6 +4317,7 @@ def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id
                 or (latest.get("worldConditions") or {}).get("currentLocationId") != location):
             return {"kind": "correction", "text": _not_recruitable("", None, module, location)}
         roster = party_tracker_data["partyNPCs"] = latest_roster
+    parameters = party_helpers.ordinary_change(module, parameters, roster, turn_roster)
     ident = parameters.get("occupantId")
     ident = ident.strip() if isinstance(ident, str) else None
     helper = next((row for row in party_helpers.tagged(roster) if ident and _row_id(row) == ident), None)
@@ -4445,9 +4452,9 @@ def prepare_party_npc_update(parameters, operation_id, *, commit_guard=None):
     party = safe_json_load("party_tracker.json")
     if not isinstance(party, dict) or not isinstance(party.get("partyNPCs"), list):
         raise RuntimeError("party roster is unavailable")
-    from core.nql.party_helpers import ordinary_add
+    from core.nql.party_helpers import ordinary_change
 
-    parameters = ordinary_add(party.get("module"), parameters)
+    parameters = ordinary_change(party.get("module"), parameters, party["partyNPCs"])
     if _travel_helper_change(party, parameters):
         return {"kind": "updatePartyNPCs", "npc_status": "dropped", "operation": operation}
     roster_before = copy.deepcopy(party["partyNPCs"])
