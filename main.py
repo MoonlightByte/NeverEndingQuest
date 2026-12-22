@@ -8287,7 +8287,24 @@ def process_ai_response(
         if occupant is not None
     }
 
+    # #2597: the automatic pass after a fight has no player action yet, so a
+    # fight it asks for is not started, nor is a casting paid for it. The
+    # player's next turn (the main loop clears the flag first) can start one.
+    unstarted_fight = []
+    if getattr(process_ai_response, "_just_finished_combat", False):
+        payments = action_handler.stage_encounter_payments(actions) or {"staged": []}
+        unstarted_fight = [
+            action for i, action in enumerate(actions)
+            if i in payments["staged"] or isinstance(action, dict)
+            and action.get("action") == action_handler.ACTION_CREATE_ENCOUNTER
+        ]
+        if unstarted_fight:
+            info("STATE_CHANGE: The post-combat reply asked for a fight before any player action; not started",
+                 category="combat_events")
+
     def playable(i, action):
+        if any(action is held for held in unstarted_fight):
+            return False
         return not event_xp.is_puzzle(action) or i in puzzle_positions
 
     settlement_indexes = puzzle_dispatch.keys() | {
@@ -8976,7 +8993,7 @@ def process_ai_response(
         elif module_held or any(
             isinstance(action, dict)
             and action.get("action") == action_handler.ACTION_CREATE_ENCOUNTER
-            for action in actions
+            for action in playable_actions
         ):
             held_reply = dict(parsed_response)
             held_reply["narration"] = ""

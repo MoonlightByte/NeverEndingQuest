@@ -363,3 +363,129 @@ def test_short_rest_down_member_does_not_block_another(tmp_path, monkeypatch, do
             assert saved["hitPoints"] > 11 and list(saved["hitDice"].values()) == [1]
             if name == "Sylwen":
                 assert saved["hitPoints"] == 15
+
+
+# #2597: the storyteller's replies right after a finished fight, as captured (seat28 API 234: the
+# foes were dead; seat24 API 242: the foes were alive and the party had fled).
+AFTER_WON_FIGHT = (
+    '{"narration":"The failed crossing gives the ambushers their moment. A bandit warrior and two bandits'
+    " burst from the thornbushes, blades and mace flashing in the dark. Gareth's arrow snaps through the "
+    'clearing, and Kira darts to your flank as the fight erupts.","actions":[{"action":"createEncounter",'
+    '"parameters":{"encounterSummary":"The party\'s stealthy crossing failed, and the ambushers sprang the'
+    'ir trap on the Bandit Trail. Combat has concluded: all three attackers are dead, and Hilda, Ranger G'
+    'areth, and Scout Kira remain unharmed. Gareth fired three arrows and recovered one. The brush is dis'
+    'turbed; the bodies and weapons remain. The party earned 50 XP each, already applied.","player":"hild'
+    'a","npcs":["Ranger Gareth","Scout Kira"],"monsters":["Bandit Warrior","Bandit","Bandit"],"monsterKey'
+    's":{"monster:0":"bandit_warrior","monster:1":"bandit","monster:2":"bandit"},"scene":{"participants":'
+    '[{"participantKey":"player:0","participation":"active","initiativeEligible":true,"controller":"human'
+    '"},{"participantKey":"npc:0","participation":"active","initiativeEligible":true,"controller":"actor_'
+    'agent","side":"party"},{"participantKey":"npc:1","participation":"active","initiativeEligible":true,'
+    '"controller":"actor_agent","side":"party"},{"participantKey":"monster:0","participation":"active","i'
+    'nitiativeEligible":true,"controller":"actor_agent"},{"participantKey":"monster:1","participation":"a'
+    'ctive","initiativeEligible":true,"controller":"actor_agent"},{"participantKey":"monster:2","particip'
+    'ation":"active","initiativeEligible":true,"controller":"actor_agent"}],"relations":[{"subjectKey":"m'
+    'onster:0","objectKey":"player:0","disposition":"hostile"},{"subjectKey":"monster:1","objectKey":"pla'
+    'yer:0","disposition":"hostile"},{"subjectKey":"monster:2","objectKey":"player:0","disposition":"host'
+    'ile"}],"objectives":[{"ownerKeys":["monster:0","monster:1","monster:2"],"kind":"defeat","targetKeys"'
+    ':["player:0","npc:0","npc:1"],"status":"active"}],"disclosureGrants":[]}}}]}'
+)
+AFTER_FLED_FIGHT = (
+    '{"narration":"The failed attempt carries you into the open before you can reach cover. Malarok turns'
+    ' from the altar, the Voidstone\'s light washing across his face. \\"You creep toward my work and think'
+    ' the stones will hide you? Kneel, and perhaps I will let you witness what comes next.\\" The bodyguar'
+    "d steps between you and the altar as the corrupted wolf lowers its head. Kira's hand tightens on her"
+    ' bow; the Withered Hart holds at the edge of the circle, silver light trembling along its antlers.",'
+    '"actions":[{"action":"createEncounter","parameters":{"encounterSummary":"Sylwen\'s failed attempt to '
+    'sneak toward the stone circle leaves her exposed. Malarok and his guards notice her and attack on si'
+    'ght. Malarok mocks Sylwen as the fight begins. Scout Kira is with Sylwen; the Withered Hart watches '
+    'from beyond the circle and does not join the fight.","player":"sylwen","npcs":["Scout Kira"],"monste'
+    'rs":["Malarok the Corruptor","Elite Bandit Bodyguard","Corrupted Wolf"],"occupantIds":{"monster:0":"'
+    'occ:The_Thornwood_Watch/NC05/malarok_the_corruptor","monster:1":"occ:The_Thornwood_Watch/NC05/elite_'
+    'bandit_bodyguard","monster:2":"occ:The_Thornwood_Watch/NC05/corrupted_wolf","npc:0":"occ:The_Thornwo'
+    'od_Watch/RO01/scout_kira"},"monsterKeys":{"monster:0":"malarok_the_corruptor","monster:1":"elite_ban'
+    'dit_bodyguard","monster:2":"corrupted_wolf"},"scene":{"participants":[{"participantKey":"player:0","'
+    'participation":"active","initiativeEligible":true,"controller":"human"},{"participantKey":"npc:0","p'
+    'articipation":"active","initiativeEligible":true,"controller":"actor_agent","side":"party"},{"partic'
+    'ipantKey":"monster:0","participation":"active","initiativeEligible":true,"controller":"actor_agent"}'
+    ',{"participantKey":"monster:1","participation":"active","initiativeEligible":true,"controller":"acto'
+    'r_agent"},{"participantKey":"monster:2","participation":"active","initiativeEligible":true,"controll'
+    'er":"actor_agent"}],"relations":[{"subjectKey":"monster:0","objectKey":"player:0","disposition":"hos'
+    'tile"},{"subjectKey":"monster:1","objectKey":"player:0","disposition":"hostile"},{"subjectKey":"mons'
+    'ter:2","objectKey":"player:0","disposition":"hostile"}],"objectives":[{"ownerKeys":["monster:0","mon'
+    'ster:1","monster:2"],"kind":"defeat","targetKeys":["player:0","npc:0"],"status":"active"}],"disclosu'
+    'reGrants":[]}}}]}'
+)
+
+
+@pytest.fixture
+def after_fight(tmp_path, monkeypatch):
+    """process_ai_response with scripted actions, storyteller and screen."""
+    import main
+    from core.ai import action_handler
+    from core.nql import game_clock
+    from web import shared_state
+
+    party = {"partyMembers": ["Hilda"], "partyNPCs": [], "module": "The_Thornwood_Watch",
+             "worldConditions": dict(game_clock.START)}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    ran, shown, notices, asked = [], [], [], []
+    replies = []
+
+    def process_action(action, *args, **kwargs):
+        ran.append(copy.deepcopy(action))
+        if action["action"] == "createEncounter":
+            return {"status": "needs_post_combat_narration", "occupants_settled": True}
+        return {"status": "continue", "needs_update": True}
+
+    def storyteller(history, **kwargs):
+        asked.append(copy.deepcopy(history))
+        return replies.pop(0)
+
+    monkeypatch.setattr(action_handler, "process_action", process_action)
+    monkeypatch.setattr(main, "get_ai_response", storyteller)
+    monkeypatch.setattr(main, "_prepare_rebuilt_history_for_t067", lambda history, *a: (history, None))
+    monkeypatch.setattr(main, "display_dm_narration", shown.append)
+    monkeypatch.setattr(main, "show_player_notice", lambda *a, **kw: notices.append(a))
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda row, **kw: notices.append(row) or True)
+    monkeypatch.setattr(main.process_ai_response, "_just_finished_combat", False, raising=False)
+
+    def turn(first, *after):
+        replies[:] = after
+        for seen in (ran, shown, notices, asked):
+            seen.clear()
+        history = [{"role": "user", "content": "Fixture"}]
+        result = main.process_ai_response(first, copy.deepcopy(party), {}, history)
+        assert not replies
+        return result
+
+    return SimpleNamespace(turn=turn, ran=ran, shown=shown, notices=notices, asked=asked, main=main)
+
+
+@pytest.mark.parametrize("captured", [AFTER_WON_FIGHT, AFTER_FLED_FIGHT], ids=["won", "fled"])
+def test_automatic_reply_after_a_fight_starts_no_second_fight(after_fight, captured):
+    reply = json.loads(captured)
+    result = after_fight.turn(captured, captured)
+    # The player's own turn started one fight; the automatic follow-up asked again and got none.
+    assert [action["action"] for action in after_fight.ran] == ["createEncounter"]
+    assert len(after_fight.asked) == 1
+    assert after_fight.shown == [reply["narration"]] and not after_fight.notices
+    assert json.loads(result["content"]) == {"narration": reply["narration"], "actions": []}
+    # The main loop clears the flag before it reads the player's next line; that turn can fight.
+    after_fight.main.process_ai_response._just_finished_combat = False
+    after_fight.turn(captured, json.dumps({"narration": "Quiet.", "actions": []}))
+    assert after_fight.ran == reply["actions"]
+    assert after_fight.shown == ["Quiet."]
+
+
+def test_automatic_reply_after_a_fight_keeps_its_other_actions(after_fight):
+    reply = json.loads(AFTER_WON_FIGHT)
+    time = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    plot = {"action": "updatePlot", "parameters": {"plotPointId": "PP002", "newStatus": "in progress"}}
+    payment = {"action": "updateCharacterInfo", "parameters": {
+        "characterName": "Hilda", "changes": "Casts a spell",
+        "castingResource": {"kind": "slot", "level": 1, "spell": "hunter's mark"}}}
+    mixed = json.dumps(dict(reply, actions=[time, payment, *reply["actions"], plot]))
+    result = after_fight.turn(AFTER_WON_FIGHT, mixed)
+    assert after_fight.ran[1:] == [time, plot]
+    assert after_fight.shown == [reply["narration"]] and not after_fight.notices
+    assert json.loads(result["content"])["actions"] == [time, plot]
