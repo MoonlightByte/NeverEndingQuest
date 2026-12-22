@@ -991,6 +991,7 @@ class ModuleStitcher:
                     from utils.quest_record import entries
                     for _, _, entry in entries(data):
                         entry.pop("completedScenes", None)
+                        entry.pop("publicLead", None)
                 validate_available_schema(data, schema_name, filename)
             for filename, schema_name in optional_files.items():
                 file_path = module_root / filename

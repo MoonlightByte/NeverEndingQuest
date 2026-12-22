@@ -93,22 +93,17 @@ def _bindings(plot):
     return result
 
 
-def _scene(module, room):
+def matching_plot(root, module, wanted=lambda plot: True):
+    """The authored plot: the installed copy when this game holds the same
+    adventure, else the game's own. None when the copies differ in their
+    bindings, or when `wanted` finds nothing in it to use."""
     from utils import shipped_modules
-    from utils.module_lifecycle import validate_module_name
 
-    module = validate_module_name(module.replace(" ", "_"))
-    root = Path.cwd().resolve(strict=True)
     local = _folder(root, module)
     installed = _folder(shipped_modules.install_root(), module)
     source = installed if installed.is_dir() else local
     plot = quest_record.load(_direct(source, "module_plot_BU.json"))
-    for _, _, entry in quest_record.entries(plot):
-        scenes = entry.get("completedScenes")
-        if isinstance(scenes, list) and any(
-                isinstance(row, dict) and row.get("locationId") == room for row in scenes):
-            break
-    else:
+    if not wanted(plot):
         return None
     bindings = _bindings(plot)
     if source != local:
@@ -117,7 +112,22 @@ def _scene(module, room):
         if _bindings(quest_record.load(_direct(local, "module_plot_BU.json"))) != bindings:
             return None
     played = quest_record.load(_direct(local, "module_plot.json"))
-    if _bindings(played) != bindings:
+    return plot if _bindings(played) == bindings else None
+
+
+def _scene(module, room):
+    from utils.module_lifecycle import validate_module_name
+
+    module = validate_module_name(module.replace(" ", "_"))
+    root = Path.cwd().resolve(strict=True)
+
+    def has_scene(plot):
+        return any(isinstance(row, dict) and row.get("locationId") == room
+                   for _, _, entry in quest_record.entries(plot)
+                   if isinstance(entry.get("completedScenes"), list) for row in entry["completedScenes"])
+
+    plot = matching_plot(root, module, has_scene)
+    if plot is None:
         return None
 
     # Use only the engine document. module_plot() may fall back to played statuses.

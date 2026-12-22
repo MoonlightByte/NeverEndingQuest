@@ -4,6 +4,9 @@
   "plotPoints": [
     {
       "id": "PP001",
+      "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+        {"label": "Look into the disappearances in the Gloamwood", "destinationLocationId": "B01", "publicRoad": ["A01", "A03", "B01"]}
+      ]},
       "title": "Shadows Over Harrow's Hollow",
       "description": "The party arrives in Harrow's Hollow, a small, anxious village gripped by fear. Elder Mirna Harrow asks the characters to investigate recent disappearances, including that of Scout Elen, the ranger commander from the Thornwood outpost who rode in to look into the disappearances and went missing on patrol. Tensions run high as rumors of curses, spirits, and the haunted Keep of Doom swirl among the villagers. Players must gather information, win trust, and follow leads to piece together the mystery.",
       "location": "HH001",
@@ -22,6 +25,10 @@
       "sideQuests": [
         {
           "id": "SQ001",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Ask Old Tommen about the shade on the moor", "destinationLocationId": "A02", "publicRoad": ["A01", "A02"], "until": {"visited": ["B06"]}},
+            {"label": "Speak with the spirit in the clearing", "destinationLocationId": "B06", "publicRoad": ["B03", "B06"], "after": {"visited": ["B06"]}}
+          ]},
           "title": "Superstition and Shadows",
           "description": "Old Tommen warns of 'the shade on the moor', a restless spirit seen drifting toward the village at night. If the party follows his tale into the Gloamwood, it leads to the Mournful Ghost of the Spectral Clearing, whose cryptic words offer hints about the keep and the missing villagers.",
           "involvedLocations": [
@@ -33,6 +40,9 @@
         },
         {
           "id": "SQ002",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Help Cira with the trouble in the cellar", "destinationLocationId": "A05", "publicRoad": ["A01", "A05"]}
+          ]},
           "title": "Trouble at the Hearth",
           "description": "Cira the Innkeeper's cellar is plagued by minor poltergeist activity. Calming the spirit earns Cira's gratitude and a helpful clue about Scout Elen's last known movements.",
           "involvedLocations": [
@@ -45,6 +55,11 @@
     },
     {
       "id": "PP002",
+      "publicLead": {"version": 1, "waypoints": [
+        {"label": "Follow the forest trail toward the keep", "destinationLocationId": "B03", "publicRoad": ["B01", "B03"], "until": {"visited": ["B03"]}},
+        {"label": "Keep looking for the way to the keep", "destinationLocationId": "B06", "publicRoad": ["B03", "B06"], "after": {"visited": ["B03"]}, "until": {"visited": ["B07"]}},
+        {"label": "Go on to the Keep of Doom", "destinationLocationId": "C01", "publicRoad": ["B07", "C01"], "after": {"visited": ["B07"]}, "recommendedLevel": 4}
+      ]},
       "title": "The Road to Doom",
       "description": "Tracking clues and rumors, the party must brave the haunted forest and reach the Keep of Doom. Along the way, they navigate treacherous terrain, spectral ambushes, and lingering wards. The forest is alive with unnatural energies, and the party may encounter allies or enemies who help or hinder their journey.",
       "location": "G001",
@@ -64,6 +79,9 @@
       "sideQuests": [
         {
           "id": "SQ003",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Mend the old ward circle", "destinationLocationId": "B04", "publicRoad": ["B01", "B02", "B04"], "after": {"visited": ["B04"]}}
+          ]},
           "title": "The Lost Ward Circle",
           "description": "An ancient protective ward circle in the forest has failed. Restoring it could weaken the keep's influence and protect the village from spectral incursions.",
           "involvedLocations": [
@@ -74,6 +92,9 @@
         },
         {
           "id": "SQ004",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Win the Keeper's help at the cottage", "destinationLocationId": "B07", "publicRoad": ["B03", "B06", "B07"], "after": {"visited": ["B07"]}}
+          ]},
           "title": "The Keeper's Warning",
           "description": "A mysterious hermit known as the Keeper dwells near the forest edge. They possess knowledge about the keep's curse but require assistance or convincing to share it.",
           "involvedLocations": [
@@ -86,6 +107,9 @@
     },
     {
       "id": "PP003",
+      "publicLead": {"version": 1, "waypoints": [
+        {"label": "Find a way into the keep", "destinationLocationId": "C02", "publicRoad": ["C01", "C02"], "recommendedLevel": 4}
+      ]},
       "title": "Breach the Keep",
       "description": "The party must reach and enter the foreboding Keep of Doom. This quest completes when the party successfully enters the keep through any means.",
       "location": "SK001",
@@ -106,6 +130,9 @@
       "sideQuests": [
         {
           "id": "SQ005",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Settle matters with the Black Banner camp", "destinationLocationId": "D04", "publicRoad": ["D01", "D02", "D04"], "after": {"visited": ["D04"]}, "recommendedLevel": 5}
+          ]},
           "title": "The Black Banner Mercenaries",
           "description": "A band of mercenaries camps near the keep, seeking treasure. They may be allies, rivals, or obstacles depending on party interactions.",
           "involvedLocations": [
@@ -118,6 +145,10 @@
     },
     {
       "id": "PP004",
+      "publicLead": {"version": 1, "waypoints": [
+        {"label": "Search the keep for the source of the curse", "destinationLocationId": "C05", "publicRoad": ["C01", "C03", "C05"], "until": {"visited": ["C05"]}, "recommendedLevel": 4},
+        {"label": "End the curse in the Relic Chamber", "destinationLocationId": "E07", "publicRoad": ["E04", "E06", "E07"], "after": {"visited": ["E07"]}, "recommendedLevel": 4}
+      ]},
       "title": "The Heart of Darkness",
       "description": "Within the keep's depths lies the source of the curse: the vengeful spirit of Sir Garran Vael, corrupted by dark magic. The party must confront him, either by combat, exorcism, or fulfilling his final wish to find peace.",
       "location": "TCD001",
@@ -140,6 +171,9 @@
     },
     {
       "id": "PP005",
+      "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+        {"label": "Return to Elder Mirna in Harrow's Hollow", "destinationLocationId": "A01"}
+      ]},
       "title": "Resolution and Rewards",
       "description": "Return to Harrow's Hollow after dealing with the shadow relic. Elder Mirna thanks the party and pays each party member, companions included, 100 gold pieces from the village chest. This quest completes when the party returns to the village after Sir Garran's fate is settled.",
       "location": "HH001",

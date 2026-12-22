@@ -634,6 +634,7 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
     for _, _, record in entries(data):
         record.pop("completedScenes", None)
         record.pop("completion", None)  # #1733: the engine's input, not a reader's
+        record.pop("publicLead", None)  # #2577: only utils/quest_leads.py reads it
     view = quest_view(module, root=root, busy_raises=busy_raises)
     if view is None:
         # No document yet (before the first DM turn) is silent: the headless
