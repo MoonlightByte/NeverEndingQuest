@@ -586,7 +586,8 @@ with participation observer is present but not fighting: it takes no turn, it is
 not an ally or an enemy in this fight whatever its faction, and you never choose
 actions for it. A player's attack on it is still honored as above. For NPCs
 and enemies, choose tactically appropriate actions from their actual sheets.
-If an action has no HP/resource/effect change, use empty arrays."""
+If an action has no HP/resource/effect change, use empty arrays.
+Giving, feeding or pouring a carried potion to an ally within reach is the Use Item action with that ally as the target. Do not ask the player how it is handed over."""
 
 
 def _rider_note(encounter, characters, creature):
