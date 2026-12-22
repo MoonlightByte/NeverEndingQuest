@@ -162,8 +162,9 @@ def admission(module, location, live, parameters, ident, name, sheet_path, carri
 def ordinary_change(module, parameters, roster=None, turn_roster=None):
     """The add or remove without its helper tag when the tag has no meaning: neither the
     id nor the name is a person marked in service, and a remove's roster row carries no tag.
-    The ordinary join or leave rules then decide. Anyone in service keeps the tag, and so
-    does any change while the world cannot be read."""
+    The ordinary join or leave rules then decide. A remove that repeats its own row's tag is
+    an ordinary goodbye too. Anyone else in service keeps the tag, and so does any other
+    change while the world cannot be read."""
     if not isinstance(parameters, dict) or FIELD not in parameters:
         return parameters
     ident = parameters.get("occupantId")
@@ -175,7 +176,9 @@ def ordinary_change(module, parameters, roster=None, turn_roster=None):
 
         row = _removed_row(parameters, roster, turn_roster)
         if row is None or FIELD in row:
-            return parameters
+            if row is None or row[FIELD] != parameters[FIELD]:
+                return parameters
+            return {key: value for key, value in parameters.items() if key != FIELD}
         name = row.get("name")
         ident = "" if ident is None else ident  # a row without an id is named by its slot
     else:

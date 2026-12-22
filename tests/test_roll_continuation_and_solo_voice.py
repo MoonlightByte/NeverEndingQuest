@@ -2910,10 +2910,36 @@ def test_helper_tag_on_a_goodbye(helper_game):
         assert done == plain and done["kind"] == "leave" and "npc_status" not in staged
         assert left == staged["roster_after"] == plain_staged["roster_after"] == (
             [old] if "occupantId" in who else [gareth])
-    # In service, with or without a tag on the row: as before.
-    for row in (marcus, {key: value for key, value in marcus.items() if key != "helperTaskId"}):
+    # In service, with no tag or another task's tag on the row: as before.
+    for row in (dict(marcus, helperTaskId="quest:%s/PP001" % game.module),
+                {key: value for key, value in marcus.items() if key != "helperTaskId"}):
         done, staged, left = goodbye([row], occupantId=game.ids["marcus"])
         assert done["kind"] == "correction" and left == [row] and staged["npc_status"] == "dropped"
+
+
+def test_helper_sent_home_early_with_their_own_tag(helper_game, monkeypatch):
+    """The remove repeats the tag on Marcus's row: the same goodbye as without it."""
+    import json
+    from types import SimpleNamespace as Box
+    from core.nql import party_helpers
+
+    game, asked = helper_game, []
+    marcus = dict(name="Ranger Marcus", role="Ranger", occupantId=game.ids["marcus"], helperTaskId=game.task)
+
+    def release(party, *, ident=None, reason=None):
+        asked.append((ident, reason))
+        return Box(removed=(marcus,), departed=(marcus,))
+
+    monkeypatch.setattr(party_helpers, "release", release)
+    results = []
+    for tag in (dict(helperTaskId=game.task), {}):
+        party = dict(json.loads(json.dumps(game.party)), partyNPCs=[marcus])
+        Path("party_tracker.json").write_text(json.dumps(party))
+        change = dict(operation="remove", occupantId=game.ids["marcus"], lifecycleContext=dict(reason="Go home."), **tag)
+        results.append((game.handler.update_party_npcs(party, change, turn_roster=[marcus], request_id="r"),
+                        game.handler.prepare_party_npc_update(change, "op")))
+    assert results[0] == results[1] and results[0][0]["kind"] == "leave"
+    assert asked == [(game.ids["marcus"], "Go home.")] * 2
 
 
 def test_helper_tag_is_dropped_at_the_commit_and_before_travel(helper_game):
