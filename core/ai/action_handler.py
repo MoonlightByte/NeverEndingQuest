@@ -7465,6 +7465,17 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 if success:
                     info("SUCCESS: Character info updated successfully", category="character_updates")
                     needs_conversation_history_update = True
+                    refusal = action_context.pop("conditionRefusal", None) if isinstance(action_context, dict) else None
+                    if refusal:
+                        from core.managers import checks_state
+
+                        note = json.dumps(refusal, separators=(",", ":"))
+                        try:
+                            checks_state.add_result(note)
+                        except OSError:
+                            # The HP is committed. Preserve the individual refusal
+                            # in ordinary action history if the note store is down.
+                            conversation_history.append({"role": "user", "content": note})
                     _wake_after_heal(character_name, wake_hp_before, party_tracker_data,
                                      invocation_claim, action_context)
                 else:

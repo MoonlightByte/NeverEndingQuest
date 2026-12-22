@@ -2103,9 +2103,9 @@ def requested_character_update_fields(affects):
     return required
 
 
-def _declared_wake_gain(sheet, affects, context):
-    """Only a structured HP + wake declaration can disambiguate condition.
-    Free-form changes could equally request a cure or a new condition.
+def _can_settle_party_heal(sheet, affects, context):
+    """Only split a missing condition from a party heal. A held condition
+    could be the subject of a cure, which must still pass as a whole.
     """
     if (not isinstance(affects, list) or len(affects) != 2 or "hitPoints" not in affects
             or "condition" not in affects or not isinstance(context, dict)
@@ -2113,48 +2113,43 @@ def _declared_wake_gain(sheet, affects, context):
             or sheet.get("status") != "unconscious"
             or sheet.get("condition", "none") not in ("none", "unconscious")
             or sheet.get("condition_affected", []) not in ([], ["unconscious"])):
-        return None
+        return False
     actions, index = context.get("actions"), context.get("current_index")
     if not isinstance(actions, list) or type(index) is not int or not 0 <= index < len(actions):
-        return None
+        return False
     action = actions[index]
     if not isinstance(action, dict) or action.get("action") != "updateCharacterInfo":
-        return None
+        return False
     params = action.get("parameters")
     name = sheet.get("name")
     if (not isinstance(params, dict) or params.get("affects") != affects
             or not isinstance(name, str) or not name or params.get("characterName") != name):
-        return None
-    change = params.get("changes")
-    if (not isinstance(change, dict) or set(change) != {"hpDelta", "status"}
-            or change["status"] != "alive" or type(change["hpDelta"]) is not int or change["hpDelta"] <= 0):
-        return None
-
+        return False
     party = safe_json_load("party_tracker.json")
     if not isinstance(party, dict):
-        return None
+        return False
     players, roster = party.get("partyMembers"), party.get("partyNPCs")
     if not isinstance(players, list) or not isinstance(roster, list):
-        return None
+        return False
     matches = [row for row in roster if isinstance(row, dict) and row.get("name") == name]
     if players.count(name) + len(matches) != 1:
-        return None
+        return False
     if matches:
         oid = matches[0].get("occupantId")
         world = safe_json_load("live_state.json")
         if not isinstance(oid, str) or not oid or not isinstance(world, dict):
-            return None
+            return False
         people = world.get("occupants")
         if not isinstance(people, list):
-            return None
+            return False
         records = [row for row in people if isinstance(row, dict) and row.get("id") == oid]
         if len(records) != 1 or records[0].get("kind") != "person":
-            return None
+            return False
         tally = records[0].get("tally")
         if (not isinstance(tally, list) or not tally
                 or not all(isinstance(entry, dict) and entry.get("outcome") == "joined" for entry in tally)):
-            return None
-    return change["hpDelta"]
+            return False
+    return True
 
 
 def validate_requested_character_update_completeness(affects, updates, casting_resource=None):
@@ -3094,7 +3089,8 @@ Character Role: {character_role}
     bounded_failure_count = 0
     attempt = 1
     
-    wake_gain = _declared_wake_gain(character_data, affects, action_context)
+    party_heal = (not prepare_only and post_combat is None and commit_guard is None
+                  and _can_settle_party_heal(character_data, affects, action_context))
 
     # T079 MIGRATION NOTE: Gemini requires response_schema forcing on this callsite.
     # The schema is auto-converted from schemas/char_schema.json at runtime and
@@ -3109,7 +3105,7 @@ Character Role: {character_role}
         # Leave the condition pair available but optional for a possible wake.
         # Check completeness against the actual signed delta below.
         schema_affects = affects
-        if wake_gain is not None:
+        if party_heal:
             schema_affects = [key for key in affects if key != "condition"]
         requested_delta_schema = build_requested_character_delta_gemini_schema(
             schema_affects,
@@ -3345,18 +3341,14 @@ Character Role: {character_role}
                     "a regained spell slot is paid by what regains it: castingResource with regainsSlots "
                     "(kind feature with featureName, or kind item after its expendCharges)")
 
-            required_affects = affects
-            if (wake_gain is not None and type(updates.get("hpDelta")) is int
-                    and updates["hpDelta"] == wake_gain
-                    and updates.get("status", "alive") in ("alive", "unconscious")
-                    and updates.get("condition", "none") in ("none", "unconscious")
-                    and updates.get("condition_affected", []) in ([], ["unconscious"])):
-                # Ignore only a redundant echo. Keep independent conditions.
-                updates.pop("condition", None)
-                updates.pop("condition_affected", None)
-                required_affects = ["hitPoints"]
+            # A partial condition pair still needs correction. With neither
+            # field, settle the HP alone and report the missing part after commit.
+            condition_unapplied = (party_heal and type(updates.get("hpDelta")) is int
+                                   and updates["hpDelta"] > 0 and "condition" not in updates
+                                   and "condition_affected" not in updates
+                                   and updates.get("status", "alive") in ("alive", "unconscious"))
             is_complete, missing_fields = validate_requested_character_update_completeness(
-                required_affects,
+                ["hitPoints"] if condition_unapplied else affects,
                 updates,
                 casting_resource=casting_resource,
             )
@@ -3571,6 +3563,12 @@ Character Role: {character_role}
             save_result = commit_character_sheet(character_path, updated_data, commit_guard=commit_guard)
             if save_result:
                 primary_committed = True
+                if condition_unapplied:
+                    # Hand back only committed facts. Queue outside the sheet lease.
+                    action_context["conditionRefusal"] = {
+                        "characterName": character_name, "hpAfter": updated_data["hitPoints"],
+                        "notApplied": ["condition"],
+                    }
             try:
                 print(f"DEBUG: [SAVE] safe_write_json returned: {save_result}")
             except Exception as exc:

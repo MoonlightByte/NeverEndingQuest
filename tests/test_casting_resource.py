@@ -215,15 +215,18 @@ def test_goodberry_cast_and_short_rest_do_not_heal_the_caster():
 
 
 @pytest.mark.parametrize("case,accepted", [
-    ("wake", True), ("partial", True), ("complete", True), ("hp_only", True),
+    ("wake", True), ("partial", False), ("complete", True), ("hp_only", True),
     ("condition_only", False), ("non_party", False), ("defeated", False),
-    ("poison", False), ("held_poison", False), ("prone", False), ("ambiguous", False), ("wrong_amount", False),
+    ("poison", False), ("held_poison", False), ("prone", True), ("seat22", True), ("seat22_577", True), ("cure", True),
     ("dead", False), ("independent_complete", True),
 ])
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
 def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, case, accepted, provider):
+    import main
     import model_config
-    from core.managers import effects_state
+    from core.managers import checks_runtime, checks_state, effects_runtime
+    from core.nql import game_clock
+    from web import shared_state
 
     monkeypatch.setattr(model_config, "MODEL_PROVIDER", provider)
     updater = importlib.import_module("updates.update_character_info")
@@ -238,38 +241,35 @@ def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, case, a
         changes, affects = "Becomes prone", ["condition"]
     elif case == "hp_only":
         changes, affects = "Regains 1 HP", ["hitPoints"]
-    elif case in ("poison", "held_poison"):
+    elif case in ("poison", "held_poison", "cure"):
         sheet["condition_affected"].append("poisoned")
-        if case == "poison":
+        if case in ("poison", "cure"):
             changes = "Regains 1 HP and is cured of poison"
+        if case == "cure":
+            extra = {"condition": "none", "condition_affected": []}
     elif case in ("prone", "independent_complete"):
         changes = "Regains 1 HP and becomes prone"
         if case == "independent_complete":
             extra = {"condition": "prone", "condition_affected": ["prone"]}
-    elif case == "ambiguous":
+    elif case in ("seat22", "seat22_577"):
         changes = "Regains 1 HP; wakes from unconsciousness"
     elif case == "dead":
         sheet["status"] = "dead"
-    elif case == "wrong_amount":
-        changes["hpDelta"] = 2
     elif case == "partial":
         extra = {"condition_affected": []}
     elif case == "complete":
         extra = {"condition": "none", "condition_affected": []}
     params = dict(characterName="Scout Kira", affects=affects, changes=changes)
-    context = {"actions": [{"action": "updateCharacterInfo", "parameters": params}], "current_index": 0}
     oid = "occ:trial/scout_kira"
     party = {"partyMembers": ["Sylwen"], "partyNPCs": [] if case == "non_party" else [
         {"name": "Scout Kira", "occupantId": oid}]}
     outcome = "defeated" if case in ("non_party", "defeated") else "joined"
     world = {"occupants": [{"id": oid, "kind": "person", "tally": [{"outcome": outcome}]}]}
-    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
     (tmp_path / "live_state.json").write_text(json.dumps(world))
     path = tmp_path / "scout_kira.json"
     path.write_text(json.dumps(sheet), encoding="utf-8")
     monkeypatch.setattr(updater, "get_character_path", lambda *args: str(path))
     monkeypatch.setattr(updater, "load_conversation_history", lambda: [])
-    monkeypatch.setattr(effects_state, "campaign_effects_migrated", lambda: False)
     monkeypatch.setattr(updater, "USAGE_TRACKING_AVAILABLE", False)
     calls, schemas = [], []
 
@@ -282,11 +282,34 @@ def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, case, a
     monkeypatch.setattr(updater, "capture_and_fanout", scripted)
     monkeypatch.setattr(updater.AICharacterValidator, "validate_and_correct_character_smart_with_result",
                         lambda self, candidate, **kw: SimpleNamespace(data=candidate, changed=False, success=True))
-    updater.update_character_info("Scout Kira", json.dumps(changes) if isinstance(changes, dict) else changes,
-                                  "npc", affects=affects, action_context=context)
+    # Seat22 API 563 and 577 actions, T079 replies from 780-782 and 797-799.
+    monkeypatch.setattr(effects_runtime, "campaign_effects_migrated", lambda: True)
+    monkeypatch.setattr(effects_runtime, "get_character_path", lambda *args: str(path))
+    monkeypatch.setattr(checks_state, "CHECKS_STATE_PATH", str(tmp_path / "modules/checks_state.json"))
+    party.update(worldConditions=dict(game_clock.START), module="The_Thornwood_Watch")
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    shown, advances = [], []
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda row, **kw: shown.append(row) or True)
+    monkeypatch.setattr(game_clock, "advance_minutes", lambda minutes, *a: advances.append(int(minutes)) or True)
+    actions = [{"action": "updateCharacterInfo", "parameters": params}]
+    if case != "seat22_577":
+        actions.append({"action": "updateTime", "parameters": {"timeEstimate": 480}})
+    result = main.process_ai_response(json.dumps({"narration": "Fixture.", "actions": actions}),
+                                      party, {}, [{"role": "user", "content": "Fixture"}])
+    assert advances == ([480] if accepted and case != "seat22_577" else [])
+    if accepted:
+        assert "player_message" not in result
+        assert shared_state.SAFE_ACTION_FAILURE_MESSAGE not in json.dumps(shown)
+    note = checks_runtime.check_results_note(1)
+    if case in ("wake", "seat22", "seat22_577", "prone"):
+        assert note.count('{"characterName":"Scout Kira","hpAfter":1,"notApplied":["condition"]}') == 1
+        assert "notApplied" not in json.dumps(shown)
+        assert not checks_state.consume_results(2)
+    else:
+        assert not note
     if provider == "gemini":
         required = {"hpDelta" if key == "hitPoints" else key for key in affects}
-        if case in ("wake", "partial", "complete", "wrong_amount"):
+        if case in ("wake", "partial", "complete", "prone", "seat22", "seat22_577", "independent_complete"):
             required.remove("condition")
         if "condition" in required:
             required.add("condition_affected")
