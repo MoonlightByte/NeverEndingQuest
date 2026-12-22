@@ -2671,7 +2671,7 @@ GOOD_WAY = dict(label="Cross the ford to the old gate", destinationLocationId="B
 
 
 @pytest.mark.parametrize("change,schema_ok", [
-    (dict(), True), (dict(label="Go east"), False), (dict(label="x" * 61), False), (dict(label="Cross the ford."), False),
+    (dict(), True), (dict(label="Go east"), False), (dict(label="x" * 65), False), (dict(label="Cross the ford."), False),
     (dict(label="Cross the f\u00f6rd now"), False), (dict(destinationLocationId="gate"), False), (dict(extra=1), False),
     (dict(publicRoad=["B01"]), False), (dict(recommendedLevel=0), False), (dict(recommendedLevel=21), False),
     (dict(after=dict(revisited=["A01"])), False), (dict(until=dict(revisited=["Z09"])), True),
@@ -2730,6 +2730,10 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP004=[3]), Keep_of_Doom=dict(
         PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
+    if module == "The_Thornwood_Watch":  # Sila does not know where the chest is, and the row must not say
+        assert leads["SQ002"]["waypoints"][1] == _way(
+            "Search around Trader's Rest for the trail to Sila's stolen chest", "RO03",
+            publicRoad=["RO01", "RO03"], activation="started")
     going_back = [(k, w["until"]["revisited"]) for k, lead in leads.items() for w in lead["waypoints"]
                   if "revisited" in w.get("until", {})]
     assert going_back == ([("SQ001", ["RO01"])] if module == "The_Thornwood_Watch" else [])
