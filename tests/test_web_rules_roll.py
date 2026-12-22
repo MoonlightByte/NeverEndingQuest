@@ -1424,6 +1424,38 @@ def test_what_changes_hands_in_a_bargain_is_written_with_its_payment(bargain, tm
     assert len(json.loads(result["content"])["actions"]) == 5
 
 
+def test_what_changes_hands_goes_behind_the_settlement_wherever_it_is_listed(bargain):
+    import json
+    import main
+
+    game = bargain
+    settle, coins, more = game.action(2), game.give("Mara", 5), game.give("Hilda", 1)
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    quest = {"action": "updatePlot", "parameters": {"plotPointId": "PP001", "newStatus": "in progress", "plotImpact": "Peace."}}
+    early = {"action": "updatePlot", "parameters": dict(quest["parameters"], plotPointId="PP004", newStatus="completed")}
+    take = {"action": "acquireItem", "parameters": {"characterName": "Mara", "itemName": "Rope", "quantity": 1}}
+    origin = game.xp.freeze(game.party)
+
+    def review(*actions, event_origin=origin):
+        ok, normal = main._normalize_dm_candidate(
+            json.dumps({"narration": "They go.", "actions": actions}), game.party, event_origin=event_origin)
+        assert ok
+        return json.loads(normal["candidate"])["actions"]
+
+    assert review(coins, settle) == [settle, coins] == review(coins, settle, event_origin=None)
+    assert review(coins, settle, clock, more) == [settle, coins, more, clock]
+    assert review(settle, quest, clock, coins) == [settle, coins, quest, clock]
+    assert review(coins, settle, move, clock) == [settle, coins, move, clock]
+    # Not past something the change may build on, nor where the reply would be sent back in that order too.
+    for actions in ([settle, take, coins], [take, settle, coins], [early, settle, coins], [clock, settle, coins, move]):
+        assert review(*actions) == actions
+    # With nothing to carry, the order of the reply is its own.
+    assert review(clock, settle) == [clock, settle]
+    result, _ = game.play(*review(quest, coins, settle))
+    assert game.purses() == [(25, 5), (25, 0)] and game.row()["count"] == 0
+
+
 @pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
 def test_every_settlement_of_a_bargain_is_kept_when_the_first_carries_coins(bargain):
     import json

@@ -47,6 +47,8 @@ INCOMPATIBLE = frozenset((
 WITH_DEPARTURE = frozenset(("transitionLocation", "moveOccupant", "updateCharacterInfo"))
 # A threat that stands down stays, so the same reply may also heal someone.
 WITH_STAND_DOWN = frozenset(("updateCharacterInfo", "useItem"))
+# What a carried sheet change may be taken past: nothing it could build on.
+PASSED = frozenset(("updatePlot", "updateTime", "moveOccupant"))
 STAND_DOWN = "standDown"
 
 
@@ -896,22 +898,30 @@ def settlements_before_goodbyes(actions, party, origin):
     return settlements
 
 
-def stand_downs_first(actions, origin):
-    """The settlements of a reply that stays here and lists a stand-down after
-    something else: they come first, so the order of the reply never matters.
-    A reply that is no use in that order is left as it stands."""
+def settlements_first(actions, origin):
+    """The settlements of a reply that stays here, and the sheet changes they
+    carry, where it lists a stand-down or such a change after something else:
+    they come first, so the order of the reply never matters. A reply that is
+    no use in that order is left as it stands."""
     from utils import quest_record
 
     settlements = [action for action in actions if is_settlement(action, origin)]
-    if (origin is None or not any(map(is_stand_down, settlements)) or any(map(is_puzzle, settlements))
-            or settlements == actions[:len(settlements)]):
+    taken = []
+    for action in actions:
+        if is_sheet_change(action):
+            taken.append(action)
+        elif not is_settlement(action, origin) and action.get("action") not in PASSED:
+            break
+    first = settlements + taken
+    if (origin is None or not settlements or any(map(is_puzzle, settlements)) or first == actions[:len(first)]
+            or not taken and not any(map(is_stand_down, settlements))):
         return []
-    rest = [action for action in actions if not any(action is row for row in settlements)]
+    rest = [action for action in actions if not any(action is row for row in first)]
     update = next((action for action in rest if action.get("action") == "updatePlot"), None)
-    if (problem(settlements + rest, origin) is not None
+    if (problem(first + rest, origin) is not None
             or update is not None and quest_record.refused(update.get("parameters"), origin.module)):
         return []
-    return settlements
+    return first
 
 
 def is_sheet_change(action):
