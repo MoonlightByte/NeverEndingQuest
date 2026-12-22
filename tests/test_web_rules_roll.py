@@ -1250,10 +1250,86 @@ def test_a_stand_down_never_costs_the_turn(group_game, monkeypatch, tmp_path):
     assert paid["status"] == "accepted" and not drafts and paid["event_xp_approval"].origin.eligible
     # Nobody here has a price: an attitude like any other, and the reviewer's check knows the place.
     for sheet in (tmp_path / "modules" / game.module / "monsters").glob("bandit_*.json"):
-        sheet.unlink()
+        sheet.write_text("{}")
     plain = review(acts)
     assert plain["status"] == "accepted" and not drafts and "event_xp_approval" not in plain
     assert told[0].place == game.place and told[0].eligible == () and told[0].context() is None
+
+
+@pytest.mark.parametrize("group_game, names", [
+    (("The_Thornwood_Watch", "RO06"), ("bandit",)), (("My_Own_Module", "TW05"), ("bandit_sentry", "bandit_warrior"))],
+    indirect=["group_game"])
+@pytest.mark.parametrize("built", [True, False])
+@pytest.mark.parametrize("leave", [True, False])
+def test_peace_with_a_creature_without_a_stat_block_pays_what_its_fight_would(
+        group_game, monkeypatch, tmp_path, names, built, leave):
+    """The block is made as the fight makes it, before anything applies, and the fight then finds it."""
+    import json
+    import main
+    from core.generators import combat_builder, monster_builder
+
+    game, asked, fought = group_game, [], []
+    folder = tmp_path / "modules" / game.module / "monsters"
+    blocks = {name: json.loads((folder / (name + ".json")).read_text(encoding="utf-8")) for name in names}
+    for name in names:
+        (folder / (name + ".json")).unlink()
+    ids = [game.oid.rsplit("/", 1)[0] + "/" + name for name in names]
+    schemas = tmp_path / "schemas"
+    if not schemas.exists():
+        schemas.symlink_to(main.os.path.join(main.os.path.dirname(main.__file__), "schemas"))
+
+    def make(name, schema, party_level=1):
+        assert game.each() == [0, 0] and not (tmp_path / "modules" / "event_xp.json").exists()
+        asked.append((name, party_level))
+        key = name.lower().replace(" ", "_")
+        return dict(blocks[key], challengeRating=2) if built else None
+
+    monkeypatch.setattr(monster_builder, "generate_monster", make)
+    monkeypatch.setattr(main, "display_dm_narration", lambda *a, **k: None)
+    origin = game.xp.freeze(game.party)
+    assert set(ids) <= {oid for oid, _ in origin.eligible}
+    acts = [{"action": "resolveOccupant", "parameters": {
+        "occupantId": oid, "outcome": "departed", "reason": "agreed to go", "resolutionMethod": "parley"}}
+        if leave else stand_down(oid) for oid in ids]
+    reply = json.dumps({"narration": "Peace.", "actions": acts})
+    main.process_ai_response(reply, game.party, {}, [{"role": "user", "content": "Player: Peace."}], player_input="Peace.",
+                             review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
+    with open("live_state.json") as stream:
+        rows = {row["id"]: row for row in json.load(stream)["occupants"]}
+    assert all(rows[oid]["count"] == 0 if leave else rows[oid]["attitude"] == "indifferent" for oid in ids)
+    assert sorted(asked) == [(blocks[name]["name"], 1) for name in names]
+    assert game.each() == [450 * 2 * len(names) // 2 if built else 0] * 2
+    assert [(folder / (name + ".json")).exists() for name in names] == [built] * len(names)
+
+    # The fight asks for the same block in the same words, or finds this one.
+    def child(argv, **kwargs):
+        fought.append((argv[-5], int(argv[-3]), argv[-1]))
+        return 1, "", "stop here"
+
+    monkeypatch.setattr(combat_builder, "run_fenced", child)
+    for name in names:
+        if built:
+            assert combat_builder.load_or_create_monster(name, blocks[name]["name"])["challengeRating"] == 2
+        else:
+            with pytest.raises(RuntimeError):
+                combat_builder.load_or_create_monster(name, blocks[name]["name"])
+    assert fought == ([] if built else [(*call, name) for call, name in zip(sorted(asked), names)])
+
+
+def test_no_block_is_made_unless_a_reviewed_reply_settles(group_game, monkeypatch, tmp_path):
+    from core.generators import monster_builder
+
+    game = group_game
+    monkeypatch.setattr(monster_builder, "generate_monster", lambda *a, **k: pytest.fail("no block is needed"))
+    settle = game.action()
+    game.xp.rate([settle, stand_down(game.oid)], game.xp.freeze(game.party))  # it has one
+    (tmp_path / "modules" / game.module / "monsters" / "bandit.json").unlink()
+    origin = game.xp.freeze(game.party)
+    game.xp.rate([stand_down(game.oid, method=None), {"action": "updateTime", "parameters": {}}], origin)
+    game.xp.rate([settle], None)
+    # A block that says no rating is no reason to make another.
+    (tmp_path / "modules" / game.module / "monsters" / "bandit.json").write_text("{}")
+    assert game.xp.freeze(game.party).eligible == ()
 
 
 @CAMP

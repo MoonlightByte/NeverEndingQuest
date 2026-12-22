@@ -29,6 +29,8 @@ PUZZLE_ID = "Use a listed local puzzle ID."
 PUZZLE_LINK = "Settle the linked occupant before recording the solve."
 PUZZLE_CR = {"minor": 0.5, "standard": 1, "major": 2, "milestone": 4}
 _EPOCH_UNAVAILABLE = object()
+# A creature that can be paid for but has no stat block yet, so no amount either.
+UNRATED = -1
 OUTCOMES = {
     "parley": ("departed", "surrendered"),
     "submission": ("surrendered",),
@@ -464,18 +466,53 @@ def _settled_members(paid, oid):
         key[len(oid) + 1:].split("-") for key in paid if key.startswith(oid + "#")))
 
 
-def _price(seed, root):
+def _sheet_path(seed, root):
     if seed.kind == "creatures":
-        path = ModulePathManager(seed.module).get_monster_path(seed.monster_key())
-        path = os.path.join(root, path)
-    else:
-        path = character_sheet_path(seed.name, root=root)
+        return os.path.join(root, ModulePathManager(seed.module).get_monster_path(seed.monster_key()))
+    return character_sheet_path(seed.name, root=root)
+
+
+def _price(seed, root):
     try:
-        with open(path, encoding="utf-8") as stream:
+        with open(_sheet_path(seed, root), encoding="utf-8") as stream:
             cr = json.load(stream).get("challengeRating")
         return get_xp_for_cr(cr) if type(cr) in (int, float, str) else 0
     except (OSError, ValueError, TypeError, ZeroDivisionError, AttributeError):
         return 0
+
+
+def _unrated(seed, root):
+    """Whether a fight with this creature would have to make its stat block first."""
+    return seed.kind == "creatures" and not os.path.exists(_sheet_path(seed, root))
+
+
+def rate(actions, origin):
+    """Before a reviewed reply settles with creatures that have no stat block,
+    make the one their fight would use: same key, name and party level. Peace
+    then pays what winning pays, and a later fight finds the same block. This
+    asks a model, so no lock is held. A failure costs the pay, never the peace."""
+    unrated = {oid for oid, price in origin.eligible if price == UNRATED} if origin else set()
+    wanted = {_resolution(action["parameters"])[0] for action in actions if unrated and is_settlement(action, origin)
+              and not is_puzzle(action)} & unrated
+    if not wanted:
+        return
+    from utils.enhanced_logger import game_logger, set_script_name
+
+    script = game_logger.script_name
+    try:
+        from core.generators.combat_builder import _get_party_level
+        from core.generators.monster_builder import build_monster_file, load_schema
+
+        set_script_name(script)  # importing a builder renames the log prefix
+        listed = _subjects(".", origin.module, groups=True)
+        for oid in sorted(wanted):
+            seed = listed[oid]
+            if not build_monster_file(seed.name, load_schema("schemas/mon_schema.json"), _get_party_level(),
+                                      ModulePathManager(seed.module), key=seed.monster_key()):
+                warning("EVENT XP: no stat block for %s, so it pays nothing" % oid, category="xp_tracking")
+    except Exception as exc:  # a stopped turn is seen again before anything applies
+        set_script_name(script)
+        warning("EVENT XP: stat blocks not made (%s)" % type(exc).__name__, category="xp_tracking")
 
 
 def _exact_rows(live):
@@ -710,8 +747,8 @@ def _origin(root, tracker, live, paid):
         if seed.kind == "creatures" and (
                 row.get("type") != seed.monster_key() or local_types[seed.monster_key()] != 1):
             continue
-        xp = _price(seed, root)
-        if xp > 0:
+        xp = UNRATED if _unrated(seed, root) else _price(seed, root)
+        if xp:
             eligible[oid] = xp
     if eligible:
         for oid in _previous_combat(root, subjects, rows, place):
@@ -1174,10 +1211,11 @@ def commit(candidate, action, approval, *, current, root="."):
             raise SettlementChanged("Event origin or party changed")
         group = dict(origin.groups).get(oid)
         if not unpaid:
-            if price is None or price != dict(approval.origin.eligible).get(oid):
+            if price is None or dict(approval.origin.eligible).get(oid) not in (price, UNRATED):
                 raise SettlementChanged("Event target changed")
             if group != dict(approval.origin.groups).get(oid):
                 raise SettlementChanged("Event group changed")
+            unpaid = price == UNRATED  # its stat block could not be made
         request = "event-xp:" + uuid.uuid4().hex
         after = _stage(root, live, origin, action, request, group)
         # The reply's later settlements must be possible too, or none is made.

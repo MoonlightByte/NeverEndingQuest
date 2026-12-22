@@ -8311,6 +8311,8 @@ def process_ai_response(
     event_refusal = event_xp.problem(actions, event_origin)
     if event_refusal:
         return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
+    if event_approval is not None:
+        event_xp.rate(actions, event_origin)
     # Settlements that open a travel reply are committed just before the move;
     # everything below handles the reply as the travel that is left.
     event_candidate = response
