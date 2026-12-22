@@ -112,6 +112,28 @@ def test_p3b_ally_heal_and_owner_spend():
     assert sheets["Mira"]["equipment"][0]["quantity"] == 0
 
 
+def test_planner_request_ends_with_the_potion_handover_sentence(monkeypatch):
+    from types import SimpleNamespace
+    from core.ai import combat_agent
+    sent = []
+
+    def capture(callsite, _call, **request):
+        sent.append((callsite, request["messages"]))
+        reply = {"stateVersion": 1, "intents": [{"actorId": "p"}]}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(reply)))])
+
+    monkeypatch.setattr(combat_agent, "capture_and_fanout", capture)
+    encounter, characters = world()
+    combat_agent.request_intent_batch(encounter, characters, {"actorIds": ["p"]}, "I give Kira my healing potion.")
+    (callsite, messages), = sent
+    sentence = ("Giving, feeding or pouring a healing potion from the actor's bonusActionItems to an ally at 0 HP "
+                "within reach is this turn's bonusAction item with that ally as targetId. Do not ask the player "
+                "how it is handed over.")
+    assert callsite == "T096" and [m["role"] for m in messages] == ["system", "user"]
+    assert messages[0]["content"].endswith("use empty arrays.\n" + sentence)
+    assert messages[0]["content"].count(sentence) == 1 and sentence not in messages[1]["content"]
+
+
 @pytest.mark.parametrize("maximum", [11, 4, 2])
 def test_defend_and_give_potion_to_downed_companion(maximum):
     encounter, characters = world(quantity=2)
