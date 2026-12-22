@@ -915,6 +915,8 @@ def request_narration_candidate(
                 "even: 'I'll keep the nearest blade off you, Eirik.' "
                 + T097_SCENE_CONTRACT_SENTENCE
                 + (T097_SCENE_TIME_SENTENCE if dossier.get("scene") else "")
+                + " For a melee attack, show the attacker within striking distance as part of the blow. "
+                "Do not add a separate move or decide how the player moved."
             ),
         },
         {

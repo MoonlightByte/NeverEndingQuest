@@ -554,3 +554,53 @@ def test_improvised_refusal_unrelated_error_does_not_spend_repair(weapon_window)
     play, calls, swing = weapon_window
     _, pending = play("Try.", [], _torch(), swing)
     assert len(calls) == 3 and pending["playerExchanges"][0]["requestedPhase"] == "attack"
+
+
+@pytest.mark.parametrize("kinds,face,contact", [
+    (["melee"], 17, True), (["melee"], 1, True), (["melee", "melee"], 17, True),
+    (["melee", "ranged"], 17, False), (["ranged", "melee"], 17, False),
+    (["ranged"], 17, False), ([None], 17, False), (["melee", None], 17, False),
+])
+def test_melee_contact_uses_every_actual_swing(kinds, face, contact):
+    from core.ai.combat_narration import build_scene_dossier
+    from core.combat import resolver
+
+    enc, sheets, _, _ = _rogue_swing()
+    enc["creatures"][1]["numAttacks"] = len(kinds)
+    actions = [{"name": "Strike %d" % index, "attackBonus": 4, "damageDice": "1d6",
+                "damageBonus": 0, "damageType": "bludgeoning", "kind": "attack",
+                **({"attackKind": kind} if kind else {})} for index, kind in enumerate(kinds)]
+    sheets["Bandit"] = {"actions": actions}
+    intent = {"actorId": "b", "targetId": "a", "action": "attack", "ability": "Strike 0",
+              "abilityRow": {"family": "actions", "index": 0, "combatantId": "b"}}
+    rolls = resolver.DeterministicRollSource({"d20": [face] * len(kinds), "d6": [1] * len(kinds)})
+    result = resolver.resolve_intent(enc, sheets, intent, rolls, "turn")
+    event = result["event"]
+    swings = event["outcome"]["swings"]
+    assert [s.get("attackKind") for s in swings] == kinds
+    assert event["outcome"]["hit"] == (face == 17)
+    fact, = build_scene_dossier(enc, [event], sheets)["authoritativeFacts"]["events"]
+    assert ("attackKind" in fact) == contact
+    if contact:
+        assert fact["attackKind"] == "melee"
+    for swing in swings:
+        swing.pop("attackKind", None)
+    legacy, = build_scene_dossier(enc, [event], sheets)["authoritativeFacts"]["events"]
+    assert "attackKind" not in legacy
+    assert legacy == {k: v for k, v in fact.items() if k != "attackKind"}
+
+
+@pytest.mark.parametrize("thrown", [False, True])
+def test_melee_contact_excludes_thrown_and_indirect(thrown):
+    from core.ai.combat_narration import build_scene_dossier
+    from core.combat import resolver
+
+    enc, sheets, intent, row = _rogue_swing()
+    row["thrown"] = thrown
+    rolls = resolver.DeterministicRollSource({"d20": [1, 1]})
+    event = resolver.resolve_intent(enc, sheets, intent, rolls, "turn")["event"]
+    fact, = build_scene_dossier(enc, [event], sheets)["authoritativeFacts"]["events"]
+    assert ("attackKind" in fact) == (not thrown)
+    event["outcome"]["kind"] = "adjudicated"
+    indirect, = build_scene_dossier(enc, [event], sheets)["authoritativeFacts"]["events"]
+    assert "attackKind" not in indirect
