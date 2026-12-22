@@ -8309,6 +8309,16 @@ def process_ai_response(
             return False
         return not event_xp.is_puzzle(action) or i in puzzle_positions
 
+    def stored_with(kept_actions):
+        """The reply as the history keeps it: these actions, less a fight that
+        was not started and the narration that announces it (#2597)."""
+        reply = dict(parsed_response, actions=[
+            copy.deepcopy(action) for action in kept_actions
+            if not any(action is held for held in unstarted_fight)])
+        if unstarted_fight:
+            reply["narration"] = ""
+        return json.dumps(reply)
+
     settlement_indexes = puzzle_dispatch.keys() | {
         i for i, action in enumerate(actions)
         if i not in deferred_puzzle_actions and not event_xp.is_puzzle(action)
@@ -9044,9 +9054,7 @@ def process_ai_response(
             if dropped_update_count:
                 # The stored reply records what ran (#543): its narration and
                 # other fields as parsed, its actions as the retained list.
-                stored_reply = dict(parsed_response)
-                stored_reply["actions"] = copy.deepcopy(retained_actions)
-                response = json.dumps(stored_reply)
+                response = stored_with(retained_actions)
                 drop_notice = {
                     "role": "system",
                     "content": _agentic_post_combat_drop_record(dropped_actions),
@@ -9239,11 +9247,9 @@ def process_ai_response(
                 # #1730: the engine refused a non-recovery change; it is
                 # recorded as not applied, as the #841 filter records a drop.
                 post_combat_refused.append(action)
-                stored_reply = dict(parsed_response)
-                stored_reply["actions"] = [
-                    copy.deepcopy(kept) for kept in actions if not any(kept is gone for gone in post_combat_refused)
-                ]
-                response = party_helpers.without_helper_action(json.dumps(stored_reply))
+                response = party_helpers.without_helper_action(stored_with([
+                    kept for kept in actions if not any(kept is gone for gone in post_combat_refused)
+                ]))
                 conversation_history.append({
                     "role": "system",
                     "content": _agentic_post_combat_drop_record([action]),

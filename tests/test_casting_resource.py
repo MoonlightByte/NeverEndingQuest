@@ -439,6 +439,8 @@ def after_fight(tmp_path, monkeypatch):
             status_manager.status_processing_ai()
             combat_manager._display_combat_narration(FIGHT_ENDS)
             return {"status": "needs_post_combat_narration", "occupants_settled": True}
+        if action["action"] == "updateCharacterInfo":  # as the engine refuses a non-recovery change (#1730)
+            return {"status": "continue", "needs_update": True, "response_data": {"post_combat_refused": "loot"}}
         return {"status": "continue", "needs_update": True}
 
     def storyteller(history, **kwargs):
@@ -537,3 +539,28 @@ def test_player_can_fight_right_after_a_fight_ended_in_the_welcome(after_fight, 
     after_fight.turn(AFTER_WON_FIGHT, quiet)
     assert after_fight.ran == json.loads(AFTER_WON_FIGHT)["actions"]
     assert after_fight.shown == [FIGHT_ENDS, "Quiet."]
+
+
+@pytest.mark.parametrize("path", ["refused_update", "xp_echo"])
+def test_dropped_fight_stays_out_of_history_beside_a_dropped_change(after_fight, monkeypatch, path):
+    from core.nql import event_xp
+
+    main, reply = after_fight.main, json.loads(AFTER_WON_FIGHT)
+    encounter = {"encounterId": "TW02-E1", "combatState": {"completion": {"appliedRewards": {"Hilda": 50}}}}
+    monkeypatch.setattr(main, "_agentic_post_combat_encounter", lambda party: (
+        encounter if main.process_ai_response._just_finished_combat else None))
+    if path == "refused_update":
+        change = {"action": "updateCharacterInfo", "parameters": {"characterName": "Hilda", "changes": "Takes a mace"}}
+    else:
+        change = {"action": "awardExperience", "parameters": {"characterName": "Hilda", "amount": 50}}
+        # Every awardExperience is refused before this filter today; lifted here to reach it.
+        monkeypatch.setattr(event_xp, "problem", lambda actions, origin: None)
+        monkeypatch.setattr(main, "_agentic_post_combat_xp_echo", lambda action, receipt: action == change)
+    time = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    result = after_fight.turn(AFTER_WON_FIGHT, json.dumps(dict(reply, actions=[change, *reply["actions"], time])))
+    assert [action["action"] for action in after_fight.ran].count("createEncounter") == 1
+    assert after_fight.ran[-1] == time and after_fight.shown == [FIGHT_ENDS]
+    assert json.loads(result["content"]) == {"narration": "", "actions": [time]}
+    history = after_fight.saved()
+    assert history[-1] == result and [m for m in history if m.get("post_combat_drop")]
+    assert "createEncounter" not in json.dumps(history) and "burst from the thornbushes" not in json.dumps(history)
