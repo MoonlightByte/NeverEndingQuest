@@ -1257,6 +1257,110 @@ def quest_game(group_game, tmp_path, monkeypatch):
     return game
 
 
+@pytest.fixture
+def helper_reply(quest_game, monkeypatch):
+    """Marcus is here as PP002's helper, with one foe and a group. A reply goes through the
+    game's own structure step and processor on the real engine."""
+    import json
+    import main
+    from core.nql import party_helpers
+
+    game = quest_game
+    home, here = "occ:%s/" % game.module, "loc:%s/RO06" % game.module
+    marcus, captain = home + "RO01/ranger_marcus", home + "TW05/bandit_captain_gorvek"
+    task = "quest:%s/PP002" % game.module
+
+    def engine(line):
+        game.now += 1
+        reply = game.occupants.request(line, "helper-test:%d" % game.now, view=(here,))
+        assert reply["ok"], reply
+
+    game.record("start", "PP001"), game.record("complete", "PP001"), game.record("start", "PP002")
+    for who in (marcus, captain):
+        engine('move occupant "%s" to "%s";' % (who, here))
+    game.sheet("Ranger_Marcus").write_text(json.dumps({
+        "name": "Ranger Marcus", "level": 1, "experience_points": 0, "hitPoints": 10, "maxHitPoints": 10,
+        "status": "alive", "condition": "none"}))
+    from core.ai.action_handler import build_lines
+    for line in build_lines("join", marcus, "Ranger Marcus", game.module, "RO06", party_helpers.primary()):
+        engine(line)
+    game.tracker(partyNPCs=[
+        dict(name="Ranger Marcus", role="Ranger", occupantId=marcus, helperTaskId=task)])
+    game.shown = []
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: game.shown.append(text))
+    game.done = {"action": "updatePlot", "parameters": {
+        "plotPointId": "PP002", "newStatus": "completed", "plotImpact": "Done."}}
+    game.one = {"action": "resolveOccupant", "parameters": {
+        "occupantId": captain, "outcome": "departed", "reason": "agreed to go", "resolutionMethod": "parley"}}
+
+    def reply(*actions):
+        origin = game.xp.freeze(game.party)
+        ok, record = main._normalize_dm_candidate(
+            json.dumps({"narration": "They go.", "actions": list(actions)}), game.party,
+            player_history=[], event_origin=origin)
+        assert ok, record
+        candidate = record["candidate"]
+        assert game.xp.problem(json.loads(candidate)["actions"], origin) is None
+        result = main.process_ai_response(
+            candidate, game.party, {}, [{"role": "user", "content": "Player: Then go."}], player_input="Then go.",
+            review_context={"candidate": candidate, "player_line": "Then go.",
+                            "event_xp_approval": game.xp.Approval(candidate, origin)})
+        return [action["action"] for action in json.loads(candidate)["actions"]], result
+
+    def state():
+        live, tracker = party_helpers.primary(), json.loads((game.root / "party_tracker.json").read_text())
+        return dict(task=next(q["status"] for q in live["quests"] if q["id"] == task),
+                    helpers=[row["name"] for row in tracker["partyNPCs"]],
+                    marcus=party_helpers.person(live, marcus)["count"], xp=game.xp_of("Mara", "Hilda", "Ranger_Marcus"),
+                    paid=sorted(k for k in game.ledger()["subjects"]) if (game.root / "modules/event_xp.json").exists() else [])
+
+    game.reply, game.state, game.captain = reply, state, captain
+    return game
+
+
+@pytest.mark.parametrize("foe", ["one", "group", "both"])
+@pytest.mark.parametrize("quest_first", [True, False])
+def test_a_finished_task_sends_its_helper_home_after_the_settlement(helper_reply, foe, quest_first):
+    game = helper_reply
+    foes = {"one": [game.one], "group": [game.action(2)], "both": [game.action(2), game.one]}[foe]
+    order, result = game.reply(*([game.done, *foes] if quest_first else [*foes, game.done]))
+    assert order == ["resolveOccupant"] * len(foes) + ["updatePlot"] and result["role"] == "assistant"
+    share = {"one": 200 // 3, "group": 50 // 3, "both": 200 // 3 + 50 // 3}[foe]
+    paid = {"one": [game.captain], "group": [game.oid + "#1-2"], "both": [game.oid + "#1-2", game.captain]}[foe]
+    assert game.state() == dict(task="completed", helpers=[], marcus=1, xp=[share] * 3, paid=paid)
+    assert game.shown == ["They go."]
+
+
+def test_a_refusal_beside_a_finished_task_applies_nothing(helper_reply, monkeypatch):
+    game, before = helper_reply, helper_reply.state()
+    real = game.occupants._present_person_hp
+    alive = lambda row, *a: 7 if row and row["id"] == game.captain else real(row, *a)  # noqa: E731
+    dead = {"action": "resolveOccupant", "parameters": dict(
+        game.one["parameters"], outcome="died", resolutionMethod="takedown")}
+    with monkeypatch.context() as patch:
+        patch.setattr(game.occupants, "_present_person_hp", alive)
+        for actions in ([game.done, dead], [game.done, game.action(2), dead], [game.action(2), dead, game.done]):
+            _, result = game.reply(*actions)
+            assert result["status"] == "invalid_transition_actions" and result["error"] == game.xp.STALE
+            assert game.state() == before and game.shown == []
+
+
+def test_only_a_quest_update_the_record_takes_lets_a_settlement_go_first(helper_reply):
+    game = helper_reply
+    origin, foe = game.xp.freeze(game.party), game.action(2)
+    early = {"action": "updatePlot", "parameters": dict(game.done["parameters"], plotPointId="PP004")}
+    unknown = {"action": "updatePlot", "parameters": dict(game.done["parameters"], plotPointId="PP999")}
+    sheet = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "A scratch."}}
+    live = (game.root / "live_state.json").read_bytes()
+    first = lambda *actions, party=game.party: game.xp.settlements_before_goodbyes(list(actions), party, origin)  # noqa: E731
+    assert first(game.done, foe) == [foe]
+    for actions in ([early, foe], [unknown, foe], [foe, game.done], [game.done], [game.done, sheet, foe],
+                    [game.done, game.action(9)]):
+        assert first(*actions) == []
+    assert first(game.done, foe, party=dict(game.party, partyNPCs=[dict(name="Kira")])) == []
+    assert (game.root / "live_state.json").read_bytes() == live
+
+
 def test_side_quest_pays_once_through_reopening_and_load(quest_game):
     import json
 

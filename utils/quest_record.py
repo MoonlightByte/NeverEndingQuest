@@ -854,6 +854,28 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
         return {"ok": False, "outcome": "unavailable", "ident": ident, "correction": None}
 
 
+def refused(parameters, module, *, root=".") -> bool:
+    """Whether the record would refuse this updatePlot as it stands. Nothing is
+    written; an engine that cannot answer refuses nothing, as in apply_update."""
+    import uuid
+    from core.nql import occupants
+    from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+    module = (module or "").replace(" ", "_")
+    try:
+        line = update_line(module, parameters, quest_view(module, root=root), root=root)["line"]
+        if not line:
+            return line is None
+        live = occupants._load(root)
+        world, _, _ = occupants._world(root, probe_live=live)
+        reply = occupants._call(world, live, line, "quest-probe:" + uuid.uuid4().hex, [])
+        return not reply.get("ok") and (reply.get("fault") or {}).get("code") != "E_NO_CHANGE"
+    except Exception as exc:  # fail forward
+        pass_visible_wait_interrupt(exc)
+        warning("QUESTS: updatePlot could not be tried (%s)" % exc, category="plot_updates")
+        return False
+
+
 # Travel -------------------------------------------------------------------
 
 def prepare_travel_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]:

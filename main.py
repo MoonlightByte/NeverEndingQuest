@@ -5646,6 +5646,8 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
             actions, party_tracker_data, event_origin,
             lambda rest: player_history is not None and _player_move(
                 rest, party_tracker_data, player_history, repaired=repaired))
+        # So is who is settled before a finished task sends its helper home.
+        settled = settled or event_xp.settlements_before_goodbyes(actions, party_tracker_data, event_origin)
         actions[:] = [action for action in actions if not any(action is row for row in settled)]
         if player_history is not None:
             movement = _player_move(actions, party_tracker_data, player_history, repaired=repaired)

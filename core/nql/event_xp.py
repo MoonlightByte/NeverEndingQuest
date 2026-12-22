@@ -822,6 +822,28 @@ def departure_settlements(actions, party, origin, project):
     return usable
 
 
+def settlements_before_goodbyes(actions, party, origin):
+    """The settlements a reply lists after a quest update while a task helper is
+    in the party. That update may end the task and send the helper home, and the
+    settlement was approved for the party as it stands, so it comes first. A
+    reply that is no use in that order either is left as it stands, and so is
+    one whose first quest update is refused: it goes back with nothing applied."""
+    from core.nql.party_helpers import tagged
+    from utils import quest_record
+
+    if origin is None or not tagged(party.get("partyNPCs")):
+        return []
+    settlements = [action for action in actions if is_settlement(action, origin)]
+    updates = [index for index, action in enumerate(actions) if action.get("action") == "updatePlot"]
+    if not settlements or not updates or not any(is_settlement(action, origin) for action in actions[updates[0]:]):
+        return []
+    rest = [action for action in actions if not any(action is row for row in settlements)]
+    if (problem(settlements + rest, origin) is not None
+            or quest_record.refused(actions[updates[0]].get("parameters"), origin.module)):
+        return []
+    return settlements
+
+
 def settled_before_travel(actions, origin):
     """How many settlements open a reply that then makes its one move, else 0.
     They are settled and paid where the party stands, before it leaves."""
@@ -1042,6 +1064,15 @@ def commit(candidate, action, approval, *, current, root="."):
             raise SettlementChanged("Event group changed")
         request = "event-xp:" + uuid.uuid4().hex
         after = _stage_terminal(root, live, origin, params, request, group)
+        # The reply's later settlements must be possible too, or none is made.
+        paired = {other for _, other in puzzle_plan(actions, approval.origin)[1].values()}
+        ahead = after
+        for index in range(actions.index(action) + 1, len(actions)):
+            later = actions[index]
+            if index not in paired and not is_puzzle(later) and is_settlement(later, approval.origin):
+                target = _resolution(later["parameters"])[0]
+                ahead = _stage_terminal(root, ahead, origin, later["parameters"], "%s:%d" % (request, index),
+                                        dict(origin.groups).get(target))
         subject = oid
         if group is not None:
             payable = group.payable(group.members(params.get("count")))
