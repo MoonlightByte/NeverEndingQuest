@@ -10507,7 +10507,9 @@ def _get_ai_response_impl(
         log_api_call("main_dm", messages_for_diagnostics, response,
                     metadata={"temperature": TEMPERATURE, "retry_count": validation_retry_count, "provider": MODEL_PROVIDER,
                               "block_bytes": _block_bytes(messages_for_diagnostics, {}, _DM_BLOCK_HEADERS),
-                              "atlas_builds": _atlas_build_counts()})
+                              "atlas_builds": _atlas_build_counts(),
+                              # #2577: sent as the last message, after the logged copy was made.
+                              **({"lead_note": lead_note} if lead_note else {})})
     except Exception as e:
         print(f"[API_LOG] Warning: Failed to log main DM call: {e}")
 

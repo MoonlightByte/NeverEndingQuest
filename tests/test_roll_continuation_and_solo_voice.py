@@ -3141,6 +3141,7 @@ def test_turn_lead_notes_skip_rolls_campaign_end_and_faults(monkeypatch):
 
 def test_storyteller_note_is_the_last_message_of_its_request_only(tmp_path, monkeypatch):
     import copy
+    import json
     import main
     from types import SimpleNamespace as Box
     from unittest.mock import Mock
@@ -3171,6 +3172,16 @@ def test_storyteller_note_is_the_last_message_of_its_request_only(tmp_path, monk
         assert plain == none and noted == plain + [dict(role="user", content=_STORY_K1)]
         if origin:
             assert [m["content"] for m in plain if m["content"] in ("EVENT", "Where to?")] == ["EVENT", "Where to?"]
+    # The call log names the note of its own entry; its message list is the copy made before the note.
+    reply = Box(model="m", choices=[Box(message=Box(content='{"narration": "North.", "actions": []}'))],
+                usage=Box(prompt_tokens=1, completion_tokens=1, total_tokens=2))
+    monkeypatch.setattr(main, "capture_and_fanout", lambda *args, **kw: reply)
+    for note in ({}, dict(lead_note=_STORY_K1)):
+        main._get_live_ai_response(history, detached_context={"status": Mock()}, **note)
+    rows = [json.loads(line) for line in Path("debug/api_captures/api_calls_master.jsonl").read_text().splitlines()]
+    assert [row["endpoint"] for row in rows] == ["main_dm"] * 2
+    assert "lead_note" not in rows[0]["metadata"] and rows[1]["metadata"].pop("lead_note") == _STORY_K1
+    assert rows[0]["request"] == rows[1]["request"] and rows[0]["metadata"].keys() == rows[1]["metadata"].keys()
     assert history == before
 
 
