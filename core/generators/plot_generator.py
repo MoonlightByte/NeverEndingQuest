@@ -70,8 +70,10 @@ def model_facing_plot_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     schema = copy.deepcopy(schema)
     point = schema.get("properties", {}).get("plotPoints", {}).get("items", {}).get("properties", {})
     point.pop("prerequisites", None)
-    point.pop("completedScenes", None)
-    point.get("sideQuests", {}).get("items", {}).get("properties", {}).pop("completedScenes", None)
+    side = point.get("sideQuests", {}).get("items", {}).get("properties", {})
+    for authored_only in ("completedScenes", "publicLead"):
+        point.pop(authored_only, None)
+        side.pop(authored_only, None)
     if isinstance(point.get("location"), dict):
         point["location"]["description"] = "The locationId where this plot point takes place"
     return schema
@@ -594,6 +596,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             previous = copy.deepcopy(repair["previous"])
             for _, _, entry in entries(previous):
                 entry.pop("completedScenes", None)
+                entry.pop("publicLead", None)
             prompt += (
                 "\nREPAIR: your previous plot failed validation. Previous plot:\n"
                 + json.dumps({"plotPoints": previous.get("plotPoints", [])}, indent=2)
@@ -665,6 +668,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
         from utils.quest_record import entries
         for _, _, entry in entries(structure):
             entry.pop("completedScenes", None)
+            entry.pop("publicLead", None)
         structure = _drop_null_keys(structure)
         self.dropped_completions = _keep_typed_completions(structure)
         return structure

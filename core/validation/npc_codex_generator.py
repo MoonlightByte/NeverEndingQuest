@@ -142,7 +142,8 @@ def generate_npc_codex(module_name):
             plot_file = path_manager.get_plot_path()
             if os.path.exists(plot_file):
                 print(f"Loading plot file: {plot_file}")
-                plot_data = safe_read_json(plot_file)
+                from utils.quest_leads import strip
+                plot_data = strip(safe_read_json(plot_file))  # author-only field, never in a request
                 module_content["plot_content"] = json.dumps(plot_data, indent=2, ensure_ascii=False)
                 print(f"Successfully loaded plot data ({len(module_content['plot_content'])} characters)")
         except Exception as e:
