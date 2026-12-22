@@ -342,7 +342,8 @@ def _classification_prompt_text() -> str:
 
 
 def build_messages(
-    packet: Mapping[str, Any], retry_reason: Optional[str] = None, diary_block: Optional[str] = None
+    packet: Mapping[str, Any], retry_reason: Optional[str] = None, diary_block: Optional[str] = None,
+    ways: Optional[str] = None,
 ) -> list[Dict[str, str]]:
     system = _prompt_text()
     if diary_block:
@@ -371,6 +372,10 @@ def build_messages(
             ),
         }
     )
+    if ways:
+        from utils.quest_leads import companion_ways
+
+        messages.append({"role": "user", "content": companion_ways(packet["npc"]["name"], ways)})
     return messages
 
 
@@ -491,11 +496,13 @@ class NpcVoiceService:
         except Exception:
             return None
 
-    def _cache_key(self, packet: Mapping[str, Any], provider: str, diary=None) -> str:
+    def _cache_key(self, packet: Mapping[str, Any], provider: str, diary=None, ways=None) -> str:
         # Value key (in-memory LRU): the lossless canonical-JSON STRING of the
         # same material the retired digest covered -- equality of this string
         # is equality of the underlying values, never a hash collision.
         material = {"diaryBlock": diary.block} if diary is not None else {}
+        if ways:
+            material["ways"] = ways
         return canonical_json(
             {
                 **material,
@@ -526,6 +533,7 @@ class NpcVoiceService:
         npc_id: str,
         advisory_scope=None,
         diary_block: Optional[str] = None,
+        ways: Optional[str] = None,
     ) -> tuple[Dict[str, Any], Any, str]:
         last_error: Optional[BaseException] = None
         retry_reason: Optional[str] = None
@@ -551,7 +559,7 @@ class NpcVoiceService:
                     retry_reason,
                 )
             else:
-                messages = build_messages(request_packet, retry_reason, diary_block)
+                messages = build_messages(request_packet, retry_reason, diary_block, ways)
             started = time.perf_counter()
             response = None
             try:
@@ -637,11 +645,12 @@ class NpcVoiceService:
         cache_result: bool,
         advisory_scope=None,
         diary=None,
+        ways=None,
     ) -> NpcVoiceResult:
         packet_copy = validate_packet(packet)
         batch_id = packet_copy["beat"]["id"]
         npc_id = packet_copy["npc"]["id"]
-        key = self._cache_key(packet_copy, provider, diary)
+        key = self._cache_key(packet_copy, provider, diary, ways)
         cached = self.cache.get(key)
         if cached is not None:
             self._record(
@@ -673,6 +682,7 @@ class NpcVoiceService:
             npc_id=npc_id,
             advisory_scope=advisory_scope,
             diary_block=diary.block if diary is not None else None,
+            ways=ways,
         )
         affinity_event = None
         classification_response = None
@@ -764,6 +774,7 @@ class NpcVoiceService:
         *,
         parent_scope=None,
         completion_required: bool = False,
+        ways: Optional[str] = None,
     ) -> "VoiceBatchHandle":
         """Dispatch every supplied actor in an independently fenced monitor."""
         from utils.capture.live_provider_call import open_advisory_scopes
@@ -888,7 +899,7 @@ class NpcVoiceService:
             pending_packets = []
             for packet_copy in validated_packets:
                 npc_id = packet_copy["npc"]["id"]
-                key = self._cache_key(packet_copy, provider, diaries.get(npc_id))
+                key = self._cache_key(packet_copy, provider, diaries.get(npc_id), ways)
                 cached = self.cache.get(key)
                 if cached is not None:
                     immediate.append(
@@ -957,6 +968,7 @@ class NpcVoiceService:
                             cache_result=True,
                             advisory_scope=worker_scope,
                             diary=worker_diary,
+                            ways=ways,
                         )
                         worker_future.set_result(result)
                     except Exception as exc:

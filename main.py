@@ -10920,18 +10920,10 @@ def _review_check_receipt(binding, history, scope, claim, *, retry):
 
 def _adjacent_trip_minutes(snapshot, origin):
     """Preview only outgoing edges. The route planner prices the approved stop."""
-    from core.nql.travel import minutes
     from utils.roster_conversion import declared_routes
-    from utils.travel_map import edge_ticks
+    from utils.travel_map import adjacent_minutes
 
-    nodes = snapshot.get("nodes") or {}
-    invalid = snapshot.get("invalid_location_ids") or ()
-    if origin not in nodes or origin in invalid:
-        return {}
-    declared = declared_routes(os.path.join("modules", snapshot["module_name"]))
-    return {target: minutes(edge_ticks(nodes, declared, origin, target))
-            for target in (snapshot.get("edges") or {}).get(origin, ())
-            if target in nodes and target != origin and target not in invalid}
+    return adjacent_minutes(snapshot, origin, declared_routes(os.path.join("modules", snapshot["module_name"])))
 
 
 def _build_dm_review_request(
@@ -13756,12 +13748,13 @@ def _main_game_loop(startup_authority, turn_authority):
         # a DM reply lands for this turn, so a stalled or killed turn hands them over again.
         from core.managers.checks_runtime import check_results_note
 
-        from core.managers.checks_state import damage_for_turn
+        from core.managers.checks_state import damage_for_turn, failed_for_turn
 
         check_turn = sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant")
         check_note = check_results_note(check_turn, settlement=roll_settle.get("settlement"))
         dm_note += check_note
         damage_rows = damage_for_turn(check_turn)
+        check_failed = failed_for_turn(check_turn)
         kept_result = bool(damage_rows or roll_settle.get("settled"))
         if damage_rows:
             live_turn_scope.check_damage_packet = {
@@ -13891,6 +13884,9 @@ def _main_game_loop(startup_authority, turn_authority):
                 from core.npc.voice_context import run_ooc_voice_stage
                 from utils.completed_scenes import project
 
+                voice_ways = _turn_ways(
+                    party_tracker_data, check_failed=check_failed,
+                    campaign_end=bool(module_creation_prompt or should_inject_creation_prompt))
                 npc_voice_batch = run_ooc_voice_stage(
                     party_tracker_data=party_tracker_data,
                     player_name=player_name_actual,
@@ -13900,6 +13896,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     path_manager=path_manager,
                     recall=not check_continuation,
                     companion_voices_enabled=companion_voices_enabled,
+                    **({"ways": voice_ways} if voice_ways else {}),
                 )
             except Exception as voice_error:
                 debug(
@@ -13930,7 +13927,7 @@ def _main_game_loop(startup_authority, turn_authority):
                     location_data = copy.deepcopy(current_node["location_data"])
                 live_turn_scope.lead_notes = _turn_lead_notes(
                     party_tracker_data,
-                    settles_roll=bool(kept_result or check_note),
+                    settles_roll=bool(kept_result or check_note), check_failed=check_failed,
                     campaign_end=bool(module_creation_prompt or should_inject_creation_prompt),
                 )
                 review_result = _review_dm_candidate(
@@ -15171,25 +15168,44 @@ def _clarify_destination_candidate(party_tracker_data, module_snapshot):
     return json.dumps({"narration": question, "actions": []})
 
 
-def _turn_lead_notes(party, *, settles_roll, campaign_end):
-    """#2577: the leads this player turn's requests carry, or None. A turn that
-    answers a roll and the campaign's end have their own story to tell."""
-    if settles_roll or campaign_end:
-        return None
-    from core.combat.invocation import InvocationSupersededError
+def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
+    """#2577: the leads and the ways on that this player turn's requests carry, or
+    None. A turn that answers a roll has its own story to tell, so it carries no
+    leads; it keeps the ways unless a check failed (_turn_ways)."""
     from core.managers.campaign_manager import TransitionFenceBusy
     from utils import quest_leads
+
+    module = str(party.get("module") or "").replace(" ", "_")
+    # S8 R7: the read is bounded; a busy fence means no note, not a longer turn.
+    leads = None if settles_roll or campaign_end else _optional_turn_note("Lead notes", lambda: quest_leads.notes(
+        module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy)))
+    return quest_leads.with_ways(leads, _turn_ways(
+        party, check_failed=check_failed, campaign_end=campaign_end))
+
+
+def _turn_ways(party, *, check_failed, campaign_end):
+    """#2577: the ways on from the party's place, as the one list that the storyteller,
+    its reviewer and the companions are given this turn, or None. After a passed check
+    they stay, because looking for a way is often a roll. After a failed one they would
+    be told in place of what the failure brings (replay16, W1a)."""
+    if check_failed or campaign_end:
+        return None
+    from utils import quest_leads
+
+    return _optional_turn_note("Ways", lambda: quest_leads.ways(party.get("module")))
+
+
+def _optional_turn_note(label, read):
+    from core.combat.invocation import InvocationSupersededError
     from utils.capture.live_provider_call import LiveProviderSuperseded
     from utils.transient_filesystem import ReadOnlySaveStop
 
     try:
-        module = str(party.get("module") or "").replace(" ", "_")
-        # S8 R7: the read is bounded; a busy fence means no note, not a longer turn.
-        return quest_leads.notes(module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy))
+        return read()
     except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
         raise
     except Exception as exc:  # noqa: BLE001 - optional; the turn goes on as before
-        debug(f"Lead notes unavailable: {type(exc).__name__}", category="ai_routing")
+        debug(f"{label} unavailable: {type(exc).__name__}", category="ai_routing")
         return None
 
 

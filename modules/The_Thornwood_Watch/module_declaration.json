@@ -296,5 +296,11 @@
       "to": "E07",
       "as": "Scout Elen"
     }
+  ],
+  "hiddenWays": [
+    {
+      "from": "NC03",
+      "to": "NC05"
+    }
   ]
 }

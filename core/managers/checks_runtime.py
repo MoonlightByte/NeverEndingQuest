@@ -88,7 +88,8 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
     if roller == "engine" or not _is_player(role):
         result = checks.resolve(sheet, stat, dc=dc, mode=mode)
         line = checks.describe(result) + (f" [{reason}]" if reason else "")
-        checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if _is_player(role) else None)
+        checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if _is_player(role) else None,
+                                failed=result.success is False)
         info(f"CHECK: {line}", category="character_updates")
         return {"resolved": line}
     net = checks.net_mode(sheet, stat, mode)
@@ -97,7 +98,8 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
     if net.mode == "fail":
         result = checks.resolve(sheet, stat, dc=dc, mode=mode)
         line = checks.describe(result) + (f" [{reason}]" if reason else "")
-        checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if _is_player(role) else None)
+        checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if _is_player(role) else None,
+                                failed=result.success is False)
         info(f"CHECK: {line}", category="character_updates")
         return {"resolved": line}
     entry = {"characterName": resolved, "stat": stat, "dc": dc, "mode": mode, "netMode": net.mode,
@@ -316,7 +318,8 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
         result_line = checks.describe(scored) + (f" [{entry['reason']}]" if entry.get("reason") else "")
         settlement = CheckSettlement(entry, scored) if scored.ok and _is_player(_role) else None
         if not checks_state.complete_pending(entry, result_line, settlement=settlement,
-                                             stealth=_stealth_record(name, entry.get("stat"), scored)):
+                                             stealth=_stealth_record(name, entry.get("stat"), scored),
+                                             failed=scored.success is False):
             return result
         result["settled"] = True
         if settlement is not None:
