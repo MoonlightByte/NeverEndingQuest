@@ -9763,6 +9763,7 @@ def resolve_retryable_ai_result(
     with a line the player sees (issue #707).
     """
     from core.combat.invocation import require_current_invocation
+    from core.nql import event_xp
     from utils.capture.live_provider_call import (
         LiveProviderCompletedError, LiveProviderSuperseded, clear_reply_accepted,
         get_live_provider_scope,
@@ -9923,7 +9924,7 @@ def resolve_retryable_ai_result(
                     f"DM draft shape still rejected after a correction: {final_result.get('error')}",
                     category="ai_validation",
                 )
-                if final_result.get("error") in _event_xp_repair_reasons():
+                if event_xp.is_correction(final_result.get("error")):
                     final_result = {"status": "review_exhausted", "generic_rejection": True,
                                     "player_message": _dm_fail_forward_line()}
                 else:
@@ -9961,7 +9962,7 @@ def resolve_retryable_ai_result(
                 ),
                 location_graph=location_graph, detached_context=detached_context,
                 correction_reason=(
-                    final_result["error"] if final_result.get("error") in _event_xp_repair_reasons()
+                    final_result["error"] if event_xp.is_correction(final_result.get("error"))
                     else "The previous structured response was rejected: "
                     + str(final_result.get("error") or "").rstrip(".")
                     + ". Return the complete corrected JSON."
@@ -14340,12 +14341,6 @@ def _snapshot_review_history(history, main_rulebook):
     return snapshot
 
 
-def _event_xp_repair_reasons():
-    from core.nql.event_xp import INVALID, STALE, REFUSE_AWARD, PUZZLE_ID, PUZZLE_LINK
-
-    return (INVALID, STALE, REFUSE_AWARD, PUZZLE_ID, PUZZLE_LINK)
-
-
 def _dm_review_context(
     reviewed, accepted_history, player_input, npc_voice_batch=None, *, player_line=None,
     party_snapshot, campaign_end, main_rulebook=None,
@@ -15971,11 +15966,13 @@ def _review_dm_candidate_body(
                             "actions belong to a later player turn and cannot "
                             "execute after arrival: %s. Preserve the later "
                             "intent in narration, invite the player's next "
-                            "action, and return only transitionLocation plus "
+                            "action, and return only %stransitionLocation plus "
                             "travel-owned updateTime/updatePlot bookkeeping "
                             "(and a moveOccupant to the destination for an "
                             "occupant who comes along)."
-                            % ", ".join(map(str, unsupported))
+                            % (", ".join(map(str, unsupported)),
+                               "the resolveOccupant actions already listed first, then "
+                               if leaving and not any(map(event_xp.is_stand_down, actions[:leaving])) else "")
                         )
                         if check_outcomes:
                             contract_error += (

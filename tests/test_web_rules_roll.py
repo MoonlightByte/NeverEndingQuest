@@ -1343,6 +1343,57 @@ def test_group_leaving_without_a_method_is_counted_and_earns_nothing(group_game)
     assert game.row()["count"] == 0 and game.row()["tally"][0]["count"] == 3 and game.each() == [0, 0]
 
 
+def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_game):
+    game = group_game
+    origin, settle = game.xp.freeze(game.party), game.action(2)
+    join = {"action": "updatePartyNPCs", "parameters": {"operation": "add", "npc": {"name": "Ranger Marcus"}}}
+    move, roll = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "rollCheck", "parameters": {}}
+    told = ("resolveOccupant cannot share a reply with: %s. Keep resolveOccupant as it is. Leave the other action and its "
+            "result out of the narration, and let the player take it up next turn.")
+    for actions, names in (([settle, join], "updatePartyNPCs"), ([settle, move, join], "updatePartyNPCs"),
+                           ([roll, settle, join, join], "rollCheck, updatePartyNPCs"), ([settle, roll, move], "rollCheck")):
+        text = game.xp.problem(actions, origin)
+        assert text == told % names and game.xp.is_correction(text)
+    # Where the settlement itself is wrong, or only stands on the wrong side of the move, or is a
+    # stand-down, the words stay as they were.
+    for actions in ([game.action(9), join], [move, settle], [stand_down(game.oid), join]):
+        assert game.xp.problem(actions, origin) == game.xp.INVALID
+    assert game.xp.is_correction(game.xp.STALE) and not game.xp.is_correction("Something else.")
+    assert not game.xp.is_correction(None)
+
+
+def test_the_travel_correction_keeps_the_settlement_that_opens_the_reply(group_game, monkeypatch):
+    import json
+    import main
+    from utils.location_path_finder import LocationGraph
+    from utils.module_path_manager import ModulePathManager
+
+    game, asked = group_game, []
+    graph = LocationGraph()
+    graph.load_module_data()
+    game.party["worldConditions"]["currentArea"] = "Ranger Outpost"
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    hand = {"action": "transferItem", "parameters": {"fromCharacter": "Mara", "toCharacter": "Hilda", "itemName": "Rope"}}
+    words = "and return only %stransitionLocation plus travel-owned updateTime/updatePlot bookkeeping"
+
+    monkeypatch.setattr(main, "location_graph", graph)
+    monkeypatch.setattr(main, "validate_ai_response", lambda *args, **kwargs: (True, args[0]))
+    for lead, listed in (([game.action(2)], "the resolveOccupant actions already listed first, then "),
+                         ([stand_down(game.oid)], "")):
+        asked.clear()
+
+        def write(history, **kwargs):
+            asked.append(str(history[-1]))
+            return json.dumps({"narration": "They go.", "actions": [*lead, move] + [hand] * (len(asked) == 1)})
+
+        monkeypatch.setattr(main, "_get_live_ai_response", write)
+        main._review_dm_candidate(
+            None, accepted_history=[], player_input="Then go.", party=game.party, validation_prompt="unused",
+            npc_voice_batch=None, invocation_claim=None, live_turn_scope=None,
+            path_manager=ModulePathManager(game.module), location_graph=graph, campaign_end=False)
+        assert words % listed in asked[1] and "cannot execute after arrival: transferItem." in asked[1]
+
+
 def test_only_leading_settlements_may_share_a_reply_with_the_move(group_game):
     game = group_game
     origin, settle = game.xp.freeze(game.party), game.action(2)
@@ -1353,7 +1404,6 @@ def test_only_leading_settlements_may_share_a_reply_with_the_move(group_game):
         assert game.xp.problem(actions, origin) == game.xp.INVALID
     sheet = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Mara has a scratch."}}
     assert game.xp.problem([settle, move, sheet], origin) is None
-    assert game.xp.problem([settle, sheet], origin) == game.xp.INVALID
     # Leaving with no method is no settlement, so the move stays first as before.
     assert game.xp.settled_before_travel([game.action(2, method=None), move], origin) == 0
 

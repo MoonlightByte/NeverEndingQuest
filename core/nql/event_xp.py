@@ -23,6 +23,7 @@ from utils.xp import combat_award, get_xp_for_cr, load_json_file
 
 LEDGER_PATH = "modules/event_xp.json"
 INVALID = "Use an eligible occupant ID and matching resolutionMethod."
+BESIDE = "resolveOccupant cannot share a reply with: "
 STALE = "The event changed. Use its current state."
 REFUSE_AWARD = "Remove awardExperience. The engine awards XP."
 PUZZLE_ID = "Use a listed local puzzle ID."
@@ -976,6 +977,18 @@ def puzzle_plan(actions, origin):
     return None, plan
 
 
+def _beside(names):
+    """The correction for a settlement that is right, beside an action that must wait."""
+    return (BESIDE + ", ".join(names) + ". Keep resolveOccupant as it is. Leave the other action and its result "
+            "out of the narration, and let the player take it up next turn.")
+
+
+def is_correction(text):
+    """Whether this is one of the engine's own corrections, sent as it stands."""
+    return text in (INVALID, STALE, REFUSE_AWARD, PUZZLE_ID, PUZZLE_LINK) or (
+        isinstance(text, str) and text.startswith(BESIDE))
+
+
 def problem(actions, origin):
     actions = [action for action in actions if isinstance(action, dict)]
     leaving = settled_before_travel(actions, origin)
@@ -993,9 +1006,8 @@ def problem(actions, origin):
     groups = dict(origin.groups) if origin is not None else {}
     beside = WITH_DEPARTURE if leaving else (
         WITH_STAND_DOWN if all(map(is_stand_down, selected)) and selected == actions[:len(selected)] else ())
-    action_names = (action.get("action") for action in actions if not is_settlement(action, origin))
-    if any(isinstance(name, str) and name in INCOMPATIBLE and name not in beside for name in action_names):
-        return INVALID
+    refused = [name for name in (action.get("action") for action in actions if not is_settlement(action, origin))
+               if isinstance(name, str) and name in INCOMPATIBLE and name not in beside]
     targets = set()
     for action in selected:
         params = action["parameters"]
@@ -1023,6 +1035,10 @@ def problem(actions, origin):
             oid, _ = _resolution(params)
             if isinstance(oid, str) and oid in targets:
                 return INVALID
+    if refused:
+        # A move that is refused stands in the wrong place, which these words do not say.
+        named = [name for name in dict.fromkeys(refused) if name != "transitionLocation"]
+        return _beside(named) if named and not any(map(is_stand_down, selected)) else INVALID
     return None
 
 
