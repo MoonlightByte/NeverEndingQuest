@@ -49,16 +49,16 @@ for (const [width, height] of [[360, 800], [390, 844], [390, 460], [844, 390], [
 test('crossing desktop breakpoint preserves draft and selected panel', async ({ page }) => {
   await page.setViewportSize({ width: 1586, height: 992 })
   await page.goto('/play/')
-  await page.getByRole('tab', { name: 'Inventory', exact: true }).click()
   const input = page.getByRole('textbox', { name: 'Player input' })
   await input.fill('Unsent player draft')
   await page.getByRole('button', { name: 'D20', exact: true }).click()
   await page.getByRole('button', { name: 'D6', exact: true }).click()
   const rolls = await page.getByTestId('dice-results').textContent() ?? ''
   expect(rolls).toMatch(/d20: \d+.*d6: \d+/)
+  await page.getByRole('tab', { name: 'Inventory', exact: true }).click()
   for (const [width, height] of [[1023, 768], [390, 844], [844, 390], [1586, 992]]) {
     await page.setViewportSize({ width: width!, height: height! })
-    await expect(input).toHaveValue('Unsent player draft')
+    if (width !== 1586) await expect(input).toHaveValue('Unsent player draft')
     if (width === 390 || width === 844) {
       await page.getByRole('button',{name:'Dice',exact:true}).click()
       for (const match of rolls.matchAll(/(d\d+): (\d+)/g)) {
@@ -72,4 +72,7 @@ test('crossing desktop breakpoint preserves draft and selected panel', async ({ 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
   await expect(page.locator('.ember-desktop')).toHaveCount(1)
+  await page.getByRole('button', { name: '← Story' }).click()
+  await expect(input).toHaveValue('Unsent player draft')
+  await expect(page.getByTestId('dice-results')).toHaveText(rolls)
 })

@@ -13,6 +13,7 @@ import { useEmberDesktop } from '../layout/EmberPresentation'
 import { EmberInspection } from './EmberInspection'
 import { EquipmentDetails } from './EquipmentDetails'
 import { EmberCurrency } from './EmberCurrency'
+import { DesktopPack } from './DesktopPack'
 import { DesktopInventoryTable } from './DesktopInventoryTable'
 import { useInventoryView } from './InventoryViewState'
 import { useSpellReference } from './useSpellReference'
@@ -24,6 +25,7 @@ import {
   equipmentList,
   currencyOf,
   filterEquipment,
+  matchesCategory,
   sortEquipment,
   type InventorySort,
 } from './characterData'
@@ -46,7 +48,7 @@ function InventorySearch({ query, onQuery, onClose }: { query: string; onQuery: 
   </div>
 }
 
-export function InventoryTab({ expanded = false }: { expanded?: boolean } = {}) {
+export function InventoryTab({ expanded = false, desktop = false }: { desktop?: boolean; expanded?: boolean } = {}) {
   const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const inventory = usePlayer((s) => s.inventory)
@@ -66,14 +68,7 @@ export function InventoryTab({ expanded = false }: { expanded?: boolean } = {}) 
   const items = useMemo(() => (inventory ? equipmentList(inventory) : []), [inventory])
   const visible = useMemo(() => {
     const searched = filterEquipment(items, query)
-    const filtered = searched.filter((item) => {
-      if (category === 'weapon') return item.type.toLowerCase().includes('weapon')
-      if (category === 'armor') return item.type.toLowerCase().includes('armor')
-      if (category === 'consumable') return /consumable|potion|scroll/.test(`${item.type} ${item.subtype}`.toLowerCase())
-      if (category === 'magical') return item.magical
-      if (category === 'equipped') return item.equipped
-      return true
-    })
+    const filtered = searched.filter(item => matchesCategory(item, category))
     return sortTouched ? sortEquipment(filtered, sort) : filtered
   }, [items, query, category, sort, sortTouched])
 
@@ -91,6 +86,9 @@ export function InventoryTab({ expanded = false }: { expanded?: boolean } = {}) 
     if (!mobile) emitC('request_storage_data', undefined)
     useDialogs.getState().openDialog('storage')
   }
+
+  if (desktop) return <DesktopPack items={items} visible={visible} currency={currencyOf(inventory)}
+    openStorage={openStorage} reference={reference} sorts={SORT_OPTIONS} section={section} />
 
   return (
     <div className="neq-inventory-tab">
@@ -120,6 +118,7 @@ export function InventoryTab({ expanded = false }: { expanded?: boolean } = {}) 
         </select>
         <select value={category} onChange={(event) => setCategory(event.target.value)} aria-label="Filter inventory" className="neq-inventory-control neq-filter-dropdown">
           <option value="">Filter</option><option value="weapon">Weapons</option><option value="armor">Armor</option><option value="consumable">Consumables</option><option value="magical">Magical</option><option value="equipped">Equipped</option>
+          <option value="ammo">Ammunition</option><option value="gear">Gear</option>
         </select>
         {(!mobile || query || category || sortTouched) && <button type="button" onClick={() => { setQuery(''); setCategory(''); setSort('name-asc'); setSortTouched(false) }} className="neq-inventory-control">Clear</button>}
         {ember && expanded && <button type="button" onClick={openStorage} className="neq-inventory-control">Player storage</button>}

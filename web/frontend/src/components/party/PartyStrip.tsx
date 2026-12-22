@@ -137,8 +137,9 @@ export function PartyStrip() {
 
   return <>
     <HorizontalChipRail label="Party members" itemCount={party.length + locationNpcs.length}>
+      {ember && party.length > 0 && <div className="ember-nearby-label">Your party · {party.length}</div>}
       {(!mobile || !near) && party.map((member) => renderMember(member, false))}
-      {ember && locationNpcs.length > 0 && <div className="ember-nearby-label">Nearby</div>}
+      {ember && locationNpcs.length > 0 && <div className="ember-nearby-label">Nearby · {locationNpcs.length}</div>}
       {(!mobile || near) && locationNpcs.map((npc) => renderMember(npc, true))}
     </HorizontalChipRail>
     {mobile && <button className="mq-near" disabled={!near && !locationNpcs.length} onClick={() => setNear(!near)}>{near ? 'Party' : 'Nearby'}<b>{near ? party.length : locationNpcs.length}</b></button>}

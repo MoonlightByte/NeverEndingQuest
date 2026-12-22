@@ -1,6 +1,9 @@
-type IconName = 'person' | 'people' | 'menu' | 'exit' | 'book' | 'bug' | 'dice' | 'image' | 'sound' | 'send' | 'clear' | 'shield' | 'heart' | 'boot'
+type IconName = 'wand' | 'map' | 'pack' | 'person' | 'people' | 'menu' | 'exit' | 'book' | 'bug' | 'dice' | 'image' | 'sound' | 'send' | 'clear' | 'shield' | 'heart' | 'boot'
 
 const paths: Record<IconName, string> = {
+  map: 'M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3ZM9 2v17M15 5v17',
+  pack: 'M8 6V5a4 4 0 0 1 8 0v1M4 21V9a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v12ZM4 12h16M8 11v4m8-4v4M8 18h8',
+  wand: 'M2 19 15 6l3 3L5 22ZM11 10l3 3M6 2v6M3 5h6M19 14v6M16 17h6M20 1v4M18 3h4',
   person: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM3 22v-3c0-4 4-6 9-6s9 2 9 6v3',
   people: 'M14 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3 21v-5c0-3 3-5 8-5s8 2 8 5v5M18 3a3 3 0 0 1 0 6m2 3c2 1 3 2 3 5v4',
   menu: 'M3 4h3v3H3ZM10 5h11M3 11h3v3H3ZM10 12h11M3 18h3v3H3ZM10 19h11',

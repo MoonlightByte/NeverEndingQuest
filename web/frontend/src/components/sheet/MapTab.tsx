@@ -32,7 +32,7 @@ import {
   type ViewBox,
 } from './useMapPanZoom'
 
-export function MapTab() {
+export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
   const mapData = useWorld((s) => s.mapData)
   const mapDataError = useWorld((s) => s.mapDataError)
   const currentAreaId = useWorld((s) => s.location?.currentAreaId ?? null)
@@ -311,7 +311,7 @@ export function MapTab() {
           mapData={mapData}
           focusedRowId={focusedRowId}
           onRowClick={handleRowClick}
-          variant="rail"
+          desktop={desktop} variant="rail"
         />
       )}
       {/* Independent second mapper instance (its own handle/pan-zoom/zoom%),

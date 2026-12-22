@@ -69,9 +69,9 @@ export function InitiativeTracker() {
   useEffect(() => { setMedia(null); setSelectedNpc(null); setSelectedPlayer(null) }, [initiative.active, rosterIdentity, ember])
 
   // PartyStrip shows instead while combat is inactive.
-  if (!initiative.active || (!mobile && initiative.combatants.length === 0)) return null
+  if (!initiative.active || (!mobile && !ember && initiative.combatants.length === 0)) return null
 
-  const current = mobile ? currentCombatant(initiative, playerName, isProcessing) : undefined
+  const current = mobile || ember ? currentCombatant(initiative, playerName, isProcessing) : undefined
   const renderCombatant = (combatant: Record<string, unknown>, index: number) => {
     const name = asString(combatant['name'])
     if (!name) return null
@@ -123,7 +123,7 @@ export function InitiativeTracker() {
 
     return (
       <CharacterChip
-        key={mobile ? asString(combatant['combatantId']) ?? kind + ':' + name + ':' + index : kind + ':' + name}
+        key={mobile || ember ? asString(combatant['combatantId']) ?? kind + ':' + name + ':' + index : kind + ':' + name}
         turnScore={asNumber(combatant['initiative'])}
         name={name}
         displayName={displayName}
@@ -135,6 +135,7 @@ export function InitiativeTracker() {
         thumbCandidates={thumbCandidates}
         thumbFallback={thumbFallback}
         clickMedia={clickMedia}
+        current={current === combatant}
         active={mobile ? current === combatant : active}
         down={combatant['downed'] === true}
         onOpenMedia={setMedia}

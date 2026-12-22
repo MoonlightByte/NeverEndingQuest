@@ -43,6 +43,7 @@ export const EXIT_SAFE_MESSAGE = 'You can now safely close this browser tab.'
 export function HeaderBar() {
   const phone = usePhone()
   const ember = useEmberViewport()
+  const moduleTitle = useWorld(s => s.plot?.moduleTitle)
   const [confirmExit, setConfirmExit] = useState(false)
   const exitSubmitted = useRef(false)
   const { mode } = useUiMode()
@@ -177,7 +178,7 @@ export function HeaderBar() {
 
       <div className="neq-header-location min-w-0 flex-1 text-center">
         {preparing ? (ember ? null : <div className="neq-location-name">Getting your adventure ready…</div>) : location ? (
-          <><div className="neq-location-name truncate font-log text-sm font-bold text-accent">{locationName}</div><div className="neq-location-details truncate font-log text-xs text-secondary" title={location.currentLocationId ? `${location.currentAreaId}:${location.currentLocationId}` : undefined}>{locationDetails}</div></>
+          <><div className="neq-location-name truncate font-log text-sm font-bold text-accent">{ember && moduleTitle ? moduleTitle : locationName}</div><div className="neq-location-details truncate font-log text-xs text-secondary" title={location.currentLocationId ? `${location.currentAreaId}:${location.currentLocationId}` : undefined}>{locationDetails}</div></>
         ) : locationError ? (
           <div className="neq-location-name truncate font-log text-sm font-bold">Location Unknown</div>
         ) : (

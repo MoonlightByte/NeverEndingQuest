@@ -72,6 +72,13 @@ test('save intent and save listing round-trip through Socket.IO', async ({ page 
   await saveDialog.getByRole('button', { name: 'Save Game' }).click()
   await expect(page.getByText('Saved: Browser fixture save')).toBeVisible()
 
+  // An unconfigured local provider routes Load to setup. Use the mock local provider.
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const provider = page.getByLabel('Provider', { exact: true })
+  await provider.selectOption('lmstudio')
+  await expect(provider).toBeEnabled()
+  await expect(provider).toHaveValue('lmstudio')
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Load', exact: true }).click()
   await expect(page.getByRole('dialog').getByText('E2E validation')).toBeVisible()
 })

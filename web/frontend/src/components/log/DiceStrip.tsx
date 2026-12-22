@@ -12,7 +12,7 @@ import { useEmberDesktop } from '../layout/EmberPresentation'
 import { EmberIcon } from '../layout/EmberIcon'
 import { useComposerGating } from '../../modes/useComposerGating'
 import { useRulesRoll } from '../../stores/rulesRoll'
-import { EmberDieIcon } from '../layout/EmberDieIcon'
+import { CrystalDie } from './CrystalDie'
 import { RulesRollActions } from './RulesRollPanel'
 
 const DICE_SIDES = [20, 12, 10, 8, 6, 4] as const
@@ -71,15 +71,16 @@ const clearButtonClass =
 export function useDiceRolls() {
   const [d20Rolls, setD20Rolls] = useState<number[]>([])
   const [damageRolls, setDamageRolls] = useState<DamageRoll[]>([])
-  return { d20Rolls, setD20Rolls, damageRolls, setDamageRolls }
+  const [lastMod, setLastMod] = useState(0)
+  return { d20Rolls, setD20Rolls, damageRolls, setDamageRolls, lastMod, setLastMod }
 }
 
-export function DiceStrip({ state, onInsertRoll }: { state?: ReturnType<typeof useDiceRolls>; onInsertRoll?: (text: string, dice: TrayDie[]) => void }) {
+export function DiceStrip({ state, onInsertRoll, openTray }: { openTray?: () => void; state?: ReturnType<typeof useDiceRolls>; onInsertRoll?: (text: string, dice: TrayDie[]) => void }) {
   const gating = useComposerGating()
   const requestedCheck = useRulesRoll((s) => s.prompt)
   const ember = useEmberDesktop()
   const local = useDiceRolls()
-  const { d20Rolls, setD20Rolls, damageRolls, setDamageRolls } = state ?? local
+  const { d20Rolls, setD20Rolls, damageRolls, setDamageRolls, setLastMod } = state ?? local
   const [rolling, setRolling] = useState<number | null>(null)
   const [resultsHost, setResultsHost] = useState<HTMLElement | null>(null)
   // Resolve after commit: a breakpoint move replaces the previous dock node.
@@ -97,6 +98,7 @@ export function DiceStrip({ state, onInsertRoll }: { state?: ReturnType<typeof u
 
   const roll = (sides: number) => {
     if (timer.current) clearTimeout(timer.current)
+    setLastMod(0)
     setRolling(sides)
     timer.current = setTimeout(() => setRolling(null), 280)
     const result = rollDie(sides)
@@ -157,13 +159,15 @@ export function DiceStrip({ state, onInsertRoll }: { state?: ReturnType<typeof u
           <button
             key={sides}
             type="button"
+            aria-label={`D${sides}`}
             title={`Roll D${sides}`}
             onClick={() => roll(sides)}
             className={diceButtonClass}
           >
-            {ember && <EmberDieIcon sides={sides} rolling={rolling === sides} />}D{sides}
+            {ember && <span className="quick-crystal" data-rolling={rolling === sides}><CrystalDie sides={sides} /></span>}D{sides}
           </button>
         ))}
+        {openTray && <button type="button" className="open-tray" onClick={openTray}>Dice tray ↗</button>}
         {ember && requestedCheck ? <span className="neq-dice-submit-controls"><RulesRollActions prompt={requestedCheck} />{clearButton}</span> : clearButton}
       </div>
     </div>

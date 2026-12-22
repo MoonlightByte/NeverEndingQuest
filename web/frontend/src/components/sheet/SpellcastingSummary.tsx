@@ -4,7 +4,7 @@ import { capitalizeWords, formatModifier, rec, type SpellcastingView } from './c
 import '../../theme/tavern-inventory-spells.css'
 
 /** Read every recorded slot level, including higher-level slots used for upcasting. */
-export function SpellcastingSummary({ data, casting }: { data: Record<string, unknown>; casting: SpellcastingView }) {
+export function SpellcastingSummary({ data, casting, compact }: { compact?: boolean; data: Record<string, unknown>; casting: SpellcastingView }) {
   const mobile = usePhone()?.active
   const rawSlots = rec(rec(data['spellcasting'])?.['spellSlots'])
   const slots = Array.from({ length: 9 }, (_, i) => {
@@ -14,7 +14,7 @@ export function SpellcastingSummary({ data, casting }: { data: Record<string, un
     return { level, current: raw['current'], max: raw['max'] }
   }).filter(slot => slot !== null)
   const spellCount = new Set(casting.levels.flatMap(group => group.spells)).size
-  if (mobile) return <SpellResources casting={casting} slots={slots} spellCount={spellCount} />
+  if (mobile || compact) return <SpellResources casting={casting} slots={slots} spellCount={spellCount} />
   return <section className="tis-casting-summary" aria-label="Spellcasting resources">
     <div className="tis-casting-overview"><div><span className="tis-eyebrow">Spellcasting</span><h4>{casting.ability ? `${capitalizeWords(casting.ability)} caster` : 'Spellcaster'}</h4><span className="tis-spell-count">{spellCount} listed {spellCount === 1 ? 'spell' : 'spells'}{casting.prepared.length > 0 ? ` · ${new Set(casting.prepared).size} prepared` : ''}</span></div>
       <dl>{casting.saveDC !== null && <div><dt>Save DC</dt><dd>{casting.saveDC}</dd></div>}{casting.attackBonus !== null && <div><dt>Spell attack</dt><dd>{formatModifier(casting.attackBonus)}</dd></div>}</dl>

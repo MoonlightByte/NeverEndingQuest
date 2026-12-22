@@ -8,14 +8,20 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('preview exposes NPC details, alias scrolls, journal and storage', async ({ page }) => {
-  await page.getByRole('tab', { name: 'NPCs', exact: true }).click()
-  const npc = page.locator('.neq-npc-character-sheet').first()
-  for (const name of ['Saving Throw', 'Skills', 'Inventory', 'Key Abilities', 'Racial Traits', 'Background', 'Spells']) {
+  await page.getByRole('button', { name: 'Ranger Elen full character details' }).click()
+  const npc = page.getByRole('dialog', { name: /Ranger Elen/ })
+  for (const name of ['Saving Throw', 'Skills', 'Key Abilities', 'Racial Traits', 'Background']) {
     await npc.getByRole('button', { name, exact: true }).click()
-    await expect(page.getByRole('dialog')).toBeVisible()
+    await expect(page.getByRole('dialog').last()).toBeVisible()
     await page.keyboard.press('Escape')
-    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(npc).toBeVisible()
   }
+  for (const name of ['Inventory', 'Spells & magic']) {
+    await npc.getByRole('tab', { name, exact: true }).click()
+    await expect(npc.getByRole('tabpanel')).toBeVisible()
+  }
+  await page.keyboard.press('Escape')
+  await expect(npc).toBeHidden()
   await page.getByRole('tab', { name: 'Spells & Magic', exact: true }).click()
   await page.getByRole('button', { name: /Scroll of Melf/ }).click()
   await expect(page.getByRole('dialog')).toContainText('powdered rhubarb leaf')
@@ -32,23 +38,19 @@ test('inventory query and sort survive tab switches, polling and viewport change
   const inventory = page.getByRole('tab', { name: 'Inventory', exact: true })
   await inventory.click()
   await page.getByLabel('Sort inventory').selectOption('name-desc')
-  const search = page.getByRole('button', { name: 'Search', exact: true })
-  await search.click()
-  await page.getByRole('textbox', { name: 'Search items', exact: true }).fill('Scroll')
-  await page.keyboard.press('Escape')
-  await expect(search).toBeFocused()
-  await expect(page.locator('.neq-inventory-item')).toHaveCount(2)
+  const search = page.getByRole('searchbox', { name: 'Search items', exact: true })
+  await search.fill('Scroll')
+  await expect(page.locator('button.pack-row')).toHaveCount(2)
   await page.getByRole('tab', { name: 'Character', exact: true }).click()
   await inventory.click()
   for (const width of [1023, 1024, 390, 1586]) {
     await page.setViewportSize({ width, height: 992 })
-    await expect(page.locator('.neq-inventory-item')).toHaveCount(2)
+    if (width === 390) await page.getByRole('button', { name: 'Pack', exact: true }).click()
+    await expect(page.locator(width === 390 ? '.mq-item' : width < 1024 ? '.neq-inventory-item' : 'button.pack-row')).toHaveCount(2)
     await expect(page.getByLabel('Sort inventory')).toHaveValue('name-desc')
     await expect(page.getByRole('dialog', { name: 'Search Inventory' })).toHaveCount(0)
   }
-  await expect.poll(() => page.locator('.neq-inventory-item').count()).toBe(2)
-  await search.click()
-  await expect(page.getByRole('textbox', { name: 'Search items', exact: true })).toHaveValue('Scroll')
+  await expect(search).toHaveValue('Scroll')
 })
 
 test('long feature content can be pinned and scrolled without covering its trigger', async ({ page }) => {
@@ -69,7 +71,7 @@ test('long feature content can be pinned and scrolled without covering its trigg
 })
 
 test('unchanged visibility retains media; changed pack revision refreshes portraits', async ({ page }) => {
-  await page.locator('.ember-people').getByRole('button', { name: 'Ranger Elen', exact: true }).click()
+  await page.locator('.ember-people').getByRole('button', { name: 'Ranger Elen portrait', exact: true }).click()
   const viewer = page.getByRole('dialog', { name: 'Character media', exact: true })
   await expect(viewer).toBeVisible()
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
