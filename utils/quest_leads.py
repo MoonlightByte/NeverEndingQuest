@@ -261,14 +261,27 @@ def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
     clean_leads(authored, [node["location_data"] for node in atlas.nodes.values()])
     plans = {key: e[FIELD] for key, _, e in quests.entries(authored) if FIELD in e}
     status = {key: e["status"] for key, _, e in rows}
-    ticks, left = _ticks(atlas.module, atlas.live), _departures(atlas.module, atlas.live)
+    ticks, (first, left) = _ticks(atlas.module, atlas.live), _stays(atlas.module, atlas.live)
 
-    def holds(when, quest):
-        # revisited: the party has been there, and left, since the quest's last record. It
-        # ends a direction to go back; what was said there is not recorded.
+    def returned(places, quest, passed):
+        """The party left one of these places after the quest's last record and after
+        every condition in `passed` came true. False when the order is not recorded."""
+        since, after = [ticks.get(quest)], []
+        for when in passed:
+            since += [ticks.get(key) for key in when.get("completed", ())]
+            if "visited" in when:
+                seen = [first.get(key) for key in when["visited"] if atlas.been(key)]
+                after.append(None if None in seen else min(seen, default=None))
+        if None in since or None in after:
+            return False
+        # Two records can share a tick, so the journal is compared by its own order.
+        return any(tick > max(since) and turn > max(after, default=-1)
+                   for turn, tick in (left[key] for key in places if key in left))
+
+    def holds(when, quest, passed=()):
+        # revisited ends a direction to go back; what was said there is not recorded.
         return (("visited" not in when or any(atlas.been(key) for key in when["visited"]))
-                and ("revisited" not in when or quest in ticks
-                     and any(left.get(key, -1) >= ticks[quest] for key in when["revisited"]))
+                and ("revisited" not in when or returned(when["revisited"], quest, passed))
                 and all(status.get(key) == quests.COMPLETED for key in when.get("completed", ())))
 
     out = {}
@@ -280,17 +293,20 @@ def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
         if not begun and not (entry["ready"] and (
                 parent is None or status.get(parent) in (quests.IN_PROGRESS, quests.COMPLETED))):
             continue
+        passed = []  # what has to be true before this waypoint's turn
         for way in plan["waypoints"]:
             if not begun and way.get("activation", plan.get("activation")) != "ready":
                 continue  # its own word first, then the quest's
             place, until = way["destinationLocationId"], way.get("until")
             # A visit retires a direction, not the task there: it stays until the party leaves,
             # and a later stay does not bring it back.
-            done = until and holds(until, key) and not (
+            done = until and holds(until, key, [*passed, way.get("after", {})]) and not (
                 place == atlas.here and place not in left and place in until.get("visited", ()))
             if holds(way.get("after", {}), key) and not done:
                 out[key] = way
                 break
+            if done:
+                passed.append(until)
     return out
 
 
@@ -329,14 +345,19 @@ def _ticks(module, live):
             if r["id"].startswith(prefix) and r.get("log")}
 
 
-def _departures(module, live) -> Dict[str, int]:
-    """{place: when the party last left it}, from the engine's journal."""
-    prefix, out = "loc:%s/" % module, {}
-    for entry in (live.get("journal") or {}).get("entries") or []:
-        if entry["kind"] == "departure" and entry["place"].startswith(prefix):
+def _stays(module, live) -> Tuple[Dict[str, int], Dict[str, Tuple[int, int]]]:
+    """From the engine's journal, in its order: {place: the first entry there} and
+    {place: (the entry, its tick) when the party last left it}."""
+    prefix = "loc:%s/" % module
+    first: Dict[str, int] = {}
+    left: Dict[str, Tuple[int, int]] = {}
+    for turn, entry in enumerate((live.get("journal") or {}).get("entries") or []):
+        if entry["kind"] in ("departure", "arrival") and entry["place"].startswith(prefix):
             key = entry["place"][len(prefix):]
-            out[key] = max(out.get(key, -1), entry.get("tick", -1))
-    return out
+            first.setdefault(key, turn)
+            if entry["kind"] == "departure":
+                left[key] = turn, entry.get("tick", -1)
+    return first, left
 
 
 def _label(value):

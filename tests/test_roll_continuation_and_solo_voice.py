@@ -2606,6 +2606,66 @@ def test_a_direction_to_go_back_ends_once_the_party_went_and_left(waypoint_game)
     assert game.lines() == []
 
 
+def _travel(game, *steps):
+    """Journal entries in order: ("-A01", 5) left the camp at tick 5, ("+A02", 6) reached the ford."""
+    entries = game.live["journal"]["entries"]
+    for step, tick in steps:
+        kind = "departure" if step[0] == "-" else "arrival"
+        entries.append(dict(id="journal:Old_World/%d/%s" % (len(entries), kind), kind=kind, tick=tick,
+                            place="loc:Old_World/" + step[1:]))
+        if kind == "arrival":
+            game.stand(step[1:], step[1] + "001")
+
+
+@pytest.mark.parametrize("recorded", [4, 5, 7], ids=["at the post", "as they left", "at the first tower"])
+@pytest.mark.parametrize("own_after", [False, True])
+def test_the_errand_back_waits_for_the_places_before_it(waypoint_game, recorded, own_after):
+    """Briefed at the post with no later record: leaving to do the job is not the return."""
+    game = waypoint_game
+    game.live["map"]["visited"][:] = ["loc:Old_World/A01"]
+    back = _way("Tell the camp how the ford stands", "A01", until=dict(revisited=["A01"]))
+    towers = [_way("Mend the ford's old marker", "A02", until=dict(visited=["A02"])),
+              _way("Speak with the gate warden", "B01", until=dict(visited=["B01"]))]
+    game.author(S1=dict(waypoints=[dict(back, after=dict(visited=["B01"]))] if own_after else [*towers, back]))
+    game.status, game.ticks = dict(P1="completed", S1="started"), dict(S1=recorded)
+    row, title = "Side quest: Tell the camp how the ford stands.", "Side quest: Task 1."
+
+    def side():
+        return [line.split(" Head")[0].split(" You're")[0] for line in game.lines()]
+
+    if not own_after:
+        assert side() == ["Side quest: Mend the ford's old marker."]
+    _travel(game, ("-A01", 5), ("+A02", 6))
+    game.live["map"]["visited"].append("loc:Old_World/A02")
+    _travel(game, ("-A02", 7), ("+A01", 8), ("-A01", 9), ("+A02", 10), ("-A02", 11))  # home once between them
+    assert side() == ([title] if own_after else ["Side quest: Speak with the gate warden."])
+    game.live["map"]["visited"].append("loc:Old_World/B01")
+    _travel(game, ("+B01", 12), ("-B01", 13), ("+A02", 14))
+    assert side() == [row]
+    _travel(game, ("-A02", 15), ("+A01", 16))
+    assert side() == [row]  # there now
+    _travel(game, ("-A01", 17), ("+A02", 18))
+    assert side() == [title]
+
+
+def test_an_errand_back_stays_when_the_order_is_not_recorded(waypoint_game):
+    game = waypoint_game
+    row = "Side quest: Tell the camp how the ford stands. Head to Camp."
+    game.author(S1=dict(waypoints=[_way("Tell the camp how the ford stands", "A01", after=dict(visited=["B01"]),
+                                        until=dict(revisited=["A01"]))]))
+    game.status, game.ticks = dict(P1="completed", S1="started"), dict(S1=5)
+    # One tick for all of it: the journal's own order decides.
+    _travel(game, ("-A01", 9), ("+B01", 9), ("-B01", 9), ("+A02", 9))
+    assert game.lines() == [row]
+    _travel(game, ("-A02", 9), ("+A01", 9), ("-A01", 9), ("+A02", 9))
+    assert game.lines() == ["Side quest: Task 1."]
+    game.ticks = dict(S1=9)  # the quest's record shares the tick: before or after is not known
+    assert game.lines() == [row]
+    game.ticks = dict(S1=5)
+    game.live["journal"]["entries"][:] = [e for e in game.live["journal"]["entries"] if not e["place"].endswith("B01")]
+    assert game.lines() == [row]  # the visit is known, its time is not
+
+
 GOOD_WAY = dict(label="Cross the ford to the old gate", destinationLocationId="B01", publicRoad=["A01", "A02", "B01"],
                 after=dict(visited=["A01"]), until=dict(visited=["B01"], revisited=["A02"], completed=["P1"]), recommendedLevel=2)
 
