@@ -1174,7 +1174,7 @@ def test_a_camp_with_one_already_paid_still_stands_down(group_game, first):
 
 
 @CAMP
-def test_a_stand_down_comes_first_wherever_the_reply_lists_it(group_game, monkeypatch):
+def test_a_stand_down_comes_first_wherever_the_reply_lists_it(group_game):
     import json
     import main
 
@@ -1185,16 +1185,27 @@ def test_a_stand_down_comes_first_wherever_the_reply_lists_it(group_game, monkey
     move = {"action": "transitionLocation", "parameters": {"newLocation": "TW02"}}
     origin = game.xp.freeze(game.party)
 
-    def review(actions):
+    def review(actions, event_origin=origin):
         ok, normal = main._normalize_dm_candidate(
-            json.dumps({"narration": "Peace.", "actions": actions}), game.party, event_origin=origin)
+            json.dumps({"narration": "Peace.", "actions": actions}), game.party, event_origin=event_origin)
         assert ok
         return json.loads(normal["candidate"])["actions"]
 
     assert review([heal, acts[0], clock, *acts[1:]]) == [*acts, heal, clock]
+    assert review([heal, *acts], None) == [*acts, heal]
+    # A reply that is no use in that order either stays as it was written.
+    roll = {"action": "rollCheck", "parameters": {}}
+    assert review([roll, *acts]) == [roll, *acts]
+    quest = {"action": "updatePlot", "parameters": {"plotPointId": "PP002", "newStatus": "in progress", "plotImpact": "Peace."}}
+    assert review([quest, *acts]) == [*acts, quest]
+    early = {"action": "updatePlot", "parameters": dict(quest["parameters"], newStatus="completed")}
+    assert review([early, *acts]) == [early, *acts]
     assert review([move, *acts, clock]) == [*acts, move, clock]
     assert review([*acts, heal]) == [*acts, heal] and game.xp.problem([*acts, heal], origin) is None
     assert game.xp.problem([heal, *acts], origin) == game.xp.INVALID
+    # Someone who is not here changes heart as before, for nothing.
+    away = stand_down("occ:%s/TW06/bandit" % game.module)
+    assert not game.xp.is_settlement(away, origin) and game.xp.problem([away], origin) is None
     # Beside someone who leaves, the older rule holds.
     left = {"action": "resolveOccupant", "parameters": {
         "occupantId": game.oid, "outcome": "departed", "reason": "gone", "resolutionMethod": "parley"}}
