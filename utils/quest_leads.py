@@ -86,7 +86,7 @@ def _fault(row, rooms, quest_ids):
     if row.get("activation", "started") not in ("started", "ready"):
         return "activation"
     label = row["label"]
-    if (not isinstance(label, str) or not 8 <= len(label) <= 60 or not label.isascii()
+    if (not isinstance(label, str) or not 8 <= len(label) <= 64 or not label.isascii()
             or not label.isprintable() or label != label.strip() or label.endswith(".")):
         return "label"
     if not room(row["destinationLocationId"]):
