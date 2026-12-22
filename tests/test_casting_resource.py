@@ -485,8 +485,8 @@ def test_automatic_reply_after_a_fight_starts_no_second_fight(after_fight, captu
     assert result["role"] == "assistant" and json.loads(result["content"]) == {"narration": "", "actions": []}
     history = after_fight.saved()
     assert history[-1] == result and not [m for m in history if "narration" in m["content"] and m != result]
-    # The main loop clears the flag before it reads the player's next line; that turn can fight.
-    after_fight.main.process_ai_response._just_finished_combat = False
+    # Once the player's next line is in, that turn can fight.
+    after_fight.main._settle_before_player_turn([], SimpleNamespace(run=lambda history: None))
     after_fight.turn(captured, json.dumps({"narration": "Quiet.", "actions": []}))
     assert after_fight.ran == reply["actions"]
     assert after_fight.shown == [FIGHT_ENDS, "Quiet."]
@@ -505,3 +505,35 @@ def test_automatic_reply_after_a_fight_keeps_its_other_actions(after_fight):
     assert after_fight.shown == [FIGHT_ENDS] and not after_fight.notices
     assert result["role"] == "assistant"
     assert json.loads(result["content"]) == {"narration": "", "actions": [time, plot]}
+
+
+@pytest.mark.parametrize("ends_in", ["input_poll", "welcome_after_the_line", "announcement_after_the_line"])
+def test_player_can_fight_right_after_a_fight_ended_in_the_welcome(after_fight, monkeypatch, ends_in):
+    main, history = after_fight.main, [{"role": "assistant", "content": "Welcome back."}]
+    quiet = json.dumps({"narration": "Quiet.", "actions": []})
+    flags = []
+
+    def pump(when):
+        def run(*args, **kwargs):
+            if ends_in == when:
+                after_fight.turn(AFTER_WON_FIGHT, quiet)
+                flags.append(main.process_ai_response._just_finished_combat)
+        return run
+
+    # The real ordinary read (the web's, with its poll) and the real step between the line and its turn.
+    from core.managers import checks_runtime, status_manager
+    monkeypatch.setattr(main.sys, "stdin", SimpleNamespace(queue=None))
+    monkeypatch.setattr(checks_runtime, "read_player_line", lambda read, prompt: (
+        status_manager.run_input_poll_hook(), "I draw my sword and attack.")[1])
+    monkeypatch.setattr(main, "_input_live_history", history)
+    monkeypatch.setattr(main, "service_welcome_lifecycle", pump("input_poll"))
+    monkeypatch.setattr(main, "finalize_welcome_before_player_turn", pump("welcome_after_the_line"))
+    monkeypatch.setattr(main, "service_build_due", lambda live, turn_start=False: (
+        pump("announcement_after_the_line")() if turn_start else None))
+    boundary = SimpleNamespace(run=lambda live: False)
+    assert main._read_ordinary_game_line(None, "> ", boundary, history) == "I draw my sword and attack."
+    assert main._settle_before_player_turn(history, boundary) is history
+    assert flags == [True]  # the fight before the player's turn did end, and left its mark
+    after_fight.turn(AFTER_WON_FIGHT, quiet)
+    assert after_fight.ran == json.loads(AFTER_WON_FIGHT)["actions"]
+    assert after_fight.shown == [FIGHT_ENDS, "Quiet."]

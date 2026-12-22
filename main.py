@@ -8289,7 +8289,7 @@ def process_ai_response(
 
     # #2597: the automatic pass after a fight has no player action yet, so a
     # fight it asks for is not started, nor is a casting paid for it. The
-    # player's next turn (the main loop clears the flag first) can start one.
+    # player's next turn (_settle_before_player_turn clears the flag) can start one.
     # Its narration announces that fight, so it is held below as for any fight;
     # the finished fight's own closing lines are what the player reads.
     unstarted_fight = []
@@ -11685,6 +11685,27 @@ def _read_ordinary_game_line(read, prompt, boundary, history):
         set_input_poll_hook(_service_input_poll)
 
 
+def _settle_before_player_turn(history, boundary):
+    """The player's line is read: finish what was still pending, and return the
+    live history the line joins. From here the turn is the player's."""
+    finalize_welcome_before_player_turn()
+    # #2021 J1b-2: the list the input-poll pumps wrote to; then a due or
+    # running announcement is applied before this input is written.
+    if _input_live_history is not None:
+        history = _input_live_history
+    service_build_due(history, turn_start=True)
+    # D-2306-2: a join or leave the busy memory file skipped retries
+    # before this turn builds any companion packet.
+    action_handler.drain_pending_party_npc_lifecycle()
+    # A queued line can settle welcome before the idle poll sees handback.
+    # Keep that accepted line for dispatch after the deferred pass.
+    boundary.run(history)
+    # #2597: a fight that ended in the welcome or an announcement, during the
+    # read or just above, is over; the caller reloads the party from disk.
+    process_ai_response._just_finished_combat = False
+    return history
+
+
 def _finish_pending_travel_before_input(scope):
     """Use the existing inspector and continuation, never a replacement trip."""
     from core.combat.invocation import InvocationSupersededError
@@ -13185,18 +13206,7 @@ def _main_game_loop(startup_authority, turn_authority):
         # input is processed, so two assistant turns can never interleave.
         # #2306: this turn's memory lock tries share one 5 s budget.
         memory_wait_budget.begin_turn()
-        finalize_welcome_before_player_turn()
-        # #2021 J1b-2: the list the input-poll pumps wrote to; then a due or
-        # running announcement is applied before this input is written.
-        if _input_live_history is not None:
-            conversation_history = _input_live_history
-        service_build_due(conversation_history, turn_start=True)
-        # D-2306-2: a join or leave the busy memory file skipped retries
-        # before this turn builds any companion packet.
-        action_handler.drain_pending_party_npc_lifecycle()
-        # A queued line can settle welcome before the idle poll sees handback.
-        # Keep that accepted line for dispatch after the deferred pass.
-        companion_advancement.run(conversation_history)
+        conversation_history = _settle_before_player_turn(conversation_history, companion_advancement)
 
         party_tracker_data = load_json_file("party_tracker.json")
 
