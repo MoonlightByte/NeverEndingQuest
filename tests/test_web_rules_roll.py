@@ -1480,11 +1480,45 @@ def test_what_changes_hands_in_a_bargain_is_written_with_its_payment(bargain, tm
     result, history = game.play(game.action(2), game.give("Mara", 5), game.give("Oskar", -3), game.give("Mara", 2),
                                 {"action": "updateTime", "parameters": {"timeEstimate": 1}})
     oskar = game.sheet("Oskar")  # outside the party: no share of the experience
+    assert oskar["armorClass"] == 10  # and the sheet was looked at again, as after any change
     assert game.purses() == [(25, 7), (25, 0)] and (oskar["silver"], oskar.get("experience_points", 0)) == (-3, 0)
     assert game.row()["count"] == 0 and game.shown == ["They go."]
     # Each is worked out once, before anything is paid.
     assert game.order == [("worked out", 1, 5), ("worked out", 2, 5), ("worked out", 3, 5), "paid", "paid"]
     assert len(json.loads(result["content"])["actions"]) == 5
+
+
+@pytest.mark.parametrize("plan_ok", [True, False])
+def test_what_changes_hands_is_written_before_the_party_leaves(bargain, monkeypatch, plan_ok):
+    import json
+    from types import SimpleNamespace
+    import main
+
+    game, seen = bargain, []
+    settle, coins = game.action(2), game.give("Mara", 5)
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    reply = json.dumps({"narration": "They agree and go.", "actions": [settle, coins, move, clock]})
+
+    def travel(action, *args, transition_deferred_actions=None, **kwargs):
+        seen.append((action["action"], game.purses(), [a["action"] for a in transition_deferred_actions]))
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (plan_ok, None if plan_ok else "changed"))
+    monkeypatch.setattr(main.action_handler, "plan_after_settlement", lambda plan: plan)
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    history = [{"role": "user", "content": "Player: Then go."}]
+    result = main.process_ai_response(
+        reply, game.party, {}, history, player_input="Then go.", approved_transition_plan=SimpleNamespace(travel_minutes=8),
+        review_context={"candidate": reply, "player_line": "Then go.", "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
+    again = result["review_context"]["candidate"]
+    if not plan_ok:
+        assert seen == [] and game.purses() == [(0, 0), (0, 0)] and again == reply and game.shown == []
+        return
+    assert seen == [("transitionLocation", [(25, 5), (25, 0)], ["updateTime"])] and game.shown == ["They agree and go."]
+    # The move alone goes back to review, and the story keeps what was paid and handed over.
+    assert [a["action"] for a in json.loads(again)["actions"]] == ["transitionLocation", "updateTime"]
+    assert json.loads(history[-1]["content"])["actions"] == [settle, coins]
 
 
 def test_what_changes_hands_goes_behind_the_settlement_wherever_it_is_listed(bargain):
