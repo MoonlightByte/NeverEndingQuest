@@ -2184,6 +2184,42 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
     assert completed_scenes.project(module, room) is room
 
 
+@pytest.mark.parametrize("here,ways", [
+    ("RO03", ("the trail is hard to read but not lost", "takes one hour and needs no new check")),
+    ("RO05", ("when they examine the tracks: ", "iron banding stamped with Sila's trade mark",
+              "Finding the cache still takes the Investigation check, DC 12.")),
+])
+@pytest.mark.parametrize("bells", ["started", "completed"])
+def test_ways_to_silas_chest_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways, bells):
+    """A failed trail search or a missed mark is not the end, and ringing the bells hides neither."""
+    import json
+    from utils import completed_scenes, shipped_modules
+    module = "The_Thornwood_Watch"
+    root = Path(__file__).parents[1]
+    src = root / "modules" / module
+    area = json.loads((src / "areas/RO001_BU.json").read_bytes())
+    room = next(row for row in area["locations"] if row["locationId"] == here)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(shipped_modules, "install_root", lambda: str(root))
+    local = Path("modules") / module
+    local.mkdir(parents=True)
+    (local / "module_declaration.json").write_bytes((src / "module_declaration.json").read_bytes())
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        (local / name).write_bytes((src / "module_plot_BU.json").read_bytes())
+    Path("live_state.json").write_text(json.dumps(dict(
+        format="nql-live-state", places=["loc:%s/%s" % (module, here)],
+        quests=[dict(id="quest:%s/SQ001" % module, status=bells)])))
+    swapped = completed_scenes.project(module, room) is not room
+    assert swapped == (here == "RO05" and bells == "completed")
+    story, _arrival, *reviews = _scene_inputs(room, module, "RO001", monkeypatch)  # arrival prose gets no instructions
+    assert len(reviews) == 2
+    for body in (story, *reviews):
+        for words in ways:
+            assert words in body
+    if here == "RO05":  # the check the mark points to is still offered
+        assert any(check.startswith("Investigation DC 12: Follow drag marks") for check in room["dcChecks"])
+
+
 @pytest.mark.parametrize("omit", [{"typedFacts": [0]}, {"features": [-1]}, {"dcChecks": [True]},
                                   {"features": [1, 1]}, {"plotHooks": ["0"]}, None, {}])
 def test_completed_scene_rejects_invalid_omissions(omit):
