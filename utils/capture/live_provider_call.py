@@ -63,6 +63,7 @@ _ADVISORY_TASK_IDS = frozenset(
         "T019",
         "T020",
         "T027",
+        "T034",  # Stat block for a peace in the player's turn, #2577.
         "T051",
         "T052",
         "T054",

@@ -81,7 +81,7 @@ def _hostile_person_sheet(creature, encounter, path_manager):
             return load_json_file(path)
     return None
 
-def calculate_xp(encounter, party_tracker, *, excluded=(), priced=None):
+def calculate_xp(encounter, party_tracker, *, excluded=(), priced=None, ratings=None):
     total_xp = 0
     defeated_count = 0
     monster_cache = {}
@@ -126,6 +126,10 @@ def calculate_xp(encounter, party_tracker, *, excluded=(), priced=None):
                 xp = 0
             if basis is not None and (not xp or type(cr) not in (str, int, float)):
                 cr, xp = basis
+            if not xp and get_xp_for_cr((ratings or {}).get(index)):
+                # The module's own rating for this person (core/nql/event_xp.py).
+                cr = ratings[index]
+                xp = get_xp_for_cr(cr)
             if not xp:
                 print(f"XP: {creature['name']} has no usable challengeRating ({cr!r}); no XP")
                 continue
@@ -164,9 +168,9 @@ def main():
     return combat_award(encounter, party_tracker)
 
 
-def combat_award(encounter, party_tracker, *, excluded=(), priced=None):
+def combat_award(encounter, party_tracker, *, excluded=(), priced=None, ratings=None):
     total_xp, defeated_count, xp_breakdown, total_participants = calculate_xp(
-        encounter, party_tracker, excluded=excluded, priced=priced,
+        encounter, party_tracker, excluded=excluded, priced=priced, ratings=ratings,
     )
 
     if total_participants == 0:

@@ -12,14 +12,14 @@ from types import SimpleNamespace
 from core.nql import experience, genesis, occupants
 from utils.enhanced_logger import warning
 from utils.module_path_manager import ModulePathManager, character_sheet_path
-from utils.roster_conversion import Game, seeds
+from utils.roster_conversion import DECLARATION, Game, load, seeds
 from utils.state_transaction import (
     JournalPhase, ParticipantKind, StateTransactionCoordinator, TransactionError,
     TransactionBlockedError, TransactionRecoveryRequiredError, _durable_sync_directory, _durable_write_json,
     _load_json_strict,
 )
 from utils.transient_filesystem import retry_transient_filesystem
-from utils.xp import combat_award, get_xp_for_cr, load_json_file
+from utils.xp import combat_award, get_xp_for_cr, load_json_file, person_hint_cr
 
 LEDGER_PATH = "modules/event_xp.json"
 INVALID = "Use an eligible occupant ID and matching resolutionMethod."
@@ -29,6 +29,8 @@ PUZZLE_ID = "Use a listed local puzzle ID."
 PUZZLE_LINK = "Settle the linked occupant before recording the solve."
 PUZZLE_CR = {"minor": 0.5, "standard": 1, "major": 2, "milestone": 4}
 _EPOCH_UNAVAILABLE = object()
+# A creature that can be paid for but has no stat block yet, so no amount either.
+UNRATED = -1
 OUTCOMES = {
     "parley": ("departed", "surrendered"),
     "submission": ("surrendered",),
@@ -386,7 +388,8 @@ def _ledger(coordinator, root):
     snapshot = coordinator.read_snapshot(os.path.join(root, LEDGER_PATH))
     data = snapshot.value if snapshot.exists else {"version": 1, "subjects": {}}
     if (not isinstance(data, dict) or type(data.get("version")) is not int
-            or data["version"] != 1 or not isinstance(data.get("subjects"), dict)):
+            or data["version"] != 1 or not isinstance(data.get("subjects"), dict)
+            or not isinstance(data.get("owed", []), list)):
         raise ValueError("Invalid event XP ledger")
     for oid, row in data["subjects"].items():
         if not isinstance(row, dict) or type(row.get("xp")) is not int:
@@ -464,18 +467,77 @@ def _settled_members(paid, oid):
         key[len(oid) + 1:].split("-") for key in paid if key.startswith(oid + "#")))
 
 
-def _price(seed, root):
+def _sheet_path(seed, root):
     if seed.kind == "creatures":
-        path = ModulePathManager(seed.module).get_monster_path(seed.monster_key())
-        path = os.path.join(root, path)
-    else:
-        path = character_sheet_path(seed.name, root=root)
+        return os.path.join(root, ModulePathManager(seed.module).get_monster_path(seed.monster_key()))
+    return character_sheet_path(seed.name, root=root)
+
+
+def _price(seed, root):
     try:
-        with open(path, encoding="utf-8") as stream:
+        with open(_sheet_path(seed, root), encoding="utf-8") as stream:
             cr = json.load(stream).get("challengeRating")
-        return get_xp_for_cr(cr) if type(cr) in (int, float, str) else 0
+        xp = get_xp_for_cr(cr) if type(cr) in (int, float, str) else 0
     except (OSError, ValueError, TypeError, ZeroDivisionError, AttributeError):
-        return 0
+        xp = 0
+    return xp or get_xp_for_cr(_person_rating(seed, root))
+
+
+def _person_rating(seed, root):
+    """The challenge rating a module gives a person, or None. A sheet made for a
+    person seldom has one. It stands on the row that says how they feel about
+    the party, or is the one the creator gave its boss."""
+    if seed.kind != "person":
+        return None
+    try:
+        declared = load(os.path.join(root, "modules", seed.module, DECLARATION))
+        rows = [row for row in declared.get("dispositions") or []
+                if (row.get("location"), row.get("name")) == (seed.loc, seed.name)]
+        rating = person_hint_cr(rows[0].get("challengeRating")) if len(rows) == 1 else None
+        if rating is not None:
+            return rating
+        boss = {"locationId": seed.loc, "occupant": seed.id.rsplit("/", 1)[-1]}
+        hint = declared.get("bossPersonCR") or {}
+        if boss in (declared.get("bossEncounters") or []) and boss.items() <= hint.items():
+            return person_hint_cr(hint.get("challengeRating"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def _unrated(seed, root):
+    """Whether a fight with this creature would have to make its stat block first."""
+    return seed.kind == "creatures" and not os.path.exists(_sheet_path(seed, root))
+
+
+def rate(actions, origin):
+    """Before a reviewed reply settles with creatures that have no stat block,
+    make the one their fight would use: same key, name and party level. Peace
+    then pays what winning pays, and a later fight finds the same block. This
+    asks a model, so no lock is held. A failure costs the pay, never the peace,
+    and the first request without an answer is the last of this turn."""
+    unrated = {oid for oid, price in origin.eligible if price == UNRATED} if origin else set()
+    wanted = {_resolution(action["parameters"])[0] for action in actions if unrated and is_settlement(action, origin)
+              and not is_puzzle(action)} & unrated
+    if not wanted:
+        return
+    from utils.enhanced_logger import game_logger, set_script_name
+
+    script = game_logger.script_name
+    try:
+        from core.generators.combat_builder import _get_party_level
+        from core.generators.monster_builder import build_monster_file, load_schema
+
+        set_script_name(script)  # importing a builder renames the log prefix
+        listed = _subjects(".", origin.module, groups=True)
+        for oid in sorted(wanted):
+            seed = listed[oid]
+            if not build_monster_file(seed.name, load_schema("schemas/mon_schema.json"), _get_party_level(),
+                                      ModulePathManager(seed.module), key=seed.monster_key()):
+                warning("EVENT XP: no stat block for %s, so it pays nothing" % oid, category="xp_tracking")
+    except Exception as exc:  # no answer, or a stopped turn: that is seen again before anything applies
+        set_script_name(script)
+        warning("EVENT XP: stat blocks not made (%s)" % type(exc).__name__, category="xp_tracking")
 
 
 def _exact_rows(live):
@@ -671,7 +733,7 @@ def targets_history(actions, origin):
                for action in actions)
 
 
-def _origin(root, tracker, live, paid):
+def _origin(root, tracker, live, paid, owed=()):
     module, place = _module_and_place(tracker)
     if (not module or not live or live.get("format") != "nql-live-state"
             or (tracker.get("worldConditions") or {}).get("activeCombatEncounter")):
@@ -704,14 +766,14 @@ def _origin(root, tracker, live, paid):
     eligible = {}
     for oid, row in candidates.items():
         seed = listed[oid]
-        if (row.get("kind") != seed.kind or row.get("attitude") == "friendly"
+        if (row.get("kind") != seed.kind or row.get("attitude") == "friendly" and oid not in owed
                 or seed.entry.get("disposition") in ("friendly", "indifferent")):
             continue
         if seed.kind == "creatures" and (
                 row.get("type") != seed.monster_key() or local_types[seed.monster_key()] != 1):
             continue
-        xp = _price(seed, root)
-        if xp > 0:
+        xp = UNRATED if _unrated(seed, root) else _price(seed, root)
+        if xp:
             eligible[oid] = xp
     if eligible:
         for oid in _previous_combat(root, subjects, rows, place):
@@ -761,7 +823,7 @@ def freeze(tracker, root=".", bounded=False):
             coordinator = _coordinator(root)
             live = coordinator.read_snapshot(occupants.document_path(root))
             _, ledger = _ledger(coordinator, root)
-            return _origin(root, tracker, live.value, ledger["subjects"])
+            return _origin(root, tracker, live.value, ledger["subjects"], ledger.get("owed", ()))
     except (OSError, ValueError, TypeError, KeyError, TransactionError) as exc:
         pass_visible_wait_interrupt(exc)
         warning("EVENT XP: origin unavailable (%s)" % exc, category="xp_tracking")
@@ -1162,7 +1224,7 @@ def commit(candidate, action, approval, *, current, root="."):
         live_path = occupants.document_path(root)
         before = coordinator.read_snapshot(live_path)
         live = before.value
-        origin = _origin(root, tracker, live, ledger["subjects"])
+        origin = _origin(root, tracker, live, ledger["subjects"], ledger.get("owed", ()))
         params = action["parameters"]
         oid, _ = _resolution(params)
         stands = is_stand_down(action)
@@ -1174,10 +1236,15 @@ def commit(candidate, action, approval, *, current, root="."):
             raise SettlementChanged("Event origin or party changed")
         group = dict(origin.groups).get(oid)
         if not unpaid:
-            if price is None or price != dict(approval.origin.eligible).get(oid):
+            if price is None or dict(approval.origin.eligible).get(oid) not in (price, UNRATED):
                 raise SettlementChanged("Event target changed")
             if group != dict(approval.origin.groups).get(oid):
                 raise SettlementChanged("Event group changed")
+            unpaid = price == UNRATED  # its stat block could not be made
+        # Who stays without that pay may still earn it, even as a friend.
+        owed = stands and price == UNRATED and oid not in ledger.get("owed", ())
+        if owed:
+            ledger["owed"] = [*ledger.get("owed", ()), oid]
         request = "event-xp:" + uuid.uuid4().hex
         after = _stage(root, live, origin, action, request, group)
         # The reply's later settlements must be possible too, or none is made.
@@ -1204,7 +1271,7 @@ def commit(candidate, action, approval, *, current, root="."):
                 "methodSource": "given" if "resolutionMethod" in params else "derived",
             }
         parts = [_participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after)] if after is not live else []
-        if not unpaid:
+        if not unpaid or owed:
             parts.append(_participant(
                 coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger))
             parts.extend(_sheet_parts(coordinator, origin.members, price // len(origin.members), request))
@@ -1238,7 +1305,7 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
         live_path = occupants.document_path(root)
         before = coordinator.read_snapshot(live_path)
         live = before.value
-        origin = _origin(root, tracker, live, ledger["subjects"])
+        origin = _origin(root, tracker, live, ledger["subjects"], ledger.get("owed", ()))
         if (origin.module, origin.place, origin.puzzle_members) != (
                 approval.origin.module, approval.origin.place, approval.origin.puzzle_members):
             raise SettlementChanged("Puzzle origin or party changed")
@@ -1305,7 +1372,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
         epoch, known_epoch = None, False
     encounter = load_json_file(encounter_path)
     tracker = load_json_file(os.path.join(root, "party_tracker.json"))
-    bound, paid, settled_members = {}, {}, set()
+    bound, paid, settled_members, ratings = {}, {}, set(), {}
     try:
         _, ledger = _ledger(coordinator, root)
         paid = ledger["subjects"]
@@ -1318,6 +1385,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
             found = _combat_ids(encounter, listed, rows, place)
             bound = {index: oid for index, oid in found.items() if oid not in groups}
             settled_members = _paid_members_in_fight(root, encounter, found, groups, rows, place, paid)
+            ratings = {index: _person_rating(listed[oid], root) for index, oid in bound.items()}
     except (OSError, ValueError, TransactionError, TypeError, AttributeError, KeyError) as exc:
         warning("EVENT XP: combat credit lookup skipped (%s)" % type(exc).__name__, category="xp_tracking")
 
@@ -1328,7 +1396,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
                 if oid in paid and oid not in previous and paid[oid].get("encounterId", "") != encounter_id}
     excluded |= settled_members
     priced = {}
-    narrative, amount = combat_award(encounter, tracker, excluded=excluded, priced=priced)
+    narrative, amount = combat_award(encounter, tracker, excluded=excluded, priced=priced, ratings=ratings)
     credits = {oid: {"source": "combat", "xp": priced[index], "encounterId": encounter_id}
                for index, oid in bound.items() if index in priced and oid not in paid}
     encounter = apply_combat_rewards(encounter_path, character_paths, amount, timeout_seconds=None, fence=fence)

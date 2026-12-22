@@ -1066,6 +1066,7 @@ def commit_all(game, actions, origin=None):
 @pytest.mark.parametrize("count, members", [(None, 2), (3, 3), (9, 2), ("3", 2)])
 @pytest.mark.parametrize("attitude", ["friendly", "indifferent"])
 def test_group_that_stands_down_is_paid_once_and_stays(group_game, count, members, attitude):
+    import json
     from core.nql import travel
 
     game = group_game
@@ -1075,6 +1076,8 @@ def test_group_that_stands_down_is_paid_once_and_stays(group_game, count, member
     row, pay = game.row(), [members * 25 // 2] * 2
     assert (row["count"], row["attitude"], row.get("tally")) == (members, attitude, None) and game.each() == pay
     assert travel._hostiles(game.place, ".") == []
+    with open("modules/event_xp.json", encoding="utf-8") as stream:
+        assert "owed" not in json.load(stream)
     # Said again, or after a betrayal, it is an attitude change and no more.
     for turn in range(2):
         assert not game.xp.is_settlement(act, game.xp.freeze(game.party))
@@ -1250,10 +1253,212 @@ def test_a_stand_down_never_costs_the_turn(group_game, monkeypatch, tmp_path):
     assert paid["status"] == "accepted" and not drafts and paid["event_xp_approval"].origin.eligible
     # Nobody here has a price: an attitude like any other, and the reviewer's check knows the place.
     for sheet in (tmp_path / "modules" / game.module / "monsters").glob("bandit_*.json"):
-        sheet.unlink()
+        sheet.write_text("{}")
     plain = review(acts)
     assert plain["status"] == "accepted" and not drafts and "event_xp_approval" not in plain
     assert told[0].place == game.place and told[0].eligible == () and told[0].context() is None
+
+
+@pytest.mark.parametrize("group_game, names", [
+    (("The_Thornwood_Watch", "RO06"), ("bandit",)), (("My_Own_Module", "TW05"), ("bandit_sentry", "bandit_warrior"))],
+    indirect=["group_game"])
+@pytest.mark.parametrize("built", [True, False])
+@pytest.mark.parametrize("leave", [True, False])
+def test_peace_with_a_creature_without_a_stat_block_pays_what_its_fight_would(
+        group_game, monkeypatch, tmp_path, names, built, leave):
+    """The block is made as the fight makes it, before anything applies, and the fight then finds it."""
+    import json
+    import main
+    from core.generators import combat_builder, monster_builder
+
+    game, asked, fought = group_game, [], []
+    folder = tmp_path / "modules" / game.module / "monsters"
+    blocks = {name: json.loads((folder / (name + ".json")).read_text(encoding="utf-8")) for name in names}
+    for name in names:
+        (folder / (name + ".json")).unlink()
+    ids = [game.oid.rsplit("/", 1)[0] + "/" + name for name in names]
+    schemas = tmp_path / "schemas"
+    if not schemas.exists():
+        schemas.symlink_to(main.os.path.join(main.os.path.dirname(main.__file__), "schemas"))
+
+    def make(name, schema, party_level=1):
+        assert game.each() == [0, 0] and not (tmp_path / "modules" / "event_xp.json").exists()
+        asked.append((name, party_level))
+        key = name.lower().replace(" ", "_")
+        return dict(blocks[key], challengeRating=2) if built else None
+
+    monkeypatch.setattr(monster_builder, "generate_monster", make)
+    monkeypatch.setattr(main, "display_dm_narration", lambda *a, **k: None)
+    origin = game.xp.freeze(game.party)
+    assert set(ids) <= {oid for oid, _ in origin.eligible}
+    acts = [{"action": "resolveOccupant", "parameters": {
+        "occupantId": oid, "outcome": "departed", "reason": "agreed to go", "resolutionMethod": "parley"}}
+        if leave else stand_down(oid) for oid in ids]
+    reply = json.dumps({"narration": "Peace.", "actions": acts})
+    main.process_ai_response(reply, game.party, {}, [{"role": "user", "content": "Player: Peace."}], player_input="Peace.",
+                             review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
+    with open("live_state.json") as stream:
+        rows = {row["id"]: row for row in json.load(stream)["occupants"]}
+    assert all(rows[oid]["count"] == 0 if leave else rows[oid]["attitude"] == "indifferent" for oid in ids)
+    assert sorted(asked) == [(blocks[name]["name"], 1) for name in names]
+    assert game.each() == [450 * 2 * len(names) // 2 if built else 0] * 2
+    assert [(folder / (name + ".json")).exists() for name in names] == [built] * len(names)
+
+    # The fight asks for the same block in the same words, or finds this one.
+    def child(argv, **kwargs):
+        fought.append((argv[-5], int(argv[-3]), argv[-1]))
+        return 1, "", "stop here"
+
+    monkeypatch.setattr(combat_builder, "run_fenced", child)
+    for name in names:
+        if built:
+            assert combat_builder.load_or_create_monster(name, blocks[name]["name"])["challengeRating"] == 2
+        else:
+            with pytest.raises(RuntimeError):
+                combat_builder.load_or_create_monster(name, blocks[name]["name"])
+    assert fought == ([] if built else [(*call, name) for call, name in zip(sorted(asked), names)])
+
+
+def test_no_block_is_made_unless_a_reviewed_reply_settles(group_game, monkeypatch, tmp_path):
+    from core.generators import monster_builder
+
+    game = group_game
+    monkeypatch.setattr(monster_builder, "generate_monster", lambda *a, **k: pytest.fail("no block is needed"))
+    settle = game.action()
+    game.xp.rate([settle, stand_down(game.oid)], game.xp.freeze(game.party))  # it has one
+    (tmp_path / "modules" / game.module / "monsters" / "bandit.json").unlink()
+    origin = game.xp.freeze(game.party)
+    game.xp.rate([stand_down(game.oid, method=None), {"action": "updateTime", "parameters": {}}], origin)
+    game.xp.rate([settle], None)
+    # A block that says no rating is no reason to make another.
+    (tmp_path / "modules" / game.module / "monsters" / "bandit.json").write_text("{}")
+    assert game.xp.freeze(game.party).eligible == ()
+
+
+@pytest.fixture
+def stat_block_route(group_game, monkeypatch, tmp_path):
+    """Two groups without stat blocks, and who was asked for one: the guarded route or the plain one."""
+    import json
+    import main
+    from types import SimpleNamespace
+    from core.ai import api_client
+    from utils.capture import live_provider_call as live
+
+    folder = tmp_path / "modules" / group_game.module / "monsters"
+    block = dict(json.loads((folder / "bandit_warrior.json").read_text(encoding="utf-8")), challengeRating=2)
+    for name in ("bandit_sentry", "bandit_warrior"):
+        (folder / (name + ".json")).unlink()
+    schemas = tmp_path / "schemas"
+    if not schemas.exists():
+        schemas.symlink_to(main.os.path.join(main.os.path.dirname(main.__file__), "schemas"))
+    route = SimpleNamespace(guarded=[], plain=[], silent=False, live=live)
+
+    def answer():
+        message = SimpleNamespace(content=json.dumps(block), refusal=None, tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None, model="stub")
+
+    def guarded(task_id, messages, kwargs, *, policy, **more):
+        route.guarded.append((task_id, policy))
+        if route.silent:
+            raise live.LiveProviderUnavailable(task_id)
+        return answer()
+
+    def plain(**kwargs):
+        route.plain.append(kwargs["task_id"])
+        return answer()
+
+    monkeypatch.setattr(live, "call_live_provider", guarded)
+    monkeypatch.setattr(api_client, "create_completion", plain)
+    monkeypatch.setattr(live, "_active_scope", None)
+    return route
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+@pytest.mark.parametrize("attitude", ["friendly", "indifferent"])
+def test_a_silent_model_is_asked_once_a_turn_and_the_pay_stays_open(group_game, stat_block_route, monkeypatch, attitude):
+    import json
+
+    game, route = group_game, stat_block_route
+    monkeypatch.setattr(route.live, "_active_scope", route.live.LiveTurnScope())
+    ids = [game.oid.rsplit("/", 1)[0] + "/" + name for name in ("bandit_sentry", "bandit_warrior")]
+    peace = [stand_down(oid, attitude) for oid in ids]
+
+    def turn():
+        """Who could be paid before this peace, and what each member has after it."""
+        route.guarded.clear()
+        origin = game.xp.freeze(game.party)
+        game.xp.rate(peace, origin)
+        assert commit_all(game, peace, origin) is None
+        assert game.row()["attitude"] == attitude and route.plain == []
+        return [oid for oid in ids if oid in dict(origin.eligible)], game.each()
+
+    route.silent = True
+    for _ in range(2):  # a second failure keeps it open too
+        assert turn() == (ids, [0, 0])
+        assert route.guarded == [("T034", "advisory")]
+        with open("modules/event_xp.json", encoding="utf-8") as stream:
+            assert json.load(stream) == {"version": 1, "subjects": {}, "owed": ids}
+    route.silent = False
+    assert turn() == (ids, [900, 900])
+    assert route.guarded == [("T034", "advisory")] * 2
+    assert turn() == ([], [900, 900]) and route.guarded == []
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+def test_a_fights_own_stat_block_keeps_the_plain_route(group_game, stat_block_route, monkeypatch):
+    """The fight asks in a child process, which has no player's turn."""
+    import sys
+    from core.generators import combat_builder, monster_builder
+
+    def child(argv, **kwargs):
+        monkeypatch.setattr(sys, "argv", ["monster_builder.py", *argv[-5:]])
+        monster_builder.main()
+        return 0, "", ""
+
+    monkeypatch.setattr(combat_builder, "run_fenced", child)
+    assert combat_builder.load_or_create_monster("bandit_warrior", "Bandit Warrior")["challengeRating"] == 2
+    assert (stat_block_route.plain, stat_block_route.guarded) == (["T034"], [])
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+@pytest.mark.parametrize("rated, own, total", [
+    ("row", None, 200), ("row", 2, 450), ("boss", None, 700), ("nobody", None, 0), ("wrong", None, 0)])
+def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeypatch, tmp_path, rated, own, total):
+    import json
+
+    game = group_game
+    oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    path = tmp_path / "modules" / game.module / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    row = declared["dispositions"][0]
+    assert (row["name"], row["challengeRating"]) == ("Thorn-Touched Dryad Sylara", 1)
+    if rated != "row":
+        del row["challengeRating"]
+    if rated == "wrong":
+        row["challengeRating"] = "1"
+    if rated == "boss":
+        boss = {"locationId": "NC02", "occupant": "thorn_touched_dryad_sylara"}
+        declared.update(bossEncounters=[boss], bossPersonCR=dict(boss, challengeRating=3))
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    if not own:  # before any fight there is no sheet
+        assert dict(game.xp.freeze(game.party).eligible).get(oid, 0) == total
+    sheet = {"name": "Thorn-Touched Dryad Sylara", "hitPoints": 0, "maxHitPoints": 20}
+    (tmp_path / "characters" / "thorn_touched_dryad_sylara.json").write_text(
+        json.dumps(dict(sheet, **({"challengeRating": own} if own else {}))))
+    assert dict(game.xp.freeze(game.party).eligible).get(oid, 0) == total
+
+    encounter = {"encounterId": "NC02-E1", "encounterSummary": "", "creatures": [
+        {"type": "player", "name": "Mara", "status": "alive"},
+        {"type": "npc", "faction": "hostile", "name": sheet["name"], "occupantId": oid, "status": "unconscious"}]}
+    fight = tmp_path / "encounter.json"
+    fight.write_text(json.dumps(encounter))
+    paid = []
+    monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", lambda e, c, amount, **k: (
+        paid.append(amount), dict(encounter, combatState={"completion": {}}))[1])
+    game.xp.settle_combat(str(fight), [], fence=0)
+    assert paid == [total // 2]
+    if total:
+        assert commit_all(game, [stand_down(oid)]) is None and game.each() == [total // 2] * 2
 
 
 @CAMP
