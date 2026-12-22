@@ -299,7 +299,8 @@
   "hiddenWays": [
     {
       "from": "NC03",
-      "to": "NC05"
+      "to": "NC05",
+      "quiet": true
     }
   ]
 }
