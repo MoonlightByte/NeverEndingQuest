@@ -1,0 +1,529 @@
+# SPDX-FileCopyrightText: 2026 MoonlightByte
+# SPDX-License-Identifier: Fair-Source-1.0
+# License: See LICENSE file in the repository root
+"""The Leads note (#2577): where the party can go next, from recorded facts.
+
+A read-only projection for the player's journal: at most one main row and two
+side rows. It makes no model call, no engine call and no write, and it is never
+stored or sent to the storyteller.
+
+A quest is named only once it is started, so its title is already on the
+journal page. A place is named only once the party has been there. The main
+quest's own area (or room) may be named as an approach when the party already
+knows its single entrance and a road to it. Side quests list their places for
+the author, not the player, so a side row carries the title alone. Text is
+never read for meaning: only ids, statuses, the visited record and typed links.
+
+An author may add `publicLead` to a plot entry: ordered waypoints, each a task
+label the player may be told, its place, and optionally the public road there.
+Such a row shows the label, never the title. The raw field reaches no reader
+and no model: ``strip`` takes it out where the plot is read.
+
+``leads`` returns None when the records are busy, missing or disagree: the
+journal is then shown as before.
+"""
+import heapq
+import os
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from utils import quest_record as quests
+
+MAX_SIDE = 2
+MAX_LABEL = 160
+NONE_KNOWN = "No known leads yet."
+TOO_HARD = "This may be too hard for you yet."
+FIELD = "publicLead"
+_ROOM = re.compile(r"[A-Z]{1,3}[0-9]{2}")
+_WORD = {"unstarted": quests.NOT_STARTED, "started": quests.IN_PROGRESS,
+         "completed": quests.COMPLETED, "failed": "failed"}
+
+
+def leads(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[List[str]]:
+    """The note's lines without its heading. `plot` is quest_record.module_plot's
+    answer for `module`. An empty list means there is nothing to add."""
+    try:
+        module = str(module or "").replace(" ", "_")
+        folder = _plain_folder(root, module)
+        stamp = _stamp(root)
+        party = quests.load(os.path.join(root, "party_tracker.json"))
+        live = quests.load(os.path.join(root, "live_state.json"))
+        lines = _lines(module, plot, party, live, folder, _authored(module, root), root)
+        # A turn may have moved the party or a quest while this was read.
+        return lines if stamp == _stamp(root) else None
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return None
+
+
+def strip(plot):
+    """Take the author-only field out of a detached plot. Any shape is safe."""
+    if isinstance(plot, dict) and isinstance(plot.get("plotPoints"), list):
+        for point in plot["plotPoints"]:
+            if isinstance(point, dict):
+                point.pop(FIELD, None)
+                for side in point["sideQuests"] if isinstance(point.get("sideQuests"), list) else ():
+                    if isinstance(side, dict):
+                        side.pop(FIELD, None)
+    return plot
+
+
+def _texts(value, most, form):
+    return (isinstance(value, list) and 1 <= len(value) <= most
+            and all(isinstance(v, str) and form(v) for v in value) and len(set(value)) == len(value))
+
+
+def _fault(row, rooms, quest_ids):
+    """Why a waypoint cannot be used, or None."""
+    def room(value):
+        return isinstance(value, str) and _ROOM.fullmatch(value) and len(rooms.get(value, ())) == 1
+
+    if (not isinstance(row, dict) or not {"label", "destinationLocationId"} <= set(row)
+            or set(row) - {"label", "destinationLocationId", "publicRoad", "activation", "after", "until",
+                             "recommendedLevel"}):
+        return "fields"
+    if row.get("activation", "started") not in ("started", "ready"):
+        return "activation"
+    label = row["label"]
+    if (not isinstance(label, str) or not 8 <= len(label) <= 60 or not label.isascii()
+            or not label.isprintable() or label != label.strip() or label.endswith(".")):
+        return "label"
+    if not room(row["destinationLocationId"]):
+        return "destination"
+    if "publicRoad" in row:
+        road = row["publicRoad"]
+        if not _texts(road, 6, room) or len(road) < 2 or road[-1] != row["destinationLocationId"]:
+            return "road"
+        for a, b in zip(road, road[1:]):
+            if b not in _joins(rooms[a][0]) and a not in _joins(rooms[b][0]):
+                return "road %s to %s" % (a, b)
+    for name in ("after", "until"):
+        if name in row:
+            when = row[name]
+            if (not isinstance(when, dict) or not when
+                    or set(when) - {"visited", "completed"} - ({"revisited"} if name == "until" else set())
+                    or not _texts(when.get("revisited", ["-"]), 99, lambda v: v == "-" or room(v))
+                    or not _texts(when.get("visited", ["-"]), 99, lambda v: v == "-" or room(v))
+                    or not _texts(when.get("completed", ["-"]), 99, lambda v: v == "-" or quest_ids[v] == 1)):
+                return name
+    if "until" in row:
+        after, until = row.get("after", {}), row["until"]
+        met = {k: set(after.get(k, ())) for k in ("visited", "completed")}
+        if ("revisited" not in until
+                and ("visited" not in until or met["visited"] and met["visited"] <= set(until["visited"]))
+                and set(until.get("completed", ())) <= met["completed"]):
+            return "until already holds"
+    level = row.get("recommendedLevel", 1)
+    if type(level) is not int or not 1 <= level <= 20:
+        return "recommendedLevel"
+    return None
+
+
+def _joins(location):
+    return [end for field in ("connectivity", "areaConnectivityId")
+            if isinstance(location.get(field), list) for end in location[field]]
+
+
+def clean_leads(plot, locations):
+    """Keep only usable waypoints in an author's detached plot, in place. Returns
+    a note for each thing dropped. `locations` is every location of the module."""
+    rooms: Dict[str, list] = {}
+    for location in locations:
+        if isinstance(location, dict) and isinstance(location.get("locationId"), str):
+            rooms.setdefault(location["locationId"], []).append(location)
+    rows = quests.entries(plot)
+    ids = Counter(key for key, _, _ in rows if isinstance(key, str))
+    dropped = []
+    for key, _, entry in rows:
+        if FIELD not in entry:
+            continue
+        lead = entry.pop(FIELD)
+        if (not isinstance(key, str) or ids[key] != 1 or not isinstance(lead, dict)
+                or set(lead) - {"version", "activation", "waypoints"}
+                or type(lead.get("version")) is not int or lead["version"] != 1
+                or lead.get("activation", "started") not in ("started", "ready")
+                or not isinstance(lead.get("waypoints"), list) or not 1 <= len(lead["waypoints"]) <= 6):
+            dropped.append("%s: publicLead" % key)
+            continue
+        kept = []
+        for number, row in enumerate(lead["waypoints"], 1):
+            fault = _fault(row, rooms, ids)
+            if fault:
+                dropped.append("%s: publicLead waypoint %d: %s" % (key, number, fault))
+            else:
+                kept.append(row)
+        if kept:
+            entry[FIELD] = dict(lead, waypoints=kept)
+    return dropped
+
+
+def label_notes(plot, locations):
+    """An author's lint on a cleaned plot: a label that holds a creature's name
+    or a quest title may give it away. It decides nothing in play."""
+    names = {m["name"] for loc in locations if isinstance(loc, dict) and isinstance(loc.get("monsters"), list)
+             for m in loc["monsters"] if isinstance(m, dict) and _label(m.get("name"))}
+    rows = quests.entries(plot)
+    names |= {e["title"] for _, _, e in rows if _label(e.get("title"))}
+    return ["%s: publicLead label holds %r" % (key, name) for key, _, e in rows if FIELD in e
+            for way in e[FIELD]["waypoints"] for name in sorted(names) if name in way["label"]]
+
+
+def _authored(module, root) -> Dict[str, Any]:
+    """The author's plot with the field: the installed copy when this game holds
+    the same adventure (as completed_scenes checks it), else the game's own."""
+    from utils import shipped_modules
+    from utils.completed_scenes import _direct, _folder, matching_plot
+
+    try:
+        local = _folder(Path(root).absolute(), module)
+        if (not _folder(shipped_modules.install_root(), module).is_dir()
+                and not _direct(local, "module_plot_BU.json").is_file()):
+            return quests.load(_direct(local, "module_plot.json"))
+        return matching_plot(root, module) or {}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return {}
+
+
+def _stamp(root):
+    out = []
+    for name in ("party_tracker.json", "live_state.json"):
+        stat = os.stat(os.path.join(root, name))
+        out.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    return out
+
+
+def _plain_folder(root, module):
+    """The module's folder, with nothing in the read path a link elsewhere."""
+    from utils.completed_scenes import _direct, _folder
+    from utils.module_lifecycle import validate_module_name
+
+    base = Path(root).absolute()
+    folder = _folder(base, validate_module_name(module))
+    for name in ("party_tracker.json", "live_state.json"):
+        _direct(base, name)
+    for directory in (folder, _direct(folder, "areas")):
+        if directory.is_dir():
+            for path in directory.iterdir():
+                if path.suffix.lower() == ".json":
+                    _direct(directory, path.name)
+    return folder
+
+
+def _lines(module, plot, party, live, folder, authored, root):
+    if live["format"] != "nql-live-state" or party["module"].replace(" ", "_") != module:
+        return None
+    rows = _quests(module, plot, live)
+    if rows is None:
+        return None
+    mains = [e for _, parent, e in rows if parent is None]
+    if not mains:
+        return None
+    atlas = _Atlas(module, party, live, folder)
+    ways = _waypoints(rows, authored, atlas)
+    level = _hero_level(party, root) if any("recommendedLevel" in w for w in ways.values()) else None
+    ticks = _ticks(module, live)
+    main, side = [], []
+    for order, (key, parent, entry) in enumerate(rows):
+        started = entry["status"] == quests.IN_PROGRESS and not entry["open"]
+        way = ways.get(key)
+        if not way and not (started and _label(entry.get("title"))):
+            continue
+        # A waypoint first, then the latest quest (step 1's order), then a quest not begun.
+        rank = (0, order, 0) if way and started else (1, -ticks.get(key, 0), order) if started else (2, order, 0)
+        (main if parent is None else side).append((rank, entry, way))
+    main.sort(key=lambda row: row[0])
+    side.sort(key=lambda row: row[0])
+    out = []
+    # Two current main quests and no waypoint: no choice between them.
+    if main and (main[0][2] or len([r for r in main if r[0][0] == 1]) == 1):
+        out.append(_lead("Main quest", main[0], atlas, level))
+    out += [_lead("Side quest", row, atlas, level) for row in side[:MAX_SIDE]]
+    if not out and all(e["status"] == quests.NOT_STARTED for _, _, e in rows):
+        return [NONE_KNOWN]  # only a new game: between two quests the note is left out
+    return out
+
+
+def _lead(kind, row, atlas, level):
+    _, entry, way = row
+    if not way:
+        return _row(kind, entry["title"], *(atlas.approach(entry.get("location")) if kind == "Main quest" else ()))
+    line = _row(kind, way["label"], *atlas.waypoint(way))
+    hard = level is not None and level < way.get("recommendedLevel", 1)
+    return "%s %s" % (line, TOO_HARD) if hard else line
+
+
+def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
+    """{quest id: the waypoint to show}. The first in the author's order whose
+    `after` holds and whose `until` does not."""
+    if not atlas.ready or not any(FIELD in e for _, _, e in quests.entries(authored)):
+        return {}
+    clean_leads(authored, [node["location_data"] for node in atlas.nodes.values()])
+    plans = {key: e[FIELD] for key, _, e in quests.entries(authored) if FIELD in e}
+    status = {key: e["status"] for key, _, e in rows}
+    ticks, (first, left) = _ticks(atlas.module, atlas.live), _stays(atlas.module, atlas.live)
+
+    def returned(places, quest, passed):
+        """The party left one of these places after the quest's last record and after
+        every condition in `passed` came true. False when the order is not recorded."""
+        since, after = [ticks.get(quest)], []
+        for when in passed:
+            since += [ticks.get(key) for key in when.get("completed", ())]
+            if "visited" in when:
+                seen = [first.get(key) for key in when["visited"] if atlas.been(key)]
+                after.append(None if None in seen else min(seen, default=None))
+        if None in since or None in after:
+            return False
+        # Two records can share a tick, so the journal is compared by its own order.
+        return any(tick > max(since) and turn > max(after, default=-1)
+                   for turn, tick in (left[key] for key in places if key in left))
+
+    def holds(when, quest, passed=()):
+        # revisited ends a direction to go back; what was said there is not recorded.
+        return (("visited" not in when or any(atlas.been(key) for key in when["visited"]))
+                and ("revisited" not in when or returned(when["revisited"], quest, passed))
+                and all(status.get(key) == quests.COMPLETED for key in when.get("completed", ())))
+
+    out = {}
+    for key, parent, entry in rows:
+        plan = plans.get(key)
+        if not plan or quests.is_closed(entry) or entry["open"]:
+            continue
+        begun = entry["status"] == quests.IN_PROGRESS
+        if not begun and not (entry["ready"] and (
+                parent is None or status.get(parent) in (quests.IN_PROGRESS, quests.COMPLETED))):
+            continue
+        passed = []  # what has to be true before this waypoint's turn
+        for way in plan["waypoints"]:
+            if not begun and way.get("activation", plan.get("activation")) != "ready":
+                continue  # its own word first, then the quest's
+            place, until = way["destinationLocationId"], way.get("until")
+            # A visit retires a direction, not the task there: it stays until the party leaves,
+            # and a later stay does not bring it back.
+            done = until and holds(until, key, [*passed, way.get("after", {})]) and not (
+                place == atlas.here and place not in left and place in until.get("visited", ()))
+            if holds(way.get("after", {}), key) and not done:
+                out[key] = way
+                break
+            if done:
+                passed.append(until)
+    return out
+
+
+def _hero_level(party, root) -> Optional[int]:
+    from utils.module_path_manager import character_sheet_path
+
+    try:
+        level = quests.load(character_sheet_path(party["partyMembers"][0], root=root))["level"]
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
+        return None
+    return level if type(level) is int else None
+
+
+def _quests(module, plot, live):
+    """The plot's entries, or None unless every one is the engine's own record."""
+    prefix = quests.quest_id(module, "")
+    held = {}
+    for record in live["quests"]:
+        if record["id"] in held:
+            return None
+        held[record["id"]] = record["status"]
+    rows = quests.entries(plot)
+    seen = set()
+    for key, _, entry in rows:
+        # module_plot falls back to the file's statuses; those rows have no "ready".
+        if (not isinstance(key, str) or not key or key in seen or type(entry.get("ready")) is not bool
+                or _WORD.get(held.get(prefix + key)) != entry["status"]):
+            return None
+        seen.add(key)
+    return rows
+
+
+def _ticks(module, live):
+    prefix = quests.quest_id(module, "")
+    return {r["id"][len(prefix):]: r["log"][-1]["tick"] for r in live["quests"]
+            if r["id"].startswith(prefix) and r.get("log")}
+
+
+def _stays(module, live) -> Tuple[Dict[str, int], Dict[str, Tuple[int, int]]]:
+    """From the engine's journal, in its order: {place: the first entry there} and
+    {place: (the entry, its tick) when the party last left it}."""
+    prefix = "loc:%s/" % module
+    first: Dict[str, int] = {}
+    left: Dict[str, Tuple[int, int]] = {}
+    for turn, entry in enumerate((live.get("journal") or {}).get("entries") or []):
+        if entry["kind"] in ("departure", "arrival") and entry["place"].startswith(prefix):
+            key = entry["place"][len(prefix):]
+            first.setdefault(key, turn)
+            if entry["kind"] == "departure":
+                left[key] = turn, entry.get("tick", -1)
+    return first, left
+
+
+def _label(value):
+    """Display text: one printable line, not a paragraph."""
+    if not isinstance(value, str) or not value.isprintable():
+        return None
+    value = value.strip()
+    return value if 0 < len(value) <= MAX_LABEL else None
+
+
+def _row(kind, title, place=None, via=None, here=False):
+    task = _label(title).rstrip(".")
+    line = "%s: %s%s" % (kind, task, "" if task[-1:] in ("!", "?") else ".")
+    if here:
+        return "%s You're at %s." % (line, place)
+    if via:
+        return "%s Head toward %s via %s." % (line, place, via)
+    return "%s Head to %s." % (line, place) if place else line
+
+
+class _Atlas:
+    """The module's places, the party's own, and what it has seen, from one read.
+    `ready` is false when the records disagree; then no place is named."""
+
+    def __init__(self, module, party, live, folder):
+        from utils.path_encounter_analyzer import build_active_module_snapshot
+        from utils.travel_map import party_members
+
+        self.module, self.live, self.folder, self.ready = module, live, folder, False
+        travel, where = live.get("map"), party["worldConditions"]
+        self.here = here = where["currentLocationId"]
+        if not isinstance(travel, dict):
+            return  # a save from before the engine's map
+        stands = {c["id"]: c.get("location") for c in live["characters"]}
+        members = [ident for ident, _ in party_members(party)]
+        if not members or any(stands.get(ident) != "loc:%s/%s" % (module, here) for ident in members):
+            return  # the engine and the tracker disagree about the party's place
+        self.snapshot = build_active_module_snapshot(module, roster=False, module_dir=folder)
+        self.nodes = nodes = self.snapshot["nodes"]
+        invalid = set(self.snapshot["invalid_location_ids"])
+        if (self.snapshot["read_errors"] or here not in nodes or here in invalid
+                or nodes[here]["area_id"] != where["currentAreaId"]):
+            return
+        self.visited = set(travel["visited"])
+        # Seen: the engine's visited record and the player's map agree.
+        self.known = {key for key, node in nodes.items()
+                      if key not in invalid and node["visited"] and self.been(key)} | {here}
+        self.names = _names(nodes)
+        self.open = not travel["closed"] and not travel["hazards"]
+        self.ready = True
+
+    def been(self, key):
+        return key == self.here or "loc:%s/%s" % (self.module, key) in self.visited
+
+    def approach(self, target) -> Tuple[Optional[str], Optional[str], bool]:
+        """(place, first stop, already there) for the main quest's own area or room."""
+        nothing = (None, None, False)
+        if not self.ready or not isinstance(target, str):
+            return nothing
+        here, nodes, names, known = self.here, self.nodes, self.names, self.known
+        if target == here:
+            return (names[here], None, True) if here in names else nothing
+        if target == nodes[here]["area_id"]:
+            return nothing  # inside the area already
+        if target in nodes:
+            goals = [target] if target in known else []
+        else:
+            # Every known way in counts here, so a doubtful second one is no guess.
+            goals = [key for key in known if nodes[key]["area_id"] == target
+                     and any(end in known and nodes[end]["area_id"] != target
+                             for end in self.snapshot["edges"].get(key, ()))]
+        first = self._first(goals[0]) if len(goals) == 1 else None
+        if first not in names or goals[0] not in names:
+            return nothing
+        return names[goals[0]], None if first == goals[0] else names[first], False
+
+    def waypoint(self, way) -> Tuple[Optional[str], Optional[str], bool]:
+        """The same for an authored waypoint: its place is public, its road only
+        where the party has been or the author says so."""
+        goal, names = way["destinationLocationId"], self.names
+        if goal not in names:
+            return None, None, False
+        if goal == self.here:
+            return names[goal], None, True
+        first = self._first(goal, way.get("publicRoad", ()))
+        return names[goal], names.get(first) if first != goal else None, False
+
+    def _first(self, goal, public=()) -> Optional[str]:
+        from utils.roster_conversion import declared_routes
+        from utils.travel_map import edge_ticks
+
+        if not self.open:
+            return None  # a road is not simply open
+        roads = _roads(self.module, self.snapshot, self.known, self.live)
+        for a, b in zip(public, public[1:]):
+            for start, end in ((a, b), (b, a)):
+                if end in self.snapshot["edges"].get(start, ()):
+                    roads.setdefault(start, set()).add(end)
+        declared = declared_routes(self.folder, [])
+        return _first_stop(roads, self.here, goal, lambda a, b: edge_ticks(self.nodes, declared, a, b))
+
+
+def _names(nodes) -> Dict[str, str]:
+    """Place names that mean one place in this module."""
+    count: Dict[str, int] = {}
+    labels = {key: _label(node["location_data"].get("name")) for key, node in nodes.items()}
+    for name in labels.values():
+        if name:
+            count[name.casefold()] = count.get(name.casefold(), 0) + 1
+    return {key: name for key, name in labels.items() if name and count[name.casefold()] == 1}
+
+
+def _roads(module, snapshot, known, live) -> Dict[str, Set[str]]:
+    """Roads between places the party has been. A road beside a locked door, or
+    one the area file does not state by id, counts only once it was walked."""
+    nodes = snapshot["nodes"]
+    walked = _walked(module, live)
+    out: Dict[str, Set[str]] = {}
+    for start in known:
+        stated = set(nodes[start]["internal_connections"]) | set(nodes[start]["area_connectivity_ids"])
+        for end in snapshot["edges"].get(start, ()):
+            if end not in known or end == start:
+                continue
+            if frozenset((start, end)) in walked or (
+                    end in stated and not _barred(nodes[start]) and not _barred(nodes[end])):
+                out.setdefault(start, set()).add(end)
+    return out
+
+
+def _barred(node):
+    """A door here that is locked, or not an ordinary one. Which road it stands
+    on is not recorded. (typedFacts.locks also lists chests, so it says nothing.)"""
+    return any(not isinstance(door, dict) or door.get("locked") is not False
+               or door.get("type") not in (None, "", "regular", "heavy")
+               for door in node["location_data"].get("doors") or [])
+
+
+def _walked(module, live) -> Set[frozenset]:
+    """Pairs of places one move joined: a departure and an arrival of one trip."""
+    prefix = "journal:%s/" % module
+    trips: Dict[str, Dict[str, str]] = {}
+    for entry in (live.get("journal") or {}).get("entries") or []:
+        if entry["id"].startswith(prefix) and entry["kind"] in ("departure", "arrival"):
+            trip = entry["id"][len(prefix):].rpartition("/")[0]
+            trips.setdefault(trip, {})[entry["kind"]] = entry["place"].partition("/")[2]
+    return {frozenset(t.values()) for t in trips.values() if len(t) == 2}
+
+
+def _first_stop(roads, here, goal, ticks) -> Optional[str]:
+    """The first stop of the quickest road, or None when none, or two tie."""
+    best = {goal: 0}
+    back: Dict[str, List[str]] = {}
+    for start, ends in roads.items():
+        for end in ends:
+            back.setdefault(end, []).append(start)
+    queue = [(0, goal)]
+    while queue:
+        cost, place = heapq.heappop(queue)
+        if cost > best[place] or place == here:
+            continue
+        for start in back.get(place, ()):
+            total = cost + ticks(start, place)
+            if total < best.get(start, total + 1):
+                best[start] = total
+                heapq.heappush(queue, (total, start))
+    if here not in best:
+        return None
+    stops = [end for end in roads[here] if end in best and best[end] + ticks(here, end) == best[here]]
+    return stops[0] if len(stops) == 1 else None

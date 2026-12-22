@@ -4,6 +4,9 @@
   "plotPoints": [
     {
       "id": "PP001",
+      "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+        {"label": "Look for clues where the caravans were attacked", "destinationLocationId": "TW01", "publicRoad": ["RO01", "RO03", "RO06", "TW01"]}
+      ]},
       "title": "Desperate Defense",
       "description": "The party arrives at Rangers' Outpost to find it in crisis. Three caravans have been massacred in five days with unnatural precision. Ranger Elen, the outpost's commander, recruits the party. Her prime lead is the captured Bandit Leader, Rusk, a man now terrified of his new master. The party must interrogate Rusk to learn the location of the main bandit camp and the identity of the sorcerer, Malarok, who now commands them.",
       "location": "RO001",
@@ -22,6 +25,13 @@
       "sideQuests": [
         {
           "id": "SQ001",
+          "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+            {"label": "Get the East Tower's bell ringing again", "destinationLocationId": "RO04", "publicRoad": ["RO01", "RO04"], "until": {"visited": ["RO04"]}},
+            {"label": "Ask Quartermaster Brann for the spare crystal", "destinationLocationId": "RO02", "publicRoad": ["RO01", "RO02"], "until": {"visited": ["RO02"]}},
+            {"label": "Get the West Tower's bell ringing again", "destinationLocationId": "RO05", "publicRoad": ["RO01", "RO03", "RO05"], "until": {"visited": ["RO05"]}},
+            {"label": "Get the North Tower's bell ringing again", "destinationLocationId": "RO06", "publicRoad": ["RO01", "RO03", "RO06"], "until": {"visited": ["RO06"]}},
+            {"label": "Tell Ranger Elen how the tower bells stand", "destinationLocationId": "RO01", "publicRoad": ["RO06", "RO03", "RO01"], "until": {"revisited": ["RO01"]}}
+          ]},
           "completedScenes": [
             {
               "locationId": "RO01",
@@ -73,6 +83,10 @@
         },
         {
           "id": "SQ002",
+          "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+            {"label": "Ask Trader Sila about the stolen goods", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"], "until": {"visited": ["RO03"]}},
+            {"label": "Ask Trader Sila where the goods were lost", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"], "activation": "started"}
+          ]},
           "title": "Merchant's Dilemma",
           "description": "Trader Sila, the outpost's primary goods supplier, is packing to leave. Her cart of rare alchemical supplies was stolen in a raid. She asks the party to retrieve a specific iron-banded chest from a small bandit cache a few miles away. If they succeed, she'll stay.",
           "involvedLocations": [
@@ -86,6 +100,10 @@
     },
     {
       "id": "PP002",
+      "publicLead": {"version": 1, "waypoints": [
+        {"label": "Scout the Bandit Trail beyond the Ambush Site", "destinationLocationId": "TW02", "publicRoad": ["TW01", "TW02"], "until": {"visited": ["TW05"]}, "recommendedLevel": 2},
+        {"label": "Break the bandits' hold on the stronghold", "destinationLocationId": "TW05", "publicRoad": ["TW01", "TW02", "TW05"], "after": {"visited": ["TW05"]}, "recommendedLevel": 2}
+      ]},
       "title": "Into the Thornwood",
       "description": "Following leads from Rusk, the party ventures into the Thornwood Wilds to find the main bandit camp, the Bandit Stronghold, a fortified camp deep in the wilds. They must overcome unnaturally aggressive wildlife and bandit patrols to reach the camp. Along the way they can find Gareth and Kael, two captives who escaped and are holed up in the Wolf's Den, and they learn that the other captives were already sent north. At the camp they find clues about Malarok's ultimate goal.",
       "location": "TW001",
@@ -110,6 +128,9 @@
       "sideQuests": [
         {
           "id": "SQ003",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Help the hermit clear the spring", "destinationLocationId": "TW04", "publicRoad": ["TW01", "TW04"], "after": {"visited": ["TW04"]}}
+          ]},
           "title": "The Hermit's Warning",
           "description": "Maelo's scrying spring is tainted, and its corrupted guardian, a Tainted Naiad, rises when anyone tries to cleanse it. Free her (Remove Curse, Lesser Restoration, or Persuasion DC 15 with an offering of clean water) or defeat her, and the spring runs clean. Maelo then scries the threat (the Voidstone at the hilltop ruins) and gives the party his Iron Charm and a flask of the purified water.",
           "involvedLocations": [
@@ -130,6 +151,9 @@
         },
         {
           "id": "SQ004",
+          "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+            {"label": "Look for Ranger Gareth at the Wolf's Den", "destinationLocationId": "TW06", "publicRoad": ["TW01", "TW06"]}
+          ]},
           "title": "Rescue the Lost",
           "description": "The party follows tracks from the Ambush Site north to the Wolf's Den Cave where Ranger Gareth and Merchant Kael are making a desperate stand against corrupted wolves. Gareth has a partially completed map of the bandit camp's patrols. Kael overheard the bandits talking about 'gathering tributes for the master's ritual' at some 'forgotten altar'. Both survivors reveal they were being held as captives for a terrible sacrifice.",
           "involvedLocations": [
@@ -153,6 +177,10 @@
     },
     {
       "id": "PP003",
+      "publicLead": {"version": 1, "waypoints": [
+        {"label": "Search the stronghold for where the captives went", "destinationLocationId": "TW05", "publicRoad": ["TW02", "TW05"], "until": {"visited": ["NC01"]}},
+        {"label": "Find where the corruption comes from", "destinationLocationId": "NC02", "publicRoad": ["NC01", "NC02"], "after": {"visited": ["NC01"]}}
+      ]},
       "title": "The Corrupted Grove",
       "description": "The trail leads north to a blighted part of the forest where the trees are twisted and the air hums with dark energy. The party must navigate this dangerous grove to find the source of the sorcerer's power, following the increasing cold of the iron charm from Maelo.",
       "location": "NCW001",
@@ -171,6 +199,9 @@
       "sideQuests": [
         {
           "id": "SQ005",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Help the Withered Hart", "destinationLocationId": "NC03", "publicRoad": ["NC01", "NC03"], "after": {"visited": ["NC03"]}}
+          ]},
           "title": "Aid the Withered Hart",
           "description": "The forest's last guardian holds the hollow against the corruption and a maddened owlbear. Heal or steady it (the Iron Charm, Medicine DC 14, or Animal Handling DC 15) and it guides the party to the Nexus by a hidden way.",
           "involvedLocations": [
@@ -191,6 +222,9 @@
         },
         {
           "id": "SQ006",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Help Ranger Thane at the camp", "destinationLocationId": "NC04", "publicRoad": ["NC01", "NC02", "NC04"], "after": {"visited": ["NC04"]}}
+          ]},
           "title": "The Ranger's Oath",
           "description": "Ranger Thane, sent from a distant outpost, is being consumed by the corruption at his camp. Reach him by talk (his oath, his daughter's locket) and perform the cleansing rite, and he is freed and may join the party; or grant the end he asks for.",
           "involvedLocations": [
@@ -213,6 +247,9 @@
     },
     {
       "id": "PP004",
+      "publicLead": {"version": 1, "waypoints": [
+        {"label": "Stop the ritual at the Nexus", "destinationLocationId": "NC05", "publicRoad": ["NC01", "NC02", "NC05"], "recommendedLevel": 3}
+      ]},
       "title": "Confronting the Corruptor",
       "description": "Deep within the ruins, the party finds Malarok the Corruptor. He is performing a dark ritual to absorb the power of a large, pulsating Voidstone Shard set upon an altar. He is a formidable spellcaster, protected by elite bodyguards and the stone's foul energy. The party must defeat Malarok and destroy the Voidstone to end his threat. Purified water from Maelo's spring may be crucial for cleansing the Voidstone's corruption.",
       "location": "NCW001",
@@ -235,6 +272,9 @@
     },
     {
       "id": "PP005",
+      "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+        {"label": "Report back to the Rangers' Command Post", "destinationLocationId": "RO01"}
+      ]},
       "title": "Report to Commander Elen (but she's gone!)",
       "description": "When the party reports their success to Ranger Marcus at the Rangers' Command Post, they discover Ranger Elen has vanished! Ranger Marcus explains that Elen received an urgent message: people are vanishing in Harrow's Hollow with the same signs of corruption seen here. She rode out at once, leaving a note: 'Disappearances in Harrow's Hollow - same signs as here. I am going. Tell our allies to follow if they can. -E' DM NOTE: In the response that narrates the report, record Ranger Elen's departure with resolveOccupant, outcome departed, reason \"rode to Harrow's Hollow\"; she does not join the party and does not stay. As the outpost's reward, Ranger Marcus pays each party member, companions included, fifty gold pieces from the outpost's coffers: Marcus is not a party character, so record it as an updateCharacterInfo change adding 50 gold on each party member, never transferCurrency or splitCurrency. Then wrap up this module's storylines and tell the players they can travel to Harrow's Hollow to find Elen and investigate the disappearances.",
       "location": "RO001",

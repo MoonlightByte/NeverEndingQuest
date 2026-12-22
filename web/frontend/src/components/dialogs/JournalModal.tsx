@@ -137,6 +137,13 @@ function JournalModalBody() {
   const completeLine = plot?.moduleComplete === true
     ? <p className="neq-journal-description" role="status">{`${plot.moduleTitle || 'This adventure'} is complete. Every main quest is closed.`}</p>
     : null
+  // #2577: where to go next, from the server's records; absent when it has none to give.
+  const leadsNote = plot?.leads?.length
+    ? <section aria-label="Leads" className="neq-journal-quest">
+      <h3 className="neq-journal-quest-title">Leads</h3>
+      {plot.leads.map((line) => <p key={line} className="neq-journal-description">{line}</p>)}
+    </section>
+    : null
 
   useEffect(() => {
     if (ember || mobile) return
@@ -162,7 +169,7 @@ function JournalModalBody() {
   if (ember) return <DesktopJournal onClose={closeDialog}>
     <JournalPage heading="Current Objectives" quests={unavailable ? [] : activeQuests} keyboardScrollable>
       {plotError ? <p role="alert">Could not load quest data. Close and reopen the journal to retry.</p> : plot === null ? <p role="status">Fetching your journal…</p> : discovered.length === 0 ? <p>No discovered quests have been recorded yet.</p> : null}
-      {unavailable ? null : completeLine}
+      {unavailable ? null : <>{completeLine}{leadsNote}</>}
     </JournalPage>
     <JournalPage heading="A Chronicle of Deeds" quests={unavailable ? [] : completedQuests} keyboardScrollable />
   </DesktopJournal>
@@ -189,7 +196,7 @@ function JournalModalBody() {
             heading="Current Objectives"
             quests={activeQuests}
           >
-            {completeLine}
+            {completeLine}{leadsNote}
           </JournalPage>
           <JournalPage
             heading="A Chronicle of Deeds"

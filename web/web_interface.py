@@ -5554,6 +5554,14 @@ def handle_plot_data_request(data=None):
             except Exception:
                 plot_data["moduleComplete"] = False
             plot_data["moduleTitle"] = current_module.replace("_", " ")
+            # #2577: the Leads note, computed on request and never stored; left out when unavailable.
+            try:
+                from utils.quest_leads import leads as _leads
+                lead_lines = _leads(current_module, _engine_plot)
+                if lead_lines:
+                    plot_data["leads"] = lead_lines
+            except Exception:
+                debug("WEB_INTERFACE: Leads note unavailable", category="web_interface")
         # The 'emit' function sends the data over the web socket connection to the player's browser.
         emit('plot_data_response', _ui_response(data, {'data': plot_data}))
 
