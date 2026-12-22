@@ -101,14 +101,17 @@ def _fault(row, rooms, quest_ids):
     for name in ("after", "until"):
         if name in row:
             when = row[name]
-            if (not isinstance(when, dict) or not when or set(when) - {"visited", "completed"}
+            if (not isinstance(when, dict) or not when
+                    or set(when) - {"visited", "completed"} - ({"revisited"} if name == "until" else set())
+                    or not _texts(when.get("revisited", ["-"]), 99, lambda v: v == "-" or room(v))
                     or not _texts(when.get("visited", ["-"]), 99, lambda v: v == "-" or room(v))
                     or not _texts(when.get("completed", ["-"]), 99, lambda v: v == "-" or quest_ids[v] == 1)):
                 return name
     if "until" in row:
         after, until = row.get("after", {}), row["until"]
         met = {k: set(after.get(k, ())) for k in ("visited", "completed")}
-        if (("visited" not in until or met["visited"] and met["visited"] <= set(until["visited"]))
+        if ("revisited" not in until
+                and ("visited" not in until or met["visited"] and met["visited"] <= set(until["visited"]))
                 and set(until.get("completed", ())) <= met["completed"]):
             return "until already holds"
     level = row.get("recommendedLevel", 1)
@@ -258,9 +261,14 @@ def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
     clean_leads(authored, [node["location_data"] for node in atlas.nodes.values()])
     plans = {key: e[FIELD] for key, _, e in quests.entries(authored) if FIELD in e}
     status = {key: e["status"] for key, _, e in rows}
+    ticks, left = _ticks(atlas.module, atlas.live), _departures(atlas.module, atlas.live)
 
-    def holds(when):
+    def holds(when, quest):
+        # revisited: the party has been there, and left, since the quest's last record. It
+        # ends a direction to go back; what was said there is not recorded.
         return (("visited" not in when or any(atlas.been(key) for key in when["visited"]))
+                and ("revisited" not in when or quest in ticks
+                     and any(left.get(key, -1) >= ticks[quest] for key in when["revisited"]))
                 and all(status.get(key) == quests.COMPLETED for key in when.get("completed", ())))
 
     out = {}
@@ -276,9 +284,11 @@ def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
             if not begun and way.get("activation", plan.get("activation")) != "ready":
                 continue  # its own word first, then the quest's
             place, until = way["destinationLocationId"], way.get("until")
-            # A visit retires a direction, not the task there: it stays until the party leaves.
-            done = until and holds(until) and not (place == atlas.here and place in until.get("visited", ()))
-            if holds(way.get("after", {})) and not done:
+            # A visit retires a direction, not the task there: it stays until the party leaves,
+            # and a later stay does not bring it back.
+            done = until and holds(until, key) and not (
+                place == atlas.here and place not in left and place in until.get("visited", ()))
+            if holds(way.get("after", {}), key) and not done:
                 out[key] = way
                 break
     return out
@@ -317,6 +327,16 @@ def _ticks(module, live):
     prefix = quests.quest_id(module, "")
     return {r["id"][len(prefix):]: r["log"][-1]["tick"] for r in live["quests"]
             if r["id"].startswith(prefix) and r.get("log")}
+
+
+def _departures(module, live) -> Dict[str, int]:
+    """{place: when the party last left it}, from the engine's journal."""
+    prefix, out = "loc:%s/" % module, {}
+    for entry in (live.get("journal") or {}).get("entries") or []:
+        if entry["kind"] == "departure" and entry["place"].startswith(prefix):
+            key = entry["place"][len(prefix):]
+            out[key] = max(out.get(key, -1), entry.get("tick", -1))
+    return out
 
 
 def _label(value):

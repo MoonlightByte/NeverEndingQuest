@@ -30,7 +30,7 @@
             {"label": "Ask Quartermaster Brann for the spare crystal", "destinationLocationId": "RO02", "publicRoad": ["RO01", "RO02"], "until": {"visited": ["RO02"]}},
             {"label": "Get the West Tower's bell ringing again", "destinationLocationId": "RO05", "publicRoad": ["RO01", "RO03", "RO05"], "until": {"visited": ["RO05"]}},
             {"label": "Get the North Tower's bell ringing again", "destinationLocationId": "RO06", "publicRoad": ["RO01", "RO03", "RO06"], "until": {"visited": ["RO06"]}},
-            {"label": "Tell Ranger Elen how the tower bells stand", "destinationLocationId": "RO01", "publicRoad": ["RO06", "RO03", "RO01"]}
+            {"label": "Tell Ranger Elen how the tower bells stand", "destinationLocationId": "RO01", "publicRoad": ["RO06", "RO03", "RO01"], "until": {"revisited": ["RO01"]}}
           ]},
           "completedScenes": [
             {

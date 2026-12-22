@@ -507,7 +507,8 @@ def _update_completion_ids(record, id_mappings):
         if isinstance(room, str) and room in id_mappings:
             way["destinationLocationId"] = id_mappings[room]
             changed = True
-        for holder, key in ((way, "publicRoad"), (way.get("after"), "visited"), (way.get("until"), "visited")):
+        for holder, key in ((way, "publicRoad"), (way.get("after"), "visited"), (way.get("until"), "visited"),
+                            (way.get("until"), "revisited")):
             rooms = holder.get(key) if isinstance(holder, dict) else None
             for i, room in enumerate(rooms if isinstance(rooms, list) else ()):
                 if isinstance(room, str) and room in id_mappings:

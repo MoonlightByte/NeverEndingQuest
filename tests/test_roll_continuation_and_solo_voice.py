@@ -2516,6 +2516,11 @@ def test_waypoints_run_in_order_and_retire(waypoint_game):
     assert game.lines() == [first + " You're at Ford."]
     game.stand("A01", "A001")
     assert game.lines() == [second + " Head to Old Gate."]
+    game.live["journal"]["entries"].append(
+        dict(id="journal:Old_World/1/departure", kind="departure", place="loc:Old_World/A02", tick=1))
+    game.stand("A02", "A001")
+    assert game.lines() == [second + " Head to Old Gate."]  # back at the ford: that task is behind them
+    game.stand("A01", "A001")
     game.status = dict(P1="completed", S1="completed")
     assert game.lines() == []
     game.author(S1=dict(activation="ready", waypoints=[
@@ -2571,14 +2576,45 @@ def test_old_game_borrows_waypoints_from_the_same_shipped_adventure(waypoint_gam
     assert game.lines() == [label + " Head toward Old Gate via Ford."]
 
 
+def test_a_direction_to_go_back_ends_once_the_party_went_and_left(waypoint_game):
+    game = waypoint_game
+    row, title = "Side quest: Tell the camp how the ford stands.", "Side quest: Task 1."
+    game.author(S1=dict(waypoints=[_way("Tell the camp how the ford stands", "A01", until=dict(revisited=["A01"]))]))
+    game.status, game.ticks = dict(P1="completed", S1="started"), dict(S1=50)
+
+    def left(tick, place="loc:Old_World/A01", kind="departure"):
+        game.live["journal"]["entries"].append(
+            dict(id="journal:Old_World/%d/%s" % (tick, kind), kind=kind, place=place, tick=tick))
+
+    game.stand("A02", "A001")
+    assert game.lines() == [row + " Head to Camp."]
+    left(40)  # before the quest's last record
+    left(60, "loc:Old_World/A02")
+    left(60, "loc:Elsewhere/A01")
+    left(60, kind="arrival")
+    assert game.lines() == [row + " Head to Camp."]
+    game.stand("A01", "A001")
+    assert game.lines() == [row + " You're at Camp."]  # there now, not yet left
+    left(70)
+    game.stand("A02", "A001")
+    assert game.lines() == [title]  # the quest itself is still open
+    game.stand("A01", "A001")
+    assert game.lines() == [title]  # a later stay does not bring it back
+    game.ticks = dict(S1=80)
+    assert game.lines() == [row + " You're at Camp."]  # new progress does
+    game.status["S1"] = "completed"
+    assert game.lines() == []
+
+
 GOOD_WAY = dict(label="Cross the ford to the old gate", destinationLocationId="B01", publicRoad=["A01", "A02", "B01"],
-                after=dict(visited=["A01"]), until=dict(visited=["B01"], completed=["P1"]), recommendedLevel=2)
+                after=dict(visited=["A01"]), until=dict(visited=["B01"], revisited=["A02"], completed=["P1"]), recommendedLevel=2)
 
 
 @pytest.mark.parametrize("change,schema_ok", [
     (dict(), True), (dict(label="Go east"), False), (dict(label="x" * 61), False), (dict(label="Cross the ford."), False),
     (dict(label="Cross the f\u00f6rd now"), False), (dict(destinationLocationId="gate"), False), (dict(extra=1), False),
     (dict(publicRoad=["B01"]), False), (dict(recommendedLevel=0), False), (dict(recommendedLevel=21), False),
+    (dict(after=dict(revisited=["A01"])), False), (dict(until=dict(revisited=["Z09"])), True),
     (dict(activation="soon"), False), (dict(after={}), False), (dict(until=dict(visited=[])), False), (dict(after=dict(seen=["A01"])), False),
     (dict(destinationLocationId="Z09", publicRoad=["A01", "Z09"]), True), (dict(publicRoad=["A02", "B01", "A01"]), True),
     (dict(publicRoad=["A01", "B01"]), True), (dict(after=dict(completed=["P9"])), True),
@@ -2634,6 +2670,9 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP004=[3]), Keep_of_Doom=dict(
         PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
+    going_back = [(k, w["until"]["revisited"]) for k, lead in leads.items() for w in lead["waypoints"]
+                  if "revisited" in w.get("until", {})]
+    assert going_back == ([("SQ001", ["RO01"])] if module == "The_Thornwood_Watch" else [])
     validator = ModuleValidator(folder, root / "schemas")
     validator.validate_typed_facts()
     assert not validator.results["typed_facts"]["failed"]
@@ -2643,11 +2682,11 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
 def test_creator_keeps_waypoints_true_when_rooms_are_renumbered():
     from core.generators.module_generator import _update_completion_ids
     entry = dict(publicLead=dict(version=1, waypoints=[
-        _way(to="B01", publicRoad=["A01", "B01"], after=dict(visited=["A01"]), until=dict(visited=["B01"], completed=["B01"])),
+        _way(to="B01", publicRoad=["A01", "B01"], after=dict(visited=["A01"]), until=dict(visited=["B01"], revisited=["B01"], completed=["B01"])),
         None, dict(publicRoad="A01", after=3)]))
     assert _update_completion_ids(entry, dict(A01="A11", B01="B11"))
     assert entry["publicLead"]["waypoints"] == [
-        _way(to="B11", publicRoad=["A11", "B11"], after=dict(visited=["A11"]), until=dict(visited=["B11"], completed=["B01"])),
+        _way(to="B11", publicRoad=["A11", "B11"], after=dict(visited=["A11"]), until=dict(visited=["B11"], revisited=["B11"], completed=["B01"])),
         None, dict(publicRoad="A01", after=3)]
     assert not _update_completion_ids(dict(publicLead=[1]), dict(A01="A11"))
 
