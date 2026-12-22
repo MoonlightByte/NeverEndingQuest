@@ -1332,6 +1332,47 @@ def test_no_block_is_made_unless_a_reviewed_reply_settles(group_game, monkeypatc
     assert game.xp.freeze(game.party).eligible == ()
 
 
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+@pytest.mark.parametrize("rated, own, total", [
+    ("row", None, 200), ("row", 2, 450), ("boss", None, 700), ("nobody", None, 0), ("wrong", None, 0)])
+def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeypatch, tmp_path, rated, own, total):
+    import json
+
+    game = group_game
+    oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    path = tmp_path / "modules" / game.module / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    row = declared["dispositions"][0]
+    assert (row["name"], row["challengeRating"]) == ("Thorn-Touched Dryad Sylara", 1)
+    if rated != "row":
+        del row["challengeRating"]
+    if rated == "wrong":
+        row["challengeRating"] = "1"
+    if rated == "boss":
+        boss = {"locationId": "NC02", "occupant": "thorn_touched_dryad_sylara"}
+        declared.update(bossEncounters=[boss], bossPersonCR=dict(boss, challengeRating=3))
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    if not own:  # before any fight there is no sheet
+        assert dict(game.xp.freeze(game.party).eligible).get(oid, 0) == total
+    sheet = {"name": "Thorn-Touched Dryad Sylara", "hitPoints": 0, "maxHitPoints": 20}
+    (tmp_path / "characters" / "thorn_touched_dryad_sylara.json").write_text(
+        json.dumps(dict(sheet, **({"challengeRating": own} if own else {}))))
+    assert dict(game.xp.freeze(game.party).eligible).get(oid, 0) == total
+
+    encounter = {"encounterId": "NC02-E1", "encounterSummary": "", "creatures": [
+        {"type": "player", "name": "Mara", "status": "alive"},
+        {"type": "npc", "faction": "hostile", "name": sheet["name"], "occupantId": oid, "status": "unconscious"}]}
+    fight = tmp_path / "encounter.json"
+    fight.write_text(json.dumps(encounter))
+    paid = []
+    monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", lambda e, c, amount, **k: (
+        paid.append(amount), dict(encounter, combatState={"completion": {}}))[1])
+    game.xp.settle_combat(str(fight), [], fence=0)
+    assert paid == [total // 2]
+    if total:
+        assert commit_all(game, [stand_down(oid)]) is None and game.each() == [total // 2] * 2
+
+
 @CAMP
 @pytest.mark.parametrize("puzzle_first", [True, False])
 def test_a_solved_puzzle_and_its_guardian_standing_down_pay_once(group_game, monkeypatch, tmp_path, puzzle_first):

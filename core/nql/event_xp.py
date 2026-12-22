@@ -12,14 +12,14 @@ from types import SimpleNamespace
 from core.nql import experience, genesis, occupants
 from utils.enhanced_logger import warning
 from utils.module_path_manager import ModulePathManager, character_sheet_path
-from utils.roster_conversion import Game, seeds
+from utils.roster_conversion import DECLARATION, Game, load, seeds
 from utils.state_transaction import (
     JournalPhase, ParticipantKind, StateTransactionCoordinator, TransactionError,
     TransactionBlockedError, TransactionRecoveryRequiredError, _durable_sync_directory, _durable_write_json,
     _load_json_strict,
 )
 from utils.transient_filesystem import retry_transient_filesystem
-from utils.xp import combat_award, get_xp_for_cr, load_json_file
+from utils.xp import combat_award, get_xp_for_cr, load_json_file, person_hint_cr
 
 LEDGER_PATH = "modules/event_xp.json"
 INVALID = "Use an eligible occupant ID and matching resolutionMethod."
@@ -476,9 +476,32 @@ def _price(seed, root):
     try:
         with open(_sheet_path(seed, root), encoding="utf-8") as stream:
             cr = json.load(stream).get("challengeRating")
-        return get_xp_for_cr(cr) if type(cr) in (int, float, str) else 0
+        xp = get_xp_for_cr(cr) if type(cr) in (int, float, str) else 0
     except (OSError, ValueError, TypeError, ZeroDivisionError, AttributeError):
-        return 0
+        xp = 0
+    return xp or get_xp_for_cr(_person_rating(seed, root))
+
+
+def _person_rating(seed, root):
+    """The challenge rating a module gives a person, or None. A sheet made for a
+    person seldom has one. It stands on the row that says how they feel about
+    the party, or is the one the creator gave its boss."""
+    if seed.kind != "person":
+        return None
+    try:
+        declared = load(os.path.join(root, "modules", seed.module, DECLARATION))
+        rows = [row for row in declared.get("dispositions") or []
+                if (row.get("location"), row.get("name")) == (seed.loc, seed.name)]
+        rating = person_hint_cr(rows[0].get("challengeRating")) if len(rows) == 1 else None
+        if rating is not None:
+            return rating
+        boss = {"locationId": seed.loc, "occupant": seed.id.rsplit("/", 1)[-1]}
+        hint = declared.get("bossPersonCR") or {}
+        if boss in (declared.get("bossEncounters") or []) and boss.items() <= hint.items():
+            return person_hint_cr(hint.get("challengeRating"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
 
 
 def _unrated(seed, root):
@@ -1343,7 +1366,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
         epoch, known_epoch = None, False
     encounter = load_json_file(encounter_path)
     tracker = load_json_file(os.path.join(root, "party_tracker.json"))
-    bound, paid, settled_members = {}, {}, set()
+    bound, paid, settled_members, ratings = {}, {}, set(), {}
     try:
         _, ledger = _ledger(coordinator, root)
         paid = ledger["subjects"]
@@ -1356,6 +1379,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
             found = _combat_ids(encounter, listed, rows, place)
             bound = {index: oid for index, oid in found.items() if oid not in groups}
             settled_members = _paid_members_in_fight(root, encounter, found, groups, rows, place, paid)
+            ratings = {index: _person_rating(listed[oid], root) for index, oid in bound.items()}
     except (OSError, ValueError, TransactionError, TypeError, AttributeError, KeyError) as exc:
         warning("EVENT XP: combat credit lookup skipped (%s)" % type(exc).__name__, category="xp_tracking")
 
@@ -1366,7 +1390,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
                 if oid in paid and oid not in previous and paid[oid].get("encounterId", "") != encounter_id}
     excluded |= settled_members
     priced = {}
-    narrative, amount = combat_award(encounter, tracker, excluded=excluded, priced=priced)
+    narrative, amount = combat_award(encounter, tracker, excluded=excluded, priced=priced, ratings=ratings)
     credits = {oid: {"source": "combat", "xp": priced[index], "encounterId": encounter_id}
                for index, oid in bound.items() if index in priced and oid not in paid}
     encounter = apply_combat_rewards(encounter_path, character_paths, amount, timeout_seconds=None, fence=fence)
