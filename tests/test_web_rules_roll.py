@@ -959,3 +959,147 @@ def test_task_helper_leaving_at_cave(game, monkeypatch, case):
         assert messages[-1] == history[0] and len(history) == 1
     path.write_text(json.dumps(live))  # Restore a world without this release.
     assert rule not in str(helpers.model_context(history))
+
+
+@pytest.fixture(params=["The_Thornwood_Watch", "My_Own_Module"])
+def group_game(tmp_path, monkeypatch, request):
+    """The real rules engine on a shipped module, and on the same files as a creator's module."""
+    import json
+    import pathlib
+    import shutil
+    from types import SimpleNamespace
+    from core.nql import event_xp as xp, occupants
+
+    module = request.param
+    source = pathlib.Path(__file__).resolve().parents[1] / "modules" / "The_Thornwood_Watch"
+    folder = tmp_path / "modules" / module
+    shutil.copytree(source, folder, ignore=shutil.ignore_patterns("media", "saved_games", "*.png", "*.jpg"))
+    for name in ("module_context.json", "module_context_BU.json", "module_plot_BU.json", "module_declaration.json"):
+        path = folder / name
+        if path.exists():
+            path.write_text(path.read_text(encoding="utf-8").replace("The_Thornwood_Watch", module), encoding="utf-8")
+    (tmp_path / "characters").mkdir()
+    for name in ("Mara", "Hilda"):
+        (tmp_path / "characters" / (name.lower() + ".json")).write_text(json.dumps(
+            {"name": name, "level": 1, "experience_points": 0, "hitPoints": 10, "maxHitPoints": 10}))
+    party = {"module": module, "partyMembers": ["Mara", "Hilda"], "partyNPCs": [], "worldConditions": {
+        "year": 1492, "month": "Springmonth", "day": 1, "time": "09:44:00",
+        "currentLocationId": "RO06", "currentLocation": "North Tower Overlook", "currentAreaId": "RO001"}}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    (tmp_path / "modules" / "world_registry.json").write_text(json.dumps({"modules": {module: {}}}))
+    monkeypatch.chdir(tmp_path)
+    place, oid = "loc:%s/RO06" % module, "occ:%s/RO06/bandit" % module
+    assert occupants.request(view=(place,))["ok"]
+    requests = iter(range(100))
+
+    def engine(line):
+        reply = occupants.request(line % oid, "test:%d" % next(requests), view=(place,))
+        assert reply["ok"], reply
+
+    def action(count=None, outcome="departed", method="parley"):
+        params = {"occupantId": oid, "outcome": outcome, "reason": "agreed to go"}
+        if count is not None:
+            params["count"] = count
+        if method:
+            params["resolutionMethod"] = method
+        return {"action": "resolveOccupant", "parameters": params}
+
+    def settle(*args, **kwargs):
+        origin, act = xp.freeze(party), action(*args, **kwargs)
+        refusal = xp.problem([act], origin)
+        if not refusal:
+            candidate = json.dumps({"narration": "They go.", "actions": [act]})
+            xp.commit(candidate, act, xp.Approval(candidate, origin), current=lambda: None)
+        return refusal
+
+    def each():
+        return [json.loads((tmp_path / "characters" / (n + ".json")).read_text())["experience_points"]
+                for n in ("mara", "hilda")]
+
+    def fight(number, beaten, *, bind=True):
+        """What the finished fight pays each member, and its record on the roster."""
+        encounter = {"encounterId": "RO06-E%d" % number, "encounterSummary": "", "creatures": [
+            {"type": "player", "name": "Mara", "status": "alive"}] + [
+            {"type": "enemy", "name": "Bandit_%d" % i, "monsterType": "bandit", "status": "dead",
+             "currentHitPoints": 0, **({"occupantId": oid} if bind else {})} for i in range(beaten)]}
+        (tmp_path / "modules" / "encounters").mkdir(exist_ok=True)
+        path = tmp_path / "modules" / "encounters" / ("encounter_RO06-E%d.json" % number)
+        path.write_text(json.dumps(encounter))
+        paid = []
+
+        def rewards(encounter_path, character_paths, amount, **kwargs):
+            paid.append(amount)
+            return dict(encounter, combatState={"completion": {}})
+
+        monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", rewards)
+        xp.settle_combat(str(path), [], fence=0)
+        occupants.resolve_combat("RO06-E%d" % number)
+        return paid[0]
+
+    def row():
+        live = json.loads((tmp_path / "live_state.json").read_text())
+        return next(o for o in live["occupants"] if o["id"] == oid)
+
+    return SimpleNamespace(xp=xp, occupants=occupants, party=party, module=module, oid=oid, engine=engine,
+                           action=action, settle=settle, each=each, fight=fight, row=row)
+
+
+@pytest.mark.parametrize("count, outcome, method, members", [
+    (2, "departed", "parley", 2), (4, "surrendered", "submission", 4), (3, "defeated", "takedown", 3),
+    (None, "departed", "parley", 2)])
+def test_uncounted_group_is_counted_settled_and_paid_once(group_game, count, outcome, method, members):
+    game = group_game
+    assert "count" not in game.row() and game.row()["range"] == {"min": 2, "max": 4}
+    for outside in (1, 5, True, "2"):
+        assert game.settle(outside, outcome, method) == game.xp.INVALID
+    assert game.settle(count, "died" if method == "parley" else "fled", method) == game.xp.INVALID
+    assert game.settle(count, outcome, method) is None
+    assert game.row()["count"] == 0
+    assert [(t["outcome"], t["count"]) for t in game.row()["tally"]] == [(outcome, members)]
+    assert game.each() == [members * 25 // 2] * 2
+    assert game.settle(count, outcome, method) == game.xp.INVALID
+    assert game.each() == [members * 25 // 2] * 2
+
+
+def test_group_settled_in_part_pays_each_member_once_even_after_a_return(group_game):
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    assert game.settle(5) == game.xp.INVALID
+    assert game.settle(1) is None and game.row()["count"] == 3 and game.each() == [12, 12]
+    assert game.settle(1, "surrendered", "submission") is None and game.row()["count"] == 2 and game.each() == [24, 24]
+    game.engine('return occupant "%s" from departed "agreed to go" by 1;')
+    # Three stand here and two of them were never paid for.
+    assert game.settle() is None and game.row()["count"] == 0 and game.each() == [49, 49]
+    game.engine('return occupant "%s" from departed "agreed to go" by 2;')
+    assert game.settle(2) == game.xp.INVALID and game.each() == [49, 49]
+
+
+def test_fight_after_a_settlement_pays_only_members_not_yet_paid(group_game):
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    assert game.settle(3) is None and game.each() == [37, 37]
+    game.engine('return occupant "%s" from departed "agreed to go" by 3;')
+    # All four fight: one was never paid for. The pay is shared by two.
+    assert game.fight(1, 2) == 25 // 2
+    assert game.fight(2, 2) == 0
+    assert game.row()["count"] == 0
+
+
+def test_group_beaten_in_part_still_pays_for_those_who_then_leave(group_game):
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    # No settlement yet: the fight pays for each one beaten, as before.
+    assert game.fight(1, 3, bind=False) == 75 // 2
+    assert game.row()["count"] == 1
+    assert game.settle(1) is None and game.each() == [12, 12]
+
+
+def test_group_leaving_without_a_method_is_counted_and_earns_nothing(group_game):
+    game = group_game
+    act = game.action(3, method=None)
+    assert not game.xp.is_settlement(act, game.xp.freeze(game.party))
+    apply = game.occupants.apply_dm_action
+    assert not apply("resolveOccupant", game.action(5, method=None)["parameters"], "dm:1", game.module, "RO06")["ok"]
+    assert "count" not in game.row()
+    assert apply("resolveOccupant", act["parameters"], "dm:2", game.module, "RO06")["ok"]
+    assert game.row()["count"] == 0 and game.row()["tally"][0]["count"] == 3 and game.each() == [0, 0]
