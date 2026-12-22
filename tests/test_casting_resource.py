@@ -363,3 +363,232 @@ def test_short_rest_down_member_does_not_block_another(tmp_path, monkeypatch, do
             assert saved["hitPoints"] > 11 and list(saved["hitDice"].values()) == [1]
             if name == "Sylwen":
                 assert saved["hitPoints"] == 15
+
+
+# #2597: the storyteller's replies right after a finished fight, as captured (seat28 API 234: the
+# foes were dead; seat24 API 242: the foes were alive and the party had fled).
+AFTER_WON_FIGHT = (
+    '{"narration":"The failed crossing gives the ambushers their moment. A bandit warrior and two bandits'
+    " burst from the thornbushes, blades and mace flashing in the dark. Gareth's arrow snaps through the "
+    'clearing, and Kira darts to your flank as the fight erupts.","actions":[{"action":"createEncounter",'
+    '"parameters":{"encounterSummary":"The party\'s stealthy crossing failed, and the ambushers sprang the'
+    'ir trap on the Bandit Trail. Combat has concluded: all three attackers are dead, and Hilda, Ranger G'
+    'areth, and Scout Kira remain unharmed. Gareth fired three arrows and recovered one. The brush is dis'
+    'turbed; the bodies and weapons remain. The party earned 50 XP each, already applied.","player":"hild'
+    'a","npcs":["Ranger Gareth","Scout Kira"],"monsters":["Bandit Warrior","Bandit","Bandit"],"monsterKey'
+    's":{"monster:0":"bandit_warrior","monster:1":"bandit","monster:2":"bandit"},"scene":{"participants":'
+    '[{"participantKey":"player:0","participation":"active","initiativeEligible":true,"controller":"human'
+    '"},{"participantKey":"npc:0","participation":"active","initiativeEligible":true,"controller":"actor_'
+    'agent","side":"party"},{"participantKey":"npc:1","participation":"active","initiativeEligible":true,'
+    '"controller":"actor_agent","side":"party"},{"participantKey":"monster:0","participation":"active","i'
+    'nitiativeEligible":true,"controller":"actor_agent"},{"participantKey":"monster:1","participation":"a'
+    'ctive","initiativeEligible":true,"controller":"actor_agent"},{"participantKey":"monster:2","particip'
+    'ation":"active","initiativeEligible":true,"controller":"actor_agent"}],"relations":[{"subjectKey":"m'
+    'onster:0","objectKey":"player:0","disposition":"hostile"},{"subjectKey":"monster:1","objectKey":"pla'
+    'yer:0","disposition":"hostile"},{"subjectKey":"monster:2","objectKey":"player:0","disposition":"host'
+    'ile"}],"objectives":[{"ownerKeys":["monster:0","monster:1","monster:2"],"kind":"defeat","targetKeys"'
+    ':["player:0","npc:0","npc:1"],"status":"active"}],"disclosureGrants":[]}}}]}'
+)
+AFTER_FLED_FIGHT = (
+    '{"narration":"The failed attempt carries you into the open before you can reach cover. Malarok turns'
+    ' from the altar, the Voidstone\'s light washing across his face. \\"You creep toward my work and think'
+    ' the stones will hide you? Kneel, and perhaps I will let you witness what comes next.\\" The bodyguar'
+    "d steps between you and the altar as the corrupted wolf lowers its head. Kira's hand tightens on her"
+    ' bow; the Withered Hart holds at the edge of the circle, silver light trembling along its antlers.",'
+    '"actions":[{"action":"createEncounter","parameters":{"encounterSummary":"Sylwen\'s failed attempt to '
+    'sneak toward the stone circle leaves her exposed. Malarok and his guards notice her and attack on si'
+    'ght. Malarok mocks Sylwen as the fight begins. Scout Kira is with Sylwen; the Withered Hart watches '
+    'from beyond the circle and does not join the fight.","player":"sylwen","npcs":["Scout Kira"],"monste'
+    'rs":["Malarok the Corruptor","Elite Bandit Bodyguard","Corrupted Wolf"],"occupantIds":{"monster:0":"'
+    'occ:The_Thornwood_Watch/NC05/malarok_the_corruptor","monster:1":"occ:The_Thornwood_Watch/NC05/elite_'
+    'bandit_bodyguard","monster:2":"occ:The_Thornwood_Watch/NC05/corrupted_wolf","npc:0":"occ:The_Thornwo'
+    'od_Watch/RO01/scout_kira"},"monsterKeys":{"monster:0":"malarok_the_corruptor","monster:1":"elite_ban'
+    'dit_bodyguard","monster:2":"corrupted_wolf"},"scene":{"participants":[{"participantKey":"player:0","'
+    'participation":"active","initiativeEligible":true,"controller":"human"},{"participantKey":"npc:0","p'
+    'articipation":"active","initiativeEligible":true,"controller":"actor_agent","side":"party"},{"partic'
+    'ipantKey":"monster:0","participation":"active","initiativeEligible":true,"controller":"actor_agent"}'
+    ',{"participantKey":"monster:1","participation":"active","initiativeEligible":true,"controller":"acto'
+    'r_agent"},{"participantKey":"monster:2","participation":"active","initiativeEligible":true,"controll'
+    'er":"actor_agent"}],"relations":[{"subjectKey":"monster:0","objectKey":"player:0","disposition":"hos'
+    'tile"},{"subjectKey":"monster:1","objectKey":"player:0","disposition":"hostile"},{"subjectKey":"mons'
+    'ter:2","objectKey":"player:0","disposition":"hostile"}],"objectives":[{"ownerKeys":["monster:0","mon'
+    'ster:1","monster:2"],"kind":"defeat","targetKeys":["player:0","npc:0"],"status":"active"}],"disclosu'
+    'reGrants":[]}}}]}'
+)
+FIGHT_ENDS = "The last Bandit falls dead beneath the blow."
+
+
+@pytest.fixture
+def after_fight(tmp_path, monkeypatch):
+    """process_ai_response with scripted actions and storyteller; the screen is what was delivered."""
+    import main
+    from core.ai import action_handler
+    from core.managers import combat_manager, status_manager
+    from core.nql import game_clock
+    from web import shared_state
+
+    party = {"partyMembers": ["Hilda"], "partyNPCs": [], "module": "The_Thornwood_Watch",
+             "worldConditions": dict(game_clock.START)}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    ran, shown, notices, asked, status = [], [], [], [], []
+    replies = []
+
+    def process_action(action, *args, **kwargs):
+        ran.append(copy.deepcopy(action))
+        if action["action"] == "createEncounter":
+            status_manager.status_processing_ai()
+            combat_manager._display_combat_narration(FIGHT_ENDS)
+            return {"status": "needs_post_combat_narration", "occupants_settled": True}
+        if action["action"] == "updateCharacterInfo":  # as the engine refuses a non-recovery change (#1730)
+            return {"status": "continue", "needs_update": True, "response_data": {"post_combat_refused": "loot"}}
+        return {"status": "continue", "needs_update": True}
+
+    def storyteller(history, **kwargs):
+        asked.append(copy.deepcopy(history))
+        return replies.pop(0)
+
+    monkeypatch.setattr(action_handler, "process_action", process_action)
+    monkeypatch.setattr(main, "get_ai_response", storyteller)
+    monkeypatch.setattr(main, "_prepare_rebuilt_history_for_t067", lambda history, *a: (history, None))
+    monkeypatch.setattr(main, "show_player_notice", lambda *a, **kw: notices.append(a))
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda row, **kw: (
+        shown.append(row["content"]) if row["type"] == "narration" else notices.append(row)) or True)
+    monkeypatch.setattr(status_manager.status_manager, "_status_callback",
+                        lambda message, is_processing: status.append(is_processing))
+    monkeypatch.setattr(main.process_ai_response, "_just_finished_combat", False, raising=False)
+
+    def turn(first, *after, history=None):
+        replies[:] = after
+        for seen in (ran, shown, notices, asked, status):
+            seen.clear()
+        history = [{"role": "user", "content": "Fixture"}] if history is None else history
+        result = main.process_ai_response(first, copy.deepcopy(party), {}, history)
+        assert not replies
+        return result
+
+    def saved():
+        with open(main.json_file, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    return SimpleNamespace(turn=turn, saved=saved, ran=ran, shown=shown, notices=notices, asked=asked, status=status, main=main)
+
+
+@pytest.mark.parametrize("captured", [AFTER_WON_FIGHT, AFTER_FLED_FIGHT], ids=["won", "fled"])
+def test_automatic_reply_after_a_fight_starts_no_second_fight(after_fight, captured):
+    reply = json.loads(captured)
+    result = after_fight.turn(captured, captured)
+    # The player's own turn started one fight; the automatic follow-up asked again and got none.
+    assert [action["action"] for action in after_fight.ran] == ["createEncounter"]
+    assert len(after_fight.asked) == 1
+    # The screen has the finished fight's own lines, not the fight that never starts, and input is open.
+    assert after_fight.shown == [FIGHT_ENDS] and not after_fight.notices
+    assert after_fight.status[0] is True and after_fight.status[-1] is False
+    # The main loop sends its ready signal for a saved assistant reply; the story text is not kept.
+    assert result["role"] == "assistant" and json.loads(result["content"]) == {"narration": "", "actions": []}
+    history = after_fight.saved()
+    assert history[-1] == result and not [m for m in history if "narration" in m["content"] and m != result]
+    # Once the player's next line is in, that turn can fight.
+    after_fight.main._settle_before_player_turn([], SimpleNamespace(run=lambda history: None))
+    after_fight.turn(captured, json.dumps({"narration": "Quiet.", "actions": []}))
+    assert after_fight.ran == reply["actions"]
+    assert after_fight.shown == [FIGHT_ENDS, "Quiet."]
+
+
+def test_automatic_reply_after_a_fight_keeps_its_other_actions(after_fight):
+    reply = json.loads(AFTER_WON_FIGHT)
+    time = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    plot = {"action": "updatePlot", "parameters": {"plotPointId": "PP002", "newStatus": "in progress"}}
+    payment = {"action": "updateCharacterInfo", "parameters": {
+        "characterName": "Hilda", "changes": "Casts a spell",
+        "castingResource": {"kind": "slot", "level": 1, "spell": "hunter's mark"}}}
+    mixed = json.dumps(dict(reply, actions=[time, payment, *reply["actions"], plot]))
+    result = after_fight.turn(AFTER_WON_FIGHT, mixed)
+    assert after_fight.ran[1:] == [time, plot]
+    assert after_fight.shown == [FIGHT_ENDS] and not after_fight.notices
+    assert result["role"] == "assistant"
+    assert json.loads(result["content"]) == {"narration": "", "actions": [time, plot]}
+
+
+@pytest.mark.parametrize("ends_in", ["input_poll", "welcome_after_the_line", "announcement_after_the_line"])
+def test_player_can_fight_right_after_a_fight_ended_in_the_welcome(after_fight, monkeypatch, ends_in):
+    main, history = after_fight.main, [{"role": "assistant", "content": "Welcome back."}]
+    quiet = json.dumps({"narration": "Quiet.", "actions": []})
+    flags = []
+
+    def pump(when):
+        def run(*args, **kwargs):
+            if ends_in == when:
+                after_fight.turn(AFTER_WON_FIGHT, quiet)
+                flags.append(main.process_ai_response._just_finished_combat)
+        return run
+
+    # The real ordinary read (the web's, with its poll) and the real step between the line and its turn.
+    from core.managers import checks_runtime, status_manager
+    monkeypatch.setattr(main.sys, "stdin", SimpleNamespace(queue=None))
+    monkeypatch.setattr(checks_runtime, "read_player_line", lambda read, prompt: (
+        status_manager.run_input_poll_hook(), "I draw my sword and attack.")[1])
+    monkeypatch.setattr(main, "_input_live_history", history)
+    monkeypatch.setattr(main, "service_welcome_lifecycle", pump("input_poll"))
+    monkeypatch.setattr(main, "finalize_welcome_before_player_turn", pump("welcome_after_the_line"))
+    monkeypatch.setattr(main, "service_build_due", lambda live, turn_start=False: (
+        pump("announcement_after_the_line")() if turn_start else None))
+    boundary = SimpleNamespace(run=lambda live: False)
+    assert main._read_ordinary_game_line(None, "> ", boundary, history) == "I draw my sword and attack."
+    assert main._settle_before_player_turn(history, boundary) is history
+    assert flags == [True]  # the fight before the player's turn did end, and left its mark
+    after_fight.turn(AFTER_WON_FIGHT, quiet)
+    assert after_fight.ran == json.loads(AFTER_WON_FIGHT)["actions"]
+    assert after_fight.shown == [FIGHT_ENDS, "Quiet."]
+
+
+@pytest.mark.parametrize("path", ["refused_update", "xp_echo"])
+def test_dropped_fight_stays_out_of_history_beside_a_dropped_change(after_fight, monkeypatch, path):
+    from core.nql import event_xp
+
+    main, reply = after_fight.main, json.loads(AFTER_WON_FIGHT)
+    encounter = {"encounterId": "TW02-E1", "combatState": {"completion": {"appliedRewards": {"Hilda": 50}}}}
+    monkeypatch.setattr(main, "_agentic_post_combat_encounter", lambda party: (
+        encounter if main.process_ai_response._just_finished_combat else None))
+    if path == "refused_update":
+        change = {"action": "updateCharacterInfo", "parameters": {"characterName": "Hilda", "changes": "Takes a mace"}}
+    else:
+        change = {"action": "awardExperience", "parameters": {"characterName": "Hilda", "amount": 50}}
+        # Every awardExperience is refused before this filter today; lifted here to reach it.
+        monkeypatch.setattr(event_xp, "problem", lambda actions, origin: None)
+        monkeypatch.setattr(main, "_agentic_post_combat_xp_echo", lambda action, receipt: action == change)
+    time = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    result = after_fight.turn(AFTER_WON_FIGHT, json.dumps(dict(reply, actions=[change, *reply["actions"], time])))
+    assert [action["action"] for action in after_fight.ran].count("createEncounter") == 1
+    assert after_fight.ran[-1] == time and after_fight.shown == [FIGHT_ENDS]
+    assert json.loads(result["content"]) == {"narration": "", "actions": [time]}
+    history = after_fight.saved()
+    assert history[-1] == result and [m for m in history if m.get("post_combat_drop")]
+    assert "createEncounter" not in json.dumps(history) and "burst from the thornbushes" not in json.dumps(history)
+
+
+@pytest.mark.parametrize("case", ["settled", "earlier_turn", "damage_untold"])
+def test_request_after_a_fight_drops_only_the_settled_check_note(after_fight, tmp_path, monkeypatch, case):
+    from core.managers import checks_runtime, checks_state
+
+    monkeypatch.setattr(checks_state, "CHECKS_STATE_PATH", str(tmp_path / "checks_state.json"))
+    line = ("Hilda Stealth check: the game rolled 10; 10 +1 = 11 vs DC 13: fails by 2 "
+            "[crossing the bandit trail quietly]")
+    checks_state.write_checks_state(dict(checks_state.load_checks_state(), results=[line]))
+    note = checks_runtime.check_results_note(0 if case == "earlier_turn" else 1)
+    assert note.startswith("\nCHECK RESULTS (") and note.endswith(line + "\n")
+    if case == "damage_untold":
+        state = checks_state.load_checks_state()
+        state["delivered"]["damageRows"] = [{"checkId": "c", "result": 1, "effect": "4 damage"}]
+        checks_state.write_checks_state(state)
+    told = "Dungeon Master Note: Current location: Bandit Trail (TW02)."
+    history = [{"role": "assistant", "content": "Kira slips ahead."},
+               {"role": "user", "content": told + note + " Player: roll"},
+               {"role": "user", "content": "[COMBAT CONCLUDED - HISTORICAL RECORD]"}]
+    quiet = json.dumps({"narration": "Quiet.", "actions": []})
+    after_fight.turn(AFTER_WON_FIGHT, quiet, history=history)
+    sent, = after_fight.asked
+    assert sent[1]["content"] == told + ("" if case == "settled" else note) + " Player: roll"
+    assert [sent[0], *sent[2:]] == [history[0], history[2]]
+    # Only the request leaves it out: the history the game keeps still has the turn as it was.
+    assert history[1]["content"] == told + note + " Player: roll"
+    assert history[-1] == {"role": "assistant", "content": quiet}

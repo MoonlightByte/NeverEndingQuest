@@ -8287,8 +8287,37 @@ def process_ai_response(
         if occupant is not None
     }
 
+    # #2597: the automatic pass after a fight has no player action yet, so a
+    # fight it asks for is not started, nor is a casting paid for it. The
+    # player's next turn (_settle_before_player_turn clears the flag) can start one.
+    # Its narration announces that fight, so it is held below as for any fight;
+    # the finished fight's own closing lines are what the player reads.
+    unstarted_fight = []
+    if getattr(process_ai_response, "_just_finished_combat", False):
+        payments = action_handler.stage_encounter_payments(actions) or {"staged": []}
+        unstarted_fight = [
+            action for i, action in enumerate(actions)
+            if i in payments["staged"] or isinstance(action, dict)
+            and action.get("action") == action_handler.ACTION_CREATE_ENCOUNTER
+        ]
+        if unstarted_fight:
+            info("STATE_CHANGE: The post-combat reply asked for a fight before any player action; not started",
+                 category="combat_events")
+
     def playable(i, action):
+        if any(action is held for held in unstarted_fight):
+            return False
         return not event_xp.is_puzzle(action) or i in puzzle_positions
+
+    def stored_with(kept_actions):
+        """The reply as the history keeps it: these actions, less a fight that
+        was not started and the narration that announces it (#2597)."""
+        reply = dict(parsed_response, actions=[
+            copy.deepcopy(action) for action in kept_actions
+            if not any(action is held for held in unstarted_fight)])
+        if unstarted_fight:
+            reply["narration"] = ""
+        return json.dumps(reply)
 
     settlement_indexes = puzzle_dispatch.keys() | {
         i for i, action in enumerate(actions)
@@ -8978,7 +9007,7 @@ def process_ai_response(
             and action.get("action") == action_handler.ACTION_CREATE_ENCOUNTER
             for action in actions
         ):
-            held_reply = dict(parsed_response)
+            held_reply = dict(parsed_response, actions=playable_actions)
             held_reply["narration"] = ""
             response = json.dumps(held_reply)
         else:
@@ -9025,9 +9054,7 @@ def process_ai_response(
             if dropped_update_count:
                 # The stored reply records what ran (#543): its narration and
                 # other fields as parsed, its actions as the retained list.
-                stored_reply = dict(parsed_response)
-                stored_reply["actions"] = copy.deepcopy(retained_actions)
-                response = json.dumps(stored_reply)
+                response = stored_with(retained_actions)
                 drop_notice = {
                     "role": "system",
                     "content": _agentic_post_combat_drop_record(dropped_actions),
@@ -9220,11 +9247,9 @@ def process_ai_response(
                 # #1730: the engine refused a non-recovery change; it is
                 # recorded as not applied, as the #841 filter records a drop.
                 post_combat_refused.append(action)
-                stored_reply = dict(parsed_response)
-                stored_reply["actions"] = [
-                    copy.deepcopy(kept) for kept in actions if not any(kept is gone for gone in post_combat_refused)
-                ]
-                response = party_helpers.without_helper_action(json.dumps(stored_reply))
+                response = party_helpers.without_helper_action(stored_with([
+                    kept for kept in actions if not any(kept is gone for gone in post_combat_refused)
+                ]))
                 conversation_history.append({
                     "role": "system",
                     "content": _agentic_post_combat_drop_record([action]),
@@ -9362,7 +9387,8 @@ def process_ai_response(
                     post_combat_history
                 )
                 ai_response_after_combat = run_outside_response_fence(
-                    get_ai_response, post_combat_history, detached_context=detached_context,
+                    get_ai_response, _without_settled_check_note(post_combat_history),
+                    detached_context=detached_context,
                 )
                 
                 # Set flag to indicate we just finished combat (for XP display fix)
@@ -11035,6 +11061,24 @@ def _prepare_rebuilt_history_for_t067(
     return order_conversation_messages(detached_history, main_system_prompt_text), main_rulebook
 
 
+def _without_settled_check_note(history):
+    """#2597: the history for the request right after a fight. The turn's CHECK
+    RESULTS were answered by the reply that started the fight, and that reply is
+    not in the history, so the note would read as still open. A copy: the saved
+    history keeps the note."""
+    from core.managers.checks_runtime import settled_results_note
+
+    note = settled_results_note(sum(
+        1 for message in history if isinstance(message, dict) and message.get("role") == "assistant"))
+    for index in range(len(history) - 1, -1, -1) if note else ():
+        message = history[index]
+        if (isinstance(message, dict) and message.get("role") == "user"
+                and isinstance(message.get("content"), str) and note in message["content"]):
+            settled = dict(message, content=message["content"].replace(note, "", 1))
+            return [*history[:index], settled, *history[index + 1:]]
+    return history
+
+
 def _current_state_target(messages):
     """#223: the index of the flagged rebuilt message a request should carry
     the current state on, or None. A player turn after it means the history
@@ -11666,6 +11710,27 @@ def _read_ordinary_game_line(read, prompt, boundary, history):
         set_input_poll_hook(_service_input_poll)
 
 
+def _settle_before_player_turn(history, boundary):
+    """The player's line is read: finish what was still pending, and return the
+    live history the line joins. From here the turn is the player's."""
+    finalize_welcome_before_player_turn()
+    # #2021 J1b-2: the list the input-poll pumps wrote to; then a due or
+    # running announcement is applied before this input is written.
+    if _input_live_history is not None:
+        history = _input_live_history
+    service_build_due(history, turn_start=True)
+    # D-2306-2: a join or leave the busy memory file skipped retries
+    # before this turn builds any companion packet.
+    action_handler.drain_pending_party_npc_lifecycle()
+    # A queued line can settle welcome before the idle poll sees handback.
+    # Keep that accepted line for dispatch after the deferred pass.
+    boundary.run(history)
+    # #2597: a fight that ended in the welcome or an announcement, during the
+    # read or just above, is over; the caller reloads the party from disk.
+    process_ai_response._just_finished_combat = False
+    return history
+
+
 def _finish_pending_travel_before_input(scope):
     """Use the existing inspector and continuation, never a replacement trip."""
     from core.combat.invocation import InvocationSupersededError
@@ -12124,7 +12189,7 @@ def _resume_active_combat(
     ai_response_after_combat = None
     if not combat_still_active:
         try:
-            ai_response_after_combat = get_ai_response(conversation_history)
+            ai_response_after_combat = get_ai_response(_without_settled_check_note(conversation_history))
         except LiveProviderCompletedError as refused:
             # #442: the fight's result is kept; the turn loop starts.
             followup = _provider_refusal_followup(refused)
@@ -13166,18 +13231,7 @@ def _main_game_loop(startup_authority, turn_authority):
         # input is processed, so two assistant turns can never interleave.
         # #2306: this turn's memory lock tries share one 5 s budget.
         memory_wait_budget.begin_turn()
-        finalize_welcome_before_player_turn()
-        # #2021 J1b-2: the list the input-poll pumps wrote to; then a due or
-        # running announcement is applied before this input is written.
-        if _input_live_history is not None:
-            conversation_history = _input_live_history
-        service_build_due(conversation_history, turn_start=True)
-        # D-2306-2: a join or leave the busy memory file skipped retries
-        # before this turn builds any companion packet.
-        action_handler.drain_pending_party_npc_lifecycle()
-        # A queued line can settle welcome before the idle poll sees handback.
-        # Keep that accepted line for dispatch after the deferred pass.
-        companion_advancement.run(conversation_history)
+        conversation_history = _settle_before_player_turn(conversation_history, companion_advancement)
 
         party_tracker_data = load_json_file("party_tracker.json")
 
