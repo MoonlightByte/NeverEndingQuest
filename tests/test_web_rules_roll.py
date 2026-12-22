@@ -1166,11 +1166,11 @@ def test_a_camp_with_one_already_paid_still_stands_down(group_game, first):
     game = group_game
     ids, _ = camp(game)
     assert commit_all(game, [stand_down(ids[first])]) is None
-    paid = game.each()[0]
+    assert game.each() == [100, 100]
     game.occupants.request('set occupant "%s" attitude hostile;' % ids[first], "again", view=(game.place,))
     assert commit_all(game, [stand_down(oid, "friendly") for oid in ids]) is None
     assert [attitude for attitude, _ in camp(game)[1]] == ["friendly"] * 3
-    assert paid == 100 and game.each() == [225, 225]
+    assert game.each() == [225, 225]
 
 
 @CAMP
@@ -1200,6 +1200,71 @@ def test_a_stand_down_comes_first_wherever_the_reply_lists_it(group_game, monkey
         "occupantId": game.oid, "outcome": "departed", "reason": "gone", "resolutionMethod": "parley"}}
     assert game.xp.problem([acts[0], left], origin) is None
     assert game.xp.problem([acts[0], left, heal], origin) == game.xp.INVALID
+
+
+@CAMP
+def test_a_stand_down_never_costs_the_turn(group_game, monkeypatch, tmp_path):
+    import json
+    import main
+
+    game, drafts, told = group_game, [], []
+    acts = [stand_down(oid) for oid in camp(game)[0]]
+    roll = {"action": "rollCheck", "parameters": {"characterName": "Mara", "stat": "skill:perception", "dc": 12}}
+
+    def write(*args, **kwargs):
+        drafts.append(1)
+        return json.dumps({"narration": "Peace.", "actions": [*acts, roll]})
+
+    def judge(*args, **kwargs):
+        told.append(kwargs.get("event_origin"))
+        return True, args[0]
+
+    monkeypatch.setattr(main, "_get_live_ai_response", write)
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "unused")
+    monkeypatch.setattr(main, "validate_ai_response", judge)
+
+    def review(actions):
+        drafts.clear(), told.clear()
+        return main._review_fresh_membership_candidate(
+            json.dumps({"narration": "Peace.", "actions": actions}), game.party, [], player_input="Peace.",
+            require_full_review=True)
+
+    # Beside a roll it is asked again; the last draft keeps the peace, unpaid.
+    kept = review([*acts, roll])
+    assert kept["status"] == "accepted" and len(drafts) == main._DM_REVIEW_REJECTION_LIMIT - 1
+    assert json.loads(kept["candidate"])["actions"] == [
+        *(stand_down(act["parameters"]["occupantId"], method=None) for act in acts), roll]
+    assert "event_xp_approval" not in kept
+    paid = review(acts)
+    assert paid["status"] == "accepted" and not drafts and paid["event_xp_approval"].origin.eligible
+    # Nobody here has a price: an attitude like any other, and the reviewer's check knows the place.
+    for sheet in (tmp_path / "modules" / game.module / "monsters").glob("bandit_*.json"):
+        sheet.unlink()
+    plain = review(acts)
+    assert plain["status"] == "accepted" and not drafts and "event_xp_approval" not in plain
+    assert told[0].place == game.place and told[0].eligible == () and told[0].context() is None
+
+
+@CAMP
+@pytest.mark.parametrize("puzzle_first", [True, False])
+def test_a_solved_puzzle_and_its_guardian_standing_down_pay_once(group_game, monkeypatch, tmp_path, puzzle_first):
+    import json
+    import main
+
+    game = group_game
+    path = tmp_path / "modules" / game.module / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    declared["puzzles"] = [{"id": "password", "locationId": "TW05", "label": "The password",
+                            "rewardOccupant": {"id": "bandit_captain_gorvek", "resolution": "standDown"}}]
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    acts = [{"action": "resolvePuzzle", "parameters": {"puzzleId": "password"}}, stand_down(camp(game)[0][0])]
+    origin = game.xp.freeze(game.party)
+    reply = json.dumps({"narration": "Well said.", "actions": acts if puzzle_first else acts[::-1]})
+    assert game.xp.problem(json.loads(reply)["actions"], origin) is None
+    monkeypatch.setattr(main, "display_dm_narration", lambda *a, **k: None)
+    main.process_ai_response(reply, game.party, {}, [{"role": "user", "content": "Player: Moonrise."}], player_input="Moonrise.",
+                             review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
+    assert camp(game)[1][0] == ("indifferent", 1) and game.each() == [100, 100]
 
 
 @pytest.mark.parametrize("count, outcome, method, members", [

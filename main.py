@@ -16267,7 +16267,7 @@ def _review_dm_candidate_body(
                 check_receipt=check_receipt,
                 **({"remaining_check": remaining_check} if remaining_check else {}),
                 bounded_fence=bounded_fence,
-                **({"event_origin": event_origin} if event_origin and (event_origin.eligible or event_origin.puzzles) else {}),
+                **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": reviewer_leads} if reviewer_leads else {}),
             )
             require_current()
