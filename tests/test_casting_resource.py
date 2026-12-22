@@ -294,6 +294,14 @@ def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, case, a
     actions = [{"action": "updateCharacterInfo", "parameters": params}]
     if case != "seat22_577":
         actions.append({"action": "updateTime", "parameters": {"timeEstimate": 480}})
+    # Beside a settlement the same change is worked out first and written later.
+    from core.ai import action_handler
+    try:
+        carried, = action_handler.prepare_carried_changes(actions[:1], party, actions=actions)
+    except effects_runtime.CharacterProposalDropped:
+        carried = None
+    assert (carried is not None) == accepted and json.loads(path.read_text(encoding="utf-8")) == sheet
+    calls.clear(), schemas.clear()
     result = main.process_ai_response(json.dumps({"narration": "Fixture.", "actions": actions}),
                                       party, {}, [{"role": "user", "content": "Fixture"}])
     assert advances == ([480] if accepted and case != "seat22_577" else [])
@@ -321,7 +329,11 @@ def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, case, a
     if not accepted:
         assert calls == ["T079"] * 3 and saved == sheet
         return
-    assert calls == ["T079"]
+    assert calls == ["T079"] and carried["before"] == sheet
+    path.write_text(json.dumps(carried["after"]), encoding="utf-8")
+    action_handler.finish_carried_changes([carried], party, [])
+    assert json.loads(path.read_text(encoding="utf-8")) == saved
+    assert checks_runtime.check_results_note(3) == note
     if case == "independent_complete":
         assert saved["condition_affected"] == ["prone"] and saved["condition"] == "prone"
         assert saved["hitPoints"] == 1

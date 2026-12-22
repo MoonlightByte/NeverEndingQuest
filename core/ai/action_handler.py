@@ -977,6 +977,72 @@ def _chain_reserved_ids(sheet_chain):
     return genesis.held_ids(sheets, containers)
 
 
+def prepare_carried_changes(changes, party_tracker_data, *, actions, post_combat=None):
+    """Work out the sheet changes a settlement carries, in their order, and
+    write nothing: event_xp.commit writes them with the payment. A change the
+    rules refuse, or one with no usable answer, raises, and nothing of the
+    reply is applied."""
+    from core.managers.effects_runtime import _resolve_character, prepare_character_update
+    from core.managers.status_manager import status_ready
+
+    sheet_chain, prepared = {}, []
+    status_updating_character()
+    try:
+        for change in changes:
+            parameters = change["parameters"]
+            name, wanted = parameters["characterName"], parameters["changes"]
+            receipt = prepare_character_update(
+                name, json.dumps(wanted) if isinstance(wanted, dict) else wanted, party_tracker_data,
+                affects=parameters.get("affects"), casting_resource=parameters.get("castingResource"),
+                base_sheet=sheet_chain.get(_sheet_chain_key(_resolve_character(name)[2])),
+                reserved_ids=_chain_reserved_ids(sheet_chain),
+                action_context={"actions": copy.deepcopy(actions), "current_index": actions.index(change)},
+                post_combat=post_combat,
+            )
+            for field in ("experience_points", "exp_required_for_next_level", "levelUpsPending"):
+                # The engine owns these; its award follows in the same write.
+                receipt["after"].pop(field, None)
+                if field in receipt["before"]:
+                    receipt["after"][field] = receipt["before"][field]
+            _extend_sheet_chain(sheet_chain, receipt)
+            prepared.append(dict(receipt, hpBefore=_non_party_hp(name, party_tracker_data)))
+    finally:
+        status_ready()
+    return prepared
+
+
+def finish_carried_changes(prepared, party_tracker_data, conversation_history, invocation_claim=None):
+    """What follows a written sheet change, as after an ordinary one: what the
+    equipment does, the caster's concentration, a condition that was not
+    applied, a person who wakes."""
+    from core.managers.concentration_runtime import record_cast
+    from core.validation.character_effects_validator import AICharacterEffectsValidator
+    from updates.update_character_info import _get_character_update_lock, wait_for_sheet_lease
+
+    for index, receipt in enumerate(prepared):
+        with _get_character_update_lock(receipt["owner"], receipt.get("role")):
+            with wait_for_sheet_lease(receipt["path"], receipt["owner"]):
+                AICharacterEffectsValidator().validate_character_effects_safe(receipt["path"])
+        if receipt.get("concentration_cast"):
+            record_cast(*receipt["concentration_cast"])
+        if receipt.get("conditionRefusal"):
+            _note_condition_refusal(receipt["conditionRefusal"], conversation_history)
+        _wake_after_heal(receipt["owner"], receipt["hpBefore"], party_tracker_data,
+                         invocation_claim, {"current_index": index})
+
+
+def _note_condition_refusal(refusal, conversation_history):
+    from core.managers import checks_state
+
+    note = json.dumps(refusal, separators=(",", ":"))
+    try:
+        checks_state.add_result(note)
+    except OSError:
+        # The HP is committed. Preserve the individual refusal
+        # in ordinary action history if the note store is down.
+        conversation_history.append({"role": "user", "content": note})
+
+
 def _chain_planned_remove_effect(operation_id, index, record, sheet_chain):
     """Re-freeze a removeEffect planned from disk on an earlier same-character
     sibling's sheet (#1549). An effect that sibling already ended leaves a no-op."""
@@ -7501,15 +7567,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     needs_conversation_history_update = True
                     refusal = action_context.pop("conditionRefusal", None) if isinstance(action_context, dict) else None
                     if refusal:
-                        from core.managers import checks_state
-
-                        note = json.dumps(refusal, separators=(",", ":"))
-                        try:
-                            checks_state.add_result(note)
-                        except OSError:
-                            # The HP is committed. Preserve the individual refusal
-                            # in ordinary action history if the note store is down.
-                            conversation_history.append({"role": "user", "content": note})
+                        _note_condition_refusal(refusal, conversation_history)
                     _wake_after_heal(character_name, wake_hp_before, party_tracker_data,
                                      invocation_claim, action_context)
                 else:
