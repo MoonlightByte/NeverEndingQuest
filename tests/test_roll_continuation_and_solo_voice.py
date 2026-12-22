@@ -2140,6 +2140,7 @@ def test_completed_scene_linked_install_root_zero_opens(restored_scene, monkeypa
     ("RO05", ("requiring replacement to restore the tower", "Attune the spare", "Attune the crystal")),
     ("RO06", ("Hidden Bell Clapper", "missing silver bell clapper", "missing bell clapper",
               "missing clapper hidden", "Re-hang the recovered clapper", "damaged bell frame")),
+    ("TW02", ("Stealth DC 13", "ONE Stealth check", "Stealth check is asked", "On a failure the ambush is sprung")),
 ])
 def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here, stale):
     import json
@@ -2147,7 +2148,8 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
     module = "The_Thornwood_Watch"
     root = Path(__file__).parents[1]
     src = root / "modules" / module
-    area = json.loads((src / "areas/RO001_BU.json").read_bytes())
+    area_id = here[:2] + "001"
+    area = json.loads((src / "areas" / (area_id + "_BU.json")).read_bytes())
     room = next(row for row in area["locations"] if row["locationId"] == here)
     before = json.dumps(room)
     plot = json.loads((src / "module_plot_BU.json").read_bytes())
@@ -2163,7 +2165,7 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
     state = dict(format="nql-live-state", places=["loc:%s/%s" % (module, here)],
                  quests=[dict(id="quest:%s/SQ001" % module, status="completed")])
     Path("live_state.json").write_text(json.dumps(state))
-    bodies = _scene_inputs(room, module, "RO001", monkeypatch)
+    bodies = _scene_inputs(room, module, area_id, monkeypatch)
     for body in bodies:
         assert scene["description"][:35] in body
         for old in stale:
