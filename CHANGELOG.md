@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.45] - 2026-12-22
+
+### Added
+- The desktop journal opens with a Leads note: what to do next, where, and the road there. It warns when a place may be too hard for you yet. The Thornwood Watch and Keep of Doom have their own hints, and adventure creators can write them for new adventures (#2600).
+
+### Changed
+- The desktop game screen has the tavern look of the mobile game, and keeps combat in the story (#2596).
+
+### Fixed
+- A fight you have just won no longer starts again by itself (#2598).
+- Giving a healing potion to a fallen ally in combat heals them right away, without asking how it is handed over (#2599).
+- Finishing a main quest no longer crosses out its open side quests in the journal (#2600).
+
 ## [1.2.44] - 2026-12-22
 
 ### Fixed
