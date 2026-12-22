@@ -9315,6 +9315,24 @@
             // Left Page: Active Quests
             leftPage.innerHTML = '<h2>Current Objectives</h2>' + renderQuestsToHTML(activeQuests);
 
+            // #2577: the Leads note. Text nodes only; an answer without it shows the ordinary journal.
+            if (Array.isArray(response.data.leads) && response.data.leads.length) {
+                const note = document.createElement('section');
+                note.className = 'quest-item';
+                note.setAttribute('aria-label', 'Leads');
+                const heading = document.createElement('h3');
+                heading.className = 'quest-title';
+                heading.textContent = 'Leads';
+                note.appendChild(heading);
+                response.data.leads.forEach(line => {
+                    const row = document.createElement('p');
+                    row.className = 'quest-description';
+                    row.textContent = line;
+                    note.appendChild(row);
+                });
+                leftPage.querySelector('h2').after(note);
+            }
+
             // Right Page: Completed Quests
             rightPage.innerHTML = '<h2>A Chronicle of Deeds</h2>' + renderQuestsToHTML(completedQuests);
         });

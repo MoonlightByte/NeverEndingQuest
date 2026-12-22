@@ -56,6 +56,21 @@ describe('restored parchment journal', () => {
     if (state === 'empty') expect(screen.getByText('No discovered quests have been recorded yet.')).toBeTruthy()
   })
 
+  it.each([true, false])('shows the Leads note on the left page, and none without lines (desktop %s)', desktop => {
+    viewport.desktop = desktop
+    const line = "Main quest: Into the Thornwood. Head toward <b>Ambush Site</b> via Trader's Rest."
+    useWorld.setState({ plot: { plotPoints: [], leads: [line] }, plotError: null })
+    openJournal()
+    const left = screen.getByRole('region', { name: 'Current Objectives' })
+    const note = within(left).getByRole('region', { name: 'Leads' })
+    expect(within(note).getByText(line)).toBeTruthy()
+    expect(note.querySelector('b')).toBeNull()
+    act(() => useWorld.setState({ plot: { plotPoints: [] } }))
+    expect(screen.queryByRole('region', { name: 'Leads' })).toBeNull()
+    act(() => useWorld.setState({ plot: { plotPoints: [], leads: [line] }, plotError: 'Read failed' }))
+    expect(screen.queryByRole('region', { name: 'Leads' })).toBeNull()
+  })
+
   it('preserves the existing phone book and blank loading pages', () => {
     viewport.desktop = false
     openJournal()

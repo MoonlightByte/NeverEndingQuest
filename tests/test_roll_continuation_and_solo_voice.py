@@ -2253,3 +2253,202 @@ def test_open_quest_impact_scope(tmp_path, monkeypatch, case):
     live = dict(quests=[quest] * (2 if case == "duplicate_live" else 1))
     wanted = {"authoredPlotImpact": {"P1": "Finish at the quay."}} if case in ("started", "reopened", "unknown_version") else {}
     assert open_quest_impacts("New Map", live, include_progress=True) == wanted
+
+
+@pytest.fixture
+def leads_game(tmp_path, monkeypatch):
+    """A small two-area module: A01 - A02 - B01, a hidden A03, all of it on disk."""
+    import json
+    from types import SimpleNamespace
+    from utils import quest_leads
+
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "modules/Old_World"
+    (folder / "areas").mkdir(parents=True)
+
+    def room(key, name, links, area=(), seen=True, **more):
+        return dict(locationId=key, name=name, connectivity=links, areaConnectivity=[], areaConnectivityId=list(area),
+                    doors=[], explorationState=dict(status="visited" if seen else "unvisited"), **more)
+
+    areas = {
+        "A001": [room("A01", "Camp", ["A02", "A03"]), room("A02", "Ford", ["A01"], ["B01"]),
+                 room("A03", "Hidden Vault", ["A01"], seen=False)],
+        "B001": [room("B01", "Old Gate", ["B02"], ["A02"]), room("B02", "Secret Crypt", ["B01"], seen=False)]}
+    live = dict(format="nql-live-state", characters=[dict(id="char:hilda", location="loc:Old_World/A01")],
+                quests=[], journal=dict(entries=[]),
+                map=dict(party=["char:hilda"], visited=["loc:Old_World/" + k for k in ("A01", "A02", "B01")],
+                         closed=[], hazards=[]))
+    party = dict(module="Old World", partyMembers=["Hilda"],
+                 worldConditions=dict(currentLocationId="A01", currentAreaId="A001"))
+    word = dict(unstarted="not started", started="in progress", completed="completed", failed="failed")
+    game = SimpleNamespace(areas=areas, live=live, party=party, status=dict(P1="completed", P2="started"),
+                           ticks={}, open={}, target="B001", folder=folder)
+
+    def entry(key, title, **more):
+        return dict(id=key, title=title, status=word[game.status.get(key, "unstarted")], ready=True,
+                    open=game.open.get(key, []), bypassed=False, description="SECRET", **more)
+
+    def lines():
+        plot = dict(plotPoints=[
+            entry("P1", "Hold the Ford", location="A001",
+                  sideQuests=[entry("S%d" % n, "Task %d" % n, involvedLocations=["A02"]) for n in range(1, 5)]),
+            entry("P2", "Beyond the Gate", location=game.target), entry("P3", "The Traitor Is Hilda", location="B001")])
+        live["quests"] = [dict(id="quest:Old_World/" + key, status=game.status.get(key, "unstarted"),
+                               log=[dict(kind="started", tick=game.ticks.get(key, 1))])
+                          for key in ("P1", "S1", "S2", "S3", "S4", "P2", "P3")]
+        for area, rooms in areas.items():
+            (folder / "areas" / (area + ".json")).write_text(json.dumps(
+                dict(areaId=area, areaName=area, locations=rooms)))
+        Path("live_state.json").write_text(json.dumps(live))
+        Path("party_tracker.json").write_text(json.dumps(party))
+        before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        answer = quest_leads.leads("Old World", plot)
+        assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        assert "SECRET" not in str(answer) and "Traitor" not in str(answer)
+        return answer
+
+    game.lines, game.module = lines, quest_leads
+    game.stand = lambda key, area: (party["worldConditions"].update(currentLocationId=key, currentAreaId=area),
+                                    live["characters"][0].update(location="loc:Old_World/" + key))
+    return game
+
+
+MAIN_LEAD = "Main quest: Beyond the Gate."
+
+
+def test_leads_name_the_known_road_and_follow_the_party(leads_game):
+    game = leads_game
+    assert game.lines() == [MAIN_LEAD + " Head toward Old Gate via Ford."]
+    game.stand("A02", "A001")
+    assert game.lines() == [MAIN_LEAD + " Head to Old Gate."]
+    game.stand("B01", "B001")
+    assert game.lines() == [MAIN_LEAD]
+    game.target = "B01"
+    assert game.lines() == [MAIN_LEAD + " You're at Old Gate."]
+
+
+@pytest.mark.parametrize("case", ["unvisited", "map_only", "locked_door", "duplicate_name", "closed_road", "tie",
+                                  "old_save", "party_elsewhere", "second_entrance", "unknown_room", "unreadable_area"])
+def test_leads_drop_an_unproven_place_and_keep_the_task(leads_game, case):
+    game = leads_game
+    rooms = {r["locationId"]: r for rows in game.areas.values() for r in rows}
+    travel = game.live["map"]
+    if case == "unvisited":
+        travel["visited"].remove("loc:Old_World/B01")
+    elif case == "map_only":
+        rooms["B01"]["explorationState"] = dict(status="unvisited")
+    elif case == "locked_door":
+        rooms["A02"]["doors"] = [dict(name="Gate", type="regular", locked=True)]
+    elif case == "duplicate_name":
+        rooms["A03"]["name"] = "old gate"
+    elif case == "closed_road":
+        travel["closed"] = [dict(any="record")]
+    elif case == "tie":
+        game.areas["A001"].append(dict(rooms["A02"], locationId="A04", name="Bridge"))
+        rooms["A01"]["connectivity"].append("A04")
+        travel["visited"].append("loc:Old_World/A04")
+    elif case == "old_save":
+        del game.live["map"]
+    elif case == "party_elsewhere":
+        game.live["characters"][0]["location"] = "loc:Old_World/A02"
+    elif case == "second_entrance":
+        rooms["B02"].update(explorationState=dict(status="visited"), areaConnectivityId=["A01"])
+        travel["visited"].append("loc:Old_World/B02")
+    elif case == "unknown_room":
+        game.target = "B02"
+    else:
+        (game.folder / "areas/C001.json").write_text("{")
+    assert game.lines() == [MAIN_LEAD]
+
+
+def test_leads_use_a_locked_road_only_after_walking_it(leads_game):
+    game = leads_game
+    game.areas["A001"][1]["doors"] = [dict(name="Gate", type="regular", locked=True)]
+    assert game.lines() == [MAIN_LEAD]
+    for trip, (start, end) in enumerate((("A01", "A02"), ("A02", "B01"))):
+        for kind, key in (("departure", start), ("arrival", end)):
+            game.live["journal"]["entries"].append(
+                dict(id="journal:Old_World/t%d/%s" % (trip, kind), kind=kind, place="loc:Old_World/" + key))
+    assert game.lines() == [MAIN_LEAD + " Head toward Old Gate via Ford."]
+
+
+def test_leads_rows_never_reveal_or_guess(leads_game):
+    game = leads_game
+    game.status.update(S1="started", S2="started", S3="started", S4="failed")
+    game.ticks.update(S1=5, S2=9, S3=7)
+    assert game.lines()[1:] == ["Side quest: Task 2.", "Side quest: Task 3."]
+    game.status = dict(P2="started", P3="started", S1="started")
+    game.open = dict(P3=["P2"])  # begun early: the earlier quest is the way on
+    assert game.lines()[0].startswith(MAIN_LEAD)
+    game.status, game.open = dict(P1="started", P2="started"), {}
+    assert game.lines() == []  # two current main quests: no choice, and no claim of none
+    game.status = dict(P1="completed")
+    assert game.lines() == ["No known leads yet."]
+    game.status = dict(P1="completed", P2="completed", P3="failed")
+    assert game.lines() == []
+
+
+@pytest.mark.parametrize("case", ["no_document", "other_module", "status_differs", "file_statuses", "duplicate",
+                                  "moved_while_reading", "linked_folder", "bad_module", "no_plot"])
+def test_leads_unavailable_leaves_the_ordinary_journal(leads_game, monkeypatch, case):
+    import json
+    game = leads_game
+    leads = game.module.leads
+    assert game.lines()
+    row = dict(id="P2", title="Beyond the Gate", status="in progress", ready=True, open=[], location="B001")
+    plot, module = dict(plotPoints=[row]), "Old World"
+    assert leads(module, plot)
+    if case == "no_document":
+        Path("live_state.json").unlink()
+    elif case == "other_module":
+        module = "Other World"
+    elif case == "status_differs":
+        row["status"] = "completed"
+    elif case == "file_statuses":
+        del row["ready"]
+    elif case == "duplicate":
+        plot["plotPoints"].append(dict(row))
+    elif case == "moved_while_reading":
+        real = game.module._lines
+        monkeypatch.setattr(game.module, "_lines", lambda *a: (
+            real(*a), Path("party_tracker.json").write_text(json.dumps(dict(game.party, moved=True))))[0])
+    elif case == "linked_folder":
+        game.folder.rename("elsewhere")
+        game.folder.symlink_to(Path("elsewhere").absolute(), target_is_directory=True)
+    elif case == "bad_module":
+        module = "../Old_World"
+    else:
+        plot = None
+    assert leads(module, plot) is None
+
+
+@pytest.mark.parametrize("answer", [["Main quest: X."], None, [], OSError("busy")])
+def test_journal_answer_carries_leads_only_when_available(tmp_path, monkeypatch, answer):
+    import ast
+    from utils import quest_leads, quest_player_formatter, quest_record
+
+    source = Path(__file__).resolve().parents[1] / "web/web_interface.py"
+    node = next(n for n in ast.parse(source.read_text(encoding="utf-8")).body
+                if isinstance(n, ast.FunctionDef) and n.name == "handle_plot_data_request")
+    node.decorator_list = []
+    monkeypatch.chdir(tmp_path)
+    Path("party_tracker.json").write_text('{"module": "Old World"}')
+    monkeypatch.setattr(quest_player_formatter, "load_current_player_quests", lambda m: {"quests": {}})
+    monkeypatch.setattr(quest_record, "module_plot", lambda m, **kw: {"plotPoints": []})
+
+    def fake(module, plot):
+        assert (module, plot) == ("Old_World", {"plotPoints": []})
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(quest_leads, "leads", fake)
+    sent = []
+    env = dict(os=__import__("os"), json=__import__("json"), debug=lambda *a, **kw: None,
+               _ui_response=lambda data, body: body, emit=lambda name, body: sent.append((name, body)))
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), env)
+    env["handle_plot_data_request"]()
+    (name, body), = sent
+    assert name == "plot_data_response" and "error" not in body
+    assert body["data"].get("leads", "absent") == (answer if isinstance(answer, list) and answer else "absent")
+    assert body["data"]["plotPoints"] == []
