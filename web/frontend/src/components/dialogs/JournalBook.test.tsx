@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { JournalModal } from './JournalModal'
@@ -22,6 +23,61 @@ function openJournal() {
   opener.focus(); fireEvent.click(opener)
   return { ...result, opener }
 }
+
+type Quest = { id: string; title: string; description: string; status: string; sideQuests?: Quest[] }
+const quest = (title: string, status: string, sideQuests: Quest[] = []): Quest => ({ id: title, title, description: '', status, sideQuests })
+const nested = [
+  quest('Closed main', 'completed', [quest('Open side of closed', 'in progress'), quest('Closed side of closed', 'completed')]),
+  quest('Open main', 'in progress', [quest('Closed side of open', 'completed'), quest('Open side of open', 'in progress')]),
+]
+const ownStatus = {
+  'Closed main': true, 'Open side of closed': false, 'Closed side of closed': true,
+  'Open main': false, 'Closed side of open': true, 'Open side of open': false,
+}
+
+/** Each title: struck through and ticked, or neither, by the real stylesheet's rules in their order. */
+function shownAsDone(css: string, titles: Element[]) {
+  const style = document.createElement('style')
+  style.textContent = css
+  document.head.append(style)
+  const rules = [...style.sheet!.cssRules].filter((rule): rule is CSSStyleRule => 'selectorText' in rule)
+  const last = (el: Element, pseudo: string, property: string) => rules
+    .filter(rule => rule.selectorText.endsWith('::before') === !!pseudo && rule.style.getPropertyValue(property)
+      && el.matches(rule.selectorText.replace('::before', '')))
+    .at(-1)?.style.getPropertyValue(property) ?? ''
+  const shown = titles.map(el => {
+    const struck = last(el, '', 'text-decoration') === 'line-through'
+    expect(last(el, '::before', 'content').includes('\u2713')).toBe(struck)
+    return [el.textContent, struck]
+  })
+  style.remove()
+  return Object.fromEntries(shown)
+}
+/** The stylesheet lines whose selector names the journal's titles. */
+const titleRules = (css: string, name: string) => (css.match(new RegExp(`^[ .\\w>-]*\\.${name}(::before)? \\{[^}]*\\}`, 'gm')) ?? []).join('\n')
+
+describe('each quest shows its own status only', () => {
+  it.each([true, false])('in the React journal (desktop %s)', desktop => {
+    viewport.desktop = desktop
+    useWorld.setState({ plot: { plotPoints: nested }, plotError: null })
+    openJournal()
+    const css = titleRules(readFileSync('src/theme/tokens.css', 'utf8'), 'neq-journal-quest-title')
+    expect(shownAsDone(css, [...document.querySelectorAll('.neq-journal-quest-title')])).toEqual(ownStatus)
+  })
+
+  it('in the legacy journal', () => {
+    const page = readFileSync('../templates/game_interface.html', 'utf8').replaceAll('\r\n', '\n')
+    const start = page.indexOf('function renderQuestsToHTML(quests) {')
+    const source = page.slice(start, page.indexOf('// --- Populate the pages ---', start))
+    const render = new Function('escapeLegacyHtml', `${source}; return renderQuestsToHTML`)(String) as (quests: Quest[]) => string
+    const book = document.createElement('div')
+    book.innerHTML = render(nested)
+    document.body.append(book)
+    expect(shownAsDone(titleRules(page, 'quest-title'), [...book.querySelectorAll('.quest-title')])).toEqual(ownStatus)
+    book.remove()
+  })
+})
+
 describe('restored parchment journal', () => {
   it('uses the open book with separate discovered/finished pages and shared modal ownership', () => {
     useWorld.setState({ plot: { plotPoints: [
