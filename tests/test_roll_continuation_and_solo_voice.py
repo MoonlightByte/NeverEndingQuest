@@ -2185,13 +2185,16 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
 
 
 @pytest.mark.parametrize("here,ways", [
-    ("RO03", ("the trail is hard to read but not lost", "takes one hour and needs no new check")),
+    ("RO03", ("the trail is hard to read but not lost", "takes one hour and needs no new check",
+              "can follow it. The offer itself takes no time; the hour passes only when they search on.")),
     ("RO05", ("when they examine the tracks: ", "iron banding stamped with Sila's trade mark",
-              "Finding the cache still takes the Investigation check, DC 12.")),
+              "Finding the cache still takes the Investigation check, DC 12. If that check fails, the cache is well hidden "
+              "but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache. "
+              "The offer itself takes no time; the hour passes only when they search on.")),
 ])
 @pytest.mark.parametrize("bells", ["started", "completed"])
 def test_ways_to_silas_chest_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways, bells):
-    """A failed trail search or a missed mark is not the end, and ringing the bells hides neither."""
+    """A failed search for the trail or the cache costs an hour, not the chest, and ringing the bells hides neither."""
     import json
     from utils import completed_scenes, shipped_modules
     module = "The_Thornwood_Watch"
