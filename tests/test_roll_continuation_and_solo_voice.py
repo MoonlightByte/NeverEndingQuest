@@ -2194,8 +2194,8 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
     ("RO03", ("the trail is hard to read but not lost", "takes one hour and needs no new check",
               "can follow it. The offer itself takes no time; the hour passes only when they search on.")),
     ("RO05", ("when they examine the tracks: ", "iron banding stamped with Sila's trade mark",
-              "Finding the cache still takes the Investigation check, DC 12. If that check fails, the cache is well hidden "
-              "but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache. "
+              "Finding the cache still takes the Investigation check, DC 12. Sila's iron-banded chest is in it. If "
+              "that check fails, the cache is well hidden but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache. "
               "The offer itself takes no time; the hour passes only when they search on.")),
 ])
 @pytest.mark.parametrize("bells", ["started", "completed"])
