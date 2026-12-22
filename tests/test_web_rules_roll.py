@@ -1174,6 +1174,69 @@ def test_a_camp_with_one_already_paid_still_stands_down(group_game, first):
 
 
 @CAMP
+def test_one_group_stands_down_while_another_changes_heart_for_no_pay(group_game):
+    import json
+    import main
+
+    game = group_game
+    ids, before = camp(game)
+    origin = game.xp.freeze(game.party)
+
+    def heart(oid, attitude):
+        return {"action": "setOccupantAttitude", "parameters": {"occupantId": oid, "attitude": attitude}}
+
+    # Someone settled in the same reply, someone who is not here and an attitude that is none are refused as before.
+    for bad in (heart(ids[0], "hostile"), heart("occ:nobody", "friendly"), heart(ids[1], "calm"),
+                heart("occ:%s/TW06/bandit" % game.module, "friendly")):
+        assert commit_all(game, [stand_down(ids[0]), bad]) == game.xp.INVALID
+    assert commit_all(game, [stand_down(ids[0]), heart(ids[1], "friendly"), heart(ids[1], "hostile")]) == game.xp.INVALID
+    assert camp(game)[1] == before and game.each() == [0, 0]
+    # The order of the reply is no matter, and a group that stays hostile may say so.
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    reply = [heart(ids[2], "hostile"), clock, heart(ids[1], "indifferent"), stand_down(ids[0])]
+    ok, normal = main._normalize_dm_candidate(
+        json.dumps({"narration": "Peace.", "actions": reply}), game.party, event_origin=origin)
+    acts = json.loads(normal["candidate"])["actions"]
+    assert ok and acts == [reply[3], reply[0], reply[2], clock]
+    assert commit_all(game, acts) is None
+    assert camp(game)[1] == [("indifferent", 1), ("indifferent", None), ("hostile", None)]
+    assert game.each() == [100, 100]  # the captain alone; the others can still be won
+
+
+@CAMP
+def test_a_change_of_heart_is_made_with_the_stand_down_or_not_at_all(group_game, monkeypatch):
+    game = group_game
+    ids, before = camp(game)
+    stage = game.xp._stage_stand_down
+    other = {"action": "setOccupantAttitude", "parameters": {"occupantId": ids[1], "attitude": "friendly"}}
+
+    def refuse(root, live, origin, params, *rest):
+        if params["occupantId"] == ids[1]:
+            raise game.xp.SettlementChanged("The engine refused the other one")
+        return stage(root, live, origin, params, *rest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(game.xp, "_stage_stand_down", refuse)
+        with pytest.raises(game.xp.SettlementChanged):
+            commit_all(game, [stand_down(ids[0]), other])
+    assert camp(game)[1] == before and game.each() == [0, 0]
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+def test_a_reply_with_a_stand_down_a_change_of_heart_and_coins_runs_once(bargain, monkeypatch):
+    from core.nql import occupants
+
+    game, sent = bargain, []
+    ids, _ = camp(game)
+    apply = occupants.apply_dm_action
+    monkeypatch.setattr(occupants, "apply_dm_action", lambda *a, **k: (sent.append(a[0]), apply(*a, **k))[1])
+    other = {"action": "setOccupantAttitude", "parameters": {"occupantId": ids[1], "attitude": "friendly"}}
+    game.play(stand_down(ids[0]), other, game.give("Mara", 5))
+    assert [attitude for attitude, _ in camp(game)[1]] == ["indifferent", "friendly", "hostile"]
+    assert game.purses() == [(100, 5), (100, 0)] and game.shown == ["They go."] and sent == []
+
+
+@CAMP
 def test_a_stand_down_comes_first_wherever_the_reply_lists_it(group_game):
     import json
     import main

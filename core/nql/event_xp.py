@@ -899,8 +899,8 @@ def settlements_before_goodbyes(actions, party, origin):
 
 
 def settlements_first(actions, origin):
-    """The settlements of a reply that stays here, and the sheet changes they
-    carry, where it lists a stand-down or such a change after something else:
+    """The settlements of a reply that stays here, and the changes they carry,
+    where it lists a stand-down or such a change after something else:
     they come first, so the order of the reply never matters. A reply that is
     no use in that order is left as it stands."""
     from utils import quest_record
@@ -908,7 +908,7 @@ def settlements_first(actions, origin):
     settlements = [action for action in actions if is_settlement(action, origin)]
     taken = []
     for action in actions:
-        if is_sheet_change(action):
+        if is_sheet_change(action) or is_attitude_change(action, origin):
             taken.append(action)
         elif not is_settlement(action, origin) and action.get("action") not in PASSED:
             break
@@ -932,17 +932,26 @@ def is_sheet_change(action):
             and isinstance(params.get("changes"), (str, dict)) and bool(params["changes"]))
 
 
+def is_attitude_change(action, origin):
+    """Someone who is here changes heart beside a settlement, for no pay."""
+    params = action.get("parameters") if isinstance(action, dict) else None
+    return (isinstance(params, dict) and action.get("action") == "setOccupantAttitude" and origin is not None
+            and not is_settlement(action, origin) and _resolution(params)[0] in origin.standing
+            and not occupants.dm_action_line("setOccupantAttitude", params, origin.module)[1])
+
+
 def carried(actions, origin):
-    """The sheet changes right behind the settlements that open a reply. They
-    are worked out first and written with the first payment, all or none and
-    once: a bargain and what changes hands in it are one event."""
+    """The sheet changes, and the attitudes of others who are here, right
+    behind the settlements that open a reply. They are written with the first
+    payment, all or none and once: a bargain, what changes hands in it and how
+    the others take it are one event."""
     lead = 0
     while lead < len(actions) and is_settlement(actions[lead], origin):
         lead += 1
     if not lead or any(map(is_puzzle, actions)):
         return []
     end = lead
-    while end < len(actions) and is_sheet_change(actions[end]):
+    while end < len(actions) and (is_sheet_change(actions[end]) or is_attitude_change(actions[end], origin)):
         end += 1
     return actions[lead:end]
 
@@ -1075,6 +1084,12 @@ def problem(actions, origin):
         targets.add(oid)
     for action in actions:
         params = action.get("parameters")
+        if is_attitude_change(action, origin):
+            oid, _ = _resolution(params)
+            if oid in targets:
+                return INVALID
+            targets.add(oid)
+            continue
         if (isinstance(params, dict) and (action.get("action") == "moveOccupant"
                 or action.get("action") == "resolveOccupant" and not is_settlement(action, origin))):
             oid, _ = _resolution(params)
@@ -1225,8 +1240,8 @@ def _stage(root, live, origin, action, request, group=None):
 
 def commit(candidate, action, approval, *, current, root=".", changes=()):
     """Apply one settlement at its reviewed action position before publication.
-    The first one of a reply takes the sheet changes it carries, prepared by
-    the caller, into the same write."""
+    The first one of a reply takes what it carries into the same write; the
+    caller has prepared the sheet changes."""
     from core.managers.campaign_manager import _visible_transition_lock
 
     if approval is None or approval.candidate != candidate:
@@ -1234,7 +1249,8 @@ def commit(candidate, action, approval, *, current, root=".", changes=()):
     actions = json.loads(candidate).get("actions", [])
     if not is_settlement(action, approval.origin) or action not in actions or problem(actions, approval.origin):
         raise SettlementChanged("Action has no event XP approval")
-    if len(changes) != (len(carried(actions, approval.origin)) if action == actions[0] else 0):
+    taken = carried(actions, approval.origin) if action == actions[0] else []
+    if len(changes) != sum(map(is_sheet_change, taken)):
         raise SettlementChanged("The reply's sheet changes are not prepared")
     with _visible_transition_lock("experience", os.path.join(root, "party_tracker.json")):
         current()
@@ -1263,6 +1279,9 @@ def commit(candidate, action, approval, *, current, root=".", changes=()):
                 raise SettlementChanged("Event group changed")
         request = "event-xp:" + uuid.uuid4().hex
         after = _stage(root, live, origin, action, request, group)
+        for index, other in enumerate(taken):
+            if not is_sheet_change(other):
+                after = _stage_stand_down(root, after, origin, other["parameters"], "%s:other:%d" % (request, index))
         # The reply's later settlements must be possible too, or none is made.
         paired = {other for _, other in puzzle_plan(actions, approval.origin)[1].values()}
         ahead = after

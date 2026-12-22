@@ -8765,12 +8765,13 @@ def process_ai_response(
                 the turn goes on with nothing of this reply applied."""
                 from updates.update_character_info import EngineRefusedChange, PostCombatReplayRefused
 
-                if not taken:
+                changes = [action for action in taken if event_xp.is_sheet_change(action)]
+                if not changes:
                     return (), None
                 try:
                     fought = _agentic_post_combat_encounter(party_tracker_data)
                     return run_outside_response_fence(
-                        action_handler.prepare_carried_changes, taken, party_tracker_data,
+                        action_handler.prepare_carried_changes, changes, party_tracker_data,
                         actions=departure_settlements + actions,
                         post_combat=str(fought.get("encounterId") or "post-combat") if fought is not None else None,
                     ), None
@@ -8788,7 +8789,7 @@ def process_ai_response(
                         failed["response_data"] = {"provider_refusal": refused["category"],
                                                    "provider_refusal_provider": refused["provider"]}
                     return None, _handle_ordinary_action_failure(
-                        failed, json.dumps(dict(parsed_response, narration="", actions=[])), taken[0],
+                        failed, json.dumps(dict(parsed_response, narration="", actions=[])), changes[0],
                         conversation_history,
                     )
 
