@@ -415,25 +415,29 @@ AFTER_FLED_FIGHT = (
     'ster:1","monster:2"],"kind":"defeat","targetKeys":["player:0","npc:0"],"status":"active"}],"disclosu'
     'reGrants":[]}}}]}'
 )
+FIGHT_ENDS = "The last Bandit falls dead beneath the blow."
 
 
 @pytest.fixture
 def after_fight(tmp_path, monkeypatch):
-    """process_ai_response with scripted actions, storyteller and screen."""
+    """process_ai_response with scripted actions and storyteller; the screen is what was delivered."""
     import main
     from core.ai import action_handler
+    from core.managers import combat_manager, status_manager
     from core.nql import game_clock
     from web import shared_state
 
     party = {"partyMembers": ["Hilda"], "partyNPCs": [], "module": "The_Thornwood_Watch",
              "worldConditions": dict(game_clock.START)}
     (tmp_path / "party_tracker.json").write_text(json.dumps(party))
-    ran, shown, notices, asked = [], [], [], []
+    ran, shown, notices, asked, status = [], [], [], [], []
     replies = []
 
     def process_action(action, *args, **kwargs):
         ran.append(copy.deepcopy(action))
         if action["action"] == "createEncounter":
+            status_manager.status_processing_ai()
+            combat_manager._display_combat_narration(FIGHT_ENDS)
             return {"status": "needs_post_combat_narration", "occupants_settled": True}
         return {"status": "continue", "needs_update": True}
 
@@ -444,21 +448,27 @@ def after_fight(tmp_path, monkeypatch):
     monkeypatch.setattr(action_handler, "process_action", process_action)
     monkeypatch.setattr(main, "get_ai_response", storyteller)
     monkeypatch.setattr(main, "_prepare_rebuilt_history_for_t067", lambda history, *a: (history, None))
-    monkeypatch.setattr(main, "display_dm_narration", shown.append)
     monkeypatch.setattr(main, "show_player_notice", lambda *a, **kw: notices.append(a))
-    monkeypatch.setattr(shared_state, "emit_player_output", lambda row, **kw: notices.append(row) or True)
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda row, **kw: (
+        shown.append(row["content"]) if row["type"] == "narration" else notices.append(row)) or True)
+    monkeypatch.setattr(status_manager.status_manager, "_status_callback",
+                        lambda message, is_processing: status.append(is_processing))
     monkeypatch.setattr(main.process_ai_response, "_just_finished_combat", False, raising=False)
 
     def turn(first, *after):
         replies[:] = after
-        for seen in (ran, shown, notices, asked):
+        for seen in (ran, shown, notices, asked, status):
             seen.clear()
         history = [{"role": "user", "content": "Fixture"}]
         result = main.process_ai_response(first, copy.deepcopy(party), {}, history)
         assert not replies
         return result
 
-    return SimpleNamespace(turn=turn, ran=ran, shown=shown, notices=notices, asked=asked, main=main)
+    def saved():
+        with open(main.json_file, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    return SimpleNamespace(turn=turn, saved=saved, ran=ran, shown=shown, notices=notices, asked=asked, status=status, main=main)
 
 
 @pytest.mark.parametrize("captured", [AFTER_WON_FIGHT, AFTER_FLED_FIGHT], ids=["won", "fled"])
@@ -468,13 +478,18 @@ def test_automatic_reply_after_a_fight_starts_no_second_fight(after_fight, captu
     # The player's own turn started one fight; the automatic follow-up asked again and got none.
     assert [action["action"] for action in after_fight.ran] == ["createEncounter"]
     assert len(after_fight.asked) == 1
-    assert after_fight.shown == [reply["narration"]] and not after_fight.notices
-    assert json.loads(result["content"]) == {"narration": reply["narration"], "actions": []}
+    # The screen has the finished fight's own lines, not the fight that never starts, and input is open.
+    assert after_fight.shown == [FIGHT_ENDS] and not after_fight.notices
+    assert after_fight.status[0] is True and after_fight.status[-1] is False
+    # The main loop sends its ready signal for a saved assistant reply; the story text is not kept.
+    assert result["role"] == "assistant" and json.loads(result["content"]) == {"narration": "", "actions": []}
+    history = after_fight.saved()
+    assert history[-1] == result and not [m for m in history if "narration" in m["content"] and m != result]
     # The main loop clears the flag before it reads the player's next line; that turn can fight.
     after_fight.main.process_ai_response._just_finished_combat = False
     after_fight.turn(captured, json.dumps({"narration": "Quiet.", "actions": []}))
     assert after_fight.ran == reply["actions"]
-    assert after_fight.shown == ["Quiet."]
+    assert after_fight.shown == [FIGHT_ENDS, "Quiet."]
 
 
 def test_automatic_reply_after_a_fight_keeps_its_other_actions(after_fight):
@@ -487,5 +502,6 @@ def test_automatic_reply_after_a_fight_keeps_its_other_actions(after_fight):
     mixed = json.dumps(dict(reply, actions=[time, payment, *reply["actions"], plot]))
     result = after_fight.turn(AFTER_WON_FIGHT, mixed)
     assert after_fight.ran[1:] == [time, plot]
-    assert after_fight.shown == [reply["narration"]] and not after_fight.notices
-    assert json.loads(result["content"])["actions"] == [time, plot]
+    assert after_fight.shown == [FIGHT_ENDS] and not after_fight.notices
+    assert result["role"] == "assistant"
+    assert json.loads(result["content"]) == {"narration": "", "actions": [time, plot]}

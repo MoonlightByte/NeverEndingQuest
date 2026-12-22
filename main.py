@@ -8290,6 +8290,8 @@ def process_ai_response(
     # #2597: the automatic pass after a fight has no player action yet, so a
     # fight it asks for is not started, nor is a casting paid for it. The
     # player's next turn (the main loop clears the flag first) can start one.
+    # Its narration announces that fight, so it is held below as for any fight;
+    # the finished fight's own closing lines are what the player reads.
     unstarted_fight = []
     if getattr(process_ai_response, "_just_finished_combat", False):
         payments = action_handler.stage_encounter_payments(actions) or {"staged": []}
@@ -8993,9 +8995,9 @@ def process_ai_response(
         elif module_held or any(
             isinstance(action, dict)
             and action.get("action") == action_handler.ACTION_CREATE_ENCOUNTER
-            for action in playable_actions
+            for action in actions
         ):
-            held_reply = dict(parsed_response)
+            held_reply = dict(parsed_response, actions=playable_actions)
             held_reply["narration"] = ""
             response = json.dumps(held_reply)
         else:
