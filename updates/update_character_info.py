@@ -2103,6 +2103,25 @@ def requested_character_update_fields(affects):
     return required
 
 
+def _can_wake(sheet):
+    return (type(sheet.get("hitPoints")) is int and sheet["hitPoints"] == 0
+            and sheet.get("status") != "dead")
+
+
+def _wake_requirements(sheet, affects, updates):
+    """HP owns waking up. A separate condition change still needs both fields."""
+    if (not _can_wake(sheet) or "condition" not in requested_character_update_fields(affects)
+            or type(updates.get("hpDelta")) is not int or updates["hpDelta"] <= 0
+            or updates.get("condition", "none") not in ("none", "unconscious")
+            or updates.get("condition_affected", []) not in ([], ["unconscious"])):
+        return affects
+    # Do not let a partial echo of the wake clear other held conditions.
+    if "condition" not in updates or "condition_affected" not in updates:
+        updates.pop("condition", None)
+        updates.pop("condition_affected", None)
+    return [key for key in affects if key != "condition"]
+
+
 def validate_requested_character_update_completeness(affects, updates, casting_resource=None):
     """Return ``(is_complete, missing_fields)`` for a declared T079 request."""
     required = requested_character_update_fields(affects)
@@ -3050,8 +3069,13 @@ Character Role: {character_role}
         char_update_config = copy.deepcopy(
             config.CHAR_UPDATE_GEMINI_FLASHLITE_LOW
         )
+        # Leave the condition pair available but optional for a possible wake.
+        # Check completeness against the actual signed delta below.
+        schema_affects = affects
+        if _can_wake(character_data) and "hitPoints" in requested_character_update_fields(affects):
+            schema_affects = [key for key in affects if key != "condition"]
         requested_delta_schema = build_requested_character_delta_gemini_schema(
-            affects,
+            schema_affects,
             schema,
         )
         if requested_delta_schema is not None:
@@ -3285,7 +3309,7 @@ Character Role: {character_role}
                     "(kind feature with featureName, or kind item after its expendCharges)")
 
             is_complete, missing_fields = validate_requested_character_update_completeness(
-                affects,
+                _wake_requirements(character_data, affects, updates),
                 updates,
                 casting_resource=casting_resource,
             )

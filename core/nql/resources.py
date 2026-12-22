@@ -615,7 +615,17 @@ def _spend_hit_dice(sheets: List[Dict[str, Any]], ids: List[str], spenders: List
     and the engine's roll records are returned; nothing changes on a refusal."""
     from core.nql import checks
 
-    world = genesis.hit_die_world(sheets, root, location, clock_tick, checks.fresh_seed())
+    # A Battle requires positive starting HP for every participant. Only
+    # spenders and the party controller belong in this temporary roll world.
+    # A downed controller anchors companion rolls but never acts or writes
+    # back. Keep the real HP for the separate party-wide refill below.
+    participants = []
+    for index, sheet in enumerate(sheets):
+        if index in spenders:
+            participants.append(sheet)
+        elif ids[index] == root:
+            participants.append(dict(sheet, hitPoints=1) if sheet.get("hitPoints") == 0 else sheet)
+    world = genesis.hit_die_world(participants, root, location, clock_tick, checks.fresh_seed())
     actions: List[str] = []
     for index in spenders:
         die = genesis.hit_die(sheets[index])
@@ -698,6 +708,13 @@ def rest(sheets: List[Dict[str, Any]], kind: str, *, location: str = "party", re
         return RestOutcome(False, reason="two of the characters resolve to the same engine id")
     rolls: List[Dict[str, Any]] = []
     refused: Dict[str, str] = {}
+    # Refuse only this member, before allocating faces or engine draws.
+    for sheet in sheets:
+        name = str(sheet.get("name"))
+        hp = sheet.get("hitPoints")
+        if name in hit_dice and type(hp) is int and hp < 1:
+            refused[name] = f"{name} is at 0 hit points and cannot spend hit dice until they have at least 1"
+            del hit_dice[name]
     if hit_dice:
         names = [str(s.get("name")) for s in sheets]
         root_index = names.index(root) if root in names else 0
@@ -737,8 +754,9 @@ def rest(sheets: List[Dict[str, Any]], kind: str, *, location: str = "party", re
             else:
                 rolls.extend(got)
     if not refill:
-        if not hit_dice:
-            return RestOutcome(False, reason="a spend after the rest names the hit dice it spends")
+        if not rolls:
+            return RestOutcome(False, reason=" ".join(refused.values()) or
+                               "a spend after the rest names the hit dice it spends")
         return RestOutcome(True, sheets=sheets, restored={str(s.get("name")): (["hit points (hit dice)"] if any(
             roll["name"] == str(s.get("name")) for roll in rolls) else []) for s in sheets}, rolls=rolls,
             refused=refused)

@@ -212,3 +212,91 @@ def test_goodberry_cast_and_short_rest_do_not_heal_the_caster():
         assert sheet["spellcasting"]["spellSlots"]["level1"]["current"] == expected
         assert sheet["hitPoints"] == 6 and sheet["hitDice"] == {"d10": 1}
         assert not rested.rolls
+
+
+@pytest.mark.parametrize("extra", [{}, {"condition": "unconscious"}, {"condition_affected": []},
+                                   {"condition": "none", "condition_affected": []}])
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, extra, provider):
+    import model_config
+    from core.managers import effects_state
+
+    monkeypatch.setattr(model_config, "MODEL_PROVIDER", provider)
+    updater = importlib.import_module("updates.update_character_info")
+    sheet = json.loads((ROOT / "tests/fixtures/startup-authored-alden.json").read_text(
+        encoding="utf-8"))["character"]
+    sheet.update(name="Scout Kira", hitPoints=0, maxHitPoints=11, status="unconscious",
+                 condition="unconscious", condition_affected=["unconscious"])
+    path = tmp_path / "scout_kira.json"
+    path.write_text(json.dumps(sheet), encoding="utf-8")
+    monkeypatch.setattr(updater, "get_character_path", lambda *args: str(path))
+    monkeypatch.setattr(updater, "load_conversation_history", lambda: [])
+    monkeypatch.setattr(effects_state, "campaign_effects_migrated", lambda: False)
+    monkeypatch.setattr(updater, "USAGE_TRACKING_AVAILABLE", False)
+    calls = []
+
+    def scripted(task, client, **kwargs):
+        calls.append(task)
+        if provider == "gemini":
+            schema = kwargs["response_schema"]
+            assert schema["required"] == ["hpDelta"]
+            assert {"condition", "condition_affected"} <= schema["properties"].keys()
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+            content=json.dumps({"hpDelta": 1, **extra})))], model="offline-script")
+
+    monkeypatch.setattr(updater, "capture_and_fanout", scripted)
+    monkeypatch.setattr(updater.AICharacterValidator, "validate_and_correct_character_smart_with_result",
+                        lambda self, candidate, **kw: SimpleNamespace(data=candidate, changed=False, success=True))
+    updater.update_character_info("Scout Kira", "Regains 1 HP and wakes", "npc",
+                                  affects=["hitPoints", "condition"])
+    assert calls == ["T079"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["hitPoints"] == 1 and saved["status"] == "alive"
+    assert "unconscious" not in saved["condition_affected"] and saved["condition"] == "none"
+
+
+@pytest.mark.parametrize("down,explicit", [("Scout Kira", False), ("Scout Kira", True), ("Sylwen", True)])
+def test_short_rest_down_member_does_not_block_another(tmp_path, monkeypatch, down, explicit):
+    from core.managers import checks_state, effects_runtime, rest_manager
+    from core.nql import checks, genesis
+
+    party = {"partyMembers": ["Sylwen"], "partyNPCs": [{"name": "Scout Kira"}]}
+    paths, requested = {}, {}
+    for name, role, die in (("Sylwen", "Rogue", 8), ("Scout Kira", "Ranger", 10)):
+        sheet = {"name": name, "class": role, "level": 2, "hitPoints": 0 if name == down else 11,
+                 "maxHitPoints": 17, "abilities": {"constitution": 12}, "hitDice": {f"d{die}": 2}}
+        if name != down or explicit:
+            requested[genesis.character_id(sheet)] = 1
+        path = tmp_path / (name + ".json")
+        path.write_text(json.dumps(sheet), encoding="utf-8")
+        paths[name] = str(path)
+    monkeypatch.setattr(effects_runtime, "_party_sheets", lambda party: ({}, paths))
+    monkeypatch.setattr(effects_runtime, "process_effect_lifecycle", lambda *a, **kw: None)
+    monkeypatch.setattr(rest_manager.game_clock, "declared_tick", lambda party: 100)
+    monkeypatch.setattr(checks_state, "CHECKS_STATE_PATH", str(tmp_path / "checks_state.json"))
+    monkeypatch.setattr(checks, "fresh_seed", lambda: (1, 2))
+    result = rest_manager.execute_rest("short", party, hit_dice=requested, faces={"Sylwen": [3]})
+    assert result["success"], result
+    assert len(result["hit_dice_receipts"]) == 1
+    for name in paths:
+        saved = json.loads((tmp_path / (name + ".json")).read_text(encoding="utf-8"))
+        if name == down:
+            assert saved["hitPoints"] == 0 and list(saved["hitDice"].values()) == [2]
+            assert (name in result["hit_dice_refused"]) == explicit
+        else:
+            assert result["hit_dice_receipts"][0].startswith(name)
+            assert saved["hitPoints"] > 11 and list(saved["hitDice"].values()) == [1]
+            if name == "Sylwen":
+                assert saved["hitPoints"] == 15
+
+
+@pytest.mark.parametrize("hp,status,delta", [
+    (1, "alive", {"hpDelta": 1}), (0, "dead", {"hpDelta": 1}),
+    (0, "unconscious", {"hpDelta": -1}), (0, "unconscious", {"hpDelta": True}),
+    (0, "unconscious", {"hpDelta": 1, "condition": "poisoned"}),
+])
+def test_wake_exception_does_not_accept_an_incomplete_condition(hp, status, delta):
+    updater = importlib.import_module("updates.update_character_info")
+    affects = ["hitPoints", "condition"]
+    required = updater._wake_requirements({"hitPoints": hp, "status": status}, affects, delta)
+    assert not updater.validate_requested_character_update_completeness(required, delta)[0]

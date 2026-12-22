@@ -120,8 +120,6 @@ def hit_dice_spends(sheets: List[Dict[str, Any]],
             return None, {}, f"{name}'s class {sheet.get('class')!r} has no known hit die"
         if type(sheet.get("hitPoints")) is not int:
             return None, {}, f"{name}'s sheet has no hit points to heal"
-        if sheet["hitPoints"] < 1:
-            return None, {}, f"{name} is at 0 hit points and cannot spend hit dice until they have at least 1"
         maximum = sheet.get("maxHitPoints")
         can_heal = dice_that_can_heal(sheet)
         if can_heal is not None:
@@ -166,7 +164,7 @@ def player_hit_dice(party: Dict[str, Any], hit_dice: Any) -> Optional[Tuple[str,
     sheets, _paths = _party_sheets(party)
     spends, _refused, _why = hit_dice_spends(list(sheets.values()), hit_dice)
     player = _party_root(list(sheets.values()), party)
-    if not spends or player is None or str(player.get("name")) not in spends:
+    if not spends or player is None or str(player.get("name")) not in spends or player["hitPoints"] < 1:
         return None
     die = genesis.hit_die(player)
     left = {rid: cur for rid, cur, _ in genesis.pool_resources(player, [])}.get(genesis.hit_dice_resource_id(die))
@@ -432,9 +430,13 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
         parts.append(f"{name}: {', '.join(labels) if labels else 'nothing to recover'}")
     message = (f"{kind} rest applied by the rules engine. " if offer is None else
                "hit dice spent at the end of the short rest already applied (no new rest, clock unmoved). ")
-    message += "; ".join(parts) + "."
-    summary = message if short_rest else None
+    details = "; ".join(parts) + "."
+    message += details
+    summary = None
     if short_rest:
+        # A refill-only retry is still a rest for the DM. Show the player
+        # only actual outcomes and offers when no die was spent.
+        summary = message if outcome.rolls else details
         for hint in _rest_hints(party, outcome.sheets, paths, spent["verified"]):
             summary += " " + hint
     receipts = []
