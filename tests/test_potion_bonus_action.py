@@ -112,13 +112,67 @@ def test_p3b_ally_heal_and_owner_spend():
     assert sheets["Mira"]["equipment"][0]["quantity"] == 0
 
 
-@pytest.mark.parametrize("status", ["missing", "dead", "defeated"])
+@pytest.mark.parametrize("maximum", [11, 4, 2])
+def test_defend_and_give_potion_to_downed_companion(maximum):
+    encounter, characters = world(quantity=2)
+    target_id = "cmb-npc-scout-kira-1"
+    ref = "item:buy:potion-of-healing:1"
+    characters["Mira"]["equipment"][0]["nql_id"] = ref
+    characters["Scout Kira"] = dict(characters["Mira"], name="Scout Kira", hitPoints=0,
+                                    maxHitPoints=maximum, status="unconscious", equipment=[],
+                                    condition="unconscious", condition_affected=["unconscious", "poisoned"])
+    encounter["creatures"].append({"combatantId": target_id, "name": "Scout Kira", "type": "npc",
+                                   "faction": "party", "currentHitPoints": 0, "maxHitPoints": maximum,
+                                   "status": "unconscious", "conditions": ["unconscious", "poisoned"]})
+    intent = {"actorId": "p", "stateVersion": 1, "mode": "adjudicated", "action": "defend",
+              "ability": "Defend", "targets": [], "resources": [],
+              "bonusAction": {"item": {"nqlId": ref}, "targetId": target_id}}
+    events, after, sheets = window(encounter, characters, intent)
+    event, = events
+    bonus = event["bonusAction"]
+    roll, = bonus["rolls"]
+    hp = min(4, maximum)
+    assert roll["requested"] == 4 and int(roll["actual"]) == hp
+    assert bonus["resources"][0]["after"] == 1
+    assert bonus["outcome"]["targets"] == [{"combatantId": target_id, "hpBefore": 0,
+                                             "hpAfter": hp, "statusAfter": "alive"}]
+    assert characters["Mira"]["equipment"][0]["quantity"] == 2
+    assert characters["Scout Kira"]["hitPoints"] == 0
+    replay, copies = encounter, characters
+    for _ in range(2):
+        resolution = r.resolution_from_event(replay, copies, json.loads(json.dumps(event)))
+        replay, copies = r.apply_resolution(replay, copies, resolution)
+        for state, party in ((after, sheets), (replay, copies)):
+            assert party["Mira"]["equipment"][0]["quantity"] == 1
+            assert party["Mira"]["hitPoints"] == 4
+            kira = party["Scout Kira"]
+            assert kira["hitPoints"] == hp and kira["status"] == "alive"
+            assert kira["condition_affected"] == ["poisoned"] and kira["condition"] == "poisoned"
+            row = state["creatures"][-1]
+            assert row["currentHitPoints"] == hp and row["status"] == "alive"
+            assert row["conditions"] == ["poisoned"]
+
+
+@pytest.mark.parametrize("status", ["missing", "dead", "defeated", "unconscious"])
 def test_p3c_invalid_target_no_mutation(status):
     encounter, characters = world()
     intent = cast()
     intent["bonusAction"]["targetId"] = "missing" if status == "missing" else "g"
     if status != "missing":
         encounter["creatures"][1].update(status=status, currentHitPoints=0)
+    before = deepcopy((encounter, characters))
+    with pytest.raises(CombatIntentError, match="present, living"):
+        window(encounter, characters, intent)
+    assert (encounter, characters) == before
+
+
+@pytest.mark.parametrize("status", ["dead", "defeated"])
+def test_downed_row_cannot_revive_a_dead_sheet(status):
+    encounter, characters = world()
+    encounter["creatures"][1].update(type="npc", faction="party", currentHitPoints=0, status="unconscious")
+    characters["Gorvek"].update(hitPoints=0, status=status)
+    intent = cast()
+    intent["bonusAction"]["targetId"] = "g"
     before = deepcopy((encounter, characters))
     with pytest.raises(CombatIntentError, match="present, living"):
         window(encounter, characters, intent)

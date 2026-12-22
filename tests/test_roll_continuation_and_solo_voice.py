@@ -1307,9 +1307,10 @@ def test_rest_receipt_includes_wounded_companion_after_reload(resting_party, mon
     first = rest.execute_rest("short", party)
     assert first["success"], first
     lines = rest.rest_outcome_lines(first)
-    assert lines["summary"] == lines["line"] == (
+    assert lines["line"] == (
         "Rest: short rest applied by the rules engine. Gareth: HP 6/12; "
         "Kael: nothing to recover; Mira: 1 Hit Die left to spend.")
+    assert lines["summary"] == "Rest: Gareth: HP 6/12; Kael: nothing to recover; Mira: 1 Hit Die left to spend."
     assert not lines["receipt"] and read("Gareth")["hitPoints"] == 6
     from web import shared_state
     sent = []
@@ -1328,8 +1329,7 @@ def test_rest_receipt_includes_wounded_companion_after_reload(resting_party, mon
     assert "Gareth: HP 6/12" in delayed["message"]
     second = rest.execute_rest("short", party)
     assert rest.rest_outcome_lines(second)["summary"] == (
-        "Rest: short rest applied by the rules engine. Gareth: HP 6/12; "
-        "Kael: nothing to recover; Mira: nothing to recover.")
+        "Rest: Gareth: HP 6/12; Kael: nothing to recover; Mira: nothing to recover.")
     assert read("Gareth")["spellcasting"]["spellSlots"]["level1"]["current"] == 1
 
 
@@ -1487,6 +1487,20 @@ def test_automatic_spend_rolled_back_with_party_write(resting_party, monkeypatch
     result = rest.execute_rest("short", party)
     assert not result["success"] and not checks_state.rest_offers()
     assert {name: read(name) for name in before} == before
+
+
+def test_downed_only_spend_has_no_roll_or_applied_summary(resting_party):
+    from core.managers import rest_manager as rest
+
+    party, read = resting_party
+    _change_rest_sheet(read, hitPoints=0, hitDice={"d10": 1})
+    for request in ({"char:gareth": 1}, None):
+        result = rest.execute_rest("short", party, hit_dice=request)
+        assert result["success"], result
+        lines = rest.rest_outcome_lines(result)
+        assert bool(lines["refused"]) == bool(request)
+        assert not lines["receipt"] and lines["summary"].startswith("Rest: Gareth: HP 0/12;")
+        assert read("Gareth")["hitPoints"] == 0 and read("Gareth")["hitDice"] == {"d10": 1}
 
 
 def test_refused_explicit_companion_spend_has_no_automatic_retry(resting_party):
@@ -1660,7 +1674,8 @@ def test_empty_dice_hint_only_in_player_summary(resting_party, hp, maximum, pool
     assert result["success"], result
     lines = rest.rest_outcome_lines(result)
     sentence = "Mira has no Hit Dice left. A long rest restores HP and Hit Dice."
-    assert lines["summary"] == lines["line"] + (" " + sentence if hint else "")
+    details = lines["line"].replace("short rest applied by the rules engine. ", "")
+    assert lines["summary"] == details + (" " + sentence if hint else "")
     assert "no Hit Dice left" not in lines["line"] + (lines["receipt"] or "")
 
 
