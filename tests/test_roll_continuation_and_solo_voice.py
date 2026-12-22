@@ -3194,7 +3194,7 @@ _CAVE = ("Bandit Stronghold (90 minutes, the way the party came), Blighted Thorn
 _WAYS_STORY = (
     "Engine note: the ways on from here, by the game's map: " + _GROVE + ". When the player looks for a way, asks about "
     "one, or keeps going without choosing or naming a place, name them and ask which. When the player picks one, turns "
-    "back the way they came or names a place further away, move the party there, or toward it, and do not ask. Name no "
+    "back the way they came or names a place further away, move the party there and do not ask. Name no "
     "other way unless the party has found it. On any other turn, leave these ways out.")
 _WAYS_REVIEW = (
     "Engine note for this review. The storyteller was given the ways on from here, by the game's map: " + _GROVE + ". A "

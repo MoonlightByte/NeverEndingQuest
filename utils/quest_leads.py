@@ -65,7 +65,7 @@ _HARD_TOLD = (" The storyteller was also told this is beyond the hero's strength
 _WAYS_STORYTELLER = (
     "Engine note: the ways on from here, by the game's map: %s. When the player looks for a way, asks about one, "
     "or keeps going without choosing or naming a place, name them and ask which. When the player picks one, turns back "
-    "the way they came or names a place further away, move the party there, or toward it, and do not ask. Name no other "
+    "the way they came or names a place further away, move the party there and do not ask. Name no other "
     "way unless the party has found it. On any other turn, leave these ways out.")
 _WAYS_REVIEWER = (
     "Engine note for this review. The storyteller was given the ways on from here, by the game's map: %s. A character "
