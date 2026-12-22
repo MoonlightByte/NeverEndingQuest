@@ -493,6 +493,60 @@ def _short(qid):
     return str(qid).rsplit("/", 1)[-1]
 
 
+def open_quest_impacts(module, live, *, include_progress):
+    """Request only. Keep the author's outcome separate from what actually happened.
+
+    Match the same current-module live document as the task ids. A reopened
+    quest counts even though its log still contains a terminal entry.
+    """
+    from pathlib import Path
+    from utils.completed_scenes import _direct, _folder
+    from utils.module_lifecycle import validate_module_name
+
+    try:
+        module = validate_module_name(module.replace(" ", "_"))
+        rows = (live or {}).get("quests", [])
+        counts = collections.Counter(row["id"] for row in rows)
+        active = {row["id"]: row for row in rows
+                  if row.get("status") == "started" and counts[row["id"]] == 1
+                  and row["id"].startswith(quest_id(module, ""))}
+        if not active:
+            return {}
+        folder = _folder(Path.cwd(), module)
+        source = _direct(folder, "module_plot_BU.json")
+        # Generated modules can declare directly from module_plot.json.
+        # Never promote a legacy played impact to an authored instruction.
+        backup = source.is_file()
+        plot = load(source if backup else _direct(folder, "module_plot.json"))
+        authored = entries(plot)
+        ids = collections.Counter(key for key, _, _ in authored)
+        impacts, progress = {}, {}
+        for key, parent, entry in authored:
+            if not isinstance(key, str) or not key or ids[key] != 1:
+                continue
+            row = active.get(quest_id(module, key))
+            impact = entry.get("plotImpact")
+            block = entry.get("completion")
+            if (not row or not isinstance(impact, str) or not impact.strip()
+                    or (not backup and status_of(entry) != NOT_STARTED)
+                    or (isinstance(block, dict) and block.get("version") == COMPLETION_VERSION)):
+                continue
+            impacts[key] = impact
+            # T065 already has the full log. T067 omits side-quest progress.
+            if include_progress and parent is not None:
+                for event in reversed(row.get("log") or []):
+                    text = event.get("text")
+                    if isinstance(text, str) and text:
+                        progress[key] = text
+                        break
+        facts = {"authoredPlotImpact": impacts} if impacts else {}
+        if progress:
+            facts["latestPlotImpact"] = progress
+        return facts
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return {}
+
+
 def _overlay(record, view_record, authored_impact):
     """The plot entry with the engine's status and the newest impact."""
     log = [e for e in view_record.get("log") or [] if isinstance(e, dict)]

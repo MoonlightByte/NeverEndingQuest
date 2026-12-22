@@ -2189,3 +2189,67 @@ def test_completed_scene_rejects_invalid_omissions(omit):
     entry = dict(id="PP001", completedScenes=[dict(locationId="A01", description="Open.", omit=omit)])
     assert clean_scenes(dict(plotPoints=[entry]), ["A01"]) == ["PP001"]
     assert "completedScenes" not in entry
+
+
+def test_open_quest_context_separates_author_from_progress(tmp_path, monkeypatch):
+    """Seat 19: a closed parent, last repair logged, side quest still started."""
+    import json
+    from core.nql import party_helpers
+    from utils import quest_record
+
+    module = "The_Thornwood_Watch"
+    source = Path(__file__).resolve().parents[1] / "modules" / module / "module_plot_BU.json"
+    monkeypatch.chdir(tmp_path)
+    folder = Path("modules") / module
+    folder.mkdir(parents=True)
+    (folder / source.name).write_bytes(source.read_bytes())
+    plot = json.loads(source.read_bytes())
+    side = next(row for key, _, row in quest_record.entries(plot) if key == "SQ001")
+    authored = side["plotImpact"]
+    assert "Then the DM closes this quest with updatePlot." in authored
+    progress = "All three repairs recorded."
+    side.update(status="in progress", plotImpact=progress)
+    (folder / "module_plot.json").write_text(json.dumps(plot))
+    Path("party_tracker.json").write_text(json.dumps(dict(
+        module="The Thornwood Watch", worldConditions=dict(currentLocationId="RO06"))))
+    live = dict(format="nql-live-state", checksum="stub", places=[], requests=[], occupants=[],
+                quests=[dict(id=quest_record.quest_id(module, "PP001"), status="completed"),
+                        dict(id=quest_record.quest_id(module, "SQ001"), status="started",
+                             log=[dict(kind="started", text="First repair"), dict(kind="note", text=progress)]),
+                        dict(id="quest:Other/SQ002", status="started")])
+    Path("live_state.json").write_text(json.dumps(live))
+    monkeypatch.setattr(party_helpers, "service_people", lambda *args: ({}, {}))
+    monkeypatch.setattr(party_helpers, "_notes", party_helpers.ContextVar("test_notes", default=()))
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*.json")}
+    for dm in (True, False, True):
+        history = [dict(role="system", content="Stable"), dict(role="user" if dm else "assistant", content="Turn")]
+        messages = party_helpers.model_context(history, tell_departures=dm)
+        assert messages[::2] == history and len(history) == 2
+        facts = json.loads(messages[1]["content"])
+        assert facts.pop("authoredPlotImpact") == {"SQ001": authored}
+        assert facts.pop("latestPlotImpact", None) == ({"SQ001": progress} if dm else None)
+        assert facts == dict(inServiceIds=[], startedTaskIds=[quest_record.quest_id(module, "SQ001")], helpers=[])
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*.json")}
+
+
+@pytest.mark.parametrize("case", ["started", "reopened", "unstarted", "completed", "failed",
+                                  "duplicate", "duplicate_live", "typed", "unknown_version", "empty", "legacy", "missing"])
+def test_open_quest_impact_scope(tmp_path, monkeypatch, case):
+    import json
+    from utils.quest_record import open_quest_impacts
+
+    monkeypatch.chdir(tmp_path)
+    folder = Path("modules/New_Map")
+    folder.mkdir(parents=True)
+    quest = dict(id="quest:New_Map/P1", status=case if case in ("completed", "failed", "unstarted") else "started")
+    if case == "reopened":
+        quest["log"] = [dict(kind="completed"), dict(kind="reopened")]
+    entry = dict(id="P1", status="in progress" if case == "legacy" else "not started",
+                 plotImpact="" if case == "empty" else "Finish at the quay.")
+    if case in ("typed", "unknown_version"):
+        entry["completion"] = {"version": 1 if case == "typed" else 42}
+    if case != "missing":
+        (folder / "module_plot.json").write_text(json.dumps(dict(plotPoints=[entry] * (2 if case == "duplicate" else 1))))
+    live = dict(quests=[quest] * (2 if case == "duplicate_live" else 1))
+    wanted = {"authoredPlotImpact": {"P1": "Finish at the quay."}} if case in ("started", "reopened", "unknown_version") else {}
+    assert open_quest_impacts("New Map", live, include_progress=True) == wanted
