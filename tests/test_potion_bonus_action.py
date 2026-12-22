@@ -126,8 +126,8 @@ def test_planner_request_ends_with_the_potion_handover_sentence(monkeypatch):
     encounter, characters = world()
     combat_agent.request_intent_batch(encounter, characters, {"actorIds": ["p"]}, "I give Kira my healing potion.")
     (callsite, messages), = sent
-    sentence = ("Giving, feeding or pouring a carried potion to an ally within reach is the Use Item action with "
-                "that ally as the target. Do not ask the player how it is handed over.")
+    sentence = ("Giving, feeding or pouring a carried healing potion to an ally within reach is this turn's "
+                "bonusAction item with that ally as targetId. Do not ask the player how it is handed over.")
     assert callsite == "T096" and [m["role"] for m in messages] == ["system", "user"]
     assert messages[0]["content"].endswith("use empty arrays.\n" + sentence)
     assert messages[0]["content"].count(sentence) == 1 and sentence not in messages[1]["content"]
