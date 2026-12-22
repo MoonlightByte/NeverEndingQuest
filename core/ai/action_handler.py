@@ -1197,6 +1197,9 @@ def prepare_current_transition_actions(operation_id):
                 }
         elif family == "updatePartyNPCs":
             try:
+                from core.nql.party_helpers import ordinary_add
+
+                parameters = ordinary_add(checkpoint.get("module_name"), parameters)
                 commit_guard = _party_add_commit_guard(parameters)
                 receipt = prepare_party_npc_update(
                     parameters, record["operation_id"], commit_guard=commit_guard
@@ -3956,6 +3959,7 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
 
     from core.nql import party_helpers
 
+    p = party_helpers.ordinary_add(module, p)
     carried = _roster_ids(roster)
     if operation == "add":
         name = str(npc.get("name") or "")
@@ -4298,6 +4302,7 @@ def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id
 
     module = str(party_tracker_data.get("module") or "")
     location = str((party_tracker_data.get("worldConditions") or {}).get("currentLocationId") or "")
+    parameters = party_helpers.ordinary_add(module, parameters)
     roster = party_tracker_data.get("partyNPCs")
     latest = safe_read_json("party_tracker.json")
     latest_roster = latest.get("partyNPCs") if isinstance(latest, dict) else None
@@ -4440,6 +4445,9 @@ def prepare_party_npc_update(parameters, operation_id, *, commit_guard=None):
     party = safe_json_load("party_tracker.json")
     if not isinstance(party, dict) or not isinstance(party.get("partyNPCs"), list):
         raise RuntimeError("party roster is unavailable")
+    from core.nql.party_helpers import ordinary_add
+
+    parameters = ordinary_add(party.get("module"), parameters)
     if _travel_helper_change(party, parameters):
         return {"kind": "updatePartyNPCs", "npc_status": "dropped", "operation": operation}
     roster_before = copy.deepcopy(party["partyNPCs"])

@@ -2805,3 +2805,96 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
             send()
     assert [b[:4] for b in bodies[-4:]] == ["T090", "T093", "T059", "T037"]
     assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b]
+
+
+@pytest.fixture
+def helper_game(tmp_path, monkeypatch):
+    """Seat 29, screen 136: Marcus is in service, Gareth is not, Kael is dead; all at the Command Post."""
+    import json
+    import shutil
+    from types import SimpleNamespace as Box
+    from core.ai import action_handler
+    from core.nql import occupants, party_helpers
+
+    module, task = "The_Thornwood_Watch", "quest:The_Thornwood_Watch/PP002"
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "modules" / module
+    folder.mkdir(parents=True)
+    shutil.copy(Path(__file__).resolve().parents[1] / "modules" / module / "module_declaration.json", folder)
+    post = "loc:%s/RO01" % module
+    rows = {"marcus": ("RO01/ranger_marcus", "Ranger Marcus"), "gareth": ("TW06/ranger_gareth", "Ranger Gareth"),
+            "kael": ("TW06/merchant_kael", "Merchant Kael")}
+    ids = {key: "occ:%s/%s" % (module, tail) for key, (tail, _) in rows.items()}
+    live = dict(format="nql-live-state", checksum="stub", places=[post], requests=[],
+                quests=[dict(id=task, status="started", log=[])],
+                occupants=[dict(id=ids[key], name=name, kind="person", location=post, count=1, tally=[], attitude="friendly")
+                           for key, (_, name) in rows.items()])
+    live["occupants"][2].update(count=0, tally=[dict(outcome="died", count=1)])
+    party = dict(module=module, partyMembers=["Mara Vale"], partyNPCs=[],
+                 worldConditions=dict(currentLocationId="RO01", activeCombatEncounter=""))
+    Path("party_tracker.json").write_text(json.dumps(party))
+    Path("characters").mkdir()
+    for _, name in rows.values():
+        Path("characters/%s.json" % name.lower().replace(" ", "_")).write_text(
+            json.dumps(dict(name=name, hitPoints=12, maxHitPoints=12, status="alive", condition="none")))
+    game = Box(live=live, party=party, task=task, ids=ids, handler=action_handler, module=module)
+    monkeypatch.setattr(party_helpers, "primary", lambda: game.live)
+    monkeypatch.setattr(occupants, "party_world", lambda *a, **kw: game.live)
+
+    def add(who, name=None, tag=True):
+        return dict(operation="add", occupantId=ids.get(who, who), npc=dict({"name": name or rows[who][1]}, **{"class": "Ranger"}),
+                    **(dict(helperTaskId=task) if tag else {}))
+
+    game.add = add
+    game.plan = lambda parameters: action_handler.plan_party_change(
+        [], parameters, game.live, turn_roster=[], module=module, location="RO01", request_id=None)
+    return game
+
+
+def test_helper_tag_outside_service_is_an_ordinary_join(helper_game):
+    game = helper_game
+    tagged = game.add("gareth")
+    before = dict(tagged)
+    joined = game.plan(tagged)
+    assert joined == game.plan(game.add("gareth", tag=False)) and tagged == before
+    assert joined["kind"] == "join" and joined["entry"] == dict(
+        name="Ranger Gareth", role="Ranger", occupantId=game.ids["gareth"])
+    served = game.plan(game.add("marcus"))  # in service: the tag still decides
+    assert served["kind"] == "join" and served["entry"]["helperTaskId"] == game.task
+
+
+@pytest.mark.parametrize("case", ["no_tag", "task_over", "borrowed_name", "borrowed_id", "new_double", "no_world"])
+def test_helper_tag_never_opens_a_way_round_service(helper_game, case):
+    game = helper_game
+    parameters = {"no_tag": lambda: game.add("marcus", tag=False), "task_over": lambda: game.add("marcus"),
+                  "borrowed_name": lambda: game.add("gareth", "Ranger Marcus"),
+                  "borrowed_id": lambda: game.add("marcus", "Ranger Gareth"),
+                  "new_double": lambda: game.add("new", "Ranger Marcus"), "no_world": lambda: game.add("gareth")}[case]()
+    if case == "task_over":
+        game.live["quests"][0]["status"] = "completed"
+    if case == "no_world":
+        game.live = None
+    refused = game.plan(parameters)
+    assert refused["kind"] == "correction" and refused["roster_after"] == []
+    assert refused["text"].endswith("is not someone who joins the party; play them as they are.")
+
+
+def test_helper_tag_on_the_dead_is_still_refused(helper_game):
+    game = helper_game
+    refused = game.plan(game.add("kael"))
+    assert refused["kind"] == "correction" and "so they cannot join" in refused["text"]
+    assert refused == game.plan(game.add("kael", tag=False))
+
+
+def test_helper_tag_is_dropped_at_the_commit_and_before_travel(helper_game):
+    import json
+    game = helper_game
+    handler, party = game.handler, json.loads(json.dumps(game.party))
+    done = handler.update_party_npcs(party, game.add("gareth"), turn_roster=[], request_id="r")
+    assert done["kind"] == "join"
+    want = [dict(name="Ranger Gareth", role="Ranger", occupantId=game.ids["gareth"])]
+    assert party["partyNPCs"] == want == json.loads(Path("party_tracker.json").read_text())["partyNPCs"]
+    Path("party_tracker.json").write_text(json.dumps(game.party))
+    receipt = handler.prepare_party_npc_update(game.add("gareth"), "op")
+    assert receipt["roster_after"] == want and "npc_status" not in receipt
+    assert handler.prepare_party_npc_update(game.add("marcus"), "op")["npc_status"] == "dropped"  # as before

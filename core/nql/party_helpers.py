@@ -159,6 +159,26 @@ def admission(module, location, live, parameters, ident, name, sheet_path, carri
     return refusal, row.get("location") == place and _failed_join(live, row, _module(module))
 
 
+def ordinary_add(module, parameters):
+    """The add without its helper tag when the tag has no meaning: neither the id
+    nor the name is a person marked in service. The ordinary join rules then decide.
+    Anyone in service keeps the tag, and so does an add while the world cannot be read."""
+    if not isinstance(parameters, dict) or parameters.get("operation") != "add" or FIELD not in parameters:
+        return parameters
+    npc = parameters.get("npc")
+    name = npc.get("name") if isinstance(npc, dict) else None
+    ident = parameters.get("occupantId")
+    live = primary()
+    if live is None or not isinstance(name, str) or not isinstance(ident, str):
+        return parameters
+    from core.ai.action_handler import _party_sheet_path
+
+    by_id, by_sheet, bound = service_sides(module, live, ident.strip(), name, _party_sheet_path(module, name))
+    if by_id or by_sheet or bound:
+        return parameters
+    return {key: value for key, value in parameters.items() if key != FIELD}
+
+
 def _placed(live, place):
     return isinstance(place, str) and live["places"].count(place) == 1
 
