@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.43] - 2026-12-22
+
+### Fixed
+- An enemy's saving throw is no longer asked of the player; the game rolls it (#2586).
+- A melee attack now shows the attacker closing to striking distance, so a hit on someone who stayed back makes sense (#2588).
+- After loading a save, the welcome-back text no longer carries on a fight that had already ended (#2589).
+- Places you repaired are described as repaired once their quest is complete. In The Thornwood Watch, the bells are no longer called silent after you restore them (#2590).
+
+### Added
+- Adventure creators can write an "after the quest" description for a place; new adventures built with the creator get them automatically (#2590).
+
 ## [1.2.42] - 2026-12-21
 
 ### Changed
