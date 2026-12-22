@@ -217,6 +217,7 @@ def _parse_generated_field_value(
         for stage in value:
             if isinstance(stage, dict):
                 stage.pop("completedScenes", None)  # author-only, never from T031
+                stage.pop("publicLead", None)
     try:
         jsonschema.validate(value, schema_info)
     except jsonschema.ValidationError as exc:
@@ -497,6 +498,21 @@ def _update_completion_ids(record, id_mappings):
         if isinstance(room, str) and room in id_mappings:
             scene["locationId"] = id_mappings[room]
             changed = True
+    lead = record.get("publicLead")
+    ways = lead.get("waypoints") if isinstance(lead, dict) else None
+    for way in ways if isinstance(ways, list) else ():
+        if not isinstance(way, dict):
+            continue
+        room = way.get("destinationLocationId")
+        if isinstance(room, str) and room in id_mappings:
+            way["destinationLocationId"] = id_mappings[room]
+            changed = True
+        for holder, key in ((way, "publicRoad"), (way.get("after"), "visited"), (way.get("until"), "visited")):
+            rooms = holder.get(key) if isinstance(holder, dict) else None
+            for i, room in enumerate(rooms if isinstance(rooms, list) else ()):
+                if isinstance(room, str) and room in id_mappings:
+                    rooms[i] = id_mappings[room]
+                    changed = True
     for i, loc in enumerate(visited):
         if loc in id_mappings:
             visited[i] = id_mappings[loc]
@@ -2358,11 +2374,15 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             
             if "completedScenes" in stage:
                 plot_point["completedScenes"] = stage["completedScenes"]
+            if "publicLead" in stage:
+                plot_point["publicLead"] = stage["publicLead"]
             module_plot["plotPoints"].append(plot_point)
 
         from utils.completed_scenes import clean_scenes
         clean_scenes(module_plot, [room.get("locationId") for area in area_files.values()
                                    for room in area.get("locations", []) if isinstance(room, dict)])
+        from utils.quest_leads import clean_leads
+        clean_leads(module_plot, [room for area in area_files.values() for room in area.get("locations", [])])
         
         # Save unified plot file
         save_json_safely(f"{module_dir}/module_plot.json", module_plot)

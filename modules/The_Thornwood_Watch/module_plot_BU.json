@@ -22,6 +22,12 @@
       "sideQuests": [
         {
           "id": "SQ001",
+          "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+            {"label": "Get the East Tower's bell ringing again", "destinationLocationId": "RO04", "publicRoad": ["RO01", "RO04"], "until": {"visited": ["RO04"]}},
+            {"label": "Ask Quartermaster Brann for the spare crystal", "destinationLocationId": "RO02", "publicRoad": ["RO01", "RO02"], "until": {"visited": ["RO02"]}},
+            {"label": "Get the West Tower's bell ringing again", "destinationLocationId": "RO05", "publicRoad": ["RO01", "RO03", "RO05"], "until": {"visited": ["RO05"]}},
+            {"label": "Get the North Tower's bell ringing again", "destinationLocationId": "RO06", "publicRoad": ["RO01", "RO03", "RO06"], "until": {"visited": ["RO06"]}}
+          ]},
           "completedScenes": [
             {
               "locationId": "RO01",
@@ -73,6 +79,9 @@
         },
         {
           "id": "SQ002",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Ask Trader Sila where the goods were lost", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"]}
+          ]},
           "title": "Merchant's Dilemma",
           "description": "Trader Sila, the outpost's primary goods supplier, is packing to leave. Her cart of rare alchemical supplies was stolen in a raid. She asks the party to retrieve a specific iron-banded chest from a small bandit cache a few miles away. If they succeed, she'll stay.",
           "involvedLocations": [
@@ -110,6 +119,9 @@
       "sideQuests": [
         {
           "id": "SQ003",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Help the hermit clear the spring", "destinationLocationId": "TW04", "publicRoad": ["TW01", "TW04"], "after": {"visited": ["TW04"]}}
+          ]},
           "title": "The Hermit's Warning",
           "description": "Maelo's scrying spring is tainted, and its corrupted guardian, a Tainted Naiad, rises when anyone tries to cleanse it. Free her (Remove Curse, Lesser Restoration, or Persuasion DC 15 with an offering of clean water) or defeat her, and the spring runs clean. Maelo then scries the threat (the Voidstone at the hilltop ruins) and gives the party his Iron Charm and a flask of the purified water.",
           "involvedLocations": [
@@ -130,6 +142,9 @@
         },
         {
           "id": "SQ004",
+          "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+            {"label": "Look for Ranger Gareth at the Wolf's Den", "destinationLocationId": "TW06", "publicRoad": ["TW01", "TW06"]}
+          ]},
           "title": "Rescue the Lost",
           "description": "The party follows tracks from the Ambush Site north to the Wolf's Den Cave where Ranger Gareth and Merchant Kael are making a desperate stand against corrupted wolves. Gareth has a partially completed map of the bandit camp's patrols. Kael overheard the bandits talking about 'gathering tributes for the master's ritual' at some 'forgotten altar'. Both survivors reveal they were being held as captives for a terrible sacrifice.",
           "involvedLocations": [
@@ -191,6 +206,9 @@
         },
         {
           "id": "SQ006",
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Help Ranger Thane at the camp", "destinationLocationId": "NC04", "publicRoad": ["NC01", "NC02", "NC04"], "after": {"visited": ["NC04"]}}
+          ]},
           "title": "The Ranger's Oath",
           "description": "Ranger Thane, sent from a distant outpost, is being consumed by the corruption at his camp. Reach him by talk (his oath, his daughter's locket) and perform the cleansing rite, and he is freed and may join the party; or grant the end he asks for.",
           "involvedLocations": [
@@ -235,6 +253,9 @@
     },
     {
       "id": "PP005",
+      "publicLead": {"version": 1, "activation": "ready", "waypoints": [
+        {"label": "Report back to the Rangers' Command Post", "destinationLocationId": "RO01"}
+      ]},
       "title": "Report to Commander Elen (but she's gone!)",
       "description": "When the party reports their success to Ranger Marcus at the Rangers' Command Post, they discover Ranger Elen has vanished! Ranger Marcus explains that Elen received an urgent message: people are vanishing in Harrow's Hollow with the same signs of corruption seen here. She rode out at once, leaving a note: 'Disappearances in Harrow's Hollow - same signs as here. I am going. Tell our allies to follow if they can. -E' DM NOTE: In the response that narrates the report, record Ranger Elen's departure with resolveOccupant, outcome departed, reason \"rode to Harrow's Hollow\"; she does not join the party and does not stay. As the outpost's reward, Ranger Marcus pays each party member, companions included, fifty gold pieces from the outpost's coffers: Marcus is not a party character, so record it as an updateCharacterInfo change adding 50 gold on each party member, never transferCurrency or splitCurrency. Then wrap up this module's storylines and tell the players they can travel to Harrow's Hollow to find Elen and investigate the disappearances.",
       "location": "RO001",

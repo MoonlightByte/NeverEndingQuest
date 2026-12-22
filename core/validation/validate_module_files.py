@@ -48,6 +48,7 @@ class ModuleValidator:
         self.declaration_puzzle_advisories = ()
         self.module_item_advisories = ()
         self.completed_scene_advisories = []
+        self.public_lead_advisories = []
         
     def load_schemas(self, strict: bool = False):
         """Load all available schemas.
@@ -109,6 +110,7 @@ class ModuleValidator:
                 from utils.quest_record import entries
                 for _, _, entry in entries(data):
                     entry.pop("completedScenes", None)
+                    entry.pop("publicLead", None)
             if schema_type == "character" and isinstance(data, dict):
                 data, _ = repair_required_ammunition_field(data)
                 
@@ -918,6 +920,7 @@ class ModuleValidator:
             else:
                 files.setdefault(stem, path)
         room_ids = []
+        all_rooms = []
         locations = {}
         for path in files.values():
             try:
@@ -928,6 +931,7 @@ class ModuleValidator:
                 if isinstance(location, dict) and location.get("locationId"):
                     locations[location["locationId"]] = location
                     room_ids.append(location["locationId"])
+                    all_rooms.append(location)
 
         def occupants_at(location):
             return set(occupant_ids(location))
@@ -957,6 +961,9 @@ class ModuleValidator:
             plot = {}  # validate_plot_files reports it
         from utils.completed_scenes import clean_scenes
         self.completed_scene_advisories = clean_scenes(plot, room_ids)
+        from utils.quest_leads import clean_leads, label_notes
+        # Advisories only: a bad waypoint is not used, and the module stands.
+        self.public_lead_advisories = clean_leads(plot, all_rooms) + label_notes(plot, all_rooms)
         records = []
         for point in plot.get("plotPoints") or [] if isinstance(plot, dict) else []:
             if isinstance(point, dict):
@@ -1363,6 +1370,8 @@ class ModuleValidator:
         }
         if self.completed_scene_advisories:
             report["completedSceneAdvisories"] = self.completed_scene_advisories
+        if self.public_lead_advisories:
+            report["publicLeadAdvisories"] = self.public_lead_advisories
         if self.module_item_advisories:
             report["moduleItemAdvisories"] = self.module_item_advisories
         

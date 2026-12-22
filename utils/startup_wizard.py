@@ -4042,7 +4042,8 @@ def load_module_for_ai_analysis(module_name):
         # Load module plot
         plot_file = f"{module_path}/module_plot.json"
         if os.path.exists(plot_file):
-            module_data["plot"] = safe_json_load(plot_file)
+            from utils.quest_leads import strip
+            module_data["plot"] = strip(safe_json_load(plot_file))  # author-only, never in T093
         
         # Load all area files
         areas_path = f"{module_path}/areas"
