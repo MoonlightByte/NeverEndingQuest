@@ -1206,11 +1206,10 @@ def test_a_stand_down_comes_first_wherever_the_reply_lists_it(group_game):
     # Someone who is not here changes heart as before, for nothing.
     away = stand_down("occ:%s/TW06/bandit" % game.module)
     assert not game.xp.is_settlement(away, origin) and game.xp.problem([away], origin) is None
-    # Beside someone who leaves, the older rule holds.
     left = {"action": "resolveOccupant", "parameters": {
         "occupantId": game.oid, "outcome": "departed", "reason": "gone", "resolutionMethod": "parley"}}
     assert game.xp.problem([acts[0], left], origin) is None
-    assert game.xp.problem([acts[0], left, heal], origin) == game.xp.INVALID
+    assert game.xp.problem([acts[0], left, heal], origin) is None
 
 
 @CAMP
@@ -1362,6 +1361,182 @@ def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_ga
     assert not game.xp.is_correction(None)
 
 
+@pytest.fixture
+def bargain(group_game, monkeypatch):
+    """Two bandits here, and a stand-in for the sheet updater: "5" gives the named one five silver."""
+    import json
+    import main
+    from core.managers import effects_runtime
+    from core.nql import experience
+
+    game = group_game
+    game.order, game.shown, game.fail = [], [], None
+
+    def sheet(name):
+        with open("characters/%s.json" % name.lower()) as stream:
+            return json.load(stream)
+
+    def prepare(name, changes, party, *, base_sheet=None, action_context, **kwargs):
+        if game.fail:
+            raise game.fail
+        game.order.append(("worked out", action_context["current_index"], len(action_context["actions"])))
+        before = base_sheet or sheet(name)
+        after = dict(before, silver=before.get("silver", 0) + int(changes), experience_points=999)
+        return {"kind": "updateCharacterInfo", "owner": name, "path": "characters/%s.json" % name.lower(),
+                "before": before, "after": after}
+
+    award = experience.award
+    monkeypatch.setattr(experience, "award", lambda *a, **k: (game.order.append("paid"), award(*a, **k))[1])
+    monkeypatch.setattr(effects_runtime, "prepare_character_update", prepare)
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: game.shown.append(text))
+
+    def give(name, silver):
+        return {"action": "updateCharacterInfo", "parameters": {"characterName": name, "changes": str(silver)}}
+
+    def play(*actions):
+        origin, history = game.xp.freeze(game.party), [{"role": "user", "content": "Player: Then go."}]
+        reply = json.dumps({"narration": "They go.", "actions": list(actions)})
+        assert game.xp.problem(list(actions), origin) is None
+        result = main.process_ai_response(
+            reply, game.party, {}, history, player_input="Then go.",
+            review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
+        return result, history
+
+    def purses():
+        return [(sheet(name)["experience_points"], sheet(name).get("silver", 0)) for name in ("Mara", "Hilda")]
+
+    game.give, game.play, game.purses, game.sheet = give, play, purses, sheet
+    return game
+
+
+def test_what_changes_hands_in_a_bargain_is_written_with_its_payment(bargain, tmp_path):
+    import json
+
+    game = bargain
+    (tmp_path / "characters" / "oskar.json").write_text(json.dumps({"name": "Oskar", "level": 1, "hitPoints": 4}))
+    result, history = game.play(game.action(2), game.give("Mara", 5), game.give("Oskar", -3), game.give("Mara", 2),
+                                {"action": "updateTime", "parameters": {"timeEstimate": 1}})
+    oskar = game.sheet("Oskar")  # outside the party: no share of the experience
+    assert game.purses() == [(25, 7), (25, 0)] and (oskar["silver"], oskar.get("experience_points", 0)) == (-3, 0)
+    assert game.row()["count"] == 0 and game.shown == ["They go."]
+    # Each is worked out once, before anything is paid.
+    assert game.order == [("worked out", 1, 5), ("worked out", 2, 5), ("worked out", 3, 5), "paid", "paid"]
+    assert len(json.loads(result["content"])["actions"]) == 5
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+def test_every_settlement_of_a_bargain_is_kept_when_the_first_carries_coins(bargain):
+    import json
+
+    game = bargain
+    ids, _ = camp(game)
+    result, _ = game.play(stand_down(ids[0]), stand_down(ids[1]), game.give("Hilda", 5))
+    assert game.purses() == [(125, 0), (125, 5)] and game.shown == ["They go."]
+    assert [attitude for attitude, _ in camp(game)[1]] == ["indifferent", "indifferent", "hostile"]
+    # Already paid once: the coins still change hands, for no experience.
+    game.occupants.request('set occupant "%s" attitude hostile;' % ids[0], "again", view=(game.place,))
+    game.play(stand_down(ids[0]), game.give("Mara", 1))
+    assert game.purses() == [(125, 1), (125, 5)]
+
+
+@pytest.mark.parametrize("cause", ["refused", "after a fight", "no answer", "provider"])
+def test_a_change_that_cannot_be_made_leaves_the_bargain_unmade(bargain, tmp_path, cause):
+    import json
+    from core.managers.effects_runtime import CharacterProposalDropped
+    from updates.update_character_info import EngineRefusedChange, PostCombatReplayRefused
+
+    game = bargain
+    game.fail = {"refused": EngineRefusedChange("Mara has only 3 silver"), "no answer": CharacterProposalDropped("Mara"),
+                 "after a fight": PostCombatReplayRefused("currency after the fight needs the player's next action"),
+                 "provider": RuntimeError("down")}[cause]
+    files = ["live_state.json", "characters/mara.json", "characters/hilda.json"]
+    before = [(tmp_path / name).read_bytes() for name in files]
+    result, history = game.play(game.action(2), game.give("Mara", -5))
+    assert [(tmp_path / name).read_bytes() for name in files] == before and game.shown == []
+    assert json.loads((tmp_path / "modules" / "event_xp.json").read_text())["subjects"] == {}
+    if cause in ("refused", "after a fight"):  # back to the storyteller, with the reason of the rules
+        assert result["status"] == "invalid_transition_actions" and result["error"] == str(game.fail.reason)
+        assert json.loads(result["candidate"])["actions"] == [game.action(2), game.give("Mara", -5)]
+    else:
+        assert result["status"] == "error" and json.loads(history[-2]["content"]) == {"narration": "", "actions": []}
+
+
+def test_a_sheet_that_changed_meanwhile_stops_the_bargain(bargain, monkeypatch, tmp_path):
+    import json
+    from core.ai import action_handler
+
+    game, prepare = bargain, action_handler.prepare_carried_changes
+
+    def meanwhile(*args, **kwargs):
+        prepared = prepare(*args, **kwargs)
+        (tmp_path / "characters" / "mara.json").write_text(json.dumps(dict(game.sheet("Mara"), silver=1)))
+        return prepared
+
+    monkeypatch.setattr(action_handler, "prepare_carried_changes", meanwhile)
+    result, _ = game.play(game.action(2), game.give("Mara", 5))
+    assert result["status"] == "invalid_transition_actions" and result["error"] == game.xp.STALE
+    assert game.purses() == [(0, 1), (0, 0)] and "count" not in game.row()
+    # Nor is a settlement made without the changes it carries.
+    with pytest.raises(game.xp.SettlementChanged):
+        commit_all(game, [game.action(2), game.give("Mara", 5)])
+    assert game.purses() == [(0, 1), (0, 0)] and "count" not in game.row()
+
+
+@pytest.mark.parametrize("files", range(5))
+def test_a_bargain_stopped_halfway_is_made_once(bargain, monkeypatch, files):
+    game, written = bargain, []
+    apply = game.xp._EventTransactions._apply_snapshot
+
+    class Stop(BaseException):
+        """The process ends here."""
+
+    def counted(self, path, snapshot):
+        if len(written) == files:
+            raise Stop
+        apply(self, path, snapshot)
+        written.append(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(game.xp._EventTransactions, "_apply_snapshot", counted)
+        patch.setattr(game.xp._EventTransactions, "_boundary", lambda self, name, *a: name == "after_participant_write"
+                      and len(written) == files == 4 and (_ for _ in ()).throw(Stop()))
+        with pytest.raises(Stop):
+            game.play(game.action(2), game.give("Mara", 5))
+    game.xp.recover_at_start()
+    if files < 4:  # as if the reply had never been made
+        assert game.purses() == [(0, 0), (0, 0)] and "count" not in game.row()
+        assert game.xp.freeze(game.party).context() is not None
+        game.play(game.action(2), game.give("Mara", 5))
+    assert game.purses() == [(25, 5), (25, 0)] and game.row()["count"] == 0
+    assert game.xp.problem([game.action(2)], game.xp.freeze(game.party)) == game.xp.INVALID
+
+
+def test_a_stopped_bargain_is_not_taken_back_over_a_later_change(bargain, monkeypatch, tmp_path):
+    import json
+
+    game = bargain
+    apply = game.xp._EventTransactions._apply_snapshot
+
+    class Stop(BaseException):
+        """The process ends here."""
+
+    def sheets_only(self, path, snapshot):
+        if path.endswith("live_state.json"):
+            raise Stop
+        apply(self, path, snapshot)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(game.xp._EventTransactions, "_apply_snapshot", sheets_only)
+        with pytest.raises(Stop):
+            game.play(game.action(2), game.give("Mara", 5))
+    (tmp_path / "characters" / "mara.json").write_text(json.dumps(dict(game.sheet("Mara"), silver=9)))
+    game.xp.recover_at_start()
+    assert game.purses() == [(25, 9), (25, 0)] and "count" not in game.row()
+    # They may still leave, and nobody is paid for them again.
+    game.play(game.action(2))
+    assert game.purses() == [(25, 9), (25, 0)] and game.row()["count"] == 0
+
+
 def test_the_travel_correction_keeps_the_settlement_that_opens_the_reply(group_game, monkeypatch):
     import json
     import main
@@ -1404,6 +1579,18 @@ def test_only_leading_settlements_may_share_a_reply_with_the_move(group_game):
         assert game.xp.problem(actions, origin) == game.xp.INVALID
     sheet = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Mara has a scratch."}}
     assert game.xp.problem([settle, move, sheet], origin) is None
+    # What changes hands in the bargain goes with it, before the move, and nothing may come between.
+    assert game.xp.problem([settle, sheet, sheet, move, clock], origin) is None
+    assert game.xp.settled_before_travel([settle, sheet, sheet, move, clock], origin) == 3
+    assert game.xp.carried([settle, sheet, clock, sheet], origin) == [sheet]
+    nameless = {"action": "updateCharacterInfo", "parameters": {"characterName": " ", "changes": "A scratch."}}
+    empty = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": ""}}
+    for actions in ([sheet, settle], [settle, clock, sheet], [settle, nameless], [settle, empty], [sheet]):
+        assert game.xp.carried(actions, origin) == []
+    for actions in ([settle, clock, sheet], [settle, nameless], [settle, empty]):
+        assert "updateCharacterInfo" in game.xp.problem(actions, origin)
+    for actions in ([sheet, settle, move], [settle, sheet, settle, move], [settle, clock, sheet, move]):
+        assert game.xp.settled_before_travel(actions, origin) == 0
     # Leaving with no method is no settlement, so the move stays first as before.
     assert game.xp.settled_before_travel([game.action(2, method=None), move], origin) == 0
 

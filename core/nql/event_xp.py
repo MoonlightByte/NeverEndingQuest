@@ -284,7 +284,9 @@ def _close_claims(coordinator, root, participants, *, unpaid, puzzle_claim=None,
 
 
 def recover_locked(root="."):
-    """Close interrupted XP receipts without replaying any gameplay write."""
+    """Close interrupted XP receipts without replaying any gameplay write. A
+    settlement stopped halfway is taken back, so the reply may be made again,
+    while every file still is as it was before that write or after it."""
     try:
         coordinator = _coordinator(root)
         active = coordinator._active_journal_paths()
@@ -324,6 +326,11 @@ def recover_locked(root="."):
                         coordinator._write_journal(path, journal)
                         coordinator._move_resolved(journal, path)
                         continue
+                    if not exact and journal["operation"] == "settlement-xp":
+                        undone = coordinator._recover_loaded_locked(
+                            journal, participants, path, recovered_after_crash=True)
+                        if undone.phase is JournalPhase.ABORTED:
+                            continue
                     if not exact:
                         unpaid = _sheets_still_unpaid(coordinator, participants)
                         if unstamped and unpaid:
@@ -907,15 +914,41 @@ def stand_downs_first(actions, origin):
     return settlements
 
 
+def is_sheet_change(action):
+    """A change of one named character's sheet, such as coins that change hands."""
+    params = action.get("parameters") if isinstance(action, dict) else None
+    return (isinstance(params, dict) and action.get("action") == "updateCharacterInfo"
+            and isinstance(params.get("characterName"), str) and bool(params["characterName"].strip())
+            and isinstance(params.get("changes"), (str, dict)) and bool(params["changes"]))
+
+
+def carried(actions, origin):
+    """The sheet changes right behind the settlements that open a reply. They
+    are worked out first and written with the first payment, all or none and
+    once: a bargain and what changes hands in it are one event."""
+    lead = 0
+    while lead < len(actions) and is_settlement(actions[lead], origin):
+        lead += 1
+    if not lead or any(map(is_puzzle, actions)):
+        return []
+    end = lead
+    while end < len(actions) and is_sheet_change(actions[end]):
+        end += 1
+    return actions[lead:end]
+
+
 def settled_before_travel(actions, origin):
-    """How many settlements open a reply that then makes its one move, else 0.
-    They are settled and paid where the party stands, before it leaves."""
+    """How many rows open a reply that then makes its one move, else 0: its
+    settlements and what they carry. They are settled and paid where the party
+    stands, before it leaves."""
     kinds = [action.get("action") if isinstance(action, dict) else None for action in actions]
     if kinds.count("transitionLocation") != 1:
         return 0
     lead = kinds.index("transitionLocation")
-    settlements = [index for index, action in enumerate(actions) if is_settlement(action, origin)]
-    return lead if settlements == list(range(lead)) and not any(map(is_puzzle, actions)) else 0
+    settlements = sum(is_settlement(action, origin) for action in actions)
+    opening = settlements + len(carried(actions, origin))
+    return lead if (lead == opening and all(is_settlement(action, origin) for action in actions[:settlements])
+                    and not any(map(is_puzzle, actions))) else 0
 
 
 def puzzle_plan(actions, origin):
@@ -1006,7 +1039,9 @@ def problem(actions, origin):
     groups = dict(origin.groups) if origin is not None else {}
     beside = WITH_DEPARTURE if leaving else (
         WITH_STAND_DOWN if all(map(is_stand_down, selected)) and selected == actions[:len(selected)] else ())
-    refused = [name for name in (action.get("action") for action in actions if not is_settlement(action, origin))
+    taken = carried(actions, origin)
+    refused = [name for name in (action.get("action") for action in actions if not is_settlement(action, origin)
+                                 and not any(action is row for row in taken))
                if isinstance(name, str) and name in INCOMPATIBLE and name not in beside]
     targets = set()
     for action in selected:
@@ -1046,24 +1081,42 @@ def _participant(coordinator, path, kind, before, after):
     return coordinator.participant(path, kind, before, coordinator.snapshot(after))
 
 
-def _sheet_parts(coordinator, paths, amount, request, *, verify_zero=False):
-    if amount == 0 and not verify_zero:
-        return []
+def _changed_sheets(root, changes):
+    """{sheet: (as it was, as it becomes)} of the prepared changes, in their order."""
+    sheets = {}
+    for change in changes:
+        path = os.path.realpath(os.path.join(root, change["path"]))
+        before, latest = sheets.get(path, (change["before"], change["before"]))
+        if latest != change["before"]:
+            raise SettlementChanged("The sheet changes do not follow each other")
+        sheets[path] = (before, change["after"])
+    return sheets
+
+
+def _sheet_parts(coordinator, paths, amount, request, *, verify_zero=False, changed=None):
+    """Each member's share, on top of what the reply changes on that sheet."""
+    changed = changed or {}
+    payees = dict(paths) if amount or verify_zero else {}
     result = []
-    for path, expected_cid in paths:
+    for path in [*payees, *(path for path in changed if path not in payees)]:
         before = coordinator.read_snapshot(path)
         sheet = before.value
         if not isinstance(sheet, dict):
             raise SettlementChanged("Missing XP recipient")
         cid = genesis.character_id(sheet)
-        if expected_cid is not None and cid != expected_cid:
+        if payees.get(path) is not None and cid != payees[path]:
             raise SettlementChanged("XP recipient changed")
-        if amount == 0:
-            continue
-        applied = experience.award(sheet, amount, request_id=f"{request}:{cid}")
-        if not applied.ok or applied.after != applied.before + amount:
-            raise SettlementChanged("Engine could not price an XP recipient")
-        result.append(_participant(coordinator, path, ParticipantKind.CHARACTER, before, applied.sheet))
+        if path in changed:
+            was, sheet = changed[path]
+            if was != before.value:
+                raise SettlementChanged("The sheet changed after its change was worked out")
+        if path in payees and amount:
+            applied = experience.award(sheet, amount, request_id=f"{request}:{cid}")
+            if not applied.ok or applied.after != applied.before + amount:
+                raise SettlementChanged("Engine could not price an XP recipient")
+            sheet = applied.sheet
+        if coordinator.snapshot(sheet).digest != before.digest:
+            result.append(_participant(coordinator, path, ParticipantKind.CHARACTER, before, sheet))
     return result
 
 
@@ -1160,8 +1213,10 @@ def _stage(root, live, origin, action, request, group=None):
     return stage(root, live, origin, action["parameters"], request, group)
 
 
-def commit(candidate, action, approval, *, current, root="."):
-    """Apply one settlement at its reviewed action position before publication."""
+def commit(candidate, action, approval, *, current, root=".", changes=()):
+    """Apply one settlement at its reviewed action position before publication.
+    The first one of a reply takes the sheet changes it carries, prepared by
+    the caller, into the same write."""
     from core.managers.campaign_manager import _visible_transition_lock
 
     if approval is None or approval.candidate != candidate:
@@ -1169,6 +1224,8 @@ def commit(candidate, action, approval, *, current, root="."):
     actions = json.loads(candidate).get("actions", [])
     if not is_settlement(action, approval.origin) or action not in actions or problem(actions, approval.origin):
         raise SettlementChanged("Action has no event XP approval")
+    if len(changes) != (len(carried(actions, approval.origin)) if action == actions[0] else 0):
+        raise SettlementChanged("The reply's sheet changes are not prepared")
     with _visible_transition_lock("experience", os.path.join(root, "party_tracker.json")):
         current()
         recover_locked(root)
@@ -1220,10 +1277,12 @@ def commit(candidate, action, approval, *, current, root="."):
                 "methodSource": "given" if "resolutionMethod" in params else "derived",
             }
         parts = [_participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after)] if after is not live else []
-        if not unpaid:
+        if price:
             parts.append(_participant(
                 coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger))
-            parts.extend(_sheet_parts(coordinator, origin.members, price // len(origin.members), request))
+        parts.extend(_sheet_parts(
+            coordinator, () if unpaid else origin.members, 0 if unpaid else price // len(origin.members), request,
+            changed=_changed_sheets(root, changes)))
         if not parts:
             return
         _execute(coordinator, "settlement-xp", parts, current, root)

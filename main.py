@@ -8756,6 +8756,53 @@ def process_ai_response(
                 if scope is not None and scope.is_superseded():
                     raise LiveProviderSuperseded("event XP settlement superseded")
 
+            taken = event_xp.carried(departure_settlements or actions, event_origin)
+
+            def prepare_taken():
+                """Work out the sheet changes the settlements carry, before
+                anything is written: (changes, None), or (None, result) when
+                the turn goes on with nothing of this reply applied."""
+                from updates.update_character_info import EngineRefusedChange, PostCombatReplayRefused
+
+                if not taken:
+                    return (), None
+                try:
+                    fought = _agentic_post_combat_encounter(party_tracker_data)
+                    return run_outside_response_fence(
+                        action_handler.prepare_carried_changes, taken, party_tracker_data,
+                        actions=departure_settlements + actions,
+                        post_combat=str(fought.get("encounterId") or "post-combat") if fought is not None else None,
+                    ), None
+                except (LiveProviderSuperseded, InvocationSupersededError, ResponseFenceBusy, ReadOnlySaveStop):
+                    raise
+                except (EngineRefusedChange, PostCombatReplayRefused) as refusal:
+                    return None, retryable_result(
+                        "invalid_transition_actions", error=str(refusal.reason), candidate=event_candidate)
+                except Exception as exc:
+                    error("FAILURE: A sheet change beside a settlement could not be worked out",
+                          exception=exc, category="action_processing")
+                    failed = {"status": "error", "success": False}
+                    if isinstance(exc, LiveProviderCompletedError):
+                        refused = classify_provider_error(exc)
+                        failed["response_data"] = {"provider_refusal": refused["category"],
+                                                   "provider_refusal_provider": refused["provider"]}
+                    return None, _handle_ordinary_action_failure(
+                        failed, json.dumps(dict(parsed_response, narration="", actions=[])), taken[0],
+                        conversation_history,
+                    )
+
+            def finish_taken(prepared):
+                try:
+                    if prepared:
+                        run_outside_response_fence(
+                            action_handler.finish_carried_changes, prepared, party_tracker_data,
+                            conversation_history, invocation_claim)
+                except (LiveProviderSuperseded, InvocationSupersededError, ResponseFenceBusy, ReadOnlySaveStop):
+                    raise
+                except Exception as exc:
+                    # The sheets are written and paid; only what follows them is missing.
+                    warning("EVENT XP: a carried change was not followed up (%s)" % exc, category="xp_tracking")
+
         # If it's a transition, handle it with the special two-step process
         if is_transition:
             from core.managers.check_damage import publication_receipt_ids
@@ -8763,6 +8810,9 @@ def process_ai_response(
             if departure_settlements:
                 # Settle and pay first, then travel: a move that can no longer
                 # be made goes back to review before anyone is settled.
+                prepared, stopped = prepare_taken()
+                if stopped is not None:
+                    return stopped
                 try:
                     plan_valid, plan_error = action_handler.verify_approved_transition_plan(
                         approved_transition_plan,
@@ -8774,9 +8824,10 @@ def process_ai_response(
                     plan_valid, plan_error = False, str(exc)
                 if not plan_valid:
                     return precommit_stale_result("transition_plan_stale", error=plan_error)
-                for position, settlement in enumerate(departure_settlements):
+                for position, settlement in enumerate(departure_settlements[:leaving - len(taken)]):
                     try:
-                        event_xp.commit(event_candidate, settlement, event_approval, current=settlement_authority)
+                        event_xp.commit(event_candidate, settlement, event_approval, current=settlement_authority,
+                                        changes=() if position else prepared)
                         settlement_authority()
                     except (LiveProviderSuperseded, InvocationSupersededError):
                         return {"status": "superseded_invocation", "retryable": False}
@@ -8787,8 +8838,9 @@ def process_ai_response(
                         if not departure_settled and isinstance(exc, event_xp.SettlementChanged):
                             return retryable_result("invalid_transition_actions", error=event_xp.STALE,
                                                     candidate=event_candidate)
-                        applied = json.dumps(
-                            dict(parsed_response, narration="", actions=departure_settlements[:position]))
+                        applied = json.dumps(dict(
+                            parsed_response, narration="",
+                            actions=departure_settlements[:position] + (taken if position else [])))
                         return _handle_ordinary_action_failure(
                             {"status": "error", "success": False}, applied, settlement, conversation_history,
                         )
@@ -8804,6 +8856,7 @@ def process_ai_response(
                 if str(departure_narration or "").strip():
                     from core.managers.check_damage import acknowledge_publication
                     acknowledge_publication()
+                finish_taken(prepared)
                 response = json.dumps(parsed_response)
                 approved_transition_plan = action_handler.plan_after_settlement(approved_transition_plan)
 
@@ -9072,8 +9125,10 @@ def process_ai_response(
             remaining_settlements = len(settlement_indexes)
 
             def held_event_reply(applied_count):
+                # What the settlements carry is written with the first of them.
                 applied = [action for i, action in enumerate(actions)
-                           if deferred_puzzle_actions.get(i, i) < applied_count and playable(i, action)]
+                           if (deferred_puzzle_actions.get(i, i) < applied_count
+                               or applied_count and any(action is row for row in taken)) and playable(i, action)]
                 return json.dumps({**parsed_response, "narration": "", "actions": applied})
 
         # If not a transition or levelup, proceed with normal processing
@@ -9210,13 +9265,19 @@ def process_ai_response(
                 continue
             if action_index in deferred_puzzle_actions or not playable(action_index, action):
                 continue
+            if has_settlement and any(action is row for row in taken):
+                continue  # written with the first settlement
             if action_index in settlement_indexes:
+                prepared, stopped = prepare_taken() if action_index == 0 else ((), None)
+                if stopped is not None:
+                    return stopped
                 try:
                     if action_index in puzzle_dispatch:
                         event_xp.commit_puzzle(event_candidate, action_index, event_approval,
                                                current=settlement_authority)
                     else:
-                        event_xp.commit(event_candidate, action, event_approval, current=settlement_authority)
+                        event_xp.commit(event_candidate, action, event_approval, current=settlement_authority,
+                                        changes=prepared)
                     settlement_authority()
                 except (LiveProviderSuperseded, InvocationSupersededError):
                     return {"status": "superseded_invocation", "retryable": False}
@@ -9243,6 +9304,7 @@ def process_ai_response(
                     if narration_shown:
                         from core.managers.check_damage import acknowledge_publication
                         acknowledge_publication()
+                finish_taken(prepared)
                 continue
             # Snapshot the history length BEFORE the handler runs: needs_response
             # producers append their user-role note to this same list, and the

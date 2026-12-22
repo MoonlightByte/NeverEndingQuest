@@ -3089,7 +3089,7 @@ Character Role: {character_role}
     bounded_failure_count = 0
     attempt = 1
     
-    party_heal = (not prepare_only and post_combat is None and commit_guard is None
+    party_heal = (post_combat is None and commit_guard is None
                   and _can_settle_party_heal(character_data, affects, action_context))
 
     # T079 MIGRATION NOTE: Gemini requires response_schema forcing on this callsite.
@@ -3525,8 +3525,13 @@ Character Role: {character_role}
             
             # Final repair is included in the shared preparation result.
             
+            condition_refusal = {"conditionRefusal": {
+                "characterName": character_name, "hpAfter": updated_data["hitPoints"],
+                "notApplied": ["condition"],
+            }} if condition_unapplied else {}
             if prepare_only:
                 return {
+                    **condition_refusal,
                     "kind": "updateCharacterInfo",
                     "owner": character_name,
                     "role": character_role,
@@ -3563,12 +3568,9 @@ Character Role: {character_role}
             save_result = commit_character_sheet(character_path, updated_data, commit_guard=commit_guard)
             if save_result:
                 primary_committed = True
-                if condition_unapplied:
+                if condition_refusal:
                     # Hand back only committed facts. Queue outside the sheet lease.
-                    action_context["conditionRefusal"] = {
-                        "characterName": character_name, "hpAfter": updated_data["hitPoints"],
-                        "notApplied": ["condition"],
-                    }
+                    action_context.update(condition_refusal)
             try:
                 print(f"DEBUG: [SAVE] safe_write_json returned: {save_result}")
             except Exception as exc:
