@@ -1370,6 +1370,7 @@ def stat_block_route(group_game, monkeypatch, tmp_path):
     monkeypatch.setattr(live, "call_live_provider", guarded)
     monkeypatch.setattr(api_client, "create_completion", plain)
     monkeypatch.setattr(live, "_active_scope", None)
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")  # the real wrapper picks the route; a stand-in's answer is no record
     return route
 
 
