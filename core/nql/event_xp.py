@@ -39,6 +39,9 @@ INCOMPATIBLE = frozenset((
     "updateCharacterInfo", "rollCheck", "campaignEnd", "levelUp", "updatePartyTracker",
     "saveGame", "restoreGame", "rest", "moveBackgroundNPC", "exit", "useItem",
 ))
+# Beside settlements that open a travel reply: the move, and what may ride on
+# it. The travel checks own these rows (an escort's destination, a scored check).
+WITH_DEPARTURE = frozenset(("transitionLocation", "moveOccupant", "updateCharacterInfo"))
 
 
 class SettlementChanged(RuntimeError):
@@ -763,26 +766,35 @@ def is_settlement(action, origin=None):
     )
 
 
-def take_departure_settlements(actions, party, origin):
-    """Take out of a reply that makes one move from here every settlement of
-    an occupant who stands here. The occupant's own place decides (the origin
-    holds only those present), never the row's position in the reply."""
-    world = party.get("worldConditions") or {}
+def departure_settlements(actions, party, origin, project):
+    """The settlements a reply that makes one move from here lists after that
+    move but can only mean here: those accepted before it, beside the rows
+    `project` keeps for the travel. Only occupants of this place are payable,
+    so the occupant's own place decides, never the row's position. Every other
+    row, an unusable settlement too, is left to the caller as it stands."""
+    here = (party.get("worldConditions") or {}).get("currentLocationId")
 
     def leaves(action):
         params = action.get("parameters")
         return action.get("action") == "transitionLocation" or (
             action.get("action") == "updatePartyTracker" and isinstance(params, dict)
             and params.get("module") in (None, "", party.get("module"))
-            and params.get("currentLocationId") not in (None, world.get("currentLocationId")))
+            and params.get("currentLocationId") not in (None, here))
 
-    if origin is None or sum(map(leaves, actions)) != 1 or any(map(is_puzzle, actions)):
+    moves = [index for index, action in enumerate(actions) if leaves(action)]
+    if origin is None or len(moves) != 1 or any(map(is_puzzle, actions)):
         return []
-    here = dict(origin.eligible)
-    taken = [action for action in actions
-             if is_settlement(action, origin) and _resolution(action["parameters"])[0] in here]
-    actions[:] = [action for action in actions if not any(action is row for row in taken)]
-    return taken
+    settlements = [action for action in actions if is_settlement(action, origin)]
+    if settlements == actions[:len(settlements)]:
+        return []  # none is listed after the move
+    rest = [action for action in actions if not any(action is row for row in settlements)]
+    project(rest)
+    rest = [{"action": "transitionLocation", "parameters": {}} if leaves(action) else action for action in rest]
+    usable = []
+    for action in settlements:
+        if problem(usable + [action] + rest, origin) is None:
+            usable.append(action)
+    return usable
 
 
 def settled_before_travel(actions, origin):
@@ -871,7 +883,7 @@ def problem(actions, origin):
     groups = dict(origin.groups) if origin is not None else {}
     action_names = (action.get("action") for action in actions)
     if any(isinstance(name, str) and name in INCOMPATIBLE
-           and not (leaving and name == "transitionLocation") for name in action_names):
+           and not (leaving and name in WITH_DEPARTURE) for name in action_names):
         return INVALID
     targets = set()
     for action in selected:
@@ -889,8 +901,8 @@ def problem(actions, origin):
         targets.add(oid)
     for action in actions:
         params = action.get("parameters")
-        if (action.get("action") == "resolveOccupant" and not is_settlement(action, origin)
-                and isinstance(params, dict)):
+        if (isinstance(params, dict) and (action.get("action") == "moveOccupant"
+                or action.get("action") == "resolveOccupant" and not is_settlement(action, origin))):
             oid, _ = _resolution(params)
             if isinstance(oid, str) and oid in targets:
                 return INVALID

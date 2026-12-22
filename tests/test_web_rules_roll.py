@@ -1117,6 +1117,9 @@ def test_only_leading_settlements_may_share_a_reply_with_the_move(group_game):
     for actions in ([move, settle], [settle, clock, move], [settle, move, move], [clock, settle, move],
                     [game.action(5), move], [settle, settle, move]):
         assert game.xp.problem(actions, origin) == game.xp.INVALID
+    sheet = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Mara has a scratch."}}
+    assert game.xp.problem([settle, move, sheet], origin) is None
+    assert game.xp.problem([settle, sheet], origin) == game.xp.INVALID
     # Leaving with no method is no settlement, so the move stays first as before.
     assert game.xp.settled_before_travel([game.action(2, method=None), move], origin) == 0
 
@@ -1182,12 +1185,27 @@ def test_who_is_settled_here_is_settled_before_the_move_wherever_listed(group_ga
     for actions in ([settle, move, clock], [move, settle, clock], [move, clock, settle], [tracker, settle, clock]):
         assert review(actions) == ([settle, move, clock], None)
     assert review([move, settle], None) == ([settle, move], None)
-    # A wrong count is still refused, not lost with the move.
-    assert game.xp.problem(review([move, game.action(5)])[0], origin) == game.xp.INVALID
+    # An escort comes along in either order; the travel checks own it.
+    escort = {"action": "moveOccupant", "parameters": {"occupantId": "occ:x/RO01/ranger_marcus", "locationId": "RO03"}}
+    for actions in ([settle, move, escort], [move, settle, escort], [move, escort, settle]):
+        assert review(actions) == ([settle, move, escort], None)
+        assert game.xp.problem(review(actions)[0], origin) is None
+    # A settlement nobody could commit is no reason to lose the move.
+    listed = game.action(2)
+    listed["parameters"]["occupantId"] = [game.oid]
+    along = {"action": "moveOccupant", "parameters": {"occupantId": game.oid, "locationId": "RO03"}}
+    for unusable in ([move, game.action(5)], [move, game.action(2, "fled")], [move, listed], [move, settle, along]):
+        actions, movement = review(unusable)
+        if player_turn:
+            assert settle not in actions and actions[0] == move
+            assert movement == {"droppedActionTypes": ["resolveOccupant"]}
+        else:
+            assert actions == unusable
     if player_turn:
         # Someone at the destination, or any later action, stays dropped as before.
         assert review([move, there, clock]) == ([move, clock], {"droppedActionTypes": ["resolveOccupant"]})
         kept, movement = review([move, plot, settle, clock])
+        assert review([move, settle, settle]) == ([settle, move], {"droppedActionTypes": ["resolveOccupant"]})
         assert kept == [settle, move, clock] and movement == {"droppedActionTypes": ["createEncounter"]}
     else:
         assert review([move, there, clock])[0] == [move, there, clock]

@@ -5638,10 +5638,11 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         before = list(actions)
         # Who is settled here is settled before the party leaves, wherever
         # the reply lists it; the rest is the move as any other.
-        settled = event_xp.take_departure_settlements(actions, party_tracker_data, event_origin)
-        if before[:len(settled)] == settled and settled:
-            actions[:] = before  # already in order: the order checks judge it whole
-            return False
+        settled = event_xp.departure_settlements(
+            actions, party_tracker_data, event_origin,
+            lambda rest: player_history is not None and _player_move(
+                rest, party_tracker_data, player_history, repaired=repaired))
+        actions[:] = [action for action in actions if not any(action is row for row in settled)]
         if player_history is not None:
             movement = _player_move(actions, party_tracker_data, player_history, repaired=repaired)
         if settled:
