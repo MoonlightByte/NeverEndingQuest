@@ -3161,10 +3161,10 @@ def test_turn_lead_notes_skip_rolls_campaign_end_and_faults(monkeypatch):
     monkeypatch.setattr(quest_record, "module_plot", lambda m, **kw: calls.append((m, kw)) or {})
     monkeypatch.setattr(quest_leads, "notes", lambda m, plot: ("S", "R"))
     party = dict(module="Old World")
-    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=False) == ("S", "R")
+    assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False) == ("S", "R")
     assert calls == [("Old_World", dict(busy_raises=TransitionFenceBusy))]
-    assert main._turn_lead_notes(party, settles_roll=True, campaign_end=False) is None
-    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=True) is None
+    assert main._turn_lead_notes(party, settles_roll=True, check_failed=False, campaign_end=False) is None
+    assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=True) is None
     assert len(calls) == 1
 
     def fail(error):
@@ -3174,10 +3174,10 @@ def test_turn_lead_notes_skip_rolls_campaign_end_and_faults(monkeypatch):
 
     for error in (TransitionFenceBusy("busy"), KeyError("x")):
         fail(error)
-        assert main._turn_lead_notes(party, settles_roll=False, campaign_end=False) is None
+        assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False) is None
     fail(LiveProviderSuperseded("a load"))
     with pytest.raises(LiveProviderSuperseded):
-        main._turn_lead_notes(party, settles_roll=False, campaign_end=False)
+        main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False)
 
 
 # #2577: the ways on, as replay14 sent them.
@@ -3366,7 +3366,7 @@ def test_ways_of_an_adventure_without_the_list_follow_its_doors(waypoint_game):
     assert ways() is None
 
 
-def test_turn_notes_keep_the_ways_on_a_roll_and_share_one_list(monkeypatch):
+def test_turn_notes_keep_the_ways_on_a_roll_unless_a_check_failed(monkeypatch):
     import main
     from utils import quest_leads, quest_record
     from utils.capture.live_provider_call import LiveProviderSuperseded
@@ -3376,11 +3376,14 @@ def test_turn_notes_keep_the_ways_on_a_roll_and_share_one_list(monkeypatch):
     monkeypatch.setattr(quest_leads, "notes", lambda m, plot: ("S", "R"))
     monkeypatch.setattr(quest_leads, "ways", lambda m: asked.append(m) or _GROVE)
     party = dict(module="Old World")
-    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=False) == ("S " + _WAYS_STORY, "R " + _WAYS_REVIEW)
-    assert main._turn_lead_notes(party, settles_roll=True, campaign_end=False) == (_WAYS_STORY, _WAYS_REVIEW)
-    assert main._turn_ways(party, campaign_end=False) == _GROVE and asked == ["Old World"] * 3
-    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=True) is None
-    assert main._turn_ways(party, campaign_end=True) is None and len(asked) == 3
+    assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False) == ("S " + _WAYS_STORY, "R " + _WAYS_REVIEW)
+    assert main._turn_lead_notes(party, settles_roll=True, check_failed=False, campaign_end=False) == (_WAYS_STORY, _WAYS_REVIEW)
+    assert main._turn_ways(party, check_failed=False, campaign_end=False) == _GROVE and asked == ["Old World"] * 3
+    # A failed check: none of the three readers has the ways, and the map is not read.
+    assert main._turn_lead_notes(party, settles_roll=True, check_failed=True, campaign_end=False) is None
+    assert main._turn_ways(party, check_failed=True, campaign_end=False) is None and len(asked) == 3
+    assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=True) is None
+    assert main._turn_ways(party, check_failed=False, campaign_end=True) is None and len(asked) == 3
 
     def fail(error):
         def read(*args):
@@ -3388,10 +3391,78 @@ def test_turn_notes_keep_the_ways_on_a_roll_and_share_one_list(monkeypatch):
         monkeypatch.setattr(quest_leads, "ways", read)
 
     fail(IndexError("x"))
-    assert main._turn_lead_notes(party, settles_roll=False, campaign_end=False) == ("S", "R")
+    assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False) == ("S", "R")
     fail(LiveProviderSuperseded("a load"))
     with pytest.raises(LiveProviderSuperseded):
-        main._turn_ways(party, campaign_end=False)
+        main._turn_ways(party, check_failed=False, campaign_end=False)
+
+
+@pytest.mark.parametrize("case,want", [
+    ("passed", False), ("failed", True), ("no_dc", False), ("declined", False), ("engine_down", False),
+    ("companion_failed_then_passed", True), ("failed_then_companion_passed", True), ("companion_passed", False)])
+def test_a_turn_knows_that_one_of_its_checks_failed(check_world, monkeypatch, case, want):
+    """By the typed result, through the real settle path; the same for a turn told again after a crash."""
+    success = dict(passed=True, failed=False, companion_failed_then_passed=True, failed_then_companion_passed=False,
+                   companion_passed=True).get(case)
+    companion = dict(companion_failed_then_passed=False, failed_then_companion_passed=True, companion_passed=True).get(case)
+    score = checks_runtime.checks.CheckResult
+    results = dict(Mira=score(case != "engine_down", "perception", "Mira", success=success),
+                   Kira=score(True, "perception", "Kira", success=companion))
+    monkeypatch.setattr(checks_runtime, "_resolve_character", lambda name: (
+        name, "npc" if name == "Kira" else "player", "sheet.json", dict(name=name)))
+    monkeypatch.setattr(checks_runtime.checks, "resolve", lambda sheet, *a, **kw: results[sheet["name"]])
+    # Lines that say the opposite: nothing may read them.
+    monkeypatch.setattr(checks_runtime.checks, "describe", lambda r: "%s: %s" % (r.character, "fails" if r.success else "succeeds"))
+    checks_state.add_pending(dict(characterName="Mira", stat="perception", faces=1, dc=None if case == "no_dc" else 12))
+
+    def ask_companion():
+        told = checks_runtime.stage_roll_check(dict(characterName="Kira", stat="skill:perception", dc=12))
+        assert told == dict(resolved="Kira: %s" % ("fails" if companion else "succeeds"))  # scored at once
+
+    if companion is not None and case != "failed_then_companion_passed":
+        ask_companion()
+    if case == "declined":
+        from core.ai import roll_answer
+        monkeypatch.setattr(roll_answer, "read_roll_answer", lambda payload: dict(kind="decline"))
+    assert checks_runtime.settle_pending_rolls("I leave it." if case == "declined" else "", [])["settled"]
+    if case == "failed_then_companion_passed":
+        ask_companion()
+    assert not checks_state.failed_for_turn(4)  # not told to a turn yet
+    for _ in range(2):
+        assert checks_runtime.check_results_note(4)
+        assert checks_state.failed_for_turn(4) is want
+        assert not checks_state.failed_for_turn(5) and not checks_state.failed_for_turn(None)
+    assert checks_runtime.check_results_note(5) == "" and not checks_state.failed_for_turn(5)
+    assert "resultsFailed" not in checks_state.load_checks_state()
+
+
+@pytest.mark.parametrize("success", [False, True])
+def test_a_check_the_engine_settles_for_the_player_marks_its_turn_too(check_world, monkeypatch, success):
+    """A roll that a condition fails without a die, and one the storyteller gives to the engine."""
+    from types import SimpleNamespace as Box
+    result = checks_runtime.checks.CheckResult(True, "skill:perception", "Mira", success=success)
+    monkeypatch.setattr(checks_runtime.checks, "resolve", lambda *a, **kw: result)
+    monkeypatch.setattr(checks_runtime.checks, "describe", lambda r: "scored")
+    monkeypatch.setattr(checks_runtime.checks, "net_mode", lambda *a: Box(mode="fail", reason=None))
+    for turn, roller in enumerate(("player", "engine")):
+        checks_runtime.stage_roll_check(dict(characterName="Mira", stat="skill:perception", dc=12, roller=roller))
+        assert checks_state.consume_results(turn) == ["scored"]
+        assert checks_state.failed_for_turn(turn) is not success
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_failed_check_with_damage_marks_its_turn(check_world, cancelled):
+    entry = dict(characterName="Mira", stat="skill:athletics", dc=13, mode=None)
+    assert checks_state.arm_damage("d1", dict(stage="armed", waits=False, entry=entry))
+    assert checks_state.complete_damage_score("d1", "Mira Athletics", dict(faces=[3]))
+    if cancelled:
+        checks_state.cancel_damage("d1", "lease_busy")
+    assert checks_state.consume_results(2) == ["Mira Athletics"] and checks_state.failed_for_turn(2)
+    assert checks_state.consume_results(3) == [] and not checks_state.failed_for_turn(3)
+    # Passed: no damage is drawn and nothing is marked.
+    assert checks_state.arm_damage("d2", dict(stage="armed", waits=False, entry=entry))
+    assert checks_state.complete_damage_score("d2", "Mira Athletics", None)
+    assert checks_state.consume_results(3) == ["Mira Athletics"] and not checks_state.failed_for_turn(3)
 
 
 def _voice_packet(ident="kira", name="Scout Kira", evidence=None):
@@ -3486,15 +3557,19 @@ def test_player_turn_gives_the_companions_the_same_ways():
     block = next(n.body for n in ast.walk(loop) if isinstance(n, ast.Try)
                  and any(ast.unparse(s).startswith("npc_voice_batch = run_ooc_voice_stage(") for s in n.body))
     code = compile(ast.Module([s for s in block if not isinstance(s, ast.ImportFrom)], []), "voice", "exec")
-    for ends, listed in ((False, _GROVE), (False, None), (True, None)):
+    for ends, listed, failed in ((False, _GROVE, False), (False, None, True), (True, None, False)):
         stage, ways = Mock(), Mock(return_value=listed)
         party = dict(module="Old World")
         exec(code, dict(run_ooc_voice_stage=stage, _turn_ways=ways, project=lambda m, l: l, party_tracker_data=party,
                         module_creation_prompt="New" if ends else "", should_inject_creation_prompt=False,
                         player_name_actual="Pip", user_input_text="Which way?", location_data={}, path_manager=None,
-                        conversation_history=[1], check_continuation=False, companion_voices_enabled=True))
-        ways.assert_called_once_with(party, campaign_end=ends)
+                        conversation_history=[1], check_continuation=False, check_failed=failed, companion_voices_enabled=True))
+        ways.assert_called_once_with(party, check_failed=failed, campaign_end=ends)
         assert stage.call_args.kwargs.get("ways", "none given") == (listed or "none given")
+    # The mark is read for the turn the results were just handed to.
+    turn = [ast.unparse(s) for n in ast.walk(loop) if hasattr(n, "body") and isinstance(n.body, list) for s in n.body]
+    told = next(i for i, t in enumerate(turn) if t.startswith("check_note = check_results_note(check_turn"))
+    assert "check_failed = failed_for_turn(check_turn)" in turn[told:told + 5]
 
 
 def test_storyteller_note_is_the_last_message_of_its_request_only(tmp_path, monkeypatch):
@@ -3636,12 +3711,14 @@ def test_player_turn_freezes_its_leads_before_the_review():
     review = next(i for i, t in enumerate(texts) if t.startswith("review_result = _review_dm_candidate("))
     assert freeze < review and "player_turn=True" in texts[review]
     code = compile(ast.Module([block[freeze]], []), "freeze", "exec")
-    plain = dict(kept_result=False, check_note="", module_creation_prompt="", should_inject_creation_prompt=False)
+    plain = dict(kept_result=False, check_note="", check_failed=False, module_creation_prompt="", should_inject_creation_prompt=False)
     for change, rolls, ends in (({}, False, False), (dict(kept_result=True), True, False),
+                                (dict(kept_result=True, check_failed=True), True, False),
                                 (dict(check_note="\nCHECK RESULTS"), True, False),
                                 (dict(module_creation_prompt="New"), False, True),
                                 (dict(should_inject_creation_prompt=True), False, True)):
         env = dict(plain, live_turn_scope=Box(), party_tracker_data="party",
                    _turn_lead_notes=lambda party, **kw: (party, kw)) | change
         exec(code, env)
-        assert env["live_turn_scope"].lead_notes == ("party", dict(settles_roll=rolls, campaign_end=ends))
+        assert env["live_turn_scope"].lead_notes == (
+            "party", dict(settles_roll=rolls, check_failed=env["check_failed"], campaign_end=ends))

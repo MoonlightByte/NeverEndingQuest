@@ -97,10 +97,14 @@ def _add_stealth(state: Dict[str, Any], stealth: Any) -> None:
 
 
 @_locked
-def add_result(line: str, stealth: Any = None) -> None:
+def add_result(line: str, stealth: Any = None, *, failed: bool = False) -> None:
+    """``failed``: the check behind this line was scored and missed its DC. One mark
+    for the batch, kept beside the lines and handed to a turn with them (#2577)."""
     state = load_checks_state()
     state["results"].append(line)
     _add_stealth(state, stealth)
+    if failed:
+        state["resultsFailed"] = True
     write_checks_state(state)
 
 
@@ -119,7 +123,8 @@ def pop_pending() -> Dict[str, Any] | None:
 
 
 @_locked
-def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, settlement=None) -> bool:
+def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, settlement=None,
+                     failed: bool = False) -> bool:
     """Remove a check only when its result can be saved in the same write.
 
     An EOF, process restart or failed write leaves the pending check available.
@@ -132,6 +137,8 @@ def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, s
     state['pending'].pop(0)
     state['results'].append(line)
     _add_stealth(state, stealth)
+    if failed:
+        state["resultsFailed"] = True  # as in add_result
     write_checks_state(state)
     if settlement is not None:
         settlement.position = len(state["results"])
@@ -190,6 +197,7 @@ def cancel_damage(check_id, reason):
                 return
             if record.get("line"):
                 state["results"].append(record["line"])
+                state["resultsFailed"] = True  # only a failed check draws damage and keeps its line here
             _close_damage(record, reason)
             state["pending"] = [entry for entry in state["pending"] if entry != record["entry"]]
             # One replacement, without the ordinary writer's sharing retry loop.
@@ -253,24 +261,30 @@ def consume_results(turn_marker: Any = None, *, settlement=None) -> List[str]:
     delivered = state.get("delivered")
     again: List[str] = []
     again_stealth: List[Dict[str, Any]] = []
+    again_failed = False
     if isinstance(delivered, dict) and delivered.get("turn") == turn_marker and turn_marker is not None:
         owned = set(delivered.get("damagePositions") or [])
         again = [line for index, line in enumerate(delivered.get("lines") or [], 1)
                  if isinstance(line, str) and index not in owned]
         again_stealth = [s for s in delivered.get("stealth") or [] if isinstance(s, dict)]
+        again_failed = delivered.get("failed") is True
     batch_size = len(state["results"])
     lines = again + list(state["results"])
     positions, damage_rows = [], []
+    # #2577: one typed mark for the turn: a check behind these lines failed. Damage is drawn only on a failed one.
+    failed = again_failed or state.get("resultsFailed") is True
     for key, record in state.get("damageChecks", {}).items():
         if record["stage"] == "scored" and isinstance(record.get("line"), str):
             # The originating turn already attempted settlement. Deliver the
             # ordinary score once, closing the draw without any HP write.
             lines.append(record["line"])
+            failed = True
             _close_damage(record, "unsettled")
             continue
         if record["stage"] != "applied" or record.get("delivered"):
             continue
         lines.append(record["line"])
+        failed = True
         positions.append(len(lines))
         damage_rows.append({"checkId": key, "result": len(lines), "effect": record["effect"]})
     # #2127 B8: the typed Stealth results ride with their lines for this one turn.
@@ -278,7 +292,10 @@ def consume_results(turn_marker: Any = None, *, settlement=None) -> List[str]:
     if lines or delivered is not None or "stealthResults" in state:
         state["results"] = []
         state.pop("stealthResults", None)
+        state.pop("resultsFailed", None)
         state["delivered"] = {"turn": turn_marker, "lines": lines} if lines else None
+        if lines and failed:
+            state["delivered"]["failed"] = True
         if positions:
             state["delivered"]["damagePositions"] = positions
             state["delivered"]["damageRows"] = damage_rows
@@ -299,6 +316,15 @@ def delivered_for_turn(turn_marker: Any) -> List[str]:
     if turn_marker is None or not isinstance(delivered, dict) or delivered.get("turn") != turn_marker:
         return []
     return [line for line in delivered.get("lines") or [] if isinstance(line, str)]
+
+
+def failed_for_turn(turn_marker: Any) -> bool:
+    """#2577: whether a check handed to the DM turn ``turn_marker`` was scored and
+    failed, by delivered_for_turn's rule. A roll without a DC, a declined one and one
+    that could not be scored did not fail."""
+    delivered = load_checks_state().get("delivered")
+    return (turn_marker is not None and isinstance(delivered, dict) and delivered.get("turn") == turn_marker
+            and delivered.get("failed") is True)
 
 
 def stealth_for_turn(turn_marker: Any) -> List[Dict[str, Any]]:
