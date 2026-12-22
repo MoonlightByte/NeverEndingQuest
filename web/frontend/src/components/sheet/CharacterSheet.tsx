@@ -11,7 +11,7 @@ import { skillBonus } from './characterData'
  * ported from the legacy displayCharacterStats renderer.
  */
 import { useEffect, useRef, useState } from 'react'
-import { useLog, usePlayer } from '../../stores'
+import { useLog, usePlayer, useWorld } from '../../stores'
 import { GenericFeatureTooltip, SkillTooltip } from './CharacterTooltips'
 import {
   ABILITIES,
@@ -70,6 +70,7 @@ function SheetSection({ title, items, iconKind, empty, accentItems = false, righ
             onMouseLeave={!ember && tooltips ? () => setHovered(null) : undefined}
             className={`neq-feature-item text-sm ${rightSuffix ? 'flex justify-between' : ''} ${accentItems ? 'text-accent' : 'text-[#aaa]'}`}
           >
+            {ember && iconKind && <CatalogIcon kind={iconKind} name={item.name}/>}
             <span className={splitSuffix ? 'neq-ammo-name' : ''}>{ember && tooltips ? <EmberInspection label={item.name}><p style={{ whiteSpace: 'pre-wrap' }}>{item.detail || 'No description available.'}</p></EmberInspection> : item.name}</span>{item.suffix && (() => {
               const usage = title === 'Class Features' ? item.suffix.match(/^\s*(\d+\/\d+)(?:\s+\((.+)\))?$/) : null
               if (usage) return <><span className="neq-usage-counter">{usage[1]}</span>{usage[2] && <span className="neq-feature-refresh">({usage[2]})</span>}</>
@@ -136,6 +137,10 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
   const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const stats = usePlayer((s) => s.stats)
+  // The initiative projection can arrive before the next full sheet refresh.
+  const combatant = useWorld(s => ember && s.initiative.active && stats?.name
+    ? s.initiative.combatants.find(actor => actor.type === 'player' && actor.name === stats.name)
+    : undefined)
   const error = usePlayer((s) => s.dataErrors.stats)
   const notice = usePlayer((s) => s.dataNotices.stats)
   const [skillHover, setSkillHover] = useState<{ ability: AbilityName; anchor: HTMLElement } | null>(null)
@@ -158,8 +163,8 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
   const skills = proficientSkills(stats)
   const saves = saveRows(stats)
   const hasSavingThrows = Array.isArray(stats['savingThrows']) && stats['savingThrows'].length > 0
-  const hp = num(stats['hitPoints'])
-  const maxHp = num(stats['maxHitPoints'])
+  const hp = num(combatant?.currentHp ?? combatant?.hitPoints, num(stats.hitPoints))
+  const maxHp = num(combatant?.maxHp ?? combatant?.maxHitPoints, num(stats.maxHitPoints))
   const tone = hpTone(hp, maxHp)
   const hpColor = tone === 'low' ? '#e74c3c' : tone === 'medium' ? '#e67e22' : 'var(--accent)'
   const currency = currencyOf(stats)
@@ -237,7 +242,7 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
       {!mobile && <>
       {/* ability grid with hover skill tooltips */}
       <div className="neq-abilities-row mt-3 grid grid-cols-6 gap-1">
-        {expanded && <h4 className="tps-section-label">Abilities</h4>}
+        {expanded ? <h4 className="tps-section-label">Abilities</h4> : ember && <h4>Attributes</h4>}
         {ABILITIES.map((ability) => {
           const score = scores[ability]
           const abilityLabel = capitalize(ability)
@@ -299,7 +304,7 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
         </div>
         <div className="neq-combat-stat rounded border border-accent bg-panel p-2 text-center">
           <div className="neq-combat-label font-display text-[10px] text-secondary">{ember && <EmberIcon name="shield" />}AC</div>
-          <div className="neq-combat-value text-base text-accent">{num(stats['armorClass'], 10)}</div>
+          <div className="neq-combat-value text-base text-accent">{num(combatant?.ac ?? combatant?.armorClass, num(stats.armorClass, 10))}</div>
         </div>
         <div className="neq-combat-stat rounded border border-accent bg-panel p-2 text-center">
           <div className="neq-combat-label font-display text-[10px] text-secondary">{ember && <EmberIcon name="boot" />}INIT</div>

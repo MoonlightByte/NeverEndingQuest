@@ -14,6 +14,7 @@ import { EquipmentDetails } from './EquipmentDetails'
 import { SpellDetails } from './spellDetails'
 import { spellKey as emberSpellKey } from './spellKey'
 import { useSpellReference } from './useSpellReference'
+import { DesktopSpells } from './DesktopSpells'
 import { SpellcastingSummary } from './SpellcastingSummary'
 import { equipmentList, formatModifier, slotTone, spellcastingView, type EquipmentItem, type SpellLevelGroup } from './characterData'
 
@@ -105,7 +106,7 @@ function MagicCategory({ title, items }: { title: string; items: EquipmentItem[]
   </div>)}</section>
 }
 
-export function SpellsTab({ expanded = false }: { expanded?: boolean } = {}) {
+export function SpellsTab({ expanded = false, desktop = false }: { desktop?: boolean; expanded?: boolean } = {}) {
   const mobile = usePhone()?.active
   const ember = useEmberDesktop()
   const spells = usePlayer((s) => s.spells)
@@ -130,6 +131,9 @@ export function SpellsTab({ expanded = false }: { expanded?: boolean } = {}) {
   const scrolls = equipment.filter(isScroll)
   const potions = equipment.filter(isPotion)
   const magical = equipment.filter((item) => item.magical && !isScroll(item) && !isPotion(item))
+
+  if (desktop) return <DesktopSpells data={spells} view={view} magic={[...scrolls, ...potions, ...magical]}
+    reference={spellData} retry={referenceStatus === 'error' ? retry : undefined} />
 
   return (
     <div className="neq-spells-tab">

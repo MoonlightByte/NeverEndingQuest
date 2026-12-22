@@ -59,7 +59,7 @@ test('switching inspection or tab removes obsolete detail', async ({ page }) => 
 
 test('hover Escape preserves external focus and passive hover cannot steal pinned focus', async ({ page }) => {
   await page.getByRole('tab', { name: 'Inventory', exact: true }).click()
-  const input = page.getByRole('textbox', { name: 'Player input' })
+  const input = page.getByRole('searchbox', { name: 'Search items' })
   await input.focus()
   const bow = page.getByRole('button', { name: 'Longbow', exact: true })
   await bow.hover()

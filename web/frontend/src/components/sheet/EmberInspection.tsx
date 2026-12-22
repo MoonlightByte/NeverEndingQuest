@@ -14,7 +14,7 @@ function InspectionLayer({ target, onClose }: { target: RefObject<HTMLDivElement
 
 /** Nonmodal inspection: hover/focus previews; activation pins scrollable details.
  * One inspection at a time. No game actions or data fetching are owned here. */
-export function EmberInspection({ label, children, className = '', triggerContent }: { label: string; children: ReactNode; className?: string; triggerContent?: ReactNode }) {
+export function EmberInspection({ label, children, className = '', triggerContent, dock }: { dock?: RefObject<HTMLElement | null>; label: string; children: ReactNode; className?: string; triggerContent?: ReactNode }) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
@@ -85,7 +85,7 @@ export function EmberInspection({ label, children, className = '', triggerConten
     if (open && pinned) panel.current?.querySelector<HTMLButtonElement>('button')?.focus()
   }, [open, pinned])
   useLayoutEffect(() => {
-    if (!open) return
+    if (!open || dock) return
     const place = () => {
       if (!trigger.current || !panel.current) return
       const anchor = trigger.current.getBoundingClientRect()
@@ -111,7 +111,7 @@ export function EmberInspection({ label, children, className = '', triggerConten
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => { observer.disconnect(); window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) }
-  }, [open])
+  }, [open, dock])
   return <>
     <button ref={trigger} type="button" className={`ember-inspection-trigger ${className}`} aria-label={label}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
@@ -123,12 +123,12 @@ export function EmberInspection({ label, children, className = '', triggerConten
       {triggerContent ?? label}
     </button>
     {open && createPortal(<div ref={panel} id={id} role="dialog" aria-label={`${label} details`} aria-modal="false"
-      className="ember-inspection" style={position} onMouseEnter={cancelTimer} onMouseLeave={leave}
+      className="ember-inspection" style={dock ? undefined : position} onMouseEnter={cancelTimer} onMouseLeave={leave}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== trigger.current) close() }}
       onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true) } }}>
       <InspectionLayer target={panel} onClose={() => close(pinned)} />
       <header><h3>{label}</h3><button type="button" aria-label={`Close ${label} details`} onClick={() => close(true)}>×</button></header>
       <div className="ember-inspection-body" tabIndex={0}>{children}</div>
-    </div>, document.body)}
+    </div>, dock?.current ?? document.body)}
   </>
 }

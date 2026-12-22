@@ -36,6 +36,7 @@ test('public actions, sheet keyboard navigation and combat survive the port', as
   await page.getByRole('tab', { name: 'Character', exact: true }).focus()
   await page.keyboard.press('End')
   await expect(page.getByRole('tab', { name: 'Map', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await page.getByRole('button', { name: '← Story' }).click()
   await page.getByRole('textbox', { name: 'Player input' }).fill('enter combat')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
   await expect(page.getByLabel('Combat, round 1')).toBeVisible()

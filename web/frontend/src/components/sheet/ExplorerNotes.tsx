@@ -26,10 +26,11 @@ export interface ExplorerNotesProps {
    * both variants by design (controller Ruling 8) -- the modal is a bigger
    * look at the same notes, not a reduced one.
    */
+  desktop?: boolean
   variant: 'rail' | 'modal'
 }
 
-export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant }: ExplorerNotesProps) {
+export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant, desktop }: ExplorerNotesProps) {
   const notesScrollRef = useRef<HTMLDivElement>(null)
   const [collapsed, collapse] = useState(false)
   const [query, filter] = useState('')
@@ -55,7 +56,7 @@ export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant }: Ex
         )
       : discovered
   const activeId = mapData.revealed.includes(focusedRowId ?? '') ? focusedRowId : mapData.currentLocationId
-  const selected = discovered.find((room) => room.id === focusedRowId)
+  const selected = discovered.find((room) => room.id === (desktop ? activeId : focusedRowId))
   const linked = selected ? discovered.filter((room) => selected.connections.includes(room.id)) : []
   const totalCount = mapData.map.rooms.length
   // Prefer the server-computed undiscoveredCount (counts real rooms not yet
@@ -89,6 +90,7 @@ export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant }: Ex
   }, [activeId, mapData.currentLocationId, discovered.length, collapsed, query])
 
   return (
+    <>
     <div data-folded={collapsed} className={`neq-notes-wrap neq-notes-wrap--${variant}`}>
       <div className="neq-notes-card">
         <button
@@ -143,7 +145,7 @@ export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant }: Ex
                         {count} unexplored {count === 1 ? 'path' : 'paths'}
                       </span>
                     )}
-                    {selected === room && linked.length > 0 && (
+                    {!desktop && selected === room && linked.length > 0 && (
                       <span className="atlas-linked">Paths to {linked.map((r) => r.name).join(' · ')}</span>
                     )}
                   </span>
@@ -170,5 +172,21 @@ export function ExplorerNotes({ mapData, focusedRowId, onRowClick, variant }: Ex
         </div>
       </div>
     </div>
+    {desktop && <aside className="desk-detail">
+      <h2>Location</h2>
+      {selected ? <div key={selected.id}>
+        <Landmark room={selected} area={mapData} />
+        <h3>{selected.name}</h3>
+        <small>{selected.id === mapData.currentLocationId ? 'Current location' : selected.type}</small>
+        <h4>Paths · {linked.length}</h4>
+        {linked.map(room => <button key={room.id} onClick={() => onRowClick(room.id)}>{room.name} <span>›</span></button>)}
+        {!!exits.get(selected.id)?.length && <p>Unexplored paths · {exits.get(selected.id)?.length}</p>}
+      </div> : <p>Select a discovered location.</p>}
+      <h4>Map key</h4>
+      <p className="desk-key">Your location</p>
+      <p className="desk-key">Known path</p>
+      <p className="desk-key">Unexplored path</p>
+    </aside>}
+    </>
   )
 }

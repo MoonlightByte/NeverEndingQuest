@@ -5,7 +5,7 @@ import { usePhone } from '../mobile/phoneContext'
  * frozen contract; components render purely from the Zustand stores.
  */
 import { useEffect, useState } from 'react'
-import { useDialogs } from '../../stores'
+import { useDialogs, usePlayer, useWorld } from '../../stores'
 import { requestTabData, type SheetTab } from './sheetRequests'
 import { CharacterSheet } from './CharacterSheet'
 import { InventoryTab } from './InventoryTab'
@@ -15,6 +15,7 @@ import { DebugTab } from './DebugTab'
 import { MapTab } from './MapTab'
 import { useEmberDesktop } from '../layout/EmberPresentation'
 import { EmberIcon } from '../layout/EmberIcon'
+import { storyBackdrop } from './shippedArt'
 import { InventoryViewProvider } from './InventoryViewState'
 
 const TABS: ReadonlyArray<{ id: SheetTab; label: string }> = [
@@ -27,12 +28,31 @@ const TABS: ReadonlyArray<{ id: SheetTab; label: string }> = [
 // #2067: the Debug view is for a player's own machine; a hosted page build does not show it.
 const isLocalEdition = (import.meta.env.VITE_EDITION ?? 'local') === 'local'
 
-export function RightPanelTabs() {
+
+type DesktopNavigation = { tab: SheetTab; navigate: (tab: SheetTab) => void }
+
+function SheetHeading({ desktop }: { desktop: DesktopNavigation }) {
+  const location = useWorld(s => s.location)
+  const map = useWorld(s => s.mapData)
+  const name = usePlayer(s => s.stats?.name)
+  const tab = desktop.tab
+  return <div className="tavern-story-heading" style={storyBackdrop(location)}>
+    <div><span className="tavern-eyebrow">{tab === 'map' ? 'Map' : String(name || 'Character')}</span>
+      <h2>{tab === 'map' ? map?.areaName || location?.currentArea || 'Map' : tab === 'inventory' ? 'Inventory' : 'Spells & abilities'}</h2>
+    </div>
+    <button type="button" onClick={() => desktop.navigate('character')}>← Story</button>
+  </div>
+}
+
+export function RightPanelTabs({ navigation }: { navigation?: DesktopNavigation } = {}) {
   const ember = useEmberDesktop()
-  const [chosen, setActive] = useState<SheetTab>('character')
+  const [chosen, setChosen] = useState<SheetTab>('character')
+  const desktop = ember ? navigation : undefined
+  const setActive = navigation?.navigate ?? setChosen
   const phone = usePhone()
   const page = phone?.active ? phone.page : null
-  const active = page === 'story' || page === 'dice' ? 'character' : page ?? chosen
+  const active = page === 'story' || page === 'dice' ? 'character' : page ?? navigation?.tab ?? chosen
+  const browsing = desktop && (active === 'inventory' || active === 'map' || active === 'spells')
 
   useEffect(() => {
     requestTabData(active)
@@ -71,7 +91,8 @@ export function RightPanelTabs() {
                   : 'border-card text-secondary hover:text-primary')
               }
             >
-              {tab.label}
+              {ember && <EmberIcon name={tab.id === 'map' ? 'map' : tab.id === 'inventory' ? 'pack' : tab.id === 'spells' ? 'wand' : 'person'} />}
+              {ember && tab.id === 'spells' ? <>Spells<span className="sr-only"> &amp; Magic</span></> : tab.label}
             </button>
           )
         })}
@@ -81,12 +102,13 @@ export function RightPanelTabs() {
         </>}
       </div>
       <div role="tabpanel" id={ember ? 'ember-sheet-panel' : undefined} aria-label={ember ? active : undefined} className="min-h-0 flex-1 overflow-hidden">
+        {browsing && <SheetHeading desktop={desktop} />}
         {active === 'character' && <CharacterSheet />}
-        {active === 'inventory' && <InventoryTab />}
-        {active === 'spells' && <SpellsTab />}
+        {active === 'inventory' && <InventoryTab desktop={!!desktop} />}
+        {active === 'spells' && <SpellsTab desktop={!!desktop} />}
         {active === 'npcs' && <NpcsTab />}
         {isLocalEdition && active === 'debug' && <DebugTab />}
-        {active === 'map' && <MapTab />}
+        {active === 'map' && <MapTab desktop={!!desktop} />}
       </div>
       {ember && <div className="ember-sheet-footer">
         {isLocalEdition && <button type="button" aria-pressed={active === 'debug'} onClick={() => setActive('debug')}><EmberIcon name="bug" />Debug</button>}

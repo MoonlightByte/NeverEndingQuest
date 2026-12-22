@@ -6,49 +6,7 @@ import { useSession } from '../../stores'
 import { emitC } from '../../services/socket'
 import type { RulesRollPrompt } from '../../contract/events'
 import { formatFreeRolls, freeRollDice, rollDie, type TrayDie, type useDiceRolls } from '../log/DiceStrip'
-import { paintCheck, paintRoll } from './crystal'
-
-function Table({
-  dice,
-  check = false,
-  animate = false,
-  onFinish,
-}: {
-  dice: TrayDie[]
-  check?: boolean
-  animate?: boolean
-  onFinish?: () => void
-}) {
-  const ref = useRef<HTMLCanvasElement>(null)
-  const signature = JSON.stringify(dice)
-  const end = useRef(onFinish)
-  useEffect(() => {
-    end.current = onFinish
-  })
-  useEffect(() => {
-    const canvas = ref.current
-    if (!canvas?.getContext('2d')) {
-      if (animate) end.current?.()
-      return
-    }
-    const pool = (JSON.parse(signature) as TrayDie[]).map((d) => ({ s: d.sides, v: d.face || '✧' }))
-    const values = pool.map((d) => Number(d.v))
-    const skip = !animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    const start = performance.now()
-    let frame = 0
-    function step(now: number) {
-      if (!canvas) return
-      const t = skip ? 1 : Math.min(1, Math.max(0, now - start) / 2450)
-      if (check) paintCheck(canvas, values, t)
-      else paintRoll(canvas, pool, t)
-      if (t < 1) frame = requestAnimationFrame(step)
-      else if (animate) end.current?.()
-    }
-    step(start)
-    return () => cancelAnimationFrame(frame)
-  }, [signature, animate, check])
-  return <canvas ref={ref} aria-hidden="true" width={check ? 1200 : 840} height={check ? 282 : 520} />
-}
+import { Table, CrystalDie } from '../log/CrystalDie'
 
 const valid = (text: string) => /^\d{1,2}$/.test(text) && Number(text) >= 1 && Number(text) <= 20
 
@@ -257,20 +215,23 @@ function faceList(dice: TrayDie[]) {
 }
 
 export function MobileDice({
+  desktop,
   state,
   insert,
 }: {
+  desktop?: { open: boolean; close: () => void }
   state: ReturnType<typeof useDiceRolls>
   insert: (text: string, dice: TrayDie[]) => void
 }) {
-  const { go, page } = usePhone()!
+  const phone = usePhone()!
+  const open = desktop ? desktop.open : phone.page === 'dice'
   const { canSend } = useComposerGating()
   const ask = useRulesRoll((s) => s.prompt)
   const { d20Rolls, damageRolls, setD20Rolls, setDamageRolls } = state
   const [sides, choose] = useState(20)
   const [count, setCount] = useState(1)
   const [modifier, setModifier] = useState(0)
-  const [lastMod, setLastMod] = useState(0)
+  const { lastMod, setLastMod } = state
   const [turn, setTurn] = useState(0)
   const [rolling, spin] = useState(false)
   const [percent, setPercent] = useState<number | null>(null)
@@ -287,11 +248,11 @@ export function MobileDice({
     setPercent(null)
     spin(false)
     setLastMod(0)
-  }, [instance])
+  }, [instance, setLastMod])
   useEffect(() => {
-    if (page !== 'dice') spin(false)
-  }, [page])
-  if (page !== 'dice') return null
+    if (!open) spin(false)
+  }, [open])
+  if (!open) return null
   const pool = freeRollDice(d20Rolls, damageRolls)
   const percentile = sides === 100
   const shown = percentile ? (percent === null ? [] : [{ sides: 100, face: percent }]) : pool
@@ -306,9 +267,18 @@ export function MobileDice({
         ...(append ? pool : []),
         ...Array.from({ length: count }, () => ({ sides, face: rollDie(sides) })),
       ]
-      setD20Rolls(dice.filter((d) => d.sides === 20).map((d) => d.face))
+      const nextFaces = dice.filter((d) => d.sides === 20).map((d) => d.face)
+      setD20Rolls(nextFaces)
       setDamageRolls(dice.filter((d) => d.sides !== 20).map((d) => ({ sides: d.sides, result: d.face })))
       setLastMod(modifier)
+      // Requested checks take only a matching set of raw d20 faces, never a modifier.
+      if (desktop) {
+        const check = useRulesRoll.getState()
+        check.clearQuickFaces()
+        if (ask && sides === 20 && count === ask.faces && !append) {
+          for (const face of nextFaces) check.addQuickFace(face)
+        }
+      }
     }
     spin(true)
     setTurn((t) => t + 1)
@@ -316,6 +286,7 @@ export function MobileDice({
   const clear = () => {
     if (percentile) setPercent(null)
     else {
+      if (desktop) useRulesRoll.getState().clearQuickFaces()
       setD20Rolls([])
       setDamageRolls([])
     }
@@ -330,6 +301,7 @@ export function MobileDice({
         onFinish={() => spin(false)}
       />
       <div className="mq-score" aria-live="polite">
+        {desktop && !!shown.length && <small>Last roll</small>}
         {rolling ? (
           'Rolling…'
         ) : shown.length ? (
@@ -345,9 +317,9 @@ export function MobileDice({
               </>
             ) : (
               <>
-                {(shown.length > 1 || (!percentile && lastMod !== 0)) && <strong>{total + lastMod}</strong>}
+                {(desktop || shown.length > 1 || (!percentile && lastMod !== 0)) && <strong>{total + (percentile ? 0 : lastMod)}</strong>}
                 <span>
-                  {faceList(shown)}
+                  {desktop && shown.length === 1 ? '1d' + shown[0].sides : faceList(shown)}
                   {!percentile && label(lastMod)}
                 </span>
               </>
@@ -360,7 +332,7 @@ export function MobileDice({
       <div className="mq-kinds">
         {[4, 6, 8, 10, 12, 20, 100].map((n) => (
           <button key={n} disabled={rolling} aria-pressed={sides === n} onClick={() => choose(n)}>
-            d{n}
+            {desktop && <CrystalDie sides={n} />}d{n}
           </button>
         ))}
       </div>
@@ -383,14 +355,14 @@ export function MobileDice({
         </div>
         <div className="mq-pair">
           {percentile ? null : ask ? (
-            <button onClick={() => go('story')}>Return to requested check</button>
+            <button onClick={() => desktop ? desktop.close() : phone.go('story')}>Return to requested check</button>
           ) : (
             <button
               className="mq-insert"
               disabled={!pool.length || pool.length > 12 || !canSend || rolling}
               onClick={() => insert(formatFreeRolls(d20Rolls, damageRolls), pool)}
             >
-              Add to Story
+              {desktop ? 'Insert in draft' : 'Add to Story'}
             </button>
           )}
           {!!shown.length && (

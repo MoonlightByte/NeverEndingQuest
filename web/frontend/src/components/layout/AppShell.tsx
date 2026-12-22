@@ -30,7 +30,9 @@ import { GameLog } from '../log/GameLog'
 import { useRulesRoll } from '../../stores/rulesRoll'
 import { InputBar } from '../log/InputBar'
 import { DiceStrip, useDiceRolls } from '../log/DiceStrip'
+import { timeOfDayImage } from '../party/AdventureBox'
 import { AdventureBox, InitiativeTracker, PartyStrip } from '../party'
+import type { SheetTab } from '../sheet/sheetRequests'
 import { RightPanelTabs } from '../sheet/RightPanelTabs'
 import { SaveDialog } from '../dialogs/SaveDialog'
 import { SceneImagesNotice } from '../dialogs/SceneImagesNotice'
@@ -50,6 +52,7 @@ import { resetNarrationAudio } from '../log/TtsButton'
 import { startAfterRestoreReload } from '../../services/restoreStart'
 import '../../theme/ember-desktop.css'
 import '../../theme/tavern-desktop-review.css'
+import '../../theme/tavern-play.css'
 
 function FirstRunBanner() {
   const mobile = usePhone()?.active
@@ -79,7 +82,7 @@ function ExitOverlay() {
 }
 
 /** Center column: transcript, dice and command; compact mode retains its party rail. */
-function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFocus: () => void }) {
+function CenterColumn({ focused, onToggleFocus, tray, setTray }: { tray: boolean; setTray: (open: boolean) => void; focused: boolean; onToggleFocus: () => void }) {
   const ember = useEmberDesktop()
   const phone = usePhone()
   const mobile = phone?.active
@@ -119,14 +122,23 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
       <FirstRunBanner />
       <ConnectionNotice />
       {ember && <div className="tavern-story-heading" style={storyBackdrop(location)}>
-        <div><span className="tavern-eyebrow">Your adventure</span><h2>{preparing ? 'Getting your adventure ready…' : location?.currentLocation || 'The next chapter awaits'}</h2></div>
-        <button type="button" aria-pressed={focused} onClick={onToggleFocus}>{focused ? 'Show character & party' : 'Focus story'}<span aria-hidden="true">{focused ? ' ↙' : ' ↗'}</span></button>
+        <div>
+          <span className="tavern-eyebrow">{tray ? location?.currentLocation : location?.currentArea || 'Your adventure'}</span>
+          <h2>{tray ? 'Dice tray' : preparing ? 'Getting your adventure ready…' : location?.currentLocation || 'The next chapter awaits'}</h2>
+          {!tray && location?.time && <small>
+            <span aria-hidden="true">{timeOfDayImage(location.time).includes('nightfall') ? '☾' : '☀'}　</span>
+            {location.day} {location.month} {location.year}　·　{location.time}
+          </small>}
+        </div>
+        {tray ? <button type="button" onClick={() => setTray(false)}>← Story</button> : <button type="button" aria-pressed={focused} onClick={onToggleFocus}>{focused ? 'Show character & party' : 'Focus story'}<span aria-hidden="true">{focused ? ' ↙' : ' ↗'}</span></button>}
       </div>}
-      <div className="mq-log-host min-h-0 flex-1">
+      {ember && <MobileDice desktop={{ open: tray, close: () => setTray(false) }} state={dice} insert={(text, faces) => { insertRoll(text, faces); setTray(false) }} />}
+      <div className="mq-log-host min-h-0 flex-1" hidden={tray}>
         <GameLog />
       </div>
       <ModuleProgressOverlay />
-      {ember && <div className="ember-dice-dock"><DiceStrip state={dice} onInsertRoll={insertRoll} /><div id="neq-dice-results-host" /></div>}
+      {ember && <div className="ember-dice-dock" hidden={tray}><DiceStrip openTray={() => setTray(true)} state={dice} onInsertRoll={insertRoll} /><div id="neq-dice-results-host" /></div>}
+      {/* Keep the draft and pending check mounted while browsing. */}
       <InputBar />
     </div>
   )
@@ -134,18 +146,21 @@ function CenterColumn({ focused, onToggleFocus }: { focused: boolean; onToggleFo
 
 /** App shell: CSS grid of header / center column / right panel rail. */
 export function AppShell() {
+  const [tab, setTab] = useState<SheetTab>('character')
+  const [tray, setTray] = useState(false)
   const [focused, setFocused] = useState(false)
   useEffect(() => startAfterRestoreReload(), []) // #2067: after a Load's reload
   const phone = usePhoneLayout()
   const emberViewport = useEmberViewport()
   const ember = emberViewport && !phone.active
-  useEffect(() => { if (!ember) setFocused(false) }, [ember])
+  useEffect(() => { if (!ember) { setFocused(false); setTray(false) } }, [ember])
   const connected = useSession(state => state.connected)
   const instance = useSession(state => state.serverInstanceId)
   const previousInstance = useRef(instance)
   useEffect(() => {
     if (!connected) resetNarrationAudio()
     if (instance && previousInstance.current && instance !== previousInstance.current) {
+      setTray(false); setTab('character'); setFocused(false)
       resetNarrationAudio(); invalidateMediaCaches()
     }
     if (instance) previousInstance.current = instance
@@ -174,6 +189,9 @@ export function AppShell() {
       document.removeEventListener('visibilitychange', returned)
     }
   }, [])
+  const browsing = ember && (tab === 'inventory' || tab === 'spells' || tab === 'map')
+  const navigate = (next: SheetTab) => { setTray(false); setTab(next) }
+  const location = useWorld(s => s.location)
   const combat = useWorld((state) => state.initiative.active)
   return (
     <PhoneContext.Provider value={phone}>
@@ -184,23 +202,26 @@ export function AppShell() {
         className={`neq-app-grid${ember ? ' ember-desktop' : ''}${focused ? ' tavern-story-focused' : ''}`}
         data-page={phone.active ? phone.page : undefined}
         data-desktop-design="tavern-review"
+        data-browse={browsing ? tab : undefined}
+        data-tray={ember && tray ? true : undefined}
       >
         <header style={{ gridArea: 'header' }}>
           <HeaderBar />
           <PlayAllowanceBars />
         </header>
-        <main className="neq-main-area min-h-0" style={{ gridArea: 'main' }}>
-          <CenterColumn focused={focused} onToggleFocus={() => setFocused(value => !value)} />
+        <main inert={browsing} className="neq-main-area min-h-0" style={{ gridArea: 'main' }}>
+          <CenterColumn tray={ember && tray} setTray={setTray} focused={focused} onToggleFocus={() => setFocused(value => !value)} />
         </main>
-        <aside className="neq-rail-area min-h-0" style={{ gridArea: 'rail' }}>
-          <RightPanelTabs />
+        <aside className="neq-rail-area min-h-0" style={{ gridArea: browsing ? '2 / 1 / 3 / -1' : 'rail' }}>
+          <RightPanelTabs navigation={{ tab, navigate }} />
         </aside>
         {phone.active && <PhoneNav />}
-        {ember && <aside className="ember-people" style={{ gridArea: 'people' }} aria-label="Party and initiative">
-          <h2><EmberIcon name="people" />{combat ? 'Initiative' : 'Party & nearby'}{!combat && <AdventureBox />}</h2>
+        {ember && <aside inert={browsing} className="ember-people" style={{ gridArea: 'people' }} aria-label="Party and initiative">
+          <h2><EmberIcon name="people" />{combat ? 'Initiative order' : 'Party & nearby'}{!combat && <AdventureBox />}</h2>
           {combat && <AdventureBox />}
           <PartyStrip />
           <InitiativeTracker />
+          <button className="tavern-map-link" style={storyBackdrop(location)} onClick={() => navigate('map')}>{location?.currentArea && <span>{location.currentArea}</span>}View map ↗</button>
         </aside>}
       </div>
 

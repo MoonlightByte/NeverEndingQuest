@@ -9,8 +9,11 @@ export function PartyVitals({ stats, down = false }: { stats: Record<string, unk
   const next = asNumber(stats['exp_required_for_next_level'])
   // A downed card already carries its own Unconscious label (CharacterChip); don't repeat it here.
   const shown = (value: string) => !(down && value.toLowerCase() === 'unconscious')
-  const listed = Array.isArray(stats['conditions']) ? stats['conditions'].filter((value): value is string => typeof value === 'string') : [asString(stats['condition']) ?? '']
-  const conditions = listed.filter(value => value && shown(value)).join(', ')
+  const names = (value: unknown) => Array.isArray(value) ? value.map(entry =>
+    asString(entry) ?? (entry && typeof entry === 'object' && 'name' in entry ? asString(entry.name) : undefined),
+  ) : []
+  const listed = [...names(stats.conditions), asString(stats.condition), ...names(stats.temporaryEffects)]
+  const conditions = [...new Set(listed.filter(value => value && value.toLowerCase() !== 'none' && shown(value)))].join(', ')
   const status = asString(stats['status'])
   return <span className="ember-party-vitals">
     {level !== undefined && <span className="ember-party-level">Level {level}{asString(stats['class']) ? ` · ${stats['class']}` : ''}</span>}

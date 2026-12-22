@@ -305,6 +305,20 @@ export function sortEquipment(items: EquipmentItem[], sort: InventorySort): Equi
   return sorted
 }
 
+export function matchesCategory(item: EquipmentItem, category: string): boolean {
+  const type = (item.type + ' ' + item.subtype).toLowerCase()
+  switch (category) {
+    case 'weapon': return item.type.toLowerCase().includes('weapon')
+    case 'armor': return item.type.toLowerCase().includes('armor')
+    case 'consumable': return /consumable|potion|scroll/.test(type)
+    case 'magical': return item.magical
+    case 'equipped': return item.equipped
+    case 'ammo': return /ammo|ammunition|arrows?|bolts?/.test(type)
+    case 'gear': return !['weapon', 'armor', 'consumable', 'ammo', 'magical'].some(key => matchesCategory(item, key))
+    default: return true
+  }
+}
+
 export function filterEquipment(items: EquipmentItem[], query: string): EquipmentItem[] {
   const q = query.trim().toLowerCase()
   if (!q) return items

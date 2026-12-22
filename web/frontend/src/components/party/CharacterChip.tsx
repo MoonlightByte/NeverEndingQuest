@@ -76,6 +76,7 @@ export interface CharacterChipProps {
   down?: boolean | undefined
   onOpenMedia: (media: MediaSource) => void
   onOpenDetails?: (() => void) | undefined
+  current?: boolean
   turnScore?: number
   showVitals?: boolean
 }
@@ -93,6 +94,7 @@ export function CharacterChip({
   down,
   onOpenMedia,
   onOpenDetails,
+  current,
   turnScore,
   showVitals = false,
 }: CharacterChipProps) {
@@ -205,7 +207,7 @@ export function CharacterChip({
     disabled={!clickMedia || mediaPending} ref={chipRef} onClick={handleClick}>
     {thumb ? <img src={thumb} alt=""/> : displayName[0]}
   </button>
-  const inOrder = mobile && variant.startsWith('init-')
+  const inOrder = (mobile || ember) && variant.startsWith('init-')
   const role = variant === 'init-enemy' ? 'Enemy' : variant === 'init-player' ? 'Player' : 'Ally'
   const initiativeLabel = turnScore === undefined ? '' : 'Initiative ' + turnScore
   if (mobile && showVitals) return <>
@@ -241,15 +243,16 @@ export function CharacterChip({
       {onOpenDetails
         ? <button type="button" className="ember-card-bio" aria-label={`${displayName} full character details`} onClick={openDetails} />
         : <EmberInspection label={`${displayName} statistics`} triggerContent={<span className="sr-only">{displayName} statistics</span>} className="ember-card-bio"><StatsTooltip stats={stats} anchor={null} inline /></EmberInspection>}
-      <div className="neq-character-chip" data-chip={variant} data-name={name} data-active={isActive ? 'true' : 'false'} data-down={isDown ? 'true' : undefined}>
+      <div className="neq-character-chip" role="group" aria-label={displayName} aria-current={current ? 'step' : undefined} data-chip={variant} data-name={name} data-active={isActive ? 'true' : 'false'} data-down={isDown ? 'true' : undefined}>
+        {inOrder && turnScore !== undefined && <span className="turn-score" aria-label={initiativeLabel}>{turnScore}</span>}
         <button ref={chipRef} type="button" className="ember-card-portrait" aria-label={`${displayName} portrait`} aria-busy={mediaPending} disabled={!clickMedia} onClick={handleClick}>
           <span className="ember-chip-portrait" aria-hidden="true" style={thumb ? { backgroundImage: cssImageUrl(thumb) } : undefined}>{!thumb && displayName.slice(0, 1)}</span>
         </button>
         <span className="ember-card-summary">
-          {displayName}
+          <span>{displayName}</span>
+          {inOrder && !isDown && <small className={current ? 'ember-turn-label' : undefined}>{isActive ? 'Your turn' : current ? 'Current turn' : role}</small>}
           <PartyVitals stats={stats} down={isDown} />
           {downLabel}
-          {isActive && <small className="ember-turn-label">Your turn</small>}
           {mediaPending && <small className="ember-turn-label" role="status">Loading media…</small>}
           {mediaMissing && <small className="ember-turn-label" role="status">No media available</small>}
         </span>
