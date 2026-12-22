@@ -818,3 +818,79 @@ def test_held_rest_only_asks_player_then_shows_companion_roll_once(game, tmp_pat
     saved = json.loads((tmp_path / "Ranger Gareth.json").read_text())
     assert saved["hitDice"]["d10"] == 0 and saved["hitPoints"] == 12
     assert saved["spellcasting"]["spellSlots"]["level1"]["current"] == 1
+
+
+@pytest.mark.parametrize("compression", [False, True])
+def test_seat15_welcome_clarifies_only_the_current_return_request(game, monkeypatch, tmp_path, compression):
+    import copy
+    import json
+    import model_config
+    from core.ai import history_markers as hm
+
+    web, _ = game
+    dm = web.dm_main
+    # Seat15 screen 097, request 290. The pre-E4 save restored the wounds
+    # after E3 and a typed return note after two contradictory story rows.
+    tracker = tmp_path / "party_tracker.json"
+    world = dict(currentLocationId="TW05", activeCombatEncounter="")
+    tracker.write_text(json.dumps(dict(worldConditions=world)))
+    suffix = " No fight is in progress. Describe the danger without continuing an earlier fight."
+    old = hm.marker("user", "Earlier return.", hm.RETURN_NOTE)
+    current = hm.marker("user", "Bandit Stronghold. Borin 3/13. Mila 0/9.", hm.RETURN_NOTE)
+    history = [old, dict(role="assistant", content="An earlier welcome."),
+               dict(role="user", content="Combat concluded."),
+               dict(role="assistant", content="The attack continues."),
+               dict(role="user", content="Reach Mila.", nql_player_input="Reach Mila."),
+               dict(role="assistant", content="The battle continues."), current]
+    before = copy.deepcopy(history)
+    monkeypatch.setattr(model_config, "COMPRESSION_ENABLED", compression)
+    sent = []
+
+    class Captured(Exception):
+        pass
+
+    def capture(task, *args, **kwargs):
+        assert task == "T067"
+        sent.append(kwargs["messages"])
+        raise Captured()
+
+    monkeypatch.setattr(dm, "capture_and_fanout", capture)
+    for resume in (True, True, False):
+        with pytest.raises(Captured):
+            dm._get_ai_response_impl(history, prepare_history=False, detached_context={"status": Mock()},
+                                     resume_request=resume)
+    for messages in sent[:2]:
+        notes = [m for m in messages if m.get(hm.MARKER_FIELD) == hm.RETURN_NOTE]
+        assert notes == [old, dict(current, content=current["content"] + suffix)]
+    assert not any(m.get(hm.MARKER_FIELD) == hm.RETURN_NOTE for m in sent[2])
+    assert history == before
+    repair = history + [dict(role="assistant", content="draft"), dict(role="user", content="feedback")]
+    assert dm._with_return_combat_state(repair, repair=True)[-3]["content"] == current["content"] + suffix
+    assert dm._with_return_combat_state(repair) is repair
+
+
+def test_welcome_no_fight_needs_explicit_empty_and_no_roll(game, tmp_path):
+    import json
+    from core.ai import history_markers as hm
+
+    web, _ = game
+    apply = web.dm_main._with_return_combat_state
+    tracker = tmp_path / "party_tracker.json"
+    history = [hm.marker("user", "Welcome.", hm.RETURN_NOTE)]
+    assert apply(history) is history
+    tracker.write_text("{")
+    assert apply(history) is history
+    for world in ({}, {"activeCombatEncounter": "TW05-E4"}, {"activeCombatEncounter": None},
+                  {"activeCombatEncounter": False}, {"activeCombatEncounter": " "}):
+        tracker.write_text(json.dumps({"worldConditions": world}))
+        assert apply(history) is history
+    tracker.write_text(json.dumps({"worldConditions": {"activeCombatEncounter": ""}}))
+    for other in ([], [dict(role="system", content="Opening.")],
+                  [hm.marker("user", "Arrival.", hm.LOCATION_TRANSITION)],
+                  [dict(role="user", content="Dungeon Master Note: Resume the game, the player has returned.")]):
+        assert apply(other) is other
+    checks = tmp_path / "modules" / "checks_state.json"
+    checks.parent.mkdir(exist_ok=True)
+    for state in ({"pending": [{"stat": "perception"}]}, {"pending": [], "pendingRest": {"count": 1}}, {}):
+        checks.write_text(json.dumps(state))
+        assert apply(history) is history
