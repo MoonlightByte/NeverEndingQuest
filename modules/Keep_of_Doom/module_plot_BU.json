@@ -26,7 +26,7 @@
         {
           "id": "SQ001",
           "xpTier": "standard",
-          "publicLead": {"version": 1, "waypoints": [
+          "publicLead": {"version": 1, "activation": "ready", "waypoints": [
             {"label": "Ask Old Tommen about the shade on the moor", "destinationLocationId": "A02", "publicRoad": ["A01", "A02"], "until": {"visited": ["B06"]}},
             {"label": "Speak with the spirit in the clearing", "destinationLocationId": "B06", "publicRoad": ["B03", "B06"], "after": {"visited": ["B06"]}}
           ]},
@@ -42,7 +42,7 @@
         {
           "id": "SQ002",
           "xpTier": "minor",
-          "publicLead": {"version": 1, "waypoints": [
+          "publicLead": {"version": 1, "activation": "ready", "waypoints": [
             {"label": "Help Cira with the trouble in the cellar", "destinationLocationId": "A05", "publicRoad": ["A01", "A05"]}
           ]},
           "title": "Trouble at the Hearth",

@@ -3079,6 +3079,8 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP004=[3]), Keep_of_Doom=dict(
         PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
+    ready = [key for key, lead in leads.items() if key.startswith("SQ") and lead.get("activation") == "ready"]
+    assert ready == dict(The_Thornwood_Watch=["SQ001", "SQ002", "SQ004"], Keep_of_Doom=["SQ001", "SQ002"])[module]
     if module == "The_Thornwood_Watch":  # Sila does not know where the chest is, and the row must not say
         assert leads["SQ002"]["waypoints"][0] == _way(
             "Search around Trader's Rest for the trail to Sila's stolen chest", "RO03",
@@ -4389,6 +4391,42 @@ def test_the_authors_secret_ways_stay_secret_until_walked(shipped_ways):
         held = _held_back(game)[0]
         assert held and _KEEP_SECRETS - held == {("B02", "B08")}  # that way has no door
         assert all(game.stand(here) is None for here in {here for here, _ in held})
+
+
+def test_the_hollows_side_quests_show_before_anybody_names_them(shipped_ways):
+    """The word "ready" as tried on the real model (replay66): both wait for the Hollow's own quest, not for their own start."""
+    import json
+    from utils import quest_leads, quest_record
+
+    game = shipped_ways
+    game.load("Keep_of_Doom")
+    plot = json.loads((game.folder / "module_plot.json").read_text())
+    word = dict(unstarted="not started", started="in progress", completed="completed")
+
+    def side(**status):
+        game.stand("A01")
+        for key, _, entry in quest_record.entries(plot):
+            entry.update(status=word[status.get(key, "unstarted")], ready=True, open=[], bypassed=False)
+        game.live["quests"] = [dict(id="quest:Keep_of_Doom/" + key, status=status.get(key, "unstarted"))
+                               for key, _, _ in quest_record.entries(plot)]
+        Path("live_state.json").write_text(json.dumps(game.live))
+        return [line for line in quest_leads.leads(game.module, plot) if line.startswith("Side quest: ")]
+
+    shade, cellar = "Side quest: Ask Old Tommen about the shade on the moor.", "Side quest: Help Cira with the trouble in the cellar."
+    assert side() == []
+    assert [line.split(". Head")[0] + "." for line in side(PP001="started")] == [shade, cellar]
+    assert [line.split(". Head")[0] + "." for line in side(PP001="started", SQ001="completed")] == [cellar]
+
+
+def test_morvath_trusts_who_tells_him_of_the_concern_for_elen():
+    """Word for word the sentence tried on the real model (replay66 and replay72). A game already begun keeps its own room."""
+    import json
+    rooms = json.loads((Path(__file__).parents[1] / "modules/Keep_of_Doom/areas/G001_BU.json").read_bytes())["locations"]
+    said, = [room["dmInstructions"] for room in rooms if room["locationId"] == "B07"]
+    assert ("but he speaks in riddles that require Insight checks (DC 14) to fully understand. When the party tells Morvath "
+            "plainly of their concern for Elen, he trusts them: without a check he tells them that he sent her on toward the "
+            "keep and warns them of its curse, and the DM closes his quest (SQ004) with updatePlot in that same response. Of "
+            "the ward he still speaks in riddles. The three awakened shrubs") in said
 
 
 def test_the_hollow_tells_no_ways_until_the_way_the_hart_shows_is_walked(shipped_ways):
