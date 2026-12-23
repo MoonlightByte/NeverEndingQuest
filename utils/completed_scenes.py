@@ -184,6 +184,8 @@ def project(module, location):
         return location
     if not scene:
         return location
+    if set(scene) == {"locationId", "description"} and scene["description"] == location.get("description"):
+        return location  # a game begun before the author's change shows this text already
     result = dict(location, description=scene["description"])
     for field, indexes in scene.get("omit", {}).items():
         rows = location.get(field)

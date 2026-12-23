@@ -229,6 +229,12 @@
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Help Ranger Thane at the camp", "destinationLocationId": "NC04", "publicRoad": ["NC01", "NC02", "NC04"], "after": {"visited": ["NC04"]}}
           ]},
+          "completedScenes": [
+            {
+              "locationId": "NC04",
+              "description": "The remains of a hastily abandoned campsite tell a grim story of corruption's advance. Torn tents flutter like funeral shrouds while a cold fire pit contains ashes that still whisper with unnatural voices. Personal belongings lie scattered as if their owners fled in terror, and the very ground beneath the camp pulses with a sickly corruption that spreads further each day."
+            }
+          ],
           "title": "The Ranger's Oath",
           "description": "Ranger Thane, sent from a distant outpost, is being consumed by the corruption at his camp. Reach him by talk (his oath, his daughter's locket) and perform the cleansing rite, and he is freed and may join the party; or grant the end he asks for.",
           "involvedLocations": [

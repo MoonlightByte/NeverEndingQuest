@@ -529,7 +529,7 @@
       "locationId": "NC04",
       "name": "Doomed Explorer's Camp",
       "type": "campsite",
-      "description": "The remains of a hastily abandoned campsite tell a grim story of corruption's advance. Torn tents flutter like funeral shrouds while a cold fire pit contains ashes that still whisper with unnatural voices. Personal belongings lie scattered as if their owners fled in terror, and the very ground beneath the camp pulses with a sickly corruption that spreads further each day.",
+      "description": "The remains of a hastily abandoned campsite tell a grim story of corruption's advance. Torn tents flutter like funeral shrouds while a cold fire pit contains ashes that still whisper with unnatural voices. Personal belongings lie scattered as if their owners fled in terror, and the very ground beneath the camp pulses with a sickly corruption that spreads further each day. Ranger Thane sits against a broken tent pole. His sword arm is blackened by a wound, but he is alive, awake and able to speak.",
       "coordinates": "X1Y3",
       "connectivity": [
         "NC02",

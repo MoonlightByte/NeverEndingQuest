@@ -2327,6 +2327,42 @@ def test_the_hermit_has_the_water_that_frees_the_naiad(monkeypatch, tmp_path):
                 "offering. She rises every time someone calls to her; on a failed check she attacks. A freed naiad ") in body
 
 
+@pytest.mark.parametrize("status", ["not started", "started", "completed"])
+def test_thane_is_seen_at_his_camp_until_his_quest_is_done(tmp_path, monkeypatch, status):
+    """Word for word the text tried on the real model (replay32, arm T). A game begun before it is left as it was."""
+    import json
+    from utils import completed_scenes, shipped_modules
+    module, thane = "The_Thornwood_Watch", (
+        " Ranger Thane sits against a broken tent pole. His sword arm is blackened by a wound, but he is alive, awake and "
+        "able to speak.")
+    root = Path(__file__).parents[1]
+    src = root / "modules" / module
+    area = json.loads((src / "areas/NCW001_BU.json").read_bytes())
+    room = dict(next(row for row in area["locations"] if row["locationId"] == "NC04"), adventureSummary="They met.")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(shipped_modules, "install_root", lambda: str(root))
+    local = Path("modules") / module
+    local.mkdir(parents=True)
+    (local / "module_declaration.json").write_bytes((src / "module_declaration.json").read_bytes())
+    plot = json.loads((src / "module_plot_BU.json").read_bytes())
+    side = next(side for point in plot["plotPoints"] for side in point["sideQuests"] if side["id"] == "SQ006")
+    (scene,) = side.pop("completedScenes")  # the installed copy has it; a game begun before it does not
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        (local / name).write_text(json.dumps(plot))
+    Path("live_state.json").write_text(json.dumps(dict(
+        format="nql-live-state", places=["loc:%s/NC04" % module],
+        quests=[dict(id="quest:%s/SQ006" % module, status=status)])))
+    done = status == "completed"
+    assert room["description"].endswith("spreads further each day." + thane)
+    for body in _scene_inputs(room, module, "NCW001", monkeypatch):
+        assert "spreads further each day." in body and (thane in body) is not done
+    if done:
+        view = completed_scenes.project(module, room)
+        assert view["description"] + thane == room["description"] and "adventureSummary" not in view
+    before = dict(room, description=scene["description"])
+    assert completed_scenes.project(module, before) is before
+
+
 @pytest.mark.parametrize("omit", [{"typedFacts": [0]}, {"features": [-1]}, {"dcChecks": [True]},
                                   {"features": [1, 1]}, {"plotHooks": ["0"]}, None, {}])
 def test_completed_scene_rejects_invalid_omissions(omit):
