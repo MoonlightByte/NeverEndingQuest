@@ -45,9 +45,9 @@ present):
 
 C11, travel time: route ticks are seconds at SRD normal pace
 (utils/travel_map.py), so an engine-approved move's trip time is a time in
-game minutes (``minutes``). Its travel-owned updateTime is at least the
-engine trip time (``floor_minutes``); without one it is the normal-pace
-time; a larger DM estimate stands as added time (``timed_deferred``). The
+game minutes (``minutes``). Its travel-owned updateTime is the engine trip
+time (``floor_minutes``), with or without a DM estimate and whatever that
+says (``timed_deferred``, #2577). The
 committing trip's own ticks are compared with the approved time.
 
 C12, across modules (engine follows; owner O4/O5): a module switch travels
@@ -114,17 +114,23 @@ def clock_minutes(action):
     return value if type(value) is int and value >= 0 else None
 
 
-def timed_deferred(deferred: List[Any], travel_minutes: Optional[int]) -> List[Any]:
+def timed_deferred(deferred: List[Any], travel_minutes: Optional[int], *,
+                   longer_stands: bool = False) -> List[Any]:
     """The deferred actions of an engine-approved move with its travel time
-    applied (C11): the first travel-owned updateTime is raised to the
-    engine floor when the DM's estimate is lower (or unreadable), and one
-    with the normal-pace time leads when there is none. A larger estimate
-    stands (slow pace, terrain, detours). Without engine minutes the list is
-    returned as it is (NEQ's own route check: the DM's estimate)."""
+    applied (C11): the first updateTime carries the engine's time, any further
+    one goes, and one leads when there is none. #2577: the time of a move
+    inside a module is the engine's alone; over a join of two modules
+    (`longer_stands`) a larger DM estimate still stands. Without engine
+    minutes the list is returned as it is (NEQ's own route check: the DM's
+    estimate)."""
     if type(travel_minutes) is not int:
         return deferred
     least = floor_minutes(travel_minutes)
     out = list(deferred or [])
+    if not longer_stands:
+        clocks = [index for index, action in enumerate(out)
+                  if isinstance(action, dict) and action.get("action") == "updateTime"]
+        out = [action for index, action in enumerate(out) if index not in clocks[1:]]
     for index, action in enumerate(out):
         if isinstance(action, dict) and action.get("action") == "updateTime":
             parameters = action.get("parameters") if isinstance(action.get("parameters"), dict) else {}
@@ -132,12 +138,12 @@ def timed_deferred(deferred: List[Any], travel_minutes: Optional[int]) -> List[A
                 estimate = int(parameters.get("timeEstimate"))
             except (TypeError, ValueError, OverflowError):
                 estimate = None
-            if estimate is not None and estimate >= least:
+            if estimate is not None and (estimate == least or longer_stands and estimate > least):
                 info("TRAVEL: travel time %d min (engine %d min at normal pace, at least %d)"
                      % (estimate, travel_minutes, least), category="location_transitions")
                 return out
             out[index] = dict(action, parameters=dict(parameters, timeEstimate=least))
-            info("TRAVEL: travel time %d min: the DM's estimate %s is below the trip time "
+            info("TRAVEL: travel time %d min, not the DM's estimate %s "
                  "(engine %d min at normal pace)" % (least, parameters.get("timeEstimate"), travel_minutes),
                  category="location_transitions")
             return out
@@ -469,7 +475,8 @@ def crossing(source_module: str, source_location: str, target_module: str, targe
             info("TRAVEL: %s is not reachable over the join now; the DM's time stands" % target,
                  category="location_transitions")
             return {"join": join, "minutes": None, "clock_action": clock_action}
-        return {"join": join, "minutes": found, "clock_action": timed_deferred([clock_action], found)[0]}
+        return {"join": join, "minutes": found, "clock_action": timed_deferred(
+            [clock_action], found, longer_stands=True)[0]}
     except Exception as exc:  # fail forward: the switch goes as before
         warning("TRAVEL: the crossing check failed (%s); the party is moved" % exc,
                 category="location_transitions")
