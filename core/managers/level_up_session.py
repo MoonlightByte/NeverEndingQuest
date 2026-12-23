@@ -148,6 +148,7 @@ class LevelUpSession:
         self._spells = srd_choices.spells()
         self._gift_spells: Optional[List[Dict[str, Any]]] = None
         self._short: Optional[List[str]] = None  # the last answer's prepared list, when it is only too short
+        self._short_told = False  # the player's guide has been told once that spells are missing
         self._last_turn: Optional[LevelUpTurn] = None
         self.is_player = False
         self._failures = 0
@@ -312,9 +313,11 @@ class LevelUpSession:
                     self._features_text[str(name)] = text.strip()
             narration = str(raw_narration or "").strip()
             if self._short is not None:
-                asked, short = short is not None, {"prepared_spells": self._short, "narration": narration}
+                asked = short is not None or self._short_told
+                short = {"prepared_spells": self._short, "narration": narration}
+                self._short_told = self.is_player
                 if asked and len(problems) == 1:
-                    # Asked once more, and only this list is still too short: a companion's is taken; a
+                    # The guide was told, and only this list is still too short: a companion's is taken; a
                     # player's becomes the proposal when it is the last open choice; else the guide is
                     # asking the player for the rest.
                     problems = []

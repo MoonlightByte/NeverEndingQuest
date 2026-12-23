@@ -637,6 +637,14 @@ def test_a_player_who_wants_fewer_spells_can_still_finish(wizard, authored, monk
     assert turn.narration == f"Four it is. Prepared spells: {', '.join(_BARD_SPELLS)}. 4 of 5 chosen. {_NOT_YET}"
     assert say("yes", four).kind == "complete"  # the same four, now the player's own answer
     assert written[0]["spellcasting"]["preparedSpells"] == _BARD_SPELLS
+    # Told once, the guide asked; a player who still wants four is not sent round in a circle.
+    session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS), 2, monkeypatch, tmp_path)
+    four = _answer("Four it is.", prepared_spells=_BARD_SPELLS, **_REST)
+    say("I keep my four.", four, _answer("Which one more?", done=False, prepared_spells=_BARD_SPELLS))
+    turn = say("Only these four.", four)
+    assert turn.narration == f"Four it is. Prepared spells: {', '.join(_BARD_SPELLS)}. 4 of 5 chosen. {_NOT_YET}"
+    assert written == [] and say("yes", _answer("Well done.")).kind == "complete"
+    assert written[0]["spellcasting"]["preparedSpells"] == _BARD_SPELLS
     # With another choice still open, the short list is not taken for settled.
     session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS), 2, monkeypatch, tmp_path)
     four = _answer("Four it is.", prepared_spells=_BARD_SPELLS, hit_points={"method": "fixed"})
