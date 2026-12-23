@@ -835,6 +835,24 @@ def needed(blocks: Dict[str, Any], *, facts: Optional[_Facts] = None, scope: Opt
     return out + ([] if blocks["creative"].get("name") else ["name"])
 
 
+def open_without_id(blocks: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The choices the build needs that have options and no choice id in the scope, in the form of
+    creation_scope.open_choices: how to get the ability scores, and the background's gear."""
+    facts = _Facts()
+    full = checked(blocks, facts)
+    scope = creation_scope.creation_scope(full["intent"], facts.d) or {}
+    ids = [e["id"] for e in creation_scope.unanswered_required(scope, full["intent"], full["starting_equipment"])]
+    out = []
+    if "ability_scores.method" in ids:
+        out.append({"id": "ability_scores.method", "name": "Ability Score Method", "count": 1, "chosen": [],
+                    "options": list(_METHODS)})
+    if "starting_equipment.background_package" in ids:
+        out.append({"id": "starting_equipment.background_package", "name": "Starting Equipment", "count": 1,
+                    "chosen": [], "packages": creation_scope._packages(
+                        scope["background"]["equipment_options"], facts.d)})
+    return out
+
+
 LIST_LIMIT = 20
 
 
