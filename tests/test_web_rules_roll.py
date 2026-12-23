@@ -12,7 +12,8 @@ def game(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     import utils.version_checker as vc
     monkeypatch.setattr(vc, "check_for_updates", lambda **kw: ("up_to_date", "0", "0", ""))
-    from web import web_interface as web
+    from web import shared_state, web_interface as web
+    monkeypatch.setattr(shared_state, "_player_output_sink", None)  # a browser that connects claims it for good
     monkeypatch.setattr(web, "game_thread", Mock(is_alive=lambda: True))
     monkeypatch.setattr(web, "_web_gameplay_paused", lambda: False)
     queue = Queue()
