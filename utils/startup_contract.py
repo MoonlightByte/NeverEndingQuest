@@ -102,12 +102,17 @@ STARTUP_CHOICE_TURN_SCHEMA = _object_schema({
     # What the narration offers this turn (creation speed 1): build_for_you, to build the whole hero from the
     # player's idea for approval. The opening reply must carry it (startup_wizard._presentation_problems).
     "offers": {"type": "array", "items": {"type": "string", "enum": ["build_for_you"]}},
-    # The asked choice ids whose options the narration writes out this turn (creation speed 2): an asked open choice
-    # that has options and is not listed here is refused once (startup_wizard._presentation_problems).
-    "listed": {"type": "array", "items": {"type": "string"}},
+    # The options the guide offers this turn; the game shows each say below the narration. An asked open choice that
+    # has options and no entry here is refused once (startup_wizard._presentation_problems).
+    "options": {"type": "array", "items": _object_schema({
+        "choice_id": {"type": "string"},
+        "option": {"type": "string"},
+        "say": {"type": "string"},
+    })},
 })
-# offers and listed are optional: a reply without them (and every reply saved before them) reads them as empty.
-STARTUP_CHOICE_TURN_SCHEMA["required"] = ["asks", "refused"]
+# offers is optional: a reply without it reads it as empty. Saved replies are not parsed again: one from before options
+# holds its options in the narration (and may hold "listed", which nothing reads).
+STARTUP_CHOICE_TURN_SCHEMA["required"] = ["asks", "refused", "options"]
 
 # The creative fields of an engine-built character (D-CREATE-COST-5, amendment 1a): copied verbatim, never
 # read for mechanics. backstory and appearance never reach the sheet (char_schema is frozen); they ride in
@@ -381,8 +386,8 @@ def _settle_one(value, error, settled, known, schema):
         if path == ["confirmation"]:
             blank = blank["confirmation"]
         elif path == ["choice_turn"]:
-            blank = {"asks": [], "refused": [], "offers": [], "listed": []}
-        elif path[:2] == ["choice_turn", "refused"] and len(path) == 3:
+            blank = {"asks": [], "refused": [], "offers": [], "options": []}
+        elif path[:2] in (["choice_turn", "refused"], ["choice_turn", "options"]) and len(path) == 3:
             return aside(path)  # half a claim is none
         elif path or not interview:
             return False

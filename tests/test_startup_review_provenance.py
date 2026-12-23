@@ -1154,7 +1154,7 @@ def test_raise_never_lowers_and_leaves_ability_pools_to_level_up(wizard, authore
     assert "spellSlots level1 max 0 -> 2 (SRD Sorcerer level 1)" in effects.corrections_made
 
 
-_NO_CLAIMS = {"asks": [], "refused": [], "offers": ["build_for_you"]}  # creation speed 1: the opening offers
+_NO_CLAIMS = {"asks": [], "refused": [], "offers": ["build_for_you"], "options": []}  # creation speed 1: the opening offers
 
 
 def _engine_finalize(authored):
@@ -1548,6 +1548,89 @@ _CHANGE = (" The player can still change the adventure. Only in your reply to th
            "another one, set the field adventure, beside narration, to its name; what they chose for the hero stays. "
            "The others: %s.")
 _LOW, _HIGH = "Low Road (Levels 1-2)", "High Keep (Levels 3-5)"
+
+
+def _offer(cid, *options):
+    return [{"choice_id": cid, "option": o, "say": f"{o}: what it means"} for o in options]
+
+
+def _hero_turn(words, asks=(), options=(), **more):
+    intent = dict(SCOPED_BLANK, class_key="fighter", species_key="human", background_key="soldier", **more)
+    return _scoped_turn(intent, words, dict(_NO_CLAIMS, asks=list(asks), options=list(options)))
+
+
+def _note(messages):
+    return json.loads(messages[-1]["content"])
+
+
+SCORES, GEAR, SIZE = "ability_scores.method", "starting_equipment.background_package", "species.human.size"
+
+
+def test_the_player_reads_the_options_below_the_words_and_the_talk_keeps_them(scoped, monkeypatch, capsys):
+    # replay73: the options are data; the game shows them, one block for each choice, on the page and the terminal.
+    turn = _hero_turn("How do we get his scores, and how big is he?", (SCORES, SIZE), _offer(
+        SCORES, "standard_array", "random") + _offer(SIZE, "Medium", "Small") + _offer(SCORES, "point_buy"))
+    seen = ("How do we get his scores, and how big is he?\n\n- standard_array: what it means\n- random: what it means\n"
+            "- point_buy: what it means\n\n- Medium: what it means\n- Small: what it means")
+    conversation, calls = _run_scoped(scoped, monkeypatch, [turn, turn, _hero_turn("Good.")], ["Roll, and big."])
+    assert f"\nDungeon Master: {seen}\n" in capsys.readouterr().out
+    told = [json.loads(m["content"]) for m in calls[-1][1] if m["role"] == "assistant"]
+    assert told == [{"decision": "continue_interview", "narration": seen}]
+    saved = [json.loads(m["content"]) for m in conversation if m["role"] == "assistant"]
+    assert [len(s["choice_turn"]["options"]) for s in saved] == [5, 0]
+    assert saved[0]["narration"] == "How do we get his scores, and how big is he?"
+
+
+def test_a_talk_saved_before_the_options_were_data_goes_on(scoped, monkeypatch, capsys):
+    # Its replies hold the options in their words, and "listed", which nothing reads any more.
+    talk, _ = _run_scoped(scoped, monkeypatch, [_hero_turn("Medium or small?\n\n- Medium\n- Small\n")] * 2, [])
+    reply = next(m for m in talk if m["role"] == "assistant")
+    old = json.loads(reply["content"])
+    old["choice_turn"] = {"asks": [SIZE], "refused": [], "offers": [], "listed": [SIZE]}
+    reply["content"] = json.dumps(old)
+    talk.append({"role": "user", "content": "Medium."})
+    after = _hero_turn("Medium it is.", choices={SIZE: ["Medium"]})
+    late = json.loads(after)
+    late["choice_turn"] = {"asks": [], "refused": [], "listed": []}  # a guide that still writes the old form
+    talk, calls = _run_scoped(scoped, monkeypatch, [json.dumps(late)], [], talk)
+    told = [json.loads(m["content"])["narration"] for m in calls[0][1] if m["role"] == "assistant"]
+    assert told == ["Medium or small?\n\n- Medium\n- Small\n"] and len(calls) == 1
+    last = json.loads([m for m in talk if m["role"] == "assistant"][-1]["content"])
+    assert last["intent"]["choices"][SIZE] == ["Medium"] and last["choice_turn"]["options"] == []
+    assert "listed" not in last["choice_turn"] and "Dungeon Master: Medium it is.\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("cid, option", [(SCORES, "random"), (GEAR, "A"), (SIZE, "Medium")])
+@pytest.mark.parametrize("sent", ["nothing", "no words", "half"])
+def test_a_choice_asked_without_its_options_is_asked_again_once(scoped, monkeypatch, capsys, cid, option, sent):
+    entry = _offer(cid, option)[0]
+    bare = {"nothing": [], "no words": [dict(entry, say=" ")], "half": [{k: entry[k] for k in ("choice_id", "option")}]}[sent]
+    answers = [_hero_turn("Which?", [cid], bare)] * 2 + [_hero_turn("Which one?", [cid], [entry])]
+    _, calls = _run_scoped(scoped, monkeypatch, answers, [])
+    refusal, = _engine_answers(calls[-1][1])
+    assert refusal["problems"] == [{"problem": "options_not_listed", "choice_id": cid}]
+    assert "put its options, each with what it means in play, in choice_turn.options" in refusal["instruction"]
+    out = capsys.readouterr().out
+    assert f"Dungeon Master: Which one?\n\n- {entry['say']}\n" in out and "Which?" not in out
+
+
+def test_the_note_lists_the_two_open_choices_that_have_no_choice_id(scoped, monkeypatch):
+    # replay73: without them the guide made up ids for them, and no option was shown.
+    gear = {"starting_equipment": {"background_package": "B", "class_package": None, "slot_picks": [], "equipped": []}}
+    scores = {"method": "point_buy", "assignment": None}
+    chosen = json.dumps(dict(json.loads(_hero_turn("Set.", ability_scores=scores)), **gear))
+    _, calls = _run_scoped(scoped, monkeypatch, [_hero_turn("Hm.")] * 2 + [chosen, _hero_turn("Good.")],
+                           ["Point buy, and the gold.", "Go on."])
+    opens = [{e["id"]: e for e in _note(request).get("open_choices") or []} for _, request in calls]
+    assert opens[1][SCORES]["options"] == ["standard_array", "point_buy", "random"]
+    assert opens[1][GEAR]["packages"]["B"] == {"items": [], "gp": 50} and "A" in opens[1][GEAR]["packages"]
+    assert SIZE in opens[-1] and not {SCORES, GEAR} & set(opens[-1])
+
+
+def test_the_plain_words_of_a_handed_back_turn_keep_their_options(scoped, monkeypatch):
+    reply = _hero_turn("Where were we?", [SIZE], _offer(SIZE, "Medium", "Small"))
+    monkeypatch.setattr(scoped, "get_ai_response", lambda *a, **k: reply)
+    assert scoped._handback_words([], None) == ("Where were we?\n\n- Medium: what it means\n- Small: what it means")
 
 
 def _change_talk(scoped, monkeypatch, start, *steps):
@@ -2050,8 +2133,8 @@ def test_the_engine_author_offers_only_the_scope_options():
     # and a proposal in place of a bare re-ask, three or four for a new player; creation speed 8: listed only when
     # every option is named; creation seat (owner, for testing): W1 the five details told as suggestions, W2 no
     # language from a species (beyond Common, only the class's and the language choice's), W7 what the choice
-    # itself does, before its options.
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "b61ade91d671"
+    # itself does, before its options; the options as data (choice_turn.options, in place of listed; replay73).
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "97fe758b3b01"
 
 
 @pytest.mark.parametrize("decision, items, digest", [
