@@ -1371,6 +1371,7 @@ def test_peace_with_a_creature_without_a_stat_block_pays_what_its_fight_would(
         fought.append((argv[-5], int(argv[-3]), argv[-1]))
         return 1, "", "stop here"
 
+    monkeypatch.setattr(combat_builder, "_STOP_FILE", None)  # an earlier test may leave one set
     monkeypatch.setattr(combat_builder, "run_fenced", child)
     for name in names:
         if built:
