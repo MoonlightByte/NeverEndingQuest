@@ -24,6 +24,41 @@
       "label": "Save when the spiral stairs collapse",
       "check": {"stats": ["save:dexterity"], "dc": 14},
       "failureDamage": {"count": 2, "sides": 6, "damageType": "bludgeoning"}
+    },
+    {
+      "id": "poison-gas-pocket",
+      "locationId": "B05",
+      "label": "Save against the poison gas pocket",
+      "check": {"stats": ["save:constitution"], "dc": 13},
+      "failureDamage": {"count": 2, "sides": 6, "damageType": "poison"}
+    },
+    {
+      "id": "gatehouse-weakened-floor",
+      "locationId": "C02",
+      "label": "Save when the upper walkway collapses",
+      "check": {"stats": ["save:dexterity"], "dc": 13},
+      "failureDamage": {"count": 1, "sides": 6, "damageType": "bludgeoning"}
+    },
+    {
+      "id": "barracks-weakened-floor",
+      "locationId": "C04",
+      "label": "Save when the weakened floor collapses",
+      "check": {"stats": ["save:dexterity"], "dc": 12},
+      "failureDamage": {"count": 1, "sides": 6, "damageType": "bludgeoning"}
+    },
+    {
+      "id": "unstable-flooring",
+      "locationId": "D03",
+      "label": "Save when the unstable flooring collapses",
+      "check": {"stats": ["save:dexterity"], "dc": 13},
+      "failureDamage": {"count": 1, "sides": 6, "damageType": "bludgeoning"}
+    },
+    {
+      "id": "poison-gas-vials",
+      "locationId": "E05",
+      "label": "Save against the poison gas from the vials",
+      "check": {"stats": ["save:constitution"], "dc": 14},
+      "failureDamage": {"count": 2, "sides": 6, "damageType": "poison"}
     }
   ],
   "beings": [

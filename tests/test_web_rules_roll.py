@@ -1056,30 +1056,42 @@ _IN_SIGHT = (
     "arriving, with no dialogue and no new action; start no encounter):\n    ")
 
 
+@pytest.mark.parametrize("module, fit, total, other, half", [
+    ("The_Thornwood_Watch", 5, 7, [], ["void-energy-discharge", "concealed-pit-trap"]),
+    ("Keep_of_Doom", 6, 22, ["unstable-stair-climb"], [])])
+def test_a_declared_trap_has_the_words_and_numbers_of_its_author(module, fit, total, other, half):
+    """#2577: one trap at the row's place says the same save, the same DC and the same dice. A row cannot say "half on
+    a success": the two that need it are named here, and a success costs nothing there."""
+    import json
+    import pathlib
+    from core.validation.module_hazards import read_hazards
+
+    traps = [(location["locationId"], "%(description)s %(damage)s" % trap)
+             for path in sorted(pathlib.Path("modules", module, "areas").glob("*_BU.json"))
+             for location in json.loads(path.read_text(encoding="utf-8"))["locations"]
+             for trap in location.get("traps") or []]
+    rows, faults = read_hazards("modules/" + module)
+    assert (len(traps), len(rows), faults) == (total, fit + len(other), ())
+
+    def written(row):
+        (stat, *more), harm = row["check"]["stats"], row["failureDamage"]
+        said = ("DC %d %s sav" % (row["check"]["dc"], stat.split(":")[1].title()),
+                "%dd%d %s" % (harm["count"], harm["sides"], harm.get("damageType")))
+        return [trap for trap in traps if trap[0] == row["locationId"] and not more and all(part in trap[1] for part in said)]
+
+    found = {row["id"]: written(row) for row in rows}
+    assert [oid for oid, matches in found.items() if not matches] == other
+    assert all(len(matches) == 1 for matches in found.values() if matches)
+    assert [oid for oid, matches in found.items() if matches and " for half" in matches[0][1]] == half
+
+
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
 def test_a_declared_thornwood_trap_deals_the_damage_its_author_wrote(group_game):
     """Grukk cut the briars and no draft could say what they cost: the trap was not declared, and the turn was lost (#2577)."""
     import json
-    import pathlib
-    import re
     from core.managers import check_damage, check_hazards, checks_state
-    from core.validation.module_hazards import read_hazards
 
     game = group_game
-    traps = {}
-    for path in pathlib.Path("modules", game.module, "areas").glob("*_BU.json"):
-        for location in json.loads(path.read_text(encoding="utf-8"))["locations"]:
-            for trap in location.get("traps") or []:
-                traps[location["locationId"], re.sub("[^a-z]+", "-", trap["name"].lower())] = trap
-    rows, faults = read_hazards("modules/" + game.module)
-    assert (len(traps), len(rows), faults) == (7, 5, ())
-    for row in rows:  # nothing but the trap's own words and numbers
-        trap, (stat,), harm = traps.pop((row["locationId"], row["id"])), row["check"]["stats"], row["failureDamage"]
-        assert trap["damage"] == "%dd%d %s" % (harm["count"], harm["sides"], harm["damageType"])
-        assert "DC %d %s sav" % (row["check"]["dc"], stat.split(":")[1].title()) in trap["description"]
-    # A field without damage, and a snare whose check is for getting out of it, have no such save.
-    assert sorted(name for _, name in traps) == ["concealed-rope-snare", "reality-distortion-field"]
-
     with open("characters/mara.json", "w") as stream:
         json.dump({"name": "Mara", "level": 1, "experience_points": 0, "hitPoints": 20, "maxHitPoints": 20, "status": "alive",
                    "abilities": dict.fromkeys(("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"), 10)}, stream)
