@@ -4160,7 +4160,7 @@ def reviewed(under_way, monkeypatch):
 
     game = under_way
     outcome = game.handler.TransitionPrevalidationOutcome
-    game.routes, game.astray = {}, set()
+    game.routes, game.astray, game.unread = {}, set(), []
 
     def check(parameters, *args, **options):
         new, goal = parameters["newLocation"], parameters.get("toward", "")
@@ -4186,6 +4186,7 @@ def reviewed(under_way, monkeypatch):
 
         def judge(text, *args, **kw):
             seen.append(json.loads(text)["actions"])
+            game.unread.append(kw.get("words_unread", False))
             return (True, text) if answers.pop(0) else (False, "Something is wrong.", category)
 
         monkeypatch.setattr(main, "_get_live_ai_response", lambda *a, **kw: left.pop(0))
@@ -4534,6 +4535,74 @@ def test_words_shown_before_the_move_are_sent_back_with_a_wrong_stop(reviewed, m
     _, accepted, seen = game.run(LiveTurnScope(), drafts, [True], player_turn=shown != "something settled first")
     assert accepted == [*first, move("TW01", "RO01"), clock] and seen == [accepted]
 
+
+@pytest.mark.parametrize("case", ["a plain move", "damage from a check", "something settled first", "not the player's turn", "no move"])
+def test_the_reviewer_is_told_when_nobody_reads_the_words_of_a_move(reviewed, monkeypatch, case):
+    """T013, T063 and T064 tell a plain move; the words of every other draft are shown, so they are judged."""
+    import main
+    from core.managers import check_damage
+    from core.nql import event_xp
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    game.people.clear()
+    peace = dict(action="setOccupantAttitude", parameters={})
+    draft = [game.move("TW01", "RO01"), game.clock]
+    if case == "damage from a check":
+        monkeypatch.setattr(check_damage, "publication_receipt_ids", lambda: ("check-1",))
+    elif case == "something settled first":
+        draft = [peace, *draft]
+        monkeypatch.setattr(event_xp, "settled_before_travel", lambda actions, origin: int(actions[0] == peace))
+    elif case == "no move":
+        draft = [game.clock]
+    unread = case == "a plain move"
+    result, accepted, _ = game.run(LiveTurnScope(), [draft, draft], [False, True], player_turn=case != "not the player's turn")
+    assert accepted == draft and game.unread == [unread, unread] and result["words_unread"] is unread
+    context = main._dm_review_context(result, [], "We go on.", party_snapshot={}, campaign_end=False)
+    assert context["words_unread"] is unread and context["candidate"] == result["candidate"]
+
+
+@pytest.mark.parametrize("provider", ["openai", "lmstudio"])
+def test_the_reviewer_reads_one_line_in_place_of_the_words_of_a_move(tmp_path, monkeypatch, restored_scene, provider):
+    """Only the reviewer's copy of the draft changes: the accepted draft keeps its words, and so does one that goes back."""
+    import json
+    from types import SimpleNamespace
+    import main
+    import model_config
+
+    assemble = main._assemble_validation_messages
+    _scene_inputs(restored_scene[0], "Old_World", "R", monkeypatch)
+    monkeypatch.setattr(main, "_assemble_validation_messages", assemble)
+    monkeypatch.setattr(model_config, "MODEL_PROVIDER", provider)
+    sent, verdict = [], dict(valid=True, reason="Good.", category="none")
+
+    def answer(task, *args, **kw):
+        assert task == "T065"
+        sent.append(kw["messages"])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(verdict)))])
+
+    monkeypatch.setattr(main, "capture_and_fanout", answer)
+    rows = [dict(action="transitionLocation", parameters=dict(newLocation="R02", toward="R09")),
+            dict(action="moveOccupant", parameters=dict(occupantId="occ:Old_World/R01/smith", locationId="R02"))]
+    draft = json.dumps(dict(narration="You pass the ford and reach the mill.", actions=rows))
+    normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+    party = dict(module="Old_World", partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="R", currentLocationId=restored_scene[0]["locationId"]))
+
+    def review(**told):
+        return main.validate_ai_response(draft, "To the mill.", "Validate", [], party, normalization=normal,
+                                         module_snapshot=dict(module_name="Old_World", nodes={}), campaign_end=False, **told)
+
+    assert review() == review(words_unread=True) == (True, draft)
+    verdict.update(valid=False, reason="The smith stays.", category="travel")
+    assert review(words_unread=True)[:2] == (False, "The smith stays.")
+    plain, lined, _ = sent
+    at = -2 if provider == "lmstudio" else -1
+    assert plain[at] == dict(role="assistant", content=draft) and lined[at]["role"] == "assistant"
+    assert json.loads(lined[at]["content"]) == dict(narration=(
+        "(The game writes the way and the arrival after this review. The draft's own words are not used and are left out "
+        "here. Judge the actions against what the player said.)"), actions=rows)
+    lined[at] = plain[at]
+    assert lined == plain and "reach the mill" not in json.dumps(sent[2])
 
 
 def test_a_draft_that_ends_the_trip_at_its_stop_is_believed(reviewed):

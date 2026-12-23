@@ -4661,6 +4661,24 @@ def _verdict_log_reason(reason, limit=200):
     return text if len(text) <= limit else text[:limit] + "..."
 
 
+# What the reviewer reads in place of a plain move's own words (#2577). The place is
+# not named: the game may lead the party on past a stop it knows.
+_MOVE_WORDS_LINE = (
+    "(The game writes the way and the arrival after this review. The draft's own words "
+    "are not used and are left out here. Judge the actions against what the player said.)"
+)
+
+
+def _move_words_unread(actions, event_origin):
+    """Whether nobody will read the words of this draft of a player's move: T013, T063
+    and T064 tell the move from the committed facts. They are read when something is
+    settled before the move, or when damage from a check is still to be told."""
+    from core.managers.check_damage import publication_receipt_ids
+    from core.nql import event_xp
+
+    return not event_xp.settled_before_travel(actions, event_origin) and not publication_receipt_ids()
+
+
 def _outside_move_scope(category, facts):
     """On this projection missing bookkeeping is travel, never missing_action.
 
@@ -5772,6 +5790,7 @@ def validate_ai_response(
     remaining_check="",
     bounded_fence=False,
     lead_note=None,
+    words_unread=False,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6457,7 +6476,8 @@ def validate_ai_response(
     validation_messages_to_send = _assemble_validation_messages(
         validation_messages_to_send,
         user_input,
-        response_to_validate,
+        json.dumps(dict(json.loads(response_to_validate), narration=_MOVE_WORDS_LINE))
+        if words_unread else response_to_validate,
         npc_voice_batch=npc_voice_batch,
         local_template_tail=(_val_provider == "lmstudio"),
     )
@@ -8341,6 +8361,11 @@ def process_ai_response(
     response = normalized_content
     json_content = normalized_content
     parsed_response = json.loads(json_content)
+    if (review_context or {}).get("words_unread"):
+        # #2577: no reviewer read the words of this move and no player will. They are
+        # not kept either when the move fails; a draft that goes back keeps them.
+        parsed_response["narration"] = ""
+        response = json.dumps(parsed_response)
     actions = parsed_response.get("actions", [])
     if not isinstance(actions, list):
         actions = []
@@ -8362,7 +8387,7 @@ def process_ai_response(
             )
     event_refusal = event_xp.problem(actions, event_origin)
     if event_refusal:
-        return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
+        return retryable_result("invalid_transition_actions", error=event_refusal, candidate=json_content)
     if event_approval is not None:
         event_xp.rate(actions, event_origin)
     # Settlements that open a travel reply are committed just before the move;
@@ -10017,6 +10042,7 @@ def resolve_retryable_ai_result(
                 "campaign_end": review_context["campaign_end"],
                 "player_turn": reviewed.get("player_turn", False),
                 "movement": reviewed.get("movement"),
+                "words_unread": reviewed.get("words_unread", False),
                 "player_line": review_context.get("player_line"),
                 "event_xp_approval": reviewed.get("event_xp_approval"),
                 "answered_check": reviewed.get("answered_check"),
@@ -14494,6 +14520,7 @@ def _dm_review_context(
         "review_feedback": copy.deepcopy(reviewed["review_feedback"]),
         "player_turn": reviewed.get("player_turn", False),
         "movement": reviewed.get("movement"),
+        "words_unread": reviewed.get("words_unread", False),
         "player_line": player_line,
         "event_xp_approval": reviewed.get("event_xp_approval"),
         "answered_check": reviewed.get("answered_check"),
@@ -16483,8 +16510,11 @@ def _review_dm_candidate_body(
             # Review-only: don't turn a provisional decision into authority
             # on a later draft via planner_projection or its retry feedback.
             review_facts = planner_projection
+            words_unread = False
             if player_turn and approved_transition_plan is not None:
                 review_facts = {**planner_projection, "narrationStage": "after_commit"}
+                words_unread = _move_words_unread(
+                    json.loads(ai_response_content)["actions"], event_origin)
                 if normalization.get("movement"):
                     review_facts["movementOnly"] = normalization["movement"]
             retry_stage = "validator"
@@ -16504,6 +16534,7 @@ def _review_dm_candidate_body(
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": reviewer_leads} if reviewer_leads else {}),
+                **({"words_unread": True} if words_unread else {}),
             )
             require_current()
             if validation_result is _T065_EXHAUSTED:
@@ -16608,6 +16639,7 @@ def _review_dm_candidate_body(
                 "approved_transition_plan": approved_transition_plan,
                 "player_turn": player_turn,
                 "movement": normalization.get("movement"),
+                "words_unread": words_unread,
                 "review_feedback": copy.deepcopy(review_feedback),
             }
             if answered_check:
