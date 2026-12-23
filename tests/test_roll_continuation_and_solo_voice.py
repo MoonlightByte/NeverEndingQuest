@@ -362,7 +362,9 @@ def test_pickup_repair_once_and_never_auto_applied(project_move):
         assert "or return the travel alone" not in _order_check(draft, feedback=feedback)
         assert draft == original
     assert [e["stage"] for e in feedback] == ["validator", "pickup_first"]
-    assert "do not move" in feedback[-1]["reason"]
+    assert "resolve that step with its action, do not move. If it starts with the move, " in feedback[-1]["reason"]
+    # The reviewer reads this correction as a standing demand, so it must not ask for the closing question.
+    assert "ready to go" not in feedback[-1]["reason"]
     assert "or return the travel alone" in _order_check([_row("updatePartyTracker", module="B"), badge, move])
     assert "or return the travel alone" in _order_check([badge, move, move])
     assert "or return the travel alone" in _order_check([clock, move, badge])
@@ -523,11 +525,11 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
     assert storyteller.count(finding) == 1
     assert text.count("missing_action means only an extra action beside the move") == 1
     assert text.count("a draft that moves instead is rejected as order. When you reject as order, "
-                      "say in the reason: resolve the step, do not move, end by asking if they are "
-                      "ready to go. Never reject a draft that resolves a step before leaving only for "
-                      "its closing question.") == 1
-    assert text.count("resolve that step with its action, do not move, and end by asking if they "
-                      "are ready to go.") == 1
+                      "say in the reason: resolve the step, do not move. Never reject a draft that "
+                      "resolves a step before leaving only for its closing question.") == 1
+    assert text.count("resolve that step with its action, do not move. If it starts with the move, ") == 1
+    # The storyteller asks the closing question; the reviewer never demands it.
+    assert "ready to go" not in text
     # Move-only15 live M: the draft-narration scope covers every after-commit move.
     assert text.count("On every move whose narrationStage is after_commit, trip stop or not") == 1
     assert "When narrationStage is after_commit, the game writes" not in text
