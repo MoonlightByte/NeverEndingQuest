@@ -23,7 +23,7 @@ from utils.xp import combat_award, get_xp_for_cr, load_json_file, person_hint_cr
 
 LEDGER_PATH = "modules/event_xp.json"
 INVALID = "Use an eligible occupant ID and matching resolutionMethod."
-BESIDE = "resolveOccupant cannot share a reply with: "
+BESIDE = "%s cannot share a reply with: "
 STALE = "The event changed. Use its current state."
 REFUSE_AWARD = "Remove awardExperience. The engine awards XP."
 PUZZLE_ID = "Use a listed local puzzle ID."
@@ -1057,7 +1057,7 @@ def puzzle_plan(actions, origin):
         return PUZZLE_ID, {}
     action_names = (action.get("action") for action in actions
                     if isinstance(action, dict) and not (is_stand_down(action) and is_settlement(action, origin)))
-    incompatible = any(isinstance(name, str) and name in INCOMPATIBLE for name in action_names)
+    waiting = list(dict.fromkeys(name for name in action_names if isinstance(name, str) and name in INCOMPATIBLE))
     plan, used, paired = {}, set(), set()
     for index, action in selected:
         params = action.get("parameters")
@@ -1068,9 +1068,11 @@ def puzzle_plan(actions, origin):
         puzzle = local[puzzle_id]
         if puzzle.solved:
             continue
-        if incompatible or puzzle_id in used:
+        if puzzle_id in used:
             return PUZZLE_ID, {}
         used.add(puzzle_id)
+        if waiting:
+            continue
         occupant_index = None
         if puzzle.linked_id:
             matches = []
@@ -1103,19 +1105,30 @@ def puzzle_plan(actions, origin):
         # The linked pair lands together at the earlier action's position.
         dispatch = index if occupant_index is None else min(index, occupant_index)
         plan[dispatch] = (index, occupant_index)
+    if used and waiting:
+        return _beside_puzzle(waiting), {}
     return None, plan
 
 
-def _beside(names):
+def _beside(names, step="resolveOccupant", right="resolveOccupant"):
     """The correction for a settlement that is right, beside an action that must wait."""
-    return (BESIDE + ", ".join(names) + ". Keep resolveOccupant as it is. Leave the other action and its result "
+    return (BESIDE % step + ", ".join(names) + ". Keep " + right + " as it is. Leave the other action and its result "
             "out of the narration, and let the player take it up next turn.")
+
+
+def _beside_puzzle(names):
+    """The same for a puzzle. Only its ID is known to be right here: whether it is solved is for the
+    reviewer to say, and a check beside it may be what solves it."""
+    if "rollCheck" in names:
+        return (BESIDE % "resolvePuzzle" + "rollCheck. Ask for the check, and leave the solve and its result "
+                "out of the narration until it is scored.")
+    return _beside(names, "resolvePuzzle", "the puzzle ID")
 
 
 def is_correction(text):
     """Whether this is one of the engine's own corrections, sent as it stands."""
     return text in (INVALID, STALE, REFUSE_AWARD, PUZZLE_ID, PUZZLE_LINK) or (
-        isinstance(text, str) and text.startswith(BESIDE))
+        isinstance(text, str) and text.startswith((BESIDE % "resolveOccupant", BESIDE % "resolvePuzzle")))
 
 
 def problem(actions, origin):
