@@ -136,6 +136,7 @@ class LevelUpSession:
         self._features_text: Dict[str, str] = {}
         self._spells = srd_choices.spells()
         self._gift_spells: Optional[List[Dict[str, Any]]] = None
+        self._short: Optional[List[str]] = None  # the last answer's prepared list, when it is only too short
         self._last_turn: Optional[LevelUpTurn] = None
         self.is_player = False
         self._failures = 0
@@ -259,10 +260,14 @@ class LevelUpSession:
     def _turn(self) -> LevelUpTurn:
         corrections: List[str] = []
         refused: List[str] = []  # the choices whose pick the rules refused in this turn
+        short: Optional[Dict[str, Any]] = None  # this turn's last prepared list that is only too short
         for _ in range(_MAX_CORRECTIONS_PER_TURN + 1):
             with self.commit_guard():
                 pass
             answer = self._ask_agent(corrections)
+            if answer is None and self._refusal_text and short and not self.is_player:
+                self._refusal_text = None
+                break
             if answer is None and self._refusal_text:
                 # #442: retrying cannot help an account refusal.
                 return self._terminal("not_applied", self._refusal_text)
@@ -295,6 +300,17 @@ class LevelUpSession:
                 if isinstance(text, str) and text.strip():
                     self._features_text[str(name)] = text.strip()
             narration = str(raw_narration or "").strip()
+            if self._short is not None:
+                asked, short = short is not None, {"prepared_spells": self._short, "narration": narration}
+                if asked and len(problems) == 1:
+                    # Asked once more, and only this list is still too short: a companion's is taken; a
+                    # player's becomes the proposal when it is the last open choice; else the guide is
+                    # asking the player for the rest.
+                    problems = []
+                    others = [c for c in self._effective_points() if c["id"] != "prepared_spells"]
+                    if not self.is_player or (answer.get("done") is True
+                                              and all(c["id"] in self._choices for c in others)):
+                        self._choices["prepared_spells"] = self._short
             if problems:
                 corrections = problems
                 continue
@@ -313,6 +329,13 @@ class LevelUpSession:
                 self._unsettled_turns = 0
                 return self._interview(narration or "What would you like to do?")
         if not self.is_player:
+            if short:
+                # Every new level is worth more than a full list: never drop it for this alone.
+                self._choices.setdefault("prepared_spells", short["prepared_spells"])
+                if self._all_settled():
+                    turn = self._commit(short["narration"])
+                    if turn.kind != "interview":
+                        return turn
             return self._terminal("not_applied", "")
         return self._unsettled("I could not settle your choices from that; tell me plainly what you pick, "
                                "or say 'you decide' and I will choose for you.")
@@ -321,6 +344,10 @@ class LevelUpSession:
         """The guide closed the level-up in a turn in which the rules refused a pick. What stands in its
         place is the guide's own choice, so the player sees it and answers before anything is written."""
         picks = [self._pick_line(cid, self._choices[cid]) for cid in refused if cid in self._choices]
+        point = next((c for c in self._settled.choice_points if c["id"] == "prepared_spells"), None)
+        if point and "prepared_spells" in refused and "prepared_spells" in self._choices:
+            chosen, need = len(self._choices["prepared_spells"]), self._prepared_need(point)
+            picks += [f"{chosen} of {need} chosen."] if chosen < need else []
         text = " ".join(part for part in [narration, *picks, "Nothing is on your sheet yet. Say yes, or tell me "
                                           "what you want instead."] if part)
         # The guide reads what the player read, so a plain "yes" has something to answer.
@@ -529,6 +556,7 @@ class LevelUpSession:
         an id this level does not open is corrected, but no pick of the player's was refused."""
         problems: List[str] = []
         refused: List[str] = []
+        self._short = None
         by_id = {c["id"]: c for c in self._settled.choice_points}
         subclass_point = by_id.get("subclass")
         subclass = choices.get("subclass")
@@ -558,9 +586,14 @@ class LevelUpSession:
             if point is None:
                 problems.append(f"{cid!r} is not a choice this level opens")
                 continue
+            gifts: List[Dict[str, Any]] = []
             if point["kind"] == "prepared_spells":
-                value = self._split_gifts(value, self._gifts())[0]
+                value, gifts = self._split_gifts(value, self._gifts())
             ok, why = self._check_choice(point, value)
+            if ok and point["kind"] == "prepared_spells":
+                why = self._too_few(point, value, gifts)
+                if why:
+                    ok, self._short = False, value
             if ok:
                 self._choices[cid] = value
             else:
@@ -626,6 +659,18 @@ class LevelUpSession:
                     return False, f"{name!r} is level {lvl}; you can prepare up to level {top}"
             return True, ""
         return False, f"unknown choice kind {kind!r}"
+
+    def _prepared_need(self, point: Dict[str, Any]) -> int:
+        return min(int(point["count"]), len(self._spell_options(point)))
+
+    def _too_few(self, point: Dict[str, Any], names: List[str], gifts: List[Dict[str, Any]]) -> str:
+        """What is missing when a valid prepared list has fewer spells than the level gives, else "". A
+        shorter list that already stands as the player's own choice (see _propose) is not refused again."""
+        need = self._prepared_need(point)
+        if len(names) >= need or set(names) == set(self._choices.get(point["id"]) or []):
+            return ""
+        return f"{len(names)} of {need} chosen; " + (
+            _always_prepared_line([gift["name"] for gift in gifts]) if gifts else f"{need - len(names)} more to choose")
 
     def _all_settled(self) -> bool:
         return all(c["id"] in self._choices for c in self._effective_points())

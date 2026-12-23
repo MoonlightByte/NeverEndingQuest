@@ -597,6 +597,67 @@ def test_a_companions_class_spell_does_not_count(wizard, authored, monkeypatch, 
     assert written[0]["spellcasting"]["preparedSpells"] == ["Cure Wounds", "Goodberry", "Alarm", "Hunter\u2019s Mark"]
 
 
+@pytest.mark.parametrize("named, fact", [
+    (["Find Familiar"], "Find Familiar is always prepared and does not count"),
+    ([], "1 more to choose"),
+])
+def test_the_exact_number_of_spells_is_asked(wizard, authored, monkeypatch, tmp_path, named, fact):
+    # The play of 2026-12-22: four bard spells and the feat's were taken for five, and one pick was lost.
+    sheet = _with_familiar(_caster(authored, "Bard", 1, _BARD_SPELLS))
+    session, say, requests, written = _guided(sheet, 2, monkeypatch, tmp_path)
+    turn = say("I keep my spells.", _answer(prepared_spells=_BARD_SPELLS + named, **_REST),
+               _answer("Which one more?", done=False, prepared_spells=_BARD_SPELLS))
+    assert requests[1][-1]["content"] == (
+        f"The rules refused part of your last answer: prepared_spells: 4 of 5 chosen; {fact}. Nothing is on the sheet "
+        "yet. Tell the player and ask for their choice; choose yourself only if they left it to you.")
+    assert turn.kind == "interview" and turn.narration == "Which one more?" and written == []
+    turn = say("Detect Magic.", _answer(prepared_spells=_BARD_SPELLS + ["Detect Magic"]))
+    assert turn.kind == "complete"
+    assert written[0]["spellcasting"]["preparedSpells"] == _BARD_SPELLS + ["Detect Magic", "Find Familiar"]
+
+
+def test_a_player_who_wants_fewer_spells_can_still_finish(wizard, authored, monkeypatch, tmp_path):
+    session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS), 2, monkeypatch, tmp_path)
+    four = _answer("Four it is.", prepared_spells=_BARD_SPELLS, **_REST)
+    turn = say("Only these four.", four, four)
+    assert turn.kind == "interview" and written == []
+    assert turn.narration == f"Four it is. prepared spells: {json.dumps(_BARD_SPELLS)}. 4 of 5 chosen. {_NOT_YET}"
+    assert say("yes", four).kind == "complete"  # the same four, now the player's own answer
+    assert written[0]["spellcasting"]["preparedSpells"] == _BARD_SPELLS
+    # With another choice still open, the short list is not taken for settled.
+    session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS), 2, monkeypatch, tmp_path)
+    four = _answer("Four it is.", prepared_spells=_BARD_SPELLS, hit_points={"method": "fixed"})
+    say("Only these four.", four, four, _answer("Which skills?", done=False))
+    assert requests[2][-1]["content"].startswith("The rules refused part of your last answer: not done: these choices are "
+                                                 "still open: expertise, prepared_spells.")
+    assert "prepared_spells" not in session._choices
+
+
+@pytest.mark.parametrize("later", [
+    [_answer("Alden grows.", prepared_spells=_BARD_SPELLS)],                    # the same list again
+    [RuntimeError("no provider"), RuntimeError("no provider")],                # nobody answers any more
+    [_answer(prepared_spells=["Fireball"]), _answer(prepared_spells=["Fireball"])],
+    [401],                                                                     # the account is refused
+])
+def test_a_companions_short_list_never_cancels_the_level_up(wizard, authored, monkeypatch, tmp_path, later):
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+    session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS, "npc"), 2, monkeypatch, tmp_path)
+    later = [LiveProviderCompletedError("T121", {"http_status": a}) if a == 401 else a for a in later]
+    turn = say("", _answer("Alden grows.", prepared_spells=_BARD_SPELLS, expertise=_REST["expertise"]), *later)
+    assert requests[1][-1]["content"] == ("The rules refused part of your last answer: prepared_spells: 4 of 5 chosen; "
+                                          "1 more to choose. Answer again with valid choices.")
+    assert turn.kind == "complete" and turn.narration.startswith("Alden grows.")
+    assert [(after["level"], after["spellcasting"]["preparedSpells"]) for after in written] == [(2, _BARD_SPELLS)]
+
+
+def test_a_companions_full_list_after_a_short_one_is_kept(wizard, authored, monkeypatch, tmp_path):
+    session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS, "npc"), 2, monkeypatch, tmp_path)
+    five = _BARD_SPELLS + ["Bane"]
+    say("", _answer(prepared_spells=_BARD_SPELLS, expertise=_REST["expertise"]),
+        _answer(prepared_spells=five, expertise=["Baking"]), RuntimeError("no provider"))
+    assert written[0]["spellcasting"]["preparedSpells"] == five
+
+
 @pytest.mark.parametrize("cls, level, picks, expected", [
     ("bard", 5, None, []),
     ("ranger", 2, None, [("Hunter\u2019s Mark", "class")]),
