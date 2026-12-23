@@ -2313,6 +2313,20 @@ def test_second_ways_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways,
         assert any(check.startswith("Investigation DC 12: Follow drag marks") for check in room["dcChecks"])
 
 
+def test_the_hermit_has_the_water_that_frees_the_naiad(monkeypatch, tmp_path):
+    """Word for word the text tried on the real model (replay34, arm S)."""
+    import json
+    monkeypatch.chdir(tmp_path)
+    area = json.loads((Path(__file__).parents[1] / "modules/The_Thornwood_Watch/areas/TW001_BU.json").read_bytes())
+    room = next(row for row in area["locations"] if row["locationId"] == "TW04")
+    story, _arrival, *reviews = _scene_inputs(room, "The_Thornwood_Watch", "TW001", monkeypatch)
+    assert len(reviews) == 2
+    for body in (story, *reviews):
+        assert ("or peaceful persuasion with an offering of purified spring water (DC 15). Maelo has one flask of clean water "
+                "left from before the taint. When the party wants to free her, he tells them so and pours it out as their "
+                "offering. She rises every time someone calls to her; on a failed check she attacks. A freed naiad ") in body
+
+
 @pytest.mark.parametrize("omit", [{"typedFacts": [0]}, {"features": [-1]}, {"dcChecks": [True]},
                                   {"features": [1, 1]}, {"plotHooks": ["0"]}, None, {}])
 def test_completed_scene_rejects_invalid_omissions(omit):
