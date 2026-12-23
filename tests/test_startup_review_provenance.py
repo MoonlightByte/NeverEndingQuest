@@ -623,10 +623,12 @@ def test_the_player_reads_a_proposed_pick_in_plain_words():
         ("ability_score_improvement", {"feat": "Resilient", "asi": {"wisdom": 1}}),
         ("ability_score_improvement", {"feat": "Alert", "asi": "none"}),
         ("hit_points", {"method": "fixed"}), ("hit_points", {"method": "roll", "roll": 7}),
-        ("subclass", "College of Lore"), ("expertise", ["Perception", "Athletics"])]] == [
+        ("subclass", "College of Lore"), ("expertise", ["Perception", "Athletics"]),
+        ("fighting_style_owed", "Archery"), ("prepared_spells", [])]] == [
         "Ability score improvement: Wisdom +1, Charisma +1.", "Ability score improvement: Resilient, Wisdom +1.",
         "Ability score improvement: Alert.", "Hit points: fixed.", "Hit points: roll 7.",
-        "Subclass: College of Lore.", "Expertise: Perception, Athletics."]
+        "Subclass: College of Lore.", "Expertise: Perception, Athletics.", "Fighting style: Archery.",
+        "Prepared spells: none."]
 
 
 def test_a_player_who_wants_fewer_spells_can_still_finish(wizard, authored, monkeypatch, tmp_path):
@@ -637,6 +639,10 @@ def test_a_player_who_wants_fewer_spells_can_still_finish(wizard, authored, monk
     assert turn.narration == f"Four it is. Prepared spells: {', '.join(_BARD_SPELLS)}. 4 of 5 chosen. {_NOT_YET}"
     assert say("yes", four).kind == "complete"  # the same four, now the player's own answer
     assert written[0]["spellcasting"]["preparedSpells"] == _BARD_SPELLS
+    # The same four in small letters and another order are no new list.
+    session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS), 2, monkeypatch, tmp_path)
+    say("Only these four.", four, four)
+    assert say("yes", _answer(prepared_spells=[name.lower() for name in reversed(_BARD_SPELLS)])).kind == "complete"
     # Told once, the guide asked; a player who still wants four is not sent round in a circle.
     session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS), 2, monkeypatch, tmp_path)
     four = _answer("Four it is.", prepared_spells=_BARD_SPELLS, **_REST)
@@ -649,8 +655,9 @@ def test_a_player_who_wants_fewer_spells_can_still_finish(wizard, authored, monk
     session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS), 2, monkeypatch, tmp_path)
     four = _answer("Four it is.", prepared_spells=_BARD_SPELLS, hit_points={"method": "fixed"})
     say("Only these four.", four, four, _answer("Which skills?", done=False))
-    assert requests[2][-1]["content"].startswith("The rules refused part of your last answer: not done: these choices are "
-                                                 "still open: expertise, prepared_spells.")
+    # Only a choice is open and no pick was refused: the guide may choose, so the ending is the usual one.
+    assert requests[2][-1]["content"] == ("The rules refused part of your last answer: not done: these choices are still "
+                                          "open: expertise, prepared_spells. Answer again with valid choices.")
     assert "prepared_spells" not in session._choices
 
 
@@ -669,6 +676,43 @@ def test_a_companions_short_list_never_cancels_the_level_up(wizard, authored, mo
                                           "1 more to choose. Answer again with valid choices.")
     assert turn.kind == "complete" and turn.narration.startswith("Alden grows.")
     assert [(after["level"], after["spellcasting"]["preparedSpells"]) for after in written] == [(2, _BARD_SPELLS)]
+
+
+_OPEN = {"player": _REST, "npc": {"expertise": _REST["expertise"]}}
+
+
+@pytest.mark.parametrize("character_type", ["player", "npc"])
+def test_a_short_list_keeps_the_feats_spell(wizard, authored, monkeypatch, tmp_path, character_type):
+    # The four spells and the feat's are already on the sheet, so the finished list equals the stored one.
+    sheet = _with_familiar(_caster(authored, "Bard", 1, _BARD_SPELLS, character_type))
+    session, say, requests, written = _guided(sheet, 2, monkeypatch, tmp_path)
+    four = _answer("These four.", prepared_spells=_BARD_SPELLS, **_OPEN[character_type])
+    say("Only these four.", four, four)
+    if character_type == "player":
+        assert written == [] and say("yes", _answer("Well done.")).kind == "complete"
+    assert [after["spellcasting"]["preparedSpells"] for after in written] == [_BARD_SPELLS + ["Find Familiar"]]
+
+
+@pytest.mark.parametrize("character_type", ["player", "npc"])
+def test_an_answer_with_only_the_feats_spell_is_no_list(wizard, authored, monkeypatch, tmp_path, character_type):
+    sheet = _with_familiar(_caster(authored, "Bard", 1, _BARD_SPELLS, character_type))
+    session, say, requests, written = _guided(sheet, 2, monkeypatch, tmp_path)
+    none = _answer("Ready.", prepared_spells=["Find Familiar"], **_OPEN[character_type])
+    turn = say("I am ready.", none, none)
+    assert "prepared_spells: 0 of 5 chosen; Find Familiar is always prepared" in requests[1][-1]["content"]
+    if character_type == "player":
+        assert turn.narration == f"Ready. Prepared spells: none. 0 of 5 chosen. {_NOT_YET}" and written == []
+        say("yes", _answer("Well done."))
+    # What was shown is what is written: the old list does not come back unsaid.
+    assert [after["spellcasting"]["preparedSpells"] for after in written] == [["Find Familiar"]]
+
+
+def test_an_account_refusal_is_told_when_a_companions_other_choice_is_open(wizard, authored, monkeypatch, tmp_path):
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+    session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS, "npc"), 2, monkeypatch, tmp_path)
+    turn = say("", _answer("Alden grows.", prepared_spells=_BARD_SPELLS),
+               LiveProviderCompletedError("T121", {"http_status": 401}))
+    assert turn.kind == "not_applied" and turn.narration and session.provider_refused and written == []
 
 
 def test_a_companions_full_list_after_a_short_one_is_kept(wizard, authored, monkeypatch, tmp_path):

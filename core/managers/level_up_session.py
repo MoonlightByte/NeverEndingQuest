@@ -41,7 +41,7 @@ _MAX_AGENT_FAILURES = 3
 _MAX_UNSETTLED_TURNS = 3
 _REFUSED_PLAYER = (". Nothing is on the sheet yet. Tell the player and ask for their choice; "
                    "choose yourself only if they left it to you.")
-_REFUSED_COMPANION = ". Answer again with valid choices."
+_ANSWER_AGAIN = ". Answer again with valid choices."
 _SCHEDULED_SCENE_INSTRUCTION = (
     '- For a companion packet with "scene", call the growth advancement or advancing and ground it in the '
     'scene when available. Others may notice and a friend may remark. Omit level numbers and experience '
@@ -66,7 +66,8 @@ def _plain_pick(cid: str, value: Any) -> str:
         words += [f"{str(ability).capitalize()} {rise:+d}" for ability, rise in rises.items() if type(rise) is int]
     else:
         words = _pick_names(value)
-    return f"{cid.replace('_', ' ').capitalize()}: {', '.join(word for word in words if word)}."
+    label = cid.removesuffix("_owed").replace("_", " ").capitalize()
+    return f"{label}: {', '.join(word for word in words if word) or 'none'}."
 
 
 def _always_prepared_line(names: List[str]) -> str:
@@ -272,13 +273,13 @@ class LevelUpSession:
     def _turn(self) -> LevelUpTurn:
         corrections: List[str] = []
         refused: List[str] = []  # the choices whose pick the rules refused in this turn
+        turned_down: List[str] = []  # those of the last answer
         short: Optional[Dict[str, Any]] = None  # this turn's last prepared list that is only too short
         for _ in range(_MAX_CORRECTIONS_PER_TURN + 1):
             with self.commit_guard():
                 pass
-            answer = self._ask_agent(corrections)
+            answer = self._ask_agent(corrections, bool(turned_down))
             if answer is None and self._refusal_text and short and not self.is_player:
-                self._refusal_text = None
                 break
             if answer is None and self._refusal_text:
                 # #442: retrying cannot help an account refusal.
@@ -337,7 +338,7 @@ class LevelUpSession:
                 continue
             missing = [c["id"] for c in self._effective_points() if c["id"] not in self._choices]
             if answer.get("done") is True and missing:
-                corrections = [f"not done: these choices are still open: {', '.join(missing)}"]
+                corrections, turned_down = [f"not done: these choices are still open: {', '.join(missing)}"], []
                 continue
             if self.is_player:
                 self._unsettled_turns = 0
@@ -349,8 +350,9 @@ class LevelUpSession:
                 if self._all_settled():
                     turn = self._commit(short["narration"])
                     if turn.kind != "interview":
+                        self._refusal_text = None  # the level is there; the next call tells of the account
                         return turn
-            return self._terminal("not_applied", "")
+            return self._terminal("not_applied", self._refusal_text or "")
         return self._unsettled("I could not settle your choices from that; tell me plainly what you pick, "
                                "or say 'you decide' and I will choose for you.")
 
@@ -376,7 +378,7 @@ class LevelUpSession:
                                   "choices. Nothing changed; ask to level up again later.")
         return self._interview(narration)
 
-    def _ask_agent(self, corrections: List[str]) -> Optional[Dict[str, Any]]:
+    def _ask_agent(self, corrections: List[str], pick_refused: bool = False) -> Optional[Dict[str, Any]]:
         from core.combat.invocation import InvocationSupersededError
         from model_config import MODEL_PROVIDER, resolve_callsite_config
         from utils.capture.live_provider_call import LiveProviderSuperseded
@@ -394,7 +396,7 @@ class LevelUpSession:
         if corrections:
             messages.append({"role": "system", "content": "The rules refused part of your last answer: "
                              + "; ".join(corrections)
-                             + (_REFUSED_PLAYER if self.is_player else _REFUSED_COMPANION)})
+                             + (_REFUSED_PLAYER if self.is_player and pick_refused else _ANSWER_AGAIN)})
         cfg = resolve_callsite_config("T121", MODEL_PROVIDER, 0)
         try:
             response = capture_and_fanout(
@@ -681,7 +683,9 @@ class LevelUpSession:
         """What is missing when a valid prepared list has fewer spells than the level gives, else "". A
         shorter list that already stands as the player's own choice (see _propose) is not refused again."""
         need = self._prepared_need(point)
-        if len(names) >= need or set(names) == set(self._choices.get(point["id"]) or []):
+        own = self._choices.get(point["id"])
+        if len(names) >= need or (own is not None and {srd_choices.spell_key(name) for name in names}
+                                  == {srd_choices.spell_key(name) for name in own}):
             return ""
         return f"{len(names)} of {need} chosen; " + (
             _always_prepared_line([gift["name"] for gift in gifts]) if gifts else f"{need - len(names)} more to choose")
@@ -880,9 +884,9 @@ class LevelUpSession:
             spell_changes["preparedSpells"] = list(prepared)
         # What a feat, the class or the species keeps prepared stays beside the class's own picks, and one
         # an earlier level-up dropped comes back. A sheet that keeps no prepared list stays without one.
-        kept_list = spell_changes.get("preparedSpells") or (casting or {}).get("preparedSpells")
+        kept_list = spell_changes.get("preparedSpells", (casting or {}).get("preparedSpells") or None)
         back: List[Dict[str, Any]] = []
-        if casting is not None and isinstance(kept_list, list) and kept_list and self._gifts():
+        if casting is not None and isinstance(kept_list, list) and self._gifts():
             full = list(kept_list)
             buckets = copy.deepcopy(spell_changes.get("spells") or casting.get("spells") or {})
             for gift in self._gifts():
@@ -894,7 +898,7 @@ class LevelUpSession:
             if stored and isinstance(stored, list):
                 held = self._split_gifts(stored, self._gifts())[1]
                 back = [gift for gift in self._gifts() if gift not in held and gift["since"] < s.new_level]
-            if full != stored:
+            if full != spell_changes.get("preparedSpells", stored):
                 spell_changes["preparedSpells"] = full
             if buckets != (casting.get("spells") or {}):
                 spell_changes["spells"] = buckets
