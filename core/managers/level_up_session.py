@@ -58,6 +58,12 @@ def _pick_names(value: Any) -> List[str]:
     return value if isinstance(value, list) else [value]
 
 
+def _always_prepared_line(names: List[str]) -> str:
+    # ASCII, as every line of this conversation is ("Hunter's Mark" is stored with a curly apostrophe).
+    listed = " and ".join(name.replace("\u2019", "'") for name in names)
+    return f"{listed} {'is' if len(names) == 1 else 'are'} always prepared and {'does' if len(names) == 1 else 'do'} not count"
+
+
 def _species_changes(sheet: Dict[str, Any], changes: Dict[str, Any],
                      grants: List[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[str]]:
     """The sheet changes for gained species grants (#1292). A spell joins its level's list (and the
@@ -129,6 +135,7 @@ class LevelUpSession:
         self._choices: Dict[str, Any] = {}
         self._features_text: Dict[str, str] = {}
         self._spells = srd_choices.spells()
+        self._gift_spells: Optional[List[Dict[str, Any]]] = None
         self._last_turn: Optional[LevelUpTurn] = None
         self.is_player = False
         self._failures = 0
@@ -378,11 +385,14 @@ class LevelUpSession:
         s, sheet = self._settled, self._sheet
         casting = sheet.get("spellcasting") if isinstance(sheet.get("spellcasting"), dict) else {}
         points = []
+        gifts: List[Dict[str, Any]] = []
         for point in self._effective_points():
             p = {k: v for k, v in point.items()
                  if k not in ("source", "subclass", "spell_grant", "spell_grant_order")}
             if point.get("source"):
                 p["options"] = self._spell_options(point)
+            if point["kind"] == "prepared_spells":
+                gifts = self._gifts()
             if point["id"] in self._choices:
                 p["settled"] = self._choices[point["id"]]
             points.append(p)
@@ -394,8 +404,10 @@ class LevelUpSession:
                 "abilities": sheet.get("abilities"), "feats": sheet.get("feats"),
                 "features": [f.get("name") for f in sheet.get("classFeatures") or [] if isinstance(f, dict)],
                 "cantrips": (casting.get("spells") or {}).get("cantrips"),
-                "prepared_spells": casting.get("preparedSpells"),
-                "known_spells": {k: v for k, v in (casting.get("spells") or {}).items() if k != "cantrips"},
+                "prepared_spells": self._split_gifts(casting.get("preparedSpells"), gifts)[0],
+                "known_spells": {k: self._split_gifts(v, gifts)[0] for k, v in (casting.get("spells") or {}).items()
+                                 if k != "cantrips"},
+                **({"always_prepared": _always_prepared_line([gift["name"] for gift in gifts]) + "."} if gifts else {}),
             },
             "settled_by_the_rules": {
                 "proficiency_bonus": s.proficiency_bonus, "hit_die": f"d{s.hit_die}", "fixed_hp_gain": s.hp_gain_fixed,
@@ -410,10 +422,11 @@ class LevelUpSession:
         cls = self._settled.cls
         if point["kind"] == "cantrips":
             level_ok = lambda lvl: lvl == 0
+            seen = set()
         else:
             top = max([int(k[5:]) for k, v in self._settled.slot_targets.items() if v] or [0])
             level_ok = lambda lvl: 1 <= lvl <= top
-        seen = set()
+            seen = {gift["name"] for gift in self._gifts()}
         out = []
         for entry in self._spells.values():
             name = entry.get("name")
@@ -424,6 +437,28 @@ class LevelUpSession:
             seen.add(name)
             out.append(f"{name} ({entry.get('level')})")
         return sorted(out)
+
+    # ---- spells that are always prepared ---------------------------------------------
+    def _gifts(self) -> List[Dict[str, Any]]:
+        """The spells this character always has prepared from a feat, the class or the species."""
+        if self._gift_spells is None:
+            from core.leveling.creation_picks import creation_picks, recover_feat_spell_bindings
+            sheet, picks = copy.deepcopy(self._sheet), None
+            if self._path:
+                recover_feat_spell_bindings(sheet, self._path)  # a sheet saved before feats carried their spells
+                picks = creation_picks(self._path)
+            self._gift_spells = srd_choices.always_prepared_spells(
+                sheet, self._settled.cls, self._settled.new_level, picks)
+        return self._gift_spells
+
+    @staticmethod
+    def _split_gifts(names: Any, gifts: List[Dict[str, Any]]) -> Tuple[Any, List[Dict[str, Any]]]:
+        """(the list without the always prepared spells, those of them that stood in it)"""
+        if not gifts or not isinstance(names, list):
+            return names, []
+        keys = [srd_choices.spell_key(name) if isinstance(name, str) else None for name in names]
+        kept = [name for name, key in zip(names, keys) if all(gift["key"] != key for gift in gifts)]
+        return kept, [gift for gift in gifts if gift["key"] in keys]
 
     # ---- validation ----------------------------------------------------------------
     @staticmethod
@@ -523,6 +558,8 @@ class LevelUpSession:
             if point is None:
                 problems.append(f"{cid!r} is not a choice this level opens")
                 continue
+            if point["kind"] == "prepared_spells":
+                value = self._split_gifts(value, self._gifts())[0]
             ok, why = self._check_choice(point, value)
             if ok:
                 self._choices[cid] = value
@@ -782,6 +819,26 @@ class LevelUpSession:
         prepared = picked.get("prepared_spells")
         if isinstance(prepared, list) and (casting is not None or "spells" in spell_changes):
             spell_changes["preparedSpells"] = list(prepared)
+        # What a feat, the class or the species keeps prepared stays beside the class's own picks, and one
+        # an earlier level-up dropped comes back. A sheet that keeps no prepared list stays without one.
+        kept_list = spell_changes.get("preparedSpells") or (casting or {}).get("preparedSpells")
+        back: List[Dict[str, Any]] = []
+        if casting is not None and isinstance(kept_list, list) and kept_list and self._gifts():
+            full = list(kept_list)
+            buckets = copy.deepcopy(spell_changes.get("spells") or casting.get("spells") or {})
+            for gift in self._gifts():
+                srd_choices.append_spell(full, gift["name"])
+                at_level = list(buckets.get(srd_choices.spell_bucket(gift["level"])) or [])
+                srd_choices.append_spell(at_level, gift["name"])
+                buckets[srd_choices.spell_bucket(gift["level"])] = at_level
+            stored = casting.get("preparedSpells")
+            if stored and isinstance(stored, list):
+                held = self._split_gifts(stored, self._gifts())[1]
+                back = [gift for gift in self._gifts() if gift not in held and gift["since"] < s.new_level]
+            if full != stored:
+                spell_changes["preparedSpells"] = full
+            if buckets != (casting.get("spells") or {}):
+                spell_changes["spells"] = buckets
         if spell_changes:
             changes["spellcasting"] = spell_changes
         # 3b. species grants at this character level (#1292): typed from the creation archive, else a gap
@@ -853,6 +910,9 @@ class LevelUpSession:
             summary += " Species: %s." % ", ".join(species_names)
         elif species_gap:
             summary += " Species grants for this level are not typed for this character (no creation record)."
+        for gift in back if self.is_player else []:
+            summary += " %s is prepared too; it comes from your %s and does not count." % (
+                gift["name"].replace("\u2019", "'"), gift["source"])
         if style_moved:
             summary += " " + style_notes[-1]
         text = (narration + " " if narration else "") + summary

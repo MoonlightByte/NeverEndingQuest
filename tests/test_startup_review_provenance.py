@@ -478,9 +478,9 @@ def _guided(sheet, new_level, monkeypatch, tmp_path):
     session.is_player = sheet["character_type"] == "player"
 
     def say(line, *answers):
-        script[:] = answers
+        script[:], asked = answers, len(requests)
         turn = session.handle_input(line)
-        assert not script, "the guide was asked less often than expected"
+        assert len(requests) - asked == len(answers), requests[-1][-1]
         return turn
     return session, say, requests, written
 
@@ -539,6 +539,79 @@ def test_a_companion_still_settles_a_refused_pick_by_itself(wizard, authored, mo
     assert requests[1][-1]["content"] == ("The rules refused part of your last answer: prepared_spells: 'Fireball' is "
                                           "not a bard spell. Answer again with valid choices.")
     assert turn.kind == "complete" and len(written) == 1
+
+
+def _with_familiar(sheet, prepared=True):
+    """Magic Initiate as character creation writes it; the bard cannot pick Find Familiar as a bard."""
+    name = "Magic Initiate (Wizard)"
+    sheet["feats"] = [{"name": name, "description": "typed", "source": "Sage background (SRD 5.2.1)",
+                       "grantedSpells": [{"spell": "find_familiar", "resource": name}]}]
+    sheet["spellcasting"]["spells"]["level1"].append("Find Familiar")
+    if prepared:
+        sheet["spellcasting"]["preparedSpells"].append("Find Familiar")
+    return sheet
+
+
+def _packet_character(messages):
+    return json.loads(messages[1]["content"].split("\n", 1)[1])["character"]
+
+
+def test_a_feats_spell_does_not_count_and_stays_prepared(wizard, authored, monkeypatch, tmp_path):
+    sheet = _with_familiar(_caster(authored, "Bard", 1, _BARD_SPELLS))
+    session, say, requests, written = _guided(sheet, 2, monkeypatch, tmp_path)
+    five = _BARD_SPELLS + ["Detect Magic"]
+    turn = say("Detect Magic too, keep the rest.", _answer(prepared_spells=["find familiar"] + five, **_REST))
+    shown = _packet_character(requests[0])
+    assert shown["prepared_spells"] == shown["known_spells"]["level1"] == _BARD_SPELLS
+    assert shown["always_prepared"] == "Find Familiar is always prepared and does not count."
+    assert turn.kind == "complete" and "Find Familiar" not in turn.narration
+    assert written[0]["spellcasting"]["preparedSpells"] == five + ["Find Familiar"]
+    # Without such a spell the guide's packet is as before.
+    session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS), 2, monkeypatch, tmp_path)
+    say("go on", _answer("Which one?", done=False))
+    assert "always_prepared" not in _packet_character(requests[0])
+    assert _packet_character(requests[0])["prepared_spells"] == _BARD_SPELLS
+
+
+@pytest.mark.parametrize("level, choices, count", [
+    (2, dict(prepared_spells=_BARD_SPELLS + ["Bane", "Invisibility"]), 6),
+    (11, dict(ability_score_improvement={"asi": {"charisma": 2}}), 4),  # level 12 opens no spell choice
+])
+def test_a_spell_lost_at_an_earlier_level_up_comes_back(wizard, authored, monkeypatch, tmp_path, level, choices, count):
+    sheet = _with_familiar(_caster(authored, "Bard", level, _BARD_SPELLS), prepared=False)
+    session, say, requests, written = _guided(sheet, level + 1, monkeypatch, tmp_path)
+    session._choices = dict(choices, hit_points={"method": "fixed"})
+    turn = session._commit("")
+    assert written[0]["spellcasting"]["preparedSpells"][-1] == "Find Familiar"
+    assert len(written[0]["spellcasting"]["preparedSpells"]) == count + 1
+    assert turn.narration.endswith(" Find Familiar is prepared too; it comes from your feat and does not count.")
+
+
+def test_a_companions_class_spell_does_not_count(wizard, authored, monkeypatch, tmp_path):
+    sheet = _caster(authored, "Ranger", 1, ["Hunter\u2019s Mark", "Cure Wounds", "Goodberry"], "npc")
+    session, say, requests, written = _guided(sheet, 2, monkeypatch, tmp_path)
+    turn = say("", _answer(prepared_spells=["Hunter's Mark", "Cure Wounds", "Goodberry", "Alarm"],
+                           fighting_style="Archery", expertise=["Survival"], languages=["Elvish", "Giant"]))
+    assert _packet_character(requests[0])["always_prepared"] == "Hunter's Mark is always prepared and does not count."
+    assert turn.kind == "complete"
+    assert written[0]["spellcasting"]["preparedSpells"] == ["Cure Wounds", "Goodberry", "Alarm", "Hunter\u2019s Mark"]
+
+
+@pytest.mark.parametrize("cls, level, picks, expected", [
+    ("bard", 5, None, []),
+    ("ranger", 2, None, [("Hunter\u2019s Mark", "class")]),
+    ("bard", 2, {"species_key": "gnome", "choices": {"species.gnome.gnomish-lineage": ["Forest Gnome"]}},
+     [("Speak with Animals", "species")]),
+    ("bard", 2, {"species_key": "gnome", "choices": {"species.gnome.gnomish-lineage": ["Rock Gnome"]}}, []),
+    ("bard", 2, {"species_key": "tiefling", "choices": {"species.tiefling.fiendish-legacy": ["Infernal"]}}, []),
+    ("bard", 3, {"species_key": "tiefling", "choices": {"species.tiefling.fiendish-legacy": ["Infernal"]}},
+     [("Hellish Rebuke", "species")]),
+])
+def test_always_prepared_spells_come_from_typed_facts(wizard, cls, level, picks, expected):
+    from core.leveling import choices
+    found = choices.always_prepared_spells({"feats": [{"name": "Magic Initiate", "description": "Shield"}]},
+                                           cls, level, picks)
+    assert [(row["name"], row["source"]) for row in found] == expected
 
 
 @pytest.mark.parametrize("cls, level, abilities, before, after", [
