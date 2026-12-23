@@ -117,6 +117,8 @@ def sanitize_text(text: str) -> str:
             continue  # Skip control characters
         elif ord(char) > 126 and ord(char) < 160:
             continue  # Skip more control characters
+        elif 0xD800 <= ord(char) <= 0xDFFF:
+            continue  # Skip half of an emoji (a lone surrogate): UTF-8 cannot hold it (#2608)
         else:
             cleaned.append(char)
     
