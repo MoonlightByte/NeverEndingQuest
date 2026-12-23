@@ -1426,6 +1426,59 @@ def test_a_mark_is_paid_from_what_the_sheet_has(marking):
             {k: v for k, v in c.items() if k != "activeEffects"} for c in json.loads(text)["creatures"]]}))
 
 
+FREE = {"owner": "Mira", "kind": "featureUse", "name": "Favored Enemy", "delta": -1}
+
+
+@pytest.fixture
+def ranger(marking):
+    def start(uses=2, **slots):
+        slots = {name: {"current": left, "max": 2} for name, left in (slots or {"level1": 2}).items()}
+        return marking.start(classFeatures=[{"name": "Favored Enemy", "usage": {"current": uses, "max": 2}}],
+                             spellcasting={**marking.sheet()["spellcasting"], "spellSlots": {"level1": {"current": 0, "max": 0}, **slots}})
+    marking.ranger = start
+    marking.paid = lambda: (marking.sheet()["classFeatures"][0]["usage"]["current"],
+                            *(slot["current"] for slot in marking.sheet()["spellcasting"]["spellSlots"].values()))
+    return marking
+
+
+@pytest.mark.parametrize("name,action,die,lost", MARKS[1:])
+def test_a_free_use_listed_on_the_action_pays_for_the_mark(ranger, name, action, die, lost):
+    ranger.ranger()
+    turn = {**action, "resources": [*action.get("resources", []), FREE], **marks(name)}
+    assert ranger.turn("Mark and strike.", turn).endswith("attack on Gorvek: 1d20") and ranger.corrections == [None]
+    assert "1d6 for Hunter's Mark" in ranger.turn("17") and ranger.turn("5, 4") == "turn played"
+    assert ranger.paid() == (1, 2) and ranger.now() == (2, (27 - lost, 1))
+    ranger.turn("Again.", turn)  # the mark is running: the use named again is not spent
+    assert ranger.turn("3") == "turn played" and ranger.paid() == (1, 2)
+
+
+@pytest.mark.parametrize("fields,resources,uses,left", [
+    ({"slotLevel": 1}, [], 2, (1, 2, 2)), ({"resources": [SLOT]}, [], 2, (1, 2, 2)), ({}, [SLOT], 1, (0, 2, 2)),
+    ({"resources": [FREE]}, [SLOT], 1, (0, 2, 2)), ({"resources": [SLOT]}, [FREE], 0, (0, 1, 2)), ({}, [SLOT], 0, (0, 1, 2)),
+    ({"slotLevel": 2}, [], 2, (2, 2, 1)), ({"resources": [dict(SLOT, name="level2")]}, [], 2, (2, 2, 1)),
+    ({}, [dict(SLOT, name="level2")], 2, (2, 2, 1)), ({"slotLevel": 3}, [], 2, (1, 2, 2))])
+def test_the_free_use_comes_before_a_slot_unless_a_higher_level_is_named(ranger, fields, resources, uses, left):
+    ranger.ranger(uses, level1=2, level2=2)
+    ranger.turn("Mark and strike.", {**MARKS[1][1], "resources": resources, **marks("Hunter's Mark", **fields)})
+    assert ranger.turn("3") == "turn played" and ranger.paid() == left
+
+
+def test_only_the_payment_of_the_mark_leaves_the_action(ranger):
+    from core.combat.bonus_actions import type_bonus_spells
+
+    ranger.ranger()
+    other = {**FREE, "name": "Tireless"}
+    batch = {"intents": [{"actorId": "p", **MARKS[2][1], "resources": [ARROW, FREE, other, SLOT], **marks("Hunter's Mark")}]}
+    intent = type_bonus_spells(batch, json.loads(ranger.files[0][1]), {"Mira": ranger.sheet()})["intents"][0]
+    assert intent["resources"] == [ARROW, other] and intent["bonusAction"]["cast"]["resources"] == [FREE]
+
+
+def test_a_free_use_that_is_gone_is_refused_with_its_reason(ranger):
+    ranger.ranger(0)
+    assert ranger.turn("Mark.", {**MARKS[1][1], **marks("Hunter's Mark", resources=[FREE])}, CHOICE) == "What instead?"
+    assert "Favored Enemy" in ranger.corrections[1] and ranger.paid() == (0, 2)
+
+
 def test_a_mark_beside_an_action_that_is_no_attack(marking):
     assert marking.turn("I curse it and duck.", {**marks("Hex"), "action": "dodge", "ability": None}) == "turn played"
     assert marking.now() == (0, (27, 1))

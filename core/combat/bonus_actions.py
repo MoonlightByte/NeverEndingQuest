@@ -77,23 +77,33 @@ def _casts_a_levelled_spell(intent: Dict[str, Any]) -> bool:
     return not reference or (reference.get("entry") or {}).get("level") != 0
 
 
+def _pays_mark(row: Any, label: str) -> bool:
+    """A resource row that pays for the mark: a spell slot, or a use of the class feature that casts it free."""
+    from core.effects.riders import free_uses
+
+    return isinstance(row, dict) and (row.get("kind") == "spellSlot" or (
+        row.get("kind") == "featureUse" and label in free_uses() and row.get("name") == free_uses()[label]))
+
+
 def _mark_payment(sheet: Dict[str, Any], actor_name: str, label: str, bonus: Dict[str, Any],
                   intent: Dict[str, Any]) -> Dict[str, Any]:
-    """One payment for the mark: the one typed, else the class feature's free
-    use, else a slot of the level typed, or of the lowest level the sheet has."""
+    """One payment for the mark: the class feature's free use while one is left,
+    unless a slot above level 1 is typed; else a slot of the level typed, or of
+    the lowest level the sheet has."""
     from core.combat.resolver import _resource_snapshot
     from core.effects.riders import free_uses
 
     free = free_uses().get(label)
-    typed = next((r for source in (bonus, intent) for r in source.get("resources") or [] if isinstance(r, dict)
-                  and (r.get("kind") == "spellSlot" or r.get("kind") == "featureUse" and r.get("name") == free)), {})
-    pool = _resource_snapshot(sheet, "featureUse", free) if free else None
-    if typed.get("kind") == "featureUse" or not typed and "slotLevel" not in bonus and pool and pool[0]:
-        return {"owner": actor_name, "kind": "featureUse", "name": free, "delta": -1}
+    typed = [row for source in (bonus, intent) for row in source.get("resources") or [] if _pays_mark(row, label)]
+    slots = [row.get("name") for row in typed if row["kind"] == "spellSlot"] + ["level%s" % bonus.get("slotLevel")]
     held = [name for name in ("level%d" % n for n in range(1, 10))
             if (_resource_snapshot(sheet, "spellSlot", name) or (0, 0))[1]]
-    name = typed.get("name") or "level%s" % bonus.get("slotLevel")
-    return {"owner": actor_name, "kind": "spellSlot", "name": name if name in held else (held or ["level1"])[0],
+    higher = slots[0] in held and slots[0] != "level1"
+    pool = _resource_snapshot(sheet, "featureUse", free) if free else None
+    # A free use typed alone stays the payment when none is left: the resolver refuses it with its reason.
+    if not higher and (pool and pool[0] or len(slots) == 1 and typed):
+        return {"owner": actor_name, "kind": "featureUse", "name": free, "delta": -1}
+    return {"owner": actor_name, "kind": "spellSlot", "name": slots[0] if slots[0] in held else (held or ["level1"])[0],
             "delta": -1}
 
 
@@ -148,8 +158,7 @@ def type_bonus_spells(batch: Any, encounter: Dict[str, Any], characters: Dict[st
         moved = any(carries(c) and not c.get("currentHitPoints") for c in encounter.get("creatures") or [])
         paid = [] if moved else [_mark_payment(sheet, actor["name"], rider["label"], named, intent)]
         intent["effects"] = [kept for kept in intent.get("effects") or [] if kept not in ops]
-        intent["resources"] = [kept for kept in intent.get("resources") or []
-                               if not isinstance(kept, dict) or kept.get("kind") != "spellSlot"]
+        intent["resources"] = [kept for kept in intent.get("resources") or [] if not _pays_mark(kept, rider["label"])]
         if name:
             intent.pop("bonusAction")
         if running:
