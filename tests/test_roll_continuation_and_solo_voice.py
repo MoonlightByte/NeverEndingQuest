@@ -3434,6 +3434,19 @@ def test_ways_need_sound_records_and_no_fight(shipped_ways, monkeypatch, case):
     assert quest_leads.ways("The_Thornwood_Watch") is None
 
 
+def test_the_reviewer_ends_a_wait_in_the_next_reply():
+    """Word for word the rule tried on the real model (replay34, replay40 and replay45, arm B)."""
+    from main import load_validation_prompt
+    rule = (
+        "A wait ends in the next reply. When the last accepted reply left the player waiting for an answer or for someone "
+        "sent for, and no check is pending, the candidate brings it: a yes, a no, the one asked for if recorded here, or word "
+        "that nobody will come. That is the NPC's own choice and needs no record. INVALID: leaving the same wait open once "
+        "more; ask for the answer.")
+    assert "\n  1:Empty actions OK if waiting for input/consent\n  1b:%s\n" % rule in load_validation_prompt()
+    root = Path(__file__).resolve().parents[1]
+    assert "\n   1b. %s\n" % rule in (root / "prompts/validation/validation_prompt.txt").read_text(encoding="utf-8")
+
+
 def _after(game, here, moves, **map_view):
     """The party at `here` after these moves; the player's map shows their ends as visited too."""
     import json
