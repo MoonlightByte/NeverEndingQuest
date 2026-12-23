@@ -2688,6 +2688,39 @@ def test_a_spell_picked_at_a_level_up_reaches_the_planner_and_the_storyteller(wi
     assert _spell_rows(third) == ["Light"] + known + ["Shield", "Hold Person", "Mirror Image", "Web"]
 
 
+@pytest.mark.parametrize("role", ["player", "npc"])
+def test_the_storytellers_sheet_shows_the_prepared_list_under_the_spells(wizard, authored, monkeypatch, tmp_path, role):
+    from core.ai.conversation_utils import update_character_data
+    known = ["Charm Person", "Sleep"]
+    sheet = _level_up(_caster(authored, "Sorcerer", 1, known, role), 2, monkeypatch, tmp_path,
+                      {"prepared_spells": known + ["Shield", "Thunderwave"]})
+    monkeypatch.chdir(tmp_path)
+    Path("characters").mkdir(exist_ok=True)
+    name = sheet["name"]
+    party = {"module": "Old_World", "partyMembers": [name] if role == "player" else [],
+             "partyNPCs": [{"name": name, "role": "Ally"}] if role == "npc" else [], "worldConditions": {}}
+
+    def block(prepared):
+        if prepared is None:
+            sheet["spellcasting"].pop("preparedSpells", None)
+        else:
+            sheet["spellcasting"]["preparedSpells"] = prepared
+        Path("characters", name.lower().replace(" ", "_") + ".json").write_text(json.dumps(sheet), encoding="utf-8")
+        start = "Here's the updated character data for" if role == "player" else "Here's the NPC data for"
+        (text,) = [m["content"] for m in update_character_data([], party) if m["content"].startswith(start)]
+        return text.split("\n")
+
+    lines = block(sheet["spellcasting"]["preparedSpells"])
+    at = next(i for i, line in enumerate(lines) if line.startswith("SPELLS: "))
+    assert "Shield" not in lines[at]
+    # The key in brackets is the one a castingResource names.
+    assert lines[at + 1] == ("PREPARED: Charm Person [charm_person], Sleep [sleep], Shield [shield], "
+                             "Thunderwave [thunderwave]")
+    # Nothing prepared: no line, and the rest of the sheet as before.
+    for nothing in ([], None):
+        assert block(nothing) == lines[:at + 1] + lines[at + 2:]
+
+
 def test_a_picked_spell_keeps_its_own_duration_in_a_fight(wizard, authored, monkeypatch, tmp_path):
     from core.ai.combat_agent import build_contextual_spell_payload
     from core.managers.combat_orchestrator import _apply_trusted_spell_durations
