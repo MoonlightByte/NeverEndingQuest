@@ -1862,6 +1862,27 @@ def place_summary(place_view: Dict[str, Any], module: str, location_id: str, *, 
     }
 
 
+# In module_declaration.json: [{"locationId": place id, "occupants": the ends of their ids, in the order to name them}]
+PLAIN_SIGHT = "plainSight"
+
+
+def in_plain_sight(present: List[Dict[str, Any]], module: str, location_id: str, *, root: str = ".") -> List[str]:
+    """The names of the enemies the author lets the party see on arriving: only who is
+    still here and hostile. No mark, or one that cannot be read, names nobody."""
+    from utils.completed_scenes import authored_field
+
+    module = (module or "").replace(" ", "_")
+    try:
+        ids = ["occ:%s/%s/%s" % (module, location_id, key)
+               for row in authored_field(root, module, PLAIN_SIGHT) or [] if row["locationId"] == location_id
+               for key in row["occupants"]]
+        foes = {o["id"]: o["name"] for o in present
+                if o.get("attitude") == "hostile" and o.get("count") != 0} if ids else {}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return []
+    return [foes[ident] for ident in ids if ident in foes]
+
+
 def module_roster(module: str, *, root: str = ".",
                   busy_raises: Optional[type] = None) -> Optional[Dict[str, Dict[str, Any]]]:
     """Every place of the module from one engine call: {location_id:

@@ -1045,6 +1045,87 @@ def group_game(tmp_path, monkeypatch, request):
                            action=action, settle=settle, each=each, fight=fight, row=row)
 
 
+# #2577: the line sent in replay21, byte for byte.
+_IN_SIGHT = (
+    "\n\n    IN PLAIN SIGHT (already here and not yet aware of the player; show them once, as the player first sees them on "
+    "arriving, with no dialogue and no new action; start no encounter):\n    ")
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC05"), ("My_Own_Module", "NC05")], indirect=True)
+def test_the_arrival_shows_the_enemies_the_author_puts_in_plain_sight(group_game, monkeypatch, tmp_path):
+    """Only those marked, only while they are here and hostile. Without a mark the request is what it always was."""
+    import json
+    from web import web_interface as web
+
+    game, dm = group_game, web.dm_main
+    folder = tmp_path / "modules" / game.module
+    path = folder / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    marked = declared["plainSight"]
+    rooms = {room["locationId"]: room for area in (folder / "areas").glob("*_BU.json")
+             for room in json.loads(area.read_text(encoding="utf-8"))["locations"]}
+    monkeypatch.setattr(dm.location_manager, "get_storage_at_location", lambda place: [])
+    monkeypatch.setattr(dm, "get_location_data_from_party_tracker",
+                        lambda party: rooms[party["worldConditions"]["currentLocationId"]])
+
+    def arrive(place="NC05"):
+        world = dict(game.party["worldConditions"], currentLocationId=place, currentAreaId=None)
+        return dm._transition_arrival_facts(dict(game.party, worldConditions=world))
+
+    def declare(**changes):
+        path.write_text(json.dumps(dict(declared, **changes)), encoding="utf-8")
+
+    def line(*names):
+        return _IN_SIGHT + json.dumps([{"name": name} for name in names])
+
+    malarok, guard, wolf = "Malarok the Corruptor", "Elite Bandit Bodyguard", "Corrupted Wolf"
+    keys = dict(zip((malarok, guard, wolf), marked[0]["occupants"]))
+
+    def engine(verb, name, rest):
+        reply = game.occupants.request('%s occupant "occ:%s/NC05/%s" %s;' % (verb, game.module, keys[name], rest),
+                                       "sight:%s:%s" % (name, rest), view=("loc:%s/NC05" % game.module,))
+        assert reply["ok"], reply
+
+    full = arrive()
+    assert full.count(line(malarok, guard, wolf)) == 1 and full.endswith(line(malarok, guard, wolf) + "\n")
+    today = full.replace(line(malarok, guard, wolf), "")
+    # The foes of every other place stay unsaid, those who lie in wait in the North Tower among them.
+    assert [place for place in rooms if "IN PLAIN SIGHT" in arrive(place)] == ["NC05"]
+    assert game.occupants.view(["loc:%s/RO06" % game.module])[0]["present"][0]["attitude"] == "hostile"
+    # No mark, another place's, or one that cannot be read. The list of bosses, which the game writes itself, is no mark.
+    assert declared["bossEncounters"]
+    for wrong in ([], None, {}, "NC05", [{}], [dict(marked[0], locationId="RO06")], [dict(marked[0], occupants=[])],
+                  [dict(marked[0], occupants=[["malarok_the_corruptor"], "nobody"])], [marked[0], "NC05"], [["NC05"]]):
+        declare(plainSight=wrong)
+        assert arrive() == today, wrong
+    declare(plainSight=[dict(marked[0], occupants=marked[0]["occupants"][::-1])])
+    assert line(wolf, guard, malarok) in arrive()  # the author's order
+    # A game begun before the mark: the installed copy of the same adventure has it. A creator's own module has none.
+    old = {key: value for key, value in declared.items() if key != "plainSight"}
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert arrive() == (full if game.module == "The_Thornwood_Watch" else today)
+    declare()
+    # Somebody else at the place is told of after them, as ever.
+    reply = game.occupants.request('move occupant "occ:%s/NC03/the_withered_hart" to "loc:%s/NC05";' % (
+        game.module, game.module), "hart")
+    assert reply["ok"], reply
+    text = arrive()
+    assert text.index("PRESENT HERE") > text.index(line(malarok, guard, wolf))
+    assert text.replace(line(malarok, guard, wolf), "").startswith(today.rstrip("\n"))
+    # At peace, beaten or gone: no longer shown so.
+    engine("set", malarok, "attitude indifferent")
+    assert line(guard, wolf) in arrive()
+    engine("set", malarok, "attitude hostile")
+    engine("resolve", malarok, "as defeated")
+    assert line(guard, wolf) in arrive()
+    engine("count", guard, "as 1"), engine("resolve", guard, "as fled")
+    assert line(wolf) in arrive()
+    engine("count", wolf, "as 2"), engine("resolve", wolf, "as died by 1")
+    assert line(wolf) in arrive()
+    engine("resolve", wolf, "as died")
+    assert "IN PLAIN SIGHT" not in arrive()
+
+
 def stand_down(oid, attitude="indifferent", method="standDown", **more):
     return {"action": "setOccupantAttitude", "parameters": {
         "occupantId": oid, "attitude": attitude, **({"resolutionMethod": method} if method else {}), **more}}

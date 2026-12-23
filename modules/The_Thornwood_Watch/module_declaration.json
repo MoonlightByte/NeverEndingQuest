@@ -303,5 +303,15 @@
       "to": "NC05",
       "quiet": true
     }
+  ],
+  "plainSight": [
+    {
+      "locationId": "NC05",
+      "occupants": [
+        "malarok_the_corruptor",
+        "elite_bandit_bodyguard",
+        "corrupted_wolf"
+      ]
+    }
   ]
 }
