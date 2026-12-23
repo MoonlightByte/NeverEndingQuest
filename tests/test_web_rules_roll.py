@@ -2615,6 +2615,8 @@ def sylara_game(quest_game, monkeypatch, tmp_path):
         "peace": stand_down(game.oid),
         "goes": {"action": "resolveOccupant", "parameters": {
             "occupantId": game.oid, "outcome": "departed", "reason": "agreed to go", "resolutionMethod": "parley"}},
+        "joins": {"action": "resolveOccupant", "parameters": {
+            "occupantId": game.oid, "outcome": "joined", "reason": "Freed; she offers to aid the party."}},
         "talk": {"action": "updateTime", "parameters": {"timeEstimate": 5}}}
 
     def step(names):
@@ -2659,6 +2661,109 @@ def test_sylara_is_paid_for_once_however_it_ends(sylara_game, steps, paid):
     live = json.loads((game.root / "live_state.json").read_text())
     (row,) = [row for row in live["occupants"] if row["id"] == game.oid]
     assert row["count"] == (0 if "goes" in " ".join(steps) else 1)  # what the reply said of her still holds
+
+
+@GROVE
+@pytest.mark.parametrize("steps, paid", [
+    (["freed joins", "joins", "peace"], [200, 0, 0]), (["joins freed", "fight"], [200, 0]),
+    (["joins", "freed"], [0, 200]), (["joins", "peace"], [0, 200]), (["peace", "joins", "goes"], [200, 0, 0])])
+def test_a_person_said_to_have_joined_stays_where_they_are(sylara_game, monkeypatch, steps, paid):
+    """Three replayed replies said so of Sylara, who only offered help: she left her grove and was nowhere."""
+    import json
+    import main
+    from core.ai import action_handler
+
+    game = sylara_game
+    monkeypatch.setattr(main, "get_ai_response", lambda *a, **k: pytest.fail("the storyteller was asked again"))
+    game.quests.settle()
+    for names, pay in zip(steps, paid):
+        assert game.step(names) == pay
+        here = [person["id"] for person in game.occupants.location_record("NC02", game.module)["occupants"]]
+        assert (game.oid in here) == ("goes" not in names)
+    live = json.loads((game.root / "live_state.json").read_text())
+    assert action_handler.party_note_lines(game.party, live, None)[1] == ""
+
+
+@GROVE
+@pytest.mark.parametrize("order", ["add", "add joined", "joined add"])
+def test_a_person_joins_by_the_party_change_with_or_without_the_other_action(sylara_game, order):
+    import json
+    from core.ai import action_handler
+
+    game = sylara_game
+    for number, act in enumerate(order.split()):
+        live = json.loads((game.root / "live_state.json").read_text())
+        if act == "joined":
+            assert game.occupants.apply_dm_action(
+                "resolveOccupant", {"occupantId": game.oid, "outcome": " Joined "}, "dm:%d" % number, game.module,
+                "NC02") == {"ok": True, "correction": None}
+            continue
+        change = action_handler.plan_party_change(
+            [], {"operation": "add", "occupantId": game.oid, "npc": {"name": SYLARA}}, live, turn_roster=None,
+            module=game.module, location="NC02", request_id="add")
+        assert change["kind"] == "join" and game.occupants.party_change(change["engine_lines"], "add")["ok"]
+    live = json.loads((game.root / "live_state.json").read_text())
+    row = game.occupants.world_occupant(live, game.oid)
+    assert row["count"] == 0 and [entry["outcome"] for entry in row["tally"]] == ["joined"]
+
+
+@GROVE
+def test_joined_is_answered_as_before_for_everybody_else(sylara_game):
+    """A creature that joins leaves its place (it joins as someone new), and a person may depart; who is unknown, gone or
+    yielded is refused."""
+    import json
+
+    game = sylara_game
+
+    def joined(oid, number, outcome="joined"):
+        return game.occupants.apply_dm_action("resolveOccupant", {
+            "occupantId": oid, "outcome": outcome, "reason": "so it is"}, "dm:%d" % number, game.module, "NC02")
+
+    def left(oid):
+        live = json.loads((game.root / "live_state.json").read_text())
+        return game.occupants.world_occupant(live, oid)["count"]
+
+    shrub = "occ:%s/NC02/awakened_shrub" % game.module
+    assert joined(shrub, 1)["ok"] and left(shrub) == 0
+    assert "Occupant Error" in joined("occ:%s/NC02/nobody" % game.module, 2)["correction"]
+    assert joined(game.oid, 5, "departed")["ok"] and left(game.oid) == 0
+    assert game.occupants.request('return occupant "%s" from departed;resolve occupant "%s" as surrendered;' % (
+        game.oid, game.oid), "test:yields")["ok"]
+    assert "only through updatePartyNPCs add" in joined(game.oid, 3)["correction"]
+    assert game.occupants.request('return occupant "%s" from surrendered;resolve occupant "%s" as died;' % (
+        game.oid, game.oid), "test:dies")["ok"]
+    assert "Occupant Error" in joined(game.oid, 4)["correction"] and left(game.oid) == 0
+
+
+@pytest.mark.parametrize("group_game, linked, left", [
+    (("The_Thornwood_Watch", "NC02"), "thorn_touched_dryad_sylara", 1), (("My_Own_Module", "NC02"), "thorn_touched_dryad_sylara", 1),
+    (("The_Thornwood_Watch", "TW05"), "bandit_captain_gorvek", 0)], indirect=["group_game"])
+@pytest.mark.parametrize("puzzle_first", [True, False])
+def test_a_puzzle_pays_beside_somebody_said_to_have_joined(group_game, monkeypatch, tmp_path, linked, left, puzzle_first):
+    import json
+    import main
+
+    game = group_game
+    spot = game.party["worldConditions"]["currentLocationId"]
+    oid = "occ:%s/%s/%s" % (game.module, spot, linked)
+    path = tmp_path / "modules" / game.module / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    declared["puzzles"] = [{"id": "riddle", "locationId": spot, "label": "The riddle",
+                            "rewardOccupant": {"id": linked, "resolution": "standDown"}}]
+    if left:  # A puzzle may name a person only if the module calls them hostile and their sheet has a rating.
+        declared["dispositions"][0]["disposition"] = "hostile"
+        (tmp_path / "characters" / (linked + ".json")).write_text(json.dumps({"name": SYLARA, "challengeRating": 1}))
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    acts = [{"action": "resolvePuzzle", "parameters": {"puzzleId": "riddle"}},
+            {"action": "resolveOccupant", "parameters": {"occupantId": oid, "outcome": "joined"}}]
+    origin = game.xp.freeze(game.party)
+    reply = json.dumps({"narration": "Well said.", "actions": acts if puzzle_first else acts[::-1]})
+    assert game.xp.problem(json.loads(reply)["actions"], origin) is None
+    monkeypatch.setattr(main, "display_dm_narration", lambda *a, **k: None)
+    main.process_ai_response(reply, game.party, {}, [{"role": "user", "content": "Player: Moonrise."}], player_input="Moonrise.",
+                             review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
+    live = json.loads((tmp_path / "live_state.json").read_text())
+    assert game.occupants.world_occupant(live, oid)["count"] == left and game.each() == [100, 100]
 
 
 @GROVE

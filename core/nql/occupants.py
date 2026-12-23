@@ -1243,6 +1243,17 @@ def _resolved_as(occupant: Any, place: str, parameters: Any) -> bool:
                for e in occupant.get("tally") or [])
 
 
+def joined_in_name_only(occupant: Any, parameters: Any) -> bool:
+    """A resolve as "joined" of a person who is here, or already with the
+    party. It changes nothing: people join only through updatePartyNPCs, and
+    whoever only offers help would vanish from their place. A creature's
+    "joined" stands, since creatures join as someone new."""
+    p = parameters if isinstance(parameters, dict) else {}
+    return (isinstance(occupant, dict) and occupant.get("kind") == "person"
+            and str(p.get("outcome") or "").strip().lower() == "joined"
+            and (occupant.get("count") != 0 or joined_entry(occupant) is not None))
+
+
 def _present_lines(here: Optional[Dict[str, Any]]) -> str:
     entries = present_roster(here or {})
     if not entries:
@@ -1376,6 +1387,10 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
             current = request(view=(place,), root=root)
             occupant = world_occupant((current or {}).get("live_state"), oid) if current and current.get("ok") else None
             entry = returnable_entry(occupant, place)
+            if joined_in_name_only(occupant, parameters):
+                info("OCCUPANTS: %s: %s as joined changes nothing; a person joins only through updatePartyNPCs"
+                     % (request_id, oid), category="location_transitions")
+                return {"ok": True, "correction": None}
             outcome = str((parameters if isinstance(parameters, dict) else {}).get("outcome") or "").strip().lower()
             if entry is None and outcome == "died":
                 # #1921: a present person above 0 HP is not killed by a story
