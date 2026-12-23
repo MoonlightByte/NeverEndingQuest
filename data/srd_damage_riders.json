@@ -2,7 +2,7 @@
   "_metadata": {
     "schemaVersion": 1,
     "created": "2026-11-04",
-    "description": "Typed SRD 5.2.1 damage riders (#1666): spells whose target takes an extra die from the caster's hits with an attack roll, keyed by the repository's canonical key; hand-authored and reviewed against the SRD text. holder target: the effect sits on the marked creature.",
+    "description": "Typed SRD 5.2.1 damage riders (#1666): spells whose target takes an extra die from the caster's hits with an attack roll, keyed by the repository's canonical key; hand-authored and reviewed against the SRD text. holder target: the effect sits on the marked creature. hitSpells: spells cast as a Bonus Action right after the caster's own melee hit, whose dice join that hit's damage.",
     "source": "System Reference Document 5.2.1, CC BY 4.0",
     "sourceRepository": "data/spell_repository.json"
   },
@@ -22,6 +22,19 @@
       "damageType": "necrotic",
       "holder": "target",
       "abilityIfNoneNamed": "Wisdom",
+      "source": "SRD 5.2.1",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+    }
+  },
+  "hitSpells": {
+    "divine_smite": {
+      "label": "Divine Smite",
+      "dice": 2,
+      "sides": 8,
+      "dicePerSlotLevelAbove1": 1,
+      "diceAgainst": {"undead": {"dice": 1, "named": "Undead"}, "fiend": {"dice": 1, "named": "a Fiend"}},
+      "damageType": "radiant",
+      "freeUse": "Paladin's Smite",
       "source": "SRD 5.2.1",
       "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
     }

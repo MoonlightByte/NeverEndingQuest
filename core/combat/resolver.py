@@ -6251,7 +6251,11 @@ def _adjudicated_riders(encounter, characters, proposal, target, rolls, event, g
     answered = [item for item in proposal.get("riderRolls") or []
                 if isinstance(item, dict) and item.get("combatantId") == target["combatantId"]]
     total = 0
-    for rider in (given if given is not None else attack_damage_riders(encounter, characters, actor_id, target)):
+    # Divine Smite, cast on a hit code scored before this ruling: its rolled dice.
+    spell = ((proposal.get("codeWeaponDamage") or {}).get("hitSpell") or {}).get("featureName")
+    riders = [*(given if given is not None else attack_damage_riders(encounter, characters, actor_id, target)),
+              *(item for item in answered if spell and item.get("label") == spell)]
+    for rider in riders:
         source = rider.get("source")
         faces = rider.get("faces") if given is not None else None
         if faces is None:

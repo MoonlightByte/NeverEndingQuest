@@ -28,6 +28,9 @@ from the caster's hits (Hex, Hunter's Mark: data/srd_damage_riders.json) is a
 bonusAction too, for the player: ``type_bonus_spells`` writes its ``cast``.
 So is a class feature whose use puts a lasting effect on its user (Rage:
 core/effects/features.py), for any actor with a sheet: ``type_feature_starts``.
+So is a spell cast right after the player's own melee hit (Divine Smite, the
+same file's hitSpells): ``type_hit_spells``. Its ``cast`` waits on the open
+attack roll and is paid only with a hit.
 """
 from __future__ import annotations
 
@@ -110,6 +113,19 @@ def _mark_payment(sheet: Dict[str, Any], actor_name: str, label: str, bonus: Dic
             "delta": -1}
 
 
+def _means(sheet: Dict[str, Any], label: str):
+    """What pays for the spell as the sheet stands: (the class feature that
+    casts it free or None, its (left, most), the lowest level with a slot left
+    or None, {level: (left, most)})."""
+    from core.combat.resolver import _resource_snapshot
+    from core.effects.riders import free_uses
+
+    free = free_uses().get(label)
+    uses = (_resource_snapshot(sheet, "featureUse", free) if free else None) or (0, 0)
+    slots = {n: _resource_snapshot(sheet, "spellSlot", "level%d" % n) or (0, 0) for n in range(1, 10)}
+    return free, uses, next((n for n, (left, most) in slots.items() if left and most), None), slots
+
+
 def _carries_mark(encounter: Dict[str, Any], characters: Dict[str, Any], actor_id: str, label: str,
                   creature: Dict[str, Any]) -> bool:
     from core.combat.resolver import attack_damage_riders
@@ -128,8 +144,8 @@ def mark_spell_note(encounter: Dict[str, Any], characters: Dict[str, Any], actor
     sheet: the Bonus Action it is, the attack it goes with, and the payment as
     the sheet stands now; on a creature that carries it already, that nothing is
     cast or paid. None when no player's sheet in the window lists one."""
-    from core.combat.resolver import _resource_snapshot, _sheet_lists_spell
-    from core.effects.riders import default_abilities, free_uses
+    from core.combat.resolver import _sheet_lists_spell
+    from core.effects.riders import default_abilities
     from core.managers.combat_state import combatant_by_id, is_hostile, resolve_creature_controller
 
     notes = []
@@ -144,10 +160,7 @@ def mark_spell_note(encounter: Dict[str, Any], characters: Dict[str, Any], actor
         for label, ability in default_abilities().items():
             if not _sheet_lists_spell(casting, label):
                 continue
-            free = free_uses().get(label)
-            uses = (_resource_snapshot(sheet, "featureUse", free) if free else None) or (0, 0)
-            slots = {n: _resource_snapshot(sheet, "spellSlot", "level%d" % n) or (0, 0) for n in range(1, 10)}
-            level = next((n for n, (left, most) in slots.items() if left and most), None)
+            free, uses, level, slots = _means(sheet, label)
             standing = [c for c in encounter.get("creatures") or [] if c.get("currentHitPoints")]
             marked = next((c for c in standing if _carries_mark(encounter, characters, actor_id, label, c)), None)
             shape, verb, to = "", "casts", ""
@@ -180,6 +193,172 @@ def mark_spell_note(encounter: Dict[str, Any], characters: Dict[str, Any], actor
                     actor["name"], label, cantrip, verb, shape, paid,
                     "Do not ask which ability %s hinders: if the player names none, take %s. " % (label, ability)
                     if ability else "", to))
+    return " ".join(notes) or None
+
+
+def _caster_of_hit_spell(encounter: Dict[str, Any], characters: Dict[str, Any], actor_id: Any):
+    """(actor, sheet, the spell's typed row) of a player who can cast a spell
+    right after their own melee hit, or None: their sheet lists it, and nothing
+    that forbids spells (Rage) runs."""
+    from core.combat.resolver import _sheet_lists_spell
+    from core.effects.features import forbids_concentration
+    from core.effects.riders import hit_spells
+    from core.managers.combat_state import combatant_by_id, resolve_creature_controller
+
+    actor = combatant_by_id(encounter, actor_id)
+    if actor is None or resolve_creature_controller(actor, encounter.get("combatState")) != "human":
+        return None
+    sheet = (characters or {}).get(actor.get("name")) or {}
+    casting = sheet.get("spellcasting")
+    if not isinstance(casting, dict) or forbids_concentration(sheet):
+        return None
+    row = next((row for row in hit_spells().values() if _sheet_lists_spell(casting, row["label"])), None)
+    return (actor, sheet, row) if row else None
+
+
+def waits_for_hit(bonus: Any) -> bool:
+    """A bonusAction code typed as a spell that is cast only when the attack hits."""
+    from core.effects.riders import hit_spells
+
+    return isinstance(bonus, dict) and bool(bonus.get("cast")) and bonus.get("featureName") in hit_spells()
+
+
+def types_hit_spell(intent: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The row of the spell cast right after a hit that the intent types: named
+    by its bonusAction, or, with none, by the free use among its resources."""
+    from core.effects.riders import hit_spell_named, hit_spells
+
+    bonus = intent.get("bonusAction")
+    if bonus is None:
+        return next((row for row in hit_spells().values() for item in intent.get("resources") or []
+                     if isinstance(item, dict) and item.get("kind") == "featureUse"
+                     and item.get("name") == row["freeUse"]), None)
+    if not isinstance(bonus, dict) or "item" in bonus:
+        return None
+    return next(filter(None, (hit_spell_named(bonus.get(key))
+                              for key in ("featureName", "spellName", "spell", "ability", "name"))), None)
+
+
+def hit_spell_bonus(encounter: Dict[str, Any], characters: Dict[str, Any], actor_id: Any, target_id: Any,
+                    intent: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The bonusAction of an intent that types the spell cast right after a hit
+    on ``target_id``, with the ``cast`` code pays: the free use first, else the
+    slot typed or, when that one is spent, the lowest left; None when it types
+    none, names another creature, or the actor cannot cast it."""
+    from core.combat.resolver import _resource_snapshot
+
+    caster = _caster_of_hit_spell(encounter, characters, actor_id)
+    bonus = intent.get("bonusAction") or {}
+    if caster is None or not target_id or types_hit_spell(intent) is not caster[2] or bonus.get("targetId") not in (
+            None, target_id):
+        return None
+    actor, sheet, row = caster
+    payment = _mark_payment(sheet, actor["name"], row["label"], bonus, intent)
+    level = _means(sheet, row["label"])[2]
+    if level and not (_resource_snapshot(sheet, payment["kind"], payment["name"]) or (0, 0))[0]:
+        payment.update(kind="spellSlot", name="level%d" % level)
+    return {"featureName": row["label"], "targetId": target_id, "cast": {
+        "actorId": actor_id, "mode": "adjudicated", "action": "cast", "ability": row["label"],
+        "description": row["label"], "targets": [], "effects": [],
+        "resources": [payment]}}
+
+
+def hit_spell_rider(encounter: Dict[str, Any], characters: Dict[str, Any], bonus: Dict[str, Any]) -> Dict[str, Any]:
+    """The dice the spell adds to the hit's damage: more for a slot above level
+    1 and against the creature types its row names (a monster sheet's typed
+    ``type``, as _rider_exemption reads it)."""
+    from core.effects.riders import hit_spells
+
+    row, paid = hit_spells()[bonus["featureName"]], bonus["cast"]["resources"][0]
+    against = _dice_against(encounter, characters, bonus["targetId"], row)
+    level = int(paid["name"][-1]) if paid["kind"] == "spellSlot" else 1
+    count = row["dice"] + row["dicePerSlotLevelAbove1"] * (level - 1) + (against["dice"] if against else 0)
+    return {"label": row["label"], "die": "%dd%d" % (count, row["sides"]), "damageType": row["damageType"]}
+
+
+def _dice_against(encounter: Dict[str, Any], characters: Dict[str, Any], target_id: Any,
+                  row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The row's entry for the target's creature type, or None."""
+    from core.combat.resolver import _raw_combatant_sheet
+    from core.managers.combat_state import combatant_by_id
+
+    target = combatant_by_id(encounter, target_id)
+    if target is None or target.get("type") in ("player", "npc"):
+        return None
+    kind = _raw_combatant_sheet(encounter, characters, target).get("type")
+    return row["diceAgainst"].get(kind.strip().casefold()) if isinstance(kind, str) else None
+
+
+def hit_spell_can_follow(encounter: Dict[str, Any], characters: Dict[str, Any], record: Any) -> Optional[Dict[str, Any]]:
+    """The bonusAction of the spell that can still be cast on the player's open
+    attack roll, or None: a melee weapon has hit, its damage is not rolled, the
+    spell is not cast yet, and a free use or a slot is left."""
+    if (not isinstance(record, dict) or record.get("hit") is not True or record.get("phase") != "damage"
+            or record.get("ready") is True or record.get("spell") or record.get("bonusAttack") or record.get("hitSpell")
+            or (record.get("rowAtOpen") or {}).get("type") != "melee"):
+        return None
+    caster = _caster_of_hit_spell(encounter, characters, record.get("actorId"))
+    if caster is None:
+        return None
+    _free, uses, level, _slots = _means(caster[1], caster[2]["label"])
+    if not uses[0] and not level:
+        return None
+    return hit_spell_bonus(encounter, characters, record["actorId"], record.get("targetId"),
+                           {"bonusAction": {"spellName": caster[2]["label"]}})
+
+
+def hit_spell_note(encounter: Dict[str, Any], characters: Dict[str, Any], pending: Dict[str, Any],
+                   correction: Any = None) -> Optional[str]:
+    """What T096 is told of the spell the acting player can cast right after a
+    melee hit (Divine Smite). With a plan: that it waits for the hit, and its
+    payment, or that nothing is left. With an open roll: only after a melee hit
+    it can still follow, the dice it adds. None otherwise; also for a hero who
+    makes more than one attack a turn, whose plan code does not roll."""
+    from core.combat.resolver import critical_rider
+    from core.nql.class_conditions import attack_action_count
+
+    open_roll = correction.get("openRollReply") if isinstance(correction, dict) else None
+    record = pending.get("weaponAttack") if isinstance(open_roll, dict) else None
+    notes = []
+    for actor_id in pending.get("actorIds") or []:
+        caster = _caster_of_hit_spell(encounter, characters, actor_id)
+        if caster is None:
+            continue
+        actor, sheet, row = caster
+        name, label = actor["name"], row["label"]
+        free, uses, level, slots = _means(sheet, label)
+        shape = "" if uses[0] else ", slotLevel: %s" % level
+        paid = ("a use of %s (%d of %s left)" % (free, *uses) if uses[0]
+                else "one level %d slot (%d of %d left)" % (level, *slots[level]) if level else None)
+        if isinstance(open_roll, dict):
+            bonus = hit_spell_can_follow(encounter, characters, record)
+            if bonus is None or record["actorId"] != actor_id:
+                continue
+            rider = hit_spell_rider(encounter, characters, bonus)
+            rider = critical_rider(rider) if record.get("critical") else rider
+            against = _dice_against(encounter, characters, bonus["targetId"], row)
+            notes.append(
+                "{0}'s {1} has just hit {2}, so {3} can follow now, as a Bonus Action. When the player's line smites, "
+                "set bonusAction {{spellName: {3}, targetId: {4}{5}}} on the player's intent, paid with {6}. The hit "
+                "stands: the game adds {7} {8}{9} to this same damage roll, and requiresPlayerInput.prompt asks for "
+                "that roll. When the player's line does not smite, leave {3} out.".format(
+                    name, open_roll.get("label"), record.get("targetName"), label, bonus["targetId"], shape, paid,
+                    rider["die"], rider["damageType"],
+                    " (%s is %s)" % (record.get("targetName"), against["named"]) if against else ""))
+        elif attack_action_count(sheet) > 1:
+            continue
+        elif paid is None:
+            notes.append(
+                "{0} has no spell slot and no use of {1} left for {2}. When the player says they smite, the attack "
+                "they name goes ahead alone: say in rollLead that nothing is left for the smite, and spend nothing. "
+                "When the player does not smite, leave {2} out.".format(name, free, label))
+        else:
+            notes.append(
+                "For {0}, {1} is a Bonus Action that follows a hit with a melee weapon or an Unarmed Strike. When the "
+                "player says they smite, the intent's action is the melee attack they name, or one with the weapon in "
+                "hand if they name none, and {1} is its bonusAction {{spellName: {1}, targetId{2}}}, paid with {3}. "
+                "Ask for the attack roll alone: the game takes the payment and asks for the smite's dice only when "
+                "the attack hits. When the player does not smite, leave {1} out.".format(name, label, shape, paid))
     return " ".join(notes) or None
 
 
@@ -297,25 +476,61 @@ def type_feature_starts(batch: Any, encounter: Dict[str, Any], characters: Dict[
     return batch
 
 
+def type_hit_spells(batch: Any, encounter: Dict[str, Any], characters: Dict[str, Any]) -> Any:
+    """The spell cast right after a hit (Divine Smite), typed by the planner on
+    the player's attack, becomes one bonusAction with the ``cast`` that waits on
+    the open attack roll; its payment leaves the Action."""
+    for intent in (batch.get("intents") if isinstance(batch, dict) else None) or []:
+        if not isinstance(intent, dict) or intent.get("action") != "attack":
+            continue
+        listed = intent.get("targets")
+        alone = (listed[0].get("combatantId") if isinstance(listed, list) and len(listed) == 1
+                 and isinstance(listed[0], dict) and not listed[0].get("hpDelta") else None)
+        target = intent.get("targetId") or alone
+        bonus = hit_spell_bonus(encounter, characters, intent.get("actorId"), target, intent)
+        if bonus is None:
+            continue
+        intent["bonusAction"] = bonus
+        intent["resources"] = [row for row in intent.get("resources") or [] if not _pays_mark(row, bonus["featureName"])]
+        if alone == target and not intent.get("playerRoll"):
+            # The creature named twice: code rolls the attack all the same.
+            intent.update(targetId=target, targets=[])
+    return batch
+
+
+def which_bonus_action(first: str, other: str) -> str:
+    """The question when the player's turn holds two Bonus Actions."""
+    return ("%s and %s both need your Bonus Action, and you have one each turn. Which one do you want to use?"
+            % (first, other))
+
+
+def bonus_action_label(sheet: Optional[Dict[str, Any]], bonus: Dict[str, Any]) -> Optional[str]:
+    """What the player calls a typed bonusAction: its item's or its feature's name."""
+    from core.nql.item_use import resolve_row
+
+    row = resolve_row(sheet, bonus["item"]) if isinstance(bonus.get("item"), dict) else None
+    return row[1].get("item_name") if row else bonus.get("featureName")
+
+
 def two_bonus_actions(intent: Dict[str, Any], sheet: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The question for the player when a mark or a feature's start stands beside another bonusAction, or None."""
+    """The question for the player when a mark, a feature's start or a spell
+    cast right after a hit stands beside another bonusAction, or None."""
     from core.effects.features import fight_start
     from core.effects.riders import rider_for
-    from core.nql.item_use import resolve_row
 
     bonus = intent.get("bonusAction")
     ops = _mark_ops(intent) if intent.get("action") in ("attack", "cast") else []
-    if isinstance(bonus, dict) and not bonus.get("cast") and not ops and isinstance(sheet, dict):
+    if isinstance(bonus, dict) and not ops and isinstance(sheet, dict):
         started = fight_start(intent, sheet, intent.get("actorId"))
-        ops = [{"effect": {"name": started[0]["feature"]}}] if started and not started[1] else []
-    if not isinstance(bonus, dict) or not ops or _casts_a_levelled_spell(intent) or bonus_name_refused(sheet, bonus):
+        ops = [{"effect": {"name": started[0]["feature"]}}] if started and not started[1] else [
+            {"effect": {"name": row["label"]}} for row in [types_hit_spell(dict(intent, bonusAction=None))] if row]
+    if (not isinstance(bonus, dict) or not ops or _casts_a_levelled_spell(intent)
+            or not bonus.get("cast") and bonus_name_refused(sheet, bonus)):
         return None
-    row = resolve_row(sheet, bonus["item"]) if isinstance(bonus.get("item"), dict) else None
-    other = row[1].get("item_name") if row else bonus.get("featureName")
+    other = bonus_action_label(sheet, bonus)
     if not other:
         return None
-    return ("%s and %s both need your Bonus Action, and you have one each turn. Which one do you want to use?"
-            % ((rider_for(None, ops[0]["effect"]) or {}).get("label") or ops[0]["effect"]["name"], other))
+    return which_bonus_action((rider_for(None, ops[0]["effect"]) or {}).get("label") or ops[0]["effect"]["name"], other)
 
 
 def _level(sheet: Dict[str, Any]) -> int:
