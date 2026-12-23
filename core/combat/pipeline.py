@@ -51,6 +51,7 @@ from core.combat.resolver import (
 )
 from core.managers.combat_state import (
     combatant_by_id,
+    compact_combat_event,
     bystanders_attacked,
     combat_provenance,
     has_left_fight,
@@ -62,6 +63,7 @@ from core.managers.combat_state import (
     left_by_resolution,
     resolve_creature_controller,
     round_ends,
+    round_events,
     stated_incapacitation,
     stated_only,
 )
@@ -225,6 +227,59 @@ def _defend_for_fled_target(current_encounter, actor, intent):
         "fromTargetId": intent["targetId"],
         "action": "defend",
     }
+
+
+def _spare_waiting_hero(encounter, characters, pending_turn, passed, events, actor, intent):
+    """Before the hero's first turn only one enemy may attack the hero.
+
+    A second one attacks somebody else who still stands: whoever the enemies
+    went for least often this round, then the one with the most hit points,
+    then the initiative order. Nobody else standing, a later round or a hero
+    whose turn has come leaves every attack as declared. Only typed fields
+    are read, and no provider is asked.
+    """
+    hero = combatant_by_id(encounter, intent.get("targetId"))
+    state = encounter.get("combatState") or {}
+    if (
+        pending_turn.get("round", state.get("round")) != 1
+        or intent.get("mode", "known") != "known"
+        or intent.get("action") != "attack"
+        or not hero
+        or hero.get("type") != "player"
+        or not is_combatant_targetable(hero)
+        or is_party_member(actor)
+        or hero["combatantId"] in set(state.get("actedThisRound") or []).union(passed)
+    ):
+        return intent, None
+    hero_id = hero["combatantId"]
+    attacked = {}
+    for event in round_events(encounter, 1) + [compact_combat_event(event) for event in events]:
+        attacker = combatant_by_id(encounter, event.get("actorId"))
+        if attacker is None or is_party_member(attacker):
+            continue
+        for target_id in {target.get("combatantId") for target in event.get("targets") or []}:
+            attacked[target_id] = attacked.get(target_id, 0) + 1
+    if not attacked.get(hero_id):
+        return intent, None
+    others = [target_id for target_id in _living_opponent_ids(encounter, actor) if target_id != hero_id]
+    order = list(state.get("initiativeOrder") or [])
+    others.sort(key=lambda target_id: (
+        attacked.get(target_id, 0),
+        -int(combatant_by_id(encounter, target_id).get("currentHitPoints") or 0),
+        order.index(target_id) if target_id in order else len(order),
+    ))
+    for target_id in others:
+        turned = dict(deepcopy(intent), targetId=target_id)
+        turned.pop("description", None)  # it may still name the hero
+        if validate_intent(encounter, characters, turned, strict=True)[0]:
+            return turned, {
+                "kind": "heroFirstTurnTarget",
+                "actorId": actor.get("combatantId"),
+                "fromTargetId": hero_id,
+                "action": "retarget",
+                "toTargetId": target_id,
+            }
+    return intent, None
 
 
 def _wake_struck_sleepers(event, encounter, characters):
@@ -829,6 +884,10 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 next_encounter, actor, intent
             )
         intent["stateVersion"] = revision
+        if stale_target_normalization is None:
+            intent, stale_target_normalization = _spare_waiting_hero(
+                next_encounter, next_characters, pending_turn, passed, events, actor, intent
+            )
         mode = intent.get("mode", "known")
         controller = resolve_creature_controller(
             actor,

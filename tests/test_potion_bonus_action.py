@@ -973,3 +973,78 @@ def test_receipt_excludes_spent_incompatible_and_repeated_ids():
                             dict(row, equipped=True, nql_id="item:d"), dict(row, charges={}, nql_id="item:e"),
                             dict(row, nql_id="item:f", heal={"sides": 8}), dict(row, nql_id="item:g", catalog_id="x")])
     assert acquisition.stock_total(sheet, row, item_catalog.entry(POTION)) == 3
+
+
+def ambush(others=2, enemies=3, **state):
+    """Enemies who act before the hero: the hero, companions with 9, 12, ... hit points, and maces."""
+    names = ["Mira"] + ["Kira", "Gareth", "Aldren"][:others]
+    party = [{"combatantId": name, "name": name, "type": "npc" if i else "player", "faction": "party",
+              "status": "alive", "currentHitPoints": 6 + 3 * i, "maxHitPoints": 20, "armorClass": 12}
+             for i, name in enumerate(names)]
+    foes = [{"combatantId": "foe%d" % i, "name": "Bandit %d" % i, "type": "enemy", "faction": "hostile",
+             "status": "alive", "currentHitPoints": 11, "maxHitPoints": 11, "armorClass": 12}
+            for i in range(enemies)]
+    order = [row["combatantId"] for row in foes + party]
+    encounter = {"encounterId": "E", "creatures": party + foes, "combatState": dict(
+        {"revision": 1, "round": 1, "initiativeOrder": order, "actedThisRound": [], "turnCursor": 0}, **state)}
+    sheets = {row["name"]: {"name": row["name"], "hitPoints": row["currentHitPoints"], "maxHitPoints": 20,
+                            "armorClass": 12} for row in party}
+    sheets.update({row["name"]: {"name": row["name"], "actions": [
+        {"name": "Mace", "attackBonus": 4, "damageDice": "1d6", "damageBonus": 0, "damageType": "bludgeoning",
+         "type": "melee"}]} for row in foes})
+    return encounter, sheets
+
+
+def swings(encounter, sheets, actors, face=2, **more):
+    """Who each enemy really attacks when all of them declare the hero."""
+    state = encounter["combatState"]
+    pending = {"baseRevision": 1, "round": state["round"], "turnId": "t", "actorIds": actors}
+    batch = {"stateVersion": 1, "intents": [dict(
+        {"actorId": actor, "mode": "known", "action": "attack", "ability": "Mace", "targetId": "Mira",
+         "abilityRow": {"combatantId": actor, "family": "actions", "index": 0}}, **more) for actor in actors]}
+    events = resolve_claimed_window(encounter, sheets, pending, batch,
+                                    r.DeterministicRollSource({"d20": [face] * 9, "d6": [1] * 9}))[0]
+    assert [event["intent"]["targetId"] for event in events] == [
+        event["outcome"]["targets"][0]["combatantId"] for event in events]
+    return [event["intent"]["targetId"] for event in events], events
+
+
+@pytest.mark.parametrize("face", [2, 15])
+def test_only_one_enemy_attacks_the_hero_before_the_first_own_turn(face):
+    encounter, sheets = ambush(enemies=5)
+    targets, events = swings(encounter, sheets, ["foe%d" % i for i in range(5)], face,
+                             description="The bandit swings at Mira.")
+    # the least attacked companion, then the one with more hit points left
+    assert targets == ["Mira", "Gareth", "Kira", "Gareth", "Kira"]
+    assert events[0]["intent"]["description"] == "The bandit swings at Mira."
+    assert "normalizations" not in events[0]
+    for event, target in zip(events[1:], targets[1:]):
+        assert "description" not in event["intent"]
+        assert event["normalizations"] == [{
+            "kind": "heroFirstTurnTarget", "actorId": event["actorId"], "fromTargetId": "Mira",
+            "action": "retarget", "toTargetId": target}]
+
+
+def test_an_attack_from_an_earlier_window_counts():
+    encounter, sheets = ambush(actedThisRound=["foe0"], turnCursor=1, roundEvents={"1": [
+        {"actorId": "foe0", "action": "attack", "targets": [{"combatantId": "Mira"}]},
+        {"actorId": "Kira", "action": "attack", "targets": [{"combatantId": "Gareth"}]}]})
+    assert swings(encounter, sheets, ["foe1", "foe2"])[0] == ["Gareth", "Kira"]
+
+
+def test_enemy_targets_stay_as_declared_outside_the_ambush():
+    three = ["foe0", "foe1", "foe2"]
+    encounter, sheets = ambush(enemies=1)
+    assert swings(encounter, sheets, ["foe0"], attacks=2)[0] == ["Mira"]  # one enemy, both blows
+    encounter, sheets = ambush(others=0)
+    assert swings(encounter, sheets, three)[0] == ["Mira"] * 3  # nobody else is there
+    encounter, sheets = ambush()
+    for row in encounter["creatures"][1:3]:
+        row.update(currentHitPoints=0, status="unconscious")
+    assert swings(encounter, sheets, three)[0] == ["Mira"] * 3  # nobody else stands
+    encounter, sheets = ambush(round=2)
+    assert swings(encounter, sheets, three)[0] == ["Mira"] * 3
+    encounter, sheets = ambush(actedThisRound=["Mira"])
+    assert swings(encounter, sheets, three)[0] == ["Mira"] * 3  # the hero has acted
+    encounter, sheets = ambush(initiativeOrder=["Mira", "foe0", "foe1", "foe2", "Kira", "Gareth"])
+    assert swings(encounter, sheets, three)[0] == ["Mira"] * 3  # the hero's turn has just passed
