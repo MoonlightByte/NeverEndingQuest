@@ -557,6 +557,26 @@ def _read_menu_sentence(menu, labels, details, line):
     return read_menu_answer(request_payload(menu, options, line))
 
 
+def _too_hard_for_a_new_hero(module):
+    """The sentence on an adventure made for a higher level than a new hero has, or ""."""
+    least = (module.get("level_range") or {}).get("min")
+    if type(least) is not int or least <= creation_build.NEW_HERO_LEVEL:
+        return ""
+    return (f"A new hero starts at level {creation_build.NEW_HERO_LEVEL}, and this adventure is made for heroes of "
+            f"level {least} or higher, so it will be very hard for a new hero.")
+
+
+def _hard_pick_note(conversation, module, opening):
+    """What the guide tells before the first question, or "": the player may have picked the adventure by its number
+    alone. Not again once an answer of this interview is published."""
+    begun = max(i for i, m in enumerate(conversation) if m.get("content") == opening)
+    if any(m.get("role") == "assistant" for m in conversation[begun:]):
+        return ""
+    hard = _too_hard_for_a_new_hero(module)
+    return hard and (hard + " The player has picked this adventure and may not have read that. Tell them so in this "
+                            "answer, before your question.")
+
+
 def present_module_options(conversation, modules, fact=""):
     """Show available modules to player using AI"""
     if not modules:
@@ -573,6 +593,7 @@ def present_module_options(conversation, modules, fact=""):
             f"{i}. **{module['display_name']}** ({level_label})\n"
             f"   {module['description']}"
             + (f"\n   Estimated play time: {module['play_time']}" if module['play_time'] != 'Unknown' else "")
+            + (f"\n   {_too_hard_for_a_new_hero(module)}" if _too_hard_for_a_new_hero(module) else "")
         )
     
     if _builder_option_shown():
@@ -584,6 +605,8 @@ def present_module_options(conversation, modules, fact=""):
     
     builder_clause = ("; the last one, creating a new adventure with the module builder, is coming soon"
                       if _builder_option_shown() else "")
+    hard_clause = (" Where a line above says that an adventure will be very hard for a new hero, tell the player so "
+                   "beside that adventure." if any(map(_too_hard_for_a_new_hero, modules)) else "")
     # AI prompt for module selection
     ai_prompt = f"""Welcome the player to NeverEndingQuest in a few warm sentences of your own, then present the available modules. Leave out what is unknown. Tell each adventure by its name and levels, not by its number of areas.
 You may draw on a few of these, never as a list:
@@ -601,7 +624,7 @@ Present EVERY listed option with its exact menu number{builder_clause}. Recommen
 only from its actual known level metadata; unknown is not level 1. Never choose
 for the player. Even a sole installed module needs the player's confirmation.
 
-Ask the player which module they'd like to play, and explain that they can type its number (1, 2, etc.) or its name, or simply say which adventure they want."""
+Ask the player which module they'd like to play, and explain that they can type its number (1, 2, etc.) or its name, or simply say which adventure they want.{hard_clause}"""
     
     _present_startup_menu(conversation, f"{fact}\n\n{ai_prompt}" if fact else ai_prompt, phase="startup_module_selection")
     
@@ -1968,6 +1991,8 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
             answers.append(record)
     answers = _unfolded_told(own, replies, since) + answers
     answers = _unwritten_told(own, replies, since) + answers
+    if turn.get("hard_pick") and "facts" not in tail:
+        answers.append(turn["hard_pick"])
     if answers:
         note["engine_answer"] = answers
     # Earlier asks give the guide context, not obligations. The player can defer any of them.
@@ -2520,13 +2545,14 @@ def ai_character_interview(conversation, module):
     # (never derived from old prose). STARTUP_REVIEW_MODE selects only the review.
     scoped = True
     _append_contract(conversation, build_character_creation_system_prompt(scoped=scoped))
-    _append_system_once(conversation, json.dumps({
+    opening = json.dumps({
         "task_purpose": "startup_character_interview",
         "selected_adventure": module,
         "instruction": "Continue the actual interview or begin with an identity question. "
                        "Old history is context, not proof of approval or saved state. "
                        "Follow the current startup response contract.",
-    }, ensure_ascii=False))
+    }, ensure_ascii=False)
+    _append_system_once(conversation, opening)
     if _creation_scope_current(conversation) is None:
         menu = creation_scope.creation_scope({})
         if menu is not None:
@@ -2542,6 +2568,7 @@ def ai_character_interview(conversation, module):
             rescoped = gear_given = False  # one re-scope per T092 response chain (r3 section 3.2)
             turn_items = []  # scope, state and drop items made this turn; saved only when it publishes (T4)
             turn = _new_turn(conversation)
+            turn["hard_pick"] = _hard_pick_note(conversation, module, opening)
             since = len(correction_context)
             next_request = None
 

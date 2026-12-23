@@ -1301,7 +1301,7 @@ def _scoped_turn(intent, narration="Which divine order calls to her?", claims=No
                        "choice_turn": claims or _NO_CLAIMS})
 
 
-def _run_scoped(wizard, monkeypatch, answers, lines, conversation=None):
+def _run_scoped(wizard, monkeypatch, answers, lines, conversation=None, module=None):
     """Drive ai_character_interview with scripted T092 answers and player lines; returns the history and calls."""
     calls = []
 
@@ -1322,8 +1322,62 @@ def _run_scoped(wizard, monkeypatch, answers, lines, conversation=None):
     monkeypatch.setattr("builtins.input", player)
     conversation = [] if conversation is None else conversation
     with pytest.raises(wizard.StartupCancelled):
-        wizard.ai_character_interview(conversation, {"name": "The_Thornwood_Watch"})
+        wizard.ai_character_interview(conversation, module or {"name": "The_Thornwood_Watch"})
     return conversation, calls
+
+
+_HARD_3 = ("A new hero starts at level 1, and this adventure is made for heroes of level 3 or higher, so it will be very "
+           "hard for a new hero.")
+
+
+def _adventure(name, *levels):
+    return dict(name=name, display_name=name.replace("_", " "), description="An adventure.", play_time="Unknown",
+                path="modules/" + name, level_range=dict(zip(("min", "max"), levels)))
+
+
+def test_the_menu_warns_of_an_adventure_above_a_new_heros_level(wizard, monkeypatch):
+    shown = []
+    monkeypatch.setattr(wizard, "_present_startup_menu", lambda c, prompt, **kw: shown.append(prompt))
+    monkeypatch.setattr(wizard, "_builder_option_shown", lambda: False)
+    easy, hard, unknown = _adventure("Low_Road", 1, 2), _adventure("High_Keep", 3, 5), _adventure("Far_Isle")
+    wizard.present_module_options([], [easy, hard, _adventure("Peak", 7, 9), unknown])
+    assert "1. **Low Road** (Levels 1-2)\n   An adventure.\n\n2. **High Keep** (Levels 3-5)\n   An adventure.\n   %s\n\n3. " % (
+        _HARD_3) in shown[0]
+    assert shown[0].count("A new hero starts") == 2 and _HARD_3.replace("level 3", "level 7") in shown[0]
+    assert shown[0].endswith("which adventure they want. Where a line above says that an adventure will be very hard for a "
+                             "new hero, tell the player so beside that adventure.")
+    # No such adventure: the menu's text is as before.
+    wizard.present_module_options([], [easy, unknown])
+    assert "new hero" not in shown[1] and shown[1].endswith("or simply say which adventure they want.")
+
+
+def test_the_level_of_a_new_hero_is_the_one_the_game_gives(wizard):
+    from core.nql import creation_build
+    assert creation_build.NEW_HERO_LEVEL == 1
+    root = Path(__file__).resolve().parents[1] / "modules"
+    for name, sentence in (("The_Thornwood_Watch", ""), ("Keep_of_Doom", _HARD_3)):
+        levels = [json.loads(p.read_bytes())["recommendedLevel"] for p in (root / name / "areas").glob("*_BU.json")]
+        assert wizard._too_hard_for_a_new_hero(_adventure(name, min(levels), max(levels))) == sentence
+    for wrong in ({}, None, dict(min="3"), dict(min=True), dict(max=5)):
+        assert wizard._too_hard_for_a_new_hero(dict(level_range=wrong)) == ""
+
+
+def test_a_player_who_picked_by_number_hears_the_warning_before_the_first_question(scoped, monkeypatch):
+    # The pick alone starts the interview, so the first answer has to say it: also after a refused one, and only once.
+    told = _HARD_3 + (" The player has picked this adventure and may not have read that. Tell them so in this answer, "
+                      "before your question.")
+    nothing = {"class_key": None, "species_key": None, "background_key": None, "choices": {}, "ability_scores": None,
+               "considering": {"class_keys": [], "species_keys": [], "background_keys": []}}
+    picked = [dict(role="assistant", content="Welcome! 1 or 2?"), dict(role="user", content="2")]
+    hard, answers = _adventure("High_Keep", 3, 5), ["not a startup response", _scoped_turn(nothing), _scoped_turn(nothing)]
+    conversation, calls = _run_scoped(scoped, monkeypatch, answers, ["A bard."], list(picked), hard)
+    assert not answers and [_engine_answers(m)[-1:] == [told] for _, m in calls] == [True, True, False]
+    assert told not in json.dumps([_engine_answers(m) for _, m in calls[2:]])
+    assert told not in [m["content"] for m in conversation]
+    # Taken up again later, or an adventure for a new hero: nothing is said.
+    _, again = _run_scoped(scoped, monkeypatch, [_scoped_turn(nothing)], [], conversation, hard)
+    _, easy = _run_scoped(scoped, monkeypatch, [_scoped_turn(nothing)], [], list(picked), _adventure("Low_Road", 1, 2))
+    assert not any("A new hero starts" in m[-1]["content"] for _, m in again + easy)
 
 
 def _purposes(conversation):

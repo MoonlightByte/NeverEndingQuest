@@ -17,6 +17,7 @@ from core.leveling import choices as leveling_choices
 from core.nql import creation_scope
 from core.nql.creation_scope import _Data, _ability_options, _class_points, _feat_spell_points, _slug
 
+NEW_HERO_LEVEL = 1  # the level every hero made here begins at
 ABILITIES = ("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")
 CREATIVE_FIELDS = ("name", "alignment", "personality_traits", "ideals", "bonds", "flaws")
 OPTIONAL_CREATIVE_FIELDS = ("backstory", "appearance", "feature_descriptions")
@@ -420,7 +421,7 @@ def build_level_one_sheet(intent: Dict[str, Any], creative: Optional[Dict[str, A
         "name": creative["name"].strip(), "alignment": creative["alignment"],
         "personality_traits": creative["personality_traits"], "ideals": creative["ideals"],
         "bonds": creative["bonds"], "flaws": creative["flaws"],
-        "level": 1, "race": species["name"], "class": class_name, "background": background["name"],
+        "level": NEW_HERO_LEVEL, "race": species["name"], "class": class_name, "background": background["name"],
         "subclass": None, "status": "alive", "condition": "none", "condition_affected": [],
         "experience_points": 0, "temporaryEffects": [], "injuries": [],
         "abilities": _ability_scores(b, background, rolled),
