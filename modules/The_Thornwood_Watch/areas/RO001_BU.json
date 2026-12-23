@@ -734,7 +734,7 @@
         "Evidence of coordinated sabotage suggests this was part of Malarok's larger plan",
         "The tower's strategic position could serve as an early warning post once restored"
       ],
-      "dmInstructions": "A handful of bandits are stationed here to prevent repairs and watch for ranger activity. They have Perception +1 and will spot approaching parties on a roll of 12+ unless stealth is used. If the party searches the area thoroughly (Investigation DC 12), they find the missing clapper hidden among the rubble. The bandits will flee if reduced to half health, preferring to report back to their superiors rather than fight to the death.",
+      "dmInstructions": "A handful of bandits are stationed here to prevent repairs and watch for ranger activity. They have Perception +1 and will spot approaching parties on a roll of 12+ unless stealth is used. If the party searches the area thoroughly (Investigation DC 12), they find the missing clapper hidden among the rubble. If that check fails, the clapper is well hidden but not lost. Say so, and offer to keep searching. Searching on takes one hour and needs no new check; when the hour has passed, the party finds the clapper. The offer itself takes no time; the hour passes only when they search on. The bandits will flee if reduced to half health, preferring to report back to their superiors rather than fight to the death.",
       "doors": [],
       "traps": [],
       "dcChecks": [

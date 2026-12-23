@@ -2199,10 +2199,15 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
               "Finding the cache still takes the Investigation check, DC 12. Sila's iron-banded chest is in it. If "
               "that check fails, the cache is well hidden but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache. "
               "The offer itself takes no time; the hour passes only when they search on.")),
+    ("RO06", ("they find the missing clapper hidden among the rubble. If that check fails, the clapper is well "
+              "hidden but not lost. Say so, and offer to keep searching.", "takes one hour and needs no new check; when "
+              "the hour has passed, the party finds the clapper. The offer itself takes no time; the hour passes only "
+              "when they search on. The bandits will flee")),
 ])
 @pytest.mark.parametrize("bells", ["started", "completed"])
-def test_ways_to_silas_chest_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways, bells):
-    """A failed search for the trail or the cache costs an hour, not the chest, and ringing the bells hides neither."""
+def test_second_ways_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways, bells):
+    """A failed search for the trail, the cache or the bell clapper costs an hour, not the thing. Ringing the bells
+    hides neither the trail nor the cache; the clapper is no longer looked for."""
     import json
     from utils import completed_scenes, shipped_modules
     module = "The_Thornwood_Watch"
@@ -2221,12 +2226,12 @@ def test_ways_to_silas_chest_reach_story_and_reviewer(tmp_path, monkeypatch, her
         format="nql-live-state", places=["loc:%s/%s" % (module, here)],
         quests=[dict(id="quest:%s/SQ001" % module, status=bells)])))
     swapped = completed_scenes.project(module, room) is not room
-    assert swapped == (here == "RO05" and bells == "completed")
+    assert swapped == (here != "RO03" and bells == "completed")
     story, _arrival, *reviews = _scene_inputs(room, module, "RO001", monkeypatch)  # arrival prose gets no instructions
     assert len(reviews) == 2
     for body in (story, *reviews):
         for words in ways:
-            assert words in body
+            assert (words in body) == (here != "RO06" or bells == "started")
     if here == "RO05":  # the check the mark points to is still offered
         assert any(check.startswith("Investigation DC 12: Follow drag marks") for check in room["dcChecks"])
 
