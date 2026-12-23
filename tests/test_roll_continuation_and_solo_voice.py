@@ -3434,6 +3434,100 @@ def test_ways_need_sound_records_and_no_fight(shipped_ways, monkeypatch, case):
     assert quest_leads.ways("The_Thornwood_Watch") is None
 
 
+_GATE_CROWD = "Bandit Captain Gorvek, Bandit Sentries and Bandit Warriors"
+_WHO_STORY = (
+    "Engine note: here at this place now, by the game's record: " + _GATE_CROWD + ", and nobody else. Malarok the Corruptor is "
+    "not at this place. Somebody who is not here cannot be fetched or asked from here, and these people say so. When the "
+    "player asks to talk, or still waits for an answer, one of these gives it now, in this reply, unless this place's "
+    "instructions start a fight first.")
+_WHO_REVIEW = (
+    "Engine note for this review. The storyteller was told who is at this place now, by the game's record: " + _GATE_CROWD +
+    ", and nobody else. Malarok the Corruptor is not at this place. Any of them may come and answer when the player asks to "
+    "talk, and may say who is not here, without a check and whatever was said before. Do not reject a draft for that. An "
+    "answer opens no gate, wins no agreement and proves nothing else.")
+_AWAY = " Malarok the Corruptor is not at this place."
+
+
+@pytest.fixture
+def at_the_gate(shipped_ways):
+    """The party before the bandits' camp; `who(changes)` reads the note with these occupants changed."""
+    import json
+    from utils import quest_leads
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+
+    def who(changes=None, here="TW05", fight="", **live):
+        game.stand(here, [("TW02", here)], fight=fight)
+        rows = {}
+        for place, key, name, size in (
+                ("NC05", "malarok_the_corruptor", "Malarok the Corruptor", dict(count=1)),
+                ("NC05", "corrupted_wolf", "Corrupted Wolf", dict(range=dict(min=1, max=2))),
+                ("TW05", "bandit_captain_gorvek", "Bandit Captain Gorvek", dict(count=1)),
+                ("TW05", "bandit_sentry", "Bandit Sentry", dict(range=dict(min=2, max=4))),
+                ("TW05", "bandit_warrior", "Bandit Warrior", dict(range=dict(min=2, max=4))),
+                ("TW06", "merchant_kael", "Merchant Kael", dict(count=1))):
+            rows[key] = dict(id="occ:The_Thornwood_Watch/%s/%s" % (place, key), name=name,
+                             location="loc:The_Thornwood_Watch/" + place, **size)
+            rows[key].update((changes or {}).get(key, {}))
+        Path("live_state.json").write_text(json.dumps(dict(game.live, occupants=list(rows.values()), **live)))
+        return quest_leads.who("The_Thornwood_Watch")
+
+    game.who = who
+    return game
+
+
+def test_who_is_here_is_the_replayed_text_at_the_marked_place_only(at_the_gate):
+    import json
+    from utils import quest_leads
+    game = at_the_gate
+    assert game.who() == (_WHO_STORY, _WHO_REVIEW)
+    assert quest_leads.with_who(("S", "R"), game.who()) == ("S " + _WHO_STORY, "R " + _WHO_REVIEW)
+    assert quest_leads.with_who(None, game.who()) == game.who()
+    assert quest_leads.with_who(("S", "R"), None) == ("S", "R") and quest_leads.with_who(None, None) is None
+    # The Nexus has people too, but no mark: its own text starts the fight.
+    assert game.who(here="NC05") is None and game.who(fight="TW05-E1") is None
+    # A game begun before the mark reads the installed copy; a mark that cannot be read says nothing.
+    path = game.folder / "module_declaration.json"
+    said = json.loads(path.read_text())
+    mark = said.pop("whoIsHere")
+    path.write_text(json.dumps(said))
+    assert game.who() == (_WHO_STORY, _WHO_REVIEW)
+    for wrong in ([], ["TW05"], dict(TW05=["x"]), dict(TW05=dict(notHere=3)), dict(TW06={})):
+        path.write_text(json.dumps(dict(said, whoIsHere=wrong)))
+        assert game.who() is None, wrong
+    # No name, or an id that this game does not hold: the list stands without that sentence.
+    for plain in ({}, dict(notHere=[]), dict(notHere=["occ:The_Thornwood_Watch/NC05/nobody"])):
+        path.write_text(json.dumps(dict(said, whoIsHere=dict(TW05=plain))))
+        assert game.who() == (_WHO_STORY.replace(_AWAY, ""), _WHO_REVIEW.replace(_AWAY, ""))
+    assert mark == dict(TW05=dict(notHere=["occ:The_Thornwood_Watch/NC05/malarok_the_corruptor"]))
+
+
+def test_who_is_here_follows_the_records(at_the_gate):
+    game, here = at_the_gate, "loc:The_Thornwood_Watch/TW05"
+    gone = dict(count=0)
+
+    def crowd(**changes):
+        story, review = game.who(changes)
+        listed = story.partition("record: ")[2].partition(", and nobody else.")[0]
+        assert review.partition("record: ")[2].partition(", and nobody else.")[0] == listed
+        assert (_AWAY in story) == (_AWAY in review)
+        return listed, _AWAY in story
+
+    # Beaten or gone: not named. One left of a group: named as one.
+    assert crowd(bandit_captain_gorvek=gone) == ("Bandit Sentries and Bandit Warriors", True)
+    assert crowd(bandit_captain_gorvek=gone, bandit_warrior=gone, bandit_sentry=dict(count=1)) == ("Bandit Sentry", True)
+    # Whoever came along stands here as well, by the record.
+    assert crowd(merchant_kael=dict(location=here))[0] == (
+        "Bandit Captain Gorvek, Bandit Sentries, Bandit Warriors and Merchant Kael")
+    # Malarok himself at the gate, or beaten: nobody says that he is elsewhere.
+    assert crowd(malarok_the_corruptor=dict(location=here)) == ("Malarok the Corruptor, " + _GATE_CROWD, False)
+    assert crowd(malarok_the_corruptor=gone) == (_GATE_CROWD, False)
+    # Nobody left, a name that is no line, or a party that the engine has elsewhere: no note.
+    assert game.who(dict.fromkeys(("bandit_captain_gorvek", "bandit_sentry", "bandit_warrior"), gone)) is None
+    assert game.who(dict(bandit_sentry=dict(name="Bandit\nSentry"))) is None
+    assert game.who(characters=[dict(id="char:pip", location="loc:The_Thornwood_Watch/TW02")]) is None
+
+
 def test_the_reviewer_ends_a_wait_in_the_next_reply():
     """Word for word the rule tried on the real model (replay34, replay40 and replay45, arm B)."""
     from main import load_validation_prompt
@@ -3821,6 +3915,15 @@ def test_turn_notes_keep_the_ways_on_a_roll_unless_a_check_failed(monkeypatch):
         def read(*args):
             raise error
         monkeypatch.setattr(quest_leads, "ways", read)
+
+    # Who is here stands last, on the same turns as the ways.
+    monkeypatch.setattr(quest_leads, "who", lambda m: ("W" + m, "V"))
+    for roll, start in ((False, ("S ", "R ")), (True, ("", ""))):
+        assert main._turn_lead_notes(party, settles_roll=roll, check_failed=False, campaign_end=False) == (
+            start[0] + _WAYS_STORY + " WOld_World", start[1] + _WAYS_REVIEW + " V")
+    assert main._turn_lead_notes(party, settles_roll=True, check_failed=True, campaign_end=False) is None
+    assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=True) is None
+    monkeypatch.setattr(quest_leads, "who", lambda m: None)
 
     fail(IndexError("x"))
     assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False) == ("S", "R")
