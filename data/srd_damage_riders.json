@@ -12,6 +12,7 @@
       "die": "1d6",
       "damageType": "force",
       "holder": "target",
+      "freeUse": "Favored Enemy",
       "source": "SRD 5.2.1",
       "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
     },

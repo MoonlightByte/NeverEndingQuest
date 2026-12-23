@@ -6,12 +6,23 @@
     "source": "System Reference Document 5.2.1, CC BY 4.0",
     "sourceRepository": "data/spell_repository.json",
     "sourceSha256": "5fafd1c79e869dbca686e3efbc18e9e680119b55a662400b1e1513892c9068ee",
-    "totalRecords": 4,
+    "totalRecords": 6,
     "riderTiming": "Ray of Frost expires at end of round N+1; SRD says start of caster next turn. Approved end-of-round approximation.",
     "excludedRiders": ["Chill Touch: prevents healing", "Shocking Grasp: prevents Opportunity Attacks", "Guiding Bolt: existing record retained; next-attack advantage outside this change"],
     "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
   },
   "attacks": {
+    "eldritch_blast": {
+      "name": "Eldritch Blast",
+      "attack": "ranged",
+      "damageKind": "force",
+      "abilityModifierToDamage": false,
+      "contractKey": "eldritch_blast",
+      "source": "SRD 5.2.1 p.127",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "maxCharacterLevel": 4,
+      "namedInPrompt": false
+    },
     "fire_bolt": {
       "name": "Fire Bolt",
       "attack": "ranged",
@@ -29,6 +40,16 @@
       "contractKey": "guiding_bolt",
       "source": "SRD 5.2.1 p.138",
       "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+    },
+    "poison_spray": {
+      "name": "Poison Spray",
+      "attack": "ranged",
+      "damageKind": "poison",
+      "abilityModifierToDamage": false,
+      "contractKey": "poison_spray",
+      "source": "SRD 5.2.1 p.153",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "namedInPrompt": false
     },
     "ray_of_frost": {
       "name": "Ray of Frost",

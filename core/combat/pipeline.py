@@ -51,6 +51,7 @@ from core.combat.resolver import (
 )
 from core.managers.combat_state import (
     combatant_by_id,
+    compact_combat_event,
     bystanders_attacked,
     combat_provenance,
     has_left_fight,
@@ -62,8 +63,16 @@ from core.managers.combat_state import (
     left_by_resolution,
     resolve_creature_controller,
     round_ends,
+    round_events,
     stated_incapacitation,
     stated_only,
+)
+
+
+PLAYER_OUTCOME_REMEDY = (
+    "From the player's rolls, give targets [{combatantId, hpDelta}] "
+    "(hpDelta 0 on a miss), or set requiresPlayerInput for the roll it "
+    "still needs (the damage dice after a hit)."
 )
 
 
@@ -78,6 +87,11 @@ class CombatIntentError(ValueError):
 
 class CombatPlayerInputRequired(CombatIntentError):
     """The player's claimed turn needs a roll or decision before resolution."""
+
+
+class CombatSpellRollDue(CombatIntentError):
+    """The player's cast of a spell attack states no outcome, and nobody has
+    rolled its d20 yet. The intent goes back once; the next time code asks."""
 
 
 class CombatBonusAttackRollRequired(Exception):
@@ -225,6 +239,59 @@ def _defend_for_fled_target(current_encounter, actor, intent):
         "fromTargetId": intent["targetId"],
         "action": "defend",
     }
+
+
+def _spare_waiting_hero(encounter, characters, pending_turn, passed, events, actor, intent):
+    """Before the hero's first turn only one enemy may attack the hero.
+
+    A second one attacks somebody else who still stands: whoever the enemies
+    went for least often this round, then the one with the most hit points,
+    then the initiative order. With nobody else to attack it holds back and
+    defends. A later round or a hero whose turn has come leaves every attack
+    as declared. Only typed fields are read, and no provider is asked.
+    """
+    hero = combatant_by_id(encounter, intent.get("targetId"))
+    state = encounter.get("combatState") or {}
+    if (
+        pending_turn.get("round", state.get("round")) != 1
+        or intent.get("mode", "known") != "known"
+        or intent.get("action") != "attack"
+        or not hero
+        or hero.get("type") != "player"
+        or not is_combatant_targetable(hero)
+        or is_party_member(actor)
+        or hero["combatantId"] in set(state.get("actedThisRound") or []).union(passed)
+    ):
+        return intent, None
+    hero_id = hero["combatantId"]
+    attacked = {}
+    for event in round_events(encounter, 1) + [compact_combat_event(event) for event in events]:
+        attacker = combatant_by_id(encounter, event.get("actorId"))
+        if attacker is None or is_party_member(attacker):
+            continue
+        for target_id in {target.get("combatantId") for target in event.get("targets") or []}:
+            attacked[target_id] = attacked.get(target_id, 0) + 1
+    if not attacked.get(hero_id) or not validate_intent(encounter, characters, intent, strict=True)[0]:
+        return intent, None
+    record = {"kind": "heroFirstTurnTarget", "actorId": actor.get("combatantId"), "fromTargetId": hero_id}
+    others = [target_id for target_id in _living_opponent_ids(encounter, actor) if target_id != hero_id]
+    if not others:
+        return {
+            "actorId": actor.get("combatantId"),
+            "stateVersion": intent.get("stateVersion"),
+            "mode": "known",
+            "action": "defend",
+            "description": "The combatant takes a defensive stance.",
+        }, dict(record, action="defend")
+    order = list(state.get("initiativeOrder") or [])
+    target_id = min(others, key=lambda target_id: (
+        attacked.get(target_id, 0),
+        -int(combatant_by_id(encounter, target_id).get("currentHitPoints") or 0),
+        order.index(target_id) if target_id in order else len(order),
+    ))
+    turned = dict(deepcopy(intent), targetId=target_id)
+    turned.pop("description", None)  # it may still name the hero
+    return turned, dict(record, action="retarget", toTargetId=target_id)
 
 
 def _wake_struck_sleepers(event, encounter, characters):
@@ -612,7 +679,7 @@ def _resolve_off_hand(encounter, characters, actor, controller, bonus, event_id,
 
 
 def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonus, event_id, roll_source,
-                          clamp_feature_heals=False):
+                          clamp_feature_heals=False, durable_owners=None):
     """R2: the actor's typed Bonus Action, resolved and applied before its
     Action (owner: bonus action first). Returns (record, encounter,
     characters); the record rides on the actor's one event."""
@@ -651,13 +718,14 @@ def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonu
     problems = validate_event(resolution.get("event"))
     if problems:
         raise CombatIntentError("; ".join(problems), actor_id, {"violations": problems})
-    next_encounter, next_characters = apply_resolution(encounter, characters, resolution)
+    next_encounter, next_characters = apply_resolution(encounter, characters, resolution,
+                                                       concentration_owners=durable_owners)
     return bonus_record(bonus, resolution["event"]), next_encounter, next_characters
 
 
 def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_source, clamp_feature_heals=False,
                            drop_removals_for=(), durable_owners=frozenset(), world_focus=None,
-                           *, companion_ids=frozenset()):
+                           *, companion_ids=frozenset(), spell_rolls_due=None):
     """Resolve a provider batch sequentially and return staged events.
 
     The batch must contain one ordered intent per claimed actor. Actors
@@ -669,7 +737,10 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
     over its typed limit; a heal still over it is clamped and journaled.
     ``durable_owners`` (#145): the names whose sheets are character files the
     commit writes; only they give or receive a ``handOver``.
+    ``spell_rolls_due``: {actorId: "correct" | "ask"} for the player's cast of
+    a spell attack that states no outcome before its d20 is rolled.
     """
+    spell_rolls_due = spell_rolls_due or {}
     if not isinstance(pending_turn, dict):
         raise CombatIntentError("A persisted pending turn is required")
     state = encounter.get("combatState") or {}
@@ -829,6 +900,10 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 next_encounter, actor, intent
             )
         intent["stateVersion"] = revision
+        if stale_target_normalization is None:
+            intent, stale_target_normalization = _spare_waiting_hero(
+                next_encounter, next_characters, pending_turn, passed, events, actor, intent
+            )
         mode = intent.get("mode", "known")
         controller = resolve_creature_controller(
             actor,
@@ -893,7 +968,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
         elif bonus is not None:
             bonus_done, next_encounter, next_characters = _resolve_bonus_action(
                 next_encounter, next_characters, actor, controller, intent, bonus, event_id,
-                roll_source, clamp_feature_heals,
+                roll_source, clamp_feature_heals, durable_owners,
             )
             # The bonus action's own use, listed again on the Action, is the
             # same spend: it is not taken twice.
@@ -1020,11 +1095,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 # feature heal) are raised first, below: a shot with an empty
                 # quiver gets the engine's refusal, not a request for an outcome.
                 if controller == "human":
-                    remedy = (
-                        "From the player's rolls, give targets [{combatantId, hpDelta}] "
-                        "(hpDelta 0 on a miss), or set requiresPlayerInput for the roll it "
-                        "still needs (the damage dice after a hit)."
-                    )
+                    remedy = PLAYER_OUTCOME_REMEDY
                 else:
                     remedy = (
                         "Declare it with mode 'known', the listed weapon/action row's rowRef as "
@@ -1069,6 +1140,9 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 clamp_feature_heals=clamp_feature_heals,
                 # #725: this actor's refused remove op was re-ruled once.
                 drop_refused_removals=actor_id in drop_removals_for,
+                # A mark cast this turn is news to the planner: the damage it
+                # states for a spell keeps its own dice, as before.
+                riders=[] if bonus_done and bonus_done.get("effects") and intent.get("action") == "cast" else None,
             )
         else:
             raise CombatIntentError("Unknown intent mode %r" % mode, actor_id)
@@ -1158,6 +1232,23 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 actor_id,
                 {"violations": event_problems},
             )
+        # After every refusal above: a cast the engine turns down is never rolled for.
+        if spell_rolls_due.get(actor_id) == "correct":
+            raise CombatSpellRollDue(
+                "%s's attack on %s states no outcome. No attack roll has been made yet: ask for the d20 first. %s"
+                % (actor.get("name") or actor_id,
+                   combatant_by_id(next_encounter, intent["targetId"]).get("name") or intent["targetId"],
+                   PLAYER_OUTCOME_REMEDY),
+                actor_id,
+                {"retryable": True},
+            )
+        if spell_rolls_due.get(actor_id) == "ask":
+            # The player's line comes from the typed fields (_request_text).
+            raise CombatPlayerInputRequired(
+                "The player's turn needs additional input", actor_id,
+                {"request": {"kind": "roll", "phase": "attack", "die": "1d20",
+                             "spellName": intent.get("ability") or intent.get("spellName")}},
+            )
         next_encounter, next_characters = apply_resolution(
             next_encounter,
             next_characters,
@@ -1187,6 +1278,11 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             before_characters,
             next_characters,
         )
+        if bonus_done is not None and bonus_done.get("effects"):
+            # A spell cast as the Bonus Action: its effects (and what they
+            # replaced) lead the event's own, so commit and recovery apply them.
+            for key in ("normalizations", "effects"):
+                resolution["event"][key] = bonus_done.pop(key, []) + list(resolution["event"].get(key) or [])
         if stood:
             # #1889: after this actor's own resolution is applied (an empty
             # effectOps falls back to event.effects, so not before), its
