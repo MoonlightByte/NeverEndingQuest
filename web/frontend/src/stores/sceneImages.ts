@@ -3,8 +3,8 @@ import type { SceneImagesStatePayload } from '../contract/events'
 
 /**
  * Whether scene images can be made this session, as the server last sent it (memory only).
- * The server turns them off after an account or API failure, a hosted play limit or a network
- * failure, until the next launch or a new OpenAI key. `notice` holds the popup text to show once.
+ * The server turns them off only when the account cannot use the image models, until the next
+ * launch or a new OpenAI key; any other failure leaves the button usable. `notice` holds the popup text to show once.
  */
 export const useSceneImages = create<{
   available: boolean

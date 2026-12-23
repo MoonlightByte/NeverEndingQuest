@@ -6091,9 +6091,9 @@ def handle_generate_image(data):
     """A scene image (web/scene_images.py, ported from the hosted version): the
     director model draws the narration with the typed cast and one character
     reference sheet. Every outcome answers at once or within the call's 180 s
-    timeout, to every connection (#1396, #1640). Only an account the API
-    refuses, or no answer at all, turns scene images off for this session:
-    the pages grey the button (scene_images_state), and an account refusal
+    timeout, to every connection (#1396, #1640). Only an account that
+    cannot use the image models turns scene images off for this session:
+    the pages grey the button (scene_images_state), and the refusal
     shows a popup, except through the hosted gateway, whose key is not the
     player's. Any other failure answers once and leaves the button
     usable. The reason comes from typed fields only; the provider's message

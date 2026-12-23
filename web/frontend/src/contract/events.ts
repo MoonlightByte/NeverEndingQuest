@@ -215,7 +215,7 @@ export interface PlayAllowancePeriod { used_fraction: number; minutes_left_estim
  * `refused_input` only to the page whose line was refused; `refused_start` only to the page whose start was
  * refused (nothing is starting). */
 /** Why scene images are off for this session (typed; never the provider's text). */
-export type SceneImagesReason = 'unsupported' | 'error' | 'limit' | 'timeout' | 'network'
+export type SceneImagesReason = 'unsupported'
 /** Whether scene images can be made this session: sent on connect and when it changes. `notify` (with
  * `message`) is set only on the change itself, so a page shows the popup once and a reload does not. */
 export interface SceneImagesStatePayload {
