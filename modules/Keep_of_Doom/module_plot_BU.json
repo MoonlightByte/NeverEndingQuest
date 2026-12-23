@@ -154,6 +154,13 @@
         {"label": "Search the keep for the source of the curse", "destinationLocationId": "C05", "publicRoad": ["C01", "C03", "C05"], "until": {"visited": ["C05"]}, "recommendedLevel": 4},
         {"label": "End the curse in the Relic Chamber", "destinationLocationId": "E07", "publicRoad": ["E04", "E06", "E07"], "after": {"visited": ["E07"]}, "recommendedLevel": 4}
       ]},
+      "completedScenes": [
+        {
+          "locationId": "E07",
+          "description": "A perfectly circular chamber beneath the keep, its domed ceiling covered in arcane symbols. Seven carved pillars stand around a raised dais, where the shadow relic floats, and dry channels form circles in the floor around it. A throne-like chair stands at the far side. Where the Shadow Cage hung, only wisps of shadow are left.",
+          "dmInstructions": "Sir Garran's fate is settled. The Shadow Cage has fallen apart and Scout Elen is free: weak, but alive and able to walk and speak. The Shadow Relic takes no actions until it is first struck; each time it takes damage one Shadow Manifestation rises beside it, never more than two in the fight. Once it has been struck, the shadow relic also attempts to influence party members with whispered offers (DC 14 Wisdom saves to resist). Players can choose to destroy the relic (requiring specific light-based attacks discovered earlier), contain it using the ritual markings (requiring Arcana DC 16), or attempt to cleanse it of corruption (requiring the Knight's Heart and a major sacrifice)."
+        }
+      ],
       "title": "The Heart of Darkness",
       "description": "Within the keep's depths lies the source of the curse: the vengeful spirit of Sir Garran Vael, corrupted by dark magic. The party must confront him, either by combat, exorcism, or fulfilling his final wish to find peace.",
       "location": "TCD001",
