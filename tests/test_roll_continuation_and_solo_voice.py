@@ -3901,6 +3901,38 @@ def test_the_trip_that_cannot_be_read_leaves_the_draft_as_it_was(reviewed, monke
         game.run(LiveTurnScope(), [draft], [True])
 
 
+def test_a_move_to_where_the_party_stands_goes_on_along_the_trip(reviewed, monkeypatch):
+    import main
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, escort, clock = game.move, game.escort, game.clock
+    people = [escort("gareth", "RO01"), escort("kael", "RO01")]
+    # To the goal of the trip under way or, first, the one the draft names, with whom it meant to bring here.
+    result, accepted, _ = game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])
+    assert accepted == [move("RO01"), clock, *people] and result["approved_transition_plan"].named_stop is False
+    onward = game.handler.next_stop_of_trip([move("TW02", "NC01"), escort("elen", "TW02"), escort("kael", "RO03"), clock], game.party)
+    assert onward == [move("NC01"), escort("elen", "NC01"), escort("kael", "RO03"), clock]
+    # Such a draft is a move like any other: a quest note that only repeats the record goes. With anything a move
+    # cannot carry it is something done here, as before.
+    monkeypatch.setattr(main.quest_record, "repeats_status", lambda *a: True)
+    note, thing = (dict(action=kind, parameters={}) for kind in ("updatePlot", "setOccupantAttitude"))
+    assert game.run(LiveTurnScope(), [[move("TW02"), clock, note]], [True])[1] == accepted
+    assert game.run(LiveTurnScope(), [[move("TW02"), clock, thing]], [True])[1] == [clock, thing]
+    # The engine stops the party on the way.
+    game.routes["RO01"] = "RO06"
+    game.people.clear()
+    assert game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])[1] == [move("RO06", "RO01"), clock]
+    # Once the reviewer has refused that, the same draft is what it always was: no move.
+    assert game.run(LiveTurnScope(), [[move("TW02"), clock]] * 2, [False, True])[1] == [clock]
+    # No stop on the way, or no trip at all: no move either.
+    for stop in ("", "TW02"):
+        game.routes["RO01"] = stop
+        assert game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])[1] == [clock]
+    del game.routes["RO01"], game.record["goal"]
+    assert game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])[1] == [clock]
+    assert game.handler.next_stop_of_trip([move("TW02", "TW02")], game.party) is None
+
+
 _KEEP_SECRETS = {("A03", "A06"), ("A05", "A06"), ("B02", "B08"), ("C01", "C08"), ("C07", "E01"), ("E04", "E06"), ("E06", "E04")}
 
 

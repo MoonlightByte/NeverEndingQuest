@@ -15508,7 +15508,7 @@ def _review_dm_candidate_body(
             }
         approved_transition_plan = None
         pass_refusal = None
-        goal_filled = False
+        goal_filled = moved_on = False
         if module_snapshot is None:
             # Internal entrants have no ordinary preparation result. Read only
             # a request-local view; never rebuild or persist their frozen base.
@@ -15879,7 +15879,21 @@ def _review_dm_candidate_body(
                 if transition_check_passed and transition_indexes:
                     new_location = actions[leaving].get("parameters", {}).get("newLocation", "")
                     current_location_id = party_tracker_data["worldConditions"]["currentLocationId"]
-                    if new_location == current_location_id:
+                    onward = None
+                    if (new_location == current_location_id and leaving == 0 and not roster_actions
+                            and current_location_id not in trip_judged):
+                        onward = _trip_step(lambda: action_handler.next_stop_of_trip(actions, party), None)
+                    if onward and not _travel_unsupported_siblings(
+                            onward, _turn_check_outcomes(conversation_history)):
+                        # #2577: on a trip the party goes on from here, it does not go here.
+                        moved_on = True
+                        actions[:] = onward
+                        if player_turn:
+                            normalization["movement"] = _player_move(actions, party, accepted_history)
+                        ai_response_content = json.dumps(response_data)
+                        info("VALIDATION: a move to where the party stands goes on along its trip to %s"
+                             % actions[0]["parameters"]["newLocation"], category="location_transitions")
+                    elif new_location == current_location_id:
                         info(f"VALIDATION: Same-location transition detected ({current_location_id}), stripping action", category="location_transitions")
                         print(f"DEBUG: [SAME-LOCATION] Stripping transitionLocation({current_location_id}) from response")
                         del actions[leaving]
@@ -16455,6 +16469,8 @@ def _review_dm_candidate_body(
             if not is_valid:
                 rejected_candidate = ai_response_content
                 trip_judged.update(action_handler.trip_entries(ai_response_content))
+                if moved_on:
+                    trip_judged.add(party_tracker_data["worldConditions"]["currentLocationId"])
                 last_verdict_category = (
                     validation_result[2] if isinstance(validation_result, tuple) and len(validation_result) > 2 else None)
                 if validation_reason:

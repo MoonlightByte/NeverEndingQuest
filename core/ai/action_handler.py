@@ -3606,6 +3606,32 @@ def trip_entries(draft):
     return {entry for entry in entries if isinstance(entry, str) and entry}
 
 
+def next_stop_of_trip(actions, party_tracker_data):
+    """#2577: a draft that moves to the very spot where the party stands, on a trip (one
+    under way, or one that `toward` names), as the move it can only mean: on to the goal,
+    or to the first place on the way where the engine stops the party. `actions` begins
+    with the move. None when no trip is meant or the engine gives no such stop."""
+    trip = trip_under_way(party_tracker_data)
+    here = party_tracker_data["worldConditions"]["currentLocationId"]
+    goal = _parameters_of(actions[0]).get("toward") or (trip["goal"] if trip else "")
+    if not isinstance(goal, str) or goal in ("", here):
+        return None
+    way = pre_validate_transition(
+        {"newLocation": goal}, party_tracker_data, [], None, None, return_plan=True, engine_only=True)
+    stop = goal if way.approved else way.intermediate_destination_id
+    if stop in ("", here):
+        return None
+
+    def onward(action):
+        parameters = _parameters_of(action)
+        if isinstance(action, dict) and action.get("action") == "moveOccupant" and parameters.get("locationId") == here:
+            return dict(action, parameters=dict(parameters, locationId=stop))
+        return action
+
+    move = {"newLocation": stop} if stop == goal else {"newLocation": stop, "toward": goal}
+    return [dict(actions[0], parameters=move)] + [onward(action) for action in actions[1:]]
+
+
 def carry_trip_into_draft(actions, party_tracker_data, snapshot, *, named=(), judged=()):
     """#2577: what the engine already knows about a move, put into the draft before anyone
     reviews it. `actions` begins with the move and what is changed is returned as a new list.
