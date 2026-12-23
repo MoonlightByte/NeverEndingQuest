@@ -152,6 +152,29 @@ def fight_ruling(sheet, row, actor_id):
             "effects": [{"op": "add", "owner": sheet["name"], "effect": effect}]}
 
 
+def fight_lines(events, encounter, before, after):
+    """(began, ended): what the player reads when a feature of their own hero
+    starts or stops in committed events. ``before`` and ``after`` are the
+    sheets around the commit; only typed fields are read."""
+    began, over = [], []
+    for creature in encounter.get("creatures") or []:
+        name = creature.get("name") if isinstance(creature, dict) and creature.get("type") == "player" else None
+        old, new = (before or {}).get(name), (after or {}).get(name)
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            continue
+        for row in _table().values():
+            if _row(new, row["feature"]) is None:
+                continue
+            started = any(op.get("op") == "add" and op.get("owner") == name
+                          and _key((op.get("effect") or {}).get("name")) == _key(row["feature"])
+                          for event in events or [] for op in event.get("effects") or [])
+            if started:
+                began.append("Your %s begins." % row["feature"])
+            if (started or running(old, row)) and not running(new, row):
+                over.append("Your %s ends." % row["feature"])
+    return began, over
+
+
 def start(sheet, updates, operations, clock):
     """One start costs one use and gives one typed effect, whichever of the two
     the change names. While it runs, a second start costs nothing and changes

@@ -1853,6 +1853,92 @@ def test_rage_that_cannot_start_is_refused_before_any_roll(marking):
         "Rage and Potion of Healing both need your Bonus Action, and you have one each turn. Which one do you want to use?")
 
 
+FALLS = {"action": "improvise", "ability": None, "targetId": "p", "targets": [{"combatantId": "p", "hpDelta": -90}]}
+
+
+@pytest.fixture(params=["page", "terminal"])
+def rage_lines(request, marking, monkeypatch, capsys):
+    """What the player newly reads after each call: the lines about Rage, and the receipts of damage."""
+    from web import shared_state
+
+    sent = []
+    monkeypatch.setattr(shared_state, "_player_output_sink", sent.append if request.param == "page" else None)
+
+    def read():
+        printed = capsys.readouterr().out.splitlines()
+        lines = [e["content"] for e in sent if e.get("type") == "system"] if request.param == "page" else printed
+        sent.clear()
+        return [line for line in lines if line.startswith(("Your Rage", "Longsword damage"))]
+    return read
+
+
+def test_the_player_reads_once_that_rage_begins_and_ends(marking, rage_lines):
+    strike = {**MARKS[1][1], **RAGES}
+    marking.start(**RAGER)
+    marking.turn("I rage and strike.", strike)
+    assert rage_lines() == []  # the d20 is open: nothing has begun
+    marking.turn("17")
+    marking.turn("5")
+    begins, damage = rage_lines()
+    assert begins == "Your Rage begins." and damage.startswith("Longsword damage on Gorvek")
+    marking.turn("I am raging and strike.", strike)
+    marking.turn("2")
+    assert rage_lines() == []
+    assert marking.turn("I leap into the pit.", FALLS) == "turn played"
+    assert rage_lines() == ["Your Rage ends."] and rage_of(marking) == (1, [])
+
+
+def test_a_rage_that_begins_and_ends_in_one_turn_says_both(marking, rage_lines):
+    marking.start(**RAGER)
+    assert marking.turn("I rage and leap into the pit.", {**FALLS, **RAGES}) == "turn played"
+    assert rage_lines() == ["Your Rage begins.", "Your Rage ends."] and rage_of(marking) == (1, [])
+
+
+def test_a_rage_whose_time_is_up_ends_with_its_line(marking, rage_lines):
+    marking.start(**RAGER)
+    marking.turn("I rage and strike.", {**MARKS[1][1], **RAGES})
+    marking.turn("2")
+    path = marking.files[1][0]
+    sheet = marking.sheet()
+    sheet["temporaryEffects"][0]["roundsRemaining"] = 1
+    path.write_text(json.dumps(sheet))
+    assert rage_lines() == ["Your Rage begins."]
+    marking.turn("I strike.", MARKS[1][1])
+    marking.turn("2")
+    assert rage_lines() == ["Your Rage ends."] and rage_of(marking) == (1, [])
+
+
+def test_a_companions_rage_has_no_line(marking, rage_lines):
+    marking.start(**{**RAGER, "character_type": "npc"})
+    path = marking.files[0][0]
+    encounter = json.loads(path.read_text())
+    encounter["creatures"][0]["type"] = "npc"
+    path.write_text(json.dumps(encounter))
+    ruled = {**MARKS[1][1], "targets": [{"combatantId": "g0", "hpDelta": -5}]}
+    assert marking.turn("Go.", {**ruled, **RAGES}) == "turn played"
+    assert rage_of(marking)[0] == 1 and rage_lines() == []
+
+
+@pytest.mark.parametrize("stops", ["before the commit", "before the telling"])
+def test_a_round_that_was_cut_off_says_it_once(marking, rage_lines, monkeypatch, stops):
+    from core.managers import combat_orchestrator as co
+
+    marking.start(**RAGER)
+    marking.turn("I rage and strike.", {**MARKS[1][1], **RAGES})
+    step = "apply_staged_turn" if stops == "before the commit" else "_deliver_committed_turn"
+
+    def cut(*args, **kwargs):
+        raise SystemExit
+
+    with monkeypatch.context() as off:
+        off.setattr(co, step, cut)
+        with pytest.raises(SystemExit):
+            marking.turn("2")
+    first = rage_lines()
+    marking.turn("Go on.", MARKS[1][1])
+    assert first + rage_lines() == ["Your Rage begins."] and rage_of(marking)[0] == 1
+
+
 def test_the_planner_is_told_of_rage_only_while_the_hero_can_start_it(marking, monkeypatch):
     from core.ai import combat_agent
 

@@ -2926,11 +2926,19 @@ def _low_ammunition_lines(events, encounter, characters):
             yield "%s: %s left: %d." % (owner, stock, after)
 
 
-def _show_scored_damage(events, encounter, characters):
+def _show_scored_damage(events, encounter, characters, before):
+    """The round's receipts, to the player only. ``before`` is the sheets as
+    they stood ahead of the commit: a Rage begins first and ends last."""
+    from core.effects.features import fight_lines
     from core.managers.checks_runtime import _show_check_receipt
+    began, over = fight_lines(events, encounter, before, characters)
+    for line in began:
+        _show_check_receipt(line)
     for line in _scored_damage_lines(events, encounter, characters):
         _show_check_receipt(line)
     for line in _low_ammunition_lines(events, encounter, characters):
+        _show_check_receipt(line)
+    for line in over:
         _show_check_receipt(line)
 
 
@@ -4583,6 +4591,7 @@ def execute_agentic_turn(
         return delivered
     if recovery["action"] == "apply_staged_events":
         pending = recovery["pendingTurn"]
+        before = _load_characters(character_paths, context_sheets)
         committed, characters = apply_staged_turn(
             encounter_path,
             character_paths,
@@ -4590,7 +4599,7 @@ def execute_agentic_turn(
             invocation_claim=invocation_claim,
         )
         _show_scored_damage(
-            committed["combatState"]["pendingDelivery"]["events"], committed, characters,
+            committed["combatState"]["pendingDelivery"]["events"], committed, characters, before,
         )
         delivered = _deliver_committed_turn(
             encounter_path,
@@ -5589,7 +5598,7 @@ def execute_agentic_turn(
         invocation_claim=invocation_claim,
     )
     _show_scored_damage(
-        committed["combatState"]["pendingDelivery"]["events"], committed, committed_characters,
+        committed["combatState"]["pendingDelivery"]["events"], committed, committed_characters, characters,
     )
     delivered = _deliver_committed_turn(
         encounter_path,
