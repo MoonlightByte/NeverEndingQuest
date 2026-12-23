@@ -3933,6 +3933,27 @@ def test_a_move_to_where_the_party_stands_goes_on_along_the_trip(reviewed, monke
     assert game.handler.next_stop_of_trip([move("TW02", "TW02")], game.party) is None
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_the_engine_says_itself_that_nobody_moved(reviewed, monkeypatch, known):
+    import main
+    from core.nql import occupants
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    model = Mock()
+    monkeypatch.setattr(main, "capture_and_fanout", model)
+    visited = ["loc:The_Thornwood_Watch/TW02"] if known else []
+    monkeypatch.setattr(occupants, "_load", lambda root: dict(map=dict(visited=visited)))
+    draft = [game.move("TW01"), game.clock]
+    result, _, _ = game.run(LiveTurnScope(), [draft] * 5, [False] * 5, category="travel")
+    assert result == dict(status="review_exhausted", player_message=(
+        "You have not set off yet; you are still at Bandit Trail." if known
+        else "The move didn't go through. You're still where you were."))
+    model.assert_not_called()
+    # A reply refused for another reason keeps the line of that reason.
+    other = game.run(LiveTurnScope(), [draft] * 5, [False] * 5, category="roll")[0]
+    assert other["generic_rejection"] is True and "set off" not in other["player_message"]
+
+
 _KEEP_SECRETS = {("A03", "A06"), ("A05", "A06"), ("B02", "B08"), ("C01", "C08"), ("C07", "E01"), ("E04", "E06"), ("E06", "E04")}
 
 

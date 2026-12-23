@@ -15485,16 +15485,13 @@ def _review_dm_candidate_body(
                 )
             if (retry_stage == "validator" and last_category in ("travel", "action_order")
                     and approved_transition_plan is not None):
+                # #2577: the engine knows that nobody moved, so it says so itself.
                 current_place, _ = _known_clarification_places(party_tracker_data, module_snapshot)
-                narration = travel_review_narration(
-                    "Tell the player in the Dungeon Master's voice that the move did not happen "
-                    "and they are still where they were. Return one JSON object with the narration "
-                    "and an empty actions list.",
-                    {"playerInput": player_input, "currentPlace": current_place},
-                )
                 return {
                     "status": "review_exhausted",
-                    "player_message": narration or "The move didn't go through. You're still where you were.",
+                    "player_message": (
+                        "You have not set off yet; you are still at %s." % current_place if current_place
+                        else "The move didn't go through. You're still where you were."),
                 }
             # #2394 D: a take or give the engine refused shows its approved line.
             refusal_line = _refusal_line(pass_refusal, invocation_claim)
