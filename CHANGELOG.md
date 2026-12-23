@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.48] - 2026-12-22
+
+### Changed
+- On a longer trip through places your party already knows, you go on to where you wanted to go instead of stopping halfway. A stop you ask for, enemies, and places you have never seen still stop you (#2606).
+- In The Thornwood Watch, freeing Sylara is now a side quest and gives its experience once. This applies to new games (#2606).
+- In The Thornwood Watch, Sila tells you what was stolen from her, and her chest is named when you find the raiders' cache. A failed search for the bell clapper can be continued for an hour instead of ending there. This applies to new games (#2606).
+
+### Fixed
+- Leveling up no longer adds spells you did not choose, unless you leave the choice to the guide. If spells are still open, the guide asks you before anything is written to your sheet (#2606).
+- Spells that your class, species or a feat always gives you no longer use up your choices when you level up (#2606).
+- When the story says that someone joined you although they did not, they no longer vanish from their place (#2606).
+
 ## [1.2.47] - 2026-12-22
 
 ### Changed
