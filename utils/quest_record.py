@@ -854,6 +854,14 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
         return {"ok": False, "outcome": "unavailable", "ident": ident, "correction": None}
 
 
+def repeats_status(parameters, module, *, root=".") -> bool:
+    """Whether this updatePlot names the status the engine's record already
+    has. False for a quest that is not here, and when nothing can be read."""
+    p = parameters if isinstance(parameters, dict) else {}
+    record = (quest_view(module, root=root) or {}).get(str(p.get("plotPointId") or "").strip())
+    return record is not None and _status_word(p.get("newStatus")) == ENGINE_STATUS.get(str(record.get("status")))
+
+
 def refused(parameters, module, *, root=".") -> bool:
     """Whether the record would refuse this updatePlot as it stands. Nothing is
     written; an engine that cannot answer refuses nothing, as in apply_update."""

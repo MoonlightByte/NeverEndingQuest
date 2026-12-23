@@ -2164,6 +2164,52 @@ def quest_game(group_game, tmp_path, monkeypatch):
     return game
 
 
+def test_a_quest_note_that_repeats_the_record_leaves_the_move(quest_game, monkeypatch):
+    """#2577: beside a move, a note that names the status on record is taken out before the review and
+    listed there. One that changes the status stays, and so does any note of a turn without a move."""
+    import json
+    import main
+    from utils import quest_record
+
+    game = quest_game
+    game.record("start", "PP001"), game.record("complete", "PP001"), game.record("start", "PP002")
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    escort = {"action": "moveOccupant", "parameters": {"occupantId": "occ:x/RO01/ranger_marcus", "locationId": "RO03"}}
+
+    def note(ident, status):
+        return {"action": "updatePlot", "parameters": {
+            "plotPointId": ident, "newStatus": status, "plotImpact": "The party goes on."}}
+
+    def review(*actions, player_turn=True, origin=None):
+        ok, record = main._normalize_dm_candidate(
+            json.dumps({"narration": "They go.", "actions": actions}), game.party,
+            player_history=[] if player_turn else None, event_origin=origin)
+        assert ok, record
+        return json.loads(record["candidate"])["actions"], (record["movement"] or {}).get("droppedActionTypes")
+
+    before = (game.root / "live_state.json").read_bytes()
+    same = note("PP002", "in progress")
+    for repeated in (same, note(" PP002 ", "In  Progress"), note("PP001", "completed")):
+        assert review(move, clock, escort, repeated) == ([move, clock, escort], ["updatePlot"])
+        assert review(move, repeated, clock) == ([move, clock], ["updatePlot"])
+    changes = [note("PP002", "completed"), note("PP002", "failed"), note("PP003", "in progress"),
+               note("PP001", "reopened"), note("PP001", "in progress"), note("PP999", "in progress")]
+    for change in changes:
+        assert review(move, clock, change) == ([move, clock, change], [])
+        assert review(move, same, clock, change) == ([move, clock, change], ["updatePlot"])
+    # Who is settled here still goes first, and the note is listed beside that too.
+    settle = game.action(2)
+    assert review(move, clock, settle, same, origin=game.xp.freeze(game.party)) == ([settle, move, clock], ["updatePlot"])
+    # No move, or no player's turn: the note stays, whatever it says.
+    for stays in ([same], [clock, same], [same, clock]):
+        assert review(*stays) == (stays, None)
+    assert review(move, clock, same, player_turn=False) == ([move, clock, same], None)
+    assert (game.root / "live_state.json").read_bytes() == before
+    # A record that cannot be read takes nothing out.
+    monkeypatch.setattr(quest_record, "quest_view", lambda *a, **k: None)
+    assert review(move, clock, same) == ([move, clock, same], [])
+
+
 @pytest.fixture
 def helper_reply(quest_game, monkeypatch):
     """Marcus is here as PP002's helper, with one foe and a group. A reply goes through the

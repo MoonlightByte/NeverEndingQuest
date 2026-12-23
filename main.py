@@ -5145,7 +5145,9 @@ def _player_move(actions, party, history, *, repaired=False):
         if crossing:
             allowed = row["action"] == "updateTime"
         else:
-            allowed = not _travel_unsupported_siblings([travel, row], outcomes)
+            # #2577: a quest note that only repeats the recorded status changes nothing.
+            allowed = not _travel_unsupported_siblings([travel, row], outcomes) and not (
+                row["action"] == "updatePlot" and quest_record.repeats_status(row.get("parameters"), module))
         if allowed:
             kept.append(row)
         else:

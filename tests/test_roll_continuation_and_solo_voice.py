@@ -281,10 +281,12 @@ def test_reissue_limit_after_committed_insight(check_world, monkeypatch, answer)
 @pytest.fixture(scope="module")
 def project_move():
     # Use the real player boundary without booting the game or a provider.
+    from utils import quest_record
+
     tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)
                  and n.name in ("_player_move", "_travel_unsupported_siblings")]
-    env = {"_turn_check_outcomes": lambda history: history}
+    env = {"_turn_check_outcomes": lambda history: history, "quest_record": quest_record}
     exec(compile(ast.Module(body=functions, type_ignores=[]), "move-boundary", "exec"), env)
     party = {"module": "A", "worldConditions": {"currentLocationId": "C03"}}
     return lambda actions, history=(), **kw: env["_player_move"](actions, party, history, **kw)
