@@ -2078,6 +2078,81 @@ def _scene_inputs(room, module, area, monkeypatch):
     return [message, arrival, *assembled]
 
 
+@pytest.mark.parametrize("own", ["running", "loaded after a Reset"])
+@pytest.mark.parametrize("change,same", [
+    ("nothing", True), ("new side quest", True), ("new side quest first", True), ("two new side quests", True),
+    ("side quest renamed", False), ("side quest missing", False), ("side quest moved", False),
+    ("side quest elsewhere", False), ("side quest now a main one", False), ("known one needs the new one", False),
+    ("main quest elsewhere", False), ("main quest leads on", False), ("main quest renamed", False),
+    ("new main quest", False), ("new side quest twice", False), ("new side quest with a main id", False),
+    ("new side quest without an id", False), ("other adventure", False)])
+def test_a_side_quest_added_later_leaves_a_running_game_as_it_was(restored_scene, own, change, same):
+    """An update may add a side quest. The game that began before it keeps its leads and its restored rooms."""
+    import copy
+    import json
+    from utils import quest_leads
+    from utils.completed_scenes import project
+    room, _, folder, plot = restored_scene
+    mine = Path("modules/Old_World")
+    old = json.loads((mine / "module_plot.json").read_text())
+    for played in (old, plot):
+        played["plotPoints"].append(dict(id="PP002", location="R"))
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        (mine / name).write_text(json.dumps(old))
+    first, second = plot["plotPoints"]
+    first["publicLead"] = dict(version=1, waypoints=[dict(label="Mend the bridge", destinationLocationId="R01")])
+    expected = copy.deepcopy(plot)
+    side, new = first["sideQuests"][0], dict(id="SQ009", involvedLocations=["R01"], publicLead=dict(version=1))
+    if change == "new side quest":
+        first["sideQuests"].append(new)
+    elif change == "new side quest first":
+        first["sideQuests"].insert(0, new)
+    elif change == "two new side quests":
+        first["sideQuests"].append(new)
+        second["sideQuests"] = [dict(new, id="SQ010")]
+        expected["plotPoints"][1]["sideQuests"] = []
+    elif change == "side quest renamed":
+        side["id"] = "SQ009"
+    elif change == "side quest missing":
+        first["sideQuests"] = [new]
+    elif change == "side quest moved":
+        second["sideQuests"], first["sideQuests"] = [side], [new]
+    elif change == "side quest elsewhere":
+        side["involvedLocations"] = ["R01"]
+    elif change == "side quest now a main one":
+        plot["plotPoints"].append(first["sideQuests"].pop())
+    elif change == "known one needs the new one":
+        first["sideQuests"].append(new)
+        side["prerequisites"] = ["SQ009"]
+    elif change == "main quest elsewhere":
+        first["sideQuests"].append(new)
+        second["location"] = "Q"
+    elif change == "main quest leads on":
+        first["nextPoints"] = ["PP002"]
+    elif change == "main quest renamed":
+        second["id"] = "PP003"
+    elif change == "new main quest":
+        plot["plotPoints"].append(dict(id="PP003", location="R"))
+    elif change == "new side quest twice":
+        first["sideQuests"] += [new, new]
+    elif change == "new side quest with a main id":
+        first["sideQuests"].append(dict(new, id="PP002"))
+    elif change == "new side quest without an id":
+        first["sideQuests"].append(dict(new, id=" "))
+    elif change == "other adventure":
+        first["sideQuests"].append(new)
+        said = json.loads((folder / "module_declaration.json").read_text())
+        (folder / "module_declaration.json").write_text(json.dumps(dict(said, start=dict(areaId="R", locationId="R02"))))
+    (folder / "module_plot_BU.json").write_text(json.dumps(plot))
+    if own != "running":
+        (mine / "module_plot_BU.json").write_text(json.dumps(plot))
+    assert quest_leads._authored("Old_World", ".") == (expected if same else {})
+    assert (project("Old World", room)["description"] == "The bridge stands again.") is same
+    old["plotPoints"][1]["location"] = "Q"  # the game's own author's file has to match as well
+    (mine / "module_plot_BU.json").write_text(json.dumps(old))
+    assert quest_leads._authored("Old_World", ".") == {} and project("Old World", room) is room
+
+
 def test_completed_scene_story_arrival_and_review(restored_scene, monkeypatch):
     room = restored_scene[0]
     for body in _scene_inputs(room, "Old_World", "R", monkeypatch):
@@ -2102,7 +2177,7 @@ def test_completed_scene_does_not_trigger_plot_repair(monkeypatch):
     row = dict(monster, id="PP001", title="Bridge", description="River", location="R01",
                status="not started", plotImpact="", nextPoints=[], sideQuests=[
                    dict(monster, id="SQ001", title="Side", description="Flood", involvedLocations=["R01"],
-                        status="not started", plotImpact="")])
+                        status="not started", plotImpact="", rewardOccupant="somebody", xpTier="huge")])
     answer = Box(choices=[Box(message=Box(content=json.dumps(dict(plotPoints=[row]))))])
     send = Mock(return_value=answer)
     monkeypatch.setattr(plot_generator, "capture_and_fanout", send)
@@ -2113,7 +2188,7 @@ def test_completed_scene_does_not_trigger_plot_repair(monkeypatch):
     assert not generator.validate_plot(dict(output, plotTitle="A", mainObjective="B"),
                                        dict(locations=[dict(locationId="R01")]))
     send.assert_called_once()
-    assert "completedScenes" not in json.dumps(output)
+    assert not [field for field in ("completedScenes", "rewardOccupant", "xpTier") if field in json.dumps(output)]
 
 
 def test_completed_scene_linked_install_root_zero_opens(restored_scene, monkeypatch):
@@ -2193,16 +2268,23 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
 
 
 @pytest.mark.parametrize("here,ways", [
-    ("RO03", ("the trail is hard to read but not lost", "takes one hour and needs no new check",
+    ("RO03", ("not as part of the initial crisis briefing. While SQ002 is not started and the party asks her about "
+              "supplies or about her chest, have Sila say, ", "Raiders took my cart and my iron-banded chest. Bring me "
+              "that chest, and I will stay.", "the trail is hard to read but not lost", "takes one hour and needs no new check",
               "can follow it. The offer itself takes no time; the hour passes only when they search on.")),
     ("RO05", ("when they examine the tracks: ", "iron banding stamped with Sila's trade mark",
               "Finding the cache still takes the Investigation check, DC 12. Sila's iron-banded chest is in it. If "
-              "that check fails, the cache is well hidden but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache. "
-              "The offer itself takes no time; the hour passes only when they search on.")),
+              "that check fails, the cache is well hidden but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache: "
+              "tools, papers and Sila's iron-banded chest, locked. The offer itself takes no time; the hour passes only when they search on.")),
+    ("RO06", ("they find the missing clapper hidden among the rubble. If that check fails, the clapper is well "
+              "hidden but not lost. Say so, and offer to keep searching.", "takes one hour and needs no new check; when "
+              "the hour has passed, the party finds the clapper. The offer itself takes no time; the hour passes only "
+              "when they search on. The bandits will flee")),
 ])
 @pytest.mark.parametrize("bells", ["started", "completed"])
-def test_ways_to_silas_chest_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways, bells):
-    """A failed search for the trail or the cache costs an hour, not the chest, and ringing the bells hides neither."""
+def test_second_ways_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways, bells):
+    """A failed search for the trail, the cache or the bell clapper costs an hour, not the thing. Ringing the bells
+    hides neither the trail nor the cache; the clapper is no longer looked for."""
     import json
     from utils import completed_scenes, shipped_modules
     module = "The_Thornwood_Watch"
@@ -2221,12 +2303,12 @@ def test_ways_to_silas_chest_reach_story_and_reviewer(tmp_path, monkeypatch, her
         format="nql-live-state", places=["loc:%s/%s" % (module, here)],
         quests=[dict(id="quest:%s/SQ001" % module, status=bells)])))
     swapped = completed_scenes.project(module, room) is not room
-    assert swapped == (here == "RO05" and bells == "completed")
+    assert swapped == (here != "RO03" and bells == "completed")
     story, _arrival, *reviews = _scene_inputs(room, module, "RO001", monkeypatch)  # arrival prose gets no instructions
     assert len(reviews) == 2
     for body in (story, *reviews):
         for words in ways:
-            assert words in body
+            assert (words in body) == (here != "RO06" or bells == "started")
     if here == "RO05":  # the check the mark points to is still offered
         assert any(check.startswith("Investigation DC 12: Follow drag marks") for check in room["dcChecks"])
 
@@ -2773,7 +2855,7 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     before = copy.deepcopy(plot)
     assert clean_leads(plot, rooms) == [] and plot == before
     leads = {key: e["publicLead"] for key, _, e in quest_record.entries(plot) if "publicLead" in e}
-    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 18, "Keep_of_Doom": 14}[module]
+    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 19, "Keep_of_Doom": 14}[module]
     levels = {key: [w.get("recommendedLevel") for w in lead["waypoints"]] for key, lead in leads.items()
               if any("recommendedLevel" in w for w in lead["waypoints"])}
     assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP004=[3]), Keep_of_Doom=dict(
@@ -2802,6 +2884,24 @@ def test_creator_keeps_waypoints_true_when_rooms_are_renumbered():
         _way(to="B11", publicRoad=["A11", "B11"], after=dict(visited=["A11"]), until=dict(visited=["B11"], revisited=["B11"], completed=["B01"])),
         None, dict(publicRoad="A01", after=3)]
     assert not _update_completion_ids(dict(publicLead=[1]), dict(A01="A11"))
+    linked = dict(rewardOccupant=dict(locationId="A01", occupant="guard"))
+    assert _update_completion_ids(linked, dict(A01="A11")) and linked == dict(
+        rewardOccupant=dict(locationId="A11", occupant="guard"))
+    assert not any(_update_completion_ids(dict(rewardOccupant=odd), dict(A01="A11"))
+                   for odd in (None, "A01", {}, dict(locationId=["A01"])))
+
+
+@pytest.mark.parametrize("field, odd", [("rewardOccupant", "somebody"), ("xpTier", "huge"), ("publicLead", 3)])
+def test_an_odd_author_only_field_does_not_stop_publication(tmp_path, field, odd):
+    import json
+    from core.generators.module_stitcher import ModuleStitcher
+    row = dict(id="PP001", title="Bridge", description="River", location="R01", status="not started", plotImpact="",
+               nextPoints=[], sideQuests=[dict(id="SQ001", title="Side", description="Flood", involvedLocations=["R01"],
+                                               status="not started", plotImpact="", **{field: odd})])
+    (tmp_path / "module_plot.json").write_text(json.dumps(dict(plotTitle="A", mainObjective="B", plotPoints=[row])))
+    (tmp_path / "module_context.json").write_text("{}")
+    checked = ModuleStitcher._validate_required_publication_files(ModuleStitcher.__new__(ModuleStitcher), str(tmp_path))
+    assert checked == (False, "Required areas directory is missing")  # the plot itself was taken
 
 
 def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
@@ -2821,7 +2921,8 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
         for _, parent, entry in quest_record.entries(plot):
             entry.update(publicLead=lead, status="in progress")
             if parent is not None:
-                entry["xpTier"] = "milestone"  # D-XP-9: read by core/nql/quest_xp.py alone
+                entry["xpTier"] = "milestone"  # D-XP-9: both read by core/nql/quest_xp.py alone
+                entry["rewardOccupant"] = dict(locationId="R01", occupant="sentinel_guard")
         path.write_text(json.dumps(plot))
     assert all("Sentinel" in path.read_text() for path in files)
     bodies = _scene_inputs(room, "Old_World", "R", monkeypatch)
@@ -2856,7 +2957,8 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
             send()
     assert [b[:4] for b in bodies[-4:]] == ["T090", "T093", "T059", "T037"]
     assert all("xpTier" in path.read_text() for path in files)
-    assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b or "xpTier" in b or "milestone" in b]
+    assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b or "xpTier" in b or "milestone" in b
+                or "rewardOccupant" in b or "sentinel_guard" in b]
 
 
 @pytest.fixture

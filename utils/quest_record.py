@@ -635,7 +635,8 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
         record.pop("completedScenes", None)
         record.pop("completion", None)  # #1733: the engine's input, not a reader's
         record.pop("publicLead", None)  # #2577: only utils/quest_leads.py reads it
-        record.pop("xpTier", None)  # D-XP-9: only core/nql/quest_xp.py reads it
+        record.pop("xpTier", None)  # D-XP-9: only core/nql/quest_xp.py reads these two
+        record.pop("rewardOccupant", None)
     view = quest_view(module, root=root, busy_raises=busy_raises)
     if view is None:
         # No document yet (before the first DM turn) is silent: the headless
@@ -689,12 +690,21 @@ def _quest_list(module, view, root):
     return ", ".join(parts) or "none"
 
 
+def _named_quest(parameters, module, known):
+    """The quest an updatePlot names. One of this module's own (``known``) may also
+    be written out as the engine and the list of started tasks write it, with the
+    module and with or without "quest:"; every other text is left as it is."""
+    ident = str((parameters if isinstance(parameters, dict) else {}).get("plotPointId") or "").strip()
+    return next((own for own in known if ident in (quest_id(module, own), "%s/%s" % (module, own))), ident)
+
+
 def update_line(module, parameters, view, *, root=".") -> Dict[str, Any]:
     """Map one updatePlot to an engine line. Returns {"line", "reason",
     "guidance", "ident", "status", "notes"}: a line when the action is
     allowed locally, else the refusal's reason and guidance."""
     p = parameters if isinstance(parameters, dict) else {}
-    ident = str(p.get("plotPointId") or "").strip()
+    titles = _titles(module, root)
+    ident = _named_quest(p, module, titles)
     status = _status_word(p.get("newStatus"))
     impact, impact_notes = clean(p.get("plotImpact"))
     ahead_reason, reason_notes = clean(p.get("aheadReason"))
@@ -702,7 +712,6 @@ def update_line(module, parameters, view, *, root=".") -> Dict[str, Any]:
     out: Dict[str, Any] = {"line": None, "reason": None, "guidance": None, "ident": ident,
                            "status": status, "notes": notes}
     known = view if view is not None else {}
-    titles = _titles(module, root)
     if not ident or ident not in titles:
         out["reason"] = "%s is not a quest of %s" % (ident or "(no plotPointId)", module)
         out["guidance"] = "Quest ids here: %s." % _quest_list(module, view, root)
@@ -815,6 +824,7 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
     try:
         view = quest_view(module, root=root, create=True)
         mapped = update_line(module, p, view, root=root)
+        ident = mapped["ident"]
         for note in mapped["notes"]:
             info("QUESTS: updatePlot %s: %s" % (ident, note), category="plot_updates")
         if mapped["line"] is None:
@@ -859,13 +869,13 @@ def repeats_status(parameters, module, earlier=(), *, root=".") -> bool:
     has. False for a quest that is not here, when nothing can be read, and
     when a row before it (``earlier``) is an updatePlot of the same quest:
     the record will be another one by then."""
-    def quest(p):
-        return str((p if isinstance(p, dict) else {}).get("plotPointId") or "").strip()
-
-    ident = quest(parameters)
-    if any(row["action"] == "updatePlot" and quest(row.get("parameters")) == ident for row in earlier):
+    module = (module or "").replace(" ", "_")
+    view = quest_view(module, root=root) or {}
+    ident = _named_quest(parameters, module, view)
+    if any(row["action"] == "updatePlot" and _named_quest(row.get("parameters"), module, view) == ident
+           for row in earlier):
         return False
-    record = (quest_view(module, root=root) or {}).get(ident)
+    record = view.get(ident)
     return record is not None and _status_word(parameters.get("newStatus")) == ENGINE_STATUS.get(str(record.get("status")))
 
 
@@ -908,6 +918,7 @@ def prepare_travel_update(parameters, request_id, module, *, root=".") -> Dict[s
     try:
         view = quest_view(module, root=root)
         mapped = update_line(module, p, view, root=root)
+        receipt["ident"] = mapped["ident"]
         if mapped["line"] is None:
             receipt["reason"] = mapped["reason"]
             receipt["guidance"] = mapped["guidance"]

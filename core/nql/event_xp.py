@@ -646,6 +646,8 @@ def _previous_combat(root, subjects, rows, place):
             if not isinstance(row, dict):
                 continue
             if is_defeated(str(row.get("status") or "")) or left_by_resolution(row):
+                if row.get("type") == "npc" and row.get("faction") != "hostile":
+                    continue  # fell or fled at the party's side: nobody beat them
                 oid = row.get("occupantId")
                 if isinstance(oid, str) and oid in subjects:
                     found.add(oid)
@@ -1439,7 +1441,8 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
             target = occupants.world_occupant(live, puzzle.linked_id)
             if target is None or target.get("count") != 1 or target.get("tally"):
                 raise SettlementChanged("Puzzle target is no longer present")
-            if occupant_index is not None:
+            if occupant_index is not None and not occupants.joined_in_name_only(
+                    target, actions[occupant_index]["parameters"]):
                 after = _stage_terminal(root, live, origin, actions[occupant_index]["parameters"], request)
                 parts.append(_participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after))
             if puzzle.price:

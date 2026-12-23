@@ -246,6 +246,21 @@
           },
           "status": "not started",
           "plotImpact": ""
+        },
+        {
+          "id": "SQ007",
+          "xpTier": "standard",
+          "rewardOccupant": {"locationId": "NC02", "occupant": "thorn_touched_dryad_sylara"},
+          "publicLead": {"version": 1, "waypoints": [
+            {"label": "Help the guardian of the grove", "destinationLocationId": "NC02", "publicRoad": ["NC01", "NC02"], "after": {"visited": ["NC02"]}}
+          ]},
+          "title": "Free the Guardian of the Grove",
+          "description": "Sylara, the grove's dryad, is losing herself to the corruption. Reach her (Persuasion DC 16) and she weeps the tears; laid in the stone circle with the oak's clean heartwood (Nature DC 13), they turn the rite back (Religion DC 14). That frees her, and she aids the party.",
+          "involvedLocations": [
+            "NC02"
+          ],
+          "status": "not started",
+          "plotImpact": ""
         }
       ]
     },

@@ -507,7 +507,8 @@
     "SQ003": "TW001",
     "SQ004": "TW001",
     "SQ005": "NCW001",
-    "SQ006": "NCW001"
+    "SQ006": "NCW001",
+    "SQ007": "NCW001"
   },
   "references": {
     "npc:Ranger Elen": [

@@ -522,6 +522,11 @@ def _update_completion_ids(record, id_mappings):
         if item.get("locationId") in id_mappings:
             item["locationId"] = id_mappings[item["locationId"]]
             changed = True
+    link = record.get("rewardOccupant")
+    room = link.get("locationId") if isinstance(link, dict) else None
+    if isinstance(room, str) and room in id_mappings:
+        link["locationId"] = id_mappings[room]
+        changed = True
     return changed
 
 

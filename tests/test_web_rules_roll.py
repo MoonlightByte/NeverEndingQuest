@@ -2378,16 +2378,19 @@ def test_a_quest_note_that_repeats_the_record_leaves_the_move(quest_game, monkey
 
     before = (game.root / "live_state.json").read_bytes()
     same = note("PP002", "in progress")
-    for repeated in (same, note(" PP002 ", "In  Progress"), note("PP001", "completed")):
+    written_out = [note(lead + game.module + "/PP002", "in progress") for lead in ("", "quest:")]
+    for repeated in (same, *written_out, note(" PP002 ", "In  Progress"), note("PP001", "completed")):
         assert review(move, clock, escort, repeated) == ([move, clock, escort], ["updatePlot"])
         assert review(move, repeated, clock) == ([move, clock], ["updatePlot"])
     changes = [note("PP002", "completed"), note("PP002", "failed"), note("PP003", "in progress"),
-               note("PP001", "reopened"), note("PP001", "in progress"), note("PP999", "in progress")]
+               note("PP001", "reopened"), note("PP001", "in progress"), note("PP999", "in progress"),
+               note("Another_Module/PP002", "in progress"), note("quest:Another_Module/PP002", "in progress")]
     for change in changes:
         assert review(move, clock, change) == ([move, clock, change], [])
         assert review(move, same, clock, change) == ([move, clock, change], ["updatePlot"])
     # After another note of the same quest it repeats nothing: the record is another one by then.
-    for pair in ((note("PP001", "reopened"), note(" PP001", "completed")), (note("PP002", "completed"), same)):
+    for pair in ((note("PP001", "reopened"), note(" PP001", "completed")), (note("PP002", "completed"), same),
+                 (note("PP002", "completed"), written_out[0]), (note("quest:%s/PP002" % game.module, "completed"), same)):
         assert review(move, clock, *pair) == ([move, clock, *pair], [])
         assert review(move, clock, pair[0], note("PP003", "in progress"), pair[1])[1] == []
     assert review(move, same, clock, note(" PP002 ", "In  Progress")) == ([move, clock], ["updatePlot"] * 2)
@@ -2502,6 +2505,9 @@ def test_only_a_quest_update_the_record_takes_lets_a_settlement_go_first(helper_
     live = (game.root / "live_state.json").read_bytes()
     first = lambda *actions, party=game.party: game.xp.settlements_before_goodbyes(list(actions), party, origin)  # noqa: E731
     assert first(game.done, foe) == [foe]
+    written_out = {"action": "updatePlot", "parameters": dict(
+        game.done["parameters"], plotPointId=game.module + "/PP002")}
+    assert first(written_out, foe) == [foe]
     for actions in ([early, foe], [unknown, foe], [foe, game.done], [game.done], [game.done, sheet, foe],
                     [game.done, game.action(9)]):
         assert first(*actions) == []
@@ -2541,6 +2547,321 @@ def test_the_helped_hart_ends_its_quest_and_then_walks_along(helper_reply, monke
     quest_record.apply_typed_completions(game.module)
     game.quests.settle()
     assert status() == "completed" and game.xp_of() == [100, 100]
+
+
+@pytest.mark.parametrize("lead", ["", "quest:"])
+def test_a_quest_written_out_with_its_module_is_that_quest(quest_game, lead):
+    """The list of started tasks writes "quest:<module>/SQ005", and a reply wrote "<module>/SQ005"."""
+    from utils import quest_record
+
+    game = quest_game
+    game.record("complete", "PP001"), game.record("complete", "PP002"), game.record("start", "PP003")
+    game.quests.settle()
+    status = lambda ident: quest_record.quest_view(game.module)[ident]["status"]  # noqa: E731
+
+    def update(ident, newStatus, now=[0]):
+        now[0] += 1
+        return quest_record.apply_update(
+            {"plotPointId": ident, "newStatus": newStatus, "plotImpact": "So it is."}, "out:%d" % now[0], game.module)
+
+    own = lead + game.module + "/"
+    odd = [lead + "Another_Module/SQ005", lead + game.module.lower() + "/SQ005", own + "SQ099", own + "sq005", own,
+           lead + game.module.replace("_", " ") + "/SQ005", own + own + "SQ005", own + "SQ005/", "quest:SQ005", "/SQ005"]
+    before = (game.root / "live_state.json").read_bytes()
+    for ident in odd:
+        answer = update(ident, "completed")
+        assert (answer["outcome"], answer["ident"]) == ("refused", ident)
+        assert "%s is not a quest of %s" % (ident, game.module) in answer["correction"]
+        assert quest_record.prepare_travel_update(
+            {"plotPointId": ident, "newStatus": "completed"}, "t:1", game.module)["quest_status"] == "refused"
+    assert (game.root / "live_state.json").read_bytes() == before
+    # On the way somewhere it is staged under its own id.
+    staged = [quest_record.prepare_travel_update(
+        {"plotPointId": ident, "newStatus": "completed", "plotImpact": "So it is."}, "t:1", game.module)
+        for ident in ("SQ005", own + "SQ005")]
+    assert staged[0] == staged[1] and staged[0]["ident"] == "SQ005" and staged[0]["quest_status"] == "prepared"
+    # It is closed, paid once, and known as closed however it is written afterwards.
+    assert update(own + "SQ005", "completed") == {"ok": True, "outcome": "applied", "ident": "SQ005", "correction": None}
+    assert status("SQ005") == "completed" and game.quests.settle() and game.xp_of() == [100, 100]
+    for ident in ("SQ005", own + "SQ005"):
+        assert quest_record.repeats_status({"plotPointId": ident, "newStatus": "completed"}, game.module)
+        assert update(ident, "completed")["outcome"] == "no_change"
+        again = update(ident, "in progress")
+        assert again["outcome"] == "refused" and "updatePlot for SQ005 was refused: it is completed" in again["correction"]
+    assert not game.quests.settle() and game.xp_of() == [100, 100]
+
+
+GROVE = pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+
+
+@pytest.fixture
+def sylara_game(quest_game, monkeypatch, tmp_path):
+    """Sylara's grove. Each step is one reply through the game's own structure step and processor, or a fight."""
+    import json
+    import main
+
+    game = quest_game
+    game.oid, game.fought = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module, 0
+    game.record("complete", "PP001"), game.record("complete", "PP002"), game.record("start", "PP003")
+    game.sheet("thorn_touched_dryad_sylara").write_text(json.dumps({"name": SYLARA, "hitPoints": 20, "maxHitPoints": 20}))
+    monkeypatch.setattr(main, "display_dm_narration", lambda *a, **k: None)
+    rows = {
+        "freed": {"action": "updatePlot", "parameters": {
+            "plotPointId": "SQ007", "newStatus": "completed", "plotImpact": "The grove is clean and Sylara is free."}},
+        "calmed": {"action": "updatePlot", "parameters": {
+            "plotPointId": "SQ007", "newStatus": "in progress", "plotImpact": "Sylara weeps the tears."}},
+        "freed-long": {"action": "updatePlot", "parameters": {
+            "plotPointId": game.module + "/SQ007", "newStatus": "completed", "plotImpact": "Sylara is free."}},
+        "peace": stand_down(game.oid),
+        "goes": {"action": "resolveOccupant", "parameters": {
+            "occupantId": game.oid, "outcome": "departed", "reason": "agreed to go", "resolutionMethod": "parley"}},
+        "joins": {"action": "resolveOccupant", "parameters": {
+            "occupantId": game.oid, "outcome": "joined", "reason": "Freed; she offers to aid the party."}},
+        "talk": {"action": "updateTime", "parameters": {"timeEstimate": 5}}}
+
+    def step(names):
+        if names in ("fight", "lost fight"):
+            game.fought += 1
+            return 2 * sylara_fight(game, monkeypatch, tmp_path, game.fought, status="dead" if names == "fight" else "alive")
+        before, origin = sum(game.xp_of()), game.xp.freeze(game.party)
+        ok, record = main._normalize_dm_candidate(
+            json.dumps({"narration": "So it is.", "actions": [rows[name] for name in names.split()]}), game.party,
+            player_history=[], event_origin=origin)
+        assert ok, record
+        candidate = record["candidate"]
+        assert game.xp.problem(json.loads(candidate)["actions"], origin) is None
+        result = main.process_ai_response(
+            candidate, game.party, {}, [{"role": "user", "content": "Player: Go on."}], player_input="Go on.",
+            review_context={"candidate": candidate, "player_line": "Go on.",
+                            "event_xp_approval": game.xp.Approval(candidate, origin)})
+        assert (result or {}).get("status") not in ("error", "invalid_transition_actions"), result
+        game.quests.settle()
+        return sum(game.xp_of()) - before
+
+    game.step = step
+    return game
+
+
+@GROVE
+@pytest.mark.parametrize("steps, paid", [
+    (["talk", "calmed", "freed"], [0, 0, 200]), (["freed", "talk", "freed"], [200, 0, 0]),
+    (["freed peace"], [200]), (["peace freed"], [200]), (["freed goes"], [200]), (["goes freed"], [200]),
+    (["freed", "peace", "goes"], [200, 0, 0]), (["freed", "fight", "fight"], [200, 0, 0]),
+    (["peace", "freed", "fight"], [200, 0, 0]), (["goes", "freed"], [200, 0]),
+    (["fight", "freed", "freed"], [200, 0, 0]), (["lost fight", "freed"], [0, 200]),
+    (["freed-long peace", "freed", "fight"], [200, 0, 0]), (["fight", "freed-long"], [200, 0]),
+    (["talk"], [0]), (["calmed", "fight"], [0, 200]), (["fight"], [200])])
+def test_sylara_is_paid_for_once_however_it_ends(sylara_game, steps, paid):
+    """SQ007 names her: freeing her, a peace with her and a fight with her are one deed."""
+    import json
+
+    game = sylara_game
+    game.quests.settle()
+    assert [game.step(names) for names in steps] == paid
+    live = json.loads((game.root / "live_state.json").read_text())
+    (row,) = [row for row in live["occupants"] if row["id"] == game.oid]
+    assert row["count"] == (0 if "goes" in " ".join(steps) else 1)  # what the reply said of her still holds
+
+
+@GROVE
+@pytest.mark.parametrize("steps, paid", [
+    (["freed joins", "joins", "peace"], [200, 0, 0]), (["joins freed", "fight"], [200, 0]),
+    (["joins", "freed"], [0, 200]), (["joins", "peace"], [0, 200]), (["peace", "joins", "goes"], [200, 0, 0])])
+def test_a_person_said_to_have_joined_stays_where_they_are(sylara_game, monkeypatch, steps, paid):
+    """Three replayed replies said so of Sylara, who only offered help: she left her grove and was nowhere."""
+    import json
+    import main
+    from core.ai import action_handler
+
+    game = sylara_game
+    monkeypatch.setattr(main, "get_ai_response", lambda *a, **k: pytest.fail("the storyteller was asked again"))
+    game.quests.settle()
+    for names, pay in zip(steps, paid):
+        assert game.step(names) == pay
+        here = [person["id"] for person in game.occupants.location_record("NC02", game.module)["occupants"]]
+        assert (game.oid in here) == ("goes" not in names)
+    live = json.loads((game.root / "live_state.json").read_text())
+    assert action_handler.party_note_lines(game.party, live, None)[1] == ""
+
+
+@GROVE
+@pytest.mark.parametrize("order", ["add", "add joined", "joined add"])
+def test_a_person_joins_by_the_party_change_with_or_without_the_other_action(sylara_game, order):
+    import json
+    from core.ai import action_handler
+
+    game = sylara_game
+    for number, act in enumerate(order.split()):
+        live = json.loads((game.root / "live_state.json").read_text())
+        if act == "joined":
+            assert game.occupants.apply_dm_action(
+                "resolveOccupant", {"occupantId": game.oid, "outcome": " Joined "}, "dm:%d" % number, game.module,
+                "NC02") == {"ok": True, "correction": None}
+            continue
+        change = action_handler.plan_party_change(
+            [], {"operation": "add", "occupantId": game.oid, "npc": {"name": SYLARA}}, live, turn_roster=None,
+            module=game.module, location="NC02", request_id="add")
+        assert change["kind"] == "join" and game.occupants.party_change(change["engine_lines"], "add")["ok"]
+    live = json.loads((game.root / "live_state.json").read_text())
+    row = game.occupants.world_occupant(live, game.oid)
+    assert row["count"] == 0 and [entry["outcome"] for entry in row["tally"]] == ["joined"]
+
+
+@GROVE
+def test_joined_is_answered_as_before_for_everybody_else(sylara_game):
+    """A creature that joins leaves its place (it joins as someone new), and a person may depart; who is unknown, gone or
+    yielded is refused."""
+    import json
+
+    game = sylara_game
+
+    def joined(oid, number, outcome="joined"):
+        return game.occupants.apply_dm_action("resolveOccupant", {
+            "occupantId": oid, "outcome": outcome, "reason": "so it is"}, "dm:%d" % number, game.module, "NC02")
+
+    def left(oid):
+        live = json.loads((game.root / "live_state.json").read_text())
+        return game.occupants.world_occupant(live, oid)["count"]
+
+    shrub = "occ:%s/NC02/awakened_shrub" % game.module
+    assert joined(shrub, 1)["ok"] and left(shrub) == 0
+    assert "Occupant Error" in joined("occ:%s/NC02/nobody" % game.module, 2)["correction"]
+    assert joined(game.oid, 5, "departed")["ok"] and left(game.oid) == 0
+    assert game.occupants.request('return occupant "%s" from departed;resolve occupant "%s" as surrendered;' % (
+        game.oid, game.oid), "test:yields")["ok"]
+    assert "only through updatePartyNPCs add" in joined(game.oid, 3)["correction"]
+    assert game.occupants.request('return occupant "%s" from surrendered;resolve occupant "%s" as died;' % (
+        game.oid, game.oid), "test:dies")["ok"]
+    assert "Occupant Error" in joined(game.oid, 4)["correction"] and left(game.oid) == 0
+
+
+@pytest.mark.parametrize("group_game, linked, left", [
+    (("The_Thornwood_Watch", "NC02"), "thorn_touched_dryad_sylara", 1), (("My_Own_Module", "NC02"), "thorn_touched_dryad_sylara", 1),
+    (("The_Thornwood_Watch", "TW05"), "bandit_captain_gorvek", 0)], indirect=["group_game"])
+@pytest.mark.parametrize("puzzle_first", [True, False])
+def test_a_puzzle_pays_beside_somebody_said_to_have_joined(group_game, monkeypatch, tmp_path, linked, left, puzzle_first):
+    import json
+    import main
+
+    game = group_game
+    spot = game.party["worldConditions"]["currentLocationId"]
+    oid = "occ:%s/%s/%s" % (game.module, spot, linked)
+    path = tmp_path / "modules" / game.module / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    declared["puzzles"] = [{"id": "riddle", "locationId": spot, "label": "The riddle",
+                            "rewardOccupant": {"id": linked, "resolution": "standDown"}}]
+    if left:  # A puzzle may name a person only if the module calls them hostile and their sheet has a rating.
+        declared["dispositions"][0]["disposition"] = "hostile"
+        (tmp_path / "characters" / (linked + ".json")).write_text(json.dumps({"name": SYLARA, "challengeRating": 1}))
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    acts = [{"action": "resolvePuzzle", "parameters": {"puzzleId": "riddle"}},
+            {"action": "resolveOccupant", "parameters": {"occupantId": oid, "outcome": "joined"}}]
+    origin = game.xp.freeze(game.party)
+    reply = json.dumps({"narration": "Well said.", "actions": acts if puzzle_first else acts[::-1]})
+    assert game.xp.problem(json.loads(reply)["actions"], origin) is None
+    monkeypatch.setattr(main, "display_dm_narration", lambda *a, **k: None)
+    main.process_ai_response(reply, game.party, {}, [{"role": "user", "content": "Player: Moonrise."}], player_input="Moonrise.",
+                             review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
+    live = json.loads((tmp_path / "live_state.json").read_text())
+    assert game.occupants.world_occupant(live, oid)["count"] == left and game.each() == [100, 100]
+
+
+@GROVE
+def test_sylaras_quest_as_the_module_writes_it(sylara_game):
+    """Her place's text and the reviewer's list of quests the engine closes agree on who ends it."""
+    import json
+    from utils import quest_record
+
+    game = sylara_game
+    folder = game.root / "modules" / game.module
+    (grove,) = [room for room in json.loads((folder / "areas" / "NCW001_BU.json").read_text())["locations"]
+                if room["locationId"] == "NC02"]
+    assert ("Once she is freed, not only calmed, the DM closes her quest (SQ007) with updatePlot in that same response."
+            in grove["dmInstructions"])
+    assert "SQ007" not in quest_record.typed_open_ids(game.module)
+    for name in ("module_context.json", "module_context_BU.json"):
+        assert json.loads((folder / name).read_text())["plot_scopes"]["SQ007"] == "NCW001"
+    live = json.loads((game.root / "live_state.json").read_text())
+    assert game.quests._reward_occupant(".", game.module, "SQ007", live) == (game.oid, False)
+
+
+@GROVE
+@pytest.mark.parametrize("end", ["freed", "peace", "freed peace"])
+@pytest.mark.parametrize("side, how, paid", [
+    ("hostile", dict(status="dead"), 0), ("hostile", dict(status="alive", resolution="fled"), 0),
+    ("hostile", dict(status="alive"), 200), ("party", dict(status="unconscious"), 200),
+    ("party", dict(status="alive", resolution="fled"), 200)])
+def test_only_a_recorded_fight_against_sylara_counts_as_her_defeat(sylara_game, side, how, paid, end):
+    """The record of a fight from before the XP record. At the party's side she may fall or flee, and nobody beat her."""
+    import json
+
+    game = sylara_game
+    folder = game.root / "modules" / "encounters"
+    folder.mkdir(exist_ok=True)
+    (folder / "encounter_NC02-E1.json").write_text(json.dumps({"encounterId": "NC02-E1", "creatures": [
+        dict({"type": "npc", "faction": side, "name": SYLARA, "occupantId": game.oid}, **how)]}))
+    game.occupants.resolve_combat("NC02-E1")
+    game.quests.settle()
+    assert [game.step(end), game.step("freed"), game.step("peace")] == [paid, 0, 0]
+
+
+@GROVE
+@pytest.mark.parametrize("named", [True, False])
+def test_a_creature_beaten_in_an_old_fight_counts_without_a_side(sylara_game, named):
+    """Old records of a fight give no side."""
+    import json
+
+    game = sylara_game
+    shrub = "occ:%s/NC02/awakened_shrub" % game.module
+    assert shrub in dict(game.xp.freeze(game.party).eligible)
+    folder = game.root / "modules" / "encounters"
+    folder.mkdir(exist_ok=True)
+    (folder / "encounter_NC02-E1.json").write_text(json.dumps({"encounterId": "NC02-E1", "creatures": [
+        dict({"type": "enemy", "name": "Awakened Shrub", "monsterType": "awakened_shrub", "status": "dead"},
+             **({"occupantId": shrub} if named else {}))]}))
+    assert shrub not in dict(game.xp.freeze(game.party).eligible)
+
+
+@GROVE
+@pytest.mark.parametrize("link", [None, "sylara", {}, dict(locationId="NC02", occupant="nobody"),
+                                  dict(locationId="NC01", occupant="thorn_touched_dryad_sylara")])
+def test_a_link_to_nobody_leaves_the_quest_its_own_pay(sylara_game, link):
+    game = sylara_game
+    game.plot(lambda ident, parent, entry: ident == "SQ007" and entry.update(rewardOccupant=link))
+    game.quests.settle()
+    assert [game.step("freed"), game.step("peace")] == [200, 200]
+
+
+@GROVE
+@pytest.mark.parametrize("stop_after", [0, 1, 2, 3])
+def test_a_stop_while_paying_for_sylara_books_her_with_her_quest(sylara_game, monkeypatch, stop_after):
+    from utils import state_transaction
+
+    game, written, write = sylara_game, [], state_transaction._durable_write_json
+    game.quests.settle()
+    game.record("complete", "SQ007")
+
+    class Stop(BaseException):
+        """The process ends here."""
+
+    def counted(path, value, *args, **kwargs):
+        if str(path).endswith(("event_xp.json", "mara.json", "hilda.json")):
+            if len(written) == stop_after:
+                raise Stop
+            written.append(str(path))
+        elif len(written) == stop_after == 3:
+            raise Stop
+        return write(path, value, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state_transaction, "_durable_write_json", counted)
+        with pytest.raises(Stop):
+            game.quests.settle()
+    game.xp.recover_at_start()
+    game.quests.settle()
+    assert sum(game.xp_of()) == [200, 200, 100, 200][stop_after]
+    assert {game.oid, "quest:%s/SQ007" % game.module} <= set(game.ledger()["subjects"])
+    assert [game.step("peace"), game.step("fight")] == [0, 0]
 
 
 def test_side_quest_pays_once_through_reopening_and_load(quest_game):

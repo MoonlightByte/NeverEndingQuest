@@ -138,7 +138,8 @@ def strip(plot):
                 for side in point["sideQuests"] if isinstance(point.get("sideQuests"), list) else ():
                     if isinstance(side, dict):
                         side.pop(FIELD, None)
-                        side.pop("xpTier", None)  # D-XP-9: read by core/nql/quest_xp.py alone
+                        side.pop("xpTier", None)  # D-XP-9: both read by core/nql/quest_xp.py alone
+                        side.pop("rewardOccupant", None)
     return plot
 
 
