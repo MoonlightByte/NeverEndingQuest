@@ -465,7 +465,7 @@
         "Ancient forest magic could be restored if the corruption's source is destroyed",
         "The Hart will sacrifice itself to create a powerful ward if no other solution can be found"
       ],
-      "dmInstructions": "The Withered Hart is the emotional and narrative climax of the module. This noble creature represents hope in the face of overwhelming corruption. The party's interaction with the Hart should feel significant and mythic. If treated with respect and aided in its struggle, the Hart can provide crucial assistance for the final confrontation with the corruption's source. When the Hart leads the party on, record it with resolveOccupant, outcome departed, reason 'guiding the party to the Nexus'. Once the owlbear is gone, the hollow is a safe place to rest.",
+      "dmInstructions": "The Withered Hart is the emotional and narrative climax of the module. This noble creature represents hope in the face of overwhelming corruption. The party's interaction with the Hart should feel significant and mythic. If treated with respect and aided in its struggle, the Hart can provide crucial assistance for the final confrontation with the corruption's source. Once the Hart is healed or steadied, the DM closes its quest (SQ005) with updatePlot in that same response. When the Hart leads the party on, it walks with them as an escort: moveOccupant to the party's destination. Once the owlbear is gone, the hollow is a safe place to rest.",
       "doors": [],
       "traps": [],
       "dcChecks": [

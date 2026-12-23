@@ -1045,6 +1045,87 @@ def group_game(tmp_path, monkeypatch, request):
                            action=action, settle=settle, each=each, fight=fight, row=row)
 
 
+# #2577: the line sent in replay21, byte for byte.
+_IN_SIGHT = (
+    "\n\n    IN PLAIN SIGHT (already here and not yet aware of the player; show them once, as the player first sees them on "
+    "arriving, with no dialogue and no new action; start no encounter):\n    ")
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC05"), ("My_Own_Module", "NC05")], indirect=True)
+def test_the_arrival_shows_the_enemies_the_author_puts_in_plain_sight(group_game, monkeypatch, tmp_path):
+    """Only those marked, only while they are here and hostile. Without a mark the request is what it always was."""
+    import json
+    from web import web_interface as web
+
+    game, dm = group_game, web.dm_main
+    folder = tmp_path / "modules" / game.module
+    path = folder / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    marked = declared["plainSight"]
+    rooms = {room["locationId"]: room for area in (folder / "areas").glob("*_BU.json")
+             for room in json.loads(area.read_text(encoding="utf-8"))["locations"]}
+    monkeypatch.setattr(dm.location_manager, "get_storage_at_location", lambda place: [])
+    monkeypatch.setattr(dm, "get_location_data_from_party_tracker",
+                        lambda party: rooms[party["worldConditions"]["currentLocationId"]])
+
+    def arrive(place="NC05"):
+        world = dict(game.party["worldConditions"], currentLocationId=place, currentAreaId=None)
+        return dm._transition_arrival_facts(dict(game.party, worldConditions=world))
+
+    def declare(**changes):
+        path.write_text(json.dumps(dict(declared, **changes)), encoding="utf-8")
+
+    def line(*names):
+        return _IN_SIGHT + json.dumps([{"name": name} for name in names])
+
+    malarok, guard, wolf = "Malarok the Corruptor", "Elite Bandit Bodyguard", "Corrupted Wolf"
+    keys = dict(zip((malarok, guard, wolf), marked[0]["occupants"]))
+
+    def engine(verb, name, rest):
+        reply = game.occupants.request('%s occupant "occ:%s/NC05/%s" %s;' % (verb, game.module, keys[name], rest),
+                                       "sight:%s:%s" % (name, rest), view=("loc:%s/NC05" % game.module,))
+        assert reply["ok"], reply
+
+    full = arrive()
+    assert full.count(line(malarok, guard, wolf)) == 1 and full.endswith(line(malarok, guard, wolf) + "\n")
+    today = full.replace(line(malarok, guard, wolf), "")
+    # The foes of every other place stay unsaid, those who lie in wait in the North Tower among them.
+    assert [place for place in rooms if "IN PLAIN SIGHT" in arrive(place)] == ["NC05"]
+    assert game.occupants.view(["loc:%s/RO06" % game.module])[0]["present"][0]["attitude"] == "hostile"
+    # No mark, another place's, or one that cannot be read. The list of bosses, which the game writes itself, is no mark.
+    assert declared["bossEncounters"]
+    for wrong in ([], None, {}, "NC05", [{}], [dict(marked[0], locationId="RO06")], [dict(marked[0], occupants=[])],
+                  [dict(marked[0], occupants=[["malarok_the_corruptor"], "nobody"])], [marked[0], "NC05"], [["NC05"]]):
+        declare(plainSight=wrong)
+        assert arrive() == today, wrong
+    declare(plainSight=[dict(marked[0], occupants=marked[0]["occupants"][::-1])])
+    assert line(wolf, guard, malarok) in arrive()  # the author's order
+    # A game begun before the mark: the installed copy of the same adventure has it. A creator's own module has none.
+    old = {key: value for key, value in declared.items() if key != "plainSight"}
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert arrive() == (full if game.module == "The_Thornwood_Watch" else today)
+    declare()
+    # Somebody else at the place is told of after them, as ever.
+    reply = game.occupants.request('move occupant "occ:%s/NC03/the_withered_hart" to "loc:%s/NC05";' % (
+        game.module, game.module), "hart")
+    assert reply["ok"], reply
+    text = arrive()
+    assert text.index("PRESENT HERE") > text.index(line(malarok, guard, wolf))
+    assert text.replace(line(malarok, guard, wolf), "").startswith(today.rstrip("\n"))
+    # At peace, beaten or gone: no longer shown so.
+    engine("set", malarok, "attitude indifferent")
+    assert line(guard, wolf) in arrive()
+    engine("set", malarok, "attitude hostile")
+    engine("resolve", malarok, "as defeated")
+    assert line(guard, wolf) in arrive()
+    engine("count", guard, "as 1"), engine("resolve", guard, "as fled")
+    assert line(wolf) in arrive()
+    engine("count", wolf, "as 2"), engine("resolve", wolf, "as died by 1")
+    assert line(wolf) in arrive()
+    engine("resolve", wolf, "as died")
+    assert "IN PLAIN SIGHT" not in arrive()
+
+
 def stand_down(oid, attitude="indifferent", method="standDown", **more):
     return {"action": "setOccupantAttitude", "parameters": {
         "occupantId": oid, "attitude": attitude, **({"resolutionMethod": method} if method else {}), **more}}
@@ -1486,7 +1567,8 @@ def test_a_fights_own_stat_block_keeps_the_plain_route(group_game, stat_block_ro
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
 @pytest.mark.parametrize("rated, own, total", [
     ("row", None, 200), ("row", 2, 450), ("boss", None, 700), ("nobody", None, 0), ("wrong", None, 0)])
-def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeypatch, tmp_path, rated, own, total):
+@pytest.mark.parametrize("feels", ["hostile", "indifferent"])
+def test_a_rated_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeypatch, tmp_path, rated, own, total, feels):
     import json
 
     game = group_game
@@ -1495,6 +1577,7 @@ def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monke
     declared = json.loads(path.read_text(encoding="utf-8"))
     row = declared["dispositions"][0]
     assert (row["name"], row["challengeRating"]) == ("Thorn-Touched Dryad Sylara", 1)
+    row["disposition"] = feels
     if rated != "row":
         del row["challengeRating"]
     if rated == "wrong":
@@ -1522,6 +1605,84 @@ def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monke
     assert paid == [total // 2]
     if total:
         assert commit_all(game, [stand_down(oid)]) is None and game.each() == [total // 2] * 2
+
+
+SYLARA = "Thorn-Touched Dryad Sylara"
+
+
+def sylara_fight(game, monkeypatch, tmp_path, number, side="hostile", status="unconscious"):
+    """What each member gets when a fight with Sylara ends."""
+    import json
+
+    encounter = {"encounterId": "NC02-E%d" % number, "encounterSummary": "", "creatures": [
+        {"type": "player", "name": "Mara", "status": "alive"},
+        {"type": "npc", "faction": side, "name": SYLARA, "status": status,
+         "occupantId": "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module}]}
+    path, paid = tmp_path / "encounter.json", []
+    path.write_text(json.dumps(encounter))
+    monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", lambda e, c, amount, **k: (
+        paid.append(amount), dict(encounter, combatState={"completion": {"appliedRewards": {"Mara": amount}}}))[1])
+    game.xp.settle_combat(str(path), [], fence=0)
+    return paid[0]
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+@pytest.mark.parametrize("rated, own, side, status, total", [
+    (True, None, "hostile", "unconscious", 200), (True, 2, "hostile", "dead", 450), (True, None, "hostile", "alive", 0),
+    (True, None, "party", "unconscious", 0), (False, None, "hostile", "unconscious", 0), (False, 2, "hostile", "dead", 450)])
+def test_a_rated_person_who_is_no_enemy_at_first_pays_when_beaten(
+        group_game, monkeypatch, tmp_path, rated, own, side, status, total):
+    """Sylara stands in her grove for all to see. A fight with her pays what it paid when she was marked hostile."""
+    import json
+    from web import web_interface as web
+
+    game, dm, name = group_game, web.dm_main, SYLARA
+    oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    folder = tmp_path / "modules" / game.module
+    declared = json.loads((folder / "module_declaration.json").read_text(encoding="utf-8"))
+    row = declared["dispositions"][0]
+    assert (row["name"], row["disposition"], row["challengeRating"]) == (name, "indifferent", 1)
+    # The arrival and the welcome name her, in the game's own words.
+    (grove,) = [room for room in json.loads((folder / "areas" / "NCW001_BU.json").read_text(encoding="utf-8"))["locations"]
+                if room["locationId"] == "NC02"]
+    monkeypatch.setattr(dm.location_manager, "get_storage_at_location", lambda place: [])
+    monkeypatch.setattr(dm, "get_location_data_from_party_tracker", lambda party: grove)
+    assert dm._transition_arrival_facts(game.party).endswith(
+        '\n\n    PRESENT HERE (people at this place, not travelers; show them only as present, with no dialogue or new actions):'
+        '\n    [{"name": "%s"}]\n' % name)
+    assert dm._resume_people_here(game.party) == [name]
+    if not rated:
+        del row["challengeRating"]
+        (folder / "module_declaration.json").write_text(json.dumps(declared), encoding="utf-8")
+    (tmp_path / "characters" / "thorn_touched_dryad_sylara.json").write_text(json.dumps(
+        dict({"name": name, "hitPoints": 0, "maxHitPoints": 20}, **({"challengeRating": own} if own else {}))))
+    # The storyteller may settle with her only when the module rates her.
+    assert (oid in dict(game.xp.freeze(game.party).eligible)) is rated
+    fights = [sylara_fight(game, monkeypatch, tmp_path, number, side, status) for number in (1, 2)]
+    # Once only. Without a rating of the module's own nothing changes for anybody.
+    assert fights == [total // 2, 0 if rated else total // 2]
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+@pytest.mark.parametrize("how, total", [
+    (["standDown", "indifferent"], 200), (["standDown", "friendly"], 200), (["parley", "departed"], 200), ([None, "departed"], 0),
+    ([None, "friendly"], 0)])
+def test_a_peace_with_sylara_pays_once(group_game, monkeypatch, tmp_path, how, total):
+    import json
+
+    game, (method, result) = group_game, how
+    oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    (tmp_path / "characters" / "thorn_touched_dryad_sylara.json").write_text(
+        json.dumps({"name": SYLARA, "hitPoints": 20, "maxHitPoints": 20}))
+    act = (dict(action="resolveOccupant", parameters=dict(occupantId=oid, outcome=result, reason="agreed to go"))
+           if result == "departed" else dict(action="setOccupantAttitude", parameters=dict(occupantId=oid, attitude=result)))
+    if method:
+        act["parameters"]["resolutionMethod"] = method
+    assert commit_all(game, [act]) is None and game.each() == [total // 2] * 2
+    if method == "standDown":
+        assert commit_all(game, [act]) is None and game.each() == [total // 2] * 2  # said again
+    if total:
+        assert sylara_fight(game, monkeypatch, tmp_path, 1) == 0
 
 
 @CAMP
@@ -2267,6 +2428,40 @@ def test_only_a_quest_update_the_record_takes_lets_a_settlement_go_first(helper_
     assert (game.root / "live_state.json").read_bytes() == live
 
 
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch"], indirect=True)
+def test_the_helped_hart_ends_its_quest_and_then_walks_along(helper_reply, monkeypatch):
+    """SQ005: the storyteller closes it when the Hart is helped. Where the Hart goes afterwards decides nothing."""
+    import json
+    import shutil
+    from utils import quest_player_formatter, quest_record
+
+    game = helper_reply
+    monkeypatch.setattr(quest_player_formatter, "format_quests_for_player", lambda module: True)
+    folder, hart = game.root / "modules" / game.module, "occ:%s/NC03/the_withered_hart" % game.module
+    shutil.copy(folder / "module_plot_BU.json", folder / "module_plot.json")
+    game.record("complete", "PP002"), game.record("start", "PP003")
+    # The Hollow's text and the reviewer's list of quests the engine closes agree on who ends it.
+    (hollow,) = [room for room in json.loads((folder / "areas" / "NCW001_BU.json").read_text())["locations"]
+                 if room["locationId"] == "NC03"]
+    assert "the DM closes its quest (SQ005) with updatePlot" in hollow["dmInstructions"]
+    assert "SQ005" not in quest_record.typed_open_ids(game.module) and "PP003" in quest_record.typed_open_ids(game.module)
+    game.quests.settle()
+    helped = {"action": "updatePlot", "parameters": {
+        "plotPointId": "SQ005", "newStatus": "completed", "plotImpact": "The Hart is steadied."}}
+    status = lambda: next(entry["status"] for ident, _, entry in quest_record.entries(  # noqa: E731
+        quest_record.module_plot(game.module)) if ident == "SQ005")
+    assert status() == "not started"
+    game.reply(helped)
+    assert status() == "completed"
+    game.quests.settle()
+    assert game.xp_of() == [100, 100]
+    reply = game.occupants.request('move occupant "%s" to "loc:%s/NC05";' % (hart, game.module), "hart-walks")
+    assert reply["ok"], reply
+    quest_record.apply_typed_completions(game.module)
+    game.quests.settle()
+    assert status() == "completed" and game.xp_of() == [100, 100]
+
+
 def test_side_quest_pays_once_through_reopening_and_load(quest_game):
     import json
 
@@ -2463,7 +2658,7 @@ def test_a_module_without_sizes_gets_them_from_its_own_data(quest_game):
             path.write_text(json.dumps(dict(area, recommendedLevel=level) if level else area))
         return [price for _, price in game.quests._prices(".", game.module, ["SQ001", "SQ003", "SQ004", "SQ005", "PP001"])]
 
-    # SQ003 and SQ004 end with creatures that pay their own XP, SQ005 with one that does not.
+    # SQ003 and SQ004 end with creatures that pay their own XP, SQ001 and SQ005 with none.
     assert [sizes(level) for level in (None, 1, 2, 3, 4, 5, 9)] == [
         [100] * 4, [100] * 4, [100] * 4, [200, 100, 100, 200], [200, 100, 100, 200], [450, 100, 100, 450], [450, 100, 100, 450]]
 

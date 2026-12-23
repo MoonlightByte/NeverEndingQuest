@@ -407,20 +407,12 @@ def _came_from(module, live, here) -> Optional[str]:
 
 def _hidden_ways(module, root) -> Optional[Dict[Tuple[str, str], bool]]:
     """The author's list of secret ways, each with its `quiet` mark, or None when there
-    is none to use. A game begun before the list existed reads the installed copy of
-    the same adventure."""
-    from utils import shipped_modules
-    from utils.completed_scenes import _direct, _folder, _identity
+    is none to use."""
+    from utils.completed_scenes import authored_field
 
     try:
-        local = _folder(Path(root).absolute(), module)
-        said = quests.load(_direct(local, "module_declaration.json"))
-        if HIDDEN_WAYS not in said:
-            installed = _folder(shipped_modules.install_root(), module)
-            if not installed.is_dir() or _identity(installed, module) != _identity(local, module):
-                return None
-            said = quests.load(_direct(installed, "module_declaration.json"))
-        pairs = {(row["from"], row["to"]): row.get("quiet") is True for row in said[HIDDEN_WAYS]}
+        pairs = {(row["from"], row["to"]): row.get("quiet") is True
+                 for row in authored_field(root, module, HIDDEN_WAYS)}
         return pairs if all(isinstance(end, str) for pair in pairs for end in pair) else None
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
         return None

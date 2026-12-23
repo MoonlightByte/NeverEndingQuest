@@ -2778,7 +2778,7 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
         PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
     if module == "The_Thornwood_Watch":  # Sila does not know where the chest is, and the row must not say
-        assert leads["SQ002"]["waypoints"][1] == _way(
+        assert leads["SQ002"]["waypoints"][0] == _way(
             "Search around Trader's Rest for the trail to Sila's stolen chest", "RO03",
             publicRoad=["RO01", "RO03"], activation="started")
     going_back = [(k, w["until"]["revisited"]) for k, lead in leads.items() for w in lead["waypoints"]
@@ -3050,12 +3050,12 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
     (folder / "module_plot.json").write_text(json.dumps(plot))
     status = dict(PP001="completed", PP002="started")
     words = dict(started="in progress", completed="completed", unstarted="not started")
-    for key, _, entry in quest_record.entries(plot):
-        entry.update(status=words[status.get(key, "unstarted")], open=[], ready=True)
     Path("characters").mkdir()
     Path("characters/hilda.json").write_text(json.dumps(dict(level=1)))
 
-    def stand(here, places):
+    def stand(here, places, moves=()):
+        for key, _, entry in quest_record.entries(plot):
+            entry.update(status=words[status.get(key, "unstarted")], open=[], ready=True)
         Path("party_tracker.json").write_text(json.dumps(dict(
             module="The Thornwood Watch", partyMembers=["Hilda"],
             worldConditions=dict(currentLocationId=here, currentAreaId=area, activeCombatEncounter=""))))
@@ -3064,13 +3064,38 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
             quests=[dict(id="quest:%s/%s" % (module, key), status=status.get(key, "unstarted"),
                          log=[dict(kind="started", tick=1)] if key in status else [])
                     for key, _, _ in quest_record.entries(plot)],
-            journal=dict(entries=[]),
+            journal=dict(entries=[dict(id="journal:%s/%d/%s" % (module, n, kind), kind=kind, place="loc:%s/%s" % (module, end), tick=n)
+                                  for n, move in enumerate(moves) for kind, end in zip(("departure", "arrival"), move)]),
             map=dict(party=["char:hilda"], closed=[], hazards=[],
                      visited=["loc:%s/%s" % (module, place) for place in places]))))
         return quest_leads.notes(module, plot)
 
     assert stand("RO04", seen)[0] == _STORY_K1
     assert stand("RO06", [place for place in seen if place != "RO04"])[1] == _REVIEW_R4B
+
+    # replay21 S1: the party has been to Trader's Rest, and Sila's quest has not begun. Her lead stays until it does.
+    ask = ("Ask Trader Sila about the stolen goods at Trader's Rest. ", "The road from here: Trader's Rest.", "The party is there now.")
+    grove = "(1) Find where the corruption comes from at Blighted Thornbriar Grove. The road from here: Trader's Rest, then North Tower Overlook"
+    status.update(PP002="completed", PP003="started", SQ001="completed", SQ004="completed")
+    walked = [*seen, "TW02", "TW05", "NC01", "NC02"]
+    for path in (folder / "areas").glob("*001.json"):
+        data = json.loads(path.read_text())
+        for room in data["locations"]:
+            room["explorationState"] = dict(status="visited" if room["locationId"] in walked else "unvisited")
+        path.write_text(json.dumps(data))
+    road = ["RO01", "RO03", "RO06", "TW01", "TW02", "TW05", "NC01", "NC02"]
+    moves = list(zip(road, road[1:]))
+    told, reviewed = (_told(note) for note in stand("RO01", walked, moves))
+    assert told == "%s. (2) %s%s" % (grove, *ask[:2])
+    assert reviewed == ("%s, then Ambush Site, then Bandit Trail, then Bandit Stronghold, then Corrupted Entry Cave, then "
+                        "Blighted Thornbriar Grove. (2) %s%s" % (grove, *ask[:2]))
+    assert _told(stand("RO03", walked)[0]).endswith("(2) " + ask[0] + ask[2])
+    status["SQ002"] = "started"
+    for here in ("RO01", "RO03"):
+        text = _told(stand(here, walked)[0])
+        assert "(2) Search around Trader's Rest for the trail to Sila's stolen chest at Trader's Rest. " in text and "Ask" not in text
+    status["SQ002"] = "completed"
+    assert "Sila" not in stand("RO01", walked)[0]
 
 
 def _told(note):

@@ -42,7 +42,7 @@
       "location": "NC02",
       "name": "Thorn-Touched Dryad Sylara",
       "index": 0,
-      "disposition": "hostile",
+      "disposition": "indifferent",
       "challengeRating": 1
     },
     {
@@ -302,6 +302,16 @@
       "from": "NC03",
       "to": "NC05",
       "quiet": true
+    }
+  ],
+  "plainSight": [
+    {
+      "locationId": "NC05",
+      "occupants": [
+        "malarok_the_corruptor",
+        "elite_bandit_bodyguard",
+        "corrupted_wolf"
+      ]
     }
   ]
 }

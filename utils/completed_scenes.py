@@ -83,6 +83,21 @@ def _identity(folder, module):
     return identity
 
 
+def authored_field(root, module, field):
+    """One field of the author's declaration, or None. A game begun before the field
+    existed reads the installed copy of the same adventure."""
+    from utils import shipped_modules
+
+    local = _folder(root, module)
+    said = quest_record.load(_direct(local, "module_declaration.json"))
+    if field not in said:
+        installed = _folder(shipped_modules.install_root(), module)
+        if not installed.is_dir() or _identity(installed, module) != _identity(local, module):
+            return None
+        said = quest_record.load(_direct(installed, "module_declaration.json"))
+    return said.get(field)
+
+
 def _bindings(plot):
     result = {}
     for key, parent, entry in quest_record.entries(plot):

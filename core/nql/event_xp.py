@@ -456,12 +456,15 @@ def _is_group(seed):
 
 
 def _subjects(root, module, *, groups=False):
+    """Who can be paid for. A person the module rates may become an opponent, whatever it
+    says of how they feel at first."""
     game = Game(root, [module])
     return {
         seed.id: seed
         for seed in seeds(game, [])
         if (seed.kind == "creatures" and seed.range == (1, 1))
-        or (seed.kind == "person" and seed.attitude == "hostile")
+        or (seed.kind == "person" and (
+            seed.attitude == "hostile" or _person_rating(seed, root) is not None))
         or (groups and _is_group(seed))
     }
 
