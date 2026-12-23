@@ -2197,6 +2197,12 @@ def test_a_quest_note_that_repeats_the_record_leaves_the_move(quest_game, monkey
     for change in changes:
         assert review(move, clock, change) == ([move, clock, change], [])
         assert review(move, same, clock, change) == ([move, clock, change], ["updatePlot"])
+    # After another note of the same quest it repeats nothing: the record is another one by then.
+    for pair in ((note("PP001", "reopened"), note(" PP001", "completed")), (note("PP002", "completed"), same)):
+        assert review(move, clock, *pair) == ([move, clock, *pair], [])
+        assert review(move, clock, pair[0], note("PP003", "in progress"), pair[1])[1] == []
+    assert review(move, same, clock, note(" PP002 ", "In  Progress")) == ([move, clock], ["updatePlot"] * 2)
+    assert review(move, clock, note("PP001", "reopened"), same) == ([move, clock, note("PP001", "reopened")], ["updatePlot"])
     # Who is settled here still goes first, and the note is listed beside that too.
     settle = game.action(2)
     assert review(move, clock, settle, same, origin=game.xp.freeze(game.party)) == ([settle, move, clock], ["updatePlot"])
