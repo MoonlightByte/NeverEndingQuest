@@ -1048,6 +1048,46 @@ def test_a_standard_id_keeps_the_rules_of_its_item(looting):
         assert item_catalog.standard_entry(entry_id) is item_catalog.standard_entry(entry_id.replace("-", "_")) is entry
 
 
+def test_the_draft_gives_a_standard_item_its_name_before_the_review(looting):
+    """In an adventure nobody ships: a smith pays with a potion, and the chest in the forge holds his own hammer."""
+    import main
+    item = {"itemKey": "guild_hammer", "name": "Guild hammer", "description": "The hammer of the third forge.",
+            "kind": "miscellaneous", "magical": False, "consumable": False, "equipment": None}
+    items = Path("modules/The_Three_Cold_Forges/module_items.json")
+    items.parent.mkdir()
+    items.write_text(json.dumps({"format": "neq-module-items", "version": 1, "namespace": "the_three_cold_forges",
+                                 "items": [item]}))
+    looting.party["module"] = "The_Three_Cold_Forges"
+    looting.room["lootItems"] = [{"itemKey": "guild_hammer", "quantity": 1}]
+    hammer = "itemdef:module/the_three_cold_forges/guild_hammer"
+
+    def draft(*takes):
+        names = []
+        actions = [{"action": "acquireItem", "parameters": {"characterName": "Sable", **take}} for take in takes]
+        return main._acquire_catalog_refusal(actions, looting.party, lambda: None, names), names, [
+            action["parameters"] for action in actions]
+
+    gift = {"catalogId": "itemdef:srd/potion_of_healing", "quantity": 1, "kind": "equipment", "price": NO_COINS}
+    listed = {"catalogId": hammer, "quantity": 1}
+    refusal, names, (potion, taken) = draft(gift, listed)
+    assert refusal is None and names == ["Potion of Healing"]
+    assert potion == {"characterName": "Sable", "itemName": "Potion of Healing", "quantity": 1, "kind": "consumable",
+                      "price": NO_COINS}
+    assert taken == {"characterName": "Sable", **listed}  # the room's own item keeps its id
+    # Bought by its new name it is the same purchase as by its id.
+    assert looting.take(None, potion["itemName"], price=potion["price"])["catalog_id"] == POTION
+    by_name = {"itemName": "Potion of Healing", "quantity": 1, "kind": "consumable", "price": NO_COINS}
+    assert draft(by_name) == (None, [], [{"characterName": "Sable", **by_name}])
+    # An id that is neither the room's nor a standard item's stays as it is and is refused, as before.
+    for wrong in ("itemdef:srd/potion_healing", "itemdef:module/the_three_cold_forges/bellows", "Guild hammer"):
+        refusal, names, (kept,) = draft(dict(gift, catalogId=wrong))
+        assert refusal[0] == "acquireItem %s: %s is not a module item here" % ((json.dumps(wrong),) * 2)
+        assert names == [] and kept["catalogId"] == wrong and "itemName" not in kept
+    # So does a standard id with no price: free by its id, the list price by its name.
+    unpriced = {"catalogId": POTION, "quantity": 1}
+    assert draft(unpriced)[0][2] == {"code": "unresolved"} and draft(unpriced)[2] == [{"characterName": "Sable", **unpriced}]
+
+
 def test_receipt_excludes_spent_incompatible_and_repeated_ids():
     from core.nql import acquisition, item_catalog
 

@@ -4192,6 +4192,22 @@ def reviewed(under_way, monkeypatch):
     return game
 
 
+def test_the_reviewer_sees_a_standard_item_by_its_name(reviewed):
+    """replay93: with its id the reviewer refused the gift 3 of 3 times."""
+    import shutil
+    items = Path("modules/The_Thornwood_Watch/module_items.json")
+    shutil.copy(Path(__file__).resolve().parents[1] / items, items)
+    none = dict(gold=0, silver=0, copper=0)
+    take = lambda **item: dict(action="acquireItem", parameters=dict(characterName="Pip", quantity=1, price=none, **item))
+    potion = take(itemName="Potion of Healing", kind="consumable")
+    horn = take(catalogId="itemdef:module/thornwood_watch/signal_horn")
+    result, accepted, seen = reviewed.run(None, [[take(catalogId="itemdef:srd/potion_of_healing"), horn]], [True])
+    assert result["status"] == "accepted" and accepted == [potion, horn] and seen == [accepted]
+    # An unknown id never reaches the reviewer; the draft that follows it does.
+    unknown = take(catalogId="itemdef:srd/potion_of_mending")
+    assert reviewed.run(None, [[unknown], [potion]], [True])[1:] == ([potion], [[potion]])
+
+
 def test_the_reviewer_sees_the_whole_move_and_leaving_somebody_out_then_means_it(reviewed, monkeypatch):
     from core.npc import party_guardian
     from utils.capture.live_provider_call import LiveTurnScope

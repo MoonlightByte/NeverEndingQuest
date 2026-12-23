@@ -15073,7 +15073,7 @@ def _refusal_line(pass_refusal, invocation_claim):
     return player_line(pass_refusal)
 
 
-def _acquire_catalog_refusal(actions, party, wait):
+def _acquire_catalog_refusal(actions, party, wait, renamed=None):
     """#878: the engine's reason a draft's acquireItem would be refused before
     any sheet or purse is read (an unknown catalog name, a quantity that is not
     a whole lot, a charged item bought more than one at a time), or None. Only
@@ -15082,7 +15082,11 @@ def _acquire_catalog_refusal(actions, party, wait):
     Returns (text, listing, refusal): listing is None for an itemName refusal
     and the current location's resolved lootItems for a catalogId one (P3a),
     whose check reads the area through ``party`` with ``wait``; refusal is the
-    check's typed code and names (#2394 D), {} without a code."""
+    check's typed code and names (#2394 D), {} without a code.
+
+    A standard item written by its id is put into the draft by its itemName,
+    the form the reviewer, the history and the purchase know it by; its name is
+    added to ``renamed`` (when given). Any other id stays as it was written."""
     from core.managers.item_acquisition import catalog_check
     from core.managers.refusal_lines import typed
 
@@ -15108,6 +15112,13 @@ def _acquire_catalog_refusal(actions, party, wait):
             return "acquireItem %s: %s" % (
                 json.dumps(parameters.get("itemName", "")), checked["error"],
             ), None, typed(checked)
+        if checked.get("standard"):
+            entry = checked["entry"]
+            named = {"itemName" if key == "catalogId" else key: value
+                     for key, value in parameters.items() if key != "itemName"}
+            action["parameters"] = {**named, "itemName": entry["name"], "kind": entry.get("kind")}
+            if renamed is not None:
+                renamed.append(entry["name"])
     return None
 
 
@@ -15787,10 +15798,15 @@ def _review_dm_candidate_body(
                     require_current()
                     _interruptible_wait(0.25, scope, "Checking the area...", emit=detached_status)
 
+                standard_names = []
                 acquire_refusal = (
-                    _acquire_catalog_refusal(actions, party, area_wait)
+                    _acquire_catalog_refusal(actions, party, area_wait, standard_names)
                     if transition_check_passed else None
                 )
+                if standard_names and not acquire_refusal:
+                    ai_response_content = json.dumps(response_data)
+                    info("VALIDATION: a standard item written by its id now stands in the draft by its name",
+                         category="ai_validation")
                 if acquire_refusal:
                     retry_count += 1
                     transition_check_passed = False
