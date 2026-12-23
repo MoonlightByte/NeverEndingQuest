@@ -1858,3 +1858,67 @@ def test_a_marked_creature_is_named_only_while_the_mark_is_the_heros_own(marking
     for effect in encounter["creatures"][1]["activeEffects"]:
         effect["sourceCombatantId"] = "somebody"
     assert mark_spell_note(encounter, sheets, ["p"]) == HEX_GOES % (1, 1, 1, 2) + UNLESS % "Hex"
+
+
+SWORD = MARKS[1][1]
+GIVEN_UP = {"dropRoll": True, "requiresPlayerInput": {"kind": "choice", "prompt": "Gorvek still stands. What do you do next?"}}
+
+
+def reads(monkeypatch, kind, **more):
+    from core.ai import roll_answer
+
+    monkeypatch.setattr(roll_answer, "read_roll_answer", lambda payload: {"kind": kind, "values": [], **more})
+
+
+def pending_turn(marking):
+    return json.loads(marking.files[0][1])["combatState"]["pendingTurn"]
+
+
+@pytest.mark.parametrize("ask", [{}, {"targets": [{"combatantId": "g0"}], "requiresPlayerInput": {
+    "kind": "roll", "phase": "attack", "die": "1d20", "weaponName": "Longsword", "prompt": "Roll 1d20."}}])
+@pytest.mark.parametrize("line,kind", [("How badly is he hurt?", "other"), ("I cast Divine Smite", "decline"),
+                                       ("Scratch that, I run.", "decline")])
+def test_a_landed_hit_stands_whatever_the_reader_and_the_planner_make_of_the_line(marking, monkeypatch, ask, line, kind):
+    marking.turn("I strike.", {**SWORD, **ask})
+    asked = marking.turn("17", *([{**SWORD, "targets": ask["targets"], "playerRoll": {"phase": "attack", "faces": [[17]]}}] if ask else []))
+    assert "Damage: 1d8" in asked and bool(pending_turn(marking)["weaponAttack"].get("boundRequest")) is bool(ask)
+    reads(monkeypatch, kind)
+    assert "Damage: 1d8" in marking.turn(line, GIVEN_UP) and marking.corrections == [None]
+    left = pending_turn(marking)
+    assert left["weaponAttack"]["hit"] and not any(e.get("withdrawn") for e in left["playerExchanges"])
+    words = {"requiresPlayerInput": {"kind": "roll", "prompt": "He bleeds. Roll 1d8, or I can."}}
+    assert marking.turn(line, words).startswith("He bleeds. Roll 1d8, or I can.")
+    assert marking.turn("5") == "turn played" and marking.now() == (1, (20, 0))
+
+
+@pytest.mark.parametrize("answers", [(), (GIVEN_UP,)])
+@pytest.mark.parametrize("plan", [SWORD, {"ability": "Magic Missile", "resources": [SLOT]}])
+def test_the_d20_and_dice_without_an_attack_roll_can_be_given_up(marking, monkeypatch, plan, answers):
+    marking.start(**knows(marking, "Magic Missile", level1=(1, 2)))
+    marking.turn("I start.", plan)
+    assert pending_turn(marking)["weaponAttack"]["phase"] == ("attack" if plan is SWORD else "damage")
+    reads(monkeypatch, "other" if answers else "decline")
+    assert marking.turn("Scratch that.", *answers, CHOICE) == "What instead?" and len(marking.corrections) == len(answers) + 1
+    left = pending_turn(marking)
+    assert "weaponAttack" not in left and left["playerExchanges"][0]["withdrawn"] and marking.now() == (1, (27, 0))
+
+
+def test_a_failing_reader_still_never_holds_the_player_at_a_landed_hit(marking, monkeypatch):
+    marking.turn("I strike.", SWORD)
+    marking.turn("17")
+    reads(monkeypatch, "other", readerUnavailable="roll_answer_invalid")
+    assert marking.turn("How badly is he hurt?", CHOICE) == "What instead?"
+    left = pending_turn(marking)
+    assert "weaponAttack" not in left and not any(e.get("withdrawn") for e in left["playerExchanges"])
+
+
+def test_the_hits_of_a_two_attack_turn_stay_with_the_planner(marking, monkeypatch):
+    marking.start(**{"class": "Fighter", "level": 5})
+    twice = {**SWORD, "attacks": 2}
+    asks = [{**twice, "requiresPlayerInput": {"kind": "roll", "phase": phase, "die": die, "prompt": "Roll %s." % die}}
+            for phase, die in (("attack", "1d20"), ("damage", "1d8"))]
+    assert marking.turn("I strike twice.", asks[0]) == "Roll 1d20." and marking.turn("17", asks[1]) == "Roll 1d8."
+    reads(monkeypatch, "decline")
+    assert marking.turn("I cast Divine Smite", asks[1]) == "Roll 1d8."
+    left = pending_turn(marking)
+    assert "weaponAttack" not in left and not any(e.get("withdrawn") for e in left["playerExchanges"])
