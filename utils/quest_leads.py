@@ -27,9 +27,13 @@ walked it. Where only a door hints at one, nothing is listed. The same holds,
 until it is walked, for a place whose secret way is marked `quiet`: somebody
 there shows it, and a list without it would speak against them.
 
+``who`` tells the storyteller and its reviewer who is at the party's place, at
+the places an author marks with `whoIsHere`: without it a player who asks there
+for somebody who is elsewhere waits for an answer that nobody can bring.
+
 ``leads`` returns None when the records are busy, missing or disagree: the
-journal is then shown as before. ``notes`` and ``ways`` return None in the same
-cases, and the requests are then sent as before.
+journal is then shown as before. ``notes``, ``ways`` and ``who`` return None in
+the same cases, and the requests are then sent as before.
 """
 import heapq
 import json
@@ -76,10 +80,23 @@ _WAYS_REVIEWER = (
 _WAYS_COMPANION = (
     "The ways on from here, as %s can see them: %s. When you are asked for a way, name these; never say there is "
     "none. Otherwise do not bring them up.")
+# Who is here, for two of them. The first %s is the list, the second _ABSENT or nothing.
+_WHO_STORYTELLER = (
+    "Engine note: here at this place now, by the game's record: %s, and nobody else.%s Somebody who is not here cannot be "
+    "fetched or asked from here, and these people say so. When the player asks to talk, or still waits for an answer, one "
+    "of these gives it now, in this reply, unless this place's instructions start a fight first.")
+_WHO_REVIEWER = (
+    "Engine note for this review. The storyteller was told who is at this place now, by the game's record: %s, and nobody "
+    "else.%s Any of them may come and answer when the player asks to talk, and may say who is not here, without a check and "
+    "whatever was said before. Do not reject a draft for that. An answer opens no gate, wins no agreement and proves "
+    "nothing else.")
+_ABSENT = " %s is not at this place."
 _WAY_BACK = ", the way the party came"
 _WAY_HARD = "; it may be too hard for the hero yet, say so"
 # In module_declaration.json: [{"from": place id, "to": place id, "quiet": true or left out}]
 HIDDEN_WAYS = "hiddenWays"
+# In module_declaration.json: {place id: {"notHere": [occupant ids the player may ask for there], or left out}}
+WHO_IS_HERE = "whoIsHere"
 _ROOM = re.compile(r"[A-Z]{1,3}[0-9]{2}")
 _WORD = {"unstarted": quests.NOT_STARTED, "started": quests.IN_PROGRESS,
          "completed": quests.COMPLETED, "failed": "failed"}
@@ -105,10 +122,22 @@ def ways(module: str, *, root: str = ".") -> Optional[str]:
 
 def with_ways(notes, listed):
     """(the storyteller's note, its reviewer's note) with the ways on after the leads."""
-    if not listed:
-        return notes
-    own = _WAYS_STORYTELLER % listed, _WAYS_REVIEWER % listed
-    return tuple("%s %s" % pair for pair in zip(notes, own)) if notes else own
+    return _joined(notes, listed and (_WAYS_STORYTELLER % listed, _WAYS_REVIEWER % listed))
+
+
+def who(module: str, *, root: str = ".") -> Optional[Tuple[str, str]]:
+    """(the storyteller's note, its reviewer's note) on who is at the party's place, or
+    None: a place without the author's mark, a fight, nobody there, or unusable records."""
+    return _read(module, None, root, _who)
+
+
+def with_who(notes, told):
+    """The same two notes with who is here as the last words."""
+    return _joined(notes, told)
+
+
+def _joined(notes, own):
+    return tuple("%s %s" % pair for pair in zip(notes, own)) if notes and own else notes or own or None
 
 
 def companion_ways(name, listed):
@@ -388,8 +417,48 @@ def _ways(module, _, party, live, folder, authored, root):
             out.append((key != came, "%s (%d minute%s%s%s)" % (
                 name, minutes, "" if minutes == 1 else "s", _WAY_BACK if key == came else "",
                 _WAY_HARD if key in hard and not atlas.been(key) else "")))
-    told = [text for _, text in sorted(out, key=lambda row: row[0])]  # the way back first
-    return " and ".join([", ".join(told[:-1]), told[-1]] if told[1:] else told) or None
+    return _sentence([text for _, text in sorted(out, key=lambda row: row[0])]) or None  # the way back first
+
+
+def _sentence(told):
+    return " and ".join([", ".join(told[:-1]), told[-1]] if told[1:] else told)
+
+
+def _who(module, _, party, live, folder, authored, root):
+    from utils.completed_scenes import authored_field
+
+    where = party["worldConditions"]
+    mark = (authored_field(root, module, WHO_IS_HERE) or {}).get(where["currentLocationId"])
+    place = "loc:%s/%s" % (module, where["currentLocationId"])
+    if mark is None or where.get("activeCombatEncounter") or not _party_stands(party, live, place):
+        return None
+    there = [row for row in live["occupants"] if row.get("count") != 0]
+    here = [_crowd(row) for row in there if row["location"] == place]
+    if not here:
+        return None
+    # Only somebody whom the game itself has at another place is said to be away.
+    away = {row["id"]: _label(row["name"]) for row in there if row["location"] != place}
+    absent = "".join(_ABSENT % away[key] for key in mark.get("notHere", ()) if away.get(key))
+    return _WHO_STORYTELLER % (_sentence(here), absent), _WHO_REVIEWER % (_sentence(here), absent)
+
+
+def _crowd(row):
+    """An occupant's name, in the plural for a group that can be more than one."""
+    name, most = _label(row["name"]), row.get("count", (row.get("range") or {}).get("max", 1))
+    if most == 1:
+        return name
+    if name[-1:] == "y" and name[-2:-1] not in "aeiou":
+        return name[:-1] + "ies"
+    return name + ("es" if name.endswith(("s", "x", "z", "ch", "sh")) else "s")
+
+
+def _party_stands(party, live, place) -> bool:
+    """Whether the engine has the whole party at this place, as the tracker does."""
+    from utils.travel_map import party_members
+
+    stands = {c["id"]: c.get("location") for c in live["characters"]}
+    members = [ident for ident, _ in party_members(party)]
+    return bool(members) and all(stands.get(ident) == place for ident in members)
 
 
 def _came_from(module, live, here) -> Optional[str]:
@@ -584,16 +653,13 @@ class _Atlas:
 
     def __init__(self, module, party, live, folder):
         from utils.path_encounter_analyzer import build_active_module_snapshot
-        from utils.travel_map import party_members
 
         self.module, self.live, self.folder, self.ready = module, live, folder, False
         travel, where = live.get("map"), party["worldConditions"]
         self.here = here = where["currentLocationId"]
         if not isinstance(travel, dict):
             return  # a save from before the engine's map
-        stands = {c["id"]: c.get("location") for c in live["characters"]}
-        members = [ident for ident, _ in party_members(party)]
-        if not members or any(stands.get(ident) != "loc:%s/%s" % (module, here) for ident in members):
+        if not _party_stands(party, live, "loc:%s/%s" % (module, here)):
             return  # the engine and the tracker disagree about the party's place
         self.snapshot = build_active_module_snapshot(module, roster=False, module_dir=folder)
         self.nodes = nodes = self.snapshot["nodes"]

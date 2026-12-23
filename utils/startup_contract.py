@@ -185,6 +185,8 @@ def _scoped_reply_schema():
     schema = startup_response_schema(scoped=True)
     properties = schema["properties"]
     properties["creative"] = {"type": ["object", "null"]}
+    # The adventure the player changes to. The note of a turn that may change it names the field and the adventures.
+    properties["adventure"] = {"type": ["string", "null"]}
     properties["intent"]["properties"]["ability_scores"]["properties"]["assignment"] = {"type": ["object", "null"]}
     properties["intent"]["properties"]["considering"]["required"] = []  # a part left out keeps what is recorded
     gear = properties["starting_equipment"]["properties"]
@@ -371,6 +373,10 @@ def _settle_one(value, error, settled, known, schema):
                        why="the game does not read this part; send what it holds in its own field, or leave it out")
         return True
     if error.validator == "required":
+        if not path and "version" not in error.instance:
+            error.instance["version"] = 1  # the form has one version, so leaving it out says nothing (replay52)
+            note("absent", ["version"])
+            return True
         blank = {"confirmation": {"player_message_index": None, "whole_build_approved": False}}
         if path == ["confirmation"]:
             blank = blank["confirmation"]

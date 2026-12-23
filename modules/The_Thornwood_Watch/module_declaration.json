@@ -304,6 +304,13 @@
       "quiet": true
     }
   ],
+  "whoIsHere": {
+    "TW05": {
+      "notHere": [
+        "occ:The_Thornwood_Watch/NC05/malarok_the_corruptor"
+      ]
+    }
+  },
   "plainSight": [
     {
       "locationId": "NC05",
