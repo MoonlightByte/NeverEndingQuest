@@ -220,6 +220,9 @@ class ApprovedTransitionPlan:
     goal_location_id: str = ""
     goal_location_name: str = ""
     stop_reason: str = ""
+    # #2577: a draft of this player turn named the destination as the trip's own
+    # end, with no `toward`; the player may have asked for this very place.
+    named_stop: bool = False
 
 
 @dataclass(frozen=True)
@@ -2845,6 +2848,7 @@ def pre_validate_transition(
     module_snapshot=None,
     detached_context=None,
     turn_context=None,
+    engine_only=False,
 ):
     """
     Pre-validate a transitionLocation action using the transition intelligence agent.
@@ -2856,6 +2860,7 @@ def pre_validate_transition(
         conversation_history: Current conversation history
         location_graph: LocationGraph instance
         path_manager: ModulePathManager instance
+        engine_only: refuse, and ask no model, when the engine cannot answer
 
     Returns:
         Tuple (approved: bool, error_message: str), or a private
@@ -3205,6 +3210,8 @@ def pre_validate_transition(
                     "provisional_until_semantic_validation": True,
                 },
             )
+        if engine_only:
+            return finish(False, "The engine gave no answer.", reason_code="engine_unavailable")
 
         # Get party level
         party_level = 1
@@ -3466,6 +3473,72 @@ def plan_after_settlement(approved_plan):
     except OSError:
         return approved_plan  # the move is then found stale and reviewed again
     return replace(approved_plan, evidence_identity=evidence)
+
+
+def carry_on_past_known_stop(plan, actions, party_tracker_data):
+    """#2577: an accepted trip that ends short of its goal, at a place the party knows
+    and where the engine has no reason to stop it, goes on to the goal or to the first
+    place where the engine does stop it. The engine approves the whole trip anew, so
+    its time, route and stop reason are those of one trip; who was sent along to the
+    first place comes along to the last. Returns (plan, actions), unchanged when a draft
+    of this turn named the stop as the trip's own end, when the reply also ends a quest,
+    and in any doubt."""
+    from core.combat.invocation import InvocationSupersededError
+    from core.nql import travel
+    from utils import quest_leads, quest_record
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+
+    if not isinstance(plan, ApprovedTransitionPlan):
+        return plan, actions
+    stop, goal = plan.destination_location_id, plan.goal_location_id
+    if plan.authority != "engine" or goal in ("", stop) or plan.stop_reason or plan.named_stop:
+        return plan, actions
+
+    def parameters_of(action):
+        return action.get("parameters") if isinstance(action.get("parameters"), dict) else {}
+
+    if any(action.get("action") == "updatePlot"
+           and quest_record.ends_quest(parameters_of(action)) for action in actions):
+        return plan, actions
+
+    def ask(**parameters):
+        return pre_validate_transition(
+            parameters, party_tracker_data, [], None, None, return_plan=True, engine_only=True)
+
+    try:
+        trip = ask(newLocation=goal)
+        if not trip.approved and trip.intermediate_destination_id not in ("", stop):
+            trip = ask(newLocation=trip.intermediate_destination_id, toward=goal)
+        if not trip.approved:
+            return plan, actions
+        end = trip.plan.destination_location_id
+        ticks = quest_leads.road_past(plan.module_name, stop, end)
+        if (ticks is None or travel.minutes(ticks) != trip.plan.travel_minutes
+                or travel.holds_enemies(plan.module_name, stop)):
+            return plan, actions
+    except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+        raise
+    except Exception as exc:  # the accepted move stands
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
+        warning("TRAVEL: the trip could not be carried on past %s (%s)" % (stop, exc),
+                category="location_transitions")
+        return plan, actions
+
+    def whole_trip(action):
+        parameters = dict(parameters_of(action))
+        if action.get("action") == "transitionLocation":
+            parameters.pop("toward", None)
+            parameters.update(newLocation=end, **({"toward": goal} if end != goal else {}))
+        elif action.get("action") == "moveOccupant" and str(parameters.get("locationId") or "").strip() == stop:
+            parameters["locationId"] = end
+        else:
+            return action
+        return dict(action, parameters=parameters)
+
+    info("TRAVEL: the trip toward %s goes on past %s to %s" % (goal, stop, end), category="location_transitions")
+    return trip.plan, [whole_trip(action) for action in actions]
 
 
 def validate_location_transition(location_graph, current_location_id, destination_location_id):
