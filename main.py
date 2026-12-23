@@ -13698,8 +13698,11 @@ def _main_game_loop(startup_authority, turn_authority):
             # C3: the plot status block owns every quest fact; the note names
             # only the ids of the open points whose location is this area
             # (#1723: the next objective and active points, by the engine's record).
+            from core.managers.current_location import read_current_location
             from utils.plot_formatting import plot_points_here
-            plot_here_ids = plot_points_here(plot_data_for_note, current_area_id)
+            area_rooms = [room.get("locationId") for room in (read_current_location(party_tracker_data).area or {}).get(
+                "locations") or [] if isinstance(room, dict)]
+            plot_here_ids = plot_points_here(plot_data_for_note, current_area_id, area_rooms)
             plot_here_str = ", ".join(plot_here_ids) if plot_here_ids else "none"
 
             # C3: traps and hostile occupants are told once, by the Current Location block.
