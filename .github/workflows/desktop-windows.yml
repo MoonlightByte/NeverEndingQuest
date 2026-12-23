@@ -36,7 +36,7 @@ jobs:
           TARGET: ${{ inputs.ref }}
         run: |
           $pins = @{
-            'v1.2.49' = 'c2bb29949f7d911357dae5f056845405f0c04578'
+            'v1.2.49' = 'd70918aa3b4d685649acba8ad993fc0f8d02422b'
             'v1.2.48' = '631bee1c33d6db9e2240d21bdb2300dc6a60981c'
             'v1.2.47' = 'ec50ad64328a78bab47d52cce64deccd37911697'
             'v1.2.46' = 'b3034fcaf1b2ac5cccc21eca246d92a1fe6590d6'
