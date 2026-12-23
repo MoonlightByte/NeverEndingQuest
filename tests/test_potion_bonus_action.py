@@ -1607,3 +1607,99 @@ def test_only_the_players_own_mark_is_typed():
     batch = {"intents": [{"actorId": "p", "action": "cast", "ability": "Eldritch Blast", **marks("Hex", "g")}]}
     encounter["creatures"][0]["type"] = "npc"
     assert type_bonus_spells(deepcopy(batch), encounter, sheets) == batch
+
+
+def pact(*levels):
+    """Spell slots as creation writes them: all nine levels, (current, max) for the ones given."""
+    held = dict(levels)
+    return {"level%d" % n: dict(zip(("current", "max"), held.get(n, (0, 0)))) for n in range(1, 10)}
+
+
+@pytest.fixture
+def planner(monkeypatch):
+    """The planner's real request for one hero's turn, and the request after a refused answer."""
+    from core.ai import combat_agent
+
+    def ask(slots, correction=None):
+        encounter, sheets = world()
+        sheets["Mira"]["spellcasting"].update(spellSlots=slots, spells={"cantrips": ["Eldritch Blast"], "level1": ["Hex"]})
+        before, sent = deepcopy(sheets), []
+
+        def provider(task, call, **kwargs):
+            sent.append(json.loads(kwargs["messages"][-1]["content"]))
+            raise SystemExit
+
+        monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+        references = combat_agent.build_contextual_spell_payload(sheets, ["Mira"])
+        with pytest.raises(SystemExit):
+            combat_agent.request_intent_batch(encounter, sheets, {"actorIds": ["p"]}, "Hex.", spell_references=references)
+        assert sheets == before
+        hints = {row["name"]: [(h["name"], h["current"], h["max"]) for h in row["resourceHints"]]
+                 for row in sent[0]["spellActionIndex"]}
+        return sent[0]["sheets"]["Mira"]["spellcasting"]["spellSlots"], hints
+
+    return ask
+
+
+@pytest.mark.parametrize("left", [2, 1, 0])
+def test_a_level_3_warlock_reads_no_row_for_the_slots_it_lacks_below(planner, left):
+    slots = pact((2, (left, 2)))
+    seen, hints = planner(slots)
+    assert seen == {name: row for name, row in slots.items() if name != "level1"}
+    assert hints == {"Eldritch Blast": [], "Hex": [("level2", left, 2)]}
+
+
+def test_a_level_9_warlock_reads_only_its_level_5_slots(planner):
+    seen, hints = planner(pact((5, (1, 2))))
+    assert list(seen) == ["level5", "level6", "level7", "level8", "level9"] and hints["Hex"] == [("level5", 1, 2)]
+    seen, hints = planner(pact((1, (1, 2)), (3, (2, 2))))  # with a level in another casting class
+    assert list(seen)[:3] == ["level1", "level3", "level4"] and hints["Hex"] == [("level1", 1, 2), ("level3", 2, 2)]
+
+
+@pytest.mark.parametrize("slots,hex_hints", [
+    (pact((1, (1, 1))), [("level1", 1, 1)]), (pact((1, (0, 4)), (2, (2, 3))), [("level1", 0, 4), ("level2", 2, 3)]),
+    (pact(), [("level1", 0, 0)]), ({"level1": {"current": 1, "max": 0}, "level2": {"current": 1, "max": 2}},
+                                   [("level1", 1, 0), ("level2", 1, 2)]),
+    ({"level1": 2, "level2": {"current": 1, "max": 2}}, [("level1", 2, None), ("level2", 1, 2)]), ({}, [])])
+def test_every_other_hero_is_shown_to_the_planner_as_before(planner, slots, hex_hints):
+    from core.ai.combat_agent import without_missing_slots
+
+    seen, hints = planner(slots)
+    assert json.dumps(seen) == json.dumps(slots) and hints["Hex"] == hex_hints
+    sheet = {"spellcasting": {"spellSlots": slots}}
+    assert without_missing_slots(sheet) is sheet
+
+
+@pytest.mark.parametrize("sheet", [None, {}, {"spellcasting": None}, {"spellcasting": {"spellSlots": []}}])
+def test_a_sheet_without_spell_slots_is_left_alone(sheet):
+    from core.ai.combat_agent import without_missing_slots
+
+    assert without_missing_slots(sheet) is sheet
+
+
+def test_the_storytellers_spell_list_keeps_its_rows():
+    from core.ai.srd_reference import sheet_spell_guidance
+
+    sheet = {"spellcasting": {"spells": {"level1": ["Hex"]}, "spellSlots": pact((2, (1, 2)))}}
+    assert "slot keys: level1 current=0 max=0; level2 current=1 max=2" in sheet_spell_guidance("Mira", sheet)
+
+
+def test_a_correction_about_hex_shows_a_level_3_warlock_only_its_slots(marking, monkeypatch):
+    from core.managers import combat_orchestrator as co
+
+    marking.start(spellcasting={**marking.sheet()["spellcasting"], "spellSlots": pact((2, (0, 2)))})
+    seen = []
+    real = co.execute_agentic_turn
+
+    def watched(*args, intent_provider, **kwargs):
+        def provider(*a, **k):
+            seen.append(deepcopy(k["correction"]))
+            return intent_provider(*a, **k)
+        return real(*args, intent_provider=provider, **kwargs)
+
+    monkeypatch.setattr(co, "execute_agentic_turn", watched)
+    cast = {"ability": "Hex", "resources": [dict(SLOT, name="level2")], "effects": [
+        {"op": "add", "combatantId": "g0", "effect": {"name": "Hex", "description": "Cursed.", "concentration": True}}]}
+    assert marking.turn("Hex.", cast, CHOICE) == "What instead?"
+    rows = [row for row in seen[1]["ruleReferences"] if row["name"] == "Hex"]
+    assert [[(h["name"], h["current"], h["max"]) for h in row["resourceHints"]] for row in rows] == [[("level2", 0, 2)]]

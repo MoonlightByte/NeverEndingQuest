@@ -90,12 +90,31 @@ def _parse_object(content, label):
     return value
 
 
+def without_missing_slots(sheet):
+    """The sheet as T096 reads it: a spell slot level the caster lacks is left
+    out when it has a higher one. Only Pact Magic from level 3 has such a row,
+    and T096 took "level1: 0 of 0" for no slot at all for a level 1 spell."""
+    casting = sheet.get("spellcasting") if isinstance(sheet, dict) else None
+    slots = casting.get("spellSlots") if isinstance(casting, dict) else None
+    if not isinstance(slots, dict):
+        return sheet
+    levels = ["level%d" % level for level in range(1, 10)]
+    owned = [name for name in levels if isinstance(slots.get(name), dict) and slots[name].get("max")]
+    below = levels[:levels.index(owned[-1])] if owned else []
+    missing = [name for name in below if isinstance(slots.get(name), dict)
+               and not slots[name].get("max") and not slots[name].get("current")]
+    if not missing:
+        return sheet
+    return {**sheet, "spellcasting": {**casting, "spellSlots": {
+        name: row for name, row in slots.items() if name not in missing}}}
+
+
 def _relevant_sheet(sheet):
     if not isinstance(sheet, dict):
         return {}
     # #1889: the stat block as a model may see it (mechanics-only row keys out)
     from core.combat.attacks import without_mechanics_only
-    sheet = without_mechanics_only(sheet)
+    sheet = without_missing_slots(without_mechanics_only(sheet))
     keys = (
         "name",
         "class",
@@ -189,7 +208,8 @@ def build_contextual_spell_payload(
     return {
         "_contextVersion": 1,
         "encounterContext": encounter_context if isinstance(encounter_context, str) else "",
-        "spellActionIndex": matcher.legal_spell_index(actor_rows),
+        "spellActionIndex": matcher.legal_spell_index(
+            [(name, without_missing_slots(sheet)) for name, sheet in actor_rows]),
         "capabilityContexts": {
             actor_name: build_player_capability_context(sheet, actor_name=actor_name)
             for actor_name, sheet in actor_rows
