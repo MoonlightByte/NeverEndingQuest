@@ -1056,6 +1056,51 @@ _IN_SIGHT = (
     "arriving, with no dialogue and no new action; start no encounter):\n    ")
 
 
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+def test_a_declared_thornwood_trap_deals_the_damage_its_author_wrote(group_game):
+    """Grukk cut the briars and no draft could say what they cost: the trap was not declared, and the turn was lost (#2577)."""
+    import json
+    import pathlib
+    import re
+    from core.managers import check_damage, check_hazards, checks_state
+    from core.validation.module_hazards import read_hazards
+
+    game = group_game
+    traps = {}
+    for path in pathlib.Path("modules", game.module, "areas").glob("*_BU.json"):
+        for location in json.loads(path.read_text(encoding="utf-8"))["locations"]:
+            for trap in location.get("traps") or []:
+                traps[location["locationId"], re.sub("[^a-z]+", "-", trap["name"].lower())] = trap
+    rows, faults = read_hazards("modules/" + game.module)
+    assert (len(traps), len(rows), faults) == (7, 5, ())
+    for row in rows:  # nothing but the trap's own words and numbers
+        trap, (stat,), harm = traps.pop((row["locationId"], row["id"])), row["check"]["stats"], row["failureDamage"]
+        assert trap["damage"] == "%dd%d %s" % (harm["count"], harm["sides"], harm["damageType"])
+        assert "DC %d %s sav" % (row["check"]["dc"], stat.split(":")[1].title()) in trap["description"]
+    # A field without damage, and a snare whose check is for getting out of it, have no such save.
+    assert sorted(name for _, name in traps) == ["concealed-rope-snare", "reality-distortion-field"]
+
+    with open("characters/mara.json", "w") as stream:
+        json.dump({"name": "Mara", "level": 1, "experience_points": 0, "hitPoints": 20, "maxHitPoints": 20, "status": "alive",
+                   "abilities": dict.fromkeys(("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"), 10)}, stream)
+    ask = {"characterName": "Mara", "stat": "save:constitution", "dc": 13, "reason": "resisting the animated thorn barrier"}
+    reply = lambda oid: {"actions": [{"action": "rollCheck", "parameters": dict(ask, hazardId=oid)}]}
+    assert not check_damage.admitted(reply("NC02_animated_thorn_barriers"), game.party)
+    assert check_damage.admitted(reply("animated-thorn-barriers"), game.party)
+    block = check_hazards.projection((game.module, "NC02"))["content"]
+    assert json.loads(block.split("\n")[-1]) == [{
+        "hazardId": "animated-thorn-barriers", "label": "Save against the animated thorn barriers",
+        "stats": ["save:constitution"], "dc": 13}]
+
+    def hurt(face, check_id):
+        before = json.load(open("characters/mara.json"))["hitPoints"]
+        assert check_damage.stage(reply("animated-thorn-barriers")["actions"][0]["parameters"], check_id, None)["pending"]
+        assert check_damage.settle(checks_state.load_checks_state()["pending"][0], faces=[face])
+        return before - json.load(open("characters/mara.json"))["hitPoints"]
+
+    assert hurt(20, "c1") == 0 and 2 <= hurt(1, "c2") <= 12
+
+
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC05"), ("My_Own_Module", "NC05")], indirect=True)
 def test_the_arrival_shows_the_enemies_the_author_puts_in_plain_sight(group_game, monkeypatch, tmp_path):
     """Only those marked, only while they are here and hostile. Without a mark the request is what it always was."""
