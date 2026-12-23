@@ -526,6 +526,16 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
     minutes = "; five minutes beside a talk or a short look are never by themselves a reason to reject\n"
     clock = "updateTime: activities >=5min" if suffix else '"updateTime": For activities taking 5+ minutes'
     assert text.count(note) == 1 and text.count(clock + minutes) == 1
+    # replay103 (rows PLAN and STAIR; NOW, UNASKED and WHICH stay refused): the answer to "how?" is a plan, "we go now" is not.
+    plan = (
+        "A line that says the party goes now is the move, also when it answers a question and also when it "
+        "tells the plan. So is a line that picks where or which way to go. Otherwise, when somebody present "
+        "has just asked how the party means to do something, the line that tells them is a plan, also when it"
+        " says \"I will\": the party stays and the talk goes on."
+    )
+    move = ("not for discussion/questions/plans/quotes/negation. " if suffix else
+            "Discussion, questions, plans, quotations, and negated movement do not require it. ")
+    assert text.count(plan) == 1 and text.count(move + plan + " ") == 1
     assert "moveDeferred" not in text
     finding = (
         "A failed search leaves the clue undiscovered and proves no absence. Seeing a trail does not "
@@ -4192,6 +4202,22 @@ def reviewed(under_way, monkeypatch):
     return game
 
 
+def test_the_reviewer_sees_a_standard_item_by_its_name(reviewed):
+    """replay93: with its id the reviewer refused the gift 3 of 3 times."""
+    import shutil
+    items = Path("modules/The_Thornwood_Watch/module_items.json")
+    shutil.copy(Path(__file__).resolve().parents[1] / items, items)
+    none = dict(gold=0, silver=0, copper=0)
+    take = lambda **item: dict(action="acquireItem", parameters=dict(characterName="Pip", quantity=1, price=none, **item))
+    potion = take(itemName="Potion of Healing", kind="consumable")
+    horn = take(catalogId="itemdef:module/thornwood_watch/signal_horn")
+    result, accepted, seen = reviewed.run(None, [[take(catalogId="itemdef:srd/potion_of_healing"), horn]], [True])
+    assert result["status"] == "accepted" and accepted == [potion, horn] and seen == [accepted]
+    # An unknown id never reaches the reviewer; the draft that follows it does.
+    unknown = take(catalogId="itemdef:srd/potion_of_mending")
+    assert reviewed.run(None, [[unknown], [potion]], [True])[1:] == ([potion], [[potion]])
+
+
 def test_the_reviewer_sees_the_whole_move_and_leaving_somebody_out_then_means_it(reviewed, monkeypatch):
     from core.npc import party_guardian
     from utils.capture.live_provider_call import LiveTurnScope
@@ -4233,6 +4259,88 @@ def test_a_reply_that_changes_the_party_cancels_its_move_and_brings_nobody(revie
     monkeypatch.setattr(main, "_party_change_refusal", lambda *a: None)
     monkeypatch.setattr(party_guardian, "review_party_membership", lambda *a, **kw: (True, ""))
     assert game.run(LiveTurnScope(), [[game.move("TW01"), part]], [True], player_turn=False)[1] == [part]
+
+
+@pytest.fixture
+def smithy(reviewed, monkeypatch):
+    """The first of three cold forges, in an adventure nobody ships: Brunna and Odrik stand here, Hild at the second."""
+    from core.npc import party_guardian
+    from core.nql import occupants
+    game = reviewed
+    module, place = "The_Three_Cold_Forges", "loc:The_Three_Cold_Forges/%s"
+    game.party.update(module=module, partyNPCs=[], lastMoveEscorts=None,
+                      worldConditions=dict(currentLocationId="KD01", currentAreaId="KD001"))
+    game.ident = lambda who, at="KD01": "occ:%s/%s/%s" % (module, at, who.lower())
+    person = lambda who, at, **more: dict(dict(id=game.ident(who, at), name=who, kind="person", count=1, location=place % at), **more)
+    game.world = dict(occupants=[person("Brunna", "KD01"), person("Odrik", "KD01"), person("Hild", "KD02"),
+                                 person("Anvil hound", "KD01", kind="monster")])
+    game.recorded = lambda *a, **kw: game.world
+    monkeypatch.setattr(occupants, "party_world", lambda *a, **kw: game.recorded(*a, **kw))
+    monkeypatch.setattr(party_guardian, "review_party_membership", lambda *a, **kw: (True, ""))
+    game.join = lambda who, at="KD01", **more: dict(action="updatePartyNPCs", parameters=dict(dict(
+        operation="add", occupantId=game.ident(who, at), npc=dict(name=who, **{"class": "Smith"})), **more))
+    return game
+
+
+def test_who_joins_joins_on_a_turn_without_a_trip(smithy):
+    """Seat 37: "I take the trail to Trader's Rest, and may Kira come along?" She said yes, the party had not left yet,
+    and the reviewer demanded the trip; she was lost. Here: "On to the second forge. Brunna, come with me." """
+    from utils.capture.live_provider_call import LiveTurnScope
+    game, join = smithy, smithy.join
+    for draft in ([join("Brunna")], [join("Brunna"), join("Odrik")]):
+        result, accepted, seen = game.run(LiveTurnScope(), [draft], [False], "travel")
+        assert result["status"] == "accepted" and accepted == draft and seen == [draft]
+    # Every other refusal of the same draft stands.
+    again = [[join("Brunna")], [join("Brunna")]]
+    for category in ("order", "action_order", "party", "missing_action", "other", None):
+        assert len(game.run(LiveTurnScope(), again, [False, True], category)[2]) == 2
+    assert len(game.run(None, again, [False, True], "travel", player_turn=False)[2]) == 2
+    # So does one beside an action that the reviewer has to judge.
+    check = dict(action="rollCheck", parameters=dict(characterName="Pip", stat="skill:persuasion", dc=12, reason="asking"))
+    assert game.run(LiveTurnScope(), [[join("Brunna"), check], [join("Brunna")]], [False, True], "travel")[2][1] == [join("Brunna")]
+
+
+@pytest.mark.parametrize("case", ["a check", "the clock", "a quest", "an item", "nothing", "somebody leaves", "not here",
+                                  "nobody we know", "a creature", "gone", "new", "twice", "no record", "a broken record"])
+def test_the_demand_for_the_trip_stands_beside_anything_else(smithy, case):
+    import json
+    import main
+    from core.combat.invocation import InvocationSupersededError
+    game, join = smithy, smithy.join
+    other = lambda kind, **parameters: dict(action=kind, parameters=parameters)
+    draft = {
+        "a check": [join("Brunna"), other("rollCheck", stat="skill:persuasion", dc=12)],
+        "the clock": [join("Brunna"), other("updateTime", timeEstimate=5)],
+        "a quest": [join("Brunna"), other("updatePlot", plotPointId="SQ001", newStatus="completed")],
+        "an item": [join("Brunna"), other("acquireItem", characterName="Tamsin", itemName="Torch")],
+        "nothing": [], "somebody leaves": [join("Brunna", operation="remove")], "not here": [join("Hild", "KD02")],
+        "nobody we know": [join("Ketil")], "a creature": [join("Anvil hound")], "new": [join("Ketil", occupantId="new")],
+        "twice": [join("Brunna"), join("Brunna")],
+    }.get(case, [join("Brunna")])
+    if case == "gone":
+        game.world["occupants"][0]["count"] = 0
+    if case == "no record":
+        game.world = None
+    if case == "a broken record":
+        game.recorded = Mock(side_effect=ValueError("record"))
+    assert main._joins_and_stays(json.loads(json.dumps(draft)), game.party, {}) is False
+    game.recorded = Mock(side_effect=InvocationSupersededError("gone"))
+    with pytest.raises(InvocationSupersededError):
+        main._joins_and_stays([join("Brunna")], game.party, {})
+
+
+def test_joining_and_moving_in_one_draft_is_what_it_was(smithy):
+    """The player's own move keeps the move; a join before it is sent back; off the player's turn O1 cancels the move,
+    the reviewer is told, and its refusal stands."""
+    from utils.capture.live_provider_call import LiveTurnScope
+    game, join, move, clock = smithy, smithy.join("Brunna"), smithy.move("KD02"), smithy.clock
+    result, accepted, seen = game.run(LiveTurnScope(), [[move, clock, join]], [True])
+    assert accepted == [move, clock] == seen[0] and result["movement"] == dict(droppedActionTypes=["updatePartyNPCs"])
+    assert game.run(LiveTurnScope(), [[join, move, clock], [join]], [True])[2] == [[join]]
+    seen = game.run(None, [[move, join], [join]], [False, True], "travel", player_turn=False)[2]
+    assert seen == [[join], [join]]
+    # A move to where the party stands is none.
+    assert game.run(LiveTurnScope(), [[smithy.move("KD01"), join]], [False], "travel")[1] == [join]
 
 
 def test_the_trip_that_cannot_be_read_leaves_the_draft_as_it_was(reviewed, monkeypatch):

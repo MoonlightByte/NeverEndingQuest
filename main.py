@@ -15073,7 +15073,7 @@ def _refusal_line(pass_refusal, invocation_claim):
     return player_line(pass_refusal)
 
 
-def _acquire_catalog_refusal(actions, party, wait):
+def _acquire_catalog_refusal(actions, party, wait, renamed=None):
     """#878: the engine's reason a draft's acquireItem would be refused before
     any sheet or purse is read (an unknown catalog name, a quantity that is not
     a whole lot, a charged item bought more than one at a time), or None. Only
@@ -15082,7 +15082,11 @@ def _acquire_catalog_refusal(actions, party, wait):
     Returns (text, listing, refusal): listing is None for an itemName refusal
     and the current location's resolved lootItems for a catalogId one (P3a),
     whose check reads the area through ``party`` with ``wait``; refusal is the
-    check's typed code and names (#2394 D), {} without a code."""
+    check's typed code and names (#2394 D), {} without a code.
+
+    A standard item written by its id is put into the draft by its itemName,
+    the form the reviewer, the history and the purchase know it by; its name is
+    added to ``renamed`` (when given). Any other id stays as it was written."""
     from core.managers.item_acquisition import catalog_check
     from core.managers.refusal_lines import typed
 
@@ -15108,6 +15112,13 @@ def _acquire_catalog_refusal(actions, party, wait):
             return "acquireItem %s: %s" % (
                 json.dumps(parameters.get("itemName", "")), checked["error"],
             ), None, typed(checked)
+        if checked.get("standard"):
+            entry = checked["entry"]
+            named = {"itemName" if key == "catalogId" else key: value
+                     for key, value in parameters.items() if key != "itemName"}
+            action["parameters"] = {**named, "itemName": entry["name"], "kind": entry.get("kind")}
+            if renamed is not None:
+                renamed.append(entry["name"])
     return None
 
 
@@ -15226,6 +15237,40 @@ def _party_change_refusal(actions, party, turn_roster, last_attempt):
                 "narrate why it cannot happen." % (
                     operation if operation in ("add", "remove") else "change", name or "the companion", text))
     return None
+
+
+def _joins_and_stays(actions, party, turn_roster):
+    """Whether a draft does nothing but let people join who stand here: each
+    action is an updatePartyNPCs add that the commit's own planner takes, for
+    somebody the engine's record has at this very place. Anything beside that
+    (an item, a quest, a check, the clock), a new or absent person, a name the
+    planner refuses, or a record that cannot be read makes it False."""
+    from core.managers.item_acquisition import _stops
+    from core.nql import occupants as _occupants
+
+    module = str(party.get("module") or "")
+    location = str((party.get("worldConditions") or {}).get("currentLocationId") or "")
+    roster = party.get("partyNPCs") or []
+    try:
+        world = _occupants.party_world(module, location, create=False)
+        for action in actions:
+            if action.get("action") != action_handler.ACTION_UPDATE_PARTY_NPCS:
+                return False
+            planned = action_handler.plan_party_change(
+                roster, action.get("parameters"), world, turn_roster=turn_roster, module=module,
+                location=location, request_id=None)
+            here = _occupants.world_occupant(world, planned.get("occupant_id"))
+            if planned["kind"] != "join" or not here \
+                    or here.get("location") != _occupants.place_id(module, location):
+                return False
+            roster = planned["roster_after"]
+    except _stops():
+        raise
+    except Exception as exc:
+        info(f"VALIDATION: who joins could not be checked ({type(exc).__name__}); the verdict stands",
+             category="ai_validation")
+        return False
+    return bool(actions)
 
 
 # #1357: at most this many places are offered in a destination clarification.
@@ -15787,10 +15832,15 @@ def _review_dm_candidate_body(
                     require_current()
                     _interruptible_wait(0.25, scope, "Checking the area...", emit=detached_status)
 
+                standard_names = []
                 acquire_refusal = (
-                    _acquire_catalog_refusal(actions, party, area_wait)
+                    _acquire_catalog_refusal(actions, party, area_wait, standard_names)
                     if transition_check_passed else None
                 )
+                if standard_names and not acquire_refusal:
+                    ai_response_content = json.dumps(response_data)
+                    info("VALIDATION: a standard item written by its id now stands in the draft by its name",
+                         category="ai_validation")
                 if acquire_refusal:
                     retry_count += 1
                     transition_check_passed = False
@@ -16509,6 +16559,14 @@ def _review_dm_candidate_body(
                         {"playerInput": player_input, "currentPlace": current_place, "visitedNeighbours": neighbours},
                     )
                     return destination_question(narration)
+                if (not is_valid and player_turn and validation_result[2:] == ("travel",)
+                        and _joins_and_stays(json.loads(ai_response_content)["actions"], party, turn_roster)):
+                    # Owner ruling O1: on the turn somebody joins, the party stays. A player's
+                    # draft that carries a move as well never comes here: it keeps the move
+                    # alone or is sent back.
+                    file_only("VALIDATION: somebody joins and the party stays this turn; no trip is owed",
+                              category="ai_validation")
+                    is_valid, validated_content = True, ai_response_content
                 validation_reason = "" if is_valid else validated_content
                 if is_valid:
                     if validated_content != ai_response_content:
