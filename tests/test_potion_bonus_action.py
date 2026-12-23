@@ -1853,6 +1853,40 @@ def test_rage_that_cannot_start_is_refused_before_any_roll(marking):
         "Rage and Potion of Healing both need your Bonus Action, and you have one each turn. Which one do you want to use?")
 
 
+def test_the_planner_is_told_of_rage_only_while_the_hero_can_start_it(marking, monkeypatch):
+    from core.ai import combat_agent
+
+    sent = []
+
+    def provider(task, call, **kwargs):
+        sent.append(json.loads(kwargs["messages"][-1]["content"]))
+        raise SystemExit
+
+    monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+
+    def asked(correction=None, kind="player", **sheet):
+        marking.start(**{**RAGER, **sheet})
+        encounter = json.loads(marking.files[0][1])
+        encounter["creatures"][0]["type"] = kind
+        with pytest.raises(SystemExit):
+            combat_agent.request_intent_batch(encounter, {"Mira": marking.sheet()}, {"actorIds": ["p"]}, "I rage.",
+                                              correction=correction)
+        return sent[-1]
+
+    told = asked()
+    assert told["bonusActionNames"] == {"p": ["Rage"]} and list(told)[-1] == "bonusActionNote"
+    assert told["bonusActionNote"] == (
+        "Rage is a Bonus Action beside this turn's Action. When the player's words say the hero flies into a rage, add "
+        "bonusAction {featureName:'Rage'} and keep the Action. Code spends the use and starts it.")
+    assert list(asked({"error": "no"}))[-2:] == ["bonusActionNote", "correction"]
+    running = {"name": "Rage", "description": "x", "authoredBy": "engine", "effectId": "FX-1"}
+    for change in ({"classFeatures": [{"name": "Rage", "usage": {"current": 0, "max": 2}}]}, {"classFeatures": [{"name": "Rage"}]},
+                   {"temporaryEffects": [running]}, {"classFeatures": []}, {"kind": "npc", "character_type": "npc"},
+                   {"equipment": [{"item_name": "Chain Mail", "armor_category": "heavy", "equipped": True}]}):
+        quiet = asked(**change)
+        assert "bonusActionNames" not in quiet and "bonusActionNote" not in quiet, change
+
+
 def test_rage_ends_the_heros_concentration(marking):
     marking.start(**RAGER)
     marking.turn("Both.", {**MARKS[1][1], **marks("Hunter's Mark")})

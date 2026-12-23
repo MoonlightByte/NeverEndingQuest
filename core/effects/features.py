@@ -105,6 +105,19 @@ def start_refused(sheet, name):
     return refusal(sheet, row) if row else None
 
 
+def startable(sheet):
+    """The features a player can start now as a Bonus Action: a use is left, it is not running, no Heavy armor."""
+    from core.leveling.tables import pool_feature
+
+    out = []
+    for row in _table().values() if isinstance(sheet, dict) and sheet.get("character_type") != "npc" else ():
+        usage = (pool_feature(sheet.get("classFeatures"), row["feature"]) or {}).get("usage")
+        left = usage.get("current") if isinstance(usage, dict) else None
+        if type(left) is int and left > 0 and not running(sheet, row) and refusal(sheet, row) is None:
+            out.append(row["feature"])
+    return out
+
+
 def fight_start(intent, sheet, actor_id):
     """What the intent holds of a feature's start on its own user: (row, the
     bonusAction names it, its effect ops, its spends), or None."""

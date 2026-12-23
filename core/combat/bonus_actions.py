@@ -183,6 +183,25 @@ def mark_spell_note(encounter: Dict[str, Any], characters: Dict[str, Any], actor
     return " ".join(notes) or None
 
 
+START_NOTES = {
+    "Rage": "Rage is a Bonus Action beside this turn's Action. When the player's words say the hero flies into a rage, "
+            "add bonusAction {featureName:'Rage'} and keep the Action. Code spends the use and starts it.",
+}
+
+
+def feature_start_note(encounter: Dict[str, Any], characters: Dict[str, Any], actor_ids: List[str]) -> Optional[str]:
+    """What T096 is told of the feature (Rage) the acting player can start as a
+    Bonus Action now; None when there is none."""
+    from core.effects.features import startable
+    from core.managers.combat_state import combatant_by_id, resolve_creature_controller
+
+    actors = [combatant_by_id(encounter, actor_id) for actor_id in actor_ids]
+    names = [name for actor in actors
+             if actor is not None and resolve_creature_controller(actor, encounter.get("combatState")) == "human"
+             for name in startable((characters or {}).get(actor.get("name")))]
+    return " ".join(START_NOTES[name] for name in dict.fromkeys(names)) or None
+
+
 def type_bonus_spells(batch: Any, encounter: Dict[str, Any], characters: Dict[str, Any]) -> Any:
     """The player's Hex or Hunter's Mark, typed by the planner as the turn's
     bonusAction or among the effects of an attack or a cantrip, becomes one
@@ -362,7 +381,9 @@ def second_wind_pool(sheet):
 
 
 def available_bonus_action_names(sheet):
-    names = bonus_action_names(sheet)
+    from core.effects.features import startable
+
+    names = startable(sheet) + bonus_action_names(sheet)
     if SECOND_WIND in names:
         pool = second_wind_pool(sheet)
         if pool is None or pool[1] < 1:
