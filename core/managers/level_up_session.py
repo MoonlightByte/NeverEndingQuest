@@ -38,6 +38,10 @@ _PROMPT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
                        "prompts", "leveling", "level_up_agent.txt")
 _MAX_CORRECTIONS_PER_TURN = 2
 _MAX_AGENT_FAILURES = 3
+_MAX_UNSETTLED_TURNS = 3
+_REFUSED_PLAYER = (". Nothing is on the sheet yet. Tell the player and ask for their choice; "
+                   "choose yourself only if they left it to you.")
+_REFUSED_COMPANION = ". Answer again with valid choices."
 _SCHEDULED_SCENE_INSTRUCTION = (
     '- For a companion packet with "scene", call the growth advancement or advancing and ground it in the '
     'scene when available. Others may notice and a friend may remark. Omit level numbers and experience '
@@ -128,6 +132,7 @@ class LevelUpSession:
         self._last_turn: Optional[LevelUpTurn] = None
         self.is_player = False
         self._failures = 0
+        self._unsettled_turns = 0  # player turns in a row that ended without a settled answer
         self._refusal_text = None  # #442: an account refusal's line ends the session
         self._committed = False
         self._scheduled_scene = scheduled_scene
@@ -246,6 +251,7 @@ class LevelUpSession:
     # ---- one agent turn ---------------------------------------------------------
     def _turn(self) -> LevelUpTurn:
         corrections: List[str] = []
+        refused: List[str] = []  # the choices whose pick the rules refused in this turn
         for _ in range(_MAX_CORRECTIONS_PER_TURN + 1):
             with self.commit_guard():
                 pass
@@ -276,7 +282,8 @@ class LevelUpSession:
                 not isinstance(raw_narration, str) or not raw_narration.strip()
             ):
                 continue
-            problems = self._take_choices(choices or {})
+            problems, turned_down = self._take_choices(choices or {})
+            refused.extend(cid for cid in turned_down if cid not in refused)
             for name, text in (features or {}).items():
                 if isinstance(text, str) and text.strip():
                     self._features_text[str(name)] = text.strip()
@@ -285,6 +292,8 @@ class LevelUpSession:
                 corrections = problems
                 continue
             if answer.get("done") is True and self._all_settled():
+                if self.is_player and refused:
+                    return self._propose(narration, refused)
                 turn = self._commit(narration)
                 if self.is_player or turn.kind != "interview":
                     return turn
@@ -294,11 +303,30 @@ class LevelUpSession:
                 corrections = [f"not done: these choices are still open: {', '.join(missing)}"]
                 continue
             if self.is_player:
+                self._unsettled_turns = 0
                 return self._interview(narration or "What would you like to do?")
         if not self.is_player:
             return self._terminal("not_applied", "")
-        return self._interview("I could not settle your choices from that; tell me plainly what you pick, "
+        return self._unsettled("I could not settle your choices from that; tell me plainly what you pick, "
                                "or say 'you decide' and I will choose for you.")
+
+    def _propose(self, narration: str, refused: List[str]) -> LevelUpTurn:
+        """The guide closed the level-up in a turn in which the rules refused a pick. What stands in its
+        place is the guide's own choice, so the player sees it and answers before anything is written."""
+        picks = [self._pick_line(cid, self._choices[cid]) for cid in refused if cid in self._choices]
+        text = " ".join(part for part in [narration, *picks, "Nothing is on your sheet yet. Say yes, or tell me "
+                                          "what you want instead."] if part)
+        # The guide reads what the player read, so a plain "yes" has something to answer.
+        self.conversation[-1] = {"role": "assistant", "content": json.dumps({"narration": text, "actions": []})}
+        return self._unsettled(text)
+
+    def _unsettled(self, narration: str) -> LevelUpTurn:
+        """Keep the talk open, but not for ever: after some such turns in a row it ends with nothing written."""
+        self._unsettled_turns += 1
+        if self._unsettled_turns >= _MAX_UNSETTLED_TURNS:
+            return self._terminal("not_applied", "Your level-up has not been applied: I could not settle your "
+                                  "choices. Nothing changed; ask to level up again later.")
+        return self._interview(narration)
 
     def _ask_agent(self, corrections: List[str]) -> Optional[Dict[str, Any]]:
         from core.combat.invocation import InvocationSupersededError
@@ -317,7 +345,8 @@ class LevelUpSession:
         messages.extend(self.conversation[-12:])
         if corrections:
             messages.append({"role": "system", "content": "The rules refused part of your last answer: "
-                             + "; ".join(corrections) + ". Answer again with valid choices."})
+                             + "; ".join(corrections)
+                             + (_REFUSED_PLAYER if self.is_player else _REFUSED_COMPANION)})
         cfg = resolve_callsite_config("T121", MODEL_PROVIDER, 0)
         try:
             response = capture_and_fanout(
@@ -460,8 +489,11 @@ class LevelUpSession:
             for cid in invalid:
                 del accepted[cid]
 
-    def _take_choices(self, choices: Dict[str, Any]) -> List[str]:
+    def _take_choices(self, choices: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+        """Record the valid picks. Returns (corrections for the guide, the ids whose pick was refused);
+        an id this level does not open is corrected, but no pick of the player's was refused."""
         problems: List[str] = []
+        refused: List[str] = []
         by_id = {c["id"]: c for c in self._settled.choice_points}
         subclass_point = by_id.get("subclass")
         subclass = choices.get("subclass")
@@ -483,6 +515,7 @@ class LevelUpSession:
             if cid in grant_ids:
                 if cid in grant_problems:
                     problems.append(grant_problems[cid])
+                    refused.append(cid)
                 elif cid in staged:
                     self._choices[cid] = staged[cid]
                 continue
@@ -495,7 +528,8 @@ class LevelUpSession:
                 self._choices[cid] = value
             else:
                 problems.append(f"{cid}: {why}")
-        return problems
+                refused.append(cid)
+        return problems, refused
 
     def _set_subclass(self, subclass: str) -> None:
         s = self._settled
@@ -844,9 +878,12 @@ class LevelUpSession:
             bits.append("Gained: " + ", ".join(new) + ".")
         for cid, value in picked.items():
             if cid != "hit_points":
-                display_id = cid.removesuffix("_owed") if cid in owed else cid
-                bits.append(f"{display_id.replace('_', ' ')}: {json.dumps(value, ensure_ascii=True)}.")
+                bits.append(self._pick_line(cid.removesuffix("_owed") if cid in owed else cid, value))
         return " ".join(bits)
+
+    @staticmethod
+    def _pick_line(cid: str, value: Any) -> str:
+        return f"{cid.replace('_', ' ')}: {json.dumps(value, ensure_ascii=True)}."
 
     # ---- turns ---------------------------------------------------------------------
     def _interview(self, narration: str) -> LevelUpTurn:
