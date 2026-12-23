@@ -30,11 +30,17 @@ from core.combat.bonus_actions import (
     bonus_action_names,
     bonus_action_options,
     bonus_action_problem,
+    bonus_cast,
     bonus_name_refused,
     second_wind_pool,
+    two_bonus_actions,
+    type_bonus_spells,
 )
-from core.combat.pipeline import CombatBonusAttackRollRequired, _intent_for_actor, _ordered_intents
+from core.combat.pipeline import (
+    CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents, _resolve_bonus_action,
+)
 from core.combat.resolver import (
+    DeterministicRollSource,
     _action_entries,
     _ammunition_row,
     _sheet_combatants,
@@ -71,9 +77,11 @@ from core.combat.resolver import (
     validate_intent,
     weapon_attack_sheet_entry,
 )
+from core.effects.riders import rider_for
 from core.managers.combat_state import (
     combatant_by_id,
     ensure_combat_state,
+    is_hostile,
     is_turn_eligible,
     normalize_npc_voice_intents,
     resolve_creature_controller,
@@ -1072,9 +1080,8 @@ def _apply_trusted_spell_durations(batch, spell_references, now_scalar=None):
         return trusted.get(effect_name.strip().casefold())
 
     normalized = deepcopy(batch)
-    for intent in normalized.get("intents") or []:
-        if not isinstance(intent, dict):
-            continue
+    intents = [intent for intent in normalized.get("intents") or [] if isinstance(intent, dict)]
+    for intent in intents + [cast for cast in map(bonus_cast, intents) if cast]:
         intent_duration = None
         for field in ("spellName", "spell", "ability", "action"):
             value = intent.get(field)
@@ -1693,6 +1700,42 @@ def _validate_unrolled_player_damage(batch, encounter, characters, pending, kept
         )
 
 
+def _attack_roll_answered(intent, answered):
+    """Whether one of this turn's answered rolls is the intent's d20."""
+    spell = next((intent[f].strip() for f in ("spellName", "ability")
+                  if intent.get("action") == "cast" and isinstance(intent.get(f), str) and intent[f].strip()), "")
+    return any(_roll_request_purpose({"phase": item["phase"], "spellName": spell}) == "attack" for item in answered)
+
+
+def _spell_rolls_due(batch, encounter, pending, kept, corrected):
+    """{actorId: "correct" | "ask"}: the player casts a spell attack at an
+    enemy, states no hit points, and nobody rolled its d20 this turn. The
+    first such answer goes back to the model; for an actor in ``corrected``
+    code asks for the d20, so the cast is never spent on nothing and the turn
+    never stops on it. Typed fields only."""
+    from core.ai.srd_roll_contracts import is_spell_attack
+
+    answered = _answered_rolls(pending, kept)
+    due = {}
+    for intent in (batch or {}).get("intents", []) or []:
+        if not isinstance(intent, dict) or intent.get("mode") != "adjudicated" or intent.get("action") != "cast":
+            continue
+        actor = combatant_by_id(encounter, intent.get("actorId"))
+        target = combatant_by_id(encounter, intent.get("targetId"))
+        targets = intent.get("targets") if isinstance(intent.get("targets"), list) else []
+        if (
+            isinstance(actor, dict)
+            and _is_human_controlled(encounter, actor)
+            and isinstance(target, dict)
+            and is_hostile(target)
+            and not any(isinstance(row, dict) and type(row.get("hpDelta")) is int for row in targets)
+            and is_spell_attack(intent, on_cast=True)
+            and not _attack_roll_answered(intent, answered)
+        ):
+            due[intent["actorId"]] = "ask" if intent["actorId"] in corrected else "correct"
+    return due
+
+
 def _validate_attack_outcome(batch, encounter, characters, pending, kept=None):
     """#1781: the player's adjudicated attack whose d20 was answered this turn
     goes back to the model when the reply states no outcome and asks for
@@ -1714,9 +1757,7 @@ def _validate_attack_outcome(batch, encounter, characters, pending, kept=None):
             or not is_attack_roll_action(intent)
         ):
             continue
-        spell = next((intent[f].strip() for f in ("spellName", "ability")
-                      if intent.get("action") == "cast" and isinstance(intent.get(f), str) and intent[f].strip()), "")
-        if not any(_roll_request_purpose({"phase": item["phase"], "spellName": spell}) == "attack" for item in answered):
+        if not _attack_roll_answered(intent, answered):
             continue
         raise CombatIntentError(
             (
@@ -1770,6 +1811,16 @@ def _validate_bonus_actions(batch, encounter, characters):
         actor = combatant_by_id(encounter, intent.get("actorId"))
         sheet = (characters or {}).get((actor or {}).get("name"))
         bonus = intent["bonusAction"]
+        asked = intent.get("requiresPlayerInput")
+        if _is_human_controlled(encounter, actor) and not (isinstance(asked, dict) and asked.get("kind") == "choice"):
+            question = two_bonus_actions(intent, sheet)
+            if question:
+                raise CombatPlayerInputRequired("Two Bonus Actions in one turn", intent.get("actorId"),
+                                                {"request": {"kind": "choice", "prompt": question}})
+            if bonus_cast(intent):
+                # On copies: a spell that cannot be paid is refused before any roll.
+                _resolve_bonus_action(deepcopy(encounter), deepcopy(characters), actor, "human", intent, bonus,
+                                      "bonus-spell-check", DeterministicRollSource({}))
         problem = bonus_action_problem(
             sheet, bonus, intent=intent, encounter=encounter,
             asking=isinstance(intent.get("requiresPlayerInput"), dict),
@@ -2678,6 +2729,12 @@ def _auto_hit_sum(encounter, characters, record, values):
     return record["spell"].get("perDieBonus"), "%d%s" % (raw, ", %s: %d" % (", ".join(words), damage) if words else "")
 
 
+def _cantrip_bonus(record):
+    """The modifier code adds to a cantrip's damage (Agonizing Blast), else 0."""
+    spell = record.get("spell") if isinstance(record.get("spell"), dict) else {}
+    return spell.get("damageBonus") or 0 if spell.get("slotLevel") is None else 0
+
+
 def _damage_receipt(record, entry, values, count, sides, added=""):
     """#1706: the player's scored spell damage roll, shown as a system record
     (player output only, as the game roll's own line); the DM narrates it
@@ -2685,6 +2742,11 @@ def _damage_receipt(record, entry, values, count, sides, added=""):
     rolled = "%dd%d = %d" % (count, sides, sum(values))
     if count > 1 and len(values) == count:
         rolled = "%dd%d = %s = %d" % (count, sides, " + ".join(str(value) for value in values), sum(values))
+    bonus = _cantrip_bonus(record)
+    if bonus:
+        faces = values if len(values) == count else [sum(values)]
+        rolled = "%dd%d%+d = %s %s %d = %d" % (count, sides, bonus, " + ".join(str(value) for value in faces),
+                                               "+" if bonus > 0 else "-", abs(bonus), max(0, sum(values) + bonus))
     spell = record.get("spell") if isinstance(record.get("spell"), dict) else {}
     target = "" if spell.get("type") == "save" else " on %s" % _spoken_name(record.get("targetName"))
     return "%s damage%s: %s%s%s." % (_phase_weapon(record, entry), target, rolled, added,
@@ -3409,6 +3471,7 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
             record["faces"]["attack"] = list(roll["faces"][0])
             last = live_exchanges(pending)[-1]
             record["sources"]["attack"] = "game" if last.get("rolledBy") == "game" else "player"
+            record["batch"] = batch
             _score_weapon_d20(encounter, characters, record, entry)
             record["ready"] = True
     record["batch"] = deepcopy(batch)
@@ -3756,6 +3819,10 @@ def _score_weapon_d20(encounter, characters, record, entry):
                    "attackTotal": total, "targetAC": ac})
     marked = attack_damage_riders(encounter, characters, record.get("actorId"),
                                   combatant_by_id(encounter, record.get("targetId"))) if hit else []
+    # A mark cast this turn, before the attack, is on the target when it hits.
+    cast = bonus_cast(((record.get("batch") or {}).get("intents") or [None])[0])
+    if hit and cast and record["batch"]["intents"][0]["bonusAction"]["targetId"] == record.get("targetId"):
+        marked.append(dict(rider_for(cast, None), sourceCombatantId=record.get("actorId")))
     if hit and not record.get("sneakAttackUsed") and not record.get("spell"):
         actor = combatant_by_id(encounter, record.get("actorId"))
         sneak = sneak_attack_rider((characters or {}).get(actor.get("name")), entry, record.get("mode"))
@@ -3928,6 +3995,10 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
                      if riders else _weapon_game_card(_phase_weapon(record, entry), phase, values, count, die))
         if _is_auto_hit(record):
             game_card += " With %d per dart, that makes %s." % _auto_hit_sum(encounter, characters, record, values)
+        elif phase == "damage" and _cantrip_bonus(record):
+            bonus = _cantrip_bonus(record)
+            game_card += " With %d for Agonizing Blast, that makes %d." % (
+                bonus, max(0, sum(values) + bonus) + sum(sum(term) for term in rider_faces))
     for faces, rider in zip(rider_faces, record.get("damageRiders") or []):
         rider["faces"], rider["source"] = list(faces), source
     if phase == "attack":
@@ -4790,6 +4861,8 @@ def execute_agentic_turn(
     asked_dc_corrected = set()
     damage_asked = False
     outcome_asked = False
+    # The player's casts sent back once for a spell attack without its d20.
+    spell_rolls_corrected = set()
     unresolved_weapons = {x["weaponRowRequiredFor"] for x in live_exchanges(pending)
                           if isinstance(x.get("weaponRowRequiredFor"), str)}
     refused_weapon_humans = set()
@@ -4857,7 +4930,7 @@ def execute_agentic_turn(
             provider_batch = deepcopy(batch) if isinstance(batch, dict) else None
             _require_current_invocation(invocation_claim)
             batch = _apply_trusted_spell_durations(
-                batch,
+                type_bonus_spells(batch, encounter, characters),
                 spell_references,
                 now_scalar=combat_now_scalar,
             )
@@ -5213,6 +5286,7 @@ def execute_agentic_turn(
                 # #145: a hand-over moves only between sheets the commit writes.
                 "durable_owners": frozenset(character_paths or ()),
                 "companion_ids": read_combat_companion_ids(),
+                "spell_rolls_due": _spell_rolls_due(batch, encounter, pending, accepted_faces, spell_rolls_corrected),
             }
             world_focus = ({"paths": character_paths, "casts": [], "outside": {}}
                            if invocation_claim is not None and character_paths
@@ -5357,6 +5431,8 @@ def execute_agentic_turn(
                 asked_dc_corrected.add(exc.actor_id)
             asked_issue = exc.feedback.get("issue") if isinstance(getattr(exc, "feedback", None), dict) else None
             asked_again = asked_issue in ("1606", "1781")
+            if isinstance(exc, CombatSpellRollDue):
+                spell_rolls_corrected.add(exc.actor_id)
             if asked_issue == "1606":
                 # #1606: one correction per attempt loop; the next batch stands.
                 damage_asked = True

@@ -3481,6 +3481,11 @@ def player_spell_attack_entry(encounter, characters, intent):
     bonus = casting.get("spellAttackBonus") if isinstance(casting, dict) else None
     if type(bonus) is not int or not _sheet_lists_spell(casting, record["name"]):
         return None
+    if not srd_spell_attacks.within_level(record, sheet.get("level")):
+        return None
+    agonizing = _agonizing_blast(sheet, casting, record["name"])
+    if agonizing is None and record.get("namedInPrompt") is False:
+        return None  # the planner rules it; it was told that code rolls the spells its text names
     slot_level = None
     level = None
     if (phase.get("scaling") or {}).get("kind") == "slot_level":
@@ -3530,6 +3535,8 @@ def player_spell_attack_entry(encounter, characters, intent):
         if type(score) is not int:
             return None
         entry["damageBonus"] = (score - 10) // 2
+    elif agonizing:
+        entry["damageBonus"] = agonizing
     return entry
 
 
@@ -3549,6 +3556,45 @@ def _sheet_lists_spell(casting, name):
         isinstance(entry, str) and srd_roll_contracts._canonical_key(entry) == key
         for listed in lists for entry in listed
     )
+
+
+def _agonizing_blast(sheet, casting, name):
+    """What the invocation Agonizing Blast adds to this spell's damage: the
+    Charisma modifier when ``name`` is the only cantrip it can belong to, 0
+    when it cannot belong to it, None when the sheet leaves it open (the sheet
+    lists the invocation, never its cantrip)."""
+    from core.ai import srd_roll_contracts
+    from core.ai.srd_reference import load_srd_reference_index
+
+    features = [row for row in sheet.get("classFeatures") or [] if isinstance(row, dict)]
+    # Creation and level-up write "<choice>: <pick>, <pick>".
+    picks = [pick for row in features for pick in str(row.get("name") or "").rpartition(": ")[2].split(", ")]
+    taken = picks.count("Agonizing Blast")
+    if not taken and not any("Agonizing Blast" in "%s %s" % (row.get("name"), row.get("description"))
+                             for row in features):
+        return 0
+    contracts = srd_roll_contracts.load_spell_roll_contracts().get("contracts") or {}
+    index = load_srd_reference_index()
+
+    def eligible(cantrip):
+        contract = contracts.get(srd_roll_contracts._canonical_key(cantrip))
+        if contract is None:
+            return True  # not an SRD spell, so nothing rules it out
+        spell = index.reference(cantrip)["entry"]
+        # The cantrips of a Pact of the Tome are Warlock spells, whatever their class.
+        return bool(spell.get("level") == 0 and contract.get("evidenceDice")
+                    and ("Pact of the Tome" in picks or "Warlock" in spell.get("classes", ())))
+
+    if not eligible(name):
+        return 0
+    cantrips = (casting.get("spells") if isinstance(casting.get("spells"), dict) else {}).get("cantrips")
+    known = {srd_roll_contracts._canonical_key(cantrip)
+             for cantrip in [name] + (cantrips if isinstance(cantrips, list) else [])
+             if isinstance(cantrip, str) and cantrip.strip() and eligible(cantrip)}
+    score = sheet["abilities"].get("charisma") if isinstance(sheet.get("abilities"), dict) else None
+    if len(known) > taken or type(score) is not int:
+        return None
+    return (score - 10) // 2
 
 
 def open_player_spell_attack(encounter, characters, intent, spell, rolls=None):

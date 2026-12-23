@@ -236,15 +236,23 @@ def spell_base_level(intent):
     return None
 
 
-def is_spell_attack(intent):
+def is_spell_attack(intent, on_cast=False):
     """#1666: True when the cast's spell (ability, then spellName) has a roll
-    contract listing a spell attack in its typed evidenceRollCues."""
-    contracts = load_spell_roll_contracts().get("contracts") or {}
+    contract listing a spell attack in its typed evidenceRollCues. With
+    ``on_cast``, only a spell the caster attacks with when casting it: a
+    summoned creature's own attack is typed attackOnCast false. Contracts that
+    cannot be read log once and list no spell attack."""
+    try:
+        contracts = load_spell_roll_contracts().get("contracts") or {}
+    except (OSError, TypeError, ValueError, SpellRollContractError) as exc:
+        log_unavailable("srd_spell_roll_contracts", exc)
+        return False
     for field in ("ability", "spellName"):
         name = intent.get(field)
         contract = contracts.get(_canonical_key(name)) if isinstance(name, str) and name.strip() else None
         if isinstance(contract, dict):
-            return "spell attack" in (contract.get("evidenceRollCues") or [])
+            return ("spell attack" in (contract.get("evidenceRollCues") or [])
+                    and not (on_cast and contract.get("attackOnCast") is False))
     return False
 
 
@@ -350,6 +358,14 @@ def audit_spell_roll_request(intent, actor_sheet=None, document=None):
         # is forbidden from requesting dice. It can never reject.
         return {
             "status": "rules_drift_unchecked_no_profile",
+            "contractKey": key,
+            "spellName": contract.get("name"),
+        }
+    top = contract.get("maxCharacterLevel")
+    if top is not None and not (type((actor_sheet or {}).get("level")) is int and actor_sheet["level"] <= top):
+        # The typed dice hold only up to this character level.
+        return {
+            "status": "rules_drift_unchecked_ambiguous",
             "contractKey": key,
             "spellName": contract.get("name"),
         }
