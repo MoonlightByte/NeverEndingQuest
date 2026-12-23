@@ -1206,6 +1206,17 @@ def _spells_text(sheet):
                       for level, spells in sheet.get('spellcasting', {}).get('spells', {}).items() if spells])
 
 
+def _prepared_text(sheet):
+    """The PREPARED line under SPELLS, with the same keys: a level-up writes its
+    picks only to that list. A sheet that prepares nothing has no such line."""
+    from core.nql.resources import keyed_spell_name
+
+    prepared = (sheet.get('spellcasting') or {}).get('preparedSpells')
+    if not isinstance(prepared, list) or not prepared:
+        return ''
+    return '\nPREPARED: ' + ', '.join(str(keyed_spell_name(spell)) for spell in prepared)
+
+
 def _spell_guidance_message(sheet):
     """r2 13b: the SRD entries of the spells on a player's sheet (never the words).
 
@@ -1345,7 +1356,7 @@ EQUIP: {equipment_str}
 AMMO: {', '.join([f"{ammo['name']} x{ammo['quantity']}" for ammo in member_data.get('ammunition', [])])}
 ATK: {', '.join([f"{atk['name']} ({atk['type']}, {atk['damageDice']} {atk['damageType']})" for atk in member_data['attacksAndSpellcasting']])}
 SPELLCASTING: {member_data.get('spellcasting', {}).get('ability', 'N/A')} | DC: {member_data.get('spellcasting', {}).get('spellSaveDC', 'N/A')} | ATK: +{member_data.get('spellcasting', {}).get('spellAttackBonus', 'N/A')}
-SPELLS: {_spells_text(member_data)}
+SPELLS: {_spells_text(member_data)}{_prepared_text(member_data)}
 CURRENCY: {member_data['currency']['gold']}G, {member_data['currency']['silver']}S, {member_data['currency']['copper']}C
 XP: {member_data['experience_points']}/{member_data.get('exp_required_for_next_level', 'N/A')}{_level_ups_text(member_data)}
 TRAITS: {member_data['personality_traits']}
@@ -1447,7 +1458,7 @@ EQUIP: {equipment_str}
 AMMO: {', '.join([f"{ammo['name']} x{ammo['quantity']}" for ammo in npc_data['ammunition']])}
 ATK: {', '.join([f"{atk['name']} ({atk['type']}, {atk['damageDice']} {atk['damageType']})" for atk in npc_data['attacksAndSpellcasting']])}
 SPELLCASTING: {npc_data.get('spellcasting', {}).get('ability', 'N/A')} | DC: {npc_data.get('spellcasting', {}).get('spellSaveDC', 'N/A')} | ATK: +{npc_data.get('spellcasting', {}).get('spellAttackBonus', 'N/A')}
-SPELLS: {_spells_text(npc_data)}
+SPELLS: {_spells_text(npc_data)}{_prepared_text(npc_data)}
 CURRENCY: {npc_data['currency']['gold']}G, {npc_data['currency']['silver']}S, {npc_data['currency']['copper']}C
 XP: {npc_data['experience_points']}/{npc_data.get('exp_required_for_next_level', 'N/A')}{_level_ups_text(npc_data)}
 TRAITS: {npc_data['personality_traits']}

@@ -584,7 +584,8 @@ def test_a_spell_lost_at_an_earlier_level_up_comes_back(wizard, authored, monkey
     turn = session._commit("")
     assert written[0]["spellcasting"]["preparedSpells"][-1] == "Find Familiar"
     assert len(written[0]["spellcasting"]["preparedSpells"]) == count + 1
-    assert turn.narration.endswith(" Find Familiar is prepared too; it comes from your feat and does not count.")
+    assert turn.narration.endswith(" Your feat also gives you Find Familiar: it is always prepared and is not one of "
+                                   "the spells you pick.")
 
 
 def test_a_companions_class_spell_does_not_count(wizard, authored, monkeypatch, tmp_path):
@@ -623,6 +624,8 @@ def test_a_paladin_has_divine_smite_from_level_2_and_find_steed_from_level_5(wiz
     assert not any("Divine Smite" in option for option in options)
     assert turn.kind == "complete" and _smites(written[0]) == [["Divine Smite"]] * 2
     assert written[0]["spellcasting"]["preparedSpells"] == ["Bless", "Cure Wounds", "Heroism", "Divine Smite"]
+    assert turn.narration.endswith(" You prepared Bless, Cure Wounds and Heroism. Your class also gives you Divine "
+                                   "Smite: it is always prepared and is not one of the spells you pick.")
     for level, spells in ((4, ["Divine Smite"]), (5, ["Divine Smite", "Find Steed"])):
         sheet = _paladin(authored, level - 1, ["Bless", "Divine Smite"])
         assert _smites(_level_up(sheet, level, monkeypatch, tmp_path)) == [spells] * 2
@@ -635,8 +638,10 @@ def test_an_old_paladin_gets_divine_smite_at_the_next_level_up(wizard, authored,
     session._choices = {"prepared_spells": ["Bless", "Cure Wounds", "Heroism", "Command"], "subclass": "Oath of Devotion"}
     turn = session._commit("")
     assert _smites(written[0]) == [["Divine Smite"]] * 2 and len(written[0]["spellcasting"]["preparedSpells"]) == 5
-    told = " Divine Smite is prepared too; it comes from your class and does not count."
-    assert turn.narration.endswith(told) == (role == "player")
+    told = {"player": " Your class also gives you Divine Smite: it is always prepared and is not one of the spells you pick.",
+            "npc": " %s's class also gives Divine Smite: it is always prepared and is not one of the spells %s picks." % (
+                (session.character_name,) * 2)}
+    assert turn.narration.endswith(told[role])
 
 
 def test_a_new_hero_has_only_the_always_prepared_spells_of_level_1():
@@ -724,6 +729,72 @@ def test_the_player_reads_a_proposed_pick_in_plain_words():
         "Ability score improvement: Alert.", "Hit points: fixed.", "Hit points: roll 7.",
         "Subclass: College of Lore.", "Expertise: Perception, Athletics.", "Fighting style: Archery.",
         "Prepared spells: none."]
+
+
+def _ending(sheet, monkeypatch, tmp_path, **choices):
+    """What the player reads when the real session has written this level-up, and the session's log."""
+    from core.managers import level_up_session
+    log = []
+    monkeypatch.setattr(level_up_session, "info", lambda message, **kwargs: log.append(message))
+    session, _, _, written = _guided(sheet, sheet["level"] + 1, monkeypatch, tmp_path)
+    session._choices = dict(choices)
+    turn = session._commit("")
+    assert turn.kind == "complete" and len(written) == 1
+    return turn.narration, log
+
+
+@pytest.mark.parametrize("role, who, has, whose", [("player", "You", "have", "Your"),
+                                                   ("npc", "Alden", "has", "Alden's")])
+def test_a_level_up_ends_in_plain_words(wizard, authored, monkeypatch, tmp_path, role, who, has, whose):
+    # The live check of v1.2.49 ended in raw lists: eldritch invocations: ["Agonizing Blast", "Armor of Shadows"].
+    sheet = _caster(authored, "Warlock", 1, ["Hex", "Charm Person"], role)
+    sheet.update(name="Alden", hitPoints=10, maxHitPoints=10)
+    sheet["abilities"]["constitution"] = 14
+    told, log = _ending(sheet, monkeypatch, tmp_path, eldritch_invocations=["Agonizing Blast", "Armor of Shadows"],
+                        prepared_spells=["Hex", "Charm Person", "hellish rebuke"])
+    assert told == (
+        f"Alden is now level 2. {who} {has} 17 hit points now, 7 more than before (5 for the level and 2 for "
+        f"Constitution). {whose} proficiency bonus is +2. {who} {has} 1 of 2 level 1 spell slots ready. {who} gained "
+        f"Magical Cunning. {who} learned the invocations Agonizing Blast and Armor of Shadows. {who} prepared Hex, "
+        "Charm Person and Hellish Rebuke.")
+    assert any("not typed: species grants at level 2" in line for line in log)  # for the log, not for the player
+
+
+def test_the_end_of_a_level_up_tells_what_the_sheet_gained(wizard, authored, monkeypatch, tmp_path):
+    sheet = _as_class(copy.deepcopy(authored["character"]), "Barbarian", [("Rage", _pool(2, 2, "shortRest"))])
+    sheet.update(name="Alden", level=2, hitPoints=3, maxHitPoints=20)
+    sheet["abilities"]["constitution"] = 8
+    told, _ = _ending(sheet, monkeypatch, tmp_path, hit_points={"method": "roll", "roll": 1},
+                      subclass="Path of the Berserker", primal_knowledge=["Nature"])
+    assert told == (
+        "Alden is now level 3. You have 4 of 21 hit points now, 1 more than before (1 from the roll, -1 for Constitution "
+        "and 1 because a level gives at least 1). Your proficiency bonus is +2. You chose the subclass Path of the "
+        "Berserker. You gained Frenzy and Primal Knowledge. Your Rage maximum is 3 now, up from 2. You gained "
+        "proficiency in Nature.")
+    # A higher Constitution, a new armor class, a feat and a style that an old sheet kept among its feats.
+    sheet = _as_class(copy.deepcopy(authored["character"]), "Fighter", [], strength=15)
+    sheet.update(name="Alden", level=3, hitPoints=30, maxHitPoints=30, subclass="Champion",
+                 feats=[{"name": "Defense", "description": "typed", "source": "Fighter level 1"}])
+    sheet["abilities"]["constitution"] = 14
+    told, log = _ending(sheet, monkeypatch, tmp_path, weapon_mastery=["Longsword"],
+                        ability_score_improvement={"asi": {"constitution": 2}})
+    assert "(6 for the level, 3 for Constitution and 3 for the higher Constitution on earlier levels)" in told
+    assert "Your armor class is 19 now, up from 18." in told
+    assert "Your Constitution is 16 now, up from 14. You chose Longsword for Weapon Mastery." in told
+    assert told.endswith(" The sheet now records the fighting style Defense.") and "classFeatures" not in told
+    assert any("set in classFeatures (was feats 'Defense')" in line for line in log)
+    sheet["feats"] = []
+    told, _ = _ending(sheet, monkeypatch, tmp_path, weapon_mastery=["Longsword"],
+                      ability_score_improvement={"feat": "Grappler", "asi": {"strength": 1}})
+    assert " You gained the feat Grappler. Your Strength is 16 now, up from 15. You chose Longsword" in told
+    # No part for a Constitution that adds nothing, and a name that holds an "and" itself does not run into the last one.
+    sheet = _caster(authored, "Cleric", 1, ["Bless", "Command", "Cure Wounds"])
+    sheet.update(hitPoints=8, maxHitPoints=8)
+    sheet["abilities"]["constitution"] = 11
+    told, _ = _ending(sheet, monkeypatch, tmp_path, hit_points={"method": "fixed"},
+                      prepared_spells=["Bless", "Command", "Cure Wounds", "Detect Evil and Good"])
+    assert "You have 13 hit points now, 5 more than before (5 for the level)." in told
+    assert " You prepared Bless, Command, Cure Wounds, and Detect Evil and Good." in told
 
 
 def test_a_player_who_wants_fewer_spells_can_still_finish(wizard, authored, monkeypatch, tmp_path):
@@ -1083,7 +1154,7 @@ def test_raise_never_lowers_and_leaves_ability_pools_to_level_up(wizard, authore
     assert "spellSlots level1 max 0 -> 2 (SRD Sorcerer level 1)" in effects.corrections_made
 
 
-_NO_CLAIMS = {"asks": [], "refused": [], "offers": ["build_for_you"]}  # creation speed 1: the opening offers
+_NO_CLAIMS = {"asks": [], "refused": [], "offers": ["build_for_you"], "options": []}  # creation speed 1: the opening offers
 
 
 def _engine_finalize(authored):
@@ -1376,6 +1447,9 @@ SCOPED_BLANK = {"class_key": None, "species_key": None, "background_key": None, 
                 "considering": {"class_keys": [], "species_keys": [], "background_keys": []}}
 SCOPED_CLERIC = dict(SCOPED_BLANK, class_key="cleric", species_key="dwarf", background_key="acolyte",
                      choices={"cleric.divine-order.divine-order": ["Thaumaturge"]})
+_CANTRIP = "cleric.divine-order.divine-order.thaumaturge.thaumaturge-cantrip"  # opened by that pick, so asked for
+_ASKS_CANTRIP = {"asks": [_CANTRIP], "refused": [], "options": [
+    {"choice_id": _CANTRIP, "option": "Guidance", "say": "Guidance: help with a check"}]}
 
 
 @pytest.fixture
@@ -1477,6 +1551,132 @@ _CHANGE = (" The player can still change the adventure. Only in your reply to th
            "another one, set the field adventure, beside narration, to its name; what they chose for the hero stays. "
            "The others: %s.")
 _LOW, _HIGH = "Low Road (Levels 1-2)", "High Keep (Levels 3-5)"
+
+
+def _offer(cid, *options):
+    return [{"choice_id": cid, "option": o, "say": f"{o}: what it means"} for o in options]
+
+
+def _hero_turn(words, asks=(), options=(), **more):
+    intent = dict(SCOPED_BLANK, class_key="fighter", species_key="human", background_key="soldier", **more)
+    return _scoped_turn(intent, words, dict(_NO_CLAIMS, asks=list(asks), options=list(options)))
+
+
+def _note(messages):
+    return json.loads(messages[-1]["content"])
+
+
+SCORES, GEAR, SIZE = "ability_scores.method", "starting_equipment.background_package", "species.human.size"
+
+
+def test_the_player_reads_the_options_below_the_words_and_the_talk_keeps_them(scoped, monkeypatch, capsys):
+    # replay73: the options are data; the game shows them, one block for each choice, on the page and the terminal.
+    turn = _hero_turn("How do we get his scores, and how big is he?", (SCORES, SIZE), _offer(
+        SCORES, "standard_array", "random") + _offer(SIZE, "Medium", "Small") + _offer(SCORES, "point_buy"))
+    seen = ("How do we get his scores, and how big is he?\n\n- standard_array: what it means\n- random: what it means\n"
+            "- point_buy: what it means\n\n- Medium: what it means\n- Small: what it means")
+    conversation, calls = _run_scoped(scoped, monkeypatch, [turn, turn, _hero_turn("Good.")], ["Roll, and big."])
+    assert f"\nDungeon Master: {seen}\n" in capsys.readouterr().out
+    told = [json.loads(m["content"]) for m in calls[-1][1] if m["role"] == "assistant"]
+    assert told == [{"decision": "continue_interview", "narration": seen}]
+    saved = [json.loads(m["content"]) for m in conversation if m["role"] == "assistant"]
+    assert [len(s["choice_turn"]["options"]) for s in saved] == [5, 0]
+    assert saved[0]["narration"] == "How do we get his scores, and how big is he?"
+
+
+def test_a_talk_saved_before_the_options_were_data_goes_on(scoped, monkeypatch, capsys):
+    # Its replies hold the options in their words, and "listed", which nothing reads any more.
+    talk, _ = _run_scoped(scoped, monkeypatch, [_hero_turn("Medium or small?\n\n- Medium\n- Small\n")] * 2, [])
+    reply = next(m for m in talk if m["role"] == "assistant")
+    old = json.loads(reply["content"])
+    old["choice_turn"] = {"asks": [SIZE], "refused": [], "offers": [], "listed": [SIZE]}
+    reply["content"] = json.dumps(old)
+    talk.append({"role": "user", "content": "Medium."})
+    after = _hero_turn("Medium it is.", choices={SIZE: ["Medium"]})
+    late = json.loads(after)
+    late["choice_turn"] = {"asks": [], "refused": [], "listed": []}  # a guide that still writes the old form
+    talk, calls = _run_scoped(scoped, monkeypatch, [json.dumps(late)], [], talk)
+    told = [json.loads(m["content"])["narration"] for m in calls[0][1] if m["role"] == "assistant"]
+    assert told == ["Medium or small?\n\n- Medium\n- Small\n"] and len(calls) == 1
+    last = json.loads([m for m in talk if m["role"] == "assistant"][-1]["content"])
+    assert last["intent"]["choices"][SIZE] == ["Medium"] and last["choice_turn"]["options"] == []
+    assert "listed" not in last["choice_turn"] and "Dungeon Master: Medium it is.\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("cid, option", [(SCORES, "random"), (GEAR, "A"), (SIZE, "Medium")])
+@pytest.mark.parametrize("sent", ["nothing", "no words", "half"])
+def test_a_choice_asked_without_its_options_is_asked_again_once(scoped, monkeypatch, capsys, cid, option, sent):
+    entry = _offer(cid, option)[0]
+    bare = {"nothing": [], "no words": [dict(entry, say=" ")], "half": [{k: entry[k] for k in ("choice_id", "option")}]}[sent]
+    answers = [_hero_turn("Which?", [cid], bare)] * 2 + [_hero_turn("Which one?", [cid], [entry])]
+    _, calls = _run_scoped(scoped, monkeypatch, answers, [])
+    refusal, = _engine_answers(calls[-1][1])
+    assert refusal["problems"] == [{"problem": "options_not_listed", "choice_id": cid}]
+    assert "put its options, each with what it means in play, in choice_turn.options" in refusal["instruction"]
+    out = capsys.readouterr().out
+    assert f"Dungeon Master: Which one?\n\n- {entry['say']}\n" in out and "Which?" not in out
+
+
+def test_the_note_lists_the_two_open_choices_that_have_no_choice_id(scoped, monkeypatch):
+    # replay73: without them the guide made up ids for them, and no option was shown.
+    gear = {"starting_equipment": {"background_package": "B", "class_package": None, "slot_picks": [], "equipped": []}}
+    scores = {"method": "point_buy", "assignment": None}
+    chosen = json.dumps(dict(json.loads(_hero_turn("Set.", ability_scores=scores)), **gear))
+    _, calls = _run_scoped(scoped, monkeypatch, [_hero_turn("Hm.")] * 2 + [chosen, _hero_turn("Good.")],
+                           ["Point buy, and the gold.", "Go on."])
+    opens = [{e["id"]: e for e in _note(request).get("open_choices") or []} for _, request in calls]
+    assert opens[1][SCORES]["options"] == ["standard_array", "point_buy", "random"]
+    assert opens[1][GEAR]["packages"]["B"] == {"items": [], "gp": 50} and "A" in opens[1][GEAR]["packages"]
+    assert SIZE in opens[-1] and not {SCORES, GEAR} & set(opens[-1])
+
+
+def test_the_plain_words_of_a_handed_back_turn_keep_their_options(scoped, monkeypatch):
+    reply = _hero_turn("Where were we?", [SIZE], _offer(SIZE, "Medium", "Small"))
+    monkeypatch.setattr(scoped, "get_ai_response", lambda *a, **k: reply)
+    assert scoped._handback_words([], None) == ("Where were we?\n\n- Medium: what it means\n- Small: what it means")
+
+
+_OPENING_PICKS = [
+    ("fighter", "human", "species.human.versatile", "Skilled", "species.human.versatile.skilled.proficiencies",
+     ["Arcana", "History", "Nature"]),
+    ("cleric", "dwarf", "cleric.divine-order.divine-order", "Thaumaturge",
+     "cleric.divine-order.divine-order.thaumaturge.thaumaturge-cantrip", ["guidance"]),
+    ("druid", "dwarf", "druid.primal-order.primal-order", "Magician",
+     "druid.primal-order.primal-order.magician.magician-cantrip", ["guidance"]),
+    ("fighter", "elf", "species.elf.elven-lineage", "High Elf", "species.elf.elven-lineage.spellcasting-ability",
+     ["Intelligence"]),
+]
+
+
+@pytest.mark.parametrize("cls, species, cid, pick, opened, answer", _OPENING_PICKS)
+@pytest.mark.parametrize("then", ["filled", "left again", "asked"])
+def test_a_pick_that_opens_a_choice_is_not_left_there(scoped, monkeypatch, capsys, cls, species, cid, pick, opened,
+                                                      answer, then):
+    # replay73: "You choose the rest", the guide took Skilled, filled nothing of it and asked nothing; no sheet came.
+    from core.nql import creation_scope
+    named = dict(SCOPED_BLANK, class_key=cls, species_key=species, background_key="soldier")
+    options = creation_scope.issued_points(dict(named, choices={cid: [pick]}))[opened]["option_keys"]
+    asks = dict(_NO_CLAIMS, asks=[opened], options=_offer(opened, options[0]))
+    turn = lambda words, claims=None, **choices: _scoped_turn(dict(named, choices=choices), words, claims)  # noqa: E731
+    took = {cid: [pick]}
+    answers = [turn("One."), turn("Two.", asks if then == "asked" else None, **took)]
+    if then != "asked":
+        answers.append(turn("Three.", **(dict(took, **{opened: answer}) if then == "filled" else took)))
+    conversation, calls = _run_scoped(scoped, monkeypatch, answers, [])
+    assert not answers and ("Dungeon Master: Two." in capsys.readouterr().out) == (then == "asked")
+    last = json.loads([m for m in conversation if m["role"] == "assistant"][-1]["content"])
+    assert last["intent"]["choices"].get(opened, []) == (answer if then == "filled" else [])
+    if then != "asked":  # the same kind of ask as for a class: the new scope and the note, no new word
+        note = _note(calls[-1][1])
+        assert opened in note["blocks"]["needed"] and opened in {e["id"] for e in note["open_choices"]}
+        assert "engine_answer" not in note
+        assert opened in json.dumps([m for m in calls[-1][1] if '"startup_creation_scope"' in m["content"]][-1])
+
+
+def test_a_choice_that_no_pick_opened_costs_no_further_ask(scoped, monkeypatch):
+    hero = _hero_turn("A fighter then.", choices={SIZE: ["Medium"]})
+    _, calls = _run_scoped(scoped, monkeypatch, [_hero_turn("Hm."), hero, _hero_turn("Good.")], ["Medium."])
+    assert len(calls) == 3
 
 
 def _change_talk(scoped, monkeypatch, start, *steps):
@@ -1772,7 +1972,8 @@ def test_new_interview_gets_the_scoped_prompt_and_menu_not_the_reference(scoped,
 
 
 def test_intent_rescopes_once_and_no_review_call_follows(scoped, monkeypatch):
-    answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC), _scoped_turn(SCOPED_CLERIC)]
+    answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC),
+               _scoped_turn(SCOPED_CLERIC, claims=_ASKS_CANTRIP)]
     conversation, calls = _run_scoped(scoped, monkeypatch, answers, ["A dwarf cleric acolyte, please."])
     assert [task for task, _ in calls] == ["T092"] * 3  # the menu answer, then the re-ask after the re-scope
     assert "startup_engine_review" not in _purposes(conversation)
@@ -1839,7 +2040,8 @@ def test_the_whole_mode_reviews_the_engine_built_turn_with_t124(scoped, monkeypa
     monkeypatch.setattr(scoped, "_review_startup_response", whole)
     monkeypatch.setattr(scoped, "build_startup_rules_reference",  # the data files are outside the test's cwd
                         lambda: {"task_purpose": scoped.STARTUP_RULES_REFERENCE_PURPOSE})
-    answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC), _scoped_turn(SCOPED_CLERIC)]
+    answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC),
+               _scoped_turn(SCOPED_CLERIC, claims=_ASKS_CANTRIP)]
     conversation, calls = _run_scoped(scoped, monkeypatch, answers, ["A dwarf cleric acolyte."])
     assert reviewed and all(reviewed)
     assert not scoped._startup_rules_reference_present(conversation)  # the history stays on the engine path
@@ -1979,8 +2181,8 @@ def test_the_engine_author_offers_only_the_scope_options():
     # and a proposal in place of a bare re-ask, three or four for a new player; creation speed 8: listed only when
     # every option is named; creation seat (owner, for testing): W1 the five details told as suggestions, W2 no
     # language from a species (beyond Common, only the class's and the language choice's), W7 what the choice
-    # itself does, before its options.
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "b61ade91d671"
+    # itself does, before its options; the options as data (choice_turn.options, in place of listed; replay73).
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "97fe758b3b01"
 
 
 @pytest.mark.parametrize("decision, items, digest", [
@@ -2067,7 +2269,7 @@ def test_a_refused_finalize_reprompts_the_author_with_typed_problems_and_no_revi
     finalize.update(decision="finalize_character", starting_equipment=None,
                     confirmation={"player_message_index": 1, "whole_build_approved": True})
     answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC), json.dumps(finalize),
-               _scoped_turn(SCOPED_CLERIC)]
+               _scoped_turn(SCOPED_CLERIC, claims=_ASKS_CANTRIP)]
     conversation, calls = _run_scoped(scoped, monkeypatch, answers, ["A dwarf cleric acolyte. Finish her."])
     assert {task for task, _ in calls} == {"T092"} and len(calls) == 4
     retry = calls[3][1]
@@ -2424,6 +2626,40 @@ def test_a_delta_and_an_effect_in_one_answer_apply_together(wizard, authored, mo
     assert calls == ["T079"] and classified == [] and lazy.operation[0]["op"] == "add"
 
 
+def test_a_spent_rage_starts_the_engines_effect_whatever_t079_wrote(wizard, authored, monkeypatch, tmp_path):
+    # The use alone, the use with an effect that has no numbers, and the effect alone give one record and one use.
+    import updates.update_character_info as character_info
+    from core.effects import features
+    hero = _as_class(copy.deepcopy(authored["character"]), "Barbarian",
+                     [("Rage", _pool(2, 2, "shortRest", 1))])
+    prepared, real = [], character_info.prepare_character_delta
+
+    def prepare(*args, **kwargs):
+        prepared.append(real(*args, **kwargs))
+        return prepared[-1]
+    monkeypatch.setattr(character_info, "prepare_character_delta", prepare)
+    rage = {**_BLESS, "effect": {**_BLESS["effect"], "name": "Rage", "description": "Rage", "source": "Barbarian",
+                                 "modifiers": [], "durationValue": 10, "concentration": False, "caster": ""}}
+    spend = {"featureUseDelta": {"Rage": -1}}
+
+    def run(answer):
+        return _t079_effects(wizard, {**authored, "character": hero}, monkeypatch, tmp_path, [answer], "Uses one Rage use.")
+    if any(item.get("armor_category") == "heavy" and item.get("equipped") for item in hero["equipment"]):
+        with pytest.raises(character_info.EngineRefusedChange, match="Rage cannot start in Heavy armor"):
+            run(spend)
+        assert prepared == []
+    hero["equipment"] = [item for item in hero["equipment"] if item.get("armor_category") != "heavy"]
+    for answer in (spend, {**spend, "effectChange": rage}, {"effectChange": rage}):
+        assert run(answer)[0] == ["T079"]
+        _, sheet, checks = prepared[-1]
+        assert checks["schema_valid"], checks["error_message"]
+        effect, = [e for e in sheet["temporaryEffects"] if e["name"] == "Rage"]
+        assert effect["authoredBy"] == "engine" and effect["damageResistances"] == ["bludgeoning", "piercing", "slashing"]
+        usage, = [f["usage"] for f in sheet["classFeatures"] if f["name"] == "Rage"]
+        assert usage["current"] == 1
+        assert features.start(sheet, dict(spend), [], None) == ({}, [], None)
+
+
 def test_an_effect_contract_error_is_corrected_inside_t079(wizard, authored, monkeypatch, tmp_path):
     bad = {**_BLESS, "effect": {**_BLESS["effect"], "durationKind": "weeks"}}
     calls, classified, lazy, requests = _t079_effects(
@@ -2464,3 +2700,78 @@ def test_the_merged_t079_prompt_carries_t078s_rules_verbatim(wizard, authored, m
     assert hashlib.sha256(merged_system.encode()).hexdigest()[:12] == "d9934011f215"
 
 
+def _spell_rows(sheet):
+    """The spells the fight planner is given for this sheet; the storyteller's spell guidance names the same."""
+    from core.ai.combat_agent import build_contextual_spell_payload
+    from core.ai.srd_reference import sheet_spell_guidance
+    rows = [row["name"] for row in build_contextual_spell_payload({"A": sheet}, ["A"])["spellActionIndex"]]
+    told = [line[2:].split(" (concentration")[0] for line in sheet_spell_guidance("A", sheet).splitlines()[1:]]
+    assert told == rows
+    return rows
+
+
+@pytest.mark.parametrize("role", ["player", "npc"])
+def test_a_spell_picked_at_a_level_up_reaches_the_planner_and_the_storyteller(wizard, authored, monkeypatch, tmp_path, role):
+    known = ["Charm Person", "Sleep"]
+    sheet = _caster(authored, "Sorcerer", 1, known, role)
+    second = _level_up(sheet, 2, monkeypatch, tmp_path, {"prepared_spells": known + ["Shield", "Thunderwave"]})
+    assert _spell_rows(second) == ["Light"] + known + ["Shield", "Thunderwave"]
+    # A pick that the next level-up replaces is gone again: only what is prepared joins the lists.
+    third = _level_up(second, 3, monkeypatch, tmp_path, {
+        "prepared_spells": known + ["Shield", "Hold Person", "Mirror Image", "Web"], "subclass": "Draconic Sorcery"})
+    assert _spell_rows(third) == ["Light"] + known + ["Shield", "Hold Person", "Mirror Image", "Web"]
+
+
+@pytest.mark.parametrize("role", ["player", "npc"])
+def test_the_storytellers_sheet_shows_the_prepared_list_under_the_spells(wizard, authored, monkeypatch, tmp_path, role):
+    from core.ai.conversation_utils import update_character_data
+    known = ["Charm Person", "Sleep"]
+    sheet = _level_up(_caster(authored, "Sorcerer", 1, known, role), 2, monkeypatch, tmp_path,
+                      {"prepared_spells": known + ["Shield", "Thunderwave"]})
+    monkeypatch.chdir(tmp_path)
+    Path("characters").mkdir(exist_ok=True)
+    name = sheet["name"]
+    party = {"module": "Old_World", "partyMembers": [name] if role == "player" else [],
+             "partyNPCs": [{"name": name, "role": "Ally"}] if role == "npc" else [], "worldConditions": {}}
+
+    def block(prepared):
+        if prepared is None:
+            sheet["spellcasting"].pop("preparedSpells", None)
+        else:
+            sheet["spellcasting"]["preparedSpells"] = prepared
+        Path("characters", name.lower().replace(" ", "_") + ".json").write_text(json.dumps(sheet), encoding="utf-8")
+        start = "Here's the updated character data for" if role == "player" else "Here's the NPC data for"
+        (text,) = [m["content"] for m in update_character_data([], party) if m["content"].startswith(start)]
+        return text.split("\n")
+
+    lines = block(sheet["spellcasting"]["preparedSpells"])
+    at = next(i for i, line in enumerate(lines) if line.startswith("SPELLS: "))
+    assert "Shield" not in lines[at]
+    # The key in brackets is the one a castingResource names.
+    assert lines[at + 1] == ("PREPARED: Charm Person [charm_person], Sleep [sleep], Shield [shield], "
+                             "Thunderwave [thunderwave]")
+    # Nothing prepared: no line, and the rest of the sheet as before.
+    for nothing in ([], None):
+        assert block(nothing) == lines[:at + 1] + lines[at + 2:]
+
+
+def test_a_picked_spell_keeps_its_own_duration_in_a_fight(wizard, authored, monkeypatch, tmp_path):
+    from core.ai.combat_agent import build_contextual_spell_payload
+    from core.managers.combat_orchestrator import _apply_trusted_spell_durations
+    sheet = _level_up(_caster(authored, "Paladin", 1, ["Bless", "Cure Wounds"]), 2, monkeypatch, tmp_path,
+                      {"prepared_spells": ["Bless", "Cure Wounds", "Shield of Faith"], "fighting_style": "Defense"})
+    ward = {"op": "add", "combatantId": "p", "effect": {"name": "Shield of Faith", "description": "+2 AC"}}
+    batch = {"intents": [{"actorId": "p", "action": "cast", "ability": "Shield of Faith", "effects": [ward]}]}
+    timed = _apply_trusted_spell_durations(batch, build_contextual_spell_payload({"A": sheet}, ["A"]), 10 ** 9)
+    assert timed["intents"][0]["effects"][0]["effect"]["duration"] == "Concentration, up to 10 minutes"
+
+
+@pytest.mark.parametrize("prepared", [["Sleep"], ["sleep", "Charm Person"], [], None, "Shield"])
+def test_a_prepared_list_that_adds_nothing_changes_no_spell_row(authored, prepared):
+    # A wizard's book is longer than the prepared list; the rows are the book's, as before.
+    from core.ai.srd_reference import SRDContextMatcher
+    book = _caster(authored, "Wizard", 1, ["Charm Person", "Sleep", "Shield"])
+    book["spellcasting"].pop("preparedSpells")
+    rows = SRDContextMatcher().legal_spell_index([("A", book), ("B", book)])
+    book["spellcasting"]["preparedSpells"] = prepared
+    assert SRDContextMatcher().legal_spell_index([("A", book), ("B", book)]) == rows and len(rows) == 8

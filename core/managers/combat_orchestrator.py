@@ -35,6 +35,7 @@ from core.combat.bonus_actions import (
     second_wind_pool,
     two_bonus_actions,
     type_bonus_spells,
+    type_feature_starts,
 )
 from core.combat.pipeline import (
     CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents, _resolve_bonus_action,
@@ -1818,7 +1819,7 @@ def _validate_bonus_actions(batch, encounter, characters):
                 raise CombatPlayerInputRequired("Two Bonus Actions in one turn", intent.get("actorId"),
                                                 {"request": {"kind": "choice", "prompt": question}})
             if bonus_cast(intent):
-                # On copies: a spell that cannot be paid is refused before any roll.
+                # On copies: what cannot be paid is refused before any roll.
                 _resolve_bonus_action(deepcopy(encounter), deepcopy(characters), actor, "human", intent, bonus,
                                       "bonus-spell-check", DeterministicRollSource({}))
         problem = bonus_action_problem(
@@ -2925,11 +2926,19 @@ def _low_ammunition_lines(events, encounter, characters):
             yield "%s: %s left: %d." % (owner, stock, after)
 
 
-def _show_scored_damage(events, encounter, characters):
+def _show_scored_damage(events, encounter, characters, before):
+    """The round's receipts, to the player only. ``before`` is the sheets as
+    they stood ahead of the commit: a Rage begins first and ends last."""
+    from core.effects.features import fight_lines
     from core.managers.checks_runtime import _show_check_receipt
+    began, over = fight_lines(events, encounter, before, characters)
+    for line in began:
+        _show_check_receipt(line)
     for line in _scored_damage_lines(events, encounter, characters):
         _show_check_receipt(line)
     for line in _low_ammunition_lines(events, encounter, characters):
+        _show_check_receipt(line)
+    for line in over:
         _show_check_receipt(line)
 
 
@@ -3741,7 +3750,7 @@ _DROP_ROLL = object()
 
 
 def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unfitting=False,
-                     reader_unavailable=False, main_swing=None, allow_drop=False):
+                     reader_unavailable=False, main_swing=None, allow_drop=False, landed=False):
     """Item 2 (#1118, D-1118-4 A): the re-ask in the DM's own words. One
     words-only T096 call (correction openRollReply) answers the player's line
     and asks again for the same open roll; code keeps the request, and only
@@ -3750,7 +3759,8 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
     the caller allows it (the main-hand code phase), the DM may instead give
     the roll up with the typed dropRoll on the player's intent: _DROP_ROLL is
     returned and the caller acts on it as on a T126 decline (#1118 r4). A
-    dropRoll the caller did not allow returns None."""
+    dropRoll the caller did not allow, or one after a ``landed`` hit, returns
+    None: the hit stands (D-1118-10 as changed 2026-12-23)."""
     from core.combat.invocation import InvocationSupersededError
     from utils.capture.live_provider_call import LiveProviderSuperseded
 
@@ -3789,13 +3799,14 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
     for intent in (batch.get("intents") if isinstance(batch, dict) else None) or []:
         if (isinstance(intent, dict) and intent.get("dropRoll") is True
                 and _is_human_controlled(encounter, combatant_by_id(encounter, intent.get("actorId")))):
-            if allow_drop:
+            if allow_drop and not landed:
                 _phase_diagnostic(encounter, pending, "T096", "open_roll_dropped")
                 return _DROP_ROLL
-            # A contract defect: dropRoll without dropAllowed (the off-hand
-            # dice, D-1118-9 D; a DM-requested roll). The
-            # roll stays open and the stored request is shown again: a reply
-            # written as a drop never reaches the player.
+            # dropRoll without dropAllowed (the off-hand dice, D-1118-9 D; a
+            # DM-requested roll) is a contract defect, and after a landed hit
+            # it is mostly a question misread. The roll stays open and the
+            # stored request is shown again: a reply written as a drop never
+            # reaches the player.
             _phase_diagnostic(encounter, pending, "T096", "open_roll_drop_ignored")
             return None
         ask = intent.get("requiresPlayerInput") if isinstance(intent, dict) else None
@@ -3821,7 +3832,8 @@ def _score_weapon_d20(encounter, characters, record, entry):
                                   combatant_by_id(encounter, record.get("targetId"))) if hit else []
     # A mark cast this turn, before the attack, is on the target when it hits.
     cast = bonus_cast(((record.get("batch") or {}).get("intents") or [None])[0])
-    if hit and cast and record["batch"]["intents"][0]["bonusAction"]["targetId"] == record.get("targetId"):
+    if (hit and cast and rider_for(cast, None)
+            and record["batch"]["intents"][0]["bonusAction"]["targetId"] == record.get("targetId")):
         marked.append(dict(rider_for(cast, None), sourceCombatantId=record.get("actorId")))
     if hit and not record.get("sneakAttackUsed") and not record.get("spell"):
         actor = combatant_by_id(encounter, record.get("actorId"))
@@ -3862,6 +3874,11 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
     when the swing is ready to score; pending is None when the line goes back
     to the model as a new plan (C1: a declined roll, or no reader).
 
+    A landed hit stands (D-1118-10 as changed 2026-12-23): once the attack's
+    d20 has hit, neither T126's decline nor the DM's dropRoll takes it back,
+    and the damage roll stays open. The d20 can be given up, and so can the
+    dice of a cast that makes no attack roll.
+
     The fast path (a blank line, the D-KW-1 line, the dice tray sentence, bare
     numbers) calls no model; any other line is read by T126 (#1118). Numbers
     that do not fit, and any line that is not an answer, keep the phase open
@@ -3887,6 +3904,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
     else:
         entry = weapon_attack_sheet_entry(encounter, characters, record, check_open=True)
     off_hand = record.get("bonusAttack") is True
+    landed = record.get("hit") is True
     if entry is None:
         if bound:
             _pause_attack_choice(encounter_path, pending, record, write_options["invocation_claim"])
@@ -3912,7 +3930,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
         elif off_hand:
             # R3, D-1118-9 D: the off-hand dice stay open on any other line.
             values = "other"
-        elif kind == "decline" or reader_unavailable:
+        elif (kind == "decline" and not landed) or reader_unavailable:
             # C1: the line is a new plan, or could not be read: it goes back to
             # T096 to rule, so a failing reader never walls the player at the
             # roll (D-1118-7 A as clarified under D-KW-16, D-1118-9 D).
@@ -3942,7 +3960,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
             encounter, pending, text or "", request, reply, follow_up=True,
             unfitting=values == "invalid", reader_unavailable=reader_unavailable,
             main_swing=_main_swing_facts(record),
-            allow_drop=not off_hand and not bound,
+            allow_drop=not off_hand and not bound, landed=landed,
         )
         if lead is _DROP_ROLL and not bound:
             # The DM's typed dropRoll: as a T126 decline, the line goes back
@@ -4581,6 +4599,7 @@ def execute_agentic_turn(
         return delivered
     if recovery["action"] == "apply_staged_events":
         pending = recovery["pendingTurn"]
+        before = _load_characters(character_paths, context_sheets)
         committed, characters = apply_staged_turn(
             encounter_path,
             character_paths,
@@ -4588,7 +4607,7 @@ def execute_agentic_turn(
             invocation_claim=invocation_claim,
         )
         _show_scored_damage(
-            committed["combatState"]["pendingDelivery"]["events"], committed, characters,
+            committed["combatState"]["pendingDelivery"]["events"], committed, characters, before,
         )
         delivered = _deliver_committed_turn(
             encounter_path,
@@ -4930,7 +4949,7 @@ def execute_agentic_turn(
             provider_batch = deepcopy(batch) if isinstance(batch, dict) else None
             _require_current_invocation(invocation_claim)
             batch = _apply_trusted_spell_durations(
-                type_bonus_spells(batch, encounter, characters),
+                type_feature_starts(type_bonus_spells(batch, encounter, characters), encounter, characters),
                 spell_references,
                 now_scalar=combat_now_scalar,
             )
@@ -5587,7 +5606,7 @@ def execute_agentic_turn(
         invocation_claim=invocation_claim,
     )
     _show_scored_damage(
-        committed["combatState"]["pendingDelivery"]["events"], committed, committed_characters,
+        committed["combatState"]["pendingDelivery"]["events"], committed, committed_characters, characters,
     )
     delivered = _deliver_committed_turn(
         encounter_path,

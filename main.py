@@ -360,6 +360,7 @@ from utils.provider_errors import (  # noqa: E402
     PROVIDER_RETRY_MAX_DELAY,
     QUIET_RETRY_CATEGORIES,
     account_refusal_message,
+    fight_refusal_line,
     classify_provider_error,
     provider_refusal_line,
     provider_failure_policy,
@@ -4944,7 +4945,8 @@ def normalize_character_names_in_response(response_text, party_tracker_data):
     updateCharacterInfo and levelUp must name a party character; transferItem,
     transferCurrency, splitCurrency, removeEffect, awardExperience, rollCheck,
     expendCharges, acquireItem and storageInteraction a party character or an
-    existing sheet, exactly (case ignored, "_" read as a space). A near name
+    existing sheet, exactly (case ignored, "_" read as a space); rollCheck also
+    a single creature with a stat block at this place (#2577). A near name
     ("Kira", "Ranger Kira") is refused with the exact names, never matched to
     another character. An updateCharacterInfo, levelUp or storageInteraction
     that names no character is refused (#914, #959, #1048). The response is
@@ -5022,6 +5024,12 @@ def normalize_character_names_in_response(response_text, party_tracker_data):
                         rejections.append(f"Action {i+1} ({action_type} {field}): '{original_name}' is not present here")
                         print(f"[NPC_NORM] REJECT: '{original_name}' is a sheet outside the party and not present")
                         continue
+                    if normalized_name is None and action_type == 'rollCheck' and 'hazardId' not in params:
+                        # #2577: the engine also rolls for a single creature that is here and has a stat block.
+                        from core.managers.checks_runtime import stat_block_here
+
+                        if stat_block_here(original_name, party_tracker_data) is not None:
+                            normalized_name = original_name
                 else:
                     normalized_name, _match_type = normalize_npc_name_for_action(
                         original_name, party_tracker_data, debug_print=True
@@ -5644,13 +5652,18 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
     from core.nql import event_xp
 
     # Pre-validate JSON structure
-    movement, settled_first = None, False
+    movement, settled_first, unpaid = None, False, False
     if event_origin is None and any(word in str(primary_response) for word in ('"resolveOccupant"', '"standDown"')):
         event_origin = event_xp.freeze(party_tracker_data)
 
     def project_move(actions, *, repaired):
-        nonlocal movement, settled_first
+        nonlocal movement, settled_first, unpaid
         before = list(actions)
+        # Someone who is no threat and leaves in peace just leaves, before
+        # anything below asks what is a settlement.
+        # What the record already holds is not entered again.
+        actions[:] = event_xp.without_repeats(event_xp.plain_departures(actions, event_origin), event_origin)
+        unpaid = actions != before
         # Who is settled here is settled before the party leaves, wherever
         # the reply lists it; the rest is the move as any other.
         settled = event_xp.departure_settlements(
@@ -5685,7 +5698,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         return (False, f"JSON structure error: {structure_message}. Response must be valid JSON with 'narration' and 'actions' fields.")
     
     # Reconciliation is not a JSON repair. Review only the retained turn.
-    if movement or settled_first:
+    if movement or settled_first or unpaid:
         primary_response = fixed_response
 
     # Use fixed response if structure was auto-corrected
@@ -5732,6 +5745,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         "original_response": primary_response,
         "fixed_response": fixed_response,
         "structure_message": structure_message,
+        "unpaid": unpaid,
     }
 
 
@@ -6098,10 +6112,11 @@ def validate_ai_response(
     }]
 
     # #2577: a check won in the results of the turn before still stands, for this one turn.
-    from core.managers.checks_runtime import won_before_line
-    won_line = won_before_line(sum(
+    from core.managers.checks_runtime import won_before_line, won_here_line
+    turn_marker = sum(
         1 for message in conversation_history or []
-        if isinstance(message, dict) and message.get("role") == "assistant"))
+        if isinstance(message, dict) and message.get("role") == "assistant")
+    won_line = won_before_line(turn_marker)
     if won_line:
         validation_messages_to_send = list(validation_messages_to_send) + [{
             "role": "system", "content": won_line,
@@ -6452,6 +6467,13 @@ def validate_ai_response(
         validation_messages_to_send.insert(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": lead_note},
+        )
+    won_here = won_here_line(turn_marker)
+    if won_here:
+        # #2577: the last words before the player's own: a deed done here needs no roll again.
+        validation_messages_to_send.insert(
+            len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
+            {"role": "system", "content": won_here},
         )
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
@@ -7716,12 +7738,20 @@ def _action_failure_player_message(result):
     if isinstance(source_data, dict) and source_data.get("recovery_required") is True:
         return MODULE_RECOVERY_FAILURE_MESSAGE
     if isinstance(source_data, dict):
-        refusal_text = account_refusal_message(
-            source_data.get("provider_refusal"),
-            source_data.get("provider_refusal_provider"),
-            # A refused combat call left its fight saved (#1087).
-            "combat" if source_data.get("provider_refusal_moment") == "combat" else "after_narration",
-        )
+        if source_data.get("provider_refusal_moment") == "combat":
+            # A refused combat call left its fight saved (#1087). The turn's
+            # own action was played, so the player's next line only goes on.
+            refusal_text = fight_refusal_line({
+                "category": source_data.get("provider_refusal"),
+                "provider": source_data.get("provider_refusal_provider"),
+                "connection_class": source_data.get("provider_refusal_connection"),
+            }, "combat_go_on")
+        else:
+            refusal_text = account_refusal_message(
+                source_data.get("provider_refusal"),
+                source_data.get("provider_refusal_provider"),
+                "after_narration",
+            )
         if refusal_text is not None:
             return refusal_text
     return SAFE_ACTION_FAILURE_MESSAGE
@@ -11483,6 +11513,15 @@ class _CombatContinuation:
     encounter_id: str
 
 
+@dataclass(frozen=True)
+class _CombatWaits:
+    """A live fight a refused call left as it was: the game loop reads the
+    player's next line, which tries again. ``words``: the line that did not
+    count, to give back, or None."""
+
+    words: str = None
+
+
 def _combat_continuation_available(party_tracker, encounter_id):
     from core.managers.combat_state import live_encounter_id
 
@@ -12203,10 +12242,12 @@ def _report_effects_migration(result):
 
 
 def _resume_active_combat(
-    party_tracker_data, active_encounter_id, claim, main_system_prompt_text, *, source
+    party_tracker_data, active_encounter_id, claim, main_system_prompt_text, *, source, first_line=None
 ):
     """Resume the tracker's active fight, at startup or on a player's input (#230).
 
+    ``first_line`` is that input: the fight takes it as the player's action
+    when it waits for one, and gives it back otherwise.
     Returns (outcome, party_tracker_data, conversation_history); outcome is
     None when the game loop goes on, else the loop returns it.
     """
@@ -12244,17 +12285,19 @@ def _resume_active_combat(
     # A quit at a combat prompt returns None; the fight stays active (#444).
     combat_refusal_line = None
     combat_ceiling = False
+    unplayed_line = None
     try:
         combat_result = run_combat_simulation(
             active_encounter_id, party_tracker_data, location_data_resume,
-            invocation_claim=claim,
+            invocation_claim=claim, first_line=first_line,
         )
     except LiveProviderCompletedError as refused:
         # #1087: a refused combat call leaves the fight saved and active.
         combat_result = None
         refusal = classify_provider_error(refused)
         combat_ceiling = refusal["category"] == "turn_call_ceiling"
-        combat_refusal_line = provider_refusal_line(refusal, "combat")
+        unplayed_line = getattr(refused, "unplayed_line", first_line)
+        combat_refusal_line = fight_refusal_line(refusal, "combat" if unplayed_line else "combat_go_on")
     except CombatLeaseBusy as busy:
         # S8: a busy combat store outside a round leaves the fight saved and
         # active, as a refusal does. A Load, Reset or Exit waiting on the
@@ -12316,6 +12359,11 @@ def _resume_active_combat(
                 "The active encounter was preserved for recovery and "
                 "no post-combat narration was requested."
             )
+            if source == "input" and combat_refusal_line is not None:
+                # A refused call is no reason to stop the game: the fight is
+                # as it was, and only the player's next line tries again.
+                show_player_notice(combat_refusal_line, color="yellow")
+                return _CombatWaits(unplayed_line), party_tracker_data, conversation_history
             if source == "input":
                 # #230: a fight re-entered from an input that still cannot
                 # resume pauses on the controls; it is never re-sent.
@@ -13315,7 +13363,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 )
             if isinstance(outcome, _CombatContinuation):
                 combat_continuation = outcome
-            elif outcome is not None:
+            elif outcome is not None and not isinstance(outcome, _CombatWaits):
                 return outcome
             companion_advancement.next_turn()
             continue
@@ -13452,12 +13500,14 @@ def _main_game_loop(startup_authority, turn_authority):
                 )
             continue
 
-        # #230 (D-230-1/2): a fight still live after a mid-session break is
-        # re-entered on this input, as at startup; the typed line is not sent.
+        # #230 (D-230-1): a fight still live after a mid-session break is
+        # re-entered on this input, as at startup; the line goes with it.
         live_encounter_id = _live_active_encounter(party_tracker_data)
         if live_encounter_id:
+            from core.combat.down_scene import is_go_on
             from utils.capture.live_provider_call import combat_execution_authority
 
+            fight_line = None if is_go_on(user_input_text) else user_input_text
             with combat_execution_authority() as resume_claim:
                 outcome, party_tracker_data, conversation_history = _resume_active_combat(
                     party_tracker_data,
@@ -13465,8 +13515,11 @@ def _main_game_loop(startup_authority, turn_authority):
                     resume_claim,
                     main_system_prompt_text,
                     source="input",
+                    first_line=fight_line,
                 )
-            if isinstance(outcome, _CombatContinuation):
+            if isinstance(outcome, _CombatWaits):
+                held_offer = outcome.words if outcome.words and _offer_lost_words(outcome.words) else None
+            elif isinstance(outcome, _CombatContinuation):
                 combat_continuation = outcome
             elif outcome is not None:
                 return outcome
@@ -14476,7 +14529,7 @@ def _review_fresh_membership_candidate(
         actions = json.loads(record["candidate"]).get("actions", [])
         requires_origin = any(event_xp.needs_origin(action) for action in actions)
         origin = event_xp.freeze(party) if requires_origin else None
-        require_full_review = bool(event_xp.problem(actions, None)) or any(
+        require_full_review = record["unpaid"] or bool(event_xp.problem(actions, None)) or any(
             event_xp.is_settlement(action, origin) for action in actions
         )
     if not require_full_review and normalized and not membership_proposals(
@@ -15128,7 +15181,8 @@ def _party_change_refusal(actions, party, turn_roster, last_attempt):
     roster action is checked, and only when no earlier action of the reply
     could change the party or the people present. On the last attempt the
     draft passes, so the turn never fails on it; a failed read leaves the
-    outcome to the commit, as #360 does."""
+    outcome to the commit, as #360 does. A text the planner marks whole says
+    itself what to do."""
     from core.managers.item_acquisition import _stops
     from core.nql import occupants as _occupants
 
@@ -15165,9 +15219,12 @@ def _party_change_refusal(actions, party, turn_roster, last_attempt):
         text = str(outcome.get("text") or "").strip()
         if not text.endswith("."):
             text += "."
+        if outcome.get("whole"):
+            return text
         operation = parameters.get("operation")
-        return "updatePartyNPCs %s for %s: %s" % (
-            operation if operation in ("add", "remove") else "change", name or "the companion", text)
+        return ("updatePartyNPCs %s for %s: %s Correct that action from the people listed, or drop it and "
+                "narrate why it cannot happen." % (
+                    operation if operation in ("add", "remove") else "change", name or "the companion", text))
     return None
 
 
@@ -15712,8 +15769,8 @@ def _review_dm_candidate_body(
                         retry_correction = (
                             "One step per turn, in the player's order. If the player's line starts "
                             "with a step before leaving (draw, equip, drink, pay, pack), resolve "
-                            "that step with its action, do not move, and end by asking if they "
-                            "are ready to go. If it starts with the move, resolve only the movement "
+                            "that step with its action, do not move. "
+                            "If it starts with the move, resolve only the movement "
                             "and its travel bookkeeping and keep the rest as the player's intent "
                             "for next turn. Return the complete corrected JSON."
                         )
@@ -15866,9 +15923,8 @@ def _review_dm_candidate_body(
                     rejected_candidate = ai_response_content
                     retry_correction = (
                         "The previous structured response was rejected before "
-                        "anything was shown: " + party_refusal + " Correct that "
-                        "action from the people listed, or drop it and narrate "
-                        "why it cannot happen. Return the complete corrected JSON."
+                        "anything was shown: " + party_refusal
+                        + " Return the complete corrected JSON."
                     )
                     info(
                         f"VALIDATION: updatePartyNPCs refused before review; retry {retry_count}",

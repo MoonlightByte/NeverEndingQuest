@@ -23,6 +23,8 @@ from utils.xp import combat_award, get_xp_for_cr, load_json_file, person_hint_cr
 
 LEDGER_PATH = "modules/event_xp.json"
 INVALID = "Use an eligible occupant ID and matching resolutionMethod."
+SETTLED = "%s is already settled in the game's records: %s."
+NOTHING_LEFT = " Nothing is left to record. Leave resolveOccupant out and tell the scene."
 BESIDE = "resolveOccupant cannot share a reply with: "
 BESIDE_PUZZLE = "resolvePuzzle cannot share a reply with: "
 STALE = "The event changed. Use its current state."
@@ -202,6 +204,10 @@ class Origin:
     # Who is here, payable or not, and who of them stood down for pay.
     standing: tuple = field(default=(), compare=False, repr=False)
     stood_down: tuple = field(default=(), compare=False, repr=False)
+    # Who is here, not hostile on the record, and nobody the module lists as a threat.
+    bystanders: tuple = field(default=(), compare=False, repr=False)
+    # Whose fate at this place is on the record: (occupant id, name, outcome, kind).
+    settled: tuple = field(default=(), compare=False, repr=False)
 
     # Evidence for one correction only. Neither field grants settlement authority.
     historical_ids: tuple = field(default=(), compare=False, repr=False)
@@ -741,6 +747,28 @@ def _historical_ids(live, rows, place):
     return tuple(ids)
 
 
+def _settled(rows, place):
+    """Everyone who stands here alone in the record and whose one outcome it holds. Whoever joined is with the party."""
+    found = []
+    for oid, row in rows.items():
+        tally = row.get("tally")
+        if (row.get("location") == place and type(row.get("count")) is int and row["count"] == 0
+                and isinstance(row.get("name"), str) and isinstance(tally, list) and len(tally) == 1
+                and isinstance(tally[0], dict) and tally[0].get("count") == 1
+                and tally[0].get("outcome") in occupants.OUTCOMES and tally[0]["outcome"] != "joined"):
+            found.append((oid, row["name"], tally[0]["outcome"], row.get("kind")))
+    return tuple(found)
+
+
+def _already_settled(origin, oid, outcome):
+    """What the storyteller is told about a settlement that is on the record already, or None. Another outcome is not
+    told so: whoever surrendered may still leave."""
+    for known, name, stands, _ in origin.settled if origin is not None else ():
+        if known == oid and stands == outcome:
+            return SETTLED % (name, stands) + NOTHING_LEFT
+    return None
+
+
 def targets_history(actions, origin):
     if not origin or not origin.historical_ids or origin.eligible:
         return False
@@ -774,8 +802,11 @@ def _origin(root, tracker, live, paid, owed=()):
     if not locals_ and not group_rows:
         members = _members(tracker, live, place, root) if puzzles else ()
         return Origin(module, place, (), (), puzzles, _puzzle_members(tracker, members) if puzzles else (),
-                      historical_ids=_historical_ids(live, rows, place), standing=standing, stood_down=stood_down)
+                      historical_ids=_historical_ids(live, rows, place), standing=standing, stood_down=stood_down,
+                      settled=_settled(rows, place))
     listed = _subjects(root, module, groups=True)
+    bystanders = tuple(oid for oid in standing if oid not in listed
+                       and rows[oid].get("attitude") in ("friendly", "indifferent"))
     subjects = {oid: seed for oid, seed in listed.items() if not _is_group(seed)}
     candidates = {**{oid: row for oid, row in locals_.items() if oid in subjects},
                   **{oid: row for oid, row in group_rows.items() if oid in listed and oid not in subjects}}
@@ -812,7 +843,8 @@ def _origin(root, tracker, live, paid, owed=()):
     members = _members(tracker, live, place, root) if eligible or puzzles else ()
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
-                  groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down)
+                  groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down,
+                  bystanders=bystanders, settled=_settled(rows, place))
 
 
 def freeze(tracker, root=".", bounded=False):
@@ -891,6 +923,64 @@ def without_stand_downs(candidate):
         if is_stand_down(action):
             del action["parameters"]["resolutionMethod"]
     return json.dumps(reply)
+
+
+def plain_departures(actions, origin):
+    """The reply's rows, where a parley with someone who is no threat and goes in
+    peace is the ordinary departure it is: it pays nothing, so it needs no
+    method. So is what becomes later of a single creature that surrendered here:
+    it leaves, or dies. Every other row stays as it stands, for `problem` to judge."""
+    yielded = {oid for oid, _, stands, kind in (origin.settled if origin is not None else ())
+               if (stands, kind) == ("surrendered", "creatures")}
+
+    def plain(action):
+        params = action.get("parameters")
+        if (origin is None or action.get("action") != "resolveOccupant" or not isinstance(params, dict)
+                or not isinstance(params.get("resolutionMethod"), str) or not isinstance(params.get("occupantId"), str)):
+            return action
+        oid, outcome = params["occupantId"], params.get("outcome")
+        if ((params["resolutionMethod"], outcome) != ("parley", "departed") or oid not in origin.bystanders) and (
+                oid not in yielded or outcome not in occupants.AFTER_SURRENDER or params.get("count", 1) != 1):
+            return action
+        rest = {key: value for key, value in params.items() if key != "resolutionMethod"}
+        if oid in yielded and occupants.dm_action_line("resolveOccupant", rest, origin.module)[1]:
+            return action
+        return dict(action, parameters=rest)
+
+    return [plain(action) for action in actions]
+
+
+def without_repeats(actions, origin):
+    """The reply's rows without those that state again what the record already holds: a solved puzzle, or the one
+    outcome of somebody settled here. Such a row would pay nothing and change nothing, so the reply goes on without
+    it. It stays where another row names the same occupant, or an open puzzle hangs on them. A person's outcome
+    without a method stays too: the record takes it, with its new reason."""
+    if origin is None:
+        return list(actions)
+    fates = {oid: (outcome, kind) for oid, _, outcome, kind in origin.settled}
+    solved = {puzzle.puzzle_id for puzzle in origin.puzzles if puzzle.solved}
+    busy = {puzzle.linked_id for puzzle in origin.puzzles if not puzzle.solved}
+
+    def repeats(action):
+        params = action.get("parameters")
+        if not isinstance(params, dict):
+            return False
+        if is_puzzle(action):
+            return set(params) == {"puzzleId"} and isinstance(params["puzzleId"], str) and params["puzzleId"] in solved
+        oid, outcome = _resolution(params)
+        if action.get("action") != "resolveOccupant" or not isinstance(oid, str) or oid not in fates:
+            return False
+        stands, kind = fates[oid]
+        return (outcome == stands and ("resolutionMethod" in params or kind == "creatures")
+                and type(params.get("count", 1)) is int and params.get("count", 1) == 1)
+
+    again = [repeats(action) for action in actions]
+    for action, repeat in zip(actions, again):
+        params = action.get("parameters")
+        if not repeat and isinstance(params, dict) and isinstance(params.get("occupantId"), str):
+            busy.add(params["occupantId"].strip())
+    return [action for action, repeat in zip(actions, again)
+            if not repeat or not is_puzzle(action) and _resolution(action["parameters"])[0] in busy]
 
 
 def is_settlement(action, origin=None):
@@ -1134,7 +1224,7 @@ def _beside_puzzle(names):
 def is_correction(text):
     """Whether this is one of the engine's own corrections, sent as it stands."""
     return text in (INVALID, STALE, REFUSE_AWARD, PUZZLE_ID, PUZZLE_LINK) or (
-        isinstance(text, str) and text.startswith((BESIDE, BESIDE_PUZZLE)))
+        isinstance(text, str) and (text.startswith((BESIDE, BESIDE_PUZZLE)) or text.endswith(NOTHING_LEFT)))
 
 
 def problem(actions, origin):
@@ -1167,6 +1257,9 @@ def problem(actions, origin):
                 return INVALID
             targets.add(oid)
             continue
+        already = _already_settled(origin, oid, outcome)
+        if already:
+            return already
         method = params.get("resolutionMethod", derived_method(action))
         count = params.get("count")
         if (not isinstance(oid, str) or oid in targets

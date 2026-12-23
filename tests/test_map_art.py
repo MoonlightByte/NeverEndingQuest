@@ -163,3 +163,59 @@ class Artwork(unittest.TestCase):
             self.assertEqual(client.responses.create.call_args.kwargs['max_tool_calls'], 1)
             self.assertEqual(calls.call_with_counted_reissue.call_args.kwargs['limit'], 0)
             spend.record_other.assert_called_once_with('portrait')
+
+
+class ScenePictureFailure(unittest.TestCase):
+    LEAD = 'The scene image could not be made or saved. '
+    KEY = "Account problem: OpenAI didn't accept your API key. Check the key in Settings (the gear icon)."
+    CREDIT = ('Account problem: your OpenAI account has run out of credit or reached its spending limit. '
+              'Add credit on the OpenAI website.')
+
+    def fail(self, answer):
+        """The SDK's own exception for one answer of the service (no network)."""
+        import httpx
+        import openai
+
+        def serve(request):
+            if isinstance(answer, type):
+                raise answer('no text is read', request=request)
+            status, code = answer
+            return httpx.Response(status, json={'error': {'message': 'provider text', 'type': 'x', 'param': None, 'code': code}})
+
+        with openai.OpenAI(api_key='x', max_retries=0, http_client=httpx.Client(transport=httpx.MockTransport(serve))) as client:
+            with self.assertRaises(openai.APIError) as caught:
+                client.responses.create(model='m', input='A gate.')
+        return caught.exception
+
+    def test_each_cause_has_its_own_line_and_only_the_account_turns_pictures_off(self):
+        import httpx
+        from web import scene_images
+
+        cases = [((401, 'invalid_api_key'), self.KEY), ((429, 'insufficient_quota'), self.CREDIT),
+                 (httpx.ConnectError, "Couldn't reach OpenAI. Check your internet connection, then try again."),
+                 (httpx.ReadTimeout, "OpenAI isn't responding right now."),
+                 ((429, 'rate_limit_exceeded'), 'Connection problem: OpenAI is still asking the game to slow down.'),
+                 ((503, None), 'Connection problem: OpenAI is having trouble right now.')]
+        with patch.object(scene_images, '_state', {'available': True, 'reason': None}):
+            for answer, line in cases:
+                reason = scene_images.failure_reason(self.fail(answer))
+                message = scene_images.failure_message(reason)
+                self.assertTrue(message.startswith(self.LEAD + line), (answer, message))
+                self.assertNotIn('provider text', message)
+                self.assertFalse(scene_images.mark_unavailable(reason))
+                self.assertTrue(scene_images.availability()['available'])
+            for answer in ((404, 'model_not_found'), (403, 'model_not_found'), (403, None)):
+                reason = scene_images.failure_reason(self.fail(answer))
+                self.assertEqual((reason, scene_images.failure_message(reason)), ('unsupported', scene_images.UNSUPPORTED_MESSAGE))
+            self.assertTrue(scene_images.mark_unavailable('unsupported'))
+            self.assertFalse(scene_images.availability()['available'])
+            self.assertTrue(scene_images.reset_availability())
+
+    def test_a_hosted_game_never_calls_the_account_the_players(self):
+        from web import scene_images
+
+        with patch('utils.provider_errors._through_gateway', return_value=True):
+            for answer in ((401, 'invalid_api_key'), (429, 'insufficient_quota'), (503, None)):
+                message = scene_images.failure_message(scene_images.failure_reason(self.fail(answer)), hosted=True)
+                self.assertIn("on the host's side, not yours", message)
+                self.assertNotIn('OpenAI', message)

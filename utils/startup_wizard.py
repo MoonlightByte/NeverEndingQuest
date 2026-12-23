@@ -1444,9 +1444,9 @@ PRESENTATION_INSTRUCTIONS = {
     "build_offer_missing": ("build_offer_missing: this is your first answer; in your own words, beside your question, "
                             "offer to build the whole hero from the player's idea for them to approve and change, and "
                             "set choice_turn.offers to [\"build_for_you\"]."),
-    "options_not_listed": ("options_not_listed: for each choice named, write out its options, each with what it means "
-                           "in play, on its own \"- \" line (for a long list, the ones you suggest and an offer of the "
-                           "rest), and put its id in choice_turn.listed."),
+    "options_not_listed": ("options_not_listed: for each choice named, put its options, each with what it means "
+                           "in play, in choice_turn.options (for a long list, the ones you suggest, with an offer of the "
+                           "rest in your words)."),
 }
 
 
@@ -1462,26 +1462,28 @@ class StartupPresentationRefusal(StartupScopeRefusal):
                                     if p.get("problem") in PRESENTATION_INSTRUCTIONS))}
 
 
-def _open_choices_listed(intent):
+def _open_choices_listed(standing):
     """The note's open choices, a Weapon Mastery free pick with the weapons it takes listed as its options for every
-    provider (creation speed 2; was Local/Custom only, core/ai/api_client._with_local_choices)."""
+    provider (creation speed 2; was Local/Custom only, core/ai/api_client._with_local_choices), and the two that no
+    choice id stands for: how to get the ability scores, and the background's gear."""
+    intent = creation_blocks.checked(standing)["intent"]
     opens = creation_scope.open_choices(intent)
     listed = creation_scope.listed_free_picks(opens, {"class_key": intent.get("class_key")})
-    return opens if listed is None else listed
+    return (opens if listed is None else listed) + creation_blocks.open_without_id(standing)
 
 
-def _presentation_problems(correction_context, choice_turn, turn, intent):
+def _presentation_problems(correction_context, choice_turn, turn, standing):
     """The typed presentation claims a continue_interview reply is held to, read from choice_turn only, never from
     prose: the opening reply (no player message yet, nothing of the build chosen) offers the quick build, and every asked open choice that has
-    options or packages in the note is in listed. Each kind is refused at most once per player message; a second
+    options or packages in the note has a line in options. Each kind is refused at most once per player message; a second
     miss passes, with a log line, so a turn never loops on it."""
     problems = []
     opening = _latest_player_index(correction_context) is None and not any(
-        intent.get(k) for k in ("class_key", "species_key", "background_key"))
+        standing["intent"].get(k) for k in ("class_key", "species_key", "background_key"))
     if opening and OFFER_BUILD not in (choice_turn.get("offers") or []):
         problems.append({"problem": "build_offer_missing", "choice_id": OFFER_BUILD})
-    listed = set(choice_turn.get("listed") or [])
-    with_options = {e["id"] for e in _open_choices_listed(intent) if e.get("options") or e.get("packages")}
+    listed = set(_option_lines(choice_turn))
+    with_options = {e["id"] for e in _open_choices_listed(standing) if e.get("options") or e.get("packages")}
     for cid in choice_turn.get("asks") or []:
         if cid in with_options and cid not in listed:
             problems.append({"problem": "options_not_listed", "choice_id": cid})
@@ -1496,6 +1498,18 @@ def _presentation_problems(correction_context, choice_turn, turn, intent):
     fresh = [p for p in problems if p["problem"] not in done]
     done.update(p["problem"] for p in fresh)
     return fresh
+
+
+def _opened_unasked(held, intent, choice_turn):
+    """The choices that a pick of this turn opened (the Skilled feat's three skills, a lineage's spellcasting ability, an
+    order's cantrip) and that a reply which asks the player nothing leaves open: the player would get neither the sheet
+    nor a question. The guide is asked again for the same answer, as for any scope it changes, once more in the turn
+    than for the class, the species and the background."""
+    if choice_turn.get("asks"):
+        return []
+    known = set(creation_scope.issued_points(creation_blocks.checked(held)["intent"])) | set(
+        creation_scope.issued_points(dict(intent, choices={})))
+    return [cid for cid in creation_scope.open_choice_ids(intent) if cid not in known]
 
 
 def _log_rejection(count, stage, exc, intent=None):
@@ -1578,7 +1592,7 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
 
     The valid blocks stand whatever else the response got wrong. A class, species or background that arrived or
     changed opens its scope; returns True when T092 must be asked again for the same answer (at most once per
-    response chain; a rejection starts a new chain). CARRIED_ANSWERED requests a re-ask without spending the
+    response chain; a rejection starts a new chain; and once per turn for _opened_unasked). CARRIED_ANSWERED requests a re-ask without spending the
     scope re-ask. A pick sent with its new parent is checked against the new
     scope: a valid one is kept, an invalid one is left out without a refusal on that first ask. Otherwise a refused block, a contradicted claim, or a finalize with open choice ids raises
     StartupScopeRefusal. correction_context is the turn's request base, turn_items its pending items: the saved
@@ -1675,9 +1689,12 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
     if problems:
         raise StartupScopeRefusal(problems, open_ids)
     if proposal["decision"] == "continue_interview":
-        shown = _presentation_problems(correction_context, proposal.get("choice_turn") or {}, turn, intent)
+        shown = _presentation_problems(correction_context, proposal.get("choice_turn") or {}, turn, merged.standing)
         if shown:
             raise StartupPresentationRefusal(shown, open_ids)
+        if not turn.get("opened_asked") and _opened_unasked(turn["held"], intent, proposal.get("choice_turn") or {}):
+            turn["opened_asked"] = True
+            return True
     rolled = roll["rolled"] if roll else None
     told = None if creation_blocks.needed(merged.standing) else _summary_shown(turn["summary"], merged.standing, rolled)
     was, now = turn["held"]["creative"], merged.standing["creative"]
@@ -1914,6 +1931,26 @@ def _asked_last_turn(context):
     return [a for a in asks if isinstance(a, str)] if isinstance(asks, list) else []
 
 
+def _option_lines(choice_turn):
+    """{choice id: the lines the player reads for it}, in the guide's order, from the typed choice_turn.options."""
+    lines = {}
+    options = choice_turn.get("options") if isinstance(choice_turn, dict) else None
+    for entry in options if isinstance(options, list) else []:
+        say = entry.get("say") if isinstance(entry, dict) else None
+        if isinstance(say, str) and say.strip() and isinstance(entry.get("choice_id"), str):
+            lines.setdefault(entry["choice_id"], []).append("- " + " ".join(say.split()))
+    return lines
+
+
+def _told(reply):
+    """What the player reads of the guide's reply: its narration and, below it, the options it offers, one block of lines
+    for each choice. The same text goes to the page, the terminal and the talk the next request carries. A reply saved
+    before the options were data holds them in its narration."""
+    blocks = _option_lines(reply.get("choice_turn")).values()
+    return "\n\n".join([reply["narration"].rstrip() if blocks else reply["narration"]]
+                       + ["\n".join(lines) for lines in blocks])
+
+
 def _reply_words(narration, decision="continue_interview"):
     """What the guide said, in the form of its replies: its decision and its words, no blocks."""
     return {"role": "assistant", "content": json.dumps({"decision": decision, "narration": narration}, ensure_ascii=False)}
@@ -1933,15 +1970,15 @@ def _said(message):
         if isinstance(reply, dict) and reply.get("decision") == "finalize_character":
             return None  # not saved (a taken name, an interrupted commit), so the player never heard it
         if isinstance(reply, dict) and isinstance(reply.get("narration"), str):
-            return _reply_words(reply["narration"], reply.get("decision"))
+            return _reply_words(_told(reply), reply.get("decision"))
     return message
 
 
 # Facts the guide still has to tell: they stay in the note until the turn publishes.
 KEPT_FACTS = ("startup_starting_gear", "startup_name_conflict")
-ASK_WITH_OPTIONS = (" When your words ask for an open choice or package, give its options, each with what it means in "
-                    "play, or, when the list is long, the ones you suggest and an offer of the rest, and put its id in "
-                    "choice_turn.listed.")
+ASK_WITH_OPTIONS = (" When your words ask for an open choice or package, put its options in choice_turn.options, each "
+                    "with what it means in play, or, when the list is long, the ones you suggest, with an offer of the "
+                    "rest in your words. The game shows them below your words.")
 
 
 def _author_request(context, module, turn, since, tail, *, carried_only=False):
@@ -1965,8 +2002,7 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     player = max((i for i, m in enumerate(context) if m.get("role") == "user"), default=-1)
     of = lambda purpose, after: [(i, r) for i, r in own if i > after and r.get("task_purpose") == purpose]  # noqa: E731
     note = dict({"task_purpose": "startup_current_note"}, **tail)
-    intent = creation_blocks.checked(turn["standing"])["intent"]
-    opens = _open_choices_listed(intent)
+    opens = _open_choices_listed(turn["standing"])
     if opens:
         note["open_choices"] = opens
     if "facts" not in tail and tail["blocks"]["needed"]:
@@ -2546,7 +2582,7 @@ def _handback_words(request, scope, sent_by=None):
                 value = None
             words = value.get("narration") if isinstance(value, dict) else None
             if isinstance(words, str) and words.strip():
-                return words.strip()
+                return _told(value).strip()
             unusable += 1
             continue
         try:
@@ -2558,7 +2594,7 @@ def _handback_words(request, scope, sent_by=None):
             value = {"narration": text}
         words = value.get("narration") if isinstance(value, dict) else None
         if isinstance(words, str) and words.strip():
-            return words.strip()
+            return _told(value).strip()
     if unusable == 2:
         raise StartupReplyCut("Both handback replies were unusable")  # the branch gives the provider pause
     return ""
@@ -2852,10 +2888,10 @@ def ai_character_interview(conversation, module):
                     # #1422 F5: the reply to the player's approval, shown only once
                     # the build is saved (a name conflict above continues instead).
                     if isinstance(proposal.get("narration"), str) and proposal["narration"].strip():
-                        _say(f"\nDungeon Master: {proposal['narration']}", flush=True)
+                        _say(f"\nDungeon Master: {_told(proposal)}", flush=True)
                     return proposal["character"]
                 _set_startup_progress(conversation, live_scope=scope, phase="interview")
-                _say(f"\nDungeon Master: {proposal['narration']}")
+                _say(f"\nDungeon Master: {_told(proposal)}")
                 if proposal["decision"] == "continue_interview":
                     _show_local_sheet(conversation, turn["standing"], sent_by)
                 if proposal["decision"] == "pause_setup":

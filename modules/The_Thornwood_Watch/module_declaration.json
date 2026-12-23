@@ -8,6 +8,88 @@
       "occupant": "malarok_the_corruptor"
     }
   ],
+  "hazards": [
+    {
+      "id": "corrupted-spore-cloud",
+      "locationId": "NC01",
+      "label": "Save against the corrupted spore cloud",
+      "check": {
+        "stats": [
+          "save:constitution"
+        ],
+        "dc": 14
+      },
+      "failureDamage": {
+        "count": 1,
+        "sides": 4,
+        "damageType": "necrotic"
+      }
+    },
+    {
+      "id": "animated-thorn-barriers",
+      "locationId": "NC02",
+      "label": "Save against the animated thorn barriers",
+      "check": {
+        "stats": [
+          "save:constitution"
+        ],
+        "dc": 13
+      },
+      "failureDamage": {
+        "count": 2,
+        "sides": 6,
+        "damageType": "piercing"
+      }
+    },
+    {
+      "id": "corrupted-campfire",
+      "locationId": "NC04",
+      "label": "Save when the corrupted campfire bursts into flames",
+      "check": {
+        "stats": [
+          "save:wisdom"
+        ],
+        "dc": 14
+      },
+      "failureDamage": {
+        "count": 2,
+        "sides": 4,
+        "damageType": "necrotic"
+      }
+    },
+    {
+      "id": "void-energy-discharge",
+      "locationId": "NC05",
+      "label": "Save against a discharge of void energy",
+      "check": {
+        "stats": [
+          "save:constitution"
+        ],
+        "dc": 15
+      },
+      "failureDamage": {
+        "count": 2,
+        "sides": 6,
+        "damageType": "necrotic"
+      }
+    },
+    {
+      "id": "concealed-pit-trap",
+      "locationId": "TW05",
+      "label": "Save at the concealed pit",
+      "check": {
+        "stats": [
+          "save:dexterity"
+        ],
+        "dc": 13
+      },
+      "failureDamage": {
+        "count": 2,
+        "sides": 6,
+        "damageType": "piercing"
+      }
+    }
+  ],
   "beings": [
     {
       "name": "Ranger Elen",
@@ -296,6 +378,11 @@
       "to": "E07",
       "as": "Scout Elen"
     }
+  ],
+  "arrivals": [
+    "PP001",
+    "PP002",
+    "PP003"
   ],
   "hiddenWays": [
     {

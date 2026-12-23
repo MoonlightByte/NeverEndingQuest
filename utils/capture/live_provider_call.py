@@ -63,6 +63,7 @@ _ADVISORY_TASK_IDS = frozenset(
         "T019",
         "T020",
         "T027",
+        "T033",  # Content check of an adventure at the start of the game only.
         "T034",  # Stat block for a peace in the player's turn, #2577.
         "T051",
         "T052",
@@ -2016,21 +2017,36 @@ def _http_status_of(original):
 
 
 def _structured_error_code(exc, original):
-    """Provider error CODE from structured fields (never the message text)."""
+    """Provider error CODE from structured fields (never the message text).
+
+    A code the game does not know, sent under a TYPE that is itself an account
+    code (OpenAI: insufficient_quota), is read as that account code; the debug
+    log keeps the code as it was sent.
+    """
+    from utils.provider_error_fields import _first_str
+    from utils.provider_errors import QUOTA_ERROR_CODES
+
+    code = None
     for item in (original, exc):
         if item is None:
             continue
         value = getattr(item, "code", None)
         if isinstance(value, str) and value:
-            return value
+            code = value
+            break
         body = getattr(item, "body", None)
         if isinstance(body, dict):
             detail = body.get("error")
             detail = detail if isinstance(detail, dict) else body
             value = detail.get("code")
             if isinstance(value, str) and value:
-                return value
-    return None
+                code = value
+                break
+    if (code or "").lower() not in QUOTA_ERROR_CODES:
+        kind = _first_str(exc, "error_type") or _first_str(exc, "type")
+        if kind and kind.lower() in QUOTA_ERROR_CODES:
+            return kind
+    return code
 
 
 def _error_disposition(exc, original, status, error_code=None):
@@ -2101,8 +2117,8 @@ def _primitive_error(exc, request_kwargs):
                 retry_after = None
     disposition = _error_disposition(exc, original, status, error_code)
     # #2046: the typed fields the parent writes to the debug log (bounded,
-    # never the message text); ``error_type`` is kept as a recorded fact,
-    # not a match key.
+    # never the message text); ``error_type`` is kept as a recorded fact.
+    # Only an account type counts, and it is already in ``error_code``.
     try:
         from utils.provider_error_fields import error_fields
 
@@ -2385,6 +2401,7 @@ class _GenerationReader(threading.Thread):
 
 WAIT_PURPOSES = frozenset({
     "character_setup", "adventure_choice", "starting_location", "level_up", "combat", "turn",
+    "adventure_check",
 })
 
 
@@ -3084,6 +3101,10 @@ def _call_live_provider(
             request_local_endpoint()
         )
     wizard_task = task_id in _WIZARD_TASK_IDS
+    # The start's check of the adventures: no turn runs and nothing is typed
+    # yet, so its waits are told as setup's are (names, never timeouts).
+    purpose = wait_purpose(task_id, purpose)
+    setup_line = wizard_task or purpose == "adventure_check"
     # The per-generation transport deadline is the REISSUE TRIGGER, never a
     # terminal (#193 B2-iii). It is set for every provider; each adapter
     # translates it (OpenAI-compatible: request option with SDK retries
@@ -3330,7 +3351,8 @@ def _call_live_provider(
         the wait before the next try; without it a try is running.
         ``next_window`` (#1981 S3, setup on the ladder): a try was just cut
         and the next is sent at once with this window."""
-        if not wizard_task or completion_required or request_provider not in ("openai", "claude"):
+        if (not setup_line or (wizard_task and completion_required)
+                or request_provider not in ("openai", "claude")):
             return None
         reader = current_reader["reader"]
         state = reader.snapshot() if reader is not None else {}
@@ -3389,12 +3411,13 @@ def _call_live_provider(
         elapsed = max(1, int(time.monotonic() - logical_started))
         if purpose == "adventure_choice":
             return InternalProgress("Still preparing your adventure choices (%d seconds elapsed)..." % elapsed)
+        if purpose == "adventure_check":
+            return InternalProgress("Still checking the adventures (%d seconds elapsed)..." % elapsed)
         return InternalProgress("Still working on character setup (%d seconds elapsed)..." % elapsed)
 
     # #1271: the input-locking channel also carries a typed record of this
     # call. Caller-owned sinks (the welcome channel, the T105 batch) do not.
     publish_wait = emit is _emit_working
-    purpose = wait_purpose(task_id, purpose)
 
     transient_turn = False
     if publish_wait and player_turn and purpose == "turn" and not completion_required:
@@ -3482,7 +3505,7 @@ def _call_live_provider(
             "LIVE_PROVIDER_LADDER_RETRY task=%s silences=%d send=%d window=%d cut_by=%s operation=%s"
             % (task_id, silence_steps, failure_count + 1, next_window, cut_by, operation_id)
         )
-        if wizard_task:
+        if setup_line:
             # #1981 S3: setup on the ladder keeps today's way of telling the
             # player: its own status line only (no new words), counting the
             # next try's window; no card, as for its other retries.
@@ -3686,7 +3709,7 @@ def _call_live_provider(
             last_silent = False
             retry_wait(
                 _delay_for_error({}, failure_count),
-                wizard_heartbeat if wizard_task else (
+                wizard_heartbeat if setup_line else (
                     InternalProgress("Still working; preparing a fresh provider connection...")
                 ),
             )
@@ -3902,7 +3925,7 @@ def _call_live_provider(
                     time.sleep(max(0, min(0.25, remaining)))
                 if time.monotonic() >= next_heartbeat and not creator_check:
                     emit_status(
-                        wizard_heartbeat() if wizard_task else (
+                        wizard_heartbeat() if setup_line else (
                             turn_heartbeat(generation)
                         ),
                     )
@@ -4103,7 +4126,7 @@ def _call_live_provider(
             raise LiveProviderUnavailable(task_id, envelope)
         failure_count += 1
         envelope = envelope if isinstance(envelope, dict) else {}
-        if wizard_task:
+        if setup_line:
             from utils.provider_errors import connection_class
 
             silence["failed"] = connection_class(envelope) == "no_answer"
@@ -4336,6 +4359,11 @@ def _call_live_provider(
                     limit["connection_class"] = "no_answer"
                 if outage_tries == claimed_tries:
                     limit["outage"] = True
+                if purpose == "adventure_check" and silence["line"] is not None:
+                    # The game goes on without this check: its silence line
+                    # must not stay on the page.
+                    silence["failed"] = False
+                    emit_status(wizard_heartbeat())
                 if policy == "advisory" and not completion_required:
                     raise LiveProviderUnavailable(task_id, limit)
                 raise LiveProviderCompletedError(task_id, limit)
@@ -4456,7 +4484,7 @@ def _call_live_provider(
                  else _delay_for_error(envelope, failure_count))
         retry_wait(
             delay,
-            (silence["failed"] and silence_line(delay) or wizard_heartbeat) if wizard_task else (
+            (silence["failed"] and silence_line(delay) or wizard_heartbeat) if setup_line else (
                 lambda: turn_heartbeat(generation)
             ),
         )

@@ -5894,13 +5894,11 @@ def handle_set_openai_key(data):
     raw exception and the response body are never logged or sent.
 
     Scope of the live update: writing config.OPENAI_API_KEY reaches every reader
-    that reads it at call time (utils/openai_client.get_openai_client and the
-    per-request toolkit generators). A few long-lived managers cache an OpenAI
-    client in __init__ (e.g. campaign_manager, storage_processor); those keep the
-    previous key until the next restart -- a pre-existing pattern, not specific to
-    this feature, which is why a running game is told to restart. The PERSISTED
-    key is applied at startup for ALL readers (see the boot-time
-    apply_persisted_openai_key above).
+    that reads it at call time: every call of a running game (each provider
+    request takes the key anew), utils/openai_client.get_openai_client and the
+    per-request toolkit generators. No restart is needed, and the page says so
+    while a game runs. The PERSISTED key is applied at startup (see the
+    boot-time apply_persisted_openai_key above).
     """
     from utils.provider_gateway import hosted_settings_refusal
     if hosted_settings_refusal(emit, 'set_openai_key'):
@@ -5934,7 +5932,7 @@ def handle_set_openai_key(data):
         emit('openai_key_check', {
             'result': check['result'],
             'wait_seconds': check['wait_seconds'],
-            'restart_needed': check['result'] != REJECTED and not retrying_setup and _game_thread_running(),
+            'game_running': check['result'] != REJECTED and not retrying_setup and _game_thread_running(),
         })
         emit('openai_key_status', _openai_key_status(), broadcast=True)
     except Exception:
@@ -6093,9 +6091,9 @@ def handle_generate_image(data):
     """A scene image (web/scene_images.py, ported from the hosted version): the
     director model draws the narration with the typed cast and one character
     reference sheet. Every outcome answers at once or within the call's 180 s
-    timeout, to every connection (#1396, #1640). Only an account the API
-    refuses, or no answer at all, turns scene images off for this session:
-    the pages grey the button (scene_images_state), and an account refusal
+    timeout, to every connection (#1396, #1640). Only an account that
+    cannot use the image models turns scene images off for this session:
+    the pages grey the button (scene_images_state), and the refusal
     shows a popup, except through the hosted gateway, whose key is not the
     player's. Any other failure answers once and leaves the button
     usable. The reason comes from typed fields only; the provider's message

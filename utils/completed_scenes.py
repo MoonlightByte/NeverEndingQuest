@@ -72,15 +72,26 @@ def _folder(root, module):
 
 
 def _identity(folder, module):
+    """(module, areaId, locationId) of the declared start, or None where none is declared."""
     from utils.shipped_modules import _declaration_identity
 
     declaration = quest_record.load(_direct(folder, "module_declaration.json"))
-    identity = _declaration_identity(declaration)
-    if (not identity or identity[0] != module or not all(map(_text, identity))
-            or declaration.get("format") != "neq-module-declaration"
+    if (declaration.get("module") != module or declaration.get("format") != "neq-module-declaration"
             or type(declaration.get("version")) is not int or declaration["version"] != 1):
         raise ValueError("unknown module identity")
+    if declaration.get("start") is None:
+        return None
+    identity = _declaration_identity(declaration)
+    if not identity or not all(map(_text, identity)):
+        raise ValueError("unknown module identity")
     return identity
+
+
+def _same_start(installed, local, module):
+    """The shipped adventures declare a start since 2026-10-25. A game from before that
+    has none: its name is enough here, and the caller has to compare the plots."""
+    start = _identity(installed, module)
+    return start is not None and _identity(local, module) in (None, start)
 
 
 def authored_field(root, module, field):
@@ -92,19 +103,21 @@ def authored_field(root, module, field):
     said = quest_record.load(_direct(local, "module_declaration.json"))
     if field not in said:
         installed = _folder(shipped_modules.install_root(), module)
-        if not installed.is_dir() or _identity(installed, module) != _identity(local, module):
+        if (not installed.is_dir() or not _same_start(installed, local, module)
+                or (said.get("start") is None and matching_plot(root, module) is None)):
             return None
         said = quest_record.load(_direct(installed, "module_declaration.json"))
     return said.get(field)
 
 
 def _bindings(plot):
+    """What two copies of one adventure have in common. involvedLocations is left out:
+    authors corrected such lists after games had begun, and no text or lead is found by it."""
     result = {}
     for key, parent, entry in quest_record.entries(plot):
         if not _text(key) or key in result:
             raise ValueError("ambiguous plot")
-        result[key] = (parent, entry.get("location"), entry.get("involvedLocations"),
-                       entry.get("nextPoints"), entry.get("prerequisites"))
+        result[key] = (parent, entry.get("location"), entry.get("nextPoints"), entry.get("prerequisites"))
     return result
 
 
@@ -136,7 +149,7 @@ def matching_plot(root, module, wanted=lambda plot: True):
     if _known_bindings(plot, played) != played:
         return None
     if source != local:
-        if _identity(source, module) != _identity(local, module):
+        if not _same_start(source, local, module):
             return None
         if _known_bindings(quest_record.load(_direct(local, "module_plot_BU.json")), played) != played:
             return None

@@ -196,7 +196,7 @@ export interface WaitRecord {
   /** The turn's reply is already on screen: this wait is the turn's finishing work. */
   afterReply?: boolean
   kind: 'provider_call';
-  purpose: 'character_setup' | 'adventure_choice' | 'starting_location' | 'level_up' | 'combat' | 'turn' | string;
+  purpose: 'character_setup' | 'adventure_choice' | 'adventure_check' | 'starting_location' | 'level_up' | 'combat' | 'turn' | string;
   taskId: string;
   provider: string | null;
   providerName: string | null;
@@ -215,7 +215,7 @@ export interface PlayAllowancePeriod { used_fraction: number; minutes_left_estim
  * `refused_input` only to the page whose line was refused; `refused_start` only to the page whose start was
  * refused (nothing is starting). */
 /** Why scene images are off for this session (typed; never the provider's text). */
-export type SceneImagesReason = 'unsupported' | 'error' | 'limit' | 'timeout' | 'network'
+export type SceneImagesReason = 'unsupported'
 /** Whether scene images can be made this session: sent on connect and when it changes. `notify` (with
  * `message`) is set only on the change itself, so a page shows the popup once and a reload does not. */
 export interface SceneImagesStatePayload {
@@ -331,7 +331,7 @@ export interface ServerEvents {
   /** #1399 G1: the typed result of checking a saved key; never the key or provider text. */
   openai_key_check: {
     result: 'checking' | 'no_new_key' | 'accepted' | 'rejected' | 'rate_limited' | 'denied' | 'no_quota' | 'unreachable';
-    has_key?: boolean; wait_seconds?: number | null; restart_needed?: boolean;
+    has_key?: boolean; wait_seconds?: number | null; game_running?: boolean;
   };
   gemini_key_status: { has_key: boolean };
   claude_key_status: { has_key: boolean };

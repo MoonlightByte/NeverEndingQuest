@@ -6626,7 +6626,7 @@
             var line = document.getElementById('openai-key-check');
             var text = legacyKey.check ? legacyKeyCheckText(legacyKey.check) : null;
             if (line) {
-                line.textContent = text ? text + (legacyKey.check.restart_needed ? ' Restart the game to start using the new key.' : '') : '';
+                line.textContent = text ? text + (legacyKey.check.game_running ? ' You don\'t need to restart the game.' : '') : '';
                 line.style.display = text ? '' : 'none';
             }
             var save = document.getElementById('openai-key-save-btn');

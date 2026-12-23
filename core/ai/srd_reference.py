@@ -164,11 +164,12 @@ _DEFAULT_RULE_INDEX = object()
 
 
 def _sheet_spell_names(sheet):
-    spells = ((sheet or {}).get("spellcasting") or {}).get("spells") or {}
-    if not isinstance(spells, dict):
-        return ()
+    """Every spell the sheet names: its spell lists, then the prepared list, where a level-up writes its picks."""
+    casting = (sheet or {}).get("spellcasting") or {}
+    spells = casting.get("spells") or {}
+    lists = list(spells.values()) if isinstance(spells, dict) else []
     result = []
-    for values in spells.values():
+    for values in lists + [casting.get("preparedSpells")]:
         if isinstance(values, list):
             result.extend(str(value).strip() for value in values if value)
     return tuple(result)

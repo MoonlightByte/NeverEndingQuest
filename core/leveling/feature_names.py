@@ -171,7 +171,7 @@ def name_features(sheet: Dict[str, Any], *, scope: Any = None, status: Any = Non
         except (LiveProviderCompletedError, LiveProviderUnavailable) as exc:
             problem = f"T125 call failed: {exc}"
             refusal = classify_provider_error(exc)
-            text = account_refusal_message(refusal["category"], refusal["provider"], "turn")
+            text = account_refusal_message(refusal["category"], refusal["provider"], "level_up")
             if text:
                 # #1229: another attempt cannot help a refused account; the caller shows its line.
                 warning(f"[Feature Names] {character}: legacy feature names not named: {problem}",

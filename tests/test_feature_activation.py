@@ -108,3 +108,149 @@ def test_sneak_attack_uses_the_rogue_table_and_the_granted_weapon():
     assert sneak_attack_rider(sheet, sword, "disadvantage") is None
     del sheet["level"]
     assert sneak_attack_rider(sheet, sword, "advantage") is None
+
+
+# Rage: the engine owns what a class feature's use puts on its user (data/srd_feature_effects.json).
+NOW = 1492 * 365 * 86400
+
+
+def _grukk(level=1, **changes):
+    from core.nql.startup_rows import attack_rows
+
+    sheet = {"name": "Grukk", "class": "Barbarian", "level": level, "hitPoints": 15, "maxHitPoints": 15,
+             "armorClass": 13, "speed": 30, "abilities": {"strength": 17, "dexterity": 11, "constitution": 16},
+             "classFeatures": [{"name": "Rage", "usage": {"current": 2, "max": 2}}], "temporaryEffects": [],
+             "equipment": [{"item_name": slug, "catalog_id": "itemdef:srd/" + slug, "nql_id": "item:test:%s" % slug,
+                            "equipped": slug == "greataxe", "quantity": 1, "item_type": "weapon"}
+                           for slug in ("greataxe", "handaxe", "shortbow")]}
+    sheet["attacksAndSpellcasting"] = attack_rows(sheet, "Combat")[0]
+    return dict(sheet, **changes)
+
+
+def _raging(sheet, **effect):
+    record = {"name": "Rage", "description": "x", "authoredBy": "classifier", "effectId": "FX-1",
+              "durationKind": "rounds", "roundsRemaining": 100, "tickTrigger": "end_of_round", "modifiers": [],
+              "engineOwned": True}
+    return dict(sheet, temporaryEffects=[dict(record, **effect)])
+
+
+def test_rage_adds_its_damage_to_strength_attacks_only():
+    from core.effects.effective import row_damage_bonus
+
+    for level, bonus in ((1, 2), (8, 2), (9, 3), (16, 4)):
+        sheet = _grukk(level)
+        rows = sheet["attacksAndSpellcasting"]
+        assert {row_damage_bonus(sheet, row) for row in rows} == {0}
+        # A saved record without modifiers and one with a model's number read the same.
+        for modifiers in ([], [{"stat": "damageRolls", "value": 7}]):
+            got = {row["name"]: row_damage_bonus(_raging(sheet, modifiers=modifiers), row) for row in rows}
+            assert got.pop("Shortbow (ranged, Dexterity)") == 0
+            assert {"Greataxe (Strength)", "Handaxe (thrown, Strength)", "Unarmed Strike"} <= set(got)
+            assert set(got.values()) == {bonus}
+
+
+def test_rage_halves_the_three_weapon_damage_types_and_no_other():
+    from core.combat.resolver import _typed_damage
+    from core.nql.attacks import treat
+
+    sheet = _raging(_grukk())
+    for kind, amount, taken in (("bludgeoning", 15, 7), ("piercing", 6, 3), ("slashing", 8, 4), ("necrotic", 14, 14)):
+        assert _typed_damage(sheet, kind, amount)[0] == taken
+        assert treat(amount=amount, damage_type=kind, target_sheet=sheet, target_hp=15, target_max_hp=15).damage == taken
+        assert _typed_damage(_grukk(), kind, amount)[0] == amount
+
+
+def test_any_effect_gives_the_resistance_it_carries_as_data_and_never_from_its_words():
+    import pytest
+    from core.combat.resolver import _typed_damage
+    from core.effects.model import normalize_effect
+
+    ward = {"name": "Blade Ward", "description": "Resistance to slashing damage."}
+    assert _typed_damage(_raging(_grukk(), **ward), "slashing", 8)[0] == 8
+    assert _typed_damage(_raging(_grukk(), damageResistances=["slashing"], **ward), "slashing", 8)[0] == 4
+    # The name alone gives nothing: a wizard's or a monster's "Rage" is not the feature.
+    assert _typed_damage(_raging(_grukk(classFeatures=[])), "slashing", 8)[0] == 8
+    with pytest.raises(ValueError, match="damage types"):
+        normalize_effect(dict(ward, damageResistances=["sharp"]), default_author="engine")
+
+
+def test_rage_gives_advantage_on_strength_checks_and_saves():
+    from core.nql.checks import net_mode
+
+    sheet = _raging(_grukk())
+    for stat in ("save:strength", "check:strength", "skill:athletics"):
+        rolled = net_mode(sheet, stat)
+        assert (rolled.mode, rolled.sources) == ("advantage", ["Rage"])
+        assert net_mode(_grukk(), stat).mode == "normal"
+    from core.nql.stats import refresh
+
+    assert refresh(sheet) is None and sheet["rollModes"] == {
+        "Strength checks": "advantage (Rage)", "Strength save": "advantage (Rage)", "Athletics checks": "advantage (Rage)"}
+    assert net_mode(sheet, "save:dexterity").mode == net_mode(sheet, "check:dexterity").mode == "normal"
+
+
+def test_the_use_and_the_effect_are_one_start():
+    from core.effects.features import start
+
+    spend = {"featureUseDelta": {"Rage": -1}}
+    named = [{"op": "add", "effect": {"name": "rage", "modifiers": [{"stat": "damageRolls", "value": 9}]}}]
+    for updates, operations in ((spend, []), ({}, named), (spend, named), ({"featureUseDelta": {"Rage": -2}}, named)):
+        got, ops, refused = start(_grukk(), updates, operations, lambda: NOW)
+        assert got == spend and refused is None and len(ops) == 1
+        effect = ops[0]["effect"]
+        assert effect["authoredBy"] == "engine" and effect["featureRule"]["damageBonus"] == 2
+        assert effect["damageResistances"] == ["bludgeoning", "piercing", "slashing"] and effect["modifiers"] == []
+        # Said again while it runs: no second use, no new clock.
+        assert start(_raging(_grukk()), updates, operations, lambda: NOW) == ({}, [], None)
+    # An old sheet without a use pool still gets the effect; there is nothing to spend.
+    assert start(_grukk(classFeatures=[{"name": "Rage"}]), {}, named, lambda: NOW)[0] == {}
+    other = {"featureUseDelta": {"Second Wind": -1}, "hitPoints": 9}
+    assert start(_grukk(), other, [], None) == (other, [], None)
+    plate = [{"item_name": "Chain Mail", "armor_category": "heavy", "equipped": True}]
+    assert start(_grukk(equipment=plate), spend, [], None)[2] == "Rage cannot start in Heavy armor"
+
+
+def test_rage_ends_with_its_user_and_a_replay_agrees():
+    from core.combat.resolver import apply_resolution, resolution_from_event
+
+    encounter = {"encounterId": "E", "combatState": {"revision": 1, "round": 2}, "creatures": [
+        {"combatantId": "p", "name": "Grukk", "type": "player", "faction": "party", "status": "alive",
+         "currentHitPoints": 15, "maxHitPoints": 15, "armorClass": 13},
+        {"combatantId": "b", "name": "Bandit", "type": "enemy", "faction": "hostile", "status": "alive",
+         "currentHitPoints": 11, "maxHitPoints": 11, "armorClass": 12}]}
+    for left, lasting in ((5, ["Rage"]), (0, [])):
+        event = {"eventId": "e", "actorId": "b", "stateVersion": 1, "intent": {"action": "attack"}, "rolls": [],
+                 "resources": [], "outcome": {"kind": "attack", "targets": [
+                     {"combatantId": "p", "hpBefore": 15, "hpAfter": left,
+                      "statusAfter": "alive" if left else "unconscious"}]}}
+        enc, sheets = encounter, {"Grukk": _raging(_grukk())}
+        for _ in range(2):
+            enc, sheets = apply_resolution(enc, sheets, resolution_from_event(enc, sheets, event))
+            assert sheets["Grukk"]["hitPoints"] == left
+            assert [e["name"] for e in sheets["Grukk"]["temporaryEffects"]] == lasting
+
+
+def test_a_raging_heros_swing_and_a_blow_against_them_through_the_resolver():
+    from core.combat.resolver import DeterministicRollSource, resolve_intent
+
+    mace = {"name": "Mace", "type": "melee", "attackBonus": 4, "damageDice": "1d6", "damageBonus": 2,
+            "damageType": "bludgeoning"}
+    encounter = {"encounterId": "E", "combatState": {"revision": 1, "round": 2}, "creatures": [
+        {"combatantId": "p", "name": "Grukk", "type": "player", "faction": "party", "status": "alive",
+         "currentHitPoints": 15, "maxHitPoints": 15, "armorClass": 13},
+        {"combatantId": "b", "name": "Bandit", "type": "enemy", "faction": "hostile", "status": "alive",
+         "currentHitPoints": 30, "maxHitPoints": 30, "armorClass": 12, "actions": [mace]}]}
+
+    def dealt(sheet, actor, target, row, pools):
+        sheets = {"Grukk": sheet, "Bandit": {"name": "Bandit", "actions": [mace]}}
+        intent = {"actorId": actor, "targetId": target, "action": "attack", "ability": row}
+        if actor == "p":
+            names = [entry["name"] for entry in sheet["attacksAndSpellcasting"]]
+            intent["abilityRow"] = {"family": "attacksAndSpellcasting", "index": names.index(row), "combatantId": "p"}
+        result = resolve_intent(encounter, sheets, intent, DeterministicRollSource(pools), "e")
+        return result["event"]["outcome"]["damage"]
+
+    blow = ("b", "p", "Mace", {"d20": [15], "d6": [6]})
+    swing = ("p", "b", "Greataxe (Strength)", {"d20": [15], "d12": [8]})
+    assert (dealt(_grukk(), *blow), dealt(_raging(_grukk()), *blow)) == (8, 4)
+    assert (dealt(_grukk(), *swing), dealt(_raging(_grukk()), *swing)) == (11, 13)

@@ -362,7 +362,9 @@ def test_pickup_repair_once_and_never_auto_applied(project_move):
         assert "or return the travel alone" not in _order_check(draft, feedback=feedback)
         assert draft == original
     assert [e["stage"] for e in feedback] == ["validator", "pickup_first"]
-    assert "do not move" in feedback[-1]["reason"]
+    assert "resolve that step with its action, do not move. If it starts with the move, " in feedback[-1]["reason"]
+    # The reviewer reads this correction as a standing demand, so it must not ask for the closing question.
+    assert "ready to go" not in feedback[-1]["reason"]
     assert "or return the travel alone" in _order_check([_row("updatePartyTracker", module="B"), badge, move])
     assert "or return the travel alone" in _order_check([badge, move, move])
     assert "or return the travel alone" in _order_check([clock, move, badge])
@@ -514,6 +516,16 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
         "shows that its condition was met."
     )
     assert text.count(claim) == 1 and text.endswith(claim + "\n")
+    # replay36 (rows N1 to N5, T1; X1 to X4 stay refused): a true quest note and five minutes are no reason to reject.
+    note = (
+        "fails or reopens (by its plot status id). A new note for a quest that already has that status is "
+        "welcome, it keeps the record current: judge only whether its plotImpact is true and already told, "
+        "and never reject a draft because the quest did not advance or is already recorded. Reject a "
+        "plotImpact that records"
+    )
+    minutes = "; five minutes beside a talk or a short look are never by themselves a reason to reject\n"
+    clock = "updateTime: activities >=5min" if suffix else '"updateTime": For activities taking 5+ minutes'
+    assert text.count(note) == 1 and text.count(clock + minutes) == 1
     assert "moveDeferred" not in text
     finding = (
         "A failed search leaves the clue undiscovered and proves no absence. Seeing a trail does not "
@@ -523,11 +535,11 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
     assert storyteller.count(finding) == 1
     assert text.count("missing_action means only an extra action beside the move") == 1
     assert text.count("a draft that moves instead is rejected as order. When you reject as order, "
-                      "say in the reason: resolve the step, do not move, end by asking if they are "
-                      "ready to go. Never reject a draft that resolves a step before leaving only for "
-                      "its closing question.") == 1
-    assert text.count("resolve that step with its action, do not move, and end by asking if they "
-                      "are ready to go.") == 1
+                      "say in the reason: resolve the step, do not move. Never reject a draft that "
+                      "resolves a step before leaving only for its closing question.") == 1
+    assert text.count("resolve that step with its action, do not move. If it starts with the move, ") == 1
+    # The storyteller asks the closing question; the reviewer never demands it.
+    assert "ready to go" not in text
     # Move-only15 live M: the draft-narration scope covers every after-commit move.
     assert text.count("On every move whose narrationStage is after_commit, trip stop or not") == 1
     assert "When narrationStage is after_commit, the game writes" not in text
@@ -2082,7 +2094,7 @@ def _scene_inputs(room, module, area, monkeypatch):
 @pytest.mark.parametrize("change,same", [
     ("nothing", True), ("new side quest", True), ("new side quest first", True), ("two new side quests", True),
     ("side quest renamed", False), ("side quest missing", False), ("side quest moved", False),
-    ("side quest elsewhere", False), ("side quest now a main one", False), ("known one needs the new one", False),
+    ("side quest elsewhere", True), ("side quest now a main one", False), ("known one needs the new one", False),
     ("main quest elsewhere", False), ("main quest leads on", False), ("main quest renamed", False),
     ("new main quest", False), ("new side quest twice", False), ("new side quest with a main id", False),
     ("new side quest without an id", False), ("other adventure", False)])
@@ -2117,8 +2129,9 @@ def test_a_side_quest_added_later_leaves_a_running_game_as_it_was(restored_scene
         first["sideQuests"] = [new]
     elif change == "side quest moved":
         second["sideQuests"], first["sideQuests"] = [side], [new]
-    elif change == "side quest elsewhere":
+    elif change == "side quest elsewhere":  # an author's list set right; the quest itself is the same
         side["involvedLocations"] = ["R01"]
+        expected["plotPoints"][0]["sideQuests"][0]["involvedLocations"] = ["R01"]
     elif change == "side quest now a main one":
         plot["plotPoints"].append(first["sideQuests"].pop())
     elif change == "known one needs the new one":
@@ -2151,6 +2164,95 @@ def test_a_side_quest_added_later_leaves_a_running_game_as_it_was(restored_scene
     old["plotPoints"][1]["location"] = "Q"  # the game's own author's file has to match as well
     (mine / "module_plot_BU.json").write_text(json.dumps(old))
     assert quest_leads._authored("Old_World", ".") == {} and project("Old World", room) is room
+
+
+# A game begun in October: the place list of one side quest was still wrong, no declared start, and in the rooms fewer or
+# differently worded rows. {room: rows of each list, in order, the ones that go when the bells ring or the relic falls marked "-"}
+_OCTOBER = {
+    "The_Thornwood_Watch": ("SQ002", ["RO001"], "SQ001", dict(
+        RO01=dict(features=["Command Table", "-Sabotaged Silver Bell Network", "Ranger Equipment Racks", "Temporary Holding Area"],
+                  dcChecks=["Insight DC 12: Elen's concern", "Investigation DC 10: tactical maps",
+                            "-Perception DC 8: signals from the bell network", "-Investigation DC 15: corruption in the bell network"],
+                  plotHooks=["PRIMARY CRISIS", "Rusk", "-SECONDARY CONCERN (after intel): bells", "Scout Kira", "SUPPLY LOGISTICS"]),
+        RO04=dict(features=["Watch Platform", "Signal Equipment", "Observation Logs", "-East Tower Bell"],
+                  dcChecks=["Perception DC 10", "Survival DC 12", "Investigation DC 11", "Perception DC 13"],
+                  plotHooks=["Dark energy", "Wildlife", "Malarok's agents", "-No word from the northern posts"]),
+        RO05=dict(features=["Relay Towers", "Signal Platform", "Equipment Cache", "Disturbed Undergrowth", "-West Tower Bell"],
+                  dcChecks=["Investigation DC 12", "Investigation DC 15", "Perception DC 13", "Survival DC 11"]),
+        RO06=dict(features=["-Ancient Watchtower", "Scenic Overlook", "Sabotage Evidence", "-Hidden Bell Clapper", "Surveillance Post"],
+                  dcChecks=["Investigation DC 12: the clapper", "Perception DC 13", "Investigation DC 10", "Survival DC 11"],
+                  plotHooks=["-The missing bell clapper", "Insider knowledge", "Coordinated sabotage", "-An early warning post once restored"]),
+        TW02=dict(dcChecks=["-Stealth DC 13: bandit patrols", "Survival DC 11", "Perception DC 12"]))),
+    "Keep_of_Doom": ("SQ001", ["HH001"], "PP004", dict(E07=dict(features=["Shadow Relic", "Ritual Channels", "History Pillars"]))),
+}
+
+
+@pytest.mark.parametrize("module", sorted(_OCTOBER))
+@pytest.mark.parametrize("layout,change", [("same", ""), ("separate", ""), ("same", "own quests"), ("separate", "own quests"),
+                                           ("separate", "other start"), ("separate", "damaged start")])
+def test_a_game_begun_in_october_gets_the_settled_rooms_and_the_leads(tmp_path, monkeypatch, module, layout, change):
+    """Its folder is the install itself, updated in place, or one of its own. A player's own adventure that carries a
+    shipped name gets nothing."""
+    import copy
+    import json
+    from utils import shipped_modules
+    from utils.completed_scenes import authored_field, project
+    from utils.quest_leads import FIELD, HIDDEN_WAYS, _authored
+
+    quest, places, done, rooms = _OCTOBER[module]
+    shipped = Path(__file__).parents[1] / "modules" / module
+    declared = json.loads((shipped / "module_declaration.json").read_bytes())
+    plot = json.loads((shipped / "module_plot_BU.json").read_bytes())
+    for point in plot["plotPoints"]:
+        point["sideQuests"] = [side for side in point["sideQuests"] if side["id"] not in ("SQ006", "SQ007")]
+    expected, old = plot, copy.deepcopy(plot)
+    scenes = {}
+    for key, entry in [(e["id"], e) for point in old["plotPoints"] for e in (point, *point["sideQuests"])]:
+        scenes.update({row["locationId"]: row for row in entry.pop("completedScenes", ()) if key == done})
+        entry.pop(FIELD, None)
+        if key == quest:
+            assert entry["involvedLocations"] != places
+            entry["involvedLocations"] = places
+    assert set(scenes) == set(rooms)
+    if change == "own quests":
+        old["plotPoints"][1]["location"] = "X01"
+    start = {"other start": dict(declared["start"], locationId="RO02"), "damaged start": "RO01"}.get(change)
+
+    monkeypatch.chdir(tmp_path)
+    local = Path("modules") / module
+    local.mkdir(parents=True)
+    (local / "module_plot.json").write_text(json.dumps(old))
+    if layout == "same":
+        monkeypatch.setattr(shipped_modules, "install_root", lambda: str(tmp_path))
+        for name in ("module_plot_BU.json", "module_declaration.json"):
+            (local / name).write_bytes((shipped / name).read_bytes())
+    else:
+        monkeypatch.setattr(shipped_modules, "install_root", lambda: str(shipped.parents[1]))
+        (local / "module_plot_BU.json").write_text(json.dumps(old))
+        (local / "module_declaration.json").write_text(json.dumps(
+            dict(format=declared["format"], version=1, module=module, start=start)))
+        try:
+            borrowed = authored_field(".", module, HIDDEN_WAYS)
+        except ValueError:
+            assert change == "damaged start"
+            borrowed = None
+        assert borrowed == (None if change else declared[HIDDEN_WAYS])
+    assert _authored(module, ".") == ({} if change else expected)
+
+    for status in ("started", "completed"):
+        Path("live_state.json").write_text(json.dumps(dict(
+            format="nql-live-state", places=["loc:%s/%s" % (module, room) for room in rooms],
+            quests=[dict(id="quest:%s/%s" % (module, done), status=status)])))
+        for key, lists in rooms.items():
+            room = dict(locationId=key, description="Broken.", dmInstructions="Broken.",
+                        **{field: [row.lstrip("-") for row in rows] for field, rows in lists.items()})
+            view = project(module, room)
+            if change or status == "started":
+                assert view is room
+                continue
+            assert view == dict(room, description=scenes[key]["description"],
+                                dmInstructions=scenes[key].get("dmInstructions", "Broken."),
+                                **{field: [row for row in rows if row[0] != "-"] for field, rows in lists.items()})
 
 
 def test_completed_scene_story_arrival_and_review(restored_scene, monkeypatch):
@@ -2989,6 +3091,8 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP004=[3]), Keep_of_Doom=dict(
         PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
+    ready = [key for key, lead in leads.items() if key.startswith("SQ") and lead.get("activation") == "ready"]
+    assert ready == dict(The_Thornwood_Watch=["SQ001", "SQ002", "SQ004"], Keep_of_Doom=["SQ001", "SQ002"])[module]
     if module == "The_Thornwood_Watch":  # Sila does not know where the chest is, and the row must not say
         assert leads["SQ002"]["waypoints"][0] == _way(
             "Search around Trader's Rest for the trail to Sila's stolen chest", "RO03",
@@ -4301,6 +4405,42 @@ def test_the_authors_secret_ways_stay_secret_until_walked(shipped_ways):
         assert all(game.stand(here) is None for here in {here for here, _ in held})
 
 
+def test_the_hollows_side_quests_show_before_anybody_names_them(shipped_ways):
+    """The word "ready" as tried on the real model (replay66): both wait for the Hollow's own quest, not for their own start."""
+    import json
+    from utils import quest_leads, quest_record
+
+    game = shipped_ways
+    game.load("Keep_of_Doom")
+    plot = json.loads((game.folder / "module_plot.json").read_text())
+    word = dict(unstarted="not started", started="in progress", completed="completed")
+
+    def side(**status):
+        game.stand("A01")
+        for key, _, entry in quest_record.entries(plot):
+            entry.update(status=word[status.get(key, "unstarted")], ready=True, open=[], bypassed=False)
+        game.live["quests"] = [dict(id="quest:Keep_of_Doom/" + key, status=status.get(key, "unstarted"))
+                               for key, _, _ in quest_record.entries(plot)]
+        Path("live_state.json").write_text(json.dumps(game.live))
+        return [line for line in quest_leads.leads(game.module, plot) if line.startswith("Side quest: ")]
+
+    shade, cellar = "Side quest: Ask Old Tommen about the shade on the moor.", "Side quest: Help Cira with the trouble in the cellar."
+    assert side() == []
+    assert [line.split(". Head")[0] + "." for line in side(PP001="started")] == [shade, cellar]
+    assert [line.split(". Head")[0] + "." for line in side(PP001="started", SQ001="completed")] == [cellar]
+
+
+def test_morvath_trusts_who_tells_him_of_the_concern_for_elen():
+    """Word for word the sentence tried on the real model (replay66 and replay72). A game already begun keeps its own room."""
+    import json
+    rooms = json.loads((Path(__file__).parents[1] / "modules/Keep_of_Doom/areas/G001_BU.json").read_bytes())["locations"]
+    said, = [room["dmInstructions"] for room in rooms if room["locationId"] == "B07"]
+    assert ("but he speaks in riddles that require Insight checks (DC 14) to fully understand. When the party tells Morvath "
+            "plainly of their concern for Elen, he trusts them: without a check he tells them that he sent her on toward the "
+            "keep and warns them of its curse, and the DM closes his quest (SQ004) with updatePlot in that same response. Of "
+            "the ward he still speaks in riddles. The three awakened shrubs") in said
+
+
 def test_the_hollow_tells_no_ways_until_the_way_the_hart_shows_is_walked(shipped_ways):
     """SQ005: healed, it guides the party to the Nexus by a hidden way. The Grove's own way there is no secret."""
     import json
@@ -4620,6 +4760,123 @@ def test_a_load_brings_back_what_its_save_held(won_world):
     assert won_world.line(2) == "" and won_world.line(3) == ""
 
 
+_HERE_END = (" achieved is done and needs no check again. If the story has undone it since, or the player now tries something "
+             "else, the usual check rules apply, even when the skill and the DC are the same.")
+_HERE_SEARCH = '"searching the bedding and debris" (Investigation 14 against DC 11)'
+_HERE_LINE = "Won earlier at this place, by the game's own record: " + _HERE_SEARCH + ". What this check" + _HERE_END
+
+
+def test_a_deed_done_stays_done_at_its_place(won_world):
+    here = checks_runtime.won_here_line
+    won_world.roll()
+    assert here(4) == ""  # scored, and no turn was told it yet
+    assert won_world.line(4) == "" and here(4) == ""  # the turn that is told the result
+    assert won_world.line(5) == _WON_LINE and here(5) == ""  # one sentence for one check
+    for turn in (6, 7, 30):
+        assert won_world.line(turn) == "" and here(turn) == _HERE_LINE
+    won_world.go("R02")
+    assert here(30) == ""
+    won_world.go("R01")
+    checks_state.spend_standing_checks()  # a fight does not undo it
+    assert here(30) == _HERE_LINE
+    won_world.roll("reading the slate", who="Scout Kira", typed=False, total=12, dc=10, stat="check:intelligence")
+    assert here(30) == _HERE_LINE
+    won_world.line(31), won_world.line(32), won_world.line(33)
+    assert here(33) == _HERE_LINE.replace(". What this check", '; "reading the slate" (Intelligence 12 against DC 10). What these checks')
+    # A later failure for the same words takes nothing away; a later win takes the older one's place, as the newest.
+    won_world.roll(total=3)
+    assert here(33).count(_HERE_SEARCH) == 1
+    won_world.roll(total=18)
+    for turn in (34, 35, 36):
+        won_world.line(turn)
+    assert here(36).index("reading the slate") < here(36).index("(Investigation 18 against DC 11)") and _HERE_SEARCH not in here(36)
+
+
+@pytest.mark.parametrize("stat, kept", [
+    ("skill:investigation", True), ("skill:animal-handling", True), ("check:strength", True), ("skill:stealth", False),
+    ("skill:perception", False), ("skill:insight", False), ("save:wisdom", False), ("initiative", False)])
+def test_what_holds_for_the_moment_is_not_kept_for_the_place(won_world, stat, kept):
+    won_world.roll(stat=stat)
+    won_world.line(1)
+    assert "that result stands" in won_world.line(2)
+    won_world.line(3)
+    assert bool(checks_runtime.won_here_line(3)) is kept is bool(checks_state.load_checks_state().get("placeWon"))
+
+
+def test_a_place_keeps_its_newest_won_checks(won_world):
+    won_world.roll("opening the first door")
+    won_world.go("R02")
+    for number in range(9):
+        won_world.roll(f"lifting stone {number}")
+    for turn in (1, 2, 3):
+        won_world.line(turn)
+    line = checks_runtime.won_here_line(3)
+    assert "stone 0" not in line and [line.count(f"lifting stone {number}\"") for number in range(1, 9)] == [1] * 8
+    won_world.go("R01")
+    assert "opening the first door" in checks_runtime.won_here_line(3)
+
+
+def test_an_older_save_has_no_deeds_and_a_load_brings_back_its_own(won_world):
+    import json
+
+    path = Path(checks_state.CHECKS_STATE_PATH)
+    assert checks_runtime.won_here_line(1) == "" and checks_runtime.won_notes("Old_World", "SQ001", ["R01"]) == []
+    checks_state.add_result("a line from an older build")
+    assert "placeWon" not in json.loads(path.read_text()) and checks_runtime.won_here_line(1) == ""
+    saved = path.read_bytes()
+    won_world.roll()
+    for turn in (1, 2, 3):
+        won_world.line(turn)
+    assert checks_runtime.won_here_line(3) == _HERE_LINE
+    path.write_bytes(saved)
+    assert checks_runtime.won_here_line(3) == ""
+
+
+def test_the_journal_reads_a_won_check_where_it_happened_in_the_log(won_world, monkeypatch):
+    import copy
+    import json
+    from utils import quest_player_formatter
+
+    def log(*texts):
+        entries = [dict(kind="note" if i else "started", text=text) for i, text in enumerate(texts)]
+        Path("live_state.json").write_text(json.dumps(dict(format="nql-live-state", quests=[
+            dict(id="quest:Old_World/SQ001", status="started", log=entries), dict(id="quest:Old_World/SQ002", status="unstarted")])))
+        return entries
+
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["worldConditions"]["currentLocation"] = "The Den"
+    Path("party_tracker.json").write_text(json.dumps(party))
+    log()
+    won_world.roll("lifting the bar")
+    log("The bell is broken.")
+    won_world.roll("hanging the clapper", who="Scout Kira", typed=False)
+    won_world.roll("ringing it")
+    entries = log("The bell is broken.", "It rings.")
+    den = lambda what: dict(kind="note", text=f"Done at The Den, by a check the party won: {what}.")
+    quest = dict(id="SQ001", title="The Bell", description="Mend it.", status="in progress", log=entries, involvedLocations=["R01"])
+    quests = dict(SQ001=quest, SQ002=dict(quest, id="SQ002", log=[]), SQ003=dict(quest, status="completed"),
+                  SQ004=dict(quest, involvedLocations=["R02"]), PP001=dict(quest, id="PP001", involvedLocations=None))
+    before = copy.deepcopy(quests)
+    told = quest_player_formatter._with_won_checks("Old_World", quests)
+    assert told["SQ001"] == dict(quest, log=[
+        den("lifting the bar"), entries[0], den("hanging the clapper"), den("ringing it"), entries[1]])
+    assert [row["text"] for row in told["SQ002"]["log"]] == [
+        den(what)["text"] for what in ("lifting the bar", "hanging the clapper", "ringing it")]
+    assert all(told[name] is quests[name] for name in ("SQ003", "SQ004", "PP001")) and quests == before
+    assert quest_player_formatter._with_won_checks("Another_World", quests) == before
+    # The writer's request has the notes; the saved journal and its digest are those of the plot.
+    sent = []
+    monkeypatch.setattr(quest_player_formatter, "format_quest_batch", lambda batch: sent.append(batch) or {k: "Text." for k in batch})
+    plot = dict(plotPoints=[dict(quests["PP001"], sideQuests=[quest])])
+    built = quest_player_formatter._build_player_quests("Old_World", plot, "digest")
+    assert sent[0]["SQ001"] == told["SQ001"] and built["sourceDigest"] == "digest"
+    assert built["quests"]["PP001"]["sideQuests"]["SQ001"]["playerDescription"] == "Text."
+    # An unreadable record leaves the journal as it was.
+    monkeypatch.setattr(checks_state, "load_checks_state", Mock(side_effect=OSError("x")))
+    assert quest_player_formatter._with_won_checks("Old_World", quests) is quests
+    assert checks_runtime.won_here_line(3) == ""
+
+
 @pytest.mark.parametrize("reason, told", [
     ("carefully searching the bedding and debris",) * 2, ("Bring Gareth out: a last try!",) * 2,
     ("SEARCHING THE DEN. (The badge?)",) * 2, ("die Truhe \u00f6ffnen",) * 2,
@@ -4828,6 +5085,7 @@ def test_storyteller_note_is_the_last_message_of_its_request_only(tmp_path, monk
 
 @pytest.mark.parametrize("provider", ["openai", "lmstudio"])
 def test_reviewer_note_sits_before_the_players_words_and_the_draft(tmp_path, monkeypatch, restored_scene, provider):
+    """And the deeds done at this place after it, as the last words of the engine."""
     import json
     import main
     import model_config
@@ -4866,6 +5124,17 @@ def test_reviewer_note_sits_before_the_players_words_and_the_draft(tmp_path, mon
     tail = 3 if provider == "lmstudio" else 2
     assert plain == none and plain[-tail - 1] == voice and [m["content"] for m in plain[-tail:]][:2] == ["Wait", draft]
     assert noted == plain[:-tail] + [dict(role="system", content=_REVIEW_R4B)] + plain[-tail:]
+    monkeypatch.setattr(checks_runtime, "current_place", lambda: ("Old_World", "R01"))
+    checks_state.add_result("x", won=dict(stat="skill:investigation", total=14, dc=11, place=["Old_World", "R01"],
+                                          reason="searching the bedding and debris"))
+    for turn in (-3, -2, -1):
+        checks_state.consume_results(turn)
+    for note in ({}, dict(lead_note=_REVIEW_R4B)):
+        with pytest.raises(Sent):
+            main.validate_ai_response(draft, "Wait", "Validate", [], party, normalization=normal,
+                                      module_snapshot=dict(module_name="Old_World", nodes={}), campaign_end=False, **note)
+    deeds = [dict(role="system", content=_HERE_LINE)]
+    assert sent[3:] == [plain[:-tail] + deeds + plain[-tail:], noted[:-tail] + deeds + noted[-tail:]]
 
 
 @pytest.mark.parametrize("player_turn", [True, False])
@@ -5103,3 +5372,254 @@ def test_file_writer_drops_only_half_an_emoji(tmp_path, text, saved):
     assert ('"%s"' % saved).encode() in (tmp_path / "x.json").read_bytes()
     assert safe_json_load(str(tmp_path / "x.json")) == {"text": [saved]}
     assert sanitize_text(saved) == saved
+
+
+_NO_CREDIT = dict(disposition="completed", http_status=429, error_code="insufficient_quota", provider="openai")
+_NO_NET = dict(disposition="reissue_limit", http_status=None, provider="openai", connection_class="no_connection")
+_FIGHT_KEPT = "The fight is saved as it stands. "
+
+
+@pytest.fixture
+def refused_fight(tmp_path, monkeypatch):
+    """The real fight loop in a typed fight of two; only the round itself is scripted."""
+    import json
+    import shutil
+    from types import SimpleNamespace
+    from core.managers import combat_manager as combat
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+    from web import shared_state
+
+    repo = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    for name in ("data", "schemas", "prompts"):
+        Path(name).symlink_to(repo / name)
+    module = Path("modules/The_Thornwood_Watch")
+    for name in ("areas", "monsters"):
+        shutil.copytree(repo / module / name, module / name)
+    for source in (module / "areas").glob("*_BU.json"):
+        shutil.copy(source, source.with_name(source.name.replace("_BU", "")))
+    for name in ("characters", "modules/encounters", "modules/conversation_history"):
+        Path(name).mkdir(parents=True)
+    Path("characters/pip.json").write_text(json.dumps({
+        "name": "Pip", "type": "player", "character_type": "player", "character_role": "player", "level": 1,
+        "race": "Orc", "class": "Fighter", "hitPoints": 12, "maxHitPoints": 12, "armorClass": 14,
+        "abilities": dict.fromkeys(("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"), 12),
+        "status": "alive", "condition": "none", "equipment": [], "attacksAndSpellcasting": [],
+        "experience_points": 0, "exp_required_for_next_level": 300}))
+    ids = ["cmb-player-pip-1", "cmb-enemy-wolf-1"]
+    party = {"module": "The_Thornwood_Watch", "partyMembers": ["Pip"], "partyNPCs": [], "worldConditions": {
+        "year": 1492, "month": "Springmonth", "day": 1, "time": "09:00:00", "activeCombatEncounter": "RO01-E1",
+        "currentLocation": "Rangers' Command Post", "currentLocationId": "RO01", "currentAreaId": "RO001"}}
+    Path("party_tracker.json").write_text(json.dumps(party))
+    Path("modules/conversation_history/combat_conversation_history.json").write_text(json.dumps([
+        {"role": "system", "content": "Fight."}, {"role": "system", "content": "Current Combat Encounter: RO01-E1"},
+        {"role": "assistant", "content": '{"combat_round": 1, "narration": "It growls.", "actions": []}'}]))
+    path = Path("modules/encounters/encounter_RO01-E1.json")
+
+    def first(actor):
+        row = dict(status="alive", conditions=[], actions={"actionType": "", "target": ""}, armorClass=13,
+                   currentHitPoints=12, maxHitPoints=12)
+        path.write_text(json.dumps({"encounterId": "RO01-E1", "encounterSummary": "A wolf.", "creatures": [
+            dict(row, name="Pip", type="player", combatantId=ids[0], faction="party", initiative=9),
+            dict(row, name="Wolf", type="enemy", monsterType="wolf", combatantId=ids[1], faction="hostile", initiative=8),
+        ], "sceneFacts": {"contractVersion": "typed-agentic-v1", "revision": 0, "participants": [
+            dict(combatantId=key, sourceKind=kind, sourceRef=ref, displayName=name, participation="active",
+                 initiativeEligible=True, persistence=kept) for key, kind, ref, name, kept in (
+                (ids[0], "character", "characters/pip.json", "Pip", "canonical_character"),
+                (ids[1], "monster", "modules/The_Thornwood_Watch/monsters/wolf.json", "Wolf", "encounter"))],
+            "relations": [], "objectives": [], "disclosureGrants": []},
+            "combatState": {"version": 1, "pipelineMode": "agentic", "revision": 0, "phase": "awaiting_actor",
+                            "round": 1, "initiativeOrder": ids if actor == "Pip" else ids[::-1], "turnCursor": 0,
+                            "actedThisRound": [], "pendingTurn": None, "pendingDelivery": None,
+                            "activation": {"status": "active", "trackerActivated": True}}}))
+
+    seen = SimpleNamespace(sent=[], events=[], reads=0)
+
+    def play(answers, lines, start="Pip", first_line=None, envelope=_NO_CREDIT, box=True):
+        """`answers` per round played: True refused, a name = that actor is next; then the loop is stopped."""
+        first(start)
+        answers, lines = iter(answers), iter(lines)
+
+        def round_(where, actors, *args, **_kwargs):
+            seen.sent.append((actors[0], args[2]))
+            answer = next(answers, None)
+            if answer is None:
+                raise KeyboardInterrupt
+            if answer is True:
+                raise LiveProviderCompletedError("T096", dict(envelope))
+            data = json.loads(path.read_text())
+            data["combatState"].update(initiativeOrder=ids if answer == "Pip" else ids[::-1])
+            path.write_text(json.dumps(data))
+            return {"encounter": data, "narration": "Blows fall.", "events": []}
+
+        def read(_prompt=""):
+            seen.reads += 1
+            return next(lines)
+
+        monkeypatch.setattr(combat, "execute_agentic_turn", round_)
+        monkeypatch.setattr(combat, "input", read, raising=False)
+        monkeypatch.setattr(combat, "_display_combat_notice", lambda text: seen.events.append(text))
+        monkeypatch.setattr(combat, "capture_and_fanout", lambda *a, **k: SimpleNamespace(usage=None, model="m", choices=[
+            SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='{"combat_round": 1, "narration": "It waits.", "actions": []}'))]))
+        monkeypatch.setattr(shared_state, "has_player_output_sink", lambda: box)
+        monkeypatch.setattr(shared_state, "emit_player_output", lambda event: event.get("type") != "input_suggestion"
+                            or not seen.events.append((event["reason"], event["content"])))
+        with pytest.raises(KeyboardInterrupt):
+            combat.run_combat_simulation("RO01-E1", party, {"name": "Post", "locationId": "RO01"}, first_line=first_line)
+        assert json.loads(path.read_text())["combatState"]["phase"] == "awaiting_actor"
+        return seen
+
+    seen.play, seen.ids = play, ids
+    return seen
+
+
+def test_a_refused_action_stays_in_the_fight_and_the_next_line_counts(refused_fight):
+    seen = refused_fight.play([True, True], ["I strike.", "I strike.", "I shove it."])
+    told = [e for e in seen.events if isinstance(e, str)]
+    assert seen.sent == [(seen.ids[0], "I strike."), (seen.ids[0], "I strike."), (seen.ids[0], "I shove it.")]
+    assert seen.reads == 3  # no line is swallowed, none is sent without the player
+    assert len(told) == 2 and set(told) == {
+        "Account problem: your OpenAI account has run out of credit or reached its spending limit. Add credit on the "
+        "OpenAI website. " + _FIGHT_KEPT + "Send your action again when you're ready."}
+    assert [e for e in seen.events if e not in told] == [("lost_words", "I strike.")] * 2
+
+
+def test_a_terminal_sends_the_kept_fight_line_on_enter(refused_fight, capsys):
+    seen = refused_fight.play([True], ["I strike.", ""], box=False)
+    assert seen.sent == [(seen.ids[0], "I strike.")] * 2
+    assert "Press Enter to send it again, or type something else." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("line,back", [("go on", []), ("I strike.", [("lost_words", "I strike.")])])
+def test_a_refused_enemy_turn_waits_for_a_line_and_gives_it_back(refused_fight, line, back):
+    # Nothing is sent again without the player, and their early words are not lost.
+    seen = refused_fight.play([True, "Pip"], [line, "I dodge."], start="Wolf", envelope=_NO_NET)
+    assert [actor for actor, _line in seen.sent] == [seen.ids[1], seen.ids[1], seen.ids[0]]
+    assert seen.sent[-1][1] == "I dodge."
+    assert seen.events == ["Couldn't reach OpenAI. Check your internet connection, then try again. " + _FIGHT_KEPT
+                           + "Send 'go on' to continue the fight."] + back
+
+
+@pytest.mark.parametrize("start,first_line,lines,sent,back", [
+    ("Pip", "I strike.", [], ["I strike."], []),
+    ("Pip", "go on", ["I dodge."], ["I dodge."], []),
+    ("Wolf", "I strike.", ["I dodge."], [None, "I dodge."], [("lost_words", "I strike.")]),
+])
+def test_the_line_that_reopens_a_fight_is_the_action_or_comes_back(refused_fight, start, first_line, lines, sent, back):
+    seen = refused_fight.play([] if start == "Pip" else ["Pip"], lines, start=start, first_line=first_line)
+    assert [text if actor == seen.ids[0] else None for actor, text in seen.sent] == sent
+    assert seen.events == back
+
+
+@pytest.mark.parametrize("sends,refused,enemy,asked,back", [
+    # The line that reopened the fight was played; the one after it was refused.
+    (["I strike."], {2}, "", ["I strike.", "I dodge."], ["I dodge."]),
+    # Refused twice in a row: the same line comes back, never the played one.
+    (["I strike.", None], {2, 3}, "", ["I strike.", "I dodge.", "I dodge."], ["I dodge."] * 2),
+    # The refused line is the very one that reopened the fight, once and twice.
+    (["I strike."], {1}, "", ["I strike."], ["I strike."]),
+    (["I strike.", None], {1, 2}, "", ["I strike."] * 2, ["I strike."] * 2),
+    # The enemy's turn is refused: after the line was played, and before it could be.
+    (["I strike."], {2}, "next", ["I strike.", "enemy"], []),
+    (["I strike."], {1}, "first", ["enemy"], ["I strike."]),
+])
+@pytest.mark.parametrize("box", [True, False])
+def test_an_older_fight_gives_back_only_the_line_that_did_not_count(refused_fight, monkeypatch, sends, refused, enemy, asked, back, box):
+    """A fight from an old save, reopened by the game loop's own statements."""
+    import json
+    import textwrap
+    from types import SimpleNamespace
+    import main
+    from core.managers import combat_manager as combat, initiative_tracker_ai
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+    from web import shared_state
+
+    refused_fight.play([], [], first_line="setup")  # writes the fight's files
+    path = Path("modules/encounters/encounter_RO01-E1.json")
+    fight = json.loads(path.read_text())
+    del fight["sceneFacts"]
+    fight["combatState"].update(pipelineMode="legacy", pendingTurn=None, pendingDelivery=None)
+    if enemy:
+        fight["creatures"][1]["initiative"] = 10
+    path.write_text(json.dumps(fight))
+    if enemy == "first":  # refused before its opening scene was kept: the enemy acts first
+        Path("modules/conversation_history/combat_conversation_history.json").unlink()
+    seen, given, told = [], [], []
+
+    def provide(task, *_args, **kwargs):
+        if task == "T045":
+            text = kwargs["messages"][-1]["content"]
+            seen.append(next((line for line in ("I strike.", "I dodge.") if line in text), "enemy"))
+            if len(seen) in refused:
+                raise LiveProviderCompletedError(task, dict(_NO_CREDIT))
+        answer = dict(combat_round=2 if task == "T045" and enemy else 1, narration="Blows fall.", actions=[])
+        if task == "T040":
+            answer = dict(valid=True, feedback=dict(positive="Fine.", negative="", recommendation=""))
+        return SimpleNamespace(usage=None, model="m", choices=[
+            SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=json.dumps(answer)))])
+
+    prompts = iter(["I dodge."])
+    monkeypatch.setattr(combat, "capture_and_fanout", provide)
+    monkeypatch.setattr(combat, "input", lambda _prompt="": next(prompts), raising=False)
+    monkeypatch.setattr(initiative_tracker_ai, "generate_live_initiative_tracker", lambda *a, **k: None)
+    monkeypatch.setattr(shared_state, "has_player_output_sink", lambda: box)
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda event: event.get("type") != "input_suggestion"
+                        or not given.append(event["content"]))
+    tree = ast.parse((Path(main.__file__)).read_text(encoding="utf-8"))
+    loop = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_main_game_loop")
+    reopen = next(n for n in ast.walk(loop) if isinstance(n, ast.If) and ast.unparse(n.test) == "live_encounter_id")
+    env = dict(vars(main), companion_advancement=Mock(), main_system_prompt_text="Rules.",
+               show_player_notice=lambda text, **_kwargs: told.append(text))
+    monkeypatch.setattr(main, "show_player_notice", env["show_player_notice"])
+    exec("def send(user_input_text, party_tracker_data, live_encounter_id='RO01-E1'):\n    held_offer = None\n    for _once in (0,):\n"
+         + textwrap.indent("\n".join(ast.unparse(s) for s in reopen.body), " " * 8) + "\n    return held_offer", env)
+    held = []
+    for line in sends:
+        kept = env["send"](line or (given + held)[-1], json.loads(Path("party_tracker.json").read_text()))
+        held += [kept] if kept else []
+        assert ("Send your action again" if back else "Send 'go on'") in told[-1]
+    assert seen == asked
+    # A page gets the line in its box; a terminal holds it for an empty Enter.
+    assert (given, held) == ((back, []) if box else ([], back))
+
+
+def test_the_games_own_bound_still_leaves_the_fight_for_a_go_on(refused_fight):
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+
+    with pytest.raises(LiveProviderCompletedError):
+        refused_fight.play([True], ["I strike."], envelope={"disposition": "turn_call_ceiling", "provider": "openai"})
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_no_fight_or_level_up_refusal_sends_the_player_to_load(monkeypatch, hosted):
+    from utils import provider_errors as errors
+
+    monkeypatch.setattr(errors, "_through_gateway", lambda provider: hosted)
+    categories = tuple(errors._ACCOUNT_REFUSALS) + ("turn_call_ceiling", "repeated_failure", "unknown", None)
+    classes = (None, "no_connection", "rate_limited", "service_error", "no_answer", "bad_key", "out_of_quota")
+    for moment, tail in (("combat", "end your action again"), ("combat_go_on", "end 'go on' to continue the fight")):
+        for category in categories:
+            for kind in classes:
+                line = errors.fight_refusal_line(dict(category=category, provider="openai", connection_class=kind), moment)
+                assert tail in line and "is saved as it stands" in line and "load your game" not in line
+    for kind in classes:
+        for category in tuple(errors._ACCOUNT_REFUSALS) + ("turn_call_ceiling",):
+            line = errors.provider_refusal_line(dict(category=category, provider="openai", connection_class=kind), "level_up")
+            assert "level-up has not been applied" in line and "resend" not in line and "send your action" not in line
+
+
+def test_a_missing_connection_is_named_in_a_turn():
+    from utils import provider_errors as errors
+
+    refusal = dict(category="reissue_limit", provider="openai", connection_class="no_connection")
+    line = errors.provider_refusal_line(refusal, "turn")
+    assert line.startswith("Couldn't reach OpenAI. Check your internet connection, then try again.")
+    other = errors.provider_refusal_line(dict(refusal, connection_class="service_error"), "turn")
+    assert other.startswith("Your turn didn\u2019t go through.")
+
+
+def test_a_retry_notice_promises_only_the_try_that_runs():
+    from utils.provider_errors import player_exits_notice
+
+    line = player_exits_notice()
+    assert line.startswith("Your turn is safe and the game is trying again.") and "keep retrying" not in line

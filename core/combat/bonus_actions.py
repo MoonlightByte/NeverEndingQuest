@@ -26,6 +26,8 @@ at full hit points restores nothing and is refused, naming the other options.
 A spell with a casting time of a Bonus Action whose marked target takes a die
 from the caster's hits (Hex, Hunter's Mark: data/srd_damage_riders.json) is a
 bonusAction too, for the player: ``type_bonus_spells`` writes its ``cast``.
+So is a class feature whose use puts a lasting effect on its user (Rage:
+core/effects/features.py), for any actor with a sheet: ``type_feature_starts``.
 """
 from __future__ import annotations
 
@@ -45,7 +47,8 @@ TWO_WEAPON_STYLE_FEATURE = "Fighting Style: Two-Weapon Fighting"
 
 
 def bonus_cast(intent: Any) -> Optional[Dict[str, Any]]:
-    """The spell cast code typed as the intent's Bonus Action, or None."""
+    """The ruling code typed as the intent's Bonus Action (a spell cast, a
+    feature's start), or None."""
     bonus = intent.get("bonusAction") if isinstance(intent, dict) else None
     return bonus.get("cast") if isinstance(bonus, dict) else None
 
@@ -180,6 +183,25 @@ def mark_spell_note(encounter: Dict[str, Any], characters: Dict[str, Any], actor
     return " ".join(notes) or None
 
 
+START_NOTES = {
+    "Rage": "Rage is a Bonus Action beside this turn's Action. When the player's words say the hero flies into a rage, "
+            "add bonusAction {featureName:'Rage'} and keep the Action. Code spends the use and starts it.",
+}
+
+
+def feature_start_note(encounter: Dict[str, Any], characters: Dict[str, Any], actor_ids: List[str]) -> Optional[str]:
+    """What T096 is told of the feature (Rage) the acting player can start as a
+    Bonus Action now; None when there is none."""
+    from core.effects.features import startable
+    from core.managers.combat_state import combatant_by_id, resolve_creature_controller
+
+    actors = [combatant_by_id(encounter, actor_id) for actor_id in actor_ids]
+    names = [name for actor in actors
+             if actor is not None and resolve_creature_controller(actor, encounter.get("combatState")) == "human"
+             for name in startable((characters or {}).get(actor.get("name")))]
+    return " ".join(START_NOTES[name] for name in dict.fromkeys(names)) or None
+
+
 def type_bonus_spells(batch: Any, encounter: Dict[str, Any], characters: Dict[str, Any]) -> Any:
     """The player's Hex or Hunter's Mark, typed by the planner as the turn's
     bonusAction or among the effects of an attack or a cantrip, becomes one
@@ -244,13 +266,48 @@ def type_bonus_spells(batch: Any, encounter: Dict[str, Any], characters: Dict[st
     return batch
 
 
+def type_feature_starts(batch: Any, encounter: Dict[str, Any], characters: Dict[str, Any]) -> Any:
+    """A feature's start in the fight (Rage), typed by the planner as the turn's
+    bonusAction, as a spent use or as an effect on its user, becomes one
+    bonusAction with the ``cast`` code resolves before the Action: one use, one
+    typed effect. While the effect runs nothing is started and nothing paid.
+    Beside another bonusAction nothing changes (two_bonus_actions asks)."""
+    from core.effects import features
+    from core.managers.combat_state import combatant_by_id
+
+    for intent in (batch.get("intents") if isinstance(batch, dict) else None) or []:
+        if not isinstance(intent, dict):
+            continue
+        actor = combatant_by_id(encounter, intent.get("actorId")) or {}
+        sheet = (characters or {}).get(actor.get("name"))
+        found = features.fight_start(intent, sheet, actor.get("combatantId")) if isinstance(sheet, dict) else None
+        if found is None:
+            continue
+        row, named, ops, spends = found
+        if intent.get("bonusAction") is not None and not named:
+            continue
+        for field, typed in (("effects", ops), ("resources", spends)):
+            if typed:
+                intent[field] = [kept for kept in intent[field] if kept not in typed]
+        intent.pop("bonusAction", None)
+        if not features.running(sheet, row):
+            intent["bonusAction"] = {"featureName": row["feature"]}
+            if features.refusal(sheet, row) is None:
+                intent["bonusAction"]["cast"] = features.fight_ruling(sheet, row, actor["combatantId"])
+    return batch
+
+
 def two_bonus_actions(intent: Dict[str, Any], sheet: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The question for the player when a mark stands beside another bonusAction, or None."""
+    """The question for the player when a mark or a feature's start stands beside another bonusAction, or None."""
+    from core.effects.features import fight_start
     from core.effects.riders import rider_for
     from core.nql.item_use import resolve_row
 
     bonus = intent.get("bonusAction")
     ops = _mark_ops(intent) if intent.get("action") in ("attack", "cast") else []
+    if isinstance(bonus, dict) and not bonus.get("cast") and not ops and isinstance(sheet, dict):
+        started = fight_start(intent, sheet, intent.get("actorId"))
+        ops = [{"effect": {"name": started[0]["feature"]}}] if started and not started[1] else []
     if not isinstance(bonus, dict) or not ops or _casts_a_levelled_spell(intent) or bonus_name_refused(sheet, bonus):
         return None
     row = resolve_row(sheet, bonus["item"]) if isinstance(bonus.get("item"), dict) else None
@@ -258,7 +315,7 @@ def two_bonus_actions(intent: Dict[str, Any], sheet: Optional[Dict[str, Any]]) -
     if not other:
         return None
     return ("%s and %s both need your Bonus Action, and you have one each turn. Which one do you want to use?"
-            % (rider_for(None, ops[0]["effect"])["label"], other))
+            % ((rider_for(None, ops[0]["effect"]) or {}).get("label") or ops[0]["effect"]["name"], other))
 
 
 def _level(sheet: Dict[str, Any]) -> int:
@@ -324,7 +381,9 @@ def second_wind_pool(sheet):
 
 
 def available_bonus_action_names(sheet):
-    names = bonus_action_names(sheet)
+    from core.effects.features import startable
+
+    names = startable(sheet) + bonus_action_names(sheet)
     if SECOND_WIND in names:
         pool = second_wind_pool(sheet)
         if pool is None or pool[1] < 1:
@@ -395,8 +454,12 @@ def bonus_action_problem(sheet: Optional[Dict[str, Any]], bonus: Any, intent: Op
     if "item" in bonus:
         return item_bonus_problem(sheet, bonus, encounter)
     if bonus.get("cast"):
-        return None  # written by type_bonus_spells; the engine rules its payment
+        return None  # written by code; the engine rules its payment
     name = bonus.get("featureName")
+    from core.effects.features import start_refused
+
+    if start_refused(sheet, name):
+        return start_refused(sheet, name)
     if name not in names:
         if controller is not None:
             names = available_bonus_action_names(sheet)

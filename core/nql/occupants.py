@@ -1180,6 +1180,20 @@ def returnable_entry(occupant: Any, place: Optional[str] = None) -> Optional[Dic
     return tally[0]
 
 
+# #2577: what may still become of a single creature that surrendered.
+AFTER_SURRENDER = ("departed", "fled", "defeated", "died")
+
+
+def _surrendered_alone(occupant: Any, place: str) -> Optional[Dict[str, Any]]:
+    """The tally entry of a single creature recorded here as surrendered, and
+    as nothing else; None for a group, a person or any other record."""
+    if not isinstance(occupant, dict) or occupant.get("kind") != "creatures" or occupant.get("count") != 0 \
+            or occupant.get("location") != place:
+        return None
+    tally = [e for e in occupant.get("tally") or [] if isinstance(e, dict)]
+    return tally[0] if len(tally) == 1 and (tally[0].get("outcome"), tally[0].get("count")) == ("surrendered", 1) else None
+
+
 def return_line(occupant_id: str, entry: Dict[str, Any]) -> str:
     """The engine line that brings back the member ``entry`` records, under
     the entry's own reason (#1837)."""
@@ -1392,6 +1406,9 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
                      % (request_id, oid), category="location_transitions")
                 return {"ok": True, "correction": None}
             outcome = str((parameters if isinstance(parameters, dict) else {}).get("outcome") or "").strip().lower()
+            if entry is None and outcome in AFTER_SURRENDER:
+                # #2577: so does a single creature that surrendered and now leaves.
+                entry = _surrendered_alone(occupant, place)
             if entry is None and outcome == "died":
                 # #1921: a present person above 0 HP is not killed by a story
                 # outcome; by id and sheet only, failing open.

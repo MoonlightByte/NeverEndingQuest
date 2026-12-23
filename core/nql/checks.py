@@ -122,7 +122,7 @@ def net_mode(sheet: Dict[str, Any], stat: str, requested: Optional[str] = None, 
         for record in status.get("stats") or []:
             if isinstance(record, dict) and record.get("stat") == stat:
                 conditions = record.get("roll") or "normal"
-                sources = sorted({str(src.get("type", "")).replace(stats.STATE_PREFIX, "")
+                sources = sorted({effect_name(sheet, src.get("type", "")).replace(stats.STATE_PREFIX, "")
                                   for src in record.get("roll_sources") or [] if isinstance(src, dict)})
                 dice = added_dice(sheet, record.get("added_dice"))
     return RollMode(combine(requested, conditions), sources, dice=dice)
@@ -189,7 +189,7 @@ def resolve(sheet: Dict[str, Any], stat: str, *, dc: Optional[int] = None, mode:
     if not checks:
         return CheckResult(False, stat, name, dc, mode, reason="engine returned no check result")
     record = checks[-1]
-    sources = sorted({str(src.get("type", "")).replace(stats.STATE_PREFIX, "")
+    sources = sorted({effect_name(sheet, src.get("type", "")).replace(stats.STATE_PREFIX, "")
                       for src in record.get("roll_sources") or [] if isinstance(src, dict)})
     net = record.get("roll") or (mode if mode in MODES and not sources else "normal")
     if record.get("faces") == [] and record.get("kept") is None:

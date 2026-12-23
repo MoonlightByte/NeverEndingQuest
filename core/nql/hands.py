@@ -38,6 +38,7 @@ its items and the ability modifier its damage adds (the grant's typed recipe).
 import copy
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.combat.attacks import UNARMED_STRIKE_ROW, is_flat_attack
 from core.nql import apply, equipment, genesis, item_catalog
 
 LOCATION = "Combat"
@@ -71,18 +72,19 @@ def _option_for(response: Dict[str, Any], row_name: str) -> Tuple[Optional[Dict[
     return option, grant, (own[0] if own else [])
 
 
-def _swing_option(sheet, row_name, binary=None, *, entry=None):
+def _swing(sheet, row_name, binary=None, *, entry=None):
+    """(option, grant) of the row's swing, or (None, None)."""
     if not isinstance(sheet, dict) or not row_name:
-        return None
+        return None, None
     world = genesis.build_world([copy.deepcopy(sheet)], LOCATION)
     cid = genesis.character_id(sheet)
     try:
         response = apply.call({"world": world.source, "world_name": "hands.nql", "attack_options": [cid]},
                               binary=binary)
     except apply.EngineUnavailable:
-        return None
+        return None, None
     if not response.get("ok"):
-        return None
+        return None, None
     option, grant, _own = _option_for(response, row_name)
     if option and entry is not None:
         # A carried copy of the same weapon is harmless. Two definitions
@@ -93,8 +95,30 @@ def _swing_option(sheet, row_name, binary=None, *, entry=None):
         if (len(definitions) != 1 or grant.get("damage_kind") != entry.get("damageType")
                 or entry.get("damageDice") != "%sd%s" % (grant.get("damage_count"), grant.get("damage_sides"))
                 or bool(grant.get("thrown")) != bool(entry.get("thrown"))):
-            return None
-    return option
+            return None, None
+    return option, grant
+
+
+def _swing_option(sheet, row_name, binary=None, *, entry=None):
+    return _swing(sheet, row_name, binary, entry=entry)[0]
+
+
+def attack_ability(sheet: Dict[str, Any], entry: Any) -> Optional[str]:
+    """The ability an attack row uses: the engine grant's; Strength for the
+    plain Unarmed Strike, which has no grant; else (a row the engine does not
+    know, such as a companion's) Strength for a melee row whose damage bonus
+    is the Strength modifier; None when nothing says."""
+    if not isinstance(sheet, dict) or not isinstance(entry, dict):
+        return None
+    if is_flat_attack(entry) and entry.get("name") == UNARMED_STRIKE_ROW:
+        return "strength"
+    _option, grant = _swing(sheet, entry.get("name"), entry=entry)
+    if grant is not None:
+        return next((grant[use].get("stat") for use in ("melee", "thrown", "ranged") if isinstance(grant.get(use), dict)), None)
+    strength = (sheet.get("abilities") or {}).get("strength")
+    if entry.get("type") == "melee" and type(strength) is int and entry.get("damageBonus") == (strength - 10) // 2:
+        return "strength"
+    return None
 
 
 def two_handed(sheet: Dict[str, Any], row_name: str, *, binary: Optional[str] = None) -> Optional[bool]:

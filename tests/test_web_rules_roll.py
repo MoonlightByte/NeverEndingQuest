@@ -1056,6 +1056,63 @@ _IN_SIGHT = (
     "arriving, with no dialogue and no new action; start no encounter):\n    ")
 
 
+@pytest.mark.parametrize("module, fit, total, other, half", [
+    ("The_Thornwood_Watch", 5, 7, [], ["void-energy-discharge", "concealed-pit-trap"]),
+    ("Keep_of_Doom", 6, 22, ["unstable-stair-climb"], [])])
+def test_a_declared_trap_has_the_words_and_numbers_of_its_author(module, fit, total, other, half):
+    """#2577: one trap at the row's place says the same save, the same DC and the same dice. A row cannot say "half on
+    a success": the two that need it are named here, and a success costs nothing there."""
+    import json
+    import pathlib
+    from core.validation.module_hazards import read_hazards
+
+    traps = [(location["locationId"], "%(description)s %(damage)s" % trap)
+             for path in sorted(pathlib.Path("modules", module, "areas").glob("*_BU.json"))
+             for location in json.loads(path.read_text(encoding="utf-8"))["locations"]
+             for trap in location.get("traps") or []]
+    rows, faults = read_hazards("modules/" + module)
+    assert (len(traps), len(rows), faults) == (total, fit + len(other), ())
+
+    def written(row):
+        (stat, *more), harm = row["check"]["stats"], row["failureDamage"]
+        said = ("DC %d %s sav" % (row["check"]["dc"], stat.split(":")[1].title()),
+                "%dd%d %s" % (harm["count"], harm["sides"], harm.get("damageType")))
+        return [trap for trap in traps if trap[0] == row["locationId"] and not more and all(part in trap[1] for part in said)]
+
+    found = {row["id"]: written(row) for row in rows}
+    assert [oid for oid, matches in found.items() if not matches] == other
+    assert all(len(matches) == 1 for matches in found.values() if matches)
+    assert [oid for oid, matches in found.items() if matches and " for half" in matches[0][1]] == half
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+def test_a_declared_thornwood_trap_deals_the_damage_its_author_wrote(group_game):
+    """Grukk cut the briars and no draft could say what they cost: the trap was not declared, and the turn was lost (#2577)."""
+    import json
+    from core.managers import check_damage, check_hazards, checks_state
+
+    game = group_game
+    with open("characters/mara.json", "w") as stream:
+        json.dump({"name": "Mara", "level": 1, "experience_points": 0, "hitPoints": 20, "maxHitPoints": 20, "status": "alive",
+                   "abilities": dict.fromkeys(("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"), 10)}, stream)
+    ask = {"characterName": "Mara", "stat": "save:constitution", "dc": 13, "reason": "resisting the animated thorn barrier"}
+    reply = lambda oid: {"actions": [{"action": "rollCheck", "parameters": dict(ask, hazardId=oid)}]}
+    assert not check_damage.admitted(reply("NC02_animated_thorn_barriers"), game.party)
+    assert check_damage.admitted(reply("animated-thorn-barriers"), game.party)
+    block = check_hazards.projection((game.module, "NC02"))["content"]
+    assert json.loads(block.split("\n")[-1]) == [{
+        "hazardId": "animated-thorn-barriers", "label": "Save against the animated thorn barriers",
+        "stats": ["save:constitution"], "dc": 13}]
+
+    def hurt(face, check_id):
+        before = json.load(open("characters/mara.json"))["hitPoints"]
+        assert check_damage.stage(reply("animated-thorn-barriers")["actions"][0]["parameters"], check_id, None)["pending"]
+        assert check_damage.settle(checks_state.load_checks_state()["pending"][0], faces=[face])
+        return before - json.load(open("characters/mara.json"))["hitPoints"]
+
+    assert hurt(20, "c1") == 0 and 2 <= hurt(1, "c2") <= 12
+
+
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC05"), ("My_Own_Module", "NC05")], indirect=True)
 def test_the_arrival_shows_the_enemies_the_author_puts_in_plain_sight(group_game, monkeypatch, tmp_path):
     """Only those marked, only while they are here and hostile. Without a mark the request is what it always was."""
@@ -1804,6 +1861,208 @@ def test_group_leaving_without_a_method_is_counted_and_earns_nothing(group_game)
     assert "count" not in game.row()
     assert apply("resolveOccupant", act["parameters"], "dm:2", game.module, "RO06")["ok"]
     assert game.row()["count"] == 0 and game.row()["tally"][0]["count"] == 3 and game.each() == [0, 0]
+
+
+POST = pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "RO01"), ("My_Own_Module", "RO01")], indirect=True)
+
+
+def _parley(oid, outcome="departed", method="parley"):
+    return {"action": "resolveOccupant", "parameters": {
+        "occupantId": oid, "outcome": outcome, "reason": "goes home", "resolutionMethod": method}}
+
+
+def _tidied(game, *actions, origin=None):
+    import json
+    import main
+
+    ok, record = main._normalize_dm_candidate(
+        json.dumps({"narration": "They go.", "actions": actions}), game.party, event_origin=origin)
+    assert ok, record
+    assert record["original_response"] == record["fixed_response"]  # nothing the reviewer is told of
+    return json.loads(record["candidate"])["actions"]
+
+
+@POST
+def test_someone_who_is_no_threat_leaves_in_peace_whatever_method_is_named(group_game):
+    game = group_game
+    elen, tom = ("occ:%s/RO01/%s" % (game.module, name) for name in ("ranger_elen", "messenger_tom"))
+    origin, clock = game.xp.freeze(game.party), {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    assert {elen, tom} <= set(origin.bystanders) and origin.context() is None
+    for oid in (elen, tom):
+        assert game.xp.problem([_parley(oid)], origin) == game.xp.INVALID
+        for given in (origin, None):
+            acts = _tidied(game, clock, _parley(oid), origin=given)
+            assert acts[0] == clock and "resolutionMethod" not in acts[1]["parameters"]
+            assert acts[1]["parameters"] == {"occupantId": oid, "outcome": "departed", "reason": "goes home"}
+            assert game.xp.problem(acts, origin) is None and not game.xp.is_settlement(acts[1], origin)
+    assert game.occupants.apply_dm_action("resolveOccupant", acts[1]["parameters"], "dm:1", game.module, "RO01")["ok"]
+    assert tom not in game.xp.freeze(game.party).bystanders and game.each() == [0, 0]
+    # Every other claim about them goes back, and so does one about somebody who is not here.
+    for claim in (_parley(elen, "surrendered"), _parley(elen, "surrendered", "submission"), _parley(elen, "fled"),
+                  _parley(elen, "defeated", "takedown"), _parley(elen, "died", "takedown"), _parley(elen, "departed", "takedown"),
+                  _parley(elen, "departed", ["parley"]), _parley([elen]), _parley(tom, "died", "takedown"),
+                  _parley("occ:nobody"), _parley("occ:%s/RO06/bandit" % game.module)):
+        assert _tidied(game, claim) == [claim] and game.xp.problem([claim], game.xp.freeze(game.party)) == game.xp.INVALID
+    # Tom's leaving is on the record: entered again, it simply passes.
+    assert _tidied(game, clock, _parley(tom)) == [clock]
+    # Whoever turns hostile is no bystander, and in a fight nobody is.
+    game.occupants.apply_dm_action("setOccupantAttitude", {"occupantId": elen, "attitude": "hostile"}, "dm:2", game.module, "RO01")
+    assert elen not in game.xp.freeze(game.party).bystanders and _tidied(game, _parley(elen)) == [_parley(elen)]
+    game.party["worldConditions"]["activeCombatEncounter"] = "RO01-E1"
+    assert game.xp.freeze(game.party).bystanders == ()
+
+
+@CAMP
+def test_a_settlement_of_someone_whose_fate_stands_is_told_so(group_game):
+    """Sir Garran's surrender entered again was answered "Use an eligible occupant ID", and a turn was lost (#2577);
+    with these words 7 of 7 next drafts left it out (replay76)."""
+    game, gorvek = group_game, "occ:%s/TW05/bandit_captain_gorvek" % group_game.module
+    ask = lambda *claim: game.xp.problem([_parley(gorvek, *claim)], game.xp.freeze(game.party))
+    assert ask("surrendered", "submission") is None and game.xp.freeze(game.party).settled == ()
+    told = ("Bandit Captain Gorvek is already settled in the game's records: %s. Nothing is left to record. Leave "
+            "resolveOccupant out and tell the scene.")
+    before = None
+    for outcome in ("surrendered", "departed", "defeated"):
+        if before:
+            assert game.occupants.request('return occupant "%s" from %s "x";' % (gorvek, before), "back:" + outcome,
+                                          view=(game.place,))["ok"]
+            assert ask("surrendered", "submission") is None  # he is here again
+        assert game.occupants.apply_dm_action("resolveOccupant", {
+            "occupantId": gorvek, "outcome": outcome, "reason": "x"}, "dm:" + outcome, game.module, "TW05")["ok"]
+        before = outcome
+        for claim in (("surrendered", "submission"), ("surrendered", "parley"), ("defeated", "takedown"), ("departed", "parley")):
+            same, row = claim[0] == outcome, _parley(gorvek, *claim)
+            assert ask(*claim) == (told % outcome if same else game.xp.INVALID) and game.xp.is_correction(ask(*claim))
+            # The very same outcome passes as done before anything is asked of the storyteller. Whoever surrendered may
+            # still leave: that pays nothing, so it needs no method.
+            plain = {"action": row["action"], "parameters": {k: v for k, v in row["parameters"].items() if k != "resolutionMethod"}}
+            assert _tidied(game, row) == ([] if same else [plain if outcome == "surrendered" else row])
+    # A group is not one person: its count is asked for as before.
+    game.occupants.request('resolve occupant "%s" as fled;' % game.oid, "gone", view=(game.place,))
+    assert game.xp.problem([_parley(game.oid, "fled")], game.xp.freeze(game.party)) == game.xp.INVALID
+
+
+@CAMP
+@pytest.mark.parametrize("claim", [("departed", "parley"), ("departed", None), ("died", "takedown")])
+def test_a_single_creature_that_surrendered_may_still_leave(group_game, claim):
+    """The engine brings it back first, as it does a person (#1837), and records what became of it. Nothing is paid."""
+    import json
+    game, gorvek = group_game, "occ:%s/TW05/bandit_captain_gorvek" % group_game.module
+    send = lambda oid, n, outcome, **more: game.occupants.apply_dm_action("resolveOccupant", dict(
+        occupantId=oid, outcome=outcome, reason="x%d" % n, **more), "dm:%d" % n, game.module, "TW05")["ok"]
+    find = lambda oid: next(r for r in game.occupants.request(view=(game.place,))["live_state"]["occupants"] if r["id"] == oid)
+    assert send(gorvek, 1, "surrendered")
+    row = _parley(gorvek, *claim)
+    if claim[1] is None:
+        del row["parameters"]["resolutionMethod"]
+    row, = _tidied(game, row)
+    assert "resolutionMethod" not in row["parameters"] and game.xp.problem([row], game.xp.freeze(game.party)) is None
+    assert game.occupants.apply_dm_action("resolveOccupant", row["parameters"], "dm:2", game.module, "TW05")["ok"]
+    assert (find(gorvek)["count"], find(gorvek)["tally"]) == (0, [{"outcome": claim[0], "count": 1, "reason": "goes home"}])
+    assert game.each() == [0, 0]
+    # Whoever left or fell stays gone, a group is counted as before, and a creature joins as someone new.
+    assert not send(gorvek, 3, "surrendered") and not send(gorvek, 4, "fled")
+    assert send(game.oid, 5, "surrendered") and not send(game.oid, 6, "departed")
+    assert find(game.oid)["tally"][0]["outcome"] == "surrendered"
+
+
+@CAMP
+def test_what_the_record_already_holds_is_not_entered_again(group_game, tmp_path):
+    """The two drafts of the lost turn: the solved ritual and Sir Garran's surrender, both entered once more (#2577)."""
+    import json
+    game = group_game
+    origin, solve, yields, gorvek = _with_puzzles(game, tmp_path)
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    assert _tidied(game, solve["password"], yields) == [solve["password"], yields]  # the first time it counts
+    plain = {"action": "resolveOccupant", "parameters": {"occupantId": gorvek, "outcome": "surrendered", "reason": "again"}}
+    assert game.occupants.apply_dm_action("resolveOccupant", plain["parameters"], "dm:1", game.module, "TW05")["ok"]
+    # The puzzle that hangs on him is still open: his row stays with it.
+    assert _tidied(game, solve["password"], yields) == [solve["password"], yields]
+    origin = game.xp.freeze(game.party)
+    from dataclasses import replace
+    origin = replace(origin, puzzles=tuple(replace(p, solved=p.puzzle_id == "password") for p in origin.puzzles))
+    tidy = lambda *rows: _tidied(game, *rows, origin=origin)
+    assert tidy(solve["password"], yields) == [] and tidy(yields, clock, solve["password"]) == [clock]
+    assert tidy(plain, clock) == [clock]  # without a method the engine refused it after the text was shown
+    assert tidy(solve["password"], solve["lock"]) == [solve["lock"]]
+    # Anything else about him, or a claim the record does not hold, stands as written.
+    back = {"action": "returnOccupant", "parameters": {"occupantId": gorvek, "outcome": "surrendered"}}
+    other = json.loads(json.dumps(yields).replace("surrendered", "departed").replace("submission", "parley"))
+    two = json.loads(json.dumps(yields).replace('"reason"', '"count": 2, "reason"'))
+    for rows in ([back, yields], [two], [_parley(game.oid)], [{"action": "resolvePuzzle", "parameters": {}}]):
+        assert tidy(*rows) == rows
+    del other["parameters"]["resolutionMethod"]
+    assert tidy(json.loads(json.dumps(yields).replace("surrendered", "departed").replace("submission", "parley"))) == [other]
+
+
+@POST
+def test_a_goodbye_to_someone_who_is_not_in_the_party_is_told_what_fits(group_game):
+    """Merchant Kael was sent home with updatePartyNPCs and the game answered with the party's list (#2577); with these
+    words 5 of 5 next drafts let Kael go (replay76)."""
+    import main
+    game = group_game
+    elen, far = "occ:%s/RO01/ranger_elen" % game.module, "occ:%s/TW06/merchant_kael" % game.module
+    ask = lambda oid: main._party_change_refusal([{"action": "updatePartyNPCs", "parameters": {
+        "operation": "remove", "occupantId": oid, "lifecycleContext": {"reason": "carries word home"}}}], game.party, None, False)
+    name = next(row["name"] for row in game.occupants.request(view=(game.place,))["live_state"]["occupants"] if row["id"] == elen)
+    assert ask(elen) == (
+        f"{name} is not in the party but one of the people here. Leave updatePartyNPCs out. If {name} goes away, use "
+        "resolveOccupant with outcome departed, or moveOccupant to a known place.")
+    for oid in (far, "occ:%s/RO01/nobody" % game.module):  # not here: the party's list, as before
+        text = ask(oid)
+        assert text.startswith("updatePartyNPCs remove for the companion: No companion in the party carries %s. " % oid)
+        assert text.endswith(". Correct that action from the people listed, or drop it and narrate why it cannot happen.")
+    assert game.occupants.apply_dm_action("resolveOccupant", {
+        "occupantId": elen, "outcome": "departed", "reason": "goes home"}, "dm:1", game.module, "RO01")["ok"]
+    assert ask(elen).startswith("updatePartyNPCs remove for the companion: No companion")
+
+
+def test_a_listed_threat_is_never_a_bystander(group_game):
+    game = group_game
+    origin, act = game.xp.freeze(game.party), game.action(2)
+    assert game.oid in origin.standing and origin.bystanders == ()
+    assert _tidied(game, act) == [act] and game.xp.is_settlement(act, origin)
+    # Made friendly for nothing, it still does not leave by a parley the check refuses.
+    game.occupants.apply_dm_action("setOccupantAttitude", {"occupantId": game.oid, "attitude": "friendly"}, "dm:1", game.module, "RO06")
+    assert game.row()["attitude"] == "friendly" and game.xp.freeze(game.party).bystanders == ()
+    assert _tidied(game, act) == [act] and game.settle(2) == game.xp.INVALID and game.each() == [0, 0]
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02")], indirect=True)
+def test_a_rated_person_who_is_no_enemy_at_first_is_a_threat_and_no_bystander(group_game):
+    """Sylara is indifferent and has a challenge rating: a parley with her pays, so it stays a settlement."""
+    game = group_game
+    sylara = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    origin, act = game.xp.freeze(game.party), _parley(sylara)
+    assert sylara in origin.standing and sylara in dict(origin.eligible) and origin.bystanders == ()
+    assert _tidied(game, act) == [act] and game.xp.is_settlement(act, origin) and game.xp.problem([act], origin) is None
+
+
+def test_a_threat_that_leaves_beside_a_bystander_is_paid_alone(group_game):
+    game = group_game
+    guest = "occ:%s/RO01/ranger_marcus" % game.module
+    assert game.occupants.apply_dm_action(
+        "moveOccupant", {"occupantId": guest, "locationId": "RO06"}, "dm:1", game.module, "RO01")["ok"]
+    origin = game.xp.freeze(game.party)
+    assert origin.bystanders == (guest,)
+    acts = _tidied(game, _parley(guest), game.action(2), origin=origin)
+    assert game.xp.problem(acts, origin) is None
+    assert [game.xp.is_settlement(act, origin) for act in acts] == [
+        act["parameters"]["occupantId"] == game.oid for act in acts]
+
+
+@POST
+def test_the_reviewer_sees_the_plain_departure_and_it_is_what_is_approved(group_game, monkeypatch):
+    import json
+    import main
+
+    game, seen = group_game, []
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "unused")
+    monkeypatch.setattr(main, "validate_ai_response", lambda *a, **k: (seen.append(a[0]), (True, a[0]))[1])
+    draft = json.dumps({"narration": "She goes.", "actions": [_parley("occ:%s/RO01/ranger_elen" % game.module)]})
+    result = main._review_fresh_membership_candidate(draft, game.party, [], player_input="Farewell.")
+    assert result["status"] == "accepted" and seen == [result["candidate"]] and "event_xp_approval" not in result
+    assert "resolutionMethod" not in result["candidate"] and "departed" in result["candidate"]
 
 
 def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_game):
@@ -2680,6 +2939,72 @@ def test_the_helped_hart_ends_its_quest_and_then_walks_along(helper_reply, monke
     assert status() == "completed" and game.xp_of() == [100, 100]
 
 
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_walking_into_a_smithy_mends_no_forge(quest_game, monkeypatch):
+    """A creator's entries name rooms as `visited`. Being there neither ends nor pays them; a foe they name does.
+    Only an entry the author lists in `arrivals` ends by being there."""
+    import json
+    from utils import quest_player_formatter, quest_record
+
+    game = quest_game
+    monkeypatch.setattr(quest_player_formatter, "format_quests_for_player", lambda module: True)
+    foe = {"locationId": "RO06", "occupant": "bandit"}
+    side = lambda ident, title, **done: dict(  # noqa: E731
+        id=ident, title=title, description="", involvedLocations=[], status="not started", plotImpact="",
+        completion=dict(version=1, impact="It is done.", **done))
+    plot = {"plotTitle": "Three Cold Forges", "mainObjective": "Mend them.", "plotPoints": [{
+        "id": "PP001", "title": "The road to the forges", "description": "", "location": "RO06", "nextPoints": [],
+        "status": "not started", "plotImpact": "",
+        "completion": {"version": 1, "visited": ["RO06"], "impact": "The party reached the forges."},
+        "sideQuests": [side("SQ001", "Mend three forges", visited=["RO06", "RO04", "RO05"]),
+                       side("SQ002", "The thief at the forge", visited=["RO06"], resolved=[foe])]}]}
+    for name in ("module_plot_BU.json", "module_plot.json"):
+        (game.root / "modules" / game.module / name).write_text(json.dumps(plot))
+    status = lambda: {ident: entry["status"] for ident, _, entry in quest_record.entries(  # noqa: E731
+        quest_record.module_plot(game.module))}
+    declaration = game.root / "modules" / game.module / "module_declaration.json"
+    said = json.loads(declaration.read_text())
+    declare = lambda marks: declaration.write_text(json.dumps(dict(  # noqa: E731
+        {key: value for key, value in said.items() if key != "arrivals"}, **marks)))
+    game.quests.settle()
+    for marks in ({}, {"arrivals": None}, {"arrivals": 7}, {"arrivals": ["PP009", None]}):
+        declare(marks)
+        assert quest_record.typed_open_ids(game.module) == ["SQ002"]
+        assert quest_record.apply_typed_completions(game.module) == []
+    declare({"arrivals": ["PP001"]})
+    assert quest_record.typed_open_ids(game.module) == ["PP001", "SQ002"]
+    assert quest_record.apply_typed_completions(game.module) == ["PP001"]
+    game.quests.settle()
+    assert status() == {"PP001": "completed", "SQ001": "not started", "SQ002": "not started"}
+    assert game.xp_of() == [0, 0]
+    game.settle()
+    assert quest_record.apply_typed_completions(game.module) == ["SQ002"]
+    done = quest_record.apply_update(
+        {"plotPointId": "SQ001", "newStatus": "completed", "plotImpact": "All three burn."}, "forges", game.module)
+    assert done["outcome"] == "applied" and set(status().values()) == {"completed"}
+
+
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch"], indirect=True)
+def test_a_begun_game_keeps_the_steps_that_arriving_completes(quest_game):
+    """The shipped adventures list every entry they meant to end by being there. A game
+    begun before the list reads it from the installed copy."""
+    import json
+    from pathlib import Path
+    from utils import quest_record
+
+    for folder in (Path(__file__).resolve().parents[1] / "modules").iterdir():
+        if (folder / "module_declaration.json").is_file():
+            assert json.loads((folder / "module_declaration.json").read_text())["arrivals"] == [
+                ident for ident, _, entry in quest_record.entries(json.loads((folder / "module_plot_BU.json").read_text()))
+                if (entry.get("completion") or {}).get("visited")]
+    folder = quest_game.root / "modules" / quest_game.module
+    said = json.loads((folder / "module_declaration.json").read_text())
+    del said["arrivals"]
+    (folder / "module_declaration.json").write_text(json.dumps(said))
+    (folder / "module_plot.json").write_text((folder / "module_plot_BU.json").read_text())
+    assert {"PP001", "PP002", "PP003"} <= set(quest_record.typed_open_ids(quest_game.module))
+
+
 @pytest.mark.parametrize("lead", ["", "quest:"])
 def test_a_quest_written_out_with_its_module_is_that_quest(quest_game, lead):
     """The list of started tasks writes "quest:<module>/SQ005", and a reply wrote "<module>/SQ005"."""
@@ -3213,3 +3538,58 @@ def test_quest_xp_earns_the_level_the_storyteller_offers(quest_game):
     assert [key for key in sheet if key in order] == order
     assert (list(sheet["abilities"]), list(sheet["currency"])) == (["strength", "dexterity"], ["gold", "copper"])
     assert (sheet["experience_points"], sheet["level"], sheet["levelUpsPending"]) == (550, 1, 1)
+
+
+@CAMP
+def test_the_engine_rolls_for_a_single_creature_that_is_here(group_game, monkeypatch):
+    """Sir Garran's saving throw (#2577): the storyteller wrote it six times and the name check refused each."""
+    import json
+    import main as dm
+    from core.managers import checks_runtime, checks_state
+
+    game, gorvek = group_game, "Bandit Captain Gorvek"
+    # The players' own sheets are test stubs; the check itself runs in the real engine.
+    ask = lambda name, stat="save:wisdom", **more: dict(characterName=name, stat=stat, dc=30, roller="engine", **more)
+    refused = lambda name, **more: dm.normalize_character_names_in_response(json.dumps(
+        {"narration": "x", "actions": [{"action": "rollCheck", "parameters": ask(name, **more)}]}), game.party)[0] is None
+    assert not refused(gorvek) and not refused("bandit_captain_gorvek") and not refused("Mara")
+    # A near name, a group, somebody who stands elsewhere, a person without a stat block, a listed hazard.
+    for name in ("Gorvek", "Captain Gorvek", "Bandit Sentry", "Malarok the Corruptor", "Scout Kira"):
+        assert refused(name) and checks_runtime.stat_block_here(name, game.party) is None
+    assert refused(gorvek, hazardId="pit")
+    # Only rollCheck: nobody changes this creature's sheet or hands it things.
+    for action, field in (("updateCharacterInfo", "characterName"), ("acquireItem", "characterName"), ("transferItem", "toCharacter")):
+        assert dm.normalize_character_names_in_response(json.dumps(
+            {"narration": "x", "actions": [{"action": action, "parameters": {field: gorvek}}]}), game.party)[0] is None
+
+    told = checks_runtime.stage_roll_check(ask("bandit_captain_gorvek", reason="at the pit"))["resolved"]
+    assert told.startswith(gorvek + " Wisdom saving throw: the game rolled ") and "vs DC 30: fails" in told and "[at the pit]" in told
+    assert checks_runtime.check_results_note(4).count(told) == 1
+    assert not checks_state.failed_for_turn(4)  # his failure is not the party's: the turn keeps its leads
+    assert not checks_state.load_checks_state().get("pending")
+
+    path = "modules/%s/monsters/bandit_captain_gorvek.json" % game.module
+    with open(path, encoding="utf-8") as stream:
+        shipped = json.load(stream)
+
+    def bonus(**changes):
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(dict(shipped, **changes), stream)
+        block = checks_runtime.stat_block_here(gorvek, game.party)
+        return block and checks_runtime.checks.resolve(block, "save:wisdom", dc=10).bonus
+
+    assert bonus() == 0 and bonus(savingThrows=["wisdom"]) == 2
+    assert [bonus(savingThrows=["wisdom"], challengeRating=cr) for cr in (0.5, 5, 13, 24, 30)] == [2, 3, 5, 7, 9]
+    assert bonus(abilities=None) is None
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write("{")
+    assert checks_runtime.stat_block_here(gorvek, game.party) is None  # an unreadable block: refused as before
+    bonus()
+    oid = "occ:%s/TW05/bandit_captain_gorvek" % game.module
+    for outcome, rolls in (("surrendered", True), ("departed", False)):
+        game.occupants.request('return occupant "%s" from surrendered;' % oid, "back:" + outcome, view=(game.place,))
+        assert game.occupants.apply_dm_action("resolveOccupant", {
+            "occupantId": oid, "outcome": outcome, "reason": "x"}, "dm:" + outcome, game.module, "TW05")["ok"]
+        assert (checks_runtime.stat_block_here(gorvek, game.party) is not None) is rolls
+    monkeypatch.setattr(game.occupants, "request", lambda *a, **k: None)
+    assert refused(gorvek)  # the engine cannot be asked

@@ -4248,8 +4248,8 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
         result.update(fields)
         return result
 
-    def refused(text):
-        return outcome("correction", None, text=text)
+    def refused(text, **fields):
+        return outcome("correction", None, text=text, **fields)
 
     def lines(kind, ident, name):
         return build_lines(kind, ident, name, module, location, world, reason=reason)
@@ -4356,6 +4356,14 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
             else:
                 ident = _new_party_id(removed.get("name"), module, location, world, carried, id_suffix)
         elif oid:
+            person = _occupants.world_occupant(world, oid)
+            if (person is not None and person.get("kind") == "person" and person.get("count") != 0
+                    and person.get("location") == _occupants.place_id(module, location)):
+                # They stand here, so the text says what fits them; "from the people listed" would not.
+                return refused(
+                    "%s is not in the party but one of the people here. Leave updatePartyNPCs out. If %s goes "
+                    "away, use resolveOccupant with outcome departed, or moveOccupant to a known place."
+                    % ((person.get("name") or oid,) * 2), whole=True)
             return refused(
                 "No companion in the party carries %s. For a companion shown with a [slot], pass "
                 "rosterSlot (and this id if it is that companion's person). To return someone who "
@@ -7091,9 +7099,10 @@ def process_action(
                         invocation_claim=invocation_claim,
                     )
                 except LiveProviderCompletedError as refused:
-                    # #1087: a refused combat call ends this window. Nothing
-                    # was cleared: the fight stays active and resumes at the
-                    # next start or Load. The one selector says why.
+                    # #1087: a refused call before the fight's first turn
+                    # ends this window. Nothing was cleared: the fight stays
+                    # active and goes on at the player's next line. The one
+                    # selector says why.
                     error(
                         "FAILURE: A combat provider call was refused; the fight is kept",
                         exception=refused,
@@ -7103,6 +7112,7 @@ def process_action(
                     return create_return(status="error", response_data={
                         "provider_refusal": refusal["category"],
                         "provider_refusal_provider": refusal["provider"],
+                        "provider_refusal_connection": refusal["connection_class"],
                         "provider_refusal_moment": "combat",
                         "active_encounter": encounter_id,
                     })

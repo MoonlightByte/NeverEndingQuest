@@ -100,6 +100,7 @@ import re
 import hashlib
 import shutil
 import stat
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -116,6 +117,30 @@ register_callsite("T033", "core/generators/module_stitcher.py", 4016)
 # #2011: attempts per call at this site; build_attempt_bound reads them.
 T032_ATTEMPTS = 1
 T033_ATTEMPTS = 1
+
+# The start of the game checks the content of every adventure it may join
+# (T033), and the player waits for it although the opening scene does not use
+# the result. So a scan's checks follow the rules for optional calls, and the
+# first one the provider does not answer ends them all: {"unanswered": why}.
+# None outside a scan; a build's check keeps its own route.
+_SCAN_CHECK: ContextVar = ContextVar("module_scan_check", default=None)
+
+
+def _scan_check_route(provider):
+    """capture_and_fanout's arguments for one T033 call: the live route of an
+    optional call in the start's scan, else today's route."""
+    from utils.capture.live_provider_call import (
+        _LADDER_PROVIDERS, AdvisoryProviderScope, get_live_turn_scope,
+    )
+
+    parent = get_live_turn_scope() if _SCAN_CHECK.get() is not None else None
+    if parent is None:
+        return {"_live_selected": False}
+    # A provider with silence windows is asked again within the optional
+    # bound; one with a long clock of its own (Gemini, Local) is asked once.
+    return {"_live_selected": "advisory", "_wait_purpose": "adventure_check",
+            "_detached_scope": AdvisoryProviderScope(
+                parent, "adventure_check", completion_required=provider in _LADDER_PROVIDERS)}
 
 # Set script name for logging
 set_script_name("module_stitcher")
@@ -4101,6 +4126,9 @@ Create atmospheric travel narration that leads into this adventure."""
         verdicts.  The integration caller blocks both non-safe states while
         preserving unavailable modules for a later retry.
         """
+        scan = _SCAN_CHECK.get()
+        if scan is not None and scan["unanswered"]:
+            return ModuleSafetyResult(ModuleSafetyStatus.UNAVAILABLE, scan["unanswered"])
         try:
             # Prepare content summary for AI review
             content_summary = {
@@ -4150,6 +4178,7 @@ Respond with JSON:
                 ],
                 model=summ_config["model"],
                 temperature=0.1,
+                **_scan_check_route(MODEL_PROVIDER),
                 **{k: v for k, v in summ_config.items() if k != "model"})
 
             ai_response = response.choices[0].message.content
@@ -4211,6 +4240,13 @@ Respond with JSON:
                 f"Warning: AI content validation failed: {e} "
                 "(integration deferred)"
             )
+            if scan is not None:
+                from utils.provider_errors import connection_class
+
+                if connection_class(e) is not None:
+                    # The provider, not this module: the next one's check
+                    # would only keep the player waiting for the same.
+                    scan["unanswered"] = f"Safety validator unavailable: {e}"
             return ModuleSafetyResult(
                 ModuleSafetyStatus.UNAVAILABLE,
                 f"Safety validator unavailable: {e}",
@@ -4598,9 +4634,13 @@ Respond with JSON:
                 )
                 self._note_lifecycle_blocked(recovery.reason)
                 return []
-            return self._scan_and_integrate_new_modules_locked(
-                priority_module=priority_module
-            )
+            scan = _SCAN_CHECK.set({"unanswered": None})
+            try:
+                return self._scan_and_integrate_new_modules_locked(
+                    priority_module=priority_module
+                )
+            finally:
+                _SCAN_CHECK.reset(scan)
 
     def _note_lifecycle_blocked(self, reason) -> None:
         """List the modules a lifecycle-blocked scan left waiting.

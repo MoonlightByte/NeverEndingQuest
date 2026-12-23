@@ -9,7 +9,8 @@ import type { ProviderSettings } from '../../stores/dialogs'
 export const KEY_HELP =
   'Paste your OpenAI key here for OpenAI or Legacy. It’s saved on this device for all heroes and sent only to OpenAI.'
 
-export const KEY_RESTART = 'Restart the game to start using the new key.'
+/** A running game takes the new key at its next request. */
+export const KEY_NO_RESTART = 'You don’t need to restart the game.'
 
 export const KEY_NO_KEYCHAIN =
   'No system keychain was found, so your key is saved in the file user_settings.json in the game folder. Anyone who can open that folder can read it. Do not share or upload that file.'
