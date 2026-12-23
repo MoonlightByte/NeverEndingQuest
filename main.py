@@ -5654,7 +5654,8 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         before = list(actions)
         # Someone who is no threat and leaves in peace just leaves, before
         # anything below asks what is a settlement.
-        actions[:] = event_xp.plain_departures(actions, event_origin)
+        # What the record already holds is not entered again.
+        actions[:] = event_xp.without_repeats(event_xp.plain_departures(actions, event_origin), event_origin)
         unpaid = actions != before
         # Who is settled here is settled before the party leaves, wherever
         # the reply lists it; the rest is the move as any other.
