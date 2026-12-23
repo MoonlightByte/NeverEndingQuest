@@ -182,7 +182,8 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "attackOnCast": false
     },
     "antilife_shell": {
       "name": "Antilife Shell",
@@ -239,7 +240,8 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "attackOnCast": false
     },
     "arcane_lock": {
       "name": "Arcane Lock",
@@ -1455,7 +1457,8 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "attackOnCast": false
     },
     "find_the_path": {
       "name": "Find the Path",
@@ -1799,7 +1802,8 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "attackOnCast": false
     },
     "glibness": {
       "name": "Glibness",
@@ -3801,7 +3805,8 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "attackOnCast": false
     },
     "sunbeam": {
       "name": "Sunbeam",

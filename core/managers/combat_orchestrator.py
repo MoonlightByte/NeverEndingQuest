@@ -33,7 +33,9 @@ from core.combat.bonus_actions import (
     bonus_name_refused,
     second_wind_pool,
 )
-from core.combat.pipeline import CombatBonusAttackRollRequired, _intent_for_actor, _ordered_intents
+from core.combat.pipeline import (
+    CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents,
+)
 from core.combat.resolver import (
     _action_entries,
     _ammunition_row,
@@ -74,6 +76,7 @@ from core.combat.resolver import (
 from core.managers.combat_state import (
     combatant_by_id,
     ensure_combat_state,
+    is_hostile,
     is_turn_eligible,
     normalize_npc_voice_intents,
     resolve_creature_controller,
@@ -1693,6 +1696,42 @@ def _validate_unrolled_player_damage(batch, encounter, characters, pending, kept
         )
 
 
+def _attack_roll_answered(intent, answered):
+    """Whether one of this turn's answered rolls is the intent's d20."""
+    spell = next((intent[f].strip() for f in ("spellName", "ability")
+                  if intent.get("action") == "cast" and isinstance(intent.get(f), str) and intent[f].strip()), "")
+    return any(_roll_request_purpose({"phase": item["phase"], "spellName": spell}) == "attack" for item in answered)
+
+
+def _spell_rolls_due(batch, encounter, pending, kept, corrected):
+    """{actorId: "correct" | "ask"}: the player casts a spell attack at an
+    enemy, states no hit points, and nobody rolled its d20 this turn. The
+    first such answer goes back to the model; for an actor in ``corrected``
+    code asks for the d20, so the cast is never spent on nothing and the turn
+    never stops on it. Typed fields only."""
+    from core.ai.srd_roll_contracts import is_spell_attack
+
+    answered = _answered_rolls(pending, kept)
+    due = {}
+    for intent in (batch or {}).get("intents", []) or []:
+        if not isinstance(intent, dict) or intent.get("mode") != "adjudicated" or intent.get("action") != "cast":
+            continue
+        actor = combatant_by_id(encounter, intent.get("actorId"))
+        target = combatant_by_id(encounter, intent.get("targetId"))
+        targets = intent.get("targets") if isinstance(intent.get("targets"), list) else []
+        if (
+            isinstance(actor, dict)
+            and _is_human_controlled(encounter, actor)
+            and isinstance(target, dict)
+            and is_hostile(target)
+            and not any(isinstance(row, dict) and type(row.get("hpDelta")) is int for row in targets)
+            and is_spell_attack(intent, on_cast=True)
+            and not _attack_roll_answered(intent, answered)
+        ):
+            due[intent["actorId"]] = "ask" if intent["actorId"] in corrected else "correct"
+    return due
+
+
 def _validate_attack_outcome(batch, encounter, characters, pending, kept=None):
     """#1781: the player's adjudicated attack whose d20 was answered this turn
     goes back to the model when the reply states no outcome and asks for
@@ -1714,9 +1753,7 @@ def _validate_attack_outcome(batch, encounter, characters, pending, kept=None):
             or not is_attack_roll_action(intent)
         ):
             continue
-        spell = next((intent[f].strip() for f in ("spellName", "ability")
-                      if intent.get("action") == "cast" and isinstance(intent.get(f), str) and intent[f].strip()), "")
-        if not any(_roll_request_purpose({"phase": item["phase"], "spellName": spell}) == "attack" for item in answered):
+        if not _attack_roll_answered(intent, answered):
             continue
         raise CombatIntentError(
             (
@@ -4790,6 +4827,8 @@ def execute_agentic_turn(
     asked_dc_corrected = set()
     damage_asked = False
     outcome_asked = False
+    # The player's casts sent back once for a spell attack without its d20.
+    spell_rolls_corrected = set()
     unresolved_weapons = {x["weaponRowRequiredFor"] for x in live_exchanges(pending)
                           if isinstance(x.get("weaponRowRequiredFor"), str)}
     refused_weapon_humans = set()
@@ -5213,6 +5252,7 @@ def execute_agentic_turn(
                 # #145: a hand-over moves only between sheets the commit writes.
                 "durable_owners": frozenset(character_paths or ()),
                 "companion_ids": read_combat_companion_ids(),
+                "spell_rolls_due": _spell_rolls_due(batch, encounter, pending, accepted_faces, spell_rolls_corrected),
             }
             world_focus = ({"paths": character_paths, "casts": [], "outside": {}}
                            if invocation_claim is not None and character_paths
@@ -5357,6 +5397,8 @@ def execute_agentic_turn(
                 asked_dc_corrected.add(exc.actor_id)
             asked_issue = exc.feedback.get("issue") if isinstance(getattr(exc, "feedback", None), dict) else None
             asked_again = asked_issue in ("1606", "1781")
+            if isinstance(exc, CombatSpellRollDue):
+                spell_rolls_corrected.add(exc.actor_id)
             if asked_issue == "1606":
                 # #1606: one correction per attempt loop; the next batch stands.
                 damage_asked = True

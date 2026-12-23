@@ -69,6 +69,13 @@ from core.managers.combat_state import (
 )
 
 
+PLAYER_OUTCOME_REMEDY = (
+    "From the player's rolls, give targets [{combatantId, hpDelta}] "
+    "(hpDelta 0 on a miss), or set requiresPlayerInput for the roll it "
+    "still needs (the damage dice after a hit)."
+)
+
+
 class CombatIntentError(ValueError):
     """A provider-produced intent cannot safely resolve the claimed window."""
 
@@ -80,6 +87,11 @@ class CombatIntentError(ValueError):
 
 class CombatPlayerInputRequired(CombatIntentError):
     """The player's claimed turn needs a roll or decision before resolution."""
+
+
+class CombatSpellRollDue(CombatIntentError):
+    """The player's cast of a spell attack states no outcome, and nobody has
+    rolled its d20 yet. The intent goes back once; the next time code asks."""
 
 
 class CombatBonusAttackRollRequired(Exception):
@@ -712,7 +724,7 @@ def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonu
 
 def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_source, clamp_feature_heals=False,
                            drop_removals_for=(), durable_owners=frozenset(), world_focus=None,
-                           *, companion_ids=frozenset()):
+                           *, companion_ids=frozenset(), spell_rolls_due=None):
     """Resolve a provider batch sequentially and return staged events.
 
     The batch must contain one ordered intent per claimed actor. Actors
@@ -724,7 +736,10 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
     over its typed limit; a heal still over it is clamped and journaled.
     ``durable_owners`` (#145): the names whose sheets are character files the
     commit writes; only they give or receive a ``handOver``.
+    ``spell_rolls_due``: {actorId: "correct" | "ask"} for the player's cast of
+    a spell attack that states no outcome before its d20 is rolled.
     """
+    spell_rolls_due = spell_rolls_due or {}
     if not isinstance(pending_turn, dict):
         raise CombatIntentError("A persisted pending turn is required")
     state = encounter.get("combatState") or {}
@@ -1079,11 +1094,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 # feature heal) are raised first, below: a shot with an empty
                 # quiver gets the engine's refusal, not a request for an outcome.
                 if controller == "human":
-                    remedy = (
-                        "From the player's rolls, give targets [{combatantId, hpDelta}] "
-                        "(hpDelta 0 on a miss), or set requiresPlayerInput for the roll it "
-                        "still needs (the damage dice after a hit)."
-                    )
+                    remedy = PLAYER_OUTCOME_REMEDY
                 else:
                     remedy = (
                         "Declare it with mode 'known', the listed weapon/action row's rowRef as "
@@ -1216,6 +1227,23 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 "; ".join(event_problems),
                 actor_id,
                 {"violations": event_problems},
+            )
+        # After every refusal above: a cast the engine turns down is never rolled for.
+        if spell_rolls_due.get(actor_id) == "correct":
+            raise CombatSpellRollDue(
+                "%s's attack on %s states no outcome. No attack roll has been made yet: ask for the d20 first. %s"
+                % (actor.get("name") or actor_id,
+                   combatant_by_id(next_encounter, intent["targetId"]).get("name") or intent["targetId"],
+                   PLAYER_OUTCOME_REMEDY),
+                actor_id,
+                {"retryable": True},
+            )
+        if spell_rolls_due.get(actor_id) == "ask":
+            # The player's line comes from the typed fields (_request_text).
+            raise CombatPlayerInputRequired(
+                "The player's turn needs additional input", actor_id,
+                {"request": {"kind": "roll", "phase": "attack", "die": "1d20",
+                             "spellName": intent.get("ability") or intent.get("spellName")}},
             )
         next_encounter, next_characters = apply_resolution(
             next_encounter,

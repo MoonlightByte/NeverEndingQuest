@@ -1135,6 +1135,35 @@ def test_an_eldritch_blast_answer_opens_the_d20_at_once(casting, ask):
     assert pending["weaponAttack"]["phase"] == "attack" and not pending["weaponAttack"].get("ready")
 
 
+D20_FIRST = ("Mira's attack on Gorvek states no outcome. No attack roll has been made yet: ask for the d20 first. "
+             "From the player's rolls, give targets [{combatantId, hpDelta}] (hpDelta 0 on a miss), or set "
+             "requiresPlayerInput for the roll it still needs (the damage dice after a hit).")
+
+
+@pytest.mark.parametrize("name,level", [("Eldritch Blast", 5), ("Chill Touch", 1)])
+@pytest.mark.parametrize("effects", [[], [{"op": "add", "combatantId": "g", "effect": {
+    "name": "Hex", "description": "Cursed by Mira.", "concentration": True}}]])
+def test_an_attack_spell_without_its_d20_goes_back_once_then_code_asks(casting, name, level, effects):
+    empty = {"ability": name, "effects": effects}
+    told, corrections, pending = casting("I cast it.", empty, empty, level=level)
+    assert [c and (c["error"], c["details"]) for c in corrections] == [None, (D20_FIRST, {"retryable": True})]
+    assert told == "Roll 1d20 for your %s attack, or I can roll it for you." % name
+    ask = pending["playerExchanges"][-1]
+    assert (ask["requestedRoll"], ask["requestedPhase"]) == ("1d20", "attack") and not pending.get("weaponAttack")
+    # The answered d20 is never asked for again: the older check for its outcome takes over, once.
+    told, corrections, _ = casting("15", empty, empty, level=level)
+    assert told == "turn played" and not any(c and "No attack roll" in c["error"] for c in corrections)
+    assert effects or "attack roll is answered" in corrections[1]["error"]
+
+
+@pytest.mark.parametrize("answer", [
+    {"ability": "Animate Objects"}, {"ability": "Charm Person"},
+    {"targets": [{"combatantId": "g", "hpDelta": 0}]}, {"targetId": "p"}])
+def test_other_casts_are_not_asked_for_a_d20(casting, answer):
+    told, corrections, _ = casting("I cast it.", answer, level=5)
+    assert told == "turn played" and corrections == [None]
+
+
 def test_from_level_5_the_planner_still_asks_for_the_dice_of_more_beams(casting):
     ask = {"kind": "roll", "phase": "damage", "die": "3d10", "spellName": "Eldritch Blast", "prompt": "Roll 3d10."}
     from core.ai.srd_roll_contracts import audit_spell_roll_request
@@ -1143,3 +1172,34 @@ def test_from_level_5_the_planner_still_asks_for_the_dice_of_more_beams(casting)
     status = [audit_spell_roll_request({"ability": "Eldritch Blast", "requiresPlayerInput": ask}, {"level": level})["status"]
               for level in (4, 5)]
     assert status == ["rules_drift_reject", "rules_drift_unchecked_ambiguous"]
+
+
+@pytest.mark.parametrize("controlled", ["player", "npc"])
+def test_only_the_players_cast_waits_for_a_d20(controlled):
+    from core.managers import combat_orchestrator as co
+
+    encounter, _ = world()
+    encounter["creatures"][0]["type"] = controlled
+    batch = {"intents": [dict(cast(), ability="Chill Touch")]}
+    assert co._spell_rolls_due(batch, encounter, {}, None, ()) == ({"p": "correct"} if controlled == "player" else {})
+
+
+def test_a_cast_that_cannot_be_paid_is_refused_before_any_d20(casting):
+    spend = [{"owner": "Mira", "kind": "spellSlot", "name": "level2", "delta": -1}]
+    told, corrections, _ = casting("I cast it.", {"ability": "Scorching Ray", "resources": spend},
+                                   {"requiresPlayerInput": {"kind": "choice", "prompt": "What instead?"}}, level=5)
+    assert told == "What instead?" and "level2" in corrections[1]["error"] and "d20" not in corrections[1]["error"]
+
+
+def test_unreadable_roll_contracts_never_stop_a_cast(casting, monkeypatch, tmp_path):
+    from core.ai import srd_roll_contracts
+
+    monkeypatch.setattr(srd_roll_contracts, "CONTRACT_PATH", tmp_path / "gone.json")
+    srd_roll_contracts.load_spell_roll_contracts.cache_clear()
+    srd_spell_attacks.load_spell_attacks.cache_clear()
+    try:
+        told, corrections, _ = casting("I cast Eldritch Blast.", {})
+    finally:
+        srd_roll_contracts.load_spell_roll_contracts.cache_clear()
+        srd_spell_attacks.load_spell_attacks.cache_clear()
+    assert told == "turn played" and corrections == [None]
