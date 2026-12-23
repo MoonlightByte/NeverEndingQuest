@@ -590,16 +590,29 @@ def _change_note(others):
                        "for the hero stays. The others: " + "; ".join(f"{m['display_name']} ({_level_label(m)})" for m in others) + ".")
 
 
-def _changed_adventure(proposal, module, others):
+def _other_adventures(module):
+    """The adventures the player can change to in the hero talk: every other installed one."""
+    return [m for m in scan_available_modules() if m["name"] != module["name"]]
+
+
+def _wanted_adventure(proposal, module, others):
     """The adventure the guide's typed field changes to, or None. A name that cannot be taken is sent back."""
     wanted = proposal.pop("adventure", None)
     named = lambda m: _menu_key(wanted) in (_menu_key(m["name"]), _menu_key(m.get("display_name", "")))  # noqa: E731
     if not wanted or named(module):
         return None
     if not any(map(named, others)):
+        if isinstance(wanted, str) and _menu_key(wanted) in ("", "null", "none"):
+            return None  # the JSON null, written as a word
         raise ValueError("adventure can only be one of: "
                          + ", ".join(m.get("display_name", m["name"]) for m in others or [module]))
     return next(filter(named, others))
+
+
+def _change_adventure(conversation, scope, module):
+    """Make this the adventure of the hero talk. Returns the record the talk goes on with; a restart finds it in the checkpoint."""
+    _set_startup_progress(conversation, live_scope=scope, module=module["name"], location=None)
+    return module
 
 
 def present_module_options(conversation, modules, fact=""):
@@ -879,15 +892,14 @@ def select_or_create_character(conversation, module):
 
 def create_new_character(conversation, module):
     """The shared interview owns validation and durable finalization."""
-    while module:
-        character = ai_character_interview(conversation, module)
-        if character:
-            return character["name"]
-        # Changed in the talk: on as after a restart, with the adventure of the checkpoint and the same player line.
-        module = select_module(conversation)
-        if module and reset_foreign_save(module["name"]):
+    while True:
+        done = ai_character_interview(conversation, module)
+        if not done or "change_to" not in done:
+            return done["name"] if done else None
+        # Changed in the talk: on as after a restart, with the same player line.
+        module = done["change_to"]
+        if reset_foreign_save(module["name"]):
             save_startup_conversation(conversation)
-    return None
 
 
 def _use_existing_startup_character(conversation, module, selected):
@@ -2564,7 +2576,8 @@ def _still_needed_text(blocks):
 
 
 def ai_character_interview(conversation, module):
-    """One agent-authored, independently reviewed startup turn at a time."""
+    """One agent-authored, independently reviewed startup turn at a time.
+    Returns the hero, or {"change_to": adventure} when the player changes the adventure."""
     from utils.capture.live_provider_call import (
         LiveProviderSuperseded, open_live_turn_scope, finish_live_turn_scope,
     )
@@ -2588,7 +2601,7 @@ def ai_character_interview(conversation, module):
             _append_scope([conversation], menu, None)
         else:
             warning("Startup creation scope unavailable; the interview continues without it", category="startup")
-    installed = [m for m in scan_available_modules() if m["name"] != module["name"]]
+    others = _other_adventures(module)
     while True:
         scope = open_live_turn_scope()
         try:
@@ -2601,7 +2614,7 @@ def ai_character_interview(conversation, module):
             turn["hard_pick"] = _hard_pick_note(conversation, module, opening)
             # Not in the answer to the line that has just picked this adventure: its checkpoint is newer than the line.
             answered = (_startup_progress(conversation) or {}).get("latest_user_index")
-            turn["others"] = installed if answered != _latest_player_index(conversation) else []
+            turn["others"] = others if answered != _latest_player_index(conversation) else []
             since = len(correction_context)
             next_request = None
 
@@ -2687,10 +2700,9 @@ def ai_character_interview(conversation, module):
                     except RecursionError as exc:
                         raise StartupContractError(
                             "Startup response must contain one JSON object", "no_json") from exc
-                    changed = _changed_adventure(authored_proposal, module, turn.get("others") or [])
-                    if changed:
-                        _set_startup_progress(conversation, live_scope=scope, module=changed["name"], location=None)
-                        return None
+                    wanted = _wanted_adventure(authored_proposal, module, turn.get("others") or [])
+                    if wanted:
+                        return {"change_to": _change_adventure(conversation, scope, wanted)}
                     stage = "scope"
                     scope_result = False
                     if scoped:

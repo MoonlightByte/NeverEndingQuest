@@ -1485,6 +1485,7 @@ def _change_talk(scoped, monkeypatch, start, *steps):
     shelf = {"Low_Road": _adventure("Low_Road", 1, 2), "High_Keep": _adventure("High_Keep", 3, 5)}
     monkeypatch.setattr(scoped, "scan_available_modules", lambda: copy.deepcopy(list(shelf.values())))
     monkeypatch.setattr(scoped, "reset_foreign_save", lambda name: False)
+    monkeypatch.setattr(scoped, "select_module", lambda c: pytest.fail("the talk goes on with the adventure it was given"))
     conversation = scoped.initialize_startup_conversation()
     conversation.append(dict(role="user", content="2"))
     scoped._set_startup_progress(conversation, module=start, phase="interview")
@@ -1562,6 +1563,65 @@ def test_an_adventure_that_cannot_be_taken_is_sent_back(scoped, monkeypatch):
     assert scoped._startup_progress(conversation)["module"] == "Low_Road"
 
 
+@pytest.mark.parametrize("word", ["null", "None", " NULL ", " "])
+def test_an_empty_word_for_the_adventure_changes_nothing(scoped, monkeypatch, word):
+    # A model that writes the empty value as a word is not told the name of an adventure nobody asked for.
+    conversation, calls = _change_talk(scoped, monkeypatch, "High_Keep", (None, [_change_turn("Hello.", word)]),
+                                       ("A bard.", [_change_turn("A bard!", word)]))
+    assert len(calls) == 2 and "adventure can only be one of" not in json.dumps([note for note, _ in calls])
+    assert scoped._startup_progress(conversation)["module"] == "High_Keep"
+    assert not any('"adventure"' in m["content"] for m in conversation if m["role"] == "assistant")
+
+
+def test_an_empty_word_that_is_an_adventures_name_is_that_adventure(wizard):
+    here, none = _adventure("High_Keep", 3, 5), _adventure("None", 1, 2)
+    assert wizard._wanted_adventure(dict(adventure="none"), here, [none]) == none
+    assert wizard._wanted_adventure(dict(adventure="none"), here, []) is None
+    with pytest.raises(ValueError, match="can only be one of: None"):
+        wizard._wanted_adventure(dict(adventure="nothing"), here, [none])
+
+
+def test_the_plain_words_after_a_handed_back_turn_name_no_other_adventure(scoped, monkeypatch):
+    broken = ["not a startup response"] * scoped.STARTUP_TURN_REJECTION_LIMIT
+    _, calls = _change_talk(scoped, monkeypatch, "High_Keep", (None, [_change_turn("High Keep, then!")]),
+                            ("A bard.", broken + ["Your choices are kept."]), ("Go on.", [_change_turn("And now?")]))
+    told = ["The player can still change the adventure." in note["instruction"] for note, _ in calls]
+    assert told == [False] + [True] * len(broken) + [False, True]
+    assert "answer in plain words" in calls[len(broken) + 1][0]["instruction"]
+
+
+def test_the_talk_is_saved_again_when_the_change_clears_an_old_game(scoped, monkeypatch):
+    # The clean-up removes the setup file; the talk is written again before the guide is asked.
+    done, conversation = [], [dict(role="user", content="The other one.")]
+
+    def talk(conversation, module):
+        done.append(module["name"])
+        return {"name": "Alden"} if module["name"] == "Low_Road" else {"change_to": _adventure("Low_Road", 1, 2)}
+
+    monkeypatch.setattr(scoped, "ai_character_interview", talk)
+    monkeypatch.setattr(scoped, "reset_foreign_save", lambda name: done.append("cleared for " + name) or True)
+    monkeypatch.setattr(scoped, "save_startup_conversation", lambda c, **k: done.append(c is conversation))
+    assert scoped.create_new_character(conversation, _adventure("High_Keep", 3, 5)) == "Alden"
+    assert done == ["High_Keep", "cleared for Low_Road", True, "Low_Road"]
+
+
+def test_one_place_lists_the_adventures_and_one_makes_the_change(scoped, monkeypatch):
+    # The hosted game replaces both: it lists what the player owns, and keeps the title in its tracker.
+    listed, change, made = scoped._other_adventures, scoped._change_adventure, []
+    monkeypatch.setattr(scoped, "_other_adventures", lambda module: [
+        m for m in listed(module) + [_adventure("Dry_Well", 1, 1)] if m["name"] != "Low_Road"])
+    monkeypatch.setattr(scoped, "_change_adventure", lambda c, scope, module: made.append(module["name"]) or dict(
+        change(c, scope, module), display_name="The Dry Well"))
+    conversation, calls = _change_talk(scoped, monkeypatch, "High_Keep", (None, [_change_turn("High Keep, then!")]), (
+        "The other one.", [_change_turn("x", "Low Road"), _change_turn("x", "Dry Well"), _change_turn("The Dry Well!")]))
+    notes = [note for note, _ in calls]
+    assert notes[1]["instruction"].endswith("The others: Dry Well (Levels 1-1).")
+    assert "adventure can only be one of: Dry Well. " in str(notes[2]["engine_answer"]) and made == ["Dry_Well"]
+    opened = [json.loads(m["content"])["selected_adventure"] for m in calls[3][1] if '"selected_adventure"' in m["content"]]
+    assert [a["display_name"] for a in opened] == ["The Dry Well"]
+    assert scoped._startup_progress(conversation)["module"] == "Dry_Well"  # where a restart goes on
+
+
 @pytest.mark.parametrize("gone", [["version"], ["refused"], ["version", "refused"]])
 def test_an_answer_without_its_constant_parts_is_taken_at_once(scoped, monkeypatch, gone):
     # replay52: 5 of 12 answers that changed the adventure left out version, one of them choice_turn.refused as well.
@@ -1615,8 +1675,7 @@ def test_the_game_begins_in_the_changed_adventure(scoped, monkeypatch):
     def talk(conversation, module):
         seen.append(module["name"])
         if module["name"] == "High_Keep":
-            scoped._set_startup_progress(conversation, module="Low_Road")
-            return None
+            return {"change_to": scoped._change_adventure(conversation, None, shelf[0])}
         return {"name": "Alden"}
 
     for name, stand_in in (("initialize_startup_conversation", lambda: conversation), ("ai_character_interview", talk),
