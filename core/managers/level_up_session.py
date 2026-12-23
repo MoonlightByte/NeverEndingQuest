@@ -38,6 +38,13 @@ _PROMPT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
                        "prompts", "leveling", "level_up_agent.txt")
 _MAX_CORRECTIONS_PER_TURN = 2
 _MAX_AGENT_FAILURES = 3
+_MAX_UNSETTLED_TURNS = 3
+_REFUSED_PLAYER = (". Nothing is on the sheet yet. Tell the player and ask for their choice; "
+                   "choose yourself only if they left it to you.")
+_ANSWER_AGAIN = ". Answer again with valid choices."
+_THE_PLAYERS_SPELLS = ("Give only the spells that the player named, kept or left to you, even when that is fewer than "
+                       "the count: the rules then see to the rest. If the player named or kept spells, a \"yes\" or "
+                       "\"go on\" does not ask you to add one.")
 _SCHEDULED_SCENE_INSTRUCTION = (
     '- For a companion packet with "scene", call the growth advancement or advancing and ground it in the '
     'scene when available. Others may notice and a friend may remark. Omit level numbers and experience '
@@ -52,6 +59,24 @@ class _ScheduledTargetChanged(Exception):
 
 def _pick_names(value: Any) -> List[str]:
     return value if isinstance(value, list) else [value]
+
+
+def _plain_pick(cid: str, value: Any) -> str:
+    """A pick as the player reads it before the sheet is written: names, no data."""
+    if isinstance(value, dict):
+        words = [" ".join(str(value[key]) for key in ("feat", "method", "roll") if value.get(key))]
+        rises = value.get("asi") if isinstance(value.get("asi"), dict) else {}  # unchecked beside a feat without one
+        words += [f"{str(ability).capitalize()} {rise:+d}" for ability, rise in rises.items() if type(rise) is int]
+    else:
+        words = _pick_names(value)
+    label = cid.removesuffix("_owed").replace("_", " ").capitalize()
+    return f"{label}: {', '.join(word for word in words if word) or 'none'}."
+
+
+def _always_prepared_line(names: List[str]) -> str:
+    # ASCII, as every line of this conversation is ("Hunter's Mark" is stored with a curly apostrophe).
+    listed = " and ".join(name.replace("\u2019", "'") for name in names)
+    return f"{listed} {'is' if len(names) == 1 else 'are'} always prepared and {'does' if len(names) == 1 else 'do'} not count"
 
 
 def _species_changes(sheet: Dict[str, Any], changes: Dict[str, Any],
@@ -125,9 +150,13 @@ class LevelUpSession:
         self._choices: Dict[str, Any] = {}
         self._features_text: Dict[str, str] = {}
         self._spells = srd_choices.spells()
+        self._gift_spells: Optional[List[Dict[str, Any]]] = None
+        self._short: Optional[List[str]] = None  # the last answer's prepared list, when it is only too short
+        self._short_told = False  # the player's guide has been told once that spells are missing
         self._last_turn: Optional[LevelUpTurn] = None
         self.is_player = False
         self._failures = 0
+        self._unsettled_turns = 0  # player turns in a row that ended without a settled answer
         self._refusal_text = None  # #442: an account refusal's line ends the session
         self._committed = False
         self._scheduled_scene = scheduled_scene
@@ -246,10 +275,15 @@ class LevelUpSession:
     # ---- one agent turn ---------------------------------------------------------
     def _turn(self) -> LevelUpTurn:
         corrections: List[str] = []
+        refused: List[str] = []  # the choices whose pick the rules refused in this turn
+        turned_down: List[str] = []  # those of the last answer
+        short: Optional[Dict[str, Any]] = None  # this turn's last prepared list that is only too short
         for _ in range(_MAX_CORRECTIONS_PER_TURN + 1):
             with self.commit_guard():
                 pass
-            answer = self._ask_agent(corrections)
+            answer = self._ask_agent(corrections, bool(turned_down))
+            if answer is None and self._refusal_text and short and not self.is_player:
+                break
             if answer is None and self._refusal_text:
                 # #442: retrying cannot help an account refusal.
                 return self._terminal("not_applied", self._refusal_text)
@@ -276,31 +310,78 @@ class LevelUpSession:
                 not isinstance(raw_narration, str) or not raw_narration.strip()
             ):
                 continue
-            problems = self._take_choices(choices or {})
+            problems, turned_down = self._take_choices(choices or {})
+            refused.extend(cid for cid in turned_down if cid not in refused)
             for name, text in (features or {}).items():
                 if isinstance(text, str) and text.strip():
                     self._features_text[str(name)] = text.strip()
             narration = str(raw_narration or "").strip()
+            if self._short is not None:
+                asked = short is not None or self._short_told
+                short = {"prepared_spells": self._short, "narration": narration}
+                self._short_told = self.is_player
+                if asked and len(problems) == 1:
+                    # The guide was told, and only this list is still too short: a companion's is taken; a
+                    # player's becomes the proposal when it is the last open choice; else the guide is
+                    # asking the player for the rest.
+                    problems = []
+                    others = [c for c in self._effective_points() if c["id"] != "prepared_spells"]
+                    if not self.is_player or (answer.get("done") is True
+                                              and all(c["id"] in self._choices for c in others)):
+                        self._choices["prepared_spells"] = self._short
             if problems:
                 corrections = problems
                 continue
             if answer.get("done") is True and self._all_settled():
+                if self.is_player and refused:
+                    return self._propose(narration, refused)
                 turn = self._commit(narration)
                 if self.is_player or turn.kind != "interview":
                     return turn
                 continue
             missing = [c["id"] for c in self._effective_points() if c["id"] not in self._choices]
             if answer.get("done") is True and missing:
-                corrections = [f"not done: these choices are still open: {', '.join(missing)}"]
+                corrections, turned_down = [f"not done: these choices are still open: {', '.join(missing)}"], []
                 continue
             if self.is_player:
+                self._unsettled_turns = 0
                 return self._interview(narration or "What would you like to do?")
         if not self.is_player:
-            return self._terminal("not_applied", "")
-        return self._interview("I could not settle your choices from that; tell me plainly what you pick, "
+            if short:
+                # Every new level is worth more than a full list: never drop it for this alone.
+                self._choices.setdefault("prepared_spells", short["prepared_spells"])
+                if self._all_settled():
+                    turn = self._commit(short["narration"])
+                    if turn.kind != "interview":
+                        self._refusal_text = None  # the level is there; the next call tells of the account
+                        return turn
+            return self._terminal("not_applied", self._refusal_text or "")
+        return self._unsettled("I could not settle your choices from that; tell me plainly what you pick, "
                                "or say 'you decide' and I will choose for you.")
 
-    def _ask_agent(self, corrections: List[str]) -> Optional[Dict[str, Any]]:
+    def _propose(self, narration: str, refused: List[str]) -> LevelUpTurn:
+        """The guide closed the level-up in a turn in which the rules refused a pick. What stands in its
+        place is the guide's own choice, so the player sees it and answers before anything is written."""
+        picks = [_plain_pick(cid, self._choices[cid]) for cid in refused if cid in self._choices]
+        point = next((c for c in self._settled.choice_points if c["id"] == "prepared_spells"), None)
+        if point and "prepared_spells" in refused and "prepared_spells" in self._choices:
+            chosen, need = len(self._choices["prepared_spells"]), self._prepared_need(point)
+            picks += [f"{chosen} of {need} chosen."] if chosen < need else []
+        text = " ".join(part for part in [narration, *picks, "Nothing is on your sheet yet. Say yes, or tell me "
+                                          "what you want instead."] if part)
+        # The guide reads what the player read, so a plain "yes" has something to answer.
+        self.conversation[-1] = {"role": "assistant", "content": json.dumps({"narration": text, "actions": []})}
+        return self._unsettled(text)
+
+    def _unsettled(self, narration: str) -> LevelUpTurn:
+        """Keep the talk open, but not for ever: after some such turns in a row it ends with nothing written."""
+        self._unsettled_turns += 1
+        if self._unsettled_turns >= _MAX_UNSETTLED_TURNS:
+            return self._terminal("not_applied", "Your level-up has not been applied: I could not settle your "
+                                  "choices. Nothing changed; ask to level up again later.")
+        return self._interview(narration)
+
+    def _ask_agent(self, corrections: List[str], pick_refused: bool = False) -> Optional[Dict[str, Any]]:
         from core.combat.invocation import InvocationSupersededError
         from model_config import MODEL_PROVIDER, resolve_callsite_config
         from utils.capture.live_provider_call import LiveProviderSuperseded
@@ -317,7 +398,8 @@ class LevelUpSession:
         messages.extend(self.conversation[-12:])
         if corrections:
             messages.append({"role": "system", "content": "The rules refused part of your last answer: "
-                             + "; ".join(corrections) + ". Answer again with valid choices."})
+                             + "; ".join(corrections)
+                             + (_REFUSED_PLAYER if self.is_player and pick_refused else _ANSWER_AGAIN)})
         cfg = resolve_callsite_config("T121", MODEL_PROVIDER, 0)
         try:
             response = capture_and_fanout(
@@ -349,13 +431,18 @@ class LevelUpSession:
         s, sheet = self._settled, self._sheet
         casting = sheet.get("spellcasting") if isinstance(sheet.get("spellcasting"), dict) else {}
         points = []
+        gifts: List[Dict[str, Any]] = []
         for point in self._effective_points():
             p = {k: v for k, v in point.items()
                  if k not in ("source", "subclass", "spell_grant", "spell_grant_order")}
             if point.get("source"):
                 p["options"] = self._spell_options(point)
+            if point["kind"] == "prepared_spells":
+                gifts = self._gifts()
             if point["id"] in self._choices:
                 p["settled"] = self._choices[point["id"]]
+            if point["kind"] == "prepared_spells" and self.is_player:
+                p["hand_in"] = _THE_PLAYERS_SPELLS
             points.append(p)
         return {
             "mode": "player" if self.is_player else "companion",
@@ -365,8 +452,10 @@ class LevelUpSession:
                 "abilities": sheet.get("abilities"), "feats": sheet.get("feats"),
                 "features": [f.get("name") for f in sheet.get("classFeatures") or [] if isinstance(f, dict)],
                 "cantrips": (casting.get("spells") or {}).get("cantrips"),
-                "prepared_spells": casting.get("preparedSpells"),
-                "known_spells": {k: v for k, v in (casting.get("spells") or {}).items() if k != "cantrips"},
+                "prepared_spells": self._split_gifts(casting.get("preparedSpells"), gifts)[0],
+                "known_spells": {k: self._split_gifts(v, gifts)[0] for k, v in (casting.get("spells") or {}).items()
+                                 if k != "cantrips"},
+                **({"always_prepared": _always_prepared_line([gift["name"] for gift in gifts]) + "."} if gifts else {}),
             },
             "settled_by_the_rules": {
                 "proficiency_bonus": s.proficiency_bonus, "hit_die": f"d{s.hit_die}", "fixed_hp_gain": s.hp_gain_fixed,
@@ -381,10 +470,11 @@ class LevelUpSession:
         cls = self._settled.cls
         if point["kind"] == "cantrips":
             level_ok = lambda lvl: lvl == 0
+            seen = set()
         else:
             top = max([int(k[5:]) for k, v in self._settled.slot_targets.items() if v] or [0])
             level_ok = lambda lvl: 1 <= lvl <= top
-        seen = set()
+            seen = {gift["name"] for gift in self._gifts()}
         out = []
         for entry in self._spells.values():
             name = entry.get("name")
@@ -395,6 +485,28 @@ class LevelUpSession:
             seen.add(name)
             out.append(f"{name} ({entry.get('level')})")
         return sorted(out)
+
+    # ---- spells that are always prepared ---------------------------------------------
+    def _gifts(self) -> List[Dict[str, Any]]:
+        """The spells this character always has prepared from a feat, the class or the species."""
+        if self._gift_spells is None:
+            from core.leveling.creation_picks import creation_picks, recover_feat_spell_bindings
+            sheet, picks = copy.deepcopy(self._sheet), None
+            if self._path:
+                recover_feat_spell_bindings(sheet, self._path)  # a sheet saved before feats carried their spells
+                picks = creation_picks(self._path)
+            self._gift_spells = srd_choices.always_prepared_spells(
+                sheet, self._settled.cls, self._settled.new_level, picks)
+        return self._gift_spells
+
+    @staticmethod
+    def _split_gifts(names: Any, gifts: List[Dict[str, Any]]) -> Tuple[Any, List[Dict[str, Any]]]:
+        """(the list without the always prepared spells, those of them that stood in it)"""
+        if not gifts or not isinstance(names, list):
+            return names, []
+        keys = [srd_choices.spell_key(name) if isinstance(name, str) else None for name in names]
+        kept = [name for name, key in zip(names, keys) if all(gift["key"] != key for gift in gifts)]
+        return kept, [gift for gift in gifts if gift["key"] in keys]
 
     # ---- validation ----------------------------------------------------------------
     @staticmethod
@@ -460,8 +572,12 @@ class LevelUpSession:
             for cid in invalid:
                 del accepted[cid]
 
-    def _take_choices(self, choices: Dict[str, Any]) -> List[str]:
+    def _take_choices(self, choices: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+        """Record the valid picks. Returns (corrections for the guide, the ids whose pick was refused);
+        an id this level does not open is corrected, but no pick of the player's was refused."""
         problems: List[str] = []
+        refused: List[str] = []
+        self._short = None
         by_id = {c["id"]: c for c in self._settled.choice_points}
         subclass_point = by_id.get("subclass")
         subclass = choices.get("subclass")
@@ -483,6 +599,7 @@ class LevelUpSession:
             if cid in grant_ids:
                 if cid in grant_problems:
                     problems.append(grant_problems[cid])
+                    refused.append(cid)
                 elif cid in staged:
                     self._choices[cid] = staged[cid]
                 continue
@@ -490,12 +607,20 @@ class LevelUpSession:
             if point is None:
                 problems.append(f"{cid!r} is not a choice this level opens")
                 continue
+            gifts: List[Dict[str, Any]] = []
+            if point["kind"] == "prepared_spells":
+                value, gifts = self._split_gifts(value, self._gifts())
             ok, why = self._check_choice(point, value)
+            if ok and point["kind"] == "prepared_spells":
+                why = self._too_few(point, value, gifts)
+                if why:
+                    ok, self._short = False, value
             if ok:
                 self._choices[cid] = value
             else:
                 problems.append(f"{cid}: {why}")
-        return problems
+                refused.append(cid)
+        return problems, refused
 
     def _set_subclass(self, subclass: str) -> None:
         s = self._settled
@@ -555,6 +680,20 @@ class LevelUpSession:
                     return False, f"{name!r} is level {lvl}; you can prepare up to level {top}"
             return True, ""
         return False, f"unknown choice kind {kind!r}"
+
+    def _prepared_need(self, point: Dict[str, Any]) -> int:
+        return min(int(point["count"]), len(self._spell_options(point)))
+
+    def _too_few(self, point: Dict[str, Any], names: List[str], gifts: List[Dict[str, Any]]) -> str:
+        """What is missing when a valid prepared list has fewer spells than the level gives, else "". A
+        shorter list that already stands as the player's own choice (see _propose) is not refused again."""
+        need = self._prepared_need(point)
+        own = self._choices.get(point["id"])
+        if len(names) >= need or (own is not None and {srd_choices.spell_key(name) for name in names}
+                                  == {srd_choices.spell_key(name) for name in own}):
+            return ""
+        return f"{len(names)} of {need} chosen; " + (
+            _always_prepared_line([gift["name"] for gift in gifts]) if gifts else f"{need - len(names)} more to choose")
 
     def _all_settled(self) -> bool:
         return all(c["id"] in self._choices for c in self._effective_points())
@@ -748,6 +887,26 @@ class LevelUpSession:
         prepared = picked.get("prepared_spells")
         if isinstance(prepared, list) and (casting is not None or "spells" in spell_changes):
             spell_changes["preparedSpells"] = list(prepared)
+        # What a feat, the class or the species keeps prepared stays beside the class's own picks, and one
+        # an earlier level-up dropped comes back. A sheet that keeps no prepared list stays without one.
+        kept_list = spell_changes.get("preparedSpells", (casting or {}).get("preparedSpells") or None)
+        back: List[Dict[str, Any]] = []
+        if casting is not None and isinstance(kept_list, list) and self._gifts():
+            full = list(kept_list)
+            buckets = copy.deepcopy(spell_changes.get("spells") or casting.get("spells") or {})
+            for gift in self._gifts():
+                srd_choices.append_spell(full, gift["name"])
+                at_level = list(buckets.get(srd_choices.spell_bucket(gift["level"])) or [])
+                srd_choices.append_spell(at_level, gift["name"])
+                buckets[srd_choices.spell_bucket(gift["level"])] = at_level
+            stored = casting.get("preparedSpells")
+            if stored and isinstance(stored, list):
+                held = self._split_gifts(stored, self._gifts())[1]
+                back = [gift for gift in self._gifts() if gift not in held and gift["since"] < s.new_level]
+            if full != spell_changes.get("preparedSpells", stored):
+                spell_changes["preparedSpells"] = full
+            if buckets != (casting.get("spells") or {}):
+                spell_changes["spells"] = buckets
         if spell_changes:
             changes["spellcasting"] = spell_changes
         # 3b. species grants at this character level (#1292): typed from the creation archive, else a gap
@@ -819,6 +978,9 @@ class LevelUpSession:
             summary += " Species: %s." % ", ".join(species_names)
         elif species_gap:
             summary += " Species grants for this level are not typed for this character (no creation record)."
+        for gift in back if self.is_player else []:
+            summary += " %s is prepared too; it comes from your %s and does not count." % (
+                gift["name"].replace("\u2019", "'"), gift["source"])
         if style_moved:
             summary += " " + style_notes[-1]
         text = (narration + " " if narration else "") + summary
@@ -844,9 +1006,12 @@ class LevelUpSession:
             bits.append("Gained: " + ", ".join(new) + ".")
         for cid, value in picked.items():
             if cid != "hit_points":
-                display_id = cid.removesuffix("_owed") if cid in owed else cid
-                bits.append(f"{display_id.replace('_', ' ')}: {json.dumps(value, ensure_ascii=True)}.")
+                bits.append(self._pick_line(cid.removesuffix("_owed") if cid in owed else cid, value))
         return " ".join(bits)
+
+    @staticmethod
+    def _pick_line(cid: str, value: Any) -> str:
+        return f"{cid.replace('_', ' ')}: {json.dumps(value, ensure_ascii=True)}."
 
     # ---- turns ---------------------------------------------------------------------
     def _interview(self, narration: str) -> LevelUpTurn:
