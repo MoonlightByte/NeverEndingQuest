@@ -2729,6 +2729,12 @@ def _auto_hit_sum(encounter, characters, record, values):
     return record["spell"].get("perDieBonus"), "%d%s" % (raw, ", %s: %d" % (", ".join(words), damage) if words else "")
 
 
+def _cantrip_bonus(record):
+    """The modifier code adds to a cantrip's damage (Agonizing Blast), else 0."""
+    spell = record.get("spell") if isinstance(record.get("spell"), dict) else {}
+    return spell.get("damageBonus") or 0 if spell.get("slotLevel") is None else 0
+
+
 def _damage_receipt(record, entry, values, count, sides, added=""):
     """#1706: the player's scored spell damage roll, shown as a system record
     (player output only, as the game roll's own line); the DM narrates it
@@ -2736,6 +2742,11 @@ def _damage_receipt(record, entry, values, count, sides, added=""):
     rolled = "%dd%d = %d" % (count, sides, sum(values))
     if count > 1 and len(values) == count:
         rolled = "%dd%d = %s = %d" % (count, sides, " + ".join(str(value) for value in values), sum(values))
+    bonus = _cantrip_bonus(record)
+    if bonus:
+        faces = values if len(values) == count else [sum(values)]
+        rolled = "%dd%d%+d = %s %s %d = %d" % (count, sides, bonus, " + ".join(str(value) for value in faces),
+                                               "+" if bonus > 0 else "-", abs(bonus), max(0, sum(values) + bonus))
     spell = record.get("spell") if isinstance(record.get("spell"), dict) else {}
     target = "" if spell.get("type") == "save" else " on %s" % _spoken_name(record.get("targetName"))
     return "%s damage%s: %s%s%s." % (_phase_weapon(record, entry), target, rolled, added,
@@ -3984,6 +3995,10 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
                      if riders else _weapon_game_card(_phase_weapon(record, entry), phase, values, count, die))
         if _is_auto_hit(record):
             game_card += " With %d per dart, that makes %s." % _auto_hit_sum(encounter, characters, record, values)
+        elif phase == "damage" and _cantrip_bonus(record):
+            bonus = _cantrip_bonus(record)
+            game_card += " With %d for Agonizing Blast, that makes %d." % (
+                bonus, max(0, sum(values) + bonus) + sum(sum(term) for term in rider_faces))
     for faces, rider in zip(rider_faces, record.get("damageRiders") or []):
         rider["faces"], rider["source"] = list(faces), source
     if phase == "attack":

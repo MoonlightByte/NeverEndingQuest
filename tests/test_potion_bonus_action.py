@@ -1479,6 +1479,85 @@ def test_a_free_use_that_is_gone_is_refused_with_its_reason(ranger):
     assert "Favored Enemy" in ranger.corrections[1] and ranger.paid() == (0, 2)
 
 
+@pytest.fixture
+def warlock(marking, monkeypatch):
+    from core.managers import checks_runtime, combat_orchestrator as co
+
+    marking.shown = []
+    monkeypatch.setattr(checks_runtime, "_show_check_receipt", lambda line, *a, **k: marking.shown.append(line))
+    monkeypatch.setattr(co, "_roll_terms", lambda terms: [[5] * count for count, _ in terms])
+
+    def start(cantrips, *invocations, charisma=15, **feature):
+        rows = [dict({"name": "Eldritch Invocations: %s" % picks, "description": "Chosen: %s." % picks}, **feature)
+                for picks in invocations]
+        return marking.start(classFeatures=rows, abilities={"charisma": charisma}, spellcasting={
+            **marking.sheet()["spellcasting"], "ability": "Charisma", "spells": {"cantrips": cantrips, "level1": ["Hex"]}})
+    marking.warlock = start
+    return marking
+
+
+VESPER = ["Eldritch Blast", "Minor Illusion", "Message", "Mage Hand", "Thaumaturgy", "Fire Bolt"]
+AGONIZING = "Agonizing Blast, Armor of Shadows"
+
+
+@pytest.mark.parametrize("cantrips,spell,invocations,charisma,line,lost", [
+    (VESPER, "Eldritch Blast", [AGONIZING, "Pact of the Chain"], 15, "1d10+2 = 5 + 2 = 7", 7),
+    (["Poison Spray", "Mage Hand"], "Poison Spray", [AGONIZING], 16, "1d12+3 = 5 + 3 = 8", 8),
+    (["Poison Spray", "Eldritch Blast"], "Poison Spray", [AGONIZING, "Agonizing Blast"], 16, "1d12+3 = 5 + 3 = 8", 8),
+    (["Fire Bolt"], "Fire Bolt", [AGONIZING, "Pact of the Tome"], 16, "1d10+3 = 5 + 3 = 8", 8),
+    (VESPER, "Eldritch Blast", [AGONIZING], 8, "1d10-1 = 5 - 1 = 4", 4),
+    (VESPER, "Eldritch Blast", [AGONIZING], 10, "1d10 = 5", 5),
+    (VESPER, "Fire Bolt", [AGONIZING], 15, "1d10 = 5", 5),
+    (VESPER, "Eldritch Blast", ["Armor of Shadows"], 15, "1d10 = 5", 5)])
+def test_agonizing_blast_adds_charisma_to_the_one_cantrip_it_fits(warlock, cantrips, spell, invocations, charisma, line, lost):
+    warlock.warlock(cantrips, *invocations, charisma=charisma).turn("Blast.", {"ability": spell})
+    warlock.turn("17")
+    assert warlock.turn("5") == "turn played" and warlock.now()[1] == (27 - lost, 0)
+    assert warlock.shown == ["%s damage on Gorvek: %s." % (spell, line)]
+
+
+def test_agonizing_blast_is_added_once_on_a_critical_and_beside_hex(warlock):
+    warlock.warlock(VESPER, AGONIZING).turn("Blast.", {})
+    assert "2d10" in warlock.turn("20") and warlock.turn("9") == "turn played"
+    assert warlock.shown == ["Eldritch Blast damage on Gorvek: 2d10+2 = 9 + 2 = 11."] and warlock.now()[1] == (16, 0)
+    warlock.shown.clear()
+    warlock.warlock(VESPER, AGONIZING).turn("Both.", marks("Hex"))
+    warlock.turn("17")
+    assert warlock.turn("5, 4") == "turn played" and warlock.now()[1] == (16, 1)
+    assert warlock.shown == ["Eldritch Blast damage on Gorvek: 1d10+2 = 5 + 2 = 7; Hex 1d6 = 4 necrotic."]
+
+
+@pytest.mark.parametrize("hex_too,line", [
+    (False, "I rolled your d10 for Eldritch Blast damage: 5. With 2 for Agonizing Blast, that makes 7."),
+    (True, "I rolled your damage dice: 5 on the d10 and 5 on the d6. With 2 for Agonizing Blast, that makes 12.")])
+def test_agonizing_blast_is_named_when_the_game_rolls_the_damage(warlock, hex_too, line):
+    warlock.warlock(VESPER, AGONIZING).turn("Blast.", marks("Hex") if hex_too else {})
+    warlock.turn("17")
+    assert warlock.turn("roll") == "turn played" and warlock.shown == [line]
+    assert warlock.now()[1][0] == 27 - (12 if hex_too else 7)
+    warlock.shown.clear()
+    warlock.warlock(VESPER, AGONIZING).turn("Blast.", {})
+    assert warlock.turn("roll") == "turn played"
+    assert warlock.shown == ["I rolled your d20 to hit with your Eldritch Blast: 5."]
+
+
+@pytest.mark.parametrize("cantrips,invocations,feature", [
+    (["Eldritch Blast", "Poison Spray"], [AGONIZING], {}), (["Eldritch Blast", "True Strike"], [AGONIZING], {}),
+    (["Eldritch Blast", "Toll the Dead"], [AGONIZING], {}), (VESPER, [AGONIZING, "Pact of the Tome"], {}),
+    (VESPER, ["x"], {"name": "Eldritch Invocations", "description": "Agonizing Blast and Armor of Shadows."})])
+def test_an_open_agonizing_blast_leaves_the_damage_to_the_planner(warlock, cantrips, invocations, feature):
+    warlock.warlock(cantrips, *invocations, **feature)
+    assert warlock.turn("Blast.", {}, {}) == "Roll 1d20 for your Eldritch Blast attack, or I can roll it for you."
+    ask = {"requiresPlayerInput": {"kind": "roll", "phase": "damage", "die": "1d10", "spellName": "Eldritch Blast",
+                                   "prompt": "Roll 1d10."}}
+    assert warlock.turn("17", ask) == "Roll 1d10."
+    assert warlock.turn("5", {"targets": [{"combatantId": "g0", "hpDelta": -7}]}) == "turn played"
+    assert warlock.now()[1] == (20, 0)
+    if "Fire Bolt" in cantrips:  # the planner was told that code rolls this one, so code still does
+        assert warlock.warlock(cantrips, *invocations, **feature).turn("Fire.", {"ability": "Fire Bolt"}).endswith(
+            "Fire Bolt attack on Gorvek: 1d20")
+
+
 def test_a_mark_beside_an_action_that_is_no_attack(marking):
     assert marking.turn("I curse it and duck.", {**marks("Hex"), "action": "dodge", "ability": None}) == "turn played"
     assert marking.now() == (0, (27, 1))
