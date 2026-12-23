@@ -2267,6 +2267,40 @@ def test_only_a_quest_update_the_record_takes_lets_a_settlement_go_first(helper_
     assert (game.root / "live_state.json").read_bytes() == live
 
 
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch"], indirect=True)
+def test_the_helped_hart_ends_its_quest_and_then_walks_along(helper_reply, monkeypatch):
+    """SQ005: the storyteller closes it when the Hart is helped. Where the Hart goes afterwards decides nothing."""
+    import json
+    import shutil
+    from utils import quest_player_formatter, quest_record
+
+    game = helper_reply
+    monkeypatch.setattr(quest_player_formatter, "format_quests_for_player", lambda module: True)
+    folder, hart = game.root / "modules" / game.module, "occ:%s/NC03/the_withered_hart" % game.module
+    shutil.copy(folder / "module_plot_BU.json", folder / "module_plot.json")
+    game.record("complete", "PP002"), game.record("start", "PP003")
+    # The Hollow's text and the reviewer's list of quests the engine closes agree on who ends it.
+    (hollow,) = [room for room in json.loads((folder / "areas" / "NCW001_BU.json").read_text())["locations"]
+                 if room["locationId"] == "NC03"]
+    assert "the DM closes its quest (SQ005) with updatePlot" in hollow["dmInstructions"]
+    assert "SQ005" not in quest_record.typed_open_ids(game.module) and "PP003" in quest_record.typed_open_ids(game.module)
+    game.quests.settle()
+    helped = {"action": "updatePlot", "parameters": {
+        "plotPointId": "SQ005", "newStatus": "completed", "plotImpact": "The Hart is steadied."}}
+    status = lambda: next(entry["status"] for ident, _, entry in quest_record.entries(  # noqa: E731
+        quest_record.module_plot(game.module)) if ident == "SQ005")
+    assert status() == "not started"
+    game.reply(helped)
+    assert status() == "completed"
+    game.quests.settle()
+    assert game.xp_of() == [100, 100]
+    reply = game.occupants.request('move occupant "%s" to "loc:%s/NC05";' % (hart, game.module), "hart-walks")
+    assert reply["ok"], reply
+    quest_record.apply_typed_completions(game.module)
+    game.quests.settle()
+    assert status() == "completed" and game.xp_of() == [100, 100]
+
+
 def test_side_quest_pays_once_through_reopening_and_load(quest_game):
     import json
 
@@ -2463,7 +2497,7 @@ def test_a_module_without_sizes_gets_them_from_its_own_data(quest_game):
             path.write_text(json.dumps(dict(area, recommendedLevel=level) if level else area))
         return [price for _, price in game.quests._prices(".", game.module, ["SQ001", "SQ003", "SQ004", "SQ005", "PP001"])]
 
-    # SQ003 and SQ004 end with creatures that pay their own XP, SQ005 with one that does not.
+    # SQ003 and SQ004 end with creatures that pay their own XP, SQ001 and SQ005 with none.
     assert [sizes(level) for level in (None, 1, 2, 3, 4, 5, 9)] == [
         [100] * 4, [100] * 4, [100] * 4, [200, 100, 100, 200], [200, 100, 100, 200], [450, 100, 100, 450], [450, 100, 100, 450]]
 

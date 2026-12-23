@@ -220,16 +220,6 @@
           "involvedLocations": [
             "NCW001"
           ],
-          "completion": {
-            "version": 1,
-            "resolved": [
-              {
-                "locationId": "NC03",
-                "occupant": "the_withered_hart"
-              }
-            ],
-            "impact": "The Withered Hart's fate is settled."
-          },
           "status": "not started",
           "plotImpact": ""
         },
