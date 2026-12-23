@@ -15213,7 +15213,7 @@ def _clarify_destination_candidate(party_tracker_data, module_snapshot):
 def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     """#2577: the leads and the ways on that this player turn's requests carry, or
     None. A turn that answers a roll has its own story to tell, so it carries no
-    leads; it keeps the ways unless a check failed (_turn_ways)."""
+    leads; it keeps the ways, and who is here, unless a check failed (_turn_ways)."""
     from core.managers.campaign_manager import TransitionFenceBusy
     from utils import quest_leads
 
@@ -15221,8 +15221,11 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     # S8 R7: the read is bounded; a busy fence means no note, not a longer turn.
     leads = None if settles_roll or campaign_end else _optional_turn_note("Lead notes", lambda: quest_leads.notes(
         module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy)))
-    return quest_leads.with_ways(leads, _turn_ways(
+    told = quest_leads.with_ways(leads, _turn_ways(
         party, check_failed=check_failed, campaign_end=campaign_end))
+    if check_failed or campaign_end:
+        return told
+    return quest_leads.with_who(told, _optional_turn_note("Who is here", lambda: quest_leads.who(module)))
 
 
 def _turn_ways(party, *, check_failed, campaign_end):
