@@ -54,7 +54,7 @@ from datetime import datetime
 from typing import Dict, List, Any, Optional, Tuple
 from pathlib import Path
 import jsonschema
-from utils.encoding_utils import safe_json_load, safe_json_dump
+from utils.encoding_utils import safe_json_load, safe_json_dump, sanitize_dict
 from utils.module_path_manager import ModulePathManager
 from utils.file_operations import safe_read_json, safe_write_json
 from core.nql import ammunition as nql_ammunition, storage as nql_storage
@@ -862,7 +862,9 @@ class StorageManager:
             states = []
             for target in targets:
                 exists = os.path.exists(target["path"])
-                current = safe_read_json(target["path"]) if exists else None
+                # #2608: the receipt comes from the checkpoint, whose writer cleans text; a sheet can hold the
+                # raw character (Hunter's Mark with a curly apostrophe).
+                current = sanitize_dict(safe_read_json(target["path"])) if exists else None
                 before_exists = target.get("before_exists", True)
                 if current == target["after"] and exists:
                     states.append("after")

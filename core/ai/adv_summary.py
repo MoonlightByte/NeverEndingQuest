@@ -457,7 +457,9 @@ def update_location_json(adventure_summary, location_info, current_area_id_from_
             # Sanitize AI response to prevent encoding issues
             location_updates = sanitize_text(location_updates)
             location_updates = location_updates.replace("```json", "").replace("```", "").strip()
-            updated_location = json.loads(location_updates)
+            # #2608: the cleaning above read the reply as JSON text, where an escape (\u0000, \u2019) is
+            # not a character yet. Clean the values as the file writer does, or the commit's check fails.
+            updated_location = sanitize_dict(json.loads(location_updates))
 
             if updated_location.get("name") != location_info.get("name"): # Use .get for safety
                 debug_print(f"WARNING: Location name was changed by AI or missing. Reverting/setting to original name: {location_info.get('name')}")

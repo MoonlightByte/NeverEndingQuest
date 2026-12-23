@@ -47,7 +47,7 @@ from utils.character_sheet_contract import (
 )
 
 import config
-from utils.encoding_utils import safe_json_load
+from utils.encoding_utils import safe_json_load, sanitize_dict
 from utils.file_operations import safe_write_json
 from utils.module_path_manager import ModulePathManager
 from utils.enhanced_logger import debug, info, warning, error, file_only, set_script_name
@@ -3972,7 +3972,8 @@ def get_ai_starting_location(module, request_provider=None, *, live_scope=None):
                 scope.outage_line = None  # #2090: the provider answered
                 raw = response.choices[0].message.content or ""
                 try:
-                    candidate = _validate_starting_location(extract_json_object(sanitize_json_string(raw)))
+                    # #2608: in the form safe_json_load reads, or the saved tracker never reads back equal.
+                    candidate = sanitize_dict(_validate_starting_location(extract_json_object(sanitize_json_string(raw))))
                 except (ValueError, TypeError):
                     candidate = None
                 location = _resolve_startup_location(module_name, candidate)

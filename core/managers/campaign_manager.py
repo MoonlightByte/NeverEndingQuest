@@ -87,7 +87,7 @@ from core.combat.invocation import InvocationSupersededError
 register_callsite("T038", "core/managers/campaign_manager.py", 3192)
 register_callsite("T039", "core/managers/campaign_manager.py", 3245)
 import config
-from utils.encoding_utils import safe_json_load, safe_json_dump
+from utils.encoding_utils import safe_json_load, safe_json_dump, sanitize_dict, sanitize_text
 from utils.file_operations import safe_write_json
 from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
 from utils.module_path_manager import ModulePathManager
@@ -1875,6 +1875,7 @@ def _default_campaign_data() -> Dict[str, Any]:
 
 def prepare_hub_establishment(hub_name, hub_data):
     """Freeze the exact campaign fields owned by one establishHub action."""
+    hub_name = sanitize_text(hub_name)  # #2608: the name the checkpoint will hold
     manager = CampaignManager()
     campaign = copy.deepcopy(manager.campaign_data)
     hubs = campaign.get("hubs") if isinstance(campaign.get("hubs"), dict) else {}
@@ -1942,7 +1943,7 @@ def apply_staged_hub_establishment(receipt):
         }
 
     def mutate(campaign):
-        current = owned(campaign)
+        current = sanitize_dict(owned(campaign))  # #2608: as the checkpoint cleaned the receipt
         if current == receipt["after"]:
             outcome["value"] = "already_committed"
             return False

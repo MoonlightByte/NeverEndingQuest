@@ -4338,3 +4338,150 @@ def test_player_turn_freezes_its_leads_before_the_review():
         exec(code, env)
         assert env["live_turn_scope"].lead_notes == (
             "party", dict(settles_roll=rolls, check_failed=env["check_failed"], campaign_end=ends))
+
+
+@pytest.fixture
+def leaving_the_ossuary(tmp_path, monkeypatch):
+    """The party has left E06; its departure (T016, T015, the commit) is still open. Returns (run, area, journal)."""
+    import json
+    import shutil
+    from types import SimpleNamespace as Box
+    from core.ai import action_handler, adv_summary
+
+    root = Path(__file__).parents[1]
+    shutil.copytree(root / "schemas", tmp_path / "schemas")
+    area = tmp_path / "modules/Keep_of_Doom/areas/TCD001.json"
+    area.parent.mkdir(parents=True)
+    shutil.copyfile(root / "modules/Keep_of_Doom/areas/TCD001_BU.json", area)
+    monkeypatch.chdir(tmp_path)
+    entry = dict(date="1492 Springmonth 1", time="13:31:00", location="Forgotten Ossuary", summary=None, id="e")
+    action_handler._write_location_transition_checkpoint(dict(
+        version=2, kind="current_transition", operation_id="op", origin_area_id="TCD001", origin_location_id="E06",
+        destination_location_id="E07", destination_location_name="Relic Chamber", deferred_actions=dict(actions=[]),
+        departure_summary=dict(status="pending", text=None),
+        departure_commit=dict(status="pending", area_path="modules/Keep_of_Doom/areas/TCD001.json",
+                              journal_entry_index=0, journal_entry_after=entry)))
+    party = dict(module="Keep_of_Doom", worldConditions=dict(year=1492, month="Springmonth", day=1, time="13:31:00"))
+    Path("party_tracker.json").write_text(json.dumps(party))
+    context = dict(origin_history_segment=[], origin_party_tracker=party, origin_location_info=dict(name="Forgotten Ossuary"))
+
+    def run(word, summary="They left."):
+        asked = []
+
+        def reply(task, _call, messages=None, **kw):
+            asked.append(task)
+            if task == "T016":
+                text = summary
+            else:
+                sent = messages[0]["content"].split("Current Location JSON:")[1].lstrip()
+                text = json.dumps(json.JSONDecoder().raw_decode(sent)[0])
+                assert text.count("d\\u00e9cor") == 1  # the prompt shows the author's word as an escape
+                text = text.replace("d\\u00e9cor", word)
+            return Box(choices=[Box(message=Box(content=text))])
+
+        monkeypatch.setattr(adv_summary, "capture_and_fanout", reply)
+        action_handler.resolve_current_transition_departure("op", context)
+        return asked
+
+    def read(path):
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+
+    return run, lambda: next(l for l in read(area)["locations"] if l["locationId"] == "E06"), read
+
+
+@pytest.mark.parametrize("word,stored", [
+    ("d\\u00e9cor", "d\u00e9cor"),
+    ("d\\u0000e9cor", "de9cor"),  # #2608: what stopped the live game, as far as the saved file shows it
+    ("d\\u007fecor", "decor"),
+    ("d\\u2019cor", "d'cor"),
+    ("d\\u201ccor", 'd"cor'),
+    ("d\\u2014cor", "d--cor"),
+    ("de\\u0301cor", "d\u00e9cor"),
+    ("d\u2019cor", "d'cor"),  # a raw character was always replaced before the reply is parsed
+])
+def test_departure_commits_an_escaped_character(leaving_the_ossuary, word, stored):
+    run, place, read = leaving_the_ossuary
+    assert run(word, "The party\u2019s work \u2014 done.") == ["T016", "T015"]
+    checkpoint = read("modules/conversation_history/pending_location_transition.json")
+    assert checkpoint["phase"] == "departure_committed"
+    assert place()["features"][0]["description"].endswith("and %s of the chamber." % stored)
+    assert place() == checkpoint["departure_commit"]["area_owned_after"]
+    assert [e["summary"] for e in read("journal.json")["entries"]] == ["The party's work -- done."]
+    assert not Path("modules/conversation_history/pending_departure_summary.json").exists()
+    assert run(word) == []  # a second resume asks nothing and writes nothing
+    assert len(read("journal.json")["entries"]) == 1
+
+
+@pytest.mark.parametrize("mark", ["'", "\u2019", "\u2014"])
+def test_staged_storage_knows_a_sheet_with_a_raw_character(tmp_path, monkeypatch, mark):
+    """#2608: the receipt went through the checkpoint, which cleans text; the sheet on disk did not."""
+    import copy
+    import json
+    from core.ai import action_handler
+    from core.managers.storage_manager import StorageManager
+    from utils.encoding_utils import sanitize_text
+
+    monkeypatch.chdir(tmp_path)
+    before = dict(name="Marcus", classFeatures=["Hunter%ss Mark" % mark], equipment=["Rope", "Robe"])
+    after = dict(before, equipment=["Robe"])
+    sheet = Path("marcus.json")
+    sheet.write_text(json.dumps(before, ensure_ascii=False), encoding="utf-8")
+    action_handler._write_location_transition_checkpoint(dict(receipt=dict(
+        storage=None, character=dict(path=str(sheet), before=before, after=after))))
+    receipt = json.loads(Path(action_handler.PENDING_LOCATION_TRANSITION_FILE).read_text(encoding="utf-8"))["receipt"]
+    changed = copy.deepcopy(receipt)
+    changed["character"]["before"]["equipment"] = ["Rope"]
+    assert StorageManager.apply_staged_operation(changed) == "blocked_conflict"  # a real change still stops it
+    for _ in range(2):  # the second time it is recognized
+        assert StorageManager.apply_staged_operation(receipt) == "committed"
+    assert json.loads(sheet.read_text(encoding="utf-8")) == dict(
+        after, classFeatures=[sanitize_text(before["classFeatures"][0])])
+
+
+@pytest.mark.parametrize("name,story", [("The Keep", "Quiet \u2014 and cold."), ("Traveler\u2019s Hall", "Quiet.")])
+def test_staged_hub_knows_a_hub_with_a_raw_character(tmp_path, monkeypatch, name, story):
+    import json
+    from core.managers import campaign_manager
+    from utils.encoding_utils import sanitize_dict, sanitize_text
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "modules/campaign.json"
+    path.parent.mkdir()
+    old = campaign_manager._default_campaign_data()
+    old.update(hubs={name: dict(description=story)}, hubModule=name)
+    path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    receipt = sanitize_dict(campaign_manager.prepare_hub_establishment(name, dict(description="New.")))
+    for outcome in ("committed", "already_committed"):
+        assert campaign_manager.apply_staged_hub_establishment(receipt) == outcome
+    hubs = json.loads(path.read_text(encoding="utf-8"))["hubs"]
+    assert hubs[sanitize_text(name)]["description"] == "New."
+
+
+@pytest.mark.parametrize("weather", ["Cold fog \\u2014 rain", "Cold fog \u2014 rain", "Cold\\u0000 fog -- rain"])
+def test_chosen_start_is_saved_with_any_character(tmp_path, monkeypatch, weather):
+    """#2608: a built adventure without a declared entry; the setup asks for the same save until it reads back equal."""
+    import shutil
+    from types import SimpleNamespace as Box
+    from utils import startup_wizard
+
+    root = Path(__file__).parents[1]
+    shutil.copytree(root / "schemas", tmp_path / "schemas")
+    module = tmp_path / "modules/Keep_of_Doom"
+    (module / "areas").mkdir(parents=True)
+    for source in (root / "modules/Keep_of_Doom/areas").glob("*_BU.json"):
+        shutil.copyfile(source, module / "areas" / source.name.replace("_BU", ""))
+    shutil.copyfile(root / "modules/Keep_of_Doom/module_plot_BU.json", module / "module_plot.json")
+    monkeypatch.chdir(tmp_path)
+    reply = ('{"areaId": "TCD001", "areaName": "a", "locationId": "E06", "locationName": "l", "weather": "%s",'
+             ' "politicalClimate": "Tense"}' % weather)
+    asked = []
+    monkeypatch.setattr(startup_wizard, "capture_and_fanout", lambda task, *a, **kw: asked.append(task) or Box(
+        choices=[Box(message=Box(content=reply))]))
+
+    def no_wait(*a, **kw):
+        raise AssertionError("setup waits for a provider that answered")
+
+    monkeypatch.setattr(startup_wizard, "_startup_provider_failure", no_wait)
+    start = startup_wizard.get_ai_starting_location({"moduleName": "Keep_of_Doom"})
+    assert asked == ["T093"] and start["weather"].replace("--", "-") == "Cold fog - rain"
+    assert startup_wizard.update_party_tracker("Keep_of_Doom", "Vesper", starting_location=start) is True
