@@ -104,6 +104,19 @@ def edge_ticks(nodes, declared, source, target):
     return declared.get((source, target), SAME_AREA if same else CROSS_AREA)
 
 
+def adjacent_minutes(snapshot, origin, declared):
+    """{place id: game minutes} for each place one step from `origin`, in the map's order."""
+    from core.nql.travel import minutes
+
+    nodes = snapshot.get("nodes") or {}
+    invalid = snapshot.get("invalid_location_ids") or ()
+    if origin not in nodes or origin in invalid:
+        return {}
+    return {target: minutes(edge_ticks(nodes, declared, origin, target))
+            for target in (snapshot.get("edges") or {}).get(origin, ())
+            if target in nodes and target != origin and target not in invalid}
+
+
 def _module_links(game, module: str) -> Tuple[List[Tuple[str, str, int]], List[str]]:
     """(module_links, notes on the declared route times)."""
     from utils.path_encounter_analyzer import build_active_module_snapshot

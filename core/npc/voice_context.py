@@ -135,7 +135,7 @@ class PreparedOocVoiceHandle:
 
     def __init__(
         self, packets, service, parent_scope, raw_input, relationship_store, recall=True,
-        *, current_module=None,
+        *, current_module=None, ways=None,
     ):
         self.batch_id = packets[0]["beat"]["id"] if packets else ""
         self._lock = threading.RLock()
@@ -149,12 +149,14 @@ class PreparedOocVoiceHandle:
         self._parent_scope = parent_scope
         self._relationship_store = relationship_store
         self._packets = tuple(copy.deepcopy(packet) for packet in packets)
+        self._ways = {"ways": ways} if ways else {}
         recall_input = self._recall_candidates(self._packets) if recall else None
         if recall_input is None:
             self._voice_handle = service.dispatch_batch(
                 self._packets,
                 parent_scope=parent_scope,
                 completion_required=True,
+                **self._ways,
             )
             return
         from utils.capture.live_provider_call import open_advisory_scope
@@ -170,6 +172,7 @@ class PreparedOocVoiceHandle:
                 self._packets,
                 parent_scope=parent_scope,
                 completion_required=True,
+                **self._ways,
             )
             return
         self._recall_scope = recall_scope
@@ -196,6 +199,7 @@ class PreparedOocVoiceHandle:
                 self._packets,
                 parent_scope=parent_scope,
                 completion_required=True,
+                **self._ways,
             )
 
     def _recall_candidates(self, packets):
@@ -256,6 +260,7 @@ class PreparedOocVoiceHandle:
                             self._packets,
                             parent_scope=self._parent_scope,
                             completion_required=True,
+                            **self._ways,
                         )
                 return
             enriched = []
@@ -297,6 +302,7 @@ class PreparedOocVoiceHandle:
                     enriched,
                     parent_scope=self._parent_scope,
                     completion_required=True,
+                    **self._ways,
                 )
         except Exception as exc:
             self.recall_disposition = "degraded_this_beat"
@@ -311,6 +317,7 @@ class PreparedOocVoiceHandle:
                             self._packets,
                             parent_scope=self._parent_scope,
                             completion_required=True,
+                            **self._ways,
                         )
                     except Exception as fallback_exc:
                         _LOGGER.warning(
@@ -392,6 +399,7 @@ class PreparedOocVoiceHandle:
                 self._packets,
                 parent_scope=self._parent_scope,
                 completion_required=True,
+                **self._ways,
             )
 
     def seal_and_cancel_pending(self):
@@ -1752,9 +1760,11 @@ def run_ooc_voice_stage(
     relationship_store: Optional[RelationshipStore] = None,
     recall: bool = True,
     companion_voices_enabled: bool = True,
+    ways: Optional[str] = None,
 ) -> NpcVoiceBatch:
     """Run one Phase 3 T105 batch and contain every failure. ``recall`` False
-    (a turn whose line is the engine's) runs no T112 episode recall."""
+    (a turn whose line is the engine's) runs no T112 episode recall. ``ways`` is
+    the turn's list of the ways on from here (utils/quest_leads.py)."""
     if not party_tracker_data.get("partyNPCs"):
         return NpcVoiceBatch(batch_id="", results=())
     try:
@@ -1790,6 +1800,7 @@ def run_ooc_voice_stage(
             relationship_store or RelationshipStore(),
             recall=recall,
             current_module=party_tracker_data.get("module"),
+            ways=ways,
         )
         return handle
     except Exception as exc:

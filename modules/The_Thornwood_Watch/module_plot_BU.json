@@ -25,6 +25,7 @@
       "sideQuests": [
         {
           "id": "SQ001",
+          "xpTier": "major",
           "publicLead": {"version": 1, "activation": "ready", "waypoints": [
             {"label": "Get the East Tower's bell ringing again", "destinationLocationId": "RO04", "publicRoad": ["RO01", "RO04"], "until": {"visited": ["RO04"]}},
             {"label": "Ask Quartermaster Brann for the spare crystal", "destinationLocationId": "RO02", "publicRoad": ["RO01", "RO02"], "until": {"visited": ["RO02"]}},
@@ -69,6 +70,14 @@
                 "plotHooks": [0, 3]
               },
               "dmInstructions": "A handful of bandits are stationed here to prevent repairs and watch for ranger activity. They have Perception +1 and will spot approaching parties on a roll of 12+ unless stealth is used. The bandits will flee if reduced to half health, preferring to report back to their superiors rather than fight to the death."
+            },
+            {
+              "locationId": "TW02",
+              "description": "A narrow path winding through dense thornbushes shows signs of frequent use by the bandit gang. Boot prints mix with drag marks in the muddy earth, while broken branches and disturbed undergrowth reveal the route to their hidden stronghold. Crude warning markers hang from twisted trees, meant to deter casual travelers.",
+              "omit": {
+                "dcChecks": [0]
+              },
+              "dmInstructions": "Two or three bandits and a Bandit Warrior set an ambush in the thornbushes here. Only those the occupants list still shows are here; the others are beaten, captured or gone and do not come back. The trail and the stronghold beyond it are written for a party of about level 2 that has rung the tower bells and been to the Wolf's Den (see the Command Post). All three silver bells ring again (SQ001 done), so the rangers' warning has reached the party, and no check is asked for the ambush on any crossing. While any ambushers are still here and hostile, the party knows where they wait, and the player chooses: go around the ambush, which starts no fight, or strike first: set surprised: true on each ambusher that has not already noticed the party. Once the ambushers are beaten, captured or have fled, the trail is clear: later crossings need no check and meet no new ambush. The warrior carries the gang's signal horn, whose call Captain Gorvek answers himself (see the stronghold)."
             }
           ],
           "title": "Restore the Silver Bell Network",
@@ -83,6 +92,7 @@
         },
         {
           "id": "SQ002",
+          "xpTier": "minor",
           "publicLead": {"version": 1, "activation": "ready", "waypoints": [
             {"label": "Ask Trader Sila about the stolen goods", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"], "until": {"visited": ["RO03"]}},
             {"label": "Search around Trader's Rest for the trail to Sila's stolen chest", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"], "activation": "started"}
@@ -128,6 +138,7 @@
       "sideQuests": [
         {
           "id": "SQ003",
+          "xpTier": "minor",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Help the hermit clear the spring", "destinationLocationId": "TW04", "publicRoad": ["TW01", "TW04"], "after": {"visited": ["TW04"]}}
           ]},
@@ -151,6 +162,7 @@
         },
         {
           "id": "SQ004",
+          "xpTier": "minor",
           "publicLead": {"version": 1, "activation": "ready", "waypoints": [
             {"label": "Look for Ranger Gareth at the Wolf's Den", "destinationLocationId": "TW06", "publicRoad": ["TW01", "TW06"]}
           ]},
@@ -199,6 +211,7 @@
       "sideQuests": [
         {
           "id": "SQ005",
+          "xpTier": "standard",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Help the Withered Hart", "destinationLocationId": "NC03", "publicRoad": ["NC01", "NC03"], "after": {"visited": ["NC03"]}}
           ]},
@@ -222,6 +235,7 @@
         },
         {
           "id": "SQ006",
+          "xpTier": "standard",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Help Ranger Thane at the camp", "destinationLocationId": "NC04", "publicRoad": ["NC01", "NC02", "NC04"], "after": {"visited": ["NC04"]}}
           ]},

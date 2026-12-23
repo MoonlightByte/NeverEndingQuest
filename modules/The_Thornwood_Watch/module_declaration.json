@@ -42,7 +42,8 @@
       "location": "NC02",
       "name": "Thorn-Touched Dryad Sylara",
       "index": 0,
-      "disposition": "hostile"
+      "disposition": "hostile",
+      "challengeRating": 1
     },
     {
       "location": "NC03",
@@ -294,6 +295,13 @@
       "module": "Keep_of_Doom",
       "to": "E07",
       "as": "Scout Elen"
+    }
+  ],
+  "hiddenWays": [
+    {
+      "from": "NC03",
+      "to": "NC05",
+      "quiet": true
     }
   ]
 }

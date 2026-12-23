@@ -159,6 +159,41 @@ def admission(module, location, live, parameters, ident, name, sheet_path, carri
     return refusal, row.get("location") == place and _failed_join(live, row, _module(module))
 
 
+def ordinary_change(module, parameters, roster=None, turn_roster=None):
+    """The add or remove without its helper tag when the tag has no meaning: neither the
+    id nor the name is a person marked in service, and a remove's roster row carries no tag.
+    The ordinary join or leave rules then decide. A remove that repeats its own row's tag is
+    an ordinary goodbye too. Anyone else in service keeps the tag, and so does any other
+    change while the world cannot be read."""
+    if not isinstance(parameters, dict) or FIELD not in parameters:
+        return parameters
+    ident = parameters.get("occupantId")
+    if parameters.get("operation") == "add":
+        npc = parameters.get("npc")
+        name = npc.get("name") if isinstance(npc, dict) else None
+    elif parameters.get("operation") == "remove":
+        from core.ai.action_handler import _removed_row
+
+        row = _removed_row(parameters, roster, turn_roster)
+        if row is None or FIELD in row:
+            if row is None or row[FIELD] != parameters[FIELD]:
+                return parameters
+            return {key: value for key, value in parameters.items() if key != FIELD}
+        name = row.get("name")
+        ident = "" if ident is None else ident  # a row without an id is named by its slot
+    else:
+        return parameters
+    live = primary()
+    if live is None or not isinstance(name, str) or not isinstance(ident, str):
+        return parameters
+    from core.ai.action_handler import _party_sheet_path
+
+    by_id, by_sheet, bound = service_sides(module, live, ident.strip(), name, _party_sheet_path(module, name))
+    if by_id or by_sheet or bound:
+        return parameters
+    return {key: value for key, value in parameters.items() if key != FIELD}
+
+
 def _placed(live, place):
     return isinstance(place, str) and live["places"].count(place) == 1
 

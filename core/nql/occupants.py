@@ -1088,6 +1088,13 @@ def _members(value: Any) -> Tuple[Optional[int], str]:
     return n, ""
 
 
+def count_line(occupant_id: str, size: int) -> str:
+    """The engine line that counts an uncounted group. The engine refuses a
+    size outside the authored range, and a resolve on an uncounted group."""
+    from utils.roster_conversion import q
+    return "count occupant %s as %d;" % (q(occupant_id), size)
+
+
 def dm_action_line(action_type: str, parameters: Any, module: str) -> Tuple[str, str]:
     """The engine line for one typed DM action: (line, "") or ("", problem)."""
     from utils.roster_conversion import q
@@ -1390,6 +1397,10 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
                         "%s is one person, not present; resolve this id with no count (the engine "
                         "brings them back first)" % oid), None, recorded=recorded)}
                 line = return_line(oid, entry) + line
+            elif (isinstance(occupant, dict) and occupant.get("kind") == "creatures" and occupant.get("location") == place
+                    and "count" not in occupant and isinstance(occupant.get("range"), dict)):
+                # Counted first, by the DM's number, else the least authored.
+                line = count_line(oid, _members(parameters.get("count"))[0] or occupant["range"]["min"]) + line
         if action_type == "moveOccupant":
             current = request(view=(place,), root=root)
             if not current or not current.get("ok"):

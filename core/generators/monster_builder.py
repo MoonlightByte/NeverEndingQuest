@@ -317,6 +317,9 @@ Schema: {json.dumps(schema_without_mechanics_only(schema))}"""
                     prompt, ai_response, schema_correction(last_parsed_data, schema, e))
                 continue
         except Exception as e:
+            from utils.capture.live_provider_call import LiveProviderSuperseded, LiveProviderUnavailable
+            if isinstance(e, (LiveProviderSuperseded, LiveProviderUnavailable)):
+                raise  # in a player's turn: no answer, so the caller asks no more (#2577)
             # Network / API failures are not retried here -- preserve the
             # original outer-Exception contract.
             print(f"{RED}Error: Failed to generate monster data. {str(e)}{RESET}")

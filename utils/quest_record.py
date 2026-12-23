@@ -635,6 +635,7 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
         record.pop("completedScenes", None)
         record.pop("completion", None)  # #1733: the engine's input, not a reader's
         record.pop("publicLead", None)  # #2577: only utils/quest_leads.py reads it
+        record.pop("xpTier", None)  # D-XP-9: only core/nql/quest_xp.py reads it
     view = quest_view(module, root=root, busy_raises=busy_raises)
     if view is None:
         # No document yet (before the first DM turn) is silent: the headless
@@ -851,6 +852,28 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
             raise  # S8 class 4: an interrupted wait ends the step
         warning("QUESTS: updatePlot %s skipped (%s)" % (ident, exc), category="plot_updates")
         return {"ok": False, "outcome": "unavailable", "ident": ident, "correction": None}
+
+
+def refused(parameters, module, *, root=".") -> bool:
+    """Whether the record would refuse this updatePlot as it stands. Nothing is
+    written; an engine that cannot answer refuses nothing, as in apply_update."""
+    import uuid
+    from core.nql import occupants
+    from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+    module = (module or "").replace(" ", "_")
+    try:
+        line = update_line(module, parameters, quest_view(module, root=root), root=root)["line"]
+        if not line:
+            return line is None
+        live = occupants._load(root)
+        world, _, _ = occupants._world(root, probe_live=live)
+        reply = occupants._call(world, live, line, "quest-probe:" + uuid.uuid4().hex, [])
+        return not reply.get("ok") and (reply.get("fault") or {}).get("code") != "E_NO_CHANGE"
+    except Exception as exc:  # fail forward
+        pass_visible_wait_interrupt(exc)
+        warning("QUESTS: updatePlot could not be tried (%s)" % exc, category="plot_updates")
+        return False
 
 
 # Travel -------------------------------------------------------------------

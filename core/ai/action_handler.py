@@ -977,6 +977,72 @@ def _chain_reserved_ids(sheet_chain):
     return genesis.held_ids(sheets, containers)
 
 
+def prepare_carried_changes(changes, party_tracker_data, *, actions, post_combat=None):
+    """Work out the sheet changes a settlement carries, in their order, and
+    write nothing: event_xp.commit writes them with the payment. A change the
+    rules refuse, or one with no usable answer, raises, and nothing of the
+    reply is applied."""
+    from core.managers.effects_runtime import _resolve_character, prepare_character_update
+    from core.managers.status_manager import status_ready
+
+    sheet_chain, prepared = {}, []
+    status_updating_character()
+    try:
+        for change in changes:
+            parameters = change["parameters"]
+            name, wanted = parameters["characterName"], parameters["changes"]
+            receipt = prepare_character_update(
+                name, json.dumps(wanted) if isinstance(wanted, dict) else wanted, party_tracker_data,
+                affects=parameters.get("affects"), casting_resource=parameters.get("castingResource"),
+                base_sheet=sheet_chain.get(_sheet_chain_key(_resolve_character(name)[2])),
+                reserved_ids=_chain_reserved_ids(sheet_chain),
+                action_context={"actions": copy.deepcopy(actions), "current_index": actions.index(change)},
+                post_combat=post_combat,
+            )
+            for field in ("experience_points", "exp_required_for_next_level", "levelUpsPending"):
+                # The engine owns these; its award follows in the same write.
+                receipt["after"].pop(field, None)
+                if field in receipt["before"]:
+                    receipt["after"][field] = receipt["before"][field]
+            _extend_sheet_chain(sheet_chain, receipt)
+            prepared.append(dict(receipt, hpBefore=_non_party_hp(name, party_tracker_data)))
+    finally:
+        status_ready()
+    return prepared
+
+
+def finish_carried_changes(prepared, party_tracker_data, conversation_history, invocation_claim=None):
+    """What follows a written sheet change, as after an ordinary one: what the
+    equipment does, the caster's concentration, a condition that was not
+    applied, a person who wakes."""
+    from core.managers.concentration_runtime import record_cast
+    from core.validation.character_effects_validator import AICharacterEffectsValidator
+    from updates.update_character_info import _get_character_update_lock, wait_for_sheet_lease
+
+    for index, receipt in enumerate(prepared):
+        with _get_character_update_lock(receipt["owner"], receipt.get("role")):
+            with wait_for_sheet_lease(receipt["path"], receipt["owner"]):
+                AICharacterEffectsValidator().validate_character_effects_safe(receipt["path"])
+        if receipt.get("concentration_cast"):
+            record_cast(*receipt["concentration_cast"])
+        if receipt.get("conditionRefusal"):
+            _note_condition_refusal(receipt["conditionRefusal"], conversation_history)
+        _wake_after_heal(receipt["owner"], receipt["hpBefore"], party_tracker_data,
+                         invocation_claim, {"current_index": index})
+
+
+def _note_condition_refusal(refusal, conversation_history):
+    from core.managers import checks_state
+
+    note = json.dumps(refusal, separators=(",", ":"))
+    try:
+        checks_state.add_result(note)
+    except OSError:
+        # The HP is committed. Preserve the individual refusal
+        # in ordinary action history if the note store is down.
+        conversation_history.append({"role": "user", "content": note})
+
+
 def _chain_planned_remove_effect(operation_id, index, record, sheet_chain):
     """Re-freeze a removeEffect planned from disk on an earlier same-character
     sibling's sheet (#1549). An effect that sibling already ended leaves a no-op."""
@@ -1197,6 +1263,9 @@ def prepare_current_transition_actions(operation_id):
                 }
         elif family == "updatePartyNPCs":
             try:
+                from core.nql.party_helpers import ordinary_change
+
+                parameters = ordinary_change(checkpoint.get("module_name"), parameters)
                 commit_guard = _party_add_commit_guard(parameters)
                 receipt = prepare_party_npc_update(
                     parameters, record["operation_id"], commit_guard=commit_guard
@@ -3380,6 +3449,25 @@ def verify_approved_transition_plan(
     )
 
 
+def plan_after_settlement(approved_plan):
+    """The approved plan once the party has settled who stands where it starts.
+    Their leaving changes the origin's roster, which the plan's evidence
+    includes. Call only right after verify_approved_transition_plan passed; the
+    route, module and topology are checked again before movement."""
+    from dataclasses import replace
+    from utils import quest_record as _quest_record
+    from utils.path_encounter_analyzer import analyze_path_for_encounters, build_active_module_snapshot
+
+    module = approved_plan.module_name
+    try:
+        analysis = analyze_path_for_encounters(
+            list(approved_plan.path), None, module, snapshot=build_active_module_snapshot(module))
+        evidence = _transition_evidence_identity(analysis, _quest_record.module_plot(module) or {})
+    except OSError:
+        return approved_plan  # the move is then found stale and reviewed again
+    return replace(approved_plan, evidence_identity=evidence)
+
+
 def validate_location_transition(location_graph, current_location_id, destination_location_id):
     """
     Validate that a location transition is possible using the location graph.
@@ -3956,6 +4044,7 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
 
     from core.nql import party_helpers
 
+    p = party_helpers.ordinary_change(module, p, roster, turn_roster)
     carried = _roster_ids(roster)
     if operation == "add":
         name = str(npc.get("name") or "")
@@ -4069,6 +4158,17 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
     return outcome("noop", "noop", occupant_id=None)
 
 
+def _removed_row(parameters, roster, turn_roster):
+    """The roster row a remove's occupantId or rosterSlot points at, or None."""
+    oid = parameters.get("occupantId")
+    oid = oid.strip() if isinstance(oid, str) else oid
+    row = next((entry for entry in roster or [] if oid and _row_id(entry) == oid), None)
+    slot = _roster_slot(parameters.get("rosterSlot"))
+    if row is None and slot is not None:
+        row = next((entry for entry, n in _slot_numbers(_turn_rows(turn_roster, roster)) if n == slot), None)
+    return row if isinstance(row, dict) else None
+
+
 def party_change_companion(parameters, roster, turn_roster):
     """The companion an updatePartyNPCs names, for the review facts: the
     added npc's name, or the name of the roster row a remove's occupantId
@@ -4076,12 +4176,8 @@ def party_change_companion(parameters, roster, turn_roster):
     p = parameters if isinstance(parameters, dict) else {}
     npc = p.get("npc") if isinstance(p.get("npc"), dict) else {}
     if p.get("operation") == "remove":
-        oid = p.get("occupantId")
-        row = next((entry for entry in roster or [] if oid and _row_id(entry) == oid), None)
-        slot = _roster_slot(p.get("rosterSlot"))
-        if row is None and slot is not None:
-            row = next((entry for entry, n in _slot_numbers(_turn_rows(turn_roster, roster)) if n == slot), None)
-        if isinstance(row, dict) and row.get("name"):
+        row = _removed_row(p, roster, turn_roster)
+        if row and row.get("name"):
             return row["name"]
     return npc.get("name")
 
@@ -4306,6 +4402,7 @@ def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id
                 or (latest.get("worldConditions") or {}).get("currentLocationId") != location):
             return {"kind": "correction", "text": _not_recruitable("", None, module, location)}
         roster = party_tracker_data["partyNPCs"] = latest_roster
+    parameters = party_helpers.ordinary_change(module, parameters, roster, turn_roster)
     ident = parameters.get("occupantId")
     ident = ident.strip() if isinstance(ident, str) else None
     helper = next((row for row in party_helpers.tagged(roster) if ident and _row_id(row) == ident), None)
@@ -4440,6 +4537,9 @@ def prepare_party_npc_update(parameters, operation_id, *, commit_guard=None):
     party = safe_json_load("party_tracker.json")
     if not isinstance(party, dict) or not isinstance(party.get("partyNPCs"), list):
         raise RuntimeError("party roster is unavailable")
+    from core.nql.party_helpers import ordinary_change
+
+    parameters = ordinary_change(party.get("module"), parameters, party["partyNPCs"])
     if _travel_helper_change(party, parameters):
         return {"kind": "updatePartyNPCs", "npc_status": "dropped", "operation": operation}
     roster_before = copy.deepcopy(party["partyNPCs"])
@@ -7467,15 +7567,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     needs_conversation_history_update = True
                     refusal = action_context.pop("conditionRefusal", None) if isinstance(action_context, dict) else None
                     if refusal:
-                        from core.managers import checks_state
-
-                        note = json.dumps(refusal, separators=(",", ":"))
-                        try:
-                            checks_state.add_result(note)
-                        except OSError:
-                            # The HP is committed. Preserve the individual refusal
-                            # in ordinary action history if the note store is down.
-                            conversation_history.append({"role": "user", "content": note})
+                        _note_condition_refusal(refusal, conversation_history)
                     _wake_after_heal(character_name, wake_hp_before, party_tracker_data,
                                      invocation_claim, action_context)
                 else:

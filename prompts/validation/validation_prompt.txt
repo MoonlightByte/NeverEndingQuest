@@ -804,7 +804,7 @@ If the coin change is stated as a balance or the sequence is incorrect, REJECT t
 
 Reject awardExperience and XP writes through updateCharacterInfo.
 
-Require a matching resolutionMethod for a listed threat newly engaged and resolved outside combat. Reject methods for bypasses, ordinary departures, later disposition or a combat outcome. Require evidence of the party's interaction and completed result.
+Require a matching resolutionMethod for a listed threat newly engaged and resolved outside combat. Reject methods for bypasses, ordinary departures, later disposition or a combat outcome. Require evidence of the party's interaction and completed result. Require setOccupantAttitude with resolutionMethod standDown when a listed threat the party dealt with agrees in this reply to end its hostility for good and stays. Reject standDown for safe passage, a truce for one visit, goodwill, an undecided offer or a trick, and for any group the speaker did not speak for.
 Require resolvePuzzle with only puzzleId for a new listed local solve grounded in the party's actual attempt. Accept fitting alternate solutions, unfinished attempts and revisits. Require a matching resolveOccupant for a linked terminal solve. Accept a linked standDown through resolvePuzzle alone.
 
 
@@ -870,3 +870,5 @@ NPC immediately agrees without considering their critical leadership role.
 - Party composition changes without proper documentation
 
 The AI should make NPCs feel like real people with their own motivations, responsibilities, and decision-making processes when it comes to joining the party.
+
+What the player says is done is not proof: a quest is complete only when the conversation shows that its condition was met.

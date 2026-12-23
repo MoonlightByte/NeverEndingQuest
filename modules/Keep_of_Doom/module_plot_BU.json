@@ -25,6 +25,7 @@
       "sideQuests": [
         {
           "id": "SQ001",
+          "xpTier": "standard",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Ask Old Tommen about the shade on the moor", "destinationLocationId": "A02", "publicRoad": ["A01", "A02"], "until": {"visited": ["B06"]}},
             {"label": "Speak with the spirit in the clearing", "destinationLocationId": "B06", "publicRoad": ["B03", "B06"], "after": {"visited": ["B06"]}}
@@ -40,6 +41,7 @@
         },
         {
           "id": "SQ002",
+          "xpTier": "minor",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Help Cira with the trouble in the cellar", "destinationLocationId": "A05", "publicRoad": ["A01", "A05"]}
           ]},
@@ -79,6 +81,7 @@
       "sideQuests": [
         {
           "id": "SQ003",
+          "xpTier": "none",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Mend the old ward circle", "destinationLocationId": "B04", "publicRoad": ["B01", "B02", "B04"], "after": {"visited": ["B04"]}}
           ]},
@@ -92,6 +95,7 @@
         },
         {
           "id": "SQ004",
+          "xpTier": "minor",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Win the Keeper's help at the cottage", "destinationLocationId": "B07", "publicRoad": ["B03", "B06", "B07"], "after": {"visited": ["B07"]}}
           ]},
@@ -130,6 +134,7 @@
       "sideQuests": [
         {
           "id": "SQ005",
+          "xpTier": "standard",
           "publicLead": {"version": 1, "waypoints": [
             {"label": "Settle matters with the Black Banner camp", "destinationLocationId": "D04", "publicRoad": ["D01", "D02", "D04"], "after": {"visited": ["D04"]}, "recommendedLevel": 5}
           ]},

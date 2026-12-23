@@ -5,7 +5,8 @@
 
 A read-only projection for the player's journal: at most one main row and two
 side rows. It makes no model call, no engine call and no write, and it is never
-stored or sent to the storyteller.
+stored. ``notes`` tells the storyteller and its reviewer the same rows, for one
+request each.
 
 A quest is named only once it is started, so its title is already on the
 journal page. A place is named only once the party has been there. The main
@@ -19,10 +20,19 @@ label the player may be told, its place, and optionally the public road there.
 Such a row shows the label, never the title. The raw field reaches no reader
 and no model: ``strip`` takes it out where the plot is read.
 
+``ways`` lists the places one step from the party's own, from the game's map,
+also places not seen yet: without them a player who looks for a way on is told
+there is none. A way the author keeps secret is left out until the party has
+walked it. Where only a door hints at one, nothing is listed. The same holds,
+until it is walked, for a place whose secret way is marked `quiet`: somebody
+there shows it, and a list without it would speak against them.
+
 ``leads`` returns None when the records are busy, missing or disagree: the
-journal is then shown as before.
+journal is then shown as before. ``notes`` and ``ways`` return None in the same
+cases, and the requests are then sent as before.
 """
 import heapq
+import json
 import os
 import re
 from collections import Counter
@@ -36,6 +46,40 @@ MAX_LABEL = 160
 NONE_KNOWN = "No known leads yet."
 TOO_HARD = "This may be too hard for you yet."
 FIELD = "publicLead"
+MAX_NOTE = 1024  # bytes of the storyteller's note as serialized
+# The replayed wordings, byte for byte: a changed word needs a new replay.
+_STORYTELLER = (
+    "Engine note for the storyteller. Leads this party may be told, from the game's own records: ",
+    " When the player asks where to go, what to do next or what to fight, the character who is speaking tells them these "
+    "leads plainly, in their own voice, and names the first stop on the road. If nobody is there to speak, the narration "
+    "tells them. Do not invent other places. When the player asks about something in the place where they are, answer only "
+    "that. Then, and on any other turn, do not bring these leads up.")
+_REVIEWER = (
+    "Engine note for this review. The storyteller was given these public leads from the game's own records: ",
+    " A character may tell the player any of them, with the places and roads as listed, without a check and without having "
+    "been shown learning them. Do not reject a draft for that. The leads prove nothing else: no check passed, no hidden clue "
+    "found, no travel made, no task finished, no fight safe. Judge every other place, road or claim by the usual rules. A "
+    "draft that leaves the leads out is not wrong for that.")
+_HARD = " (this is beyond the hero's strength for now, so say it may be too hard for them yet)"
+_HARD_TOLD = (" The storyteller was also told this is beyond the hero's strength for now, so a character may warn that it "
+              "may be too hard for them yet.")
+# The ways on, for its three readers. %s is the one list; %s before it is the companion's name.
+_WAYS_STORYTELLER = (
+    "Engine note: the ways on from here, by the game's map: %s. When the player looks for a way, asks about one, "
+    "or keeps going without choosing or naming a place, name them and ask which. When the player picks one, turns back "
+    "the way they came or names a place further away, move the party there and do not ask. Name no other "
+    "way unless the party has found it. On any other turn, leave these ways out.")
+_WAYS_REVIEWER = (
+    "Engine note for this review. The storyteller was given the ways on from here, by the game's map: %s. A character "
+    "may name any of them, with these minutes, without a check and without having been shown learning them. Do not "
+    "reject a draft for that. Naming a way moves nobody and proves nothing else.")
+_WAYS_COMPANION = (
+    "The ways on from here, as %s can see them: %s. When you are asked for a way, name these; never say there is "
+    "none. Otherwise do not bring them up.")
+_WAY_BACK = ", the way the party came"
+_WAY_HARD = "; it may be too hard for the hero yet, say so"
+# In module_declaration.json: [{"from": place id, "to": place id, "quiet": true or left out}]
+HIDDEN_WAYS = "hiddenWays"
 _ROOM = re.compile(r"[A-Z]{1,3}[0-9]{2}")
 _WORD = {"unstarted": quests.NOT_STARTED, "started": quests.IN_PROGRESS,
          "completed": quests.COMPLETED, "failed": "failed"}
@@ -44,21 +88,49 @@ _WORD = {"unstarted": quests.NOT_STARTED, "started": quests.IN_PROGRESS,
 def leads(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[List[str]]:
     """The note's lines without its heading. `plot` is quest_record.module_plot's
     answer for `module`. An empty list means there is nothing to add."""
+    return _read(module, plot, root, _lines)
+
+
+def notes(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[Tuple[str, str]]:
+    """(the storyteller's note, its reviewer's note) with the same leads, or None:
+    a fight, no lead with a place, or unusable records."""
+    return _read(module, plot, root, _notes)
+
+
+def ways(module: str, *, root: str = ".") -> Optional[str]:
+    """The ways on from the party's place as one list in words, or None: a fight, no
+    way to name, or unusable records."""
+    return _read(module, None, root, _ways)
+
+
+def with_ways(notes, listed):
+    """(the storyteller's note, its reviewer's note) with the ways on after the leads."""
+    if not listed:
+        return notes
+    own = _WAYS_STORYTELLER % listed, _WAYS_REVIEWER % listed
+    return tuple("%s %s" % pair for pair in zip(notes, own)) if notes else own
+
+
+def companion_ways(name, listed):
+    return _WAYS_COMPANION % (name, listed)
+
+
+def _read(module, plot, root, build):
     try:
         module = str(module or "").replace(" ", "_")
         folder = _plain_folder(root, module)
         stamp = _stamp(root)
         party = quests.load(os.path.join(root, "party_tracker.json"))
         live = quests.load(os.path.join(root, "live_state.json"))
-        lines = _lines(module, plot, party, live, folder, _authored(module, root), root)
+        answer = build(module, plot, party, live, folder, _authored(module, root), root)
         # A turn may have moved the party or a quest while this was read.
-        return lines if stamp == _stamp(root) else None
+        return answer if stamp == _stamp(root) else None
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
         return None
 
 
 def strip(plot):
-    """Take the author-only field out of a detached plot. Any shape is safe."""
+    """Take the author-only fields out of a detached plot. Any shape is safe."""
     if isinstance(plot, dict) and isinstance(plot.get("plotPoints"), list):
         for point in plot["plotPoints"]:
             if isinstance(point, dict):
@@ -66,6 +138,7 @@ def strip(plot):
                 for side in point["sideQuests"] if isinstance(point.get("sideQuests"), list) else ():
                     if isinstance(side, dict):
                         side.pop(FIELD, None)
+                        side.pop("xpTier", None)  # D-XP-9: read by core/nql/quest_xp.py alone
     return plot
 
 
@@ -210,7 +283,8 @@ def _plain_folder(root, module):
     return folder
 
 
-def _lines(module, plot, party, live, folder, authored, root):
+def _rows(module, plot, party, live, folder, authored, root):
+    """(the main row or none, the side rows, the atlas, the hero's level, the quests)."""
     if live["format"] != "nql-live-state" or party["module"].replace(" ", "_") != module:
         return None
     rows = _quests(module, plot, live)
@@ -234,23 +308,156 @@ def _lines(module, plot, party, live, folder, authored, root):
         (main if parent is None else side).append((rank, entry, way))
     main.sort(key=lambda row: row[0])
     side.sort(key=lambda row: row[0])
-    out = []
     # Two current main quests and no waypoint: no choice between them.
-    if main and (main[0][2] or len([r for r in main if r[0][0] == 1]) == 1):
-        out.append(_lead("Main quest", main[0], atlas, level))
-    out += [_lead("Side quest", row, atlas, level) for row in side[:MAX_SIDE]]
+    clear = main and (main[0][2] or len([r for r in main if r[0][0] == 1]) == 1)
+    return main[:1] if clear else [], side[:MAX_SIDE], atlas, level, rows
+
+
+def _lines(*records):
+    found = _rows(*records)
+    if found is None:
+        return None
+    main, side, atlas, level, rows = found
+    out = [_lead("Main quest", row, atlas, level) for row in main]
+    out += [_lead("Side quest", row, atlas, level) for row in side]
     if not out and all(e["status"] == quests.NOT_STARTED for _, _, e in rows):
         return [NONE_KNOWN]  # only a new game: between two quests the note is left out
     return out
+
+
+def _notes(module, plot, party, *records):
+    if party["worldConditions"].get("activeCombatEncounter"):
+        return None
+    found = _rows(module, plot, party, *records)
+    if found is None:
+        return None
+    main, side, atlas, level, _ = found
+    # One of each at most, and only a lead with a label and a place: a bare title has none.
+    told = [[lead for _, _, way in rows if way for lead in [_told(way, atlas, level)] if lead][:1] for rows in (main, side)]
+    told = told[0] + told[1]
+    while told:
+        first, second = ("%s%s%s" % (start, " ".join("(%d) %s" % (n, lead[who]) for n, lead in enumerate(told, 1)), end)
+                         for who, (start, end) in enumerate((_STORYTELLER, _REVIEWER)))
+        if len(json.dumps(first, ensure_ascii=False).encode("utf-8")) <= MAX_NOTE:
+            return first, second
+        told.pop()  # too long: the side lead goes, then the note; no name is ever cut
+    return None
+
+
+def _ways(module, _, party, live, folder, authored, root):
+    from utils.roster_conversion import declared_routes
+    from utils.travel_map import adjacent_minutes, edge_ticks
+
+    if party["worldConditions"].get("activeCombatEncounter"):
+        return None
+    atlas = _Atlas(module, party, live, folder)
+    if not atlas.ready or not atlas.open:
+        return None
+    here, nodes, declared = atlas.here, atlas.nodes, declared_routes(folder, [])
+    near = adjacent_minutes(atlas.snapshot, here, declared)
+    walked, marks = _walked(module, live), _hidden_ways(module, root)
+    came = _came_from(module, live, here)
+    if came in nodes and came not in near:
+        # One move over several stops: the way back is the last of them, on the engine's
+        # quickest road, unless two are as quick.
+        back: Dict[str, Set[str]] = {}
+        for start in nodes:
+            for end in adjacent_minutes(atlas.snapshot, start, declared):
+                back.setdefault(end, set()).add(start)
+        came = (_quickest(back, here, came, lambda a, b: edge_ticks(nodes, declared, b, a)) or [None])[0]
+    clean_leads(authored, [node["location_data"] for node in nodes.values()])
+    level = _hero_level(party, root)
+    hard = {way["destinationLocationId"] for _, _, entry in quests.entries(authored) if FIELD in entry
+            for way in entry[FIELD]["waypoints"] if _too_hard(way, level)}
+
+    def secret(key):
+        if frozenset((here, key)) in walked:
+            return False
+        # Without the author's list a secret door at either end may stand on this way.
+        return (here, key) in marks if marks is not None else _secret_door(nodes[here]) or _secret_door(nodes[key])
+
+    if marks is None and any(map(secret, near)):
+        return None  # the door rule cannot tell which ways are honest: a short list would deny them
+    if marks and any(marks.get((here, key)) and secret(key) for key in near):
+        return None  # a quiet way: somebody here shows it, and a list without it would speak against them
+    out = []
+    for key, minutes in near.items():
+        name = _label(nodes[key]["location_data"].get("name")) if key == came else atlas.names.get(key)
+        if name and minutes is not None and not secret(key):
+            out.append((key != came, "%s (%d minute%s%s%s)" % (
+                name, minutes, "" if minutes == 1 else "s", _WAY_BACK if key == came else "",
+                _WAY_HARD if key in hard and not atlas.been(key) else "")))
+    told = [text for _, text in sorted(out, key=lambda row: row[0])]  # the way back first
+    return " and ".join([", ".join(told[:-1]), told[-1]] if told[1:] else told) or None
+
+
+def _came_from(module, live, here) -> Optional[str]:
+    """Where the party's last move began, when that move ended here."""
+    prefix = "loc:%s/" % module
+    moves = [e for e in (live.get("journal") or {}).get("entries") or [] if e["kind"] in ("departure", "arrival")]
+    if len(moves) < 2:
+        return None
+    start, end = moves[-2:]
+    one_trip = start["id"].rpartition("/")[0] == end["id"].rpartition("/")[0]
+    if (one_trip and (start["kind"], end["kind"]) == ("departure", "arrival")
+            and end["place"] == prefix + here and start["place"].startswith(prefix)):
+        return start["place"][len(prefix):]
+    return None
+
+
+def _hidden_ways(module, root) -> Optional[Dict[Tuple[str, str], bool]]:
+    """The author's list of secret ways, each with its `quiet` mark, or None when there
+    is none to use. A game begun before the list existed reads the installed copy of
+    the same adventure."""
+    from utils import shipped_modules
+    from utils.completed_scenes import _direct, _folder, _identity
+
+    try:
+        local = _folder(Path(root).absolute(), module)
+        said = quests.load(_direct(local, "module_declaration.json"))
+        if HIDDEN_WAYS not in said:
+            installed = _folder(shipped_modules.install_root(), module)
+            if not installed.is_dir() or _identity(installed, module) != _identity(local, module):
+                return None
+            said = quests.load(_direct(installed, "module_declaration.json"))
+        pairs = {(row["from"], row["to"]): row.get("quiet") is True for row in said[HIDDEN_WAYS]}
+        return pairs if all(isinstance(end, str) for pair in pairs for end in pair) else None
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return None
+
+
+def _secret_door(node):
+    return any(isinstance(door, dict) and door.get("type") in ("secret", "hidden")
+               for door in node["location_data"].get("doors") or [])
+
+
+def _told(way, atlas, level) -> Optional[Tuple[str, str]]:
+    """One lead as the storyteller and as the reviewer read it. The reviewer's road
+    has every stop, so it ends at the place; the storyteller's has the first two."""
+    place, stops, here = atlas.waypoint(way)
+    if not place:
+        return None
+    hard = _too_hard(way, level)
+    at = "%s at %s" % (way["label"], place)
+    if here:
+        roads = [" The party is there now."] * 2
+    else:
+        known = stops and None not in stops
+        roads = [" The road from here: %s." % ", then ".join(part) if known else "" for part in (stops[:2], stops)]
+    return "%s%s.%s" % (at, _HARD if hard else "", roads[0]), "%s.%s%s" % (at, roads[1], _HARD_TOLD if hard else "")
+
+
+def _too_hard(way, level):
+    return level is not None and level < way.get("recommendedLevel", 1)
 
 
 def _lead(kind, row, atlas, level):
     _, entry, way = row
     if not way:
         return _row(kind, entry["title"], *(atlas.approach(entry.get("location")) if kind == "Main quest" else ()))
-    line = _row(kind, way["label"], *atlas.waypoint(way))
-    hard = level is not None and level < way.get("recommendedLevel", 1)
-    return "%s %s" % (line, TOO_HARD) if hard else line
+    place, stops, here = atlas.waypoint(way)
+    line = _row(kind, way["label"], place, stops[0] if len(stops) > 1 else None, here)
+    return "%s %s" % (line, TOO_HARD) if _too_hard(way, level) else line
 
 
 def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
@@ -429,35 +636,35 @@ class _Atlas:
             goals = [key for key in known if nodes[key]["area_id"] == target
                      and any(end in known and nodes[end]["area_id"] != target
                              for end in self.snapshot["edges"].get(key, ()))]
-        first = self._first(goals[0]) if len(goals) == 1 else None
+        first = (self._road(goals[0]) or [None])[0] if len(goals) == 1 else None
         if first not in names or goals[0] not in names:
             return nothing
         return names[goals[0]], None if first == goals[0] else names[first], False
 
-    def waypoint(self, way) -> Tuple[Optional[str], Optional[str], bool]:
-        """The same for an authored waypoint: its place is public, its road only
-        where the party has been or the author says so."""
+    def waypoint(self, way) -> Tuple[Optional[str], List[Optional[str]], bool]:
+        """(place, every stop on the road there, already there) for an authored
+        waypoint: its place is public, its road only where the party has been or
+        the author says so. A stop is None when its name does not mean one place."""
         goal, names = way["destinationLocationId"], self.names
         if goal not in names:
-            return None, None, False
+            return None, [], False
         if goal == self.here:
-            return names[goal], None, True
-        first = self._first(goal, way.get("publicRoad", ()))
-        return names[goal], names.get(first) if first != goal else None, False
+            return names[goal], [], True
+        return names[goal], [names.get(key) for key in self._road(goal, way.get("publicRoad", ()))], False
 
-    def _first(self, goal, public=()) -> Optional[str]:
+    def _road(self, goal, public=()) -> List[str]:
         from utils.roster_conversion import declared_routes
         from utils.travel_map import edge_ticks
 
         if not self.open:
-            return None  # a road is not simply open
+            return []  # a road is not simply open
         roads = _roads(self.module, self.snapshot, self.known, self.live)
         for a, b in zip(public, public[1:]):
             for start, end in ((a, b), (b, a)):
                 if end in self.snapshot["edges"].get(start, ()):
                     roads.setdefault(start, set()).add(end)
         declared = declared_routes(self.folder, [])
-        return _first_stop(roads, self.here, goal, lambda a, b: edge_ticks(self.nodes, declared, a, b))
+        return _quickest(roads, self.here, goal, lambda a, b: edge_ticks(self.nodes, declared, a, b))
 
 
 def _names(nodes) -> Dict[str, str]:
@@ -506,8 +713,9 @@ def _walked(module, live) -> Set[frozenset]:
     return {frozenset(t.values()) for t in trips.values() if len(t) == 2}
 
 
-def _first_stop(roads, here, goal, ticks) -> Optional[str]:
-    """The first stop of the quickest road, or None when none, or two tie."""
+def _quickest(roads, here, goal, ticks) -> List[str]:
+    """Every stop of the quickest road, or [] when there is none or two first stops
+    tie. A tie further on takes the first by id: both are as quick."""
     best = {goal: 0}
     back: Dict[str, List[str]] = {}
     for start, ends in roads.items():
@@ -524,6 +732,12 @@ def _first_stop(roads, here, goal, ticks) -> Optional[str]:
                 best[start] = total
                 heapq.heappush(queue, (total, start))
     if here not in best:
-        return None
-    stops = [end for end in roads[here] if end in best and best[end] + ticks(here, end) == best[here]]
-    return stops[0] if len(stops) == 1 else None
+        return []
+    road: List[str] = []
+    while here != goal:
+        stops = sorted(end for end in roads[here] if end in best and best[end] + ticks(here, end) == best[here])
+        if not stops or stops[0] in road or not road and len(stops) > 1:
+            return []
+        here = stops[0]
+        road.append(here)
+    return road

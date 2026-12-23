@@ -959,3 +959,1529 @@ def test_task_helper_leaving_at_cave(game, monkeypatch, case):
         assert messages[-1] == history[0] and len(history) == 1
     path.write_text(json.dumps(live))  # Restore a world without this release.
     assert rule not in str(helpers.model_context(history))
+
+
+@pytest.fixture(params=["The_Thornwood_Watch", "My_Own_Module"])
+def group_game(tmp_path, monkeypatch, request):
+    """The real rules engine on a shipped module, and on the same files as a creator's module."""
+    import json
+    import pathlib
+    import shutil
+    from types import SimpleNamespace
+    from core.nql import event_xp as xp, occupants
+
+    module, spot = request.param if isinstance(request.param, tuple) else (request.param, "RO06")
+    source = pathlib.Path(__file__).resolve().parents[1] / "modules" / "The_Thornwood_Watch"
+    folder = tmp_path / "modules" / module
+    shutil.copytree(source, folder, ignore=shutil.ignore_patterns("media", "saved_games", "*.png", "*.jpg"))
+    for name in ("module_context.json", "module_context_BU.json", "module_plot_BU.json", "module_declaration.json"):
+        path = folder / name
+        if path.exists():
+            path.write_text(path.read_text(encoding="utf-8").replace("The_Thornwood_Watch", module), encoding="utf-8")
+    (tmp_path / "characters").mkdir()
+    for name in ("Mara", "Hilda"):
+        (tmp_path / "characters" / (name.lower() + ".json")).write_text(json.dumps(
+            {"name": name, "level": 1, "experience_points": 0, "hitPoints": 10, "maxHitPoints": 10}))
+    party = {"module": module, "partyMembers": ["Mara", "Hilda"], "partyNPCs": [], "worldConditions": {
+        "year": 1492, "month": "Springmonth", "day": 1, "time": "09:44:00",
+        "currentLocationId": spot, "currentLocation": "North Tower Overlook", "currentAreaId": spot[:2] + "001"}}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    (tmp_path / "modules" / "world_registry.json").write_text(json.dumps({"modules": {module: {}}}))
+    monkeypatch.chdir(tmp_path)
+    place = "loc:%s/%s" % (module, spot)
+    oid = "occ:%s/%s/%s" % (module, spot, "bandit" if spot == "RO06" else "bandit_warrior")
+    assert occupants.request(view=(place,))["ok"]
+    requests = iter(range(100))
+
+    def engine(line):
+        reply = occupants.request(line % oid, "test:%d" % next(requests), view=(place,))
+        assert reply["ok"], reply
+
+    def action(count=None, outcome="departed", method="parley"):
+        params = {"occupantId": oid, "outcome": outcome, "reason": "agreed to go"}
+        if count is not None:
+            params["count"] = count
+        if method:
+            params["resolutionMethod"] = method
+        return {"action": "resolveOccupant", "parameters": params}
+
+    def settle(*args, **kwargs):
+        origin, act = xp.freeze(party), action(*args, **kwargs)
+        refusal = xp.problem([act], origin)
+        if not refusal:
+            candidate = json.dumps({"narration": "They go.", "actions": [act]})
+            xp.commit(candidate, act, xp.Approval(candidate, origin), current=lambda: None)
+        return refusal
+
+    def each():
+        return [json.loads((tmp_path / "characters" / (n + ".json")).read_text())["experience_points"]
+                for n in ("mara", "hilda")]
+
+    def fight(number, beaten, *, bind=True):
+        """What the finished fight pays each member, and its record on the roster."""
+        encounter = {"encounterId": "RO06-E%d" % number, "encounterSummary": "", "creatures": [
+            {"type": "player", "name": "Mara", "status": "alive"}] + [
+            {"type": "enemy", "name": "Bandit_%d" % i, "monsterType": "bandit", "status": "dead",
+             "currentHitPoints": 0, **({"occupantId": oid} if bind else {})} for i in range(beaten)]}
+        (tmp_path / "modules" / "encounters").mkdir(exist_ok=True)
+        path = tmp_path / "modules" / "encounters" / ("encounter_RO06-E%d.json" % number)
+        path.write_text(json.dumps(encounter))
+        paid = []
+
+        def rewards(encounter_path, character_paths, amount, **kwargs):
+            paid.append(amount)
+            return dict(encounter, combatState={"completion": {}})
+
+        monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", rewards)
+        xp.settle_combat(str(path), [], fence=0)
+        occupants.resolve_combat("RO06-E%d" % number)
+        return paid[0]
+
+    def row():
+        live = json.loads((tmp_path / "live_state.json").read_text())
+        return next(o for o in live["occupants"] if o["id"] == oid)
+
+    return SimpleNamespace(place=place, xp=xp, occupants=occupants, party=party, module=module, oid=oid, engine=engine,
+                           action=action, settle=settle, each=each, fight=fight, row=row)
+
+
+def stand_down(oid, attitude="indifferent", method="standDown", **more):
+    return {"action": "setOccupantAttitude", "parameters": {
+        "occupantId": oid, "attitude": attitude, **({"resolutionMethod": method} if method else {}), **more}}
+
+
+def commit_all(game, actions, origin=None):
+    """Every settlement of a reviewed reply, in its order. Returns the refusal."""
+    import json
+
+    origin = origin or game.xp.freeze(game.party)
+    refusal = game.xp.problem(actions, origin)
+    candidate = json.dumps({"narration": "Peace.", "actions": actions})
+    for act in [] if refusal else actions:
+        if game.xp.is_settlement(act, origin):
+            game.xp.commit(candidate, act, game.xp.Approval(candidate, origin), current=lambda: None)
+    return refusal
+
+
+@pytest.mark.parametrize("count, members", [(None, 2), (3, 3), (9, 2), ("3", 2)])
+@pytest.mark.parametrize("attitude", ["friendly", "indifferent"])
+def test_group_that_stands_down_is_paid_once_and_stays(group_game, count, members, attitude):
+    import json
+    from core.nql import travel
+
+    game = group_game
+    assert travel._hostiles(game.place, ".") == ["Bandit"]
+    act = stand_down(game.oid, attitude, **({} if count is None else {"count": count}))
+    assert commit_all(game, [act]) is None
+    row, pay = game.row(), [members * 25 // 2] * 2
+    assert (row["count"], row["attitude"], row.get("tally")) == (members, attitude, None) and game.each() == pay
+    assert travel._hostiles(game.place, ".") == []
+    with open("modules/event_xp.json", encoding="utf-8") as stream:
+        assert "owed" not in json.load(stream)
+    # Said again, or after a betrayal, it is an attitude change and no more.
+    for turn in range(2):
+        assert not game.xp.is_settlement(act, game.xp.freeze(game.party))
+        assert game.occupants.apply_dm_action(
+            "setOccupantAttitude", act["parameters"], "dm:%d" % turn, game.module, "RO06")["ok"]
+        assert game.row()["attitude"] == attitude and game.each() == pay
+        game.engine('set occupant "%s" attitude hostile;')
+    assert game.fight(1, 1) == 0 and game.fight(2, members - 1) == 0 and game.row()["count"] == 0
+
+
+def test_a_group_that_stood_down_may_leave_later_for_nothing(group_game):
+    game = group_game
+    assert commit_all(game, [stand_down(game.oid, count=4)]) is None and game.each() == [50, 50]
+    assert game.settle(1) is None and game.settle() is None
+    assert game.row()["count"] == 0 and game.each() == [50, 50]
+    assert game.settle() == game.xp.INVALID
+
+
+def test_only_those_still_here_and_unpaid_earn_a_stand_down(group_game):
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    assert game.fight(1, 1) == 25 // 2
+    assert game.settle(1) is None and game.each() == [12, 12]
+    assert commit_all(game, [stand_down(game.oid, count=1)]) is None
+    assert game.row()["count"] == 2 and game.each() == [37, 37]
+
+
+@pytest.mark.parametrize("method", [None, "parley", "standdown", ["standDown"]])
+def test_an_attitude_without_the_method_pays_nothing(group_game, method):
+    game = group_game
+    act = stand_down(game.oid, "friendly", method)
+    assert not game.xp.is_settlement(act, game.xp.freeze(game.party)) and game.xp.problem([act], None) is None
+    assert not game.xp.is_settlement(stand_down(game.oid, "hostile"), None)
+    assert game.occupants.apply_dm_action("setOccupantAttitude", act["parameters"], "dm:1", game.module, "RO06")["ok"]
+    assert game.row()["attitude"] == "friendly" and "count" not in game.row() and game.each() == [0, 0]
+    # Friendly already: nothing is left to pay for.
+    assert not game.xp.is_settlement(stand_down(game.oid), game.xp.freeze(game.party))
+
+
+CAMP = pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "TW05"), ("My_Own_Module", "TW05")], indirect=True)
+
+
+def camp(game):
+    import json
+
+    ids = [game.oid.rsplit("/", 1)[0] + "/" + name for name in ("bandit_captain_gorvek", "bandit_sentry", "bandit_warrior")]
+    with open("live_state.json") as stream:
+        rows = {o["id"]: o for o in json.load(stream)["occupants"]}
+    return ids, [(rows[oid]["attitude"], rows[oid].get("count")) for oid in ids]
+
+
+@CAMP
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (1, 2, 0)])
+def test_a_camp_stands_down_together(group_game, order):
+    game = group_game
+    ids, before = camp(game)
+    assert before == [("hostile", 1), ("hostile", None), ("hostile", None)]
+    acts = [stand_down(ids[i]) for i in order]
+    for bad in (acts + [acts[0]], acts + [stand_down("occ:nobody")], acts + [stand_down(ids[0], method=None)],
+                acts + [{"action": "rollCheck", "parameters": {}}]):
+        assert commit_all(game, bad) == game.xp.INVALID
+    assert commit_all(game, acts) is None
+    assert camp(game)[1] == [("indifferent", 1), ("indifferent", 2), ("indifferent", 2)]
+    assert game.each() == [225, 225]  # (200 + 2 x 25 + 2 x 100), shared by two
+    # No one is left to pay, so the storyteller is told of no one.
+    assert game.xp.freeze(game.party).context() is None
+
+
+@CAMP
+def test_a_camp_stands_down_together_or_not_at_all(group_game, monkeypatch):
+    game = group_game
+    ids, before = camp(game)
+    stage = game.xp._stage_stand_down
+
+    def refuse(root, live, origin, params, *rest):
+        if params["occupantId"] == ids[2]:
+            raise game.xp.SettlementChanged("The engine refused the last one")
+        return stage(root, live, origin, params, *rest)
+
+    monkeypatch.setattr(game.xp, "_stage_stand_down", refuse)
+    with pytest.raises(game.xp.SettlementChanged):
+        commit_all(game, [stand_down(oid) for oid in ids])
+    assert camp(game)[1] == before and game.each() == [0, 0]
+
+
+@CAMP
+@pytest.mark.parametrize("first", [0, 2])
+def test_a_camp_with_one_already_paid_still_stands_down(group_game, first):
+    game = group_game
+    ids, _ = camp(game)
+    assert commit_all(game, [stand_down(ids[first])]) is None
+    assert game.each() == [100, 100]
+    game.occupants.request('set occupant "%s" attitude hostile;' % ids[first], "again", view=(game.place,))
+    assert commit_all(game, [stand_down(oid, "friendly") for oid in ids]) is None
+    assert [attitude for attitude, _ in camp(game)[1]] == ["friendly"] * 3
+    assert game.each() == [225, 225]
+
+
+@CAMP
+def test_one_group_stands_down_while_another_changes_heart_for_no_pay(group_game):
+    import json
+    import main
+
+    game = group_game
+    ids, before = camp(game)
+    origin = game.xp.freeze(game.party)
+
+    def heart(oid, attitude):
+        return {"action": "setOccupantAttitude", "parameters": {"occupantId": oid, "attitude": attitude}}
+
+    # Someone settled in the same reply, someone who is not here and an attitude that is none are refused as before.
+    for bad in (heart(ids[0], "hostile"), heart("occ:nobody", "friendly"), heart(ids[1], "calm"),
+                heart("occ:%s/TW06/bandit" % game.module, "friendly")):
+        assert commit_all(game, [stand_down(ids[0]), bad]) == game.xp.INVALID
+    assert commit_all(game, [stand_down(ids[0]), heart(ids[1], "friendly"), heart(ids[1], "hostile")]) == game.xp.INVALID
+    assert camp(game)[1] == before and game.each() == [0, 0]
+    # The order of the reply is no matter, and a group that stays hostile may say so.
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    reply = [heart(ids[2], "hostile"), clock, heart(ids[1], "indifferent"), stand_down(ids[0])]
+    ok, normal = main._normalize_dm_candidate(
+        json.dumps({"narration": "Peace.", "actions": reply}), game.party, event_origin=origin)
+    acts = json.loads(normal["candidate"])["actions"]
+    assert ok and acts == [reply[3], reply[0], reply[2], clock]
+    assert commit_all(game, acts) is None
+    assert camp(game)[1] == [("indifferent", 1), ("indifferent", None), ("hostile", None)]
+    assert game.each() == [100, 100]  # the captain alone; the others can still be won
+
+
+@CAMP
+def test_a_change_of_heart_is_made_with_the_stand_down_or_not_at_all(group_game, monkeypatch):
+    game = group_game
+    ids, before = camp(game)
+    stage = game.xp._stage_stand_down
+    other = {"action": "setOccupantAttitude", "parameters": {"occupantId": ids[1], "attitude": "friendly"}}
+
+    def refuse(root, live, origin, params, *rest):
+        if params["occupantId"] == ids[1]:
+            raise game.xp.SettlementChanged("The engine refused the other one")
+        return stage(root, live, origin, params, *rest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(game.xp, "_stage_stand_down", refuse)
+        with pytest.raises(game.xp.SettlementChanged):
+            commit_all(game, [stand_down(ids[0]), other])
+    assert camp(game)[1] == before and game.each() == [0, 0]
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+def test_a_reply_with_a_stand_down_a_change_of_heart_and_coins_runs_once(bargain, monkeypatch):
+    from core.nql import occupants
+
+    game, sent = bargain, []
+    ids, _ = camp(game)
+    apply = occupants.apply_dm_action
+    monkeypatch.setattr(occupants, "apply_dm_action", lambda *a, **k: (sent.append(a[0]), apply(*a, **k))[1])
+    other = {"action": "setOccupantAttitude", "parameters": {"occupantId": ids[1], "attitude": "friendly"}}
+    game.play(stand_down(ids[0]), other, game.give("Mara", 5))
+    assert [attitude for attitude, _ in camp(game)[1]] == ["indifferent", "friendly", "hostile"]
+    assert game.purses() == [(100, 5), (100, 0)] and game.shown == ["They go."] and sent == []
+
+
+@CAMP
+def test_a_stand_down_comes_first_wherever_the_reply_lists_it(group_game):
+    import json
+    import main
+
+    game = group_game
+    acts = [stand_down(oid) for oid in camp(game)[0]]
+    heal = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Expended 1 slot."}}
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "TW02"}}
+    origin = game.xp.freeze(game.party)
+
+    def review(actions, event_origin=origin):
+        ok, normal = main._normalize_dm_candidate(
+            json.dumps({"narration": "Peace.", "actions": actions}), game.party, event_origin=event_origin)
+        assert ok
+        return json.loads(normal["candidate"])["actions"]
+
+    assert review([heal, acts[0], clock, *acts[1:]]) == [*acts, heal, clock]
+    assert review([heal, *acts], None) == [*acts, heal]
+    # A reply that is no use in that order either stays as it was written.
+    roll = {"action": "rollCheck", "parameters": {}}
+    assert review([roll, *acts]) == [roll, *acts]
+    quest = {"action": "updatePlot", "parameters": {"plotPointId": "PP002", "newStatus": "in progress", "plotImpact": "Peace."}}
+    assert review([quest, *acts]) == [*acts, quest]
+    early = {"action": "updatePlot", "parameters": dict(quest["parameters"], newStatus="completed")}
+    assert review([early, *acts]) == [early, *acts]
+    assert review([move, *acts, clock]) == [*acts, move, clock]
+    assert review([*acts, heal]) == [*acts, heal] and game.xp.problem([*acts, heal], origin) is None
+    assert game.xp.problem([heal, *acts], origin) == game.xp.INVALID
+    # Someone who is not here changes heart as before, for nothing.
+    away = stand_down("occ:%s/TW06/bandit" % game.module)
+    assert not game.xp.is_settlement(away, origin) and game.xp.problem([away], origin) is None
+    left = {"action": "resolveOccupant", "parameters": {
+        "occupantId": game.oid, "outcome": "departed", "reason": "gone", "resolutionMethod": "parley"}}
+    assert game.xp.problem([acts[0], left], origin) is None
+    assert game.xp.problem([acts[0], left, heal], origin) is None
+
+
+@CAMP
+def test_a_stand_down_never_costs_the_turn(group_game, monkeypatch, tmp_path):
+    import json
+    import main
+
+    game, drafts, told = group_game, [], []
+    acts = [stand_down(oid) for oid in camp(game)[0]]
+    roll = {"action": "rollCheck", "parameters": {"characterName": "Mara", "stat": "skill:perception", "dc": 12}}
+
+    def write(*args, **kwargs):
+        drafts.append(1)
+        return json.dumps({"narration": "Peace.", "actions": [*acts, roll]})
+
+    def judge(*args, **kwargs):
+        told.append(kwargs.get("event_origin"))
+        return True, args[0]
+
+    monkeypatch.setattr(main, "_get_live_ai_response", write)
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "unused")
+    monkeypatch.setattr(main, "validate_ai_response", judge)
+
+    def review(actions):
+        drafts.clear(), told.clear()
+        return main._review_fresh_membership_candidate(
+            json.dumps({"narration": "Peace.", "actions": actions}), game.party, [], player_input="Peace.",
+            require_full_review=True)
+
+    # Beside a roll it is asked again; the last draft keeps the peace, unpaid.
+    kept = review([*acts, roll])
+    assert kept["status"] == "accepted" and len(drafts) == main._DM_REVIEW_REJECTION_LIMIT - 1
+    assert json.loads(kept["candidate"])["actions"] == [
+        *(stand_down(act["parameters"]["occupantId"], method=None) for act in acts), roll]
+    assert "event_xp_approval" not in kept
+    paid = review(acts)
+    assert paid["status"] == "accepted" and not drafts and paid["event_xp_approval"].origin.eligible
+    # Nobody here has a price: an attitude like any other, and the reviewer's check knows the place.
+    for sheet in (tmp_path / "modules" / game.module / "monsters").glob("bandit_*.json"):
+        sheet.write_text("{}")
+    plain = review(acts)
+    assert plain["status"] == "accepted" and not drafts and "event_xp_approval" not in plain
+    assert told[0].place == game.place and told[0].eligible == () and told[0].context() is None
+
+
+@pytest.mark.parametrize("group_game, names", [
+    (("The_Thornwood_Watch", "RO06"), ("bandit",)), (("My_Own_Module", "TW05"), ("bandit_sentry", "bandit_warrior"))],
+    indirect=["group_game"])
+@pytest.mark.parametrize("built", [True, False])
+@pytest.mark.parametrize("leave", [True, False])
+def test_peace_with_a_creature_without_a_stat_block_pays_what_its_fight_would(
+        group_game, monkeypatch, tmp_path, names, built, leave):
+    """The block is made as the fight makes it, before anything applies, and the fight then finds it."""
+    import json
+    import main
+    from core.generators import combat_builder, monster_builder
+
+    game, asked, fought = group_game, [], []
+    folder = tmp_path / "modules" / game.module / "monsters"
+    blocks = {name: json.loads((folder / (name + ".json")).read_text(encoding="utf-8")) for name in names}
+    for name in names:
+        (folder / (name + ".json")).unlink()
+    ids = [game.oid.rsplit("/", 1)[0] + "/" + name for name in names]
+    schemas = tmp_path / "schemas"
+    if not schemas.exists():
+        schemas.symlink_to(main.os.path.join(main.os.path.dirname(main.__file__), "schemas"))
+
+    def make(name, schema, party_level=1):
+        assert game.each() == [0, 0] and not (tmp_path / "modules" / "event_xp.json").exists()
+        asked.append((name, party_level))
+        key = name.lower().replace(" ", "_")
+        return dict(blocks[key], challengeRating=2) if built else None
+
+    monkeypatch.setattr(monster_builder, "generate_monster", make)
+    monkeypatch.setattr(main, "display_dm_narration", lambda *a, **k: None)
+    origin = game.xp.freeze(game.party)
+    assert set(ids) <= {oid for oid, _ in origin.eligible}
+    acts = [{"action": "resolveOccupant", "parameters": {
+        "occupantId": oid, "outcome": "departed", "reason": "agreed to go", "resolutionMethod": "parley"}}
+        if leave else stand_down(oid) for oid in ids]
+    reply = json.dumps({"narration": "Peace.", "actions": acts})
+    main.process_ai_response(reply, game.party, {}, [{"role": "user", "content": "Player: Peace."}], player_input="Peace.",
+                             review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
+    with open("live_state.json") as stream:
+        rows = {row["id"]: row for row in json.load(stream)["occupants"]}
+    assert all(rows[oid]["count"] == 0 if leave else rows[oid]["attitude"] == "indifferent" for oid in ids)
+    assert sorted(asked) == [(blocks[name]["name"], 1) for name in names]
+    assert game.each() == [450 * 2 * len(names) // 2 if built else 0] * 2
+    assert [(folder / (name + ".json")).exists() for name in names] == [built] * len(names)
+
+    # The fight asks for the same block in the same words, or finds this one.
+    def child(argv, **kwargs):
+        fought.append((argv[-5], int(argv[-3]), argv[-1]))
+        return 1, "", "stop here"
+
+    monkeypatch.setattr(combat_builder, "run_fenced", child)
+    for name in names:
+        if built:
+            assert combat_builder.load_or_create_monster(name, blocks[name]["name"])["challengeRating"] == 2
+        else:
+            with pytest.raises(RuntimeError):
+                combat_builder.load_or_create_monster(name, blocks[name]["name"])
+    assert fought == ([] if built else [(*call, name) for call, name in zip(sorted(asked), names)])
+
+
+def test_no_block_is_made_unless_a_reviewed_reply_settles(group_game, monkeypatch, tmp_path):
+    from core.generators import monster_builder
+
+    game = group_game
+    monkeypatch.setattr(monster_builder, "generate_monster", lambda *a, **k: pytest.fail("no block is needed"))
+    settle = game.action()
+    game.xp.rate([settle, stand_down(game.oid)], game.xp.freeze(game.party))  # it has one
+    (tmp_path / "modules" / game.module / "monsters" / "bandit.json").unlink()
+    origin = game.xp.freeze(game.party)
+    game.xp.rate([stand_down(game.oid, method=None), {"action": "updateTime", "parameters": {}}], origin)
+    game.xp.rate([settle], None)
+    # A block that says no rating is no reason to make another.
+    (tmp_path / "modules" / game.module / "monsters" / "bandit.json").write_text("{}")
+    assert game.xp.freeze(game.party).eligible == ()
+
+
+@pytest.fixture
+def stat_block_route(group_game, monkeypatch, tmp_path):
+    """Two groups without stat blocks, and who was asked for one: the guarded route or the plain one."""
+    import json
+    import main
+    from types import SimpleNamespace
+    from core.ai import api_client
+    from utils.capture import live_provider_call as live
+
+    folder = tmp_path / "modules" / group_game.module / "monsters"
+    block = dict(json.loads((folder / "bandit_warrior.json").read_text(encoding="utf-8")), challengeRating=2)
+    for name in ("bandit_sentry", "bandit_warrior"):
+        (folder / (name + ".json")).unlink()
+    schemas = tmp_path / "schemas"
+    if not schemas.exists():
+        schemas.symlink_to(main.os.path.join(main.os.path.dirname(main.__file__), "schemas"))
+    route = SimpleNamespace(guarded=[], plain=[], silent=False, live=live)
+
+    def answer():
+        message = SimpleNamespace(content=json.dumps(block), refusal=None, tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None, model="stub")
+
+    def guarded(task_id, messages, kwargs, *, policy, **more):
+        route.guarded.append((task_id, policy))
+        if route.silent:
+            raise live.LiveProviderUnavailable(task_id)
+        return answer()
+
+    def plain(**kwargs):
+        route.plain.append(kwargs["task_id"])
+        return answer()
+
+    monkeypatch.setattr(live, "call_live_provider", guarded)
+    monkeypatch.setattr(api_client, "create_completion", plain)
+    monkeypatch.setattr(live, "_active_scope", None)
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")  # the real wrapper picks the route; a stand-in's answer is no record
+    return route
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+@pytest.mark.parametrize("attitude", ["friendly", "indifferent"])
+def test_a_silent_model_is_asked_once_a_turn_and_the_pay_stays_open(group_game, stat_block_route, monkeypatch, attitude):
+    import json
+
+    game, route = group_game, stat_block_route
+    monkeypatch.setattr(route.live, "_active_scope", route.live.LiveTurnScope())
+    ids = [game.oid.rsplit("/", 1)[0] + "/" + name for name in ("bandit_sentry", "bandit_warrior")]
+    peace = [stand_down(oid, attitude) for oid in ids]
+
+    def turn():
+        """Who could be paid before this peace, and what each member has after it."""
+        route.guarded.clear()
+        origin = game.xp.freeze(game.party)
+        game.xp.rate(peace, origin)
+        assert commit_all(game, peace, origin) is None
+        assert game.row()["attitude"] == attitude and route.plain == []
+        return [oid for oid in ids if oid in dict(origin.eligible)], game.each()
+
+    route.silent = True
+    for _ in range(2):  # a second failure keeps it open too
+        assert turn() == (ids, [0, 0])
+        assert route.guarded == [("T034", "advisory")]
+        with open("modules/event_xp.json", encoding="utf-8") as stream:
+            assert json.load(stream) == {"version": 1, "subjects": {}, "owed": ids}
+    route.silent = False
+    assert turn() == (ids, [900, 900])
+    assert route.guarded == [("T034", "advisory")] * 2
+    assert turn() == ([], [900, 900]) and route.guarded == []
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+def test_a_fights_own_stat_block_keeps_the_plain_route(group_game, stat_block_route, monkeypatch):
+    """The fight asks in a child process, which has no player's turn."""
+    import sys
+    from core.generators import combat_builder, monster_builder
+
+    def child(argv, **kwargs):
+        monkeypatch.setattr(sys, "argv", ["monster_builder.py", *argv[-5:]])
+        monster_builder.main()
+        return 0, "", ""
+
+    monkeypatch.setattr(combat_builder, "run_fenced", child)
+    assert combat_builder.load_or_create_monster("bandit_warrior", "Bandit Warrior")["challengeRating"] == 2
+    assert (stat_block_route.plain, stat_block_route.guarded) == (["T034"], [])
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+@pytest.mark.parametrize("rated, own, total", [
+    ("row", None, 200), ("row", 2, 450), ("boss", None, 700), ("nobody", None, 0), ("wrong", None, 0)])
+def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeypatch, tmp_path, rated, own, total):
+    import json
+
+    game = group_game
+    oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    path = tmp_path / "modules" / game.module / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    row = declared["dispositions"][0]
+    assert (row["name"], row["challengeRating"]) == ("Thorn-Touched Dryad Sylara", 1)
+    if rated != "row":
+        del row["challengeRating"]
+    if rated == "wrong":
+        row["challengeRating"] = "1"
+    if rated == "boss":
+        boss = {"locationId": "NC02", "occupant": "thorn_touched_dryad_sylara"}
+        declared.update(bossEncounters=[boss], bossPersonCR=dict(boss, challengeRating=3))
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    if not own:  # before any fight there is no sheet
+        assert dict(game.xp.freeze(game.party).eligible).get(oid, 0) == total
+    sheet = {"name": "Thorn-Touched Dryad Sylara", "hitPoints": 0, "maxHitPoints": 20}
+    (tmp_path / "characters" / "thorn_touched_dryad_sylara.json").write_text(
+        json.dumps(dict(sheet, **({"challengeRating": own} if own else {}))))
+    assert dict(game.xp.freeze(game.party).eligible).get(oid, 0) == total
+
+    encounter = {"encounterId": "NC02-E1", "encounterSummary": "", "creatures": [
+        {"type": "player", "name": "Mara", "status": "alive"},
+        {"type": "npc", "faction": "hostile", "name": sheet["name"], "occupantId": oid, "status": "unconscious"}]}
+    fight = tmp_path / "encounter.json"
+    fight.write_text(json.dumps(encounter))
+    paid = []
+    monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", lambda e, c, amount, **k: (
+        paid.append(amount), dict(encounter, combatState={"completion": {}}))[1])
+    game.xp.settle_combat(str(fight), [], fence=0)
+    assert paid == [total // 2]
+    if total:
+        assert commit_all(game, [stand_down(oid)]) is None and game.each() == [total // 2] * 2
+
+
+@CAMP
+@pytest.mark.parametrize("puzzle_first", [True, False])
+def test_a_solved_puzzle_and_its_guardian_standing_down_pay_once(group_game, monkeypatch, tmp_path, puzzle_first):
+    import json
+    import main
+
+    game = group_game
+    path = tmp_path / "modules" / game.module / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    declared["puzzles"] = [{"id": "password", "locationId": "TW05", "label": "The password",
+                            "rewardOccupant": {"id": "bandit_captain_gorvek", "resolution": "standDown"}}]
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    acts = [{"action": "resolvePuzzle", "parameters": {"puzzleId": "password"}}, stand_down(camp(game)[0][0])]
+    origin = game.xp.freeze(game.party)
+    reply = json.dumps({"narration": "Well said.", "actions": acts if puzzle_first else acts[::-1]})
+    assert game.xp.problem(json.loads(reply)["actions"], origin) is None
+    monkeypatch.setattr(main, "display_dm_narration", lambda *a, **k: None)
+    main.process_ai_response(reply, game.party, {}, [{"role": "user", "content": "Player: Moonrise."}], player_input="Moonrise.",
+                             review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
+    assert camp(game)[1][0] == ("indifferent", 1) and game.each() == [100, 100]
+
+
+@pytest.mark.parametrize("count, outcome, method, members", [
+    (2, "departed", "parley", 2), (4, "surrendered", "submission", 4), (3, "defeated", "takedown", 3),
+    (None, "departed", "parley", 2)])
+def test_uncounted_group_is_counted_settled_and_paid_once(group_game, count, outcome, method, members):
+    game = group_game
+    assert "count" not in game.row() and game.row()["range"] == {"min": 2, "max": 4}
+    for outside in (1, 5, True, "2"):
+        assert game.settle(outside, outcome, method) == game.xp.INVALID
+    assert game.settle(count, "died" if method == "parley" else "fled", method) == game.xp.INVALID
+    assert game.settle(count, outcome, method) is None
+    assert game.row()["count"] == 0
+    assert [(t["outcome"], t["count"]) for t in game.row()["tally"]] == [(outcome, members)]
+    assert game.each() == [members * 25 // 2] * 2
+    assert game.settle(count, outcome, method) == game.xp.INVALID
+    assert game.each() == [members * 25 // 2] * 2
+
+
+def test_group_settled_in_part_pays_each_member_once_even_after_a_return(group_game):
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    assert game.settle(5) == game.xp.INVALID
+    assert game.settle(1) is None and game.row()["count"] == 3 and game.each() == [12, 12]
+    assert game.settle(1, "surrendered", "submission") is None and game.row()["count"] == 2 and game.each() == [24, 24]
+    game.engine('return occupant "%s" from departed "agreed to go" by 1;')
+    # Three stand here and two of them were never paid for.
+    assert game.settle() is None and game.row()["count"] == 0 and game.each() == [49, 49]
+    game.engine('return occupant "%s" from departed "agreed to go" by 2;')
+    assert game.settle(2) == game.xp.INVALID and game.each() == [49, 49]
+
+
+def test_fight_after_a_settlement_pays_only_members_not_yet_paid(group_game):
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    assert game.settle(3) is None and game.each() == [37, 37]
+    game.engine('return occupant "%s" from departed "agreed to go" by 3;')
+    # All four fight: one was never paid for. The pay is shared by two.
+    assert game.fight(1, 2) == 25 // 2
+    assert game.fight(2, 2) == 0
+    assert game.row()["count"] == 0
+
+
+def test_group_beaten_in_part_still_pays_for_those_who_then_leave(group_game):
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    # No settlement yet: the fight pays for each one beaten, as before.
+    assert game.fight(1, 3, bind=False) == 75 // 2
+    assert game.row()["count"] == 1
+    beaten = game.row()["tally"][0]
+    # Two of the beaten come back: the fight has paid for them already.
+    game.engine('return occupant "%%s" from %s by 2;' % beaten["outcome"])
+    assert game.settle(3) is None and game.row()["count"] == 0 and game.each() == [12, 12]
+
+
+def test_group_leaving_without_a_method_is_counted_and_earns_nothing(group_game):
+    game = group_game
+    act = game.action(3, method=None)
+    for outcome in ("departed", "surrendered", "defeated"):
+        assert not game.xp.is_settlement(game.action(3, outcome, None), game.xp.freeze(game.party))
+    apply = game.occupants.apply_dm_action
+    assert not apply("resolveOccupant", game.action(5, method=None)["parameters"], "dm:1", game.module, "RO06")["ok"]
+    assert "count" not in game.row()
+    assert apply("resolveOccupant", act["parameters"], "dm:2", game.module, "RO06")["ok"]
+    assert game.row()["count"] == 0 and game.row()["tally"][0]["count"] == 3 and game.each() == [0, 0]
+
+
+def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_game):
+    game = group_game
+    origin, settle = game.xp.freeze(game.party), game.action(2)
+    join = {"action": "updatePartyNPCs", "parameters": {"operation": "add", "npc": {"name": "Ranger Marcus"}}}
+    move, roll = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "rollCheck", "parameters": {}}
+    told = ("resolveOccupant cannot share a reply with: %s. Keep resolveOccupant as it is. Leave the other action and its "
+            "result out of the narration, and let the player take it up next turn.")
+    for actions, names in (([settle, join], "updatePartyNPCs"), ([settle, move, join], "updatePartyNPCs"),
+                           ([roll, settle, join, join], "rollCheck, updatePartyNPCs"), ([settle, roll, move], "rollCheck")):
+        text = game.xp.problem(actions, origin)
+        assert text == told % names and game.xp.is_correction(text)
+    # Where the settlement itself is wrong, or only stands on the wrong side of the move, or is a
+    # stand-down, the words stay as they were.
+    for actions in ([game.action(9), join], [move, settle], [stand_down(game.oid), join]):
+        assert game.xp.problem(actions, origin) == game.xp.INVALID
+    assert game.xp.is_correction(game.xp.STALE) and not game.xp.is_correction("Something else.")
+    assert not game.xp.is_correction(None)
+
+
+@pytest.fixture
+def bargain(group_game, monkeypatch):
+    """Two bandits here, and a stand-in for the sheet updater: "5" gives the named one five silver,
+    whether the change goes with the payment or follows it as any other."""
+    import json
+    import main
+    from core.managers import effects_runtime
+    from core.nql import experience
+
+    game = group_game
+    game.order, game.shown, game.fail = [], [], None
+
+    def sheet(name):
+        with open("characters/%s.json" % name.lower()) as stream:
+            return json.load(stream)
+
+    def prepare(name, changes, party, *, base_sheet=None, action_context, **kwargs):
+        if game.fail:
+            raise game.fail
+        game.order.append(("worked out", action_context["current_index"], len(action_context["actions"])))
+        before = base_sheet or sheet(name)
+        after = dict(before, silver=before.get("silver", 0) + int(changes), experience_points=999)
+        return {"kind": "updateCharacterInfo", "owner": name, "path": "characters/%s.json" % name.lower(),
+                "before": before, "after": after}
+
+    def update(name, changes, party, **kwargs):
+        if game.fail:
+            raise game.fail
+        game.order.append(("followed", list(game.shown)))
+        with open("characters/%s.json" % name.lower(), "r+") as stream:
+            after = json.load(stream)
+            after["silver"] = after.get("silver", 0) + int(changes)
+            stream.seek(0), json.dump(after, stream), stream.truncate()
+        return True
+
+    award = experience.award
+    monkeypatch.setattr(experience, "award", lambda *a, **k: (game.order.append("paid"), award(*a, **k))[1])
+    monkeypatch.setattr(effects_runtime, "prepare_character_update", prepare)
+    monkeypatch.setattr(effects_runtime, "update_character_with_effects", update)
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: game.shown.append(text))
+
+    def give(name, silver):
+        return {"action": "updateCharacterInfo", "parameters": {"characterName": name, "changes": str(silver)}}
+
+    def play(*actions):
+        origin, history = game.xp.freeze(game.party), [{"role": "user", "content": "Player: Then go."}]
+        reply = json.dumps({"narration": "They go.", "actions": list(actions)})
+        assert game.xp.problem(list(actions), origin) is None
+        result = main.process_ai_response(
+            reply, game.party, {}, history, player_input="Then go.",
+            review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
+        return result, history
+
+    def purses():
+        return [(sheet(name)["experience_points"], sheet(name).get("silver", 0)) for name in ("Mara", "Hilda")]
+
+    game.give, game.play, game.purses, game.sheet = give, play, purses, sheet
+    return game
+
+
+def test_what_changes_hands_in_a_bargain_is_written_with_its_payment(bargain, tmp_path):
+    import json
+
+    game = bargain
+    (tmp_path / "characters" / "oskar.json").write_text(json.dumps({"name": "Oskar", "level": 1, "hitPoints": 4}))
+    result, history = game.play(game.action(2), game.give("Mara", 5), game.give("Oskar", -3), game.give("Mara", 2),
+                                {"action": "updateTime", "parameters": {"timeEstimate": 1}})
+    oskar = game.sheet("Oskar")  # outside the party: no share of the experience
+    assert oskar["armorClass"] == 10  # and the sheet was looked at again, as after any change
+    assert game.purses() == [(25, 7), (25, 0)] and (oskar["silver"], oskar.get("experience_points", 0)) == (-3, 0)
+    assert game.row()["count"] == 0 and game.shown == ["They go."]
+    # Each is worked out once, before anything is paid.
+    assert game.order == [("worked out", 1, 5), ("worked out", 2, 5), ("worked out", 3, 5), "paid", "paid"]
+    assert len(json.loads(result["content"])["actions"]) == 5
+
+
+@pytest.mark.parametrize("plan_ok", [True, False])
+def test_what_changes_hands_is_written_before_the_party_leaves(bargain, monkeypatch, plan_ok):
+    import json
+    from types import SimpleNamespace
+    import main
+
+    game, seen = bargain, []
+    settle, coins = game.action(2), game.give("Mara", 5)
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    reply = json.dumps({"narration": "They agree and go.", "actions": [settle, coins, move, clock]})
+
+    def travel(action, *args, transition_deferred_actions=None, **kwargs):
+        seen.append((action["action"], game.purses(), [a["action"] for a in transition_deferred_actions]))
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (plan_ok, None if plan_ok else "changed"))
+    monkeypatch.setattr(main.action_handler, "plan_after_settlement", lambda plan: plan)
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    history = [{"role": "user", "content": "Player: Then go."}]
+    result = main.process_ai_response(
+        reply, game.party, {}, history, player_input="Then go.", approved_transition_plan=SimpleNamespace(travel_minutes=8),
+        review_context={"candidate": reply, "player_line": "Then go.", "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
+    again = result["review_context"]["candidate"]
+    if not plan_ok:
+        assert seen == [] and game.purses() == [(0, 0), (0, 0)] and again == reply and game.shown == []
+        return
+    assert seen == [("transitionLocation", [(25, 5), (25, 0)], ["updateTime"])] and game.shown == ["They agree and go."]
+    # The move alone goes back to review, and the story keeps what was paid and handed over.
+    assert [a["action"] for a in json.loads(again)["actions"]] == ["transitionLocation", "updateTime"]
+    assert json.loads(history[-1]["content"])["actions"] == [settle, coins]
+
+
+def test_what_changes_hands_goes_behind_the_settlement_wherever_it_is_listed(bargain):
+    import json
+    import main
+
+    game = bargain
+    settle, coins, more = game.action(2), game.give("Mara", 5), game.give("Hilda", 1)
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    quest = {"action": "updatePlot", "parameters": {"plotPointId": "PP001", "newStatus": "in progress", "plotImpact": "Peace."}}
+    early = {"action": "updatePlot", "parameters": dict(quest["parameters"], plotPointId="PP004", newStatus="completed")}
+    take = {"action": "acquireItem", "parameters": {"characterName": "Mara", "itemName": "Rope", "quantity": 1}}
+    origin = game.xp.freeze(game.party)
+
+    def review(*actions, event_origin=origin):
+        ok, normal = main._normalize_dm_candidate(
+            json.dumps({"narration": "They go.", "actions": actions}), game.party, event_origin=event_origin)
+        assert ok
+        return json.loads(normal["candidate"])["actions"]
+
+    assert review(coins, settle) == [settle, coins] == review(coins, settle, event_origin=None)
+    assert review(coins, settle, clock, more) == [settle, coins, more, clock]
+    assert review(settle, quest, clock, coins) == [settle, coins, quest, clock]
+    assert review(coins, settle, move, clock) == [settle, coins, move, clock]
+    # Not past something the change may build on, nor where the reply would be sent back in that order too.
+    for actions in ([settle, take, coins], [take, settle, coins], [early, settle, coins], [clock, settle, coins, move]):
+        assert review(*actions) == actions
+    # With nothing to carry, the order of the reply is its own.
+    assert review(clock, settle) == [clock, settle]
+    result, _ = game.play(*review(quest, coins, settle))
+    assert game.purses() == [(25, 5), (25, 0)] and game.row()["count"] == 0
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+def test_every_stand_down_is_kept_and_coins_beside_it_follow(bargain):
+    import json
+
+    game = bargain
+    ids, _ = camp(game)
+    result, _ = game.play(stand_down(ids[0]), stand_down(ids[1]), game.give("Hilda", 5))
+    assert game.purses() == [(125, 0), (125, 5)] and game.shown == ["They go."]
+    assert [attitude for attitude, _ in camp(game)[1]] == ["indifferent", "indifferent", "hostile"]
+    # Already paid once: the coins still change hands, for no experience.
+    game.occupants.request('set occupant "%s" attitude hostile;' % ids[0], "again", view=(game.place,))
+    game.play(stand_down(ids[0]), game.give("Mara", 1))
+    assert game.purses() == [(125, 1), (125, 5)]
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+@pytest.mark.parametrize("cause", ["no answer", "provider"])
+def test_a_heal_that_cannot_be_made_costs_the_heal_and_never_the_peace(bargain, cause):
+    import json
+    import main
+    from core.managers.effects_runtime import CharacterProposalDropped
+
+    game = bargain
+    ids, _ = camp(game)
+    game.fail = {"no answer": CharacterProposalDropped("Mara"), "provider": RuntimeError("down")}[cause]
+    other = {"action": "setOccupantAttitude", "parameters": {"occupantId": ids[2], "attitude": "friendly"}}
+    quest = {"action": "updatePlot", "parameters": {"plotPointId": "PP002", "newStatus": "in progress", "plotImpact": "Peace."}}
+    origin, heal = game.xp.freeze(game.party), game.give("Mara", 1)
+
+    def review(*actions):
+        ok, normal = main._normalize_dm_candidate(
+            json.dumps({"narration": "Peace.", "actions": actions}), game.party, event_origin=origin)
+        assert ok
+        return json.loads(normal["candidate"])["actions"]
+
+    # A heal that fails ends the reply, so it is not taken past the quest either.
+    assert review(stand_down(ids[0]), quest, heal) == [stand_down(ids[0]), quest, heal]
+    reply = review(heal, other, stand_down(ids[0]), stand_down(ids[1]))
+    assert reply == [stand_down(ids[0]), stand_down(ids[1]), other, heal]
+    assert game.xp.carried(reply, origin) == [other]
+    game.play(*reply)
+    assert [attitude for attitude, _ in camp(game)[1]] == ["indifferent", "indifferent", "friendly"]
+    assert game.purses() == [(125, 0), (125, 0)] and game.shown == ["They go."]
+
+
+@pytest.mark.parametrize("cause", ["refused", "after a fight", "no answer", "provider"])
+def test_a_change_that_cannot_be_made_leaves_the_bargain_unmade(bargain, tmp_path, cause):
+    import json
+    from core.managers.effects_runtime import CharacterProposalDropped
+    from updates.update_character_info import EngineRefusedChange, PostCombatReplayRefused
+
+    game = bargain
+    game.fail = {"refused": EngineRefusedChange("Mara has only 3 silver"), "no answer": CharacterProposalDropped("Mara"),
+                 "after a fight": PostCombatReplayRefused("currency after the fight needs the player's next action"),
+                 "provider": RuntimeError("down")}[cause]
+    files = ["live_state.json", "characters/mara.json", "characters/hilda.json"]
+    before = [(tmp_path / name).read_bytes() for name in files]
+    result, history = game.play(game.action(2), game.give("Mara", -5))
+    assert [(tmp_path / name).read_bytes() for name in files] == before and game.shown == []
+    assert json.loads((tmp_path / "modules" / "event_xp.json").read_text())["subjects"] == {}
+    if cause in ("refused", "after a fight"):  # back to the storyteller, with the reason of the rules
+        assert result["status"] == "invalid_transition_actions" and result["error"] == str(game.fail.reason)
+        assert json.loads(result["candidate"])["actions"] == [game.action(2), game.give("Mara", -5)]
+    else:
+        assert result["status"] == "error" and json.loads(history[-2]["content"]) == {"narration": "", "actions": []}
+
+
+def test_a_sheet_that_changed_meanwhile_stops_the_bargain(bargain, monkeypatch, tmp_path):
+    import json
+    from core.ai import action_handler
+
+    game, prepare = bargain, action_handler.prepare_carried_changes
+
+    def meanwhile(*args, **kwargs):
+        prepared = prepare(*args, **kwargs)
+        (tmp_path / "characters" / "mara.json").write_text(json.dumps(dict(game.sheet("Mara"), silver=1)))
+        return prepared
+
+    monkeypatch.setattr(action_handler, "prepare_carried_changes", meanwhile)
+    result, _ = game.play(game.action(2), game.give("Mara", 5))
+    assert result["status"] == "invalid_transition_actions" and result["error"] == game.xp.STALE
+    assert game.purses() == [(0, 1), (0, 0)] and "count" not in game.row()
+    # Nor is a settlement made without the changes it carries.
+    with pytest.raises(game.xp.SettlementChanged):
+        commit_all(game, [game.action(2), game.give("Mara", 5)])
+    assert game.purses() == [(0, 1), (0, 0)] and "count" not in game.row()
+
+
+@pytest.mark.parametrize("files", range(5))
+def test_a_bargain_stopped_halfway_is_made_once(bargain, monkeypatch, files):
+    game, written = bargain, []
+    apply = game.xp._EventTransactions._apply_snapshot
+
+    class Stop(BaseException):
+        """The process ends here."""
+
+    def counted(self, path, snapshot):
+        if len(written) == files:
+            raise Stop
+        apply(self, path, snapshot)
+        written.append(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(game.xp._EventTransactions, "_apply_snapshot", counted)
+        patch.setattr(game.xp._EventTransactions, "_boundary", lambda self, name, *a: name == "after_participant_write"
+                      and len(written) == files == 4 and (_ for _ in ()).throw(Stop()))
+        with pytest.raises(Stop):
+            game.play(game.action(2), game.give("Mara", 5))
+    game.xp.recover_at_start()
+    if files < 4:  # as if the reply had never been made
+        assert game.purses() == [(0, 0), (0, 0)] and "count" not in game.row()
+        assert game.xp.freeze(game.party).context() is not None
+        game.play(game.action(2), game.give("Mara", 5))
+    assert game.purses() == [(25, 5), (25, 0)] and game.row()["count"] == 0
+    assert game.xp.problem([game.action(2)], game.xp.freeze(game.party)) == game.xp.INVALID
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "TW05")], indirect=True)
+@pytest.mark.parametrize("files", range(4))
+@pytest.mark.parametrize("stays", [True, False])
+def test_an_unrated_peace_with_something_beside_it_is_made_once(bargain, stat_block_route, monkeypatch, stays, files):
+    """No stat block could be made. A group that stays is owed its pay, in one write with the other
+    group's change of heart; one that leaves hands over its coins for nothing."""
+    import json
+
+    game, route, written = bargain, stat_block_route, []
+    monkeypatch.setattr(route.live, "_active_scope", route.live.LiveTurnScope())
+    route.silent = True
+    ids, before = camp(game)
+    if stays:
+        reply = [stand_down(ids[1]), {"action": "setOccupantAttitude", "parameters": {
+            "occupantId": ids[2], "attitude": "friendly"}}]
+        after, purse, record = ["hostile", "indifferent", "friendly"], 0, {"version": 1, "subjects": {}, "owed": [ids[1]]}
+    else:
+        reply = [{"action": "resolveOccupant", "parameters": {
+            "occupantId": ids[1], "outcome": "departed", "reason": "paid to go", "count": 2, "resolutionMethod": "parley"}},
+            game.give("Mara", 5)]
+        after, purse, record = ["hostile", "hostile", "hostile"], 5, {"version": 1, "subjects": {}}
+    apply = game.xp._EventTransactions._apply_snapshot
+
+    class Stop(BaseException):
+        """The process ends here."""
+
+    def counted(self, path, snapshot):
+        if len(written) == files:
+            raise Stop
+        apply(self, path, snapshot)
+        written.append(path)
+
+    def state():
+        with open("modules/event_xp.json", encoding="utf-8") as stream:
+            ledger = json.load(stream)
+        ledger.pop("quests", None)
+        return [attitude for attitude, _ in camp(game)[1]], camp(game)[1][1][1], game.purses(), ledger
+
+    stopped = False
+    with monkeypatch.context() as patch:
+        patch.setattr(game.xp._EventTransactions, "_apply_snapshot", counted)
+        try:
+            game.play(*reply)
+        except Stop:
+            stopped = True
+    game.xp.recover_at_start()
+    assert stopped is (files < 2)  # two files each: the record or the sheet, and the world
+    if stopped:  # as if the reply had never been made
+        assert camp(game)[1] == before and game.purses() == [(0, 0), (0, 0)]
+        game.play(*reply)
+    assert state() == (after, 2 if stays else 0, [(0, purse), (0, 0)], record)
+    if stays:  # still owed: paid once when they settle again
+        route.silent = False
+        game.play(stand_down(ids[1], "friendly"))
+        assert game.purses() == [(450, 0), (450, 0)]
+        assert ids[1] not in dict(game.xp.freeze(game.party).eligible)
+
+
+def test_a_stopped_bargain_is_not_taken_back_over_a_later_change(bargain, monkeypatch, tmp_path):
+    import json
+
+    game = bargain
+    apply = game.xp._EventTransactions._apply_snapshot
+
+    class Stop(BaseException):
+        """The process ends here."""
+
+    def sheets_only(self, path, snapshot):
+        if path.endswith("live_state.json"):
+            raise Stop
+        apply(self, path, snapshot)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(game.xp._EventTransactions, "_apply_snapshot", sheets_only)
+        with pytest.raises(Stop):
+            game.play(game.action(2), game.give("Mara", 5))
+    (tmp_path / "characters" / "mara.json").write_text(json.dumps(dict(game.sheet("Mara"), silver=9)))
+    game.xp.recover_at_start()
+    assert game.purses() == [(25, 9), (25, 0)] and "count" not in game.row()
+    # They may still leave, and nobody is paid for them again.
+    game.play(game.action(2))
+    assert game.purses() == [(25, 9), (25, 0)] and game.row()["count"] == 0
+
+
+def test_the_travel_correction_keeps_the_settlement_that_opens_the_reply(group_game, monkeypatch):
+    import json
+    import main
+    from utils.location_path_finder import LocationGraph
+    from utils.module_path_manager import ModulePathManager
+
+    game, asked = group_game, []
+    graph = LocationGraph()
+    graph.load_module_data()
+    game.party["worldConditions"]["currentArea"] = "Ranger Outpost"
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    hand = {"action": "transferItem", "parameters": {"fromCharacter": "Mara", "toCharacter": "Hilda", "itemName": "Rope"}}
+    words = "and return only %stransitionLocation plus travel-owned updateTime/updatePlot bookkeeping"
+
+    monkeypatch.setattr(main, "location_graph", graph)
+    monkeypatch.setattr(main, "validate_ai_response", lambda *args, **kwargs: (True, args[0]))
+    for lead, listed in (([game.action(2)], "the resolveOccupant actions already listed first, then "),
+                         ([stand_down(game.oid)], "")):
+        asked.clear()
+
+        def write(history, **kwargs):
+            asked.append(str(history[-1]))
+            return json.dumps({"narration": "They go.", "actions": [*lead, move] + [hand] * (len(asked) == 1)})
+
+        monkeypatch.setattr(main, "_get_live_ai_response", write)
+        main._review_dm_candidate(
+            None, accepted_history=[], player_input="Then go.", party=game.party, validation_prompt="unused",
+            npc_voice_batch=None, invocation_claim=None, live_turn_scope=None,
+            path_manager=ModulePathManager(game.module), location_graph=graph, campaign_end=False)
+        assert words % listed in asked[1] and "cannot execute after arrival: transferItem." in asked[1]
+
+
+def test_only_leading_settlements_may_share_a_reply_with_the_move(group_game):
+    game = group_game
+    origin, settle = game.xp.freeze(game.party), game.action(2)
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    assert game.xp.problem([settle, move, clock], origin) is None
+    for actions in ([move, settle], [settle, clock, move], [settle, move, move], [clock, settle, move],
+                    [game.action(5), move], [settle, settle, move]):
+        assert game.xp.problem(actions, origin) == game.xp.INVALID
+    sheet = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Mara has a scratch."}}
+    assert game.xp.problem([settle, move, sheet], origin) is None
+    # What changes hands in the bargain goes with it, before the move, and nothing may come between.
+    assert game.xp.problem([settle, sheet, sheet, move, clock], origin) is None
+    assert game.xp.settled_before_travel([settle, sheet, sheet, move, clock], origin) == 3
+    assert game.xp.carried([settle, sheet, clock, sheet], origin) == [sheet]
+    nameless = {"action": "updateCharacterInfo", "parameters": {"characterName": " ", "changes": "A scratch."}}
+    empty = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": ""}}
+    for actions in ([sheet, settle], [settle, clock, sheet], [settle, nameless], [settle, empty], [sheet]):
+        assert game.xp.carried(actions, origin) == []
+    for actions in ([settle, clock, sheet], [settle, nameless], [settle, empty]):
+        assert "updateCharacterInfo" in game.xp.problem(actions, origin)
+    for actions in ([sheet, settle, move], [settle, sheet, settle, move], [settle, clock, sheet, move]):
+        assert game.xp.settled_before_travel(actions, origin) == 0
+    # Leaving with no method is no settlement, so the move stays first as before.
+    assert game.xp.settled_before_travel([game.action(2, method=None), move], origin) == 0
+
+
+@pytest.mark.parametrize("plan_ok", [True, False])
+def test_settlement_is_paid_and_shown_before_the_move(group_game, monkeypatch, plan_ok):
+    import json
+    from types import SimpleNamespace
+    import main
+
+    game, seen = group_game, []
+    settle = game.action(2)
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    reply = json.dumps({"narration": "They agree and go.", "actions": [settle, move, clock]})
+
+    def travel(action, *args, transition_deferred_actions=None, action_context=None, **kwargs):
+        assert action_context["player_line"] is None  # the shown words answered it
+        seen.append((action["action"], game.each(), [a["action"] for a in transition_deferred_actions]))
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (plan_ok, None if plan_ok else "changed"))
+    monkeypatch.setattr(main.action_handler, "plan_after_settlement", lambda plan: plan)
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: seen.append(text))
+    history = [{"role": "user", "content": "Player: Then go. I walk back."}]
+    result = main.process_ai_response(
+        reply, game.party, {}, history, player_input="Then go. I walk back.",
+        approved_transition_plan=SimpleNamespace(travel_minutes=8),
+        review_context={"candidate": reply, "player_line": "Then go. I walk back.", "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
+    assert result["status"] == "transition_plan_stale"
+    again = result["review_context"]["candidate"]
+    if not plan_ok:
+        assert seen == [] and game.each() == [0, 0] and again == reply
+        return
+    assert seen == ["They agree and go.", ("transitionLocation", [25, 25], ["updateTime"])]
+    # The move alone goes back to review; what was paid stays in the story.
+    assert [a["action"] for a in json.loads(again)["actions"]] == ["transitionLocation", "updateTime"]
+    assert result["review_context"]["event_xp_approval"] is None and result["review_context"]["player_line"] is None
+    assert [a["action"] for a in json.loads(history[-1]["content"])["actions"]] == ["resolveOccupant"]
+
+
+@pytest.mark.parametrize("player_turn", [True, False])
+def test_who_is_settled_here_is_settled_before_the_move_wherever_listed(group_game, player_turn):
+    import json
+    import main
+
+    game = group_game
+    settle = game.action(2)
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    tracker = {"action": "updatePartyTracker", "parameters": {"currentLocationId": "RO03"}}
+    plot = {"action": "createEncounter", "parameters": {}}
+    there = json.loads(json.dumps(settle).replace("RO06", "RO03"))
+    origin = game.xp.freeze(game.party)
+
+    def review(actions, event_origin=origin):
+        ok, record = main._normalize_dm_candidate(
+            json.dumps({"narration": "They go.", "actions": actions}), game.party,
+            player_history=[] if player_turn else None, event_origin=event_origin)
+        assert ok, record
+        return json.loads(record["candidate"])["actions"], record["movement"]
+
+    for actions in ([settle, move, clock], [move, settle, clock], [move, clock, settle], [tracker, settle, clock]):
+        assert review(actions) == ([settle, move, clock], None)
+    assert review([move, settle], None) == ([settle, move], None)
+    # An escort comes along in either order; the travel checks own it.
+    escort = {"action": "moveOccupant", "parameters": {"occupantId": "occ:x/RO01/ranger_marcus", "locationId": "RO03"}}
+    for actions in ([settle, move, escort], [move, settle, escort], [move, escort, settle]):
+        assert review(actions) == ([settle, move, escort], None)
+        assert game.xp.problem(review(actions)[0], origin) is None
+    # A settlement nobody could commit is no reason to lose the move.
+    listed = game.action(2)
+    listed["parameters"]["occupantId"] = [game.oid]
+    along = {"action": "moveOccupant", "parameters": {"occupantId": game.oid, "locationId": "RO03"}}
+    for unusable in ([move, game.action(5)], [move, game.action(2, "fled")], [move, listed], [move, settle, along]):
+        actions, movement = review(unusable)
+        if player_turn:
+            assert settle not in actions and actions[0] == move
+            assert movement == {"droppedActionTypes": ["resolveOccupant"]}
+        else:
+            assert actions == unusable
+    if player_turn:
+        # Someone at the destination, or any later action, stays dropped as before.
+        assert review([move, there, clock]) == ([move, clock], {"droppedActionTypes": ["resolveOccupant"]})
+        kept, movement = review([move, plot, settle, clock])
+        assert review([move, settle, settle]) == ([settle, move], {"droppedActionTypes": ["resolveOccupant"]})
+        assert kept == [settle, move, clock] and movement == {"droppedActionTypes": ["createEncounter"]}
+    else:
+        assert review([move, there, clock])[0] == [move, there, clock]
+
+
+@pytest.fixture
+def quest_game(group_game, tmp_path, monkeypatch):
+    """The game above with side quests finished in the engine's own record (D-XP-9)."""
+    import json
+    from pathlib import Path
+    from core.nql import quest_xp
+    from utils import quest_record
+
+    game = group_game
+    game.quests, game.now = quest_xp, 0
+
+    def record(verb, ident):
+        game.now += 1
+        line = '%s quest "quest:%s/%s" %s "Done.";' % (
+            verb, game.module, ident, "because" if verb == "reopen" else "impact")
+        reply = game.occupants.request(line, "quest-test:%d" % game.now)
+        assert reply["ok"], reply
+
+    def sheet(name, xp=0):
+        path = tmp_path / "characters" / (name.lower() + ".json")
+        path.write_text(json.dumps({"name": name, "level": 1, "experience_points": xp, "hitPoints": 10, "maxHitPoints": 10}))
+        return path
+
+    def xp(*names):
+        return [json.loads((tmp_path / "characters" / (n.lower() + ".json")).read_text())["experience_points"]
+                for n in names or ("Mara", "Hilda")]
+
+    def tracker(**changes):
+        world = changes.pop("world", {})
+        game.party.update(changes)
+        game.party["worldConditions"].update(world)
+        (tmp_path / "party_tracker.json").write_text(json.dumps(game.party))
+
+    def plot(change):
+        path = tmp_path / "modules" / game.module / "module_plot_BU.json"
+        data = json.loads(path.read_text())
+        for ident, parent, entry in quest_record.entries(data):
+            change(ident, parent, entry)
+        path.write_text(json.dumps(data))
+
+    game.record, game.sheet, game.xp_of, game.tracker, game.plot = record, sheet, xp, tracker, plot
+    game.ledger = lambda: json.loads((tmp_path / "modules" / "event_xp.json").read_text())
+    game.root = tmp_path
+    return game
+
+
+@pytest.fixture
+def helper_reply(quest_game, monkeypatch):
+    """Marcus is here as PP002's helper, with one foe and a group. A reply goes through the
+    game's own structure step and processor on the real engine."""
+    import json
+    import main
+    from core.nql import party_helpers
+
+    game = quest_game
+    home, here = "occ:%s/" % game.module, "loc:%s/RO06" % game.module
+    marcus, captain = home + "RO01/ranger_marcus", home + "TW05/bandit_captain_gorvek"
+    task = "quest:%s/PP002" % game.module
+
+    def engine(line):
+        game.now += 1
+        reply = game.occupants.request(line, "helper-test:%d" % game.now, view=(here,))
+        assert reply["ok"], reply
+
+    game.record("start", "PP001"), game.record("complete", "PP001"), game.record("start", "PP002")
+    for who in (marcus, captain):
+        engine('move occupant "%s" to "%s";' % (who, here))
+    game.sheet("Ranger_Marcus").write_text(json.dumps({
+        "name": "Ranger Marcus", "level": 1, "experience_points": 0, "hitPoints": 10, "maxHitPoints": 10,
+        "status": "alive", "condition": "none"}))
+    from core.ai.action_handler import build_lines
+    for line in build_lines("join", marcus, "Ranger Marcus", game.module, "RO06", party_helpers.primary()):
+        engine(line)
+    game.tracker(partyNPCs=[
+        dict(name="Ranger Marcus", role="Ranger", occupantId=marcus, helperTaskId=task)])
+    game.shown = []
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: game.shown.append(text))
+    game.done = {"action": "updatePlot", "parameters": {
+        "plotPointId": "PP002", "newStatus": "completed", "plotImpact": "Done."}}
+    game.one = {"action": "resolveOccupant", "parameters": {
+        "occupantId": captain, "outcome": "departed", "reason": "agreed to go", "resolutionMethod": "parley"}}
+
+    def reply(*actions):
+        origin = game.xp.freeze(game.party)
+        ok, record = main._normalize_dm_candidate(
+            json.dumps({"narration": "They go.", "actions": list(actions)}), game.party,
+            player_history=[], event_origin=origin)
+        assert ok, record
+        candidate = record["candidate"]
+        assert game.xp.problem(json.loads(candidate)["actions"], origin) is None
+        result = main.process_ai_response(
+            candidate, game.party, {}, [{"role": "user", "content": "Player: Then go."}], player_input="Then go.",
+            review_context={"candidate": candidate, "player_line": "Then go.",
+                            "event_xp_approval": game.xp.Approval(candidate, origin)})
+        return [action["action"] for action in json.loads(candidate)["actions"]], result
+
+    def state():
+        live, tracker = party_helpers.primary(), json.loads((game.root / "party_tracker.json").read_text())
+        return dict(task=next(q["status"] for q in live["quests"] if q["id"] == task),
+                    helpers=[row["name"] for row in tracker["partyNPCs"]],
+                    marcus=party_helpers.person(live, marcus)["count"], xp=game.xp_of("Mara", "Hilda", "Ranger_Marcus"),
+                    paid=sorted(k for k in game.ledger()["subjects"]) if (game.root / "modules/event_xp.json").exists() else [])
+
+    game.reply, game.state, game.captain = reply, state, captain
+    return game
+
+
+@pytest.mark.parametrize("foe", ["one", "group", "both"])
+@pytest.mark.parametrize("quest_first", [True, False])
+def test_a_finished_task_sends_its_helper_home_after_the_settlement(helper_reply, foe, quest_first):
+    game = helper_reply
+    foes = {"one": [game.one], "group": [game.action(2)], "both": [game.action(2), game.one]}[foe]
+    order, result = game.reply(*([game.done, *foes] if quest_first else [*foes, game.done]))
+    assert order == ["resolveOccupant"] * len(foes) + ["updatePlot"] and result["role"] == "assistant"
+    share = {"one": 200 // 3, "group": 50 // 3, "both": 200 // 3 + 50 // 3}[foe]
+    paid = {"one": [game.captain], "group": [game.oid + "#1-2"], "both": [game.oid + "#1-2", game.captain]}[foe]
+    assert game.state() == dict(task="completed", helpers=[], marcus=1, xp=[share] * 3, paid=paid)
+    assert game.shown == ["They go."]
+
+
+def test_a_refusal_beside_a_finished_task_applies_nothing(helper_reply, monkeypatch):
+    game, before = helper_reply, helper_reply.state()
+    real = game.occupants._present_person_hp
+    alive = lambda row, *a: 7 if row and row["id"] == game.captain else real(row, *a)  # noqa: E731
+    dead = {"action": "resolveOccupant", "parameters": dict(
+        game.one["parameters"], outcome="died", resolutionMethod="takedown")}
+    with monkeypatch.context() as patch:
+        patch.setattr(game.occupants, "_present_person_hp", alive)
+        for actions in ([game.done, dead], [game.done, game.action(2), dead], [game.action(2), dead, game.done]):
+            _, result = game.reply(*actions)
+            assert result["status"] == "invalid_transition_actions" and result["error"] == game.xp.STALE
+            assert game.state() == before and game.shown == []
+
+
+def test_only_a_quest_update_the_record_takes_lets_a_settlement_go_first(helper_reply):
+    game = helper_reply
+    origin, foe = game.xp.freeze(game.party), game.action(2)
+    early = {"action": "updatePlot", "parameters": dict(game.done["parameters"], plotPointId="PP004")}
+    unknown = {"action": "updatePlot", "parameters": dict(game.done["parameters"], plotPointId="PP999")}
+    sheet = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "A scratch."}}
+    live = (game.root / "live_state.json").read_bytes()
+    first = lambda *actions, party=game.party: game.xp.settlements_before_goodbyes(list(actions), party, origin)  # noqa: E731
+    assert first(game.done, foe) == [foe]
+    for actions in ([early, foe], [unknown, foe], [foe, game.done], [game.done], [game.done, sheet, foe],
+                    [game.done, game.action(9)]):
+        assert first(*actions) == []
+    assert first(game.done, foe, party=dict(game.party, partyNPCs=[dict(name="Kira")])) == []
+    assert (game.root / "live_state.json").read_bytes() == live
+
+
+def test_side_quest_pays_once_through_reopening_and_load(quest_game):
+    import json
+
+    game, files = quest_game, ("live_state.json", "modules/event_xp.json", "characters/mara.json", "characters/hilda.json")
+    game.record("complete", "SQ002")  # finished before this rule met the save: never paid
+    assert not game.quests.settle() and game.ledger()["quests"]["closed"] == {game.module: ["SQ002"]}
+    game.record("complete", "SQ001")
+    game.record("complete", "PP001")  # the main story pays nothing
+    unpaid = {name: (game.root / name).read_bytes() for name in files}
+    assert game.quests.settle() and game.xp_of() == [225, 225]
+    row = game.ledger()["subjects"]["quest:%s/SQ001" % game.module]
+    assert (row["source"], row["xp"], [r["xp"] for r in row["recipients"]]) == ("quest", 450, [225, 225])
+    game.record("reopen", "SQ001")
+    assert not game.quests.settle()
+    game.record("complete", "SQ001")
+    game.record("reopen", "SQ002")
+    game.record("complete", "SQ002")
+    assert not game.quests.settle() and game.xp_of() == [225, 225]
+    paid = {name: (game.root / name).read_bytes() for name in files}
+    for saved, before in ((unpaid, [0, 0]), (paid, [225, 225])):  # Load restores record, receipt and sheets together
+        for name, data in saved.items():
+            (game.root / name).write_bytes(data)
+        assert game.xp_of() == before
+        game.quests.settle()
+        assert not game.quests.settle() and game.xp_of() == [225, 225]
+    assert set(json.loads(paid["modules/event_xp.json"])) == {"version", "subjects", "quests"}
+
+
+@pytest.mark.parametrize("stop_after", ["nothing", "receipt", "one sheet", "all"])
+def test_a_stop_while_paying_never_pays_twice(quest_game, monkeypatch, stop_after):
+    """The writes land in order: receipt, then the sheets."""
+    from utils import state_transaction
+
+    game = quest_game
+    game.quests.settle()
+    game.record("complete", "SQ001")
+    written = []
+    allowed = {"nothing": 0, "receipt": 1, "one sheet": 2, "all": 3}[stop_after]
+
+    class Stop(BaseException):
+        """The process ends here."""
+
+    write = state_transaction._durable_write_json
+
+    def counted(path, value, *args, **kwargs):
+        if str(path).endswith(("event_xp.json", "mara.json", "hilda.json")):
+            if len(written) == allowed:
+                raise Stop
+            written.append(str(path))
+        elif len(written) == allowed == 3:
+            raise Stop
+        return write(path, value, *args, **kwargs)
+
+    monkeypatch.setattr(state_transaction, "_durable_write_json", counted)
+    with pytest.raises(Stop):
+        game.quests.settle()
+    monkeypatch.setattr(state_transaction, "_durable_write_json", write)
+    game.xp.recover_at_start()
+    game.quests.settle()
+    game.quests.settle()
+    total = sum(game.xp_of())
+    assert total == {"nothing": 450, "receipt": 450, "one sheet": 225, "all": 450}[stop_after]
+
+
+def test_who_shares_is_fixed_before_the_reply_and_a_fight_waits(quest_game):
+    game = quest_game
+    game.sheet("Kira"), game.sheet("Marcus"), game.sheet("Gareth")
+    kira, marcus = dict(name="Kira"), dict(name="Marcus", helperTaskId="quest:%s/PP002" % game.module)
+    game.tracker(partyMembers=["Mara"], partyNPCs=[kira, marcus])
+    game.record("start", "PP002")
+    game.quests.hold([dict(action="updatePlot")])
+    # The reply finishes the quest, adds a companion, and a fight begins; the game is stopped and started.
+    game.record("complete", "SQ004")
+    game.tracker(partyNPCs=[kira, marcus, dict(name="Gareth")], world=dict(activeCombatEncounter="RO06-E1"))
+    assert not game.quests.settle() and game.xp_of("Mara", "Kira") == [0, 0]
+    game.tracker(world=dict(activeCombatEncounter=""))
+    assert game.quests.settle()
+    assert game.xp_of("Mara", "Kira", "Marcus", "Gareth") == [50, 50, 0, 0]
+    game.quests.hold([dict(action="updateTime")])  # from the next reply on, Gareth has his part
+    game.record("complete", "SQ001")
+    assert game.quests.settle() and game.xp_of("Mara", "Kira", "Marcus", "Gareth") == [200, 200, 0, 150]
+    game.quests.hold([])
+    (game.root / "characters" / "gareth.json").unlink()  # a share that can no longer be paid does not stay stuck
+    game.record("complete", "SQ002")
+    assert not game.quests.settle()
+    game.tracker(partyNPCs=[kira])
+    game.quests.hold([dict(action="updateTime")])
+    assert game.quests.settle() and game.xp_of("Mara", "Kira") == [250, 250]
+
+
+def test_a_reply_that_finishes_a_quest_and_adds_a_companion(quest_game, monkeypatch):
+    """Seat 29's SQ004 reply, through the turn: the newcomer has no part, and nothing is told to anyone."""
+    import json
+    import main
+    from core.ai import action_handler
+    from utils import quest_record
+
+    game, seen = quest_game, []
+    game.sheet("Gareth")
+    game.quests.settle()
+
+    def apply(action, party, *args, **kwargs):
+        seen.append((action["action"], game.xp_of("Mara", "Hilda", "Gareth")))
+        if action["action"] == "updatePartyNPCs":
+            game.tracker(partyNPCs=[dict(name="Gareth")])
+        elif action["action"] == "updatePlot":
+            assert quest_record.apply_update(action["parameters"], "reply:1", game.module)["ok"]
+        return action_handler.create_return() if hasattr(action_handler, "create_return") else {"status": "continue"}
+
+    monkeypatch.setattr(main.action_handler, "process_action", apply)
+    shown = []
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: shown.append(text))
+    monkeypatch.setattr(main, "show_player_notice", lambda text, *a, **k: shown.append(text))
+    reply = json.dumps({"narration": "He is safe.", "actions": [
+        {"action": "updatePartyNPCs", "parameters": {"operation": "add"}},
+        {"action": "updatePlot", "parameters": {"plotPointId": "SQ004", "newStatus": "completed", "plotImpact": "Safe."}},
+        {"action": "saveGame", "parameters": {}}]})
+    history = [{"role": "user", "content": "Player: Come with us."}]
+    main.process_ai_response(reply, game.party, {}, history, player_input="Come with us.")
+    assert seen == [("updatePartyNPCs", [0, 0, 0]), ("updatePlot", [0, 0, 0]), ("saveGame", [50, 50, 0])]
+    assert shown == ["He is safe."] and "XP" not in json.dumps(history)
+
+
+def test_a_busy_record_waits(quest_game, monkeypatch):
+    from contextlib import nullcontext
+
+    game = quest_game
+    game.quests.settle()
+    game.record("complete", "SQ002")
+    with monkeypatch.context() as busy:
+        busy.setattr("core.managers.campaign_manager._bounded_transition_lock", lambda *a, **k: nullcontext(None))
+        assert not game.quests.settle()
+        game.quests.hold([dict(action="updatePlot")])
+    assert game.quests.settle() and game.xp_of() == [50, 50]
+
+
+@pytest.mark.parametrize("where", ["record", "sheet"])
+@pytest.mark.parametrize("fault", [RecursionError, IndexError, MemoryError])
+def test_an_unexpected_fault_costs_only_the_payment_for_now(quest_game, monkeypatch, where, fault):
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    game = quest_game
+    game.quests.settle()
+    game.record("complete", "SQ002")
+    before = game.ledger()
+
+    def broken(error):
+        def fail(*args, **kwargs):
+            raise error
+
+        name = "_ledger" if where == "record" else "_sheet_parts"
+        return lambda patch: patch.setattr(game.xp, name, fail)
+
+    with monkeypatch.context() as patch:
+        broken(fault("odd"))(patch)
+        assert game.quests.settle() is False
+        game.quests.hold([dict(action="updateTime")])
+    assert game.ledger()["subjects"] == before["subjects"] == {} and game.xp_of() == [0, 0]
+    with monkeypatch.context() as patch:
+        broken(ReadOnlySaveStop("live_state.json"))(patch)
+        with pytest.raises(ReadOnlySaveStop):
+            game.quests.settle()
+    assert game.quests.settle() and game.xp_of() == [50, 50]
+
+
+@pytest.mark.parametrize("tier, total", [("none", 0), ("minor", 100), ("standard", 200), ("major", 450),
+                                         ("milestone", 1100), ("huge", 100), (None, 100)])
+@pytest.mark.parametrize("party", [1, 2, 3])
+def test_side_quest_sizes_and_shares(quest_game, tier, total, party):
+    game, names = quest_game, ["Mara", "Kira", "Tam"][:party]
+    for name in names:
+        game.sheet(name)
+    game.tracker(partyMembers=["Mara"], partyNPCs=[dict(name=name) for name in names[1:]])
+    game.plot(lambda ident, parent, entry: ident == "SQ001" and (
+        entry.pop("xpTier") if tier is None else entry.update(xpTier=tier)))
+    game.quests.settle()
+    game.record("complete", "SQ001")
+    assert game.quests.settle() is (total > 0)
+    assert game.xp_of(*names) == [total // party] * party
+    assert game.ledger()["subjects"]["quest:%s/SQ001" % game.module]["xp"] == total
+
+
+def test_a_module_without_sizes_gets_them_from_its_own_data(quest_game):
+    import json
+
+    game = quest_game
+    game.plot(lambda ident, parent, entry: entry.pop("xpTier", None))
+    folder = game.root / "modules" / game.module
+
+    def sizes(level):
+        for path in (folder / "areas").glob("*.json"):
+            area = json.loads(path.read_text())
+            area.pop("recommendedLevel", None)
+            path.write_text(json.dumps(dict(area, recommendedLevel=level) if level else area))
+        return [price for _, price in game.quests._prices(".", game.module, ["SQ001", "SQ003", "SQ004", "SQ005", "PP001"])]
+
+    # SQ003 and SQ004 end with creatures that pay their own XP, SQ005 with one that does not.
+    assert [sizes(level) for level in (None, 1, 2, 3, 4, 5, 9)] == [
+        [100] * 4, [100] * 4, [100] * 4, [200, 100, 100, 200], [200, 100, 100, 200], [450, 100, 100, 450], [450, 100, 100, 450]]
+
+
+def test_quest_xp_earns_the_level_the_storyteller_offers(quest_game):
+    import json
+
+    game = quest_game
+    path = game.sheet("Mara", 100)
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), abilities={"strength": 17, "dexterity": 13},
+                                    currency={"gold": 1, "copper": 2})))
+    order = list(json.loads(path.read_text()))
+    game.tracker(partyMembers=["Mara"])
+    game.quests.settle()
+    game.record("complete", "SQ001")
+    assert game.quests.settle()
+    sheet = json.loads(path.read_text())
+    # A model reads the sheet as before, but for the XP and level facts.
+    assert [key for key in sheet if key in order] == order
+    assert (list(sheet["abilities"]), list(sheet["currency"])) == (["strength", "dexterity"], ["gold", "copper"])
+    assert (sheet["experience_points"], sheet["level"], sheet["levelUpsPending"]) == (550, 1, 1)
