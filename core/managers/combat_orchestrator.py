@@ -3741,7 +3741,7 @@ _DROP_ROLL = object()
 
 
 def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unfitting=False,
-                     reader_unavailable=False, main_swing=None, allow_drop=False):
+                     reader_unavailable=False, main_swing=None, allow_drop=False, landed=False):
     """Item 2 (#1118, D-1118-4 A): the re-ask in the DM's own words. One
     words-only T096 call (correction openRollReply) answers the player's line
     and asks again for the same open roll; code keeps the request, and only
@@ -3750,7 +3750,8 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
     the caller allows it (the main-hand code phase), the DM may instead give
     the roll up with the typed dropRoll on the player's intent: _DROP_ROLL is
     returned and the caller acts on it as on a T126 decline (#1118 r4). A
-    dropRoll the caller did not allow returns None."""
+    dropRoll the caller did not allow, or one after a ``landed`` hit, returns
+    None: the hit stands (D-1118-10 as changed 2026-12-23)."""
     from core.combat.invocation import InvocationSupersededError
     from utils.capture.live_provider_call import LiveProviderSuperseded
 
@@ -3789,13 +3790,14 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
     for intent in (batch.get("intents") if isinstance(batch, dict) else None) or []:
         if (isinstance(intent, dict) and intent.get("dropRoll") is True
                 and _is_human_controlled(encounter, combatant_by_id(encounter, intent.get("actorId")))):
-            if allow_drop:
+            if allow_drop and not landed:
                 _phase_diagnostic(encounter, pending, "T096", "open_roll_dropped")
                 return _DROP_ROLL
-            # A contract defect: dropRoll without dropAllowed (the off-hand
-            # dice, D-1118-9 D; a DM-requested roll). The
-            # roll stays open and the stored request is shown again: a reply
-            # written as a drop never reaches the player.
+            # dropRoll without dropAllowed (the off-hand dice, D-1118-9 D; a
+            # DM-requested roll) is a contract defect, and after a landed hit
+            # it is mostly a question misread. The roll stays open and the
+            # stored request is shown again: a reply written as a drop never
+            # reaches the player.
             _phase_diagnostic(encounter, pending, "T096", "open_roll_drop_ignored")
             return None
         ask = intent.get("requiresPlayerInput") if isinstance(intent, dict) else None
@@ -3862,6 +3864,11 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
     when the swing is ready to score; pending is None when the line goes back
     to the model as a new plan (C1: a declined roll, or no reader).
 
+    A landed hit stands (D-1118-10 as changed 2026-12-23): once the attack's
+    d20 has hit, neither T126's decline nor the DM's dropRoll takes it back,
+    and the damage roll stays open. The d20 can be given up, and so can the
+    dice of a cast that makes no attack roll.
+
     The fast path (a blank line, the D-KW-1 line, the dice tray sentence, bare
     numbers) calls no model; any other line is read by T126 (#1118). Numbers
     that do not fit, and any line that is not an answer, keep the phase open
@@ -3887,6 +3894,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
     else:
         entry = weapon_attack_sheet_entry(encounter, characters, record, check_open=True)
     off_hand = record.get("bonusAttack") is True
+    landed = record.get("hit") is True
     if entry is None:
         if bound:
             _pause_attack_choice(encounter_path, pending, record, write_options["invocation_claim"])
@@ -3912,7 +3920,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
         elif off_hand:
             # R3, D-1118-9 D: the off-hand dice stay open on any other line.
             values = "other"
-        elif kind == "decline" or reader_unavailable:
+        elif (kind == "decline" and not landed) or reader_unavailable:
             # C1: the line is a new plan, or could not be read: it goes back to
             # T096 to rule, so a failing reader never walls the player at the
             # roll (D-1118-7 A as clarified under D-KW-16, D-1118-9 D).
@@ -3942,7 +3950,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
             encounter, pending, text or "", request, reply, follow_up=True,
             unfitting=values == "invalid", reader_unavailable=reader_unavailable,
             main_swing=_main_swing_facts(record),
-            allow_drop=not off_hand and not bound,
+            allow_drop=not off_hand and not bound, landed=landed,
         )
         if lead is _DROP_ROLL and not bound:
             # The DM's typed dropRoll: as a T126 decline, the line goes back
