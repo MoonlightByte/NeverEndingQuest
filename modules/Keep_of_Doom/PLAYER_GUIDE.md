@@ -75,7 +75,7 @@ The final encounter is a multi-stage fight against Sir Garran, the Shadow Relic 
 
 **The Clever Solution: Tactical Prioritization**
 
-Elen stays trapped until the cage is broken, so the key is a split-focus strategy.
+Elen stays trapped until the cage is broken or Sir Garran's fate is settled, so the key is a split-focus strategy.
 
 - **Objective 1: Free Elen**. The party must first focus their attacks on the Shadow Cage. This structure is vulnerable to radiant damage, making a Cleric's Sacred Flame or other holy attacks highly effective.
 - **Objective 2: Destroy the Relic**. Once Elen is freed, she fights beside the party, and everyone can turn their attention to the Shadow Relic. The relic lies dormant until it is struck, and each blow calls up a shadow manifestation, so choose the moment. The experimental journal locked in the Storage Vaults notes its weakness to light: radiant attacks deal extra damage to it.
