@@ -1825,6 +1825,96 @@ def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_ga
     assert not game.xp.is_correction(None)
 
 
+def _with_puzzles(game, tmp_path):
+    """Two puzzles at the camp: a password that ends Gorvek's part, and a lock nobody hangs on."""
+    import json
+    path = tmp_path / "modules" / game.module / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    declared["puzzles"] = [
+        {"id": "password", "locationId": "TW05", "label": "The password",
+         "rewardOccupant": {"id": "bandit_captain_gorvek", "resolution": "terminal"}},
+        {"id": "lock", "locationId": "TW05", "label": "The lock", "xpTier": "minor"}]
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    gorvek = "occ:%s/TW05/bandit_captain_gorvek" % game.module
+    solve = {name: {"action": "resolvePuzzle", "parameters": {"puzzleId": name}} for name in ("password", "lock")}
+    yields = {"action": "resolveOccupant", "parameters": {
+        "occupantId": gorvek, "outcome": "surrendered", "reason": "he yields", "resolutionMethod": "submission"}}
+    return game.xp.freeze(game.party), solve, yields, gorvek
+
+
+@CAMP
+@pytest.mark.parametrize("step, params", [
+    ("updateCharacterInfo", {"characterName": "Mara", "changes": "Remove 1 Amulet from inventory."}),
+    ("updatePartyNPCs", {"operation": "add", "npc": {"name": "Ranger Marcus"}}),
+    ("setOccupantAttitude", {"occupantId": None, "attitude": "friendly"})], ids=["amulet", "joining", "attitude"])
+def test_a_solved_puzzle_beside_an_action_that_must_wait_is_told_which_one(group_game, tmp_path, step, params):
+    """The right ID was once answered with "Use a listed local puzzle ID."; in replays the storyteller then changed it, or
+    wrote the same steps again, until the turn was lost."""
+    game = group_game
+    origin, solve, yields, gorvek = _with_puzzles(game, tmp_path)
+    other = {"action": step, "parameters": {key: gorvek if value is None else value for key, value in params.items()}}
+    told = ("resolvePuzzle cannot share a reply with: %s. Leave out only %s and its result, and let the player take it up "
+            "next turn. Keep every other action and the puzzle ID as they are.")
+    more = ("resolvePuzzle cannot share a reply with: %s. Leave out only %s and their results, and let the player take them "
+            "up next turn. Keep every other action and the puzzle ID as they are.")
+    leave, rest = {"action": "transitionLocation", "parameters": {"newLocation": "TW04"}}, {"action": "rest", "parameters": {}}
+    for right in ([solve["password"], yields], [yields, solve["password"]], [solve["lock"]]):
+        assert game.xp.problem(right, origin) is None
+        for actions in (right + [other], [other] + right, right + [other, other]):
+            text = game.xp.problem(actions, origin)
+            assert text == told % (step, step) and game.xp.is_correction(text)
+        text = game.xp.problem([other] + right + [leave], origin)
+        assert text == more % (step + ", transitionLocation", step + " and transitionLocation") and game.xp.is_correction(text)
+        assert game.xp.problem([other] + right + [leave, rest], origin) == more % (
+            step + ", transitionLocation, rest", step + ", transitionLocation and rest")
+
+
+@CAMP
+def test_a_puzzle_beside_a_check_waits_for_the_check(group_game, tmp_path):
+    """The check may be what solves it, so the roll must never be the step that is dropped."""
+    game = group_game
+    origin, solve, yields, _ = _with_puzzles(game, tmp_path)
+    roll = {"action": "rollCheck", "parameters": {"characterName": "Mara", "stat": "skill:arcana", "dc": 16}}
+    sheet = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Remove 1 Amulet."}}
+    for actions in ([solve["password"], yields, roll], [roll, solve["lock"]], [sheet, solve["lock"], roll]):
+        text = game.xp.problem(actions, origin)
+        assert text == ("resolvePuzzle cannot share a reply with: rollCheck. Ask for the check, and leave the solve and its "
+                        "result out of the narration until it is scored.") and game.xp.is_correction(text)
+
+
+@CAMP
+def test_every_other_refusal_of_a_puzzle_keeps_its_words(group_game, tmp_path):
+    from dataclasses import replace
+    game = group_game
+    origin, solve, yields, gorvek = _with_puzzles(game, tmp_path)
+    sheet = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Remove 1 Amulet."}}
+    wrong = {"action": "resolvePuzzle", "parameters": {"puzzleId": "pass_word"}}
+    more = {"action": "resolvePuzzle", "parameters": {"puzzleId": "lock", "note": "x"}}
+    # A wrong ID is told as such, alone and beside a step that must wait.
+    for bad in ([wrong], [more], [solve["lock"], solve["lock"]], [solve["lock"], wrong], [{"action": "resolvePuzzle"}]):
+        for actions in (bad, bad + [sheet], [sheet] + bad):
+            assert game.xp.problem(actions, origin) == game.xp.PUZZLE_ID == "Use a listed local puzzle ID."
+    for nowhere in (None, replace(origin, puzzles=())):
+        for actions in ([solve["lock"]], [solve["lock"], sheet]):
+            assert game.xp.problem(actions, nowhere) == game.xp.PUZZLE_ID
+    # So is a guardian who does not end with it.
+    joined = {"action": "resolveOccupant", "parameters": dict(yields["parameters"], outcome="defeated")}
+    for actions in ([solve["password"], joined], [solve["password"], yields, yields]):
+        assert game.xp.problem(actions, origin) == game.xp.PUZZLE_LINK == (
+            "Settle the linked occupant before recording the solve.")
+    # Said again after it was solved, it asks for nothing and stands in nobody's way.
+    done = replace(origin, puzzles=tuple(replace(puzzle, solved=True) for puzzle in origin.puzzles))
+    for actions in ([solve["lock"]], [solve["lock"], sheet]):
+        assert game.xp.problem(actions, done) is None
+    # A step that may stand beside a solve still may.
+    plot = {"action": "updatePlot", "parameters": {"plotPointId": "PP001", "newStatus": "in progress", "plotImpact": "x"}}
+    assert game.xp.problem([solve["password"], yields, plot], origin) is None
+    # The words for resolveOccupant are untouched.
+    assert game.xp._beside(["rest"]) == (
+        "resolveOccupant cannot share a reply with: rest. Keep resolveOccupant as it is. Leave the other action and its "
+        "result out of the narration, and let the player take it up next turn.")
+
+
 @pytest.fixture
 def bargain(group_game, monkeypatch):
     """Two bandits here, and a stand-in for the sheet updater: "5" gives the named one five silver,
