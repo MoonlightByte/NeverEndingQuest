@@ -15749,8 +15749,8 @@ def _review_dm_candidate_body(
                         retry_correction = (
                             "One step per turn, in the player's order. If the player's line starts "
                             "with a step before leaving (draw, equip, drink, pay, pack), resolve "
-                            "that step with its action, do not move, and end by asking if they "
-                            "are ready to go. If it starts with the move, resolve only the movement "
+                            "that step with its action, do not move. "
+                            "If it starts with the move, resolve only the movement "
                             "and its travel bookkeeping and keep the rest as the player's intent "
                             "for next turn. Return the complete corrected JSON."
                         )

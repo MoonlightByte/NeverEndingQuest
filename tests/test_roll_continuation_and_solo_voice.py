@@ -362,7 +362,9 @@ def test_pickup_repair_once_and_never_auto_applied(project_move):
         assert "or return the travel alone" not in _order_check(draft, feedback=feedback)
         assert draft == original
     assert [e["stage"] for e in feedback] == ["validator", "pickup_first"]
-    assert "do not move" in feedback[-1]["reason"]
+    assert "resolve that step with its action, do not move. If it starts with the move, " in feedback[-1]["reason"]
+    # The reviewer reads this correction as a standing demand, so it must not ask for the closing question.
+    assert "ready to go" not in feedback[-1]["reason"]
     assert "or return the travel alone" in _order_check([_row("updatePartyTracker", module="B"), badge, move])
     assert "or return the travel alone" in _order_check([badge, move, move])
     assert "or return the travel alone" in _order_check([clock, move, badge])
