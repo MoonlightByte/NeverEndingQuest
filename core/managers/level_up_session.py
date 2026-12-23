@@ -58,6 +58,17 @@ def _pick_names(value: Any) -> List[str]:
     return value if isinstance(value, list) else [value]
 
 
+def _plain_pick(cid: str, value: Any) -> str:
+    """A pick as the player reads it before the sheet is written: names, no data."""
+    if isinstance(value, dict):
+        words = [" ".join(str(value[key]) for key in ("feat", "method", "roll") if value.get(key))]
+        rises = value.get("asi") if isinstance(value.get("asi"), dict) else {}  # unchecked beside a feat without one
+        words += [f"{str(ability).capitalize()} {rise:+d}" for ability, rise in rises.items() if type(rise) is int]
+    else:
+        words = _pick_names(value)
+    return f"{cid.replace('_', ' ').capitalize()}: {', '.join(word for word in words if word)}."
+
+
 def _always_prepared_line(names: List[str]) -> str:
     # ASCII, as every line of this conversation is ("Hunter's Mark" is stored with a curly apostrophe).
     listed = " and ".join(name.replace("\u2019", "'") for name in names)
@@ -343,7 +354,7 @@ class LevelUpSession:
     def _propose(self, narration: str, refused: List[str]) -> LevelUpTurn:
         """The guide closed the level-up in a turn in which the rules refused a pick. What stands in its
         place is the guide's own choice, so the player sees it and answers before anything is written."""
-        picks = [self._pick_line(cid, self._choices[cid]) for cid in refused if cid in self._choices]
+        picks = [_plain_pick(cid, self._choices[cid]) for cid in refused if cid in self._choices]
         point = next((c for c in self._settled.choice_points if c["id"] == "prepared_spells"), None)
         if point and "prepared_spells" in refused and "prepared_spells" in self._choices:
             chosen, need = len(self._choices["prepared_spells"]), self._prepared_need(point)

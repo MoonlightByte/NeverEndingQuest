@@ -507,7 +507,7 @@ def test_a_refused_pick_is_never_replaced_without_the_players_answer(wizard, aut
         f"The rules refused part of your last answer: prepared_spells: {why}. Nothing is on the sheet yet. Tell the "
         "player and ask for their choice; choose yourself only if they left it to you.")
     assert turn.kind == "interview" and written == [] and not session.is_complete
-    assert turn.narration == f"I replaced it. prepared spells: {json.dumps(_BARD_SPELLS + [kept])}. {_NOT_YET}"
+    assert turn.narration == f"I replaced it. Prepared spells: {', '.join(_BARD_SPELLS + [kept])}. {_NOT_YET}"
     turn = say("yes", _answer("Well done."))
     assert json.loads(requests[2][-2]["content"])["narration"].endswith(_NOT_YET)  # the guide knows what "yes" answers
     assert turn.kind == "complete" and [sheet["level"] for sheet in written] == [2]
@@ -616,12 +616,25 @@ def test_the_exact_number_of_spells_is_asked(wizard, authored, monkeypatch, tmp_
     assert written[0]["spellcasting"]["preparedSpells"] == _BARD_SPELLS + ["Detect Magic", "Find Familiar"]
 
 
+def test_the_player_reads_a_proposed_pick_in_plain_words():
+    from core.managers.level_up_session import _plain_pick
+    assert [_plain_pick(cid, value) for cid, value in [
+        ("ability_score_improvement", {"asi": {"wisdom": 1, "charisma": 1}}),
+        ("ability_score_improvement", {"feat": "Resilient", "asi": {"wisdom": 1}}),
+        ("ability_score_improvement", {"feat": "Alert", "asi": "none"}),
+        ("hit_points", {"method": "fixed"}), ("hit_points", {"method": "roll", "roll": 7}),
+        ("subclass", "College of Lore"), ("expertise", ["Perception", "Athletics"])]] == [
+        "Ability score improvement: Wisdom +1, Charisma +1.", "Ability score improvement: Resilient, Wisdom +1.",
+        "Ability score improvement: Alert.", "Hit points: fixed.", "Hit points: roll 7.",
+        "Subclass: College of Lore.", "Expertise: Perception, Athletics."]
+
+
 def test_a_player_who_wants_fewer_spells_can_still_finish(wizard, authored, monkeypatch, tmp_path):
     session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS), 2, monkeypatch, tmp_path)
     four = _answer("Four it is.", prepared_spells=_BARD_SPELLS, **_REST)
     turn = say("Only these four.", four, four)
     assert turn.kind == "interview" and written == []
-    assert turn.narration == f"Four it is. prepared spells: {json.dumps(_BARD_SPELLS)}. 4 of 5 chosen. {_NOT_YET}"
+    assert turn.narration == f"Four it is. Prepared spells: {', '.join(_BARD_SPELLS)}. 4 of 5 chosen. {_NOT_YET}"
     assert say("yes", four).kind == "complete"  # the same four, now the player's own answer
     assert written[0]["spellcasting"]["preparedSpells"] == _BARD_SPELLS
     # With another choice still open, the short list is not taken for settled.
