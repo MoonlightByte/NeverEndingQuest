@@ -584,7 +584,8 @@ def test_a_spell_lost_at_an_earlier_level_up_comes_back(wizard, authored, monkey
     turn = session._commit("")
     assert written[0]["spellcasting"]["preparedSpells"][-1] == "Find Familiar"
     assert len(written[0]["spellcasting"]["preparedSpells"]) == count + 1
-    assert turn.narration.endswith(" Find Familiar is prepared too; it comes from your feat and does not count.")
+    assert turn.narration.endswith(" Your feat also gives you Find Familiar: it is always prepared and is not one of "
+                                   "the spells you pick.")
 
 
 def test_a_companions_class_spell_does_not_count(wizard, authored, monkeypatch, tmp_path):
@@ -623,6 +624,8 @@ def test_a_paladin_has_divine_smite_from_level_2_and_find_steed_from_level_5(wiz
     assert not any("Divine Smite" in option for option in options)
     assert turn.kind == "complete" and _smites(written[0]) == [["Divine Smite"]] * 2
     assert written[0]["spellcasting"]["preparedSpells"] == ["Bless", "Cure Wounds", "Heroism", "Divine Smite"]
+    assert turn.narration.endswith(" You prepared Bless, Cure Wounds and Heroism. Your class also gives you Divine "
+                                   "Smite: it is always prepared and is not one of the spells you pick.")
     for level, spells in ((4, ["Divine Smite"]), (5, ["Divine Smite", "Find Steed"])):
         sheet = _paladin(authored, level - 1, ["Bless", "Divine Smite"])
         assert _smites(_level_up(sheet, level, monkeypatch, tmp_path)) == [spells] * 2
@@ -635,8 +638,10 @@ def test_an_old_paladin_gets_divine_smite_at_the_next_level_up(wizard, authored,
     session._choices = {"prepared_spells": ["Bless", "Cure Wounds", "Heroism", "Command"], "subclass": "Oath of Devotion"}
     turn = session._commit("")
     assert _smites(written[0]) == [["Divine Smite"]] * 2 and len(written[0]["spellcasting"]["preparedSpells"]) == 5
-    told = " Divine Smite is prepared too; it comes from your class and does not count."
-    assert turn.narration.endswith(told) == (role == "player")
+    told = {"player": " Your class also gives you Divine Smite: it is always prepared and is not one of the spells you pick.",
+            "npc": " %s's class also gives Divine Smite: it is always prepared and is not one of the spells %s picks." % (
+                (session.character_name,) * 2)}
+    assert turn.narration.endswith(told[role])
 
 
 def test_a_new_hero_has_only_the_always_prepared_spells_of_level_1():
@@ -724,6 +729,72 @@ def test_the_player_reads_a_proposed_pick_in_plain_words():
         "Ability score improvement: Alert.", "Hit points: fixed.", "Hit points: roll 7.",
         "Subclass: College of Lore.", "Expertise: Perception, Athletics.", "Fighting style: Archery.",
         "Prepared spells: none."]
+
+
+def _ending(sheet, monkeypatch, tmp_path, **choices):
+    """What the player reads when the real session has written this level-up, and the session's log."""
+    from core.managers import level_up_session
+    log = []
+    monkeypatch.setattr(level_up_session, "info", lambda message, **kwargs: log.append(message))
+    session, _, _, written = _guided(sheet, sheet["level"] + 1, monkeypatch, tmp_path)
+    session._choices = dict(choices)
+    turn = session._commit("")
+    assert turn.kind == "complete" and len(written) == 1
+    return turn.narration, log
+
+
+@pytest.mark.parametrize("role, who, has, whose", [("player", "You", "have", "Your"),
+                                                   ("npc", "Alden", "has", "Alden's")])
+def test_a_level_up_ends_in_plain_words(wizard, authored, monkeypatch, tmp_path, role, who, has, whose):
+    # The live check of v1.2.49 ended in raw lists: eldritch invocations: ["Agonizing Blast", "Armor of Shadows"].
+    sheet = _caster(authored, "Warlock", 1, ["Hex", "Charm Person"], role)
+    sheet.update(name="Alden", hitPoints=10, maxHitPoints=10)
+    sheet["abilities"]["constitution"] = 14
+    told, log = _ending(sheet, monkeypatch, tmp_path, eldritch_invocations=["Agonizing Blast", "Armor of Shadows"],
+                        prepared_spells=["Hex", "Charm Person", "hellish rebuke"])
+    assert told == (
+        f"Alden is now level 2. {who} {has} 17 hit points now, 7 more than before (5 for the level and 2 for "
+        f"Constitution). {whose} proficiency bonus is +2. {who} {has} 1 of 2 level 1 spell slots ready. {who} gained "
+        f"Magical Cunning. {who} learned the invocations Agonizing Blast and Armor of Shadows. {who} prepared Hex, "
+        "Charm Person and Hellish Rebuke.")
+    assert any("not typed: species grants at level 2" in line for line in log)  # for the log, not for the player
+
+
+def test_the_end_of_a_level_up_tells_what_the_sheet_gained(wizard, authored, monkeypatch, tmp_path):
+    sheet = _as_class(copy.deepcopy(authored["character"]), "Barbarian", [("Rage", _pool(2, 2, "shortRest"))])
+    sheet.update(name="Alden", level=2, hitPoints=3, maxHitPoints=20)
+    sheet["abilities"]["constitution"] = 8
+    told, _ = _ending(sheet, monkeypatch, tmp_path, hit_points={"method": "roll", "roll": 1},
+                      subclass="Path of the Berserker", primal_knowledge=["Nature"])
+    assert told == (
+        "Alden is now level 3. You have 4 of 21 hit points now, 1 more than before (1 from the roll, -1 for Constitution "
+        "and 1 because a level gives at least 1). Your proficiency bonus is +2. You chose the subclass Path of the "
+        "Berserker. You gained Frenzy and Primal Knowledge. Your Rage maximum is 3 now, up from 2. You gained "
+        "proficiency in Nature.")
+    # A higher Constitution, a new armor class, a feat and a style that an old sheet kept among its feats.
+    sheet = _as_class(copy.deepcopy(authored["character"]), "Fighter", [], strength=15)
+    sheet.update(name="Alden", level=3, hitPoints=30, maxHitPoints=30, subclass="Champion",
+                 feats=[{"name": "Defense", "description": "typed", "source": "Fighter level 1"}])
+    sheet["abilities"]["constitution"] = 14
+    told, log = _ending(sheet, monkeypatch, tmp_path, weapon_mastery=["Longsword"],
+                        ability_score_improvement={"asi": {"constitution": 2}})
+    assert "(6 for the level, 3 for Constitution and 3 for the higher Constitution on earlier levels)" in told
+    assert "Your armor class is 19 now, up from 18." in told
+    assert "Your Constitution is 16 now, up from 14. You chose Longsword for Weapon Mastery." in told
+    assert told.endswith(" The sheet now records the fighting style Defense.") and "classFeatures" not in told
+    assert any("set in classFeatures (was feats 'Defense')" in line for line in log)
+    sheet["feats"] = []
+    told, _ = _ending(sheet, monkeypatch, tmp_path, weapon_mastery=["Longsword"],
+                      ability_score_improvement={"feat": "Grappler", "asi": {"strength": 1}})
+    assert " You gained the feat Grappler. Your Strength is 16 now, up from 15. You chose Longsword" in told
+    # No part for a Constitution that adds nothing, and a name that holds an "and" itself does not run into the last one.
+    sheet = _caster(authored, "Cleric", 1, ["Bless", "Command", "Cure Wounds"])
+    sheet.update(hitPoints=8, maxHitPoints=8)
+    sheet["abilities"]["constitution"] = 11
+    told, _ = _ending(sheet, monkeypatch, tmp_path, hit_points={"method": "fixed"},
+                      prepared_spells=["Bless", "Command", "Cure Wounds", "Detect Evil and Good"])
+    assert "You have 13 hit points now, 5 more than before (5 for the level)." in told
+    assert " You prepared Bless, Command, Cure Wounds, and Detect Evil and Good." in told
 
 
 def test_a_player_who_wants_fewer_spells_can_still_finish(wizard, authored, monkeypatch, tmp_path):

@@ -73,6 +73,27 @@ def _plain_pick(cid: str, value: Any) -> str:
     return f"{label}: {', '.join(word for word in words if word) or 'none'}."
 
 
+# What a character did with the picks of a choice, by the choice's SRD name or its kind; {s} is the plural.
+_PICK_WORDS = {
+    "fighting_style": "learned the fighting style{s} {names}",
+    "expertise": "gained expertise in {names}",
+    "skill": "gained proficiency in {names}",
+    "Eldritch Invocations": "learned the invocation{s} {names}",
+    "Metamagic": "learned the Metamagic option{s} {names}",
+    "Languages": "learned the language{s} {names}",
+    "Wild Shape Known Forms": "learned the Wild Shape form{s} {names}",
+    "Spellbook": "added {names} to the spellbook",
+}
+
+
+def _listed(words: List[Any]) -> str:
+    """Names as a sentence lists them (A, B and C), with a straight apostrophe as in every line here.
+    A name that holds an "and" itself (Detect Evil and Good) puts a comma before the last one."""
+    words = [str(word).replace("\u2019", "'") for word in words]
+    last = ", and " if any(" and " in word for word in words) else " and "
+    return last.join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
+
+
 def _always_prepared_line(names: List[str]) -> str:
     # ASCII, as every line of this conversation is ("Hunter's Mark" is stored with a curly apostrophe).
     listed = " and ".join(name.replace("\u2019", "'") for name in names)
@@ -765,12 +786,19 @@ class LevelUpSession:
                 extra_features.append(note)
         # #1045: this level's gain uses the Constitution after this level's increase,
         # and a higher modifier adds the difference for every earlier level.
-        gain, how = tables.hp_gain(dict(sheet, abilities=abilities), cls, hp_choice.get("method", "fixed"),
-                                   hp_choice.get("roll"))
+        gain, _ = tables.hp_gain(dict(sheet, abilities=abilities), cls, hp_choice.get("method", "fixed"),
+                                 hp_choice.get("roll"))
+        rolled, con = hp_choice.get("method") == "roll", tables.modifier(abilities.get("constitution"))
+        base = hp_choice["roll"] if rolled else s.hp_gain_fixed
+        gains = [f"{base} {'from the roll' if rolled else 'for the level'}"]
+        if con:
+            gains.append(f"{con} for Constitution")
+        if gain > base + con:
+            gains.append(f"{gain - base - con} because a level gives at least 1")
         earlier = tables.con_increase_hp(sheet.get("abilities"), abilities, s.new_level - 1)
         if earlier:
             gain += earlier
-            how += f" + {earlier} Constitution increase (levels 1-{s.new_level - 1})"
+            gains.append(f"{earlier} for the higher Constitution on earlier levels")
         changes: Dict[str, Any] = {"level": s.new_level, "abilities": abilities,
                                    "exp_required_for_next_level": s.exp_required_for_next_level}
         # Facts only: level, scores, and which skills carry proficiency or
@@ -813,7 +841,7 @@ class LevelUpSession:
         picks = creation_picks(self._path)
         for bonus_name, amount in tables.hp_bonuses_gained(sheet, cls, chosen_subclass, s.new_level, picks):
             gain += amount
-            how += f" + {amount} {bonus_name}"
+            gains.append(f"{amount} for {bonus_name}")
         # 2. features: new ones with the agent's text, pools resized from the table.
         # A pool's maximum can follow an ability (Bardic Inspiration: Charisma), so
         # the pools are read with the scores after this level's increase; the rest
@@ -902,7 +930,8 @@ class LevelUpSession:
             stored = casting.get("preparedSpells")
             if stored and isinstance(stored, list):
                 held = self._split_gifts(stored, self._gifts())[1]
-                back = [gift for gift in self._gifts() if gift not in held and gift["since"] < s.new_level]
+                back = [gift for gift in self._gifts()  # a species spell of this level is told with the species
+                        if gift not in held and (gift["since"] < s.new_level or gift["source"] == "class")]
             if full != spell_changes.get("preparedSpells", stored):
                 spell_changes["preparedSpells"] = full
             if buckets != (casting.get("spells") or {}):
@@ -968,50 +997,85 @@ class LevelUpSession:
                 error(f"LEVEL-UP: {self.character_name} sheet write returned false", category="level_up")
                 return self._not_applied()
             self._committed = True
-        info(f"LEVEL-UP: {self.character_name} -> level {s.new_level} ({how}); engine ops {growth.operations}",
+        info(f"LEVEL-UP: {self.character_name} -> level {s.new_level} ({_listed(gains)}); engine ops {growth.operations}",
              category="level_up")
         if self._scheduled_scene is not None:
             return self._terminal("complete", narration)
-        owed = {cid for cid, point in by_id.items() if point.get("owed_level")}
-        summary = self._summary(after, how, picked, owed)
-        if species_names:
-            summary += " Species: %s." % ", ".join(species_names)
-        elif species_gap:
-            summary += " Species grants for this level are not typed for this character (no creation record)."
-        for gift in back if self.is_player else []:
-            summary += " %s is prepared too; it comes from your %s and does not count." % (
-                gift["name"].replace("\u2019", "'"), gift["source"])
+        summary = self._summary(after, gain, gains, picked, by_id, species_names)
+        for gift in back:
+            whose, gives, who = (("Your", "gives you", "you pick") if self.is_player else
+                                 (f"{self.character_name}'s", "gives", f"{self.character_name} picks"))
+            summary += (f" {whose} {gift['source']} also {gives} {_listed([gift['name']])}: it is always prepared "
+                        f"and is not one of the spells {who}.")
         if style_moved:
-            summary += " " + style_notes[-1]
+            summary += " The sheet now records the fighting style %s." % style_record["fighting_style"]["style"]
         text = (narration + " " if narration else "") + summary
         return self._terminal("complete", text)
 
-    def _summary(self, after: Dict[str, Any], how: str, picked: Dict[str, Any], owed: set) -> str:
-        s = self._settled
-        bits = [f"{self.character_name} is now level {s.new_level}.",
-                f"Hit points {after['hitPoints']}/{after['maxHitPoints']} ({how}).",
-                f"Proficiency bonus +{s.proficiency_bonus}."]
-        pools = (after.get("spellcasting") or {}).get("spellSlots") if isinstance(after.get("spellcasting"), dict) else None
-        if isinstance(pools, dict):
-            slots = []
-            for key, target in s.slot_targets.items():
-                pool = pools.get(key)
-                if (target and isinstance(pool, dict)
-                        and type(pool.get("current")) is int and type(pool.get("max")) is int):
-                    slots.append(f"{key[5:]}: {pool['current']}/{pool['max']}")
-            if slots:
-                bits.append("Spell slots " + ", ".join(slots) + ".")
+    def _summary(self, after: Dict[str, Any], gain: int, gains: List[str], picked: Dict[str, Any],
+                 points: Dict[str, Dict[str, Any]], species_names: List[str]) -> str:
+        """What this level changed, in plain words: read from the sheet before and the sheet just written."""
+        s, before, name = self._settled, self._sheet, self.character_name
+        who, has, whose = ("You", "have", "Your") if self.is_player else (name, "has", f"{name}'s")
+        points_now = "" if after["hitPoints"] == after["maxHitPoints"] else f" of {after['maxHitPoints']}"
+        bits = [f"{name} is now level {s.new_level}.",
+                f"{who} {has} {after['hitPoints']}{points_now} hit points now, {gain} more than before "
+                f"({_listed(gains)})."]
+
+        def moved(label: str, was: Any, now: Any) -> None:
+            if type(now) is int and type(was) is int and now != was:
+                bits.append(f"{whose} {label} is {now} now, {'up' if now > was else 'down'} from {was}.")
+        bits.append(f"{whose} proficiency bonus is +{s.proficiency_bonus}.")
+        moved("armor class", before.get("armorClass"), after.get("armorClass"))
+        old = before.get("spellcasting") if isinstance(before.get("spellcasting"), dict) else {}
+        casting = after.get("spellcasting") if isinstance(after.get("spellcasting"), dict) else {}
+        pools = casting.get("spellSlots") if isinstance(casting.get("spellSlots"), dict) else {}
+        slots = []
+        for key, target in s.slot_targets.items():
+            pool = pools.get(key)
+            if (target and isinstance(pool, dict)
+                    and type(pool.get("current")) is int and type(pool.get("max")) is int):
+                slots.append(f"{pool['current']} of {pool['max']} level {key[5:]}")
+        if slots:
+            bits.append(f"{who} {has} {_listed(slots)} spell slots ready.")
+        if picked.get("subclass"):
+            bits.append(f"{who} chose the subclass {picked['subclass']}.")
         new = [f for f in s.features if f not in ("Ability Score Improvement", "Subclass feature")]
         if new:
-            bits.append("Gained: " + ", ".join(new) + ".")
-        for cid, value in picked.items():
-            if cid != "hit_points":
-                bits.append(self._pick_line(cid.removesuffix("_owed") if cid in owed else cid, value))
+            bits.append(f"{who} gained {_listed(new)}.")
+        for pool in s.pools:
+            was, now = [(tables.pool_feature(at.get("classFeatures"), pool) or {}).get("usage") for at in (before, after)]
+            if isinstance(was, dict) and isinstance(now, dict):
+                moved(f"{pool} maximum", was.get("max"), now.get("max"))
+        for cid, point in points.items():
+            if cid not in picked:
+                continue
+            value, kind, label = picked[cid], point["kind"], point.get("name")
+            if kind in ("asi_or_feat", "epic_boon"):
+                feat = value.get("feat") if isinstance(value, dict) else value
+                if feat and feat != "Ability Score Improvement":
+                    bits.append(f"{who} gained the feat {feat}.")
+                for ability, score in after["abilities"].items():
+                    moved(ability.capitalize(), before["abilities"].get(ability), score)
+            elif kind == "cantrips":
+                had = {srd_choices.spell_key(n) for n in (old.get("spells") or {}).get("cantrips") or []}
+                learned = [n for n in (casting.get("spells") or {}).get("cantrips") or []
+                           if srd_choices.spell_key(n) not in had]
+                if learned:
+                    bits.append(f"{who} learned the cantrip{'s' * (len(learned) > 1)} {_listed(learned)}.")
+            elif kind == "prepared_spells":
+                # The spells that are always prepared stand on the sheet's list beside these.
+                kept = [srd_choices.spell(n)["name"] for n in value if n in (casting.get("preparedSpells") or [])]
+                if kept:
+                    bits.append(f"{who} prepared {_listed(kept)}.")
+            elif kind not in ("hit_points", "subclass") and _pick_names(value):
+                names = _pick_names(value)
+                words = _PICK_WORDS.get(label) or _PICK_WORDS.get(kind) or "chose {names} for {label}"
+                bits.append(f"{who} " + words.format(s="s" * (len(names) > 1), names=_listed(names),
+                                                     label=label or point.get("feature")) + ".")
+        if species_names:
+            bits.append(f"{whose} species now gives {_listed(species_names)}.")
         return " ".join(bits)
-
-    @staticmethod
-    def _pick_line(cid: str, value: Any) -> str:
-        return f"{cid.replace('_', ' ')}: {json.dumps(value, ensure_ascii=True)}."
 
     # ---- turns ---------------------------------------------------------------------
     def _interview(self, narration: str) -> LevelUpTurn:
