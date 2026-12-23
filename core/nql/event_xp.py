@@ -761,10 +761,10 @@ def _settled(rows, place):
 
 
 def _already_settled(origin, oid, outcome):
-    """What the storyteller is told about a settlement of someone whose fate stands, or None. A person's other outcome
-    is not told so: the record takes it without a method (occupants.apply_dm_action)."""
-    for known, name, stands, kind in origin.settled if origin is not None else ():
-        if known == oid and (stands == outcome or kind == "creatures"):
+    """What the storyteller is told about a settlement that is on the record already, or None. Another outcome is not
+    told so: whoever surrendered may still leave."""
+    for known, name, stands, _ in origin.settled if origin is not None else ():
+        if known == oid and stands == outcome:
             return SETTLED % (name, stands) + NOTHING_LEFT
     return None
 
@@ -928,14 +928,24 @@ def without_stand_downs(candidate):
 def plain_departures(actions, origin):
     """The reply's rows, where a parley with someone who is no threat and goes in
     peace is the ordinary departure it is: it pays nothing, so it needs no
-    method. Every other row stays as it stands, for `problem` to judge."""
+    method. So is what becomes later of a single creature that surrendered here:
+    it leaves, or dies. Every other row stays as it stands, for `problem` to judge."""
+    yielded = {oid for oid, _, stands, kind in (origin.settled if origin is not None else ())
+               if (stands, kind) == ("surrendered", "creatures")}
+
     def plain(action):
         params = action.get("parameters")
         if (origin is None or action.get("action") != "resolveOccupant" or not isinstance(params, dict)
-                or (params.get("resolutionMethod"), params.get("outcome")) != ("parley", "departed")
-                or params.get("occupantId") not in origin.bystanders):
+                or not isinstance(params.get("resolutionMethod"), str) or not isinstance(params.get("occupantId"), str)):
             return action
-        return dict(action, parameters={key: value for key, value in params.items() if key != "resolutionMethod"})
+        oid, outcome = params["occupantId"], params.get("outcome")
+        if ((params["resolutionMethod"], outcome) != ("parley", "departed") or oid not in origin.bystanders) and (
+                oid not in yielded or outcome not in occupants.AFTER_SURRENDER or params.get("count", 1) != 1):
+            return action
+        rest = {key: value for key, value in params.items() if key != "resolutionMethod"}
+        if oid in yielded and occupants.dm_action_line("resolveOccupant", rest, origin.module)[1]:
+            return action
+        return dict(action, parameters=rest)
 
     return [plain(action) for action in actions]
 
