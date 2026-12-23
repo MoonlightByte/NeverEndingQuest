@@ -2363,6 +2363,15 @@ def test_thane_is_seen_at_his_camp_until_his_quest_is_done(tmp_path, monkeypatch
     assert completed_scenes.project(module, before) is before
 
 
+def test_the_shipped_places_are_written_in_plain_letters():
+    """#2608: a word with an accent came back damaged in a live summary of the Forgotten Ossuary."""
+    import json
+    found = [(path.name, letter) for path in (Path(__file__).parents[1] / "modules").glob("*/areas/*_BU.json")
+             for letter in json.dumps(json.loads(path.read_bytes()), ensure_ascii=False)
+             if letter.isalpha() and not letter.isascii()]
+    assert found == []
+
+
 @pytest.mark.parametrize("omit", [{"typedFacts": [0]}, {"features": [-1]}, {"dcChecks": [True]},
                                   {"features": [1, 1]}, {"plotHooks": ["0"]}, None, {}])
 def test_completed_scene_rejects_invalid_omissions(omit):
@@ -4518,7 +4527,9 @@ def leaving_the_ossuary(tmp_path, monkeypatch):
     shutil.copytree(root / "schemas", tmp_path / "schemas")
     area = tmp_path / "modules/Keep_of_Doom/areas/TCD001.json"
     area.parent.mkdir(parents=True)
-    shutil.copyfile(root / "modules/Keep_of_Doom/areas/TCD001_BU.json", area)
+    shipped = (root / "modules/Keep_of_Doom/areas/TCD001_BU.json").read_bytes()
+    assert shipped.count(b"the walls and decor of the chamber") == 1  # a game begun before 1.2.49 has the accent
+    area.write_bytes(shipped.replace(b"the walls and decor of the chamber", b"the walls and d\\u00e9cor of the chamber"))
     monkeypatch.chdir(tmp_path)
     entry = dict(date="1492 Springmonth 1", time="13:31:00", location="Forgotten Ossuary", summary=None, id="e")
     action_handler._write_location_transition_checkpoint(dict(
