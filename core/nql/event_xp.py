@@ -202,6 +202,8 @@ class Origin:
     # Who is here, payable or not, and who of them stood down for pay.
     standing: tuple = field(default=(), compare=False, repr=False)
     stood_down: tuple = field(default=(), compare=False, repr=False)
+    # Who is here, not hostile on the record, and nobody the module lists as a threat.
+    bystanders: tuple = field(default=(), compare=False, repr=False)
 
     # Evidence for one correction only. Neither field grants settlement authority.
     historical_ids: tuple = field(default=(), compare=False, repr=False)
@@ -776,6 +778,8 @@ def _origin(root, tracker, live, paid, owed=()):
         return Origin(module, place, (), (), puzzles, _puzzle_members(tracker, members) if puzzles else (),
                       historical_ids=_historical_ids(live, rows, place), standing=standing, stood_down=stood_down)
     listed = _subjects(root, module, groups=True)
+    bystanders = tuple(oid for oid in standing if oid not in listed
+                       and rows[oid].get("attitude") in ("friendly", "indifferent"))
     subjects = {oid: seed for oid, seed in listed.items() if not _is_group(seed)}
     candidates = {**{oid: row for oid, row in locals_.items() if oid in subjects},
                   **{oid: row for oid, row in group_rows.items() if oid in listed and oid not in subjects}}
@@ -812,7 +816,8 @@ def _origin(root, tracker, live, paid, owed=()):
     members = _members(tracker, live, place, root) if eligible or puzzles else ()
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
-                  groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down)
+                  groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down,
+                  bystanders=bystanders)
 
 
 def freeze(tracker, root=".", bounded=False):
@@ -891,6 +896,21 @@ def without_stand_downs(candidate):
         if is_stand_down(action):
             del action["parameters"]["resolutionMethod"]
     return json.dumps(reply)
+
+
+def plain_departures(actions, origin):
+    """The reply's rows, where a parley with someone who is no threat and goes in
+    peace is the ordinary departure it is: it pays nothing, so it needs no
+    method. Every other row stays as it stands, for `problem` to judge."""
+    def plain(action):
+        params = action.get("parameters")
+        if (origin is None or action.get("action") != "resolveOccupant" or not isinstance(params, dict)
+                or (params.get("resolutionMethod"), params.get("outcome")) != ("parley", "departed")
+                or params.get("occupantId") not in origin.bystanders):
+            return action
+        return dict(action, parameters={key: value for key, value in params.items() if key != "resolutionMethod"})
+
+    return [plain(action) for action in actions]
 
 
 def is_settlement(action, origin=None):

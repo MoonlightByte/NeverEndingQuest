@@ -1806,6 +1806,101 @@ def test_group_leaving_without_a_method_is_counted_and_earns_nothing(group_game)
     assert game.row()["count"] == 0 and game.row()["tally"][0]["count"] == 3 and game.each() == [0, 0]
 
 
+POST = pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "RO01"), ("My_Own_Module", "RO01")], indirect=True)
+
+
+def _parley(oid, outcome="departed", method="parley"):
+    return {"action": "resolveOccupant", "parameters": {
+        "occupantId": oid, "outcome": outcome, "reason": "goes home", "resolutionMethod": method}}
+
+
+def _tidied(game, *actions, origin=None):
+    import json
+    import main
+
+    ok, record = main._normalize_dm_candidate(
+        json.dumps({"narration": "They go.", "actions": actions}), game.party, event_origin=origin)
+    assert ok, record
+    assert record["original_response"] == record["fixed_response"]  # nothing the reviewer is told of
+    return json.loads(record["candidate"])["actions"]
+
+
+@POST
+def test_someone_who_is_no_threat_leaves_in_peace_whatever_method_is_named(group_game):
+    game = group_game
+    elen, tom = ("occ:%s/RO01/%s" % (game.module, name) for name in ("ranger_elen", "messenger_tom"))
+    origin, clock = game.xp.freeze(game.party), {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    assert {elen, tom} <= set(origin.bystanders) and origin.context() is None
+    for oid in (elen, tom):
+        assert game.xp.problem([_parley(oid)], origin) == game.xp.INVALID
+        for given in (origin, None):
+            acts = _tidied(game, clock, _parley(oid), origin=given)
+            assert acts[0] == clock and "resolutionMethod" not in acts[1]["parameters"]
+            assert acts[1]["parameters"] == {"occupantId": oid, "outcome": "departed", "reason": "goes home"}
+            assert game.xp.problem(acts, origin) is None and not game.xp.is_settlement(acts[1], origin)
+    assert game.occupants.apply_dm_action("resolveOccupant", acts[1]["parameters"], "dm:1", game.module, "RO01")["ok"]
+    assert tom not in game.xp.freeze(game.party).bystanders and game.each() == [0, 0]
+    # Every other claim about them goes back, and so does one about somebody who is not here.
+    for claim in (_parley(elen, "surrendered"), _parley(elen, "surrendered", "submission"), _parley(elen, "fled"),
+                  _parley(elen, "defeated", "takedown"), _parley(elen, "died", "takedown"), _parley(elen, "departed", "takedown"),
+                  _parley(elen, "departed", ["parley"]), _parley([elen]), _parley(tom), _parley("occ:nobody"),
+                  _parley("occ:%s/RO06/bandit" % game.module)):
+        assert _tidied(game, claim) == [claim] and game.xp.problem([claim], game.xp.freeze(game.party)) == game.xp.INVALID
+    # Whoever turns hostile is no bystander, and in a fight nobody is.
+    game.occupants.apply_dm_action("setOccupantAttitude", {"occupantId": elen, "attitude": "hostile"}, "dm:2", game.module, "RO01")
+    assert elen not in game.xp.freeze(game.party).bystanders and _tidied(game, _parley(elen)) == [_parley(elen)]
+    game.party["worldConditions"]["activeCombatEncounter"] = "RO01-E1"
+    assert game.xp.freeze(game.party).bystanders == ()
+
+
+def test_a_listed_threat_is_never_a_bystander(group_game):
+    game = group_game
+    origin, act = game.xp.freeze(game.party), game.action(2)
+    assert game.oid in origin.standing and origin.bystanders == ()
+    assert _tidied(game, act) == [act] and game.xp.is_settlement(act, origin)
+    # Made friendly for nothing, it still does not leave by a parley the check refuses.
+    game.occupants.apply_dm_action("setOccupantAttitude", {"occupantId": game.oid, "attitude": "friendly"}, "dm:1", game.module, "RO06")
+    assert game.row()["attitude"] == "friendly" and game.xp.freeze(game.party).bystanders == ()
+    assert _tidied(game, act) == [act] and game.settle(2) == game.xp.INVALID and game.each() == [0, 0]
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02")], indirect=True)
+def test_a_rated_person_who_is_no_enemy_at_first_is_a_threat_and_no_bystander(group_game):
+    """Sylara is indifferent and has a challenge rating: a parley with her pays, so it stays a settlement."""
+    game = group_game
+    sylara = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    origin, act = game.xp.freeze(game.party), _parley(sylara)
+    assert sylara in origin.standing and sylara in dict(origin.eligible) and origin.bystanders == ()
+    assert _tidied(game, act) == [act] and game.xp.is_settlement(act, origin) and game.xp.problem([act], origin) is None
+
+
+def test_a_threat_that_leaves_beside_a_bystander_is_paid_alone(group_game):
+    game = group_game
+    guest = "occ:%s/RO01/ranger_marcus" % game.module
+    assert game.occupants.apply_dm_action(
+        "moveOccupant", {"occupantId": guest, "locationId": "RO06"}, "dm:1", game.module, "RO01")["ok"]
+    origin = game.xp.freeze(game.party)
+    assert origin.bystanders == (guest,)
+    acts = _tidied(game, _parley(guest), game.action(2), origin=origin)
+    assert game.xp.problem(acts, origin) is None
+    assert [game.xp.is_settlement(act, origin) for act in acts] == [
+        act["parameters"]["occupantId"] == game.oid for act in acts]
+
+
+@POST
+def test_the_reviewer_sees_the_plain_departure_and_it_is_what_is_approved(group_game, monkeypatch):
+    import json
+    import main
+
+    game, seen = group_game, []
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "unused")
+    monkeypatch.setattr(main, "validate_ai_response", lambda *a, **k: (seen.append(a[0]), (True, a[0]))[1])
+    draft = json.dumps({"narration": "She goes.", "actions": [_parley("occ:%s/RO01/ranger_elen" % game.module)]})
+    result = main._review_fresh_membership_candidate(draft, game.party, [], player_input="Farewell.")
+    assert result["status"] == "accepted" and seen == [result["candidate"]] and "event_xp_approval" not in result
+    assert "resolutionMethod" not in result["candidate"] and "departed" in result["candidate"]
+
+
 def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_game):
     game = group_game
     origin, settle = game.xp.freeze(game.party), game.action(2)
