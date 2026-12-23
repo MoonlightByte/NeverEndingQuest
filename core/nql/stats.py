@@ -413,15 +413,18 @@ def totals(status: Dict[str, Any]) -> Dict[str, int]:
 
 
 ROLL_LABELS = {"bonus:checks": "ability checks", "bonus:saves": "saving throws", "bonus:d20": "all d20 rolls",
-               "initiative": "initiative", "attack": "attack rolls"}
+               "initiative": "initiative", "attack": "attack rolls",
+               "check:strength": "Strength checks", "skill:athletics": "Athletics checks"}
 
 
-def roll_modes_of(status: Dict[str, Any]) -> Dict[str, str]:
+def roll_modes_of(status: Dict[str, Any], sheet: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """{what: 'mode (causes)'} for every stat a condition targets directly with a roll mode.
 
     Derived stats (a skill under Poisoned) inherit the mode through their terms
     and are not listed twice; the engine still applies it when the check runs.
     """
+    from core.nql.checks import effect_name
+
     out: Dict[str, str] = {}
     for record in status.get("stats") or []:
         if not isinstance(record, dict) or not isinstance(record.get("stat"), str):
@@ -430,7 +433,7 @@ def roll_modes_of(status: Dict[str, Any]) -> Dict[str, str]:
         if not isinstance(mode, str) or mode == "normal":
             continue
         stat = record["stat"]
-        causes = sorted({str(src.get("type", "")).replace(STATE_PREFIX, "")
+        causes = sorted({effect_name(sheet or {}, src.get("type", "")).replace(STATE_PREFIX, "")
                          for src in record.get("roll_sources") or []
                          if isinstance(src, dict) and src.get("stat") == stat})
         if not causes:
@@ -484,7 +487,7 @@ def write_back(sheet: Dict[str, Any], status: Dict[str, Any]) -> List[str]:
     saves = {a: values["save:" + a] for a in srd_stats.ABILITIES if ("save:" + a) in values}
     if len(saves) == len(srd_stats.ABILITIES):
         put(sheet, SAVES_FIELD, saves, SAVES_FIELD)
-    put(sheet, ROLL_MODES_FIELD, roll_modes_of(status), ROLL_MODES_FIELD)
+    put(sheet, ROLL_MODES_FIELD, roll_modes_of(status, sheet), ROLL_MODES_FIELD)
     if "xp:next" in values and "xp:pending" in values:
         # At level 20 the engine's "next" is 0 (no further level); the sheet keeps the level-20
         # total so the banner never reads "XP 400000/0".

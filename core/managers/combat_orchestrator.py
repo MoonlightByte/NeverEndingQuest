@@ -35,6 +35,7 @@ from core.combat.bonus_actions import (
     second_wind_pool,
     two_bonus_actions,
     type_bonus_spells,
+    type_feature_starts,
 )
 from core.combat.pipeline import (
     CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents, _resolve_bonus_action,
@@ -1818,7 +1819,7 @@ def _validate_bonus_actions(batch, encounter, characters):
                 raise CombatPlayerInputRequired("Two Bonus Actions in one turn", intent.get("actorId"),
                                                 {"request": {"kind": "choice", "prompt": question}})
             if bonus_cast(intent):
-                # On copies: a spell that cannot be paid is refused before any roll.
+                # On copies: what cannot be paid is refused before any roll.
                 _resolve_bonus_action(deepcopy(encounter), deepcopy(characters), actor, "human", intent, bonus,
                                       "bonus-spell-check", DeterministicRollSource({}))
         problem = bonus_action_problem(
@@ -3821,7 +3822,8 @@ def _score_weapon_d20(encounter, characters, record, entry):
                                   combatant_by_id(encounter, record.get("targetId"))) if hit else []
     # A mark cast this turn, before the attack, is on the target when it hits.
     cast = bonus_cast(((record.get("batch") or {}).get("intents") or [None])[0])
-    if hit and cast and record["batch"]["intents"][0]["bonusAction"]["targetId"] == record.get("targetId"):
+    if (hit and cast and rider_for(cast, None)
+            and record["batch"]["intents"][0]["bonusAction"]["targetId"] == record.get("targetId")):
         marked.append(dict(rider_for(cast, None), sourceCombatantId=record.get("actorId")))
     if hit and not record.get("sneakAttackUsed") and not record.get("spell"):
         actor = combatant_by_id(encounter, record.get("actorId"))
@@ -4930,7 +4932,7 @@ def execute_agentic_turn(
             provider_batch = deepcopy(batch) if isinstance(batch, dict) else None
             _require_current_invocation(invocation_claim)
             batch = _apply_trusted_spell_durations(
-                type_bonus_spells(batch, encounter, characters),
+                type_feature_starts(type_bonus_spells(batch, encounter, characters), encounter, characters),
                 spell_references,
                 now_scalar=combat_now_scalar,
             )

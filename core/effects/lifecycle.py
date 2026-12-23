@@ -9,6 +9,7 @@ import math
 
 from core.effects.clock import display_iso_from_scalar, scalar_from_display_iso
 from core.effects.effective import effective_sheet
+from core.effects.features import ended, typed
 from core.effects.model import (
     STAT_BLOCK_GRANT_KEY,
     effect_identity,
@@ -274,6 +275,7 @@ def apply_effect_ops(sheet, operations, *, engine=True):
     effects = result.setdefault("temporaryEffects", [])
     if not isinstance(effects, list):
         raise ValueError("temporaryEffects must be an array")
+    effects[:] = [typed(result, effect) for effect in effects]
     before_effects = deepcopy(effects)
     removed_owned = []
 
@@ -287,7 +289,7 @@ def apply_effect_ops(sheet, operations, *, engine=True):
         if not isinstance(operation, dict) or operation.get("op") not in ("add", "remove"):
             raise ValueError("effect operation must be add or remove")
         if operation["op"] == "add":
-            effect = normalize_effect(operation.get("effect"), default_author="engine")
+            effect = typed(result, normalize_effect(operation.get("effect"), default_author="engine"))
             problems = validate_effect(effect, require_managed=True)
             if problems:
                 raise ValueError("invalid effect: %s" % "; ".join(problems))
@@ -355,6 +357,10 @@ def apply_effect_ops(sheet, operations, *, engine=True):
                 else:
                     retained.append(current)
             effects[:] = retained
+    over = ended(result) if engine else []
+    for current in [effect for effect in effects if over and effect.get("effectId") in over]:
+        effects.remove(current)
+        finish(current)
     # A fight's effect that states an SRD condition puts it on the sheet
     # (CSb), before the engine request so genesis declares the state and
     # the engine prices it (speed, save modes, concentration) at once. The

@@ -119,7 +119,7 @@ def score(*, ability: Any, dc: int, count: int, sides: int, bonus: int = 0, dama
     (`party_sheet`); a monster passes its `save_bonus`, hit points and the
     sheet holding its damage traits. With no damage total the save is only
     scored. Any refusal returns ok False and the caller keeps its arithmetic."""
-    from core.nql import apply, stats
+    from core.nql import apply, checks, stats
 
     stat = stat_id(ability)
     if stat is None:
@@ -170,7 +170,7 @@ def score(*, ability: Any, dc: int, count: int, sides: int, bonus: int = 0, dama
         faces=taken,
         unused_faces=list(record.get("unused_save_faces") or []),
         mode=mode,
-        sources=sorted({str(src.get("type", "")).replace(stats.STATE_PREFIX, "")
+        sources=sorted({checks.effect_name(party_sheet or {}, src.get("type", "")).replace(stats.STATE_PREFIX, "")
                         for src in check.get("roll_sources") or [] if isinstance(src, dict)}),
         kept=check.get("kept"),
         bonus=check.get("bonus"),
@@ -182,8 +182,6 @@ def score(*, ability: Any, dc: int, count: int, sides: int, bonus: int = 0, dama
         damage=record.get("damage"),
     )
     result.traits = attacks.journal_traits(record.get("treatments"))
-    from core.nql import checks
-
     result.added = checks.added_dice(party_sheet or {}, check.get("added"))
     if damage is not None and result.damage is None:
         # A saved `none`, or damage the traits brought to nothing: 0 is applied.

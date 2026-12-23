@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.effects import features
 from core.effects.clock import DAYS_PER_MONTH, SECONDS_PER_DAY
 from core.effects.effective import _effect_name_key, _live_effects
 from core.effects.model import _MODIFIER_DIE, canonical_stat
@@ -785,7 +786,7 @@ def hit_die_world(sheets: List[Dict[str, Any]], root: str, location: str, clock_
 
 def live_effects(sheet: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The sheet's temporary effects that the runtime renders (typed author field)."""
-    return [e for e in sheet.get("temporaryEffects") or []
+    return [features.typed(sheet, e) for e in sheet.get("temporaryEffects") or []
             if isinstance(e, dict) and e.get("authoredBy") in EFFECT_AUTHORS
             and isinstance(e.get("modifiers"), list) and isinstance(e.get("effectId"), str) and e["effectId"]]
 
@@ -1000,6 +1001,8 @@ def effect_type_line(effect: Dict[str, Any], modifiers: List[Tuple[str, int]],
             parts.append(f'modifier "m{index}" resource "hp" maximum add {amount};')
     for index, (stat, count, sides) in enumerate(dice):
         parts.append(f'modifier "d{index}" stat {_q(stat)} die {count} {sides};')
+    for index, stat in enumerate(features.rolls(effect)):
+        parts.append(f'modifier "r{index}" stat {_q(stat)} roll advantage;')
     return f"condition type {_q(type_id or effect_type_id(effect))} {{ instances unique; {' '.join(parts)} }}"
 
 

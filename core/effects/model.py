@@ -184,6 +184,16 @@ def normalize_damage_rider(rider):
     return {"die": die, "damageType": rider["damageType"], "on": DAMAGE_RIDER_ON, "label": label}
 
 
+# The damage traits an effect may carry as typed data (Rage), named as the sheet's own lists.
+DAMAGE_TRAIT_FIELDS = ("damageResistances", "damageImmunities", "damageVulnerabilities")
+
+
+def normalize_damage_traits(kinds):
+    if not isinstance(kinds, list) or any(kind not in DAMAGE_TYPES for kind in kinds):
+        raise ValueError("effect damage traits must be a list of damage types")
+    return list(dict.fromkeys(kinds))
+
+
 def _die_stat(stat):
     """The stats an added die may name (#889): attack rolls and saves (Bless),
     every ability check, or one skill's checks (Guidance)."""
@@ -295,6 +305,9 @@ def normalize_effect(effect, *, default_author=None):
         result["modifiers"] = [normalize_modifier(item) for item in result["modifiers"]]
     if "damageRider" in result:
         result["damageRider"] = normalize_damage_rider(result["damageRider"])
+    for field in DAMAGE_TRAIT_FIELDS:
+        if field in result:
+            result[field] = normalize_damage_traits(result[field])
     if "conditions" in result:
         if not isinstance(result["conditions"], list):
             raise ValueError("effect conditions must be an array")

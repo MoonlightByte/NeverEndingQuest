@@ -1809,6 +1809,60 @@ def test_only_a_player_whose_sheet_lists_a_mark_brings_the_note(marking):
     assert mark_spell_note(encounter, sheets, ["p", "g"]) is None
 
 
+RAGER = {"class": "Barbarian", "level": 1, "character_type": "player", "abilities": {"strength": 14, "constitution": 14},
+         "classFeatures": [{"name": "Rage", "usage": {"current": 2, "max": 2}}]}
+RAGES = {"bonusAction": {"featureName": "Rage"}}
+AS_EFFECT = {"effects": [{"op": "add", "owner": "Mira", "effect": {"name": "rage", "description": "Angry.", "modifiers": [
+    {"stat": "damageRolls", "value": 9}]}}]}
+AS_USE = {"resources": [{"owner": "Mira", "kind": "featureUse", "name": "Rage", "delta": -1}]}
+
+
+def rage_of(marking):
+    sheet = marking.sheet()
+    return (sheet["classFeatures"][0]["usage"]["current"],
+            [(e["name"], e["roundsRemaining"]) for e in sheet.get("temporaryEffects") or []])
+
+
+@pytest.mark.parametrize("typed", [RAGES, AS_EFFECT, AS_USE, {**RAGES, **AS_EFFECT, **AS_USE}])
+@pytest.mark.parametrize("d20,left", [("17", 18), ("2", 27)])
+def test_rage_started_in_a_fight_costs_one_use_and_counts_in_the_same_blow(marking, typed, d20, left):
+    marking.start(**RAGER)
+    strike = {**MARKS[1][1], **typed}
+
+    def play(line):
+        assert marking.turn(line, strike).endswith("Longsword attack on Gorvek: 1d20") and marking.corrections == [None]
+        started = rage_of(marking)
+        assert (marking.turn(d20) if d20 == "2" else marking.turn(d20) and marking.turn("5")) == "turn played"
+        return started, rage_of(marking)
+
+    assert play("I rage and strike.") == ((2, []), (1, [("Rage", 99)]))  # nothing is spent before the roll
+    assert marking.now()[1] == (left, 0) and marking.events[0]["bonusAction"]["featureName"] == "Rage"
+    assert play("I am raging and strike.") == ((1, [("Rage", 99)]), (1, [("Rage", 98)]))  # said again: no second start
+    assert "bonusAction" not in marking.events[0] and not marking.events[0].get("effects")
+
+
+def test_rage_that_cannot_start_is_refused_before_any_roll(marking):
+    strike = {**MARKS[1][1], **RAGES}
+    marking.start(**{**RAGER, "classFeatures": [{"name": "Rage", "usage": {"current": 0, "max": 2}}]})
+    assert marking.turn("I rage and strike.", strike, CHOICE) == "What instead?" and "Rage" in marking.corrections[1]
+    marking.start(**RAGER, equipment=[{"item_name": "Chain Mail", "armor_category": "heavy", "equipped": True}])
+    assert marking.turn("I rage and strike.", strike, CHOICE) == "What instead?"
+    assert "Rage cannot start in Heavy armor" in marking.corrections[1] and rage_of(marking) == (2, [])
+    marking.start(**RAGER)
+    assert marking.turn("I rage, drink and strike.", {**strike, **AS_EFFECT, "bonusAction": DRINK}) == (
+        "Rage and Potion of Healing both need your Bonus Action, and you have one each turn. Which one do you want to use?")
+
+
+def test_rage_ends_the_heros_concentration(marking):
+    marking.start(**RAGER)
+    marking.turn("Both.", {**MARKS[1][1], **marks("Hunter's Mark")})
+    marking.turn("2")
+    assert marking.now()[1] == (27, 1)
+    marking.turn("I rage and strike.", {**MARKS[1][1], **RAGES})
+    marking.turn("2")
+    assert marking.now()[1] == (27, 0) and not marking.sheet().get("concentration") and rage_of(marking)[0] == 1
+
+
 def test_the_note_is_the_last_thing_the_planner_reads_before_a_correction(monkeypatch):
     from core.ai import combat_agent
 

@@ -6,6 +6,7 @@
 
 from copy import deepcopy
 
+from core.effects.features import damage_bonus, typed
 from core.effects.model import _MODIFIER_DIE, canonical_stat
 
 
@@ -13,7 +14,7 @@ def _live_effects(sheet):
     if not isinstance(sheet, dict):
         return []
     return [
-        effect
+        typed(sheet, effect)
         for effect in sheet.get("temporaryEffects", []) or []
         if isinstance(effect, dict)
         and effect.get("authoredBy") in ("engine", "classifier")
@@ -48,6 +49,26 @@ def modifier_total(sheet, stat):
                 if type(value) in (int, float):
                     total += int(value)
     return total
+
+
+def row_damage_bonus(sheet, entry):
+    """What the live effects add to the damage of a hit with the attack row
+    ``entry``: every damageRolls modifier, and Rage's bonus on a Strength row."""
+    total = modifier_total(sheet, "damageRolls")
+    bound = [bonus for bonus in map(damage_bonus, _live_effects(sheet)) if bonus]
+    if bound:
+        from core.nql.hands import attack_ability
+
+        ability = attack_ability(sheet, entry)
+        total += sum(amount for wanted, amount in bound if wanted == ability)
+    return total
+
+
+def live_damage_traits(sheet, field):
+    """The sheet's typed damage trait list with those its live effects carry."""
+    if not isinstance(sheet, dict):
+        return []
+    return list(sheet.get(field) or []) + [kind for effect in _live_effects(sheet) for kind in effect.get(field) or []]
 
 
 def effect_parts(sheet, stat):
