@@ -754,11 +754,15 @@ def request_intent_batch(
         if selected_contexts:
             payload["capabilityContext"] = selected_contexts[0]
     # Hex or Hunter's Mark beside an attack: the rule is read last, where the
-    # planner keeps to it. Only for a player whose sheet lists the spell.
-    from core.combat.bonus_actions import mark_spell_note
+    # planner keeps to it. Only for a player whose sheet lists the spell. The
+    # same for Rage, only while the hero can start it.
+    from core.combat.bonus_actions import feature_start_note, mark_spell_note
     mark_note = mark_spell_note(encounter, characters, pending_turn.get("actorIds") or [])
     if mark_note:
         payload["bonusActionSpellNote"] = mark_note
+    start_note = feature_start_note(encounter, characters, pending_turn.get("actorIds") or [])
+    if start_note:
+        payload["bonusActionNote"] = start_note
     if correction:
         payload["correction"] = correction
     messages = [

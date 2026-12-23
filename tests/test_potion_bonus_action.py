@@ -1809,6 +1809,180 @@ def test_only_a_player_whose_sheet_lists_a_mark_brings_the_note(marking):
     assert mark_spell_note(encounter, sheets, ["p", "g"]) is None
 
 
+RAGER = {"class": "Barbarian", "level": 1, "character_type": "player", "abilities": {"strength": 14, "constitution": 14},
+         "classFeatures": [{"name": "Rage", "usage": {"current": 2, "max": 2}}]}
+RAGES = {"bonusAction": {"featureName": "Rage"}}
+AS_EFFECT = {"effects": [{"op": "add", "owner": "Mira", "effect": {"name": "rage", "description": "Angry.", "modifiers": [
+    {"stat": "damageRolls", "value": 9}]}}]}
+AS_USE = {"resources": [{"owner": "Mira", "kind": "featureUse", "name": "Rage", "delta": -1}]}
+
+
+def rage_of(marking):
+    sheet = marking.sheet()
+    return (sheet["classFeatures"][0]["usage"]["current"],
+            [(e["name"], e["roundsRemaining"]) for e in sheet.get("temporaryEffects") or []])
+
+
+@pytest.mark.parametrize("typed", [RAGES, AS_EFFECT, AS_USE, {**RAGES, **AS_EFFECT, **AS_USE}])
+@pytest.mark.parametrize("d20,left", [("17", 18), ("2", 27)])
+def test_rage_started_in_a_fight_costs_one_use_and_counts_in_the_same_blow(marking, typed, d20, left):
+    marking.start(**RAGER)
+    strike = {**MARKS[1][1], **typed}
+
+    def play(line):
+        assert marking.turn(line, strike).endswith("Longsword attack on Gorvek: 1d20") and marking.corrections == [None]
+        started = rage_of(marking)
+        assert (marking.turn(d20) if d20 == "2" else marking.turn(d20) and marking.turn("5")) == "turn played"
+        return started, rage_of(marking)
+
+    assert play("I rage and strike.") == ((2, []), (1, [("Rage", 99)]))  # nothing is spent before the roll
+    assert marking.now()[1] == (left, 0) and marking.events[0]["bonusAction"]["featureName"] == "Rage"
+    assert play("I am raging and strike.") == ((1, [("Rage", 99)]), (1, [("Rage", 98)]))  # said again: no second start
+    assert "bonusAction" not in marking.events[0] and not marking.events[0].get("effects")
+
+
+def test_rage_that_cannot_start_is_refused_before_any_roll(marking):
+    strike = {**MARKS[1][1], **RAGES}
+    marking.start(**{**RAGER, "classFeatures": [{"name": "Rage", "usage": {"current": 0, "max": 2}}]})
+    assert marking.turn("I rage and strike.", strike, CHOICE) == "What instead?" and "Rage" in marking.corrections[1]
+    marking.start(**RAGER, equipment=[{"item_name": "Chain Mail", "armor_category": "heavy", "equipped": True}])
+    assert marking.turn("I rage and strike.", strike, CHOICE) == "What instead?"
+    assert "Rage cannot start in Heavy armor" in marking.corrections[1] and rage_of(marking) == (2, [])
+    marking.start(**RAGER)
+    assert marking.turn("I rage, drink and strike.", {**strike, **AS_EFFECT, "bonusAction": DRINK}) == (
+        "Rage and Potion of Healing both need your Bonus Action, and you have one each turn. Which one do you want to use?")
+
+
+FALLS = {"action": "improvise", "ability": None, "targetId": "p", "targets": [{"combatantId": "p", "hpDelta": -90}]}
+
+
+@pytest.fixture(params=["page", "terminal"])
+def rage_lines(request, marking, monkeypatch, capsys):
+    """What the player newly reads after each call: the lines about Rage, and the receipts of damage."""
+    from web import shared_state
+
+    sent = []
+    monkeypatch.setattr(shared_state, "_player_output_sink", sent.append if request.param == "page" else None)
+
+    def read():
+        printed = capsys.readouterr().out.splitlines()
+        lines = [e["content"] for e in sent if e.get("type") == "system"] if request.param == "page" else printed
+        sent.clear()
+        return [line for line in lines if line.startswith(("Your Rage", "Longsword damage"))]
+    return read
+
+
+def test_the_player_reads_once_that_rage_begins_and_ends(marking, rage_lines):
+    strike = {**MARKS[1][1], **RAGES}
+    marking.start(**RAGER)
+    marking.turn("I rage and strike.", strike)
+    assert rage_lines() == []  # the d20 is open: nothing has begun
+    marking.turn("17")
+    marking.turn("5")
+    begins, damage = rage_lines()
+    assert begins == "Your Rage begins." and damage.startswith("Longsword damage on Gorvek")
+    marking.turn("I am raging and strike.", strike)
+    marking.turn("2")
+    assert rage_lines() == []
+    assert marking.turn("I leap into the pit.", FALLS) == "turn played"
+    assert rage_lines() == ["Your Rage ends."] and rage_of(marking) == (1, [])
+
+
+def test_a_rage_that_begins_and_ends_in_one_turn_says_both(marking, rage_lines):
+    marking.start(**RAGER)
+    assert marking.turn("I rage and leap into the pit.", {**FALLS, **RAGES}) == "turn played"
+    assert rage_lines() == ["Your Rage begins.", "Your Rage ends."] and rage_of(marking) == (1, [])
+
+
+def test_a_rage_whose_time_is_up_ends_with_its_line(marking, rage_lines):
+    marking.start(**RAGER)
+    marking.turn("I rage and strike.", {**MARKS[1][1], **RAGES})
+    marking.turn("2")
+    path = marking.files[1][0]
+    sheet = marking.sheet()
+    sheet["temporaryEffects"][0]["roundsRemaining"] = 1
+    path.write_text(json.dumps(sheet))
+    assert rage_lines() == ["Your Rage begins."]
+    marking.turn("I strike.", MARKS[1][1])
+    marking.turn("2")
+    assert rage_lines() == ["Your Rage ends."] and rage_of(marking) == (1, [])
+
+
+def test_a_companions_rage_has_no_line(marking, rage_lines):
+    marking.start(**{**RAGER, "character_type": "npc"})
+    path = marking.files[0][0]
+    encounter = json.loads(path.read_text())
+    encounter["creatures"][0]["type"] = "npc"
+    path.write_text(json.dumps(encounter))
+    ruled = {**MARKS[1][1], "targets": [{"combatantId": "g0", "hpDelta": -5}]}
+    assert marking.turn("Go.", {**ruled, **RAGES}) == "turn played"
+    assert rage_of(marking)[0] == 1 and rage_lines() == []
+
+
+@pytest.mark.parametrize("stops", ["before the commit", "before the telling"])
+def test_a_round_that_was_cut_off_says_it_once(marking, rage_lines, monkeypatch, stops):
+    from core.managers import combat_orchestrator as co
+
+    marking.start(**RAGER)
+    marking.turn("I rage and strike.", {**MARKS[1][1], **RAGES})
+    step = "apply_staged_turn" if stops == "before the commit" else "_deliver_committed_turn"
+
+    def cut(*args, **kwargs):
+        raise SystemExit
+
+    with monkeypatch.context() as off:
+        off.setattr(co, step, cut)
+        with pytest.raises(SystemExit):
+            marking.turn("2")
+    first = rage_lines()
+    marking.turn("Go on.", MARKS[1][1])
+    assert first + rage_lines() == ["Your Rage begins."] and rage_of(marking)[0] == 1
+
+
+def test_the_planner_is_told_of_rage_only_while_the_hero_can_start_it(marking, monkeypatch):
+    from core.ai import combat_agent
+
+    sent = []
+
+    def provider(task, call, **kwargs):
+        sent.append(json.loads(kwargs["messages"][-1]["content"]))
+        raise SystemExit
+
+    monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+
+    def asked(correction=None, kind="player", **sheet):
+        marking.start(**{**RAGER, **sheet})
+        encounter = json.loads(marking.files[0][1])
+        encounter["creatures"][0]["type"] = kind
+        with pytest.raises(SystemExit):
+            combat_agent.request_intent_batch(encounter, {"Mira": marking.sheet()}, {"actorIds": ["p"]}, "I rage.",
+                                              correction=correction)
+        return sent[-1]
+
+    told = asked()
+    assert told["bonusActionNames"] == {"p": ["Rage"]} and list(told)[-1] == "bonusActionNote"
+    assert told["bonusActionNote"] == (
+        "Rage is a Bonus Action beside this turn's Action. When the player's words say the hero flies into a rage, add "
+        "bonusAction {featureName:'Rage'} and keep the Action. Code spends the use and starts it.")
+    assert list(asked({"error": "no"}))[-2:] == ["bonusActionNote", "correction"]
+    running = {"name": "Rage", "description": "x", "authoredBy": "engine", "effectId": "FX-1"}
+    for change in ({"classFeatures": [{"name": "Rage", "usage": {"current": 0, "max": 2}}]}, {"classFeatures": [{"name": "Rage"}]},
+                   {"temporaryEffects": [running]}, {"classFeatures": []}, {"kind": "npc", "character_type": "npc"},
+                   {"equipment": [{"item_name": "Chain Mail", "armor_category": "heavy", "equipped": True}]}):
+        quiet = asked(**change)
+        assert "bonusActionNames" not in quiet and "bonusActionNote" not in quiet, change
+
+
+def test_rage_ends_the_heros_concentration(marking):
+    marking.start(**RAGER)
+    marking.turn("Both.", {**MARKS[1][1], **marks("Hunter's Mark")})
+    marking.turn("2")
+    assert marking.now()[1] == (27, 1)
+    marking.turn("I rage and strike.", {**MARKS[1][1], **RAGES})
+    marking.turn("2")
+    assert marking.now()[1] == (27, 0) and not marking.sheet().get("concentration") and rage_of(marking)[0] == 1
+
+
 def test_the_note_is_the_last_thing_the_planner_reads_before_a_correction(monkeypatch):
     from core.ai import combat_agent
 

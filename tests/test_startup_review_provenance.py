@@ -2626,6 +2626,40 @@ def test_a_delta_and_an_effect_in_one_answer_apply_together(wizard, authored, mo
     assert calls == ["T079"] and classified == [] and lazy.operation[0]["op"] == "add"
 
 
+def test_a_spent_rage_starts_the_engines_effect_whatever_t079_wrote(wizard, authored, monkeypatch, tmp_path):
+    # The use alone, the use with an effect that has no numbers, and the effect alone give one record and one use.
+    import updates.update_character_info as character_info
+    from core.effects import features
+    hero = _as_class(copy.deepcopy(authored["character"]), "Barbarian",
+                     [("Rage", _pool(2, 2, "shortRest", 1))])
+    prepared, real = [], character_info.prepare_character_delta
+
+    def prepare(*args, **kwargs):
+        prepared.append(real(*args, **kwargs))
+        return prepared[-1]
+    monkeypatch.setattr(character_info, "prepare_character_delta", prepare)
+    rage = {**_BLESS, "effect": {**_BLESS["effect"], "name": "Rage", "description": "Rage", "source": "Barbarian",
+                                 "modifiers": [], "durationValue": 10, "concentration": False, "caster": ""}}
+    spend = {"featureUseDelta": {"Rage": -1}}
+
+    def run(answer):
+        return _t079_effects(wizard, {**authored, "character": hero}, monkeypatch, tmp_path, [answer], "Uses one Rage use.")
+    if any(item.get("armor_category") == "heavy" and item.get("equipped") for item in hero["equipment"]):
+        with pytest.raises(character_info.EngineRefusedChange, match="Rage cannot start in Heavy armor"):
+            run(spend)
+        assert prepared == []
+    hero["equipment"] = [item for item in hero["equipment"] if item.get("armor_category") != "heavy"]
+    for answer in (spend, {**spend, "effectChange": rage}, {"effectChange": rage}):
+        assert run(answer)[0] == ["T079"]
+        _, sheet, checks = prepared[-1]
+        assert checks["schema_valid"], checks["error_message"]
+        effect, = [e for e in sheet["temporaryEffects"] if e["name"] == "Rage"]
+        assert effect["authoredBy"] == "engine" and effect["damageResistances"] == ["bludgeoning", "piercing", "slashing"]
+        usage, = [f["usage"] for f in sheet["classFeatures"] if f["name"] == "Rage"]
+        assert usage["current"] == 1
+        assert features.start(sheet, dict(spend), [], None) == ({}, [], None)
+
+
 def test_an_effect_contract_error_is_corrected_inside_t079(wizard, authored, monkeypatch, tmp_path):
     bad = {**_BLESS, "effect": {**_BLESS["effect"], "durationKind": "weeks"}}
     calls, classified, lazy, requests = _t079_effects(

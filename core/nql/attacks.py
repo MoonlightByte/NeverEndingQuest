@@ -68,12 +68,12 @@ def damage_kind(damage_type: Any) -> str:
 def trait_lines(sheet: Any) -> List[str]:
     """`resist`/`vulnerable`/`immune` lines for the sheet's typed damage traits,
     every non-empty entry trimmed and casefolded (exact equality, as today)."""
+    from core.effects.effective import live_damage_traits
+
     lines: List[str] = []
-    if not isinstance(sheet, dict):
-        return lines
     for field_name, word in _TRAIT_FIELDS:
         seen = set()
-        for entry in sheet.get(field_name) or []:
+        for entry in live_damage_traits(sheet, field_name):
             if not isinstance(entry, str):
                 continue
             kind = entry.strip().casefold()

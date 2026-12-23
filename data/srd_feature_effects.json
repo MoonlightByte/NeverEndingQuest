@@ -1,0 +1,23 @@
+{
+  "_metadata": {
+    "schemaVersion": 1,
+    "created": "2026-12-23",
+    "description": "Typed SRD 5.2.1 class features whose use puts a lasting effect on their user, keyed by the feature's SRD name in lower case; hand-authored and reviewed against the SRD text. The use pool and the numbers by level stay in data/srd/progression.json.",
+    "source": "System Reference Document 5.2.1, CC BY 4.0"
+  },
+  "features": {
+    "rage": {
+      "feature": "Rage",
+      "class": "barbarian",
+      "description": "Resistance to Bludgeoning, Piercing, and Slashing damage. Attacks using Strength deal {bonus} damage. Advantage on Strength checks and Strength saving throws. No Concentration and no spells.",
+      "minutes": 10,
+      "damageBonus": {"column": "Rage Damage", "ability": "strength"},
+      "damageResistances": ["bludgeoning", "piercing", "slashing"],
+      "advantage": ["save:strength", "check:strength", "skill:athletics"],
+      "endsConcentration": true,
+      "endsWhen": ["incapacitated", "heavyArmor"],
+      "source": {"section": "Classes > Barbarian > Barbarian Class Features > Level 1: Rage", "page": 28},
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+    }
+  }
+}

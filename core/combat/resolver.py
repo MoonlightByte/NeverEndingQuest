@@ -37,7 +37,9 @@ from core.combat.attacks import (
     size_rank,
 )
 from core.combat.handover import apply_hand_over
-from core.effects.effective import effective_sheet, live_damage_riders, modifier_dice, modifier_total
+from core.effects.effective import (
+    effective_sheet, live_damage_riders, live_damage_traits, modifier_dice, modifier_total, row_damage_bonus)
+from core.effects.features import ended, forbids_concentration
 from core.effects.lifecycle import (
     INCAPACITATING_CONDITIONS,
     _same_live_name,
@@ -1649,7 +1651,7 @@ def _typed_damage(sheet, damage_type, raw):
         return raw, []
     found = []
     for field, trait in _DAMAGE_TRAITS:
-        for entry in sheet.get(field) or []:
+        for entry in live_damage_traits(sheet, field):
             if isinstance(entry, str) and entry.strip().casefold() == kind and trait not in found:
                 found.append(trait)
     if "immunity" in found:
@@ -2180,7 +2182,7 @@ def _engine_swing(rolls, entry, sheet, to_hit, mode, faces, target_ac, target, t
     # With no damage faces ahead (the player's miss) the swing is only scored.
     scored = attacks.score(
         to_hit=to_hit, count=count, sides=sides,
-        bonus=modifier + int(entry.get("damageBonus", 0) or 0) + modifier_total(sheet, "damageRolls"),
+        bonus=modifier + int(entry.get("damageBonus", 0) or 0) + row_damage_bonus(sheet, entry),
         damage_type=entry.get("damageType"), mode=mode, faces=list(faces),
         target_ac=target_ac, target_hp=target_hp,
         target_max_hp=int((target or {}).get("maxHitPoints", 0) or 0),
@@ -2711,7 +2713,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                 if riders is None and critical:
                     sneak = critical_rider(sneak)
                 base = (sum(treated) + modifier + int(entry.get("damageBonus", 0) or 0)
-                        + modifier_total(sheet, "damageRolls"))
+                        + row_damage_bonus(sheet, entry))
                 raw_damage, damage, damage_traits = _sneak_damage(
                     event, sneak, target, trait_sheet, hp_after, base, rolls)
             elif (scored is not None and scored.raw_damage is not None
@@ -2736,7 +2738,7 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
                     sum(treated)
                     + modifier
                     + int(entry.get("damageBonus", 0) or 0)
-                    + modifier_total(sheet, "damageRolls"),
+                    + row_damage_bonus(sheet, entry),
                 )
                 # #527: the target's trait for this damage type applies before
                 # the number reaches the engine or the arithmetic; the journal
@@ -3323,7 +3325,7 @@ def _engine_score_only(entry, to_hit, mode, faces, ac, target, sheet):
         return None
     scored = attacks.score(
         to_hit=to_hit, count=count, sides=sides,
-        bonus=modifier + int(entry.get("damageBonus", 0) or 0) + modifier_total(sheet, "damageRolls"),
+        bonus=modifier + int(entry.get("damageBonus", 0) or 0) + row_damage_bonus(sheet, entry),
         damage_type=entry.get("damageType"), mode=mode, faces=faces,
         target_ac=ac, target_hp=int((target or {}).get("currentHitPoints", 0) or 0),
         target_max_hp=int((target or {}).get("maxHitPoints", 0) or 0),
@@ -6190,7 +6192,7 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
             if len(rolls.peek("d%d" % size, needed)) < needed:
                 raise _WeaponDiceNeeded(record, [], count, sides)
         total = _weapon_roll_total(record, sheet, row, native, damage, count, sides, rolls, event)
-        base = total + modifier + int(row.get("damageBonus") or 0) + modifier_total(sheet, "damageRolls")
+        base = total + modifier + int(row.get("damageBonus") or 0) + row_damage_bonus(sheet, row)
         if sneak:
             _, dealt, _ = _sneak_damage(event, sneak, target, traits, int(target.get("currentHitPoints") or 0),
                                          base, rolls)
@@ -6782,7 +6784,7 @@ def apply_resolution(encounter, characters, resolution, *, concentration_owners=
             from core.managers.concentration_runtime import clear_record
             clear_record(downed)
     # CSb: a caster held, stunned or petrified by a fight's effect cannot
-    # concentrate (SRD); the spell ends everywhere the way it does at 0 hit
+    # concentrate (SRD), nor can one who rages; the spell ends everywhere the way it does at 0 hit
     # points. A function of the sheets' conditions, so a replay agrees.
     for creature in new_encounter.get("creatures", []) or []:
         if not isinstance(creature, dict) or not creature.get("combatantId"):
@@ -6791,13 +6793,17 @@ def apply_resolution(encounter, characters, resolution, *, concentration_owners=
         if caster is None or _concentration_record(caster) is None:
             continue
         from core.nql import stats as nql_stats
-        if nql_stats.concentration_blocked(caster):
+        if nql_stats.concentration_blocked(caster) or forbids_concentration(caster):
             _drop_concentration(new_encounter, new_characters, creature["combatantId"])
             from core.managers.concentration_runtime import clear_record
             clear_record(_sheet_backed_target(new_characters, creature))
     # CC: a failed engine save (journaled on the target record) ends the spell
     # everywhere and clears the caster's record; replay reads the same record.
     _apply_concentration_verdicts(new_encounter, new_characters, event)
+    # Rage ends when its user is Incapacitated: a function of the sheet, so a replay agrees.
+    for name, sheet in new_characters.items():
+        if ended(sheet):
+            new_characters[name] = apply_effect_ops(sheet, [])
 
     # Character files are written before the encounter journal receipt. A
     # replay can therefore begin with an already-applied effect/resource file.

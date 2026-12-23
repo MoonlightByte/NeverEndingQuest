@@ -1855,7 +1855,9 @@ def prepare_character_delta(character_data, updates, character_role, schema,
     from core.nql import stats as nql_stats
     focus = nql_stats.concentration_of(updated_data)
     if focus:
-        why = concentration_ended or nql_stats.concentration_blocked(updated_data)
+        from core.effects.features import ends_concentration
+        why = (concentration_ended or nql_stats.concentration_blocked(updated_data)
+               or ends_concentration(updated_data, _effect_operations(managed_effect_operation)))
         if why:
             from core.managers.concentration_runtime import clear_record, end_group
             clear_record(updated_data, focus["group"])
@@ -3431,6 +3433,15 @@ Character Role: {character_role}
                 if refused:
                     raise PostCombatReplayRefused(
                         "%s after the fight needs the player's next action" % refused)
+            if declarative_effects and not dropped_non_party:
+                # A feature with a lasting effect (Rage): its use and its effect are one start.
+                from core.effects import features
+                from core.managers.effects_runtime import _world_scalar
+
+                updates, managed_effect_operation, refused = features.start(
+                    character_data, updates, _effect_operations(managed_effect_operation), _world_scalar)
+                if refused:
+                    raise EngineRefusedChange(refused)
             updates, updated_data, preparation_checks = prepare_character_delta(
                 character_data, updates, character_role, schema, character_name,
                 managed_effect_operation if declarative_effects else None,
