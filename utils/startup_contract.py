@@ -373,6 +373,10 @@ def _settle_one(value, error, settled, known, schema):
                        why="the game does not read this part; send what it holds in its own field, or leave it out")
         return True
     if error.validator == "required":
+        if not path and "version" not in error.instance:
+            error.instance["version"] = 1  # the form has one version, so leaving it out says nothing (replay52)
+            note("absent", ["version"])
+            return True
         blank = {"confirmation": {"player_message_index": None, "whole_build_approved": False}}
         if path == ["confirmation"]:
             blank = blank["confirmation"]

@@ -1562,6 +1562,41 @@ def test_an_adventure_that_cannot_be_taken_is_sent_back(scoped, monkeypatch):
     assert scoped._startup_progress(conversation)["module"] == "Low_Road"
 
 
+@pytest.mark.parametrize("gone", [["version"], ["refused"], ["version", "refused"]])
+def test_an_answer_without_its_constant_parts_is_taken_at_once(scoped, monkeypatch, gone):
+    # replay52: 5 of 12 answers that changed the adventure left out version, one of them choice_turn.refused as well.
+    def turn(*args):
+        reply = json.loads(_change_turn(*args))
+        for name in gone:
+            (reply if name == "version" else reply["choice_turn"]).pop(name)
+        return json.dumps(reply)
+
+    conversation, calls = _change_talk(scoped, monkeypatch, "High_Keep", (None, [turn("High Keep, then!")]),
+                                       ("The other one.", [turn("x", "Low Road"), turn("Low Road it is!")]))
+    assert len(calls) == 3 and not any("engine_answer" in note for note, _ in calls[1:])
+    assert scoped._startup_progress(conversation)["module"] == "Low_Road"
+    replies = [json.loads(m["content"]) for m in conversation if m["role"] == "assistant"]
+    assert [(r["version"], r["choice_turn"]["refused"]) for r in replies] == [(1, []), (1, [])]
+
+
+def test_only_a_missing_version_counts_as_the_one_version():
+    from utils import startup_contract as contract
+    take = lambda reply: contract.parse_startup_response(  # noqa: E731
+        json.dumps(reply), latest_user_index=4, scoped=True, settled=contract.Settled())
+    whole = json.loads(_change_turn("Hello."))
+    done = dict(whole, decision="finalize_character", confirmation=dict(player_message_index=4, whole_build_approved=True))
+    for reply in (whole, done):
+        bare = {k: v for k, v in reply.items() if k != "version"}
+        assert take(bare) == take(reply) and take(bare)["version"] == 1
+        for wrong in (2, 0, "1", None, True, [1]):
+            with pytest.raises(ValueError, match="version"):
+                take(dict(reply, version=wrong))
+    # What approves or decides is never filled in for it.
+    for part in ("confirmation", "decision", "narration"):
+        with pytest.raises(ValueError, match=part):
+            take({k: v for k, v in done.items() if k not in ("version", part)})
+
+
 def test_an_only_adventure_or_no_wish_leaves_the_request_as_it_was(scoped, monkeypatch):
     monkeypatch.setattr(scoped, "scan_available_modules", lambda: [_adventure("Low_Road", 1, 2)])
     lines = ["Hm.", "Hm."]
