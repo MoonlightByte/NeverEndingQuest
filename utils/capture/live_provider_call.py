@@ -564,6 +564,8 @@ class LiveTurnScope:
     # #2577: (the storyteller's note, its reviewer's note) with this player turn's
     # leads, frozen before the first draft so every retry tells the same, or None.
     lead_notes: tuple = None
+    # #2577: the places a reviewed draft of this turn named as its trip's own end.
+    named_ends: set = field(default_factory=set)
 
     def count_turn_resend(self):
         """The owner (2026-12-13): count one more resend in this player turn

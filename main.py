@@ -15288,6 +15288,8 @@ def _review_dm_candidate_body(
     scope = (detached_context or {}).get("scope") or live_turn_scope
     detached_status = (detached_context or {}).get("status")
     storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
+    # #2577: kept on the turn's scope, so a second review of the same turn still knows them.
+    named_ends = getattr(scope, "named_ends", set())
 
     def require_current():
         if scope is not None and scope.is_superseded():
@@ -16310,6 +16312,14 @@ def _review_dm_candidate_body(
                     )
                     continue
                 approved_transition_plan = route_outcome.plan
+                if isinstance(approved_transition_plan, action_handler.ApprovedTransitionPlan):
+                    # #2577: a goal that only a later draft adds does not lead past this
+                    # place (carry_on_past_known_stop).
+                    end = approved_transition_plan.destination_location_id
+                    if not approved_transition_plan.goal_location_id:
+                        named_ends.add(end)
+                    elif end in named_ends:
+                        approved_transition_plan = replace(approved_transition_plan, named_stop=True)
                 planner_projection = {"reason_code": "approved", **dict(route_outcome.facts or {})}
                 # #1348: T065 reviews the travel time the engine will apply
                 # (the same split and timed_deferred as the apply path), told

@@ -3462,7 +3462,7 @@ def test_a_trip_goes_on_past_a_known_stop_to_its_goal_or_the_first_real_stop(tri
 
 @pytest.mark.parametrize("case", [
     "no plan", "own check", "at the goal", "no goal", "real stop", "quest done", "quest failed", "refused", "stops there anyway",
-    "second refused", "new or barred", "slower", "enemies", "fault"])
+    "second refused", "new or barred", "slower", "enemies", "fault", "named stop"])
 def test_a_trip_stays_at_its_stop_in_every_other_case(trip, case):
     from types import SimpleNamespace
     trip.answers["RO01", None] = trip.yes(trip.plan("RO01", 75))
@@ -3473,7 +3473,8 @@ def test_a_trip_stays_at_its_stop_in_every_other_case(trip, case):
         actions = [*actions, dict(action="updatePlot", parameters=dict(plotPointId="SQ001", newStatus=case.split()[1].replace("done", "completed")))]
     first = {"no plan": SimpleNamespace(travel_minutes=15), "own check": trip.plan("TW01", 15, "RO01", authority="snapshot"),
              "at the goal": trip.plan("TW01", 15, "TW01"), "no goal": trip.plan("TW01", 15),
-             "real stop": trip.plan("TW01", 15, "RO01", stop_reason="hostile_presence")}.get(case, first)
+             "real stop": trip.plan("TW01", 15, "RO01", stop_reason="hostile_presence"),
+             "named stop": trip.plan("TW01", 15, "RO01", named_stop=True)}.get(case, first)
     trip.answers["RO01", None] = {
         "refused": trip.no(reason="engine_unavailable"), "stops there anyway": trip.no("TW01"), "second refused": trip.no("RO06"),
         "fault": ValueError("map")}.get(case, trip.answers["RO01", None])
@@ -3493,6 +3494,63 @@ def test_a_turn_that_was_given_up_is_not_carried_on(trip):
         trip.answers["RO01", None] = stop
         with pytest.raises(type(stop)):
             trip.go()
+
+
+@pytest.mark.parametrize("before,accepted,kept", [
+    ([("RO03", "")], ("RO03", "NC01"), True),  # seat 16 #3: "to Trader's Rest and then the Corrupted Entry Cave"
+    ([("TW01", "")], ("TW01", "TW02"), True),  # seat 31 #224: "to the Ambush Site and on toward the Bandit Trail"
+    ([("TW01", ""), ("TW01", "")], ("TW01", "TW02"), True),
+    ([], ("TW01", "RO01"), False),
+    ([("TW01", "RO01")], ("TW01", "RO01"), False),  # sent back for something else
+    ([("TW04", "")], ("TW01", "RO01"), False),  # another place was named
+])
+def test_a_stop_that_a_draft_named_as_the_end_is_kept_for_this_turn(trip, monkeypatch, before, accepted, kept):
+    """The reviewer asks for the goal beyond the stop; what the storyteller first took for the end stays the end."""
+    import json
+    import main
+    from core.nql import event_xp
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    def draft(move):
+        way = dict(newLocation=move[0], **({"toward": move[1]} if move[1] else {}))
+        return json.dumps(dict(narration="They go.", actions=[
+            dict(action="transitionLocation", parameters=way), dict(action="updateTime", parameters=dict(timeEstimate=15))]))
+
+    def check(parameters, *args, **options):
+        return trip.yes(trip.plan(parameters["newLocation"], 15, parameters.get("toward", "")))
+
+    monkeypatch.setattr(event_xp, "freeze", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_build_dm_review_request", lambda history, *a, **kw: list(history))
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
+    monkeypatch.setattr(trip.handler, "pre_validate_transition", check)
+    party = dict(module="The_Thornwood_Watch", partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="TW001", currentLocationId="TW06"))
+    nodes = {key: dict(location_name=key, area_id="TW001", area_name="Wood", location_data=dict(locationId=key, name=key))
+             for key in ("TW06", "TW01", "TW02", "TW04", "RO01", "RO03", "NC01")}
+
+    def review(scope, moves, stale=None, **more):
+        """Whether the last of these drafts keeps its stop; every one before it is sent back."""
+        drafts, verdicts = [draft(move) for move in moves], [False] * (len(moves) - 1) + [True]
+        monkeypatch.setattr(main, "_get_live_ai_response", lambda *a, **kw: drafts.pop(0))
+        monkeypatch.setattr(main, "validate_ai_response",
+                            lambda text, *a, **kw: (True, text) if verdicts.pop(0) else (False, "Name the goal."))
+        result = main._review_dm_candidate(
+            stale, accepted_history=[dict(role="user", content="We go.")], player_input="We go.", party=party,
+            validation_prompt="V", npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None,
+            location_graph=None, campaign_end=False, turn_roster={}, player_turn=True,
+            module_snapshot=dict(module_name="The_Thornwood_Watch", nodes=nodes, edges={}, read_errors=[]), **more)
+        assert result["status"] == "accepted" and not drafts and not verdicts
+        plan = result["approved_transition_plan"]
+        assert (plan.destination_location_id, plan.goal_location_id) == accepted
+        return plan.named_stop
+
+    turn = LiveTurnScope()
+    assert review(turn, [*before, accepted]) is kept
+    # The travel records changed and the same turn is reviewed again: it still knows, although no draft names it anew.
+    assert review(turn, [accepted], draft(accepted), correction_reason="The travel records changed.") is kept
+    # The next turn does not, and neither does a review without a turn.
+    assert review(LiveTurnScope(), [accepted]) is False and review(None, [accepted]) is False
 
 
 def test_the_engine_alone_is_asked_about_the_rest_of_a_trip(shipped_ways, monkeypatch):

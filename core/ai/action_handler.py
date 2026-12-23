@@ -220,6 +220,9 @@ class ApprovedTransitionPlan:
     goal_location_id: str = ""
     goal_location_name: str = ""
     stop_reason: str = ""
+    # #2577: a draft of this player turn named the destination as the trip's own
+    # end, with no `toward`; the player may have asked for this very place.
+    named_stop: bool = False
 
 
 @dataclass(frozen=True)
@@ -3477,8 +3480,9 @@ def carry_on_past_known_stop(plan, actions, party_tracker_data):
     and where the engine has no reason to stop it, goes on to the goal or to the first
     place where the engine does stop it. The engine approves the whole trip anew, so
     its time, route and stop reason are those of one trip; who was sent along to the
-    first place comes along to the last. Returns (plan, actions), unchanged when the
-    reply also ends a quest and in any doubt."""
+    first place comes along to the last. Returns (plan, actions), unchanged when a draft
+    of this turn named the stop as the trip's own end, when the reply also ends a quest,
+    and in any doubt."""
     from core.combat.invocation import InvocationSupersededError
     from core.nql import travel
     from utils import quest_leads, quest_record
@@ -3487,7 +3491,7 @@ def carry_on_past_known_stop(plan, actions, party_tracker_data):
     if not isinstance(plan, ApprovedTransitionPlan):
         return plan, actions
     stop, goal = plan.destination_location_id, plan.goal_location_id
-    if plan.authority != "engine" or goal in ("", stop) or plan.stop_reason:
+    if plan.authority != "engine" or goal in ("", stop) or plan.stop_reason or plan.named_stop:
         return plan, actions
 
     def parameters_of(action):
