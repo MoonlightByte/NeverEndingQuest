@@ -1676,6 +1676,25 @@ def _remove_location_transition_checkpoint():
 LAST_MOVE_ESCORTS_KEY = "lastMoveEscorts"
 
 
+def trip_under_way(party_tracker):
+    """#2577: the trip whose last move stopped short of its goal, while the party still
+    stands where that move ended: {"goal": id, "occupantIds": who came along on it}.
+    None at a trip's end, and on a save from before the goal was kept."""
+    party = party_tracker if isinstance(party_tracker, dict) else {}
+    record = party.get(LAST_MOVE_ESCORTS_KEY)
+    if not isinstance(record, dict) or not isinstance(record.get("goal"), str):
+        return None
+    conditions = party.get("worldConditions")
+    here = str((conditions if isinstance(conditions, dict) else {}).get("currentLocationId") or "")
+    module = str(party.get("module") or "").replace(" ", "_")
+    if (not here or record.get("locationId") != here or record["goal"] in ("", here)
+            or str(record.get("module") or "").replace(" ", "_") != module):
+        return None
+    ids = record.get("occupantIds")
+    return {"goal": record["goal"],
+            "occupantIds": [oid for oid in ids if isinstance(oid, str) and oid] if isinstance(ids, list) else []}
+
+
 def _last_move_escort_ids(checkpoint):
     """#1861: the occupant ids this move's escorts brought along. The
     _transition_escorts predicate (#1842, main.py), committed receipts only:
@@ -1699,7 +1718,8 @@ def _record_last_move_escorts(checkpoint):
     """#1861: carry this completed move's escorts one turn further on the
     party tracker, since the checkpoint is removed at completion. Written on
     every completed move ([] when nobody came along), so the key always means
-    the last move; the same value is written once (a resumed completion)."""
+    the last move; the same value is written once (a resumed completion).
+    #2577: with the goal, when the move stopped short of it (trip_under_way)."""
     module = str(checkpoint.get("module_name") or "")
     # A cross-module move's checkpoint names the module left; the record is
     # where the party arrived, so it takes the target module (#2081 C7).
@@ -1715,6 +1735,10 @@ def _record_last_move_escorts(checkpoint):
         "locationId": destination,
         "occupantIds": _last_move_escort_ids(checkpoint),
     }
+    trip_goal = checkpoint.get("trip_goal")
+    goal = str(trip_goal.get("location_id") or "") if isinstance(trip_goal, dict) else ""
+    if goal not in ("", destination) and not isinstance(handoff, dict):
+        value["goal"] = goal
     from core.managers.campaign_manager import _visible_transition_lock
 
     with _visible_transition_lock("travel"):

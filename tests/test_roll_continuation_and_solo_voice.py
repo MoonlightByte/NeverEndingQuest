@@ -3598,6 +3598,38 @@ def test_a_turn_that_was_given_up_is_not_carried_on(trip):
             trip.go()
 
 
+def test_the_last_move_keeps_its_goal_while_the_trip_goes_on(tmp_path, monkeypatch):
+    import json
+    from core.ai import action_handler as handler
+
+    monkeypatch.chdir(tmp_path)
+    party = dict(module="The Thornwood Watch", worldConditions=dict(currentLocationId="TW02"))
+    receipt = dict(escort=True, status="committed", occupant_id="occ:gareth")
+    move = dict(module_name="The_Thornwood_Watch", destination_location_id="TW02",
+                deferred_actions=dict(actions=[dict(family="moveOccupant", receipt=receipt)]))
+
+    def after(**more):
+        Path("party_tracker.json").write_text(json.dumps(party))
+        handler._record_last_move_escorts(dict(move, **more))
+        return json.loads(Path("party_tracker.json").read_text())
+
+    plain = dict(module="The_Thornwood_Watch", locationId="TW02", occupantIds=["occ:gareth"])
+    goal = dict(trip_goal=dict(location_id="RO01", name="Rangers' Command Post"))
+    under_way = after(**goal)
+    assert under_way["lastMoveEscorts"] == dict(plain, goal="RO01")
+    assert handler.trip_under_way(under_way) == dict(goal="RO01", occupantIds=["occ:gareth"])
+    # At the goal, without one, and on a move into another module the record is what it was.
+    assert after()["lastMoveEscorts"] == after(trip_goal=dict(location_id="TW02"))["lastMoveEscorts"] == plain
+    crossed = after(**goal, module_handoff=dict(target_projection=dict(module="Keep_of_Doom")))["lastMoveEscorts"]
+    assert crossed == dict(plain, module="Keep_of_Doom")
+    # A trip is under way only from the very place where its last move ended.
+    record = under_way["lastMoveEscorts"]
+    for other in (dict(under_way, module="Keep_of_Doom"), dict(under_way, worldConditions=dict(currentLocationId="TW01")),
+                  dict(under_way, lastMoveEscorts=plain), dict(under_way, lastMoveEscorts=dict(record, goal="TW02")),
+                  dict(under_way, lastMoveEscorts=dict(record, goal=None)), dict(party), {}, None):
+        assert handler.trip_under_way(other) is None
+
+
 @pytest.mark.parametrize("before,accepted,kept", [
     ([("RO03", "")], ("RO03", "NC01"), True),  # seat 16 #3: "to Trader's Rest and then the Corrupted Entry Cave"
     ([("TW01", "")], ("TW01", "TW02"), True),  # seat 31 #224: "to the Ambush Site and on toward the Bandit Trail"
