@@ -514,6 +514,16 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
         "shows that its condition was met."
     )
     assert text.count(claim) == 1 and text.endswith(claim + "\n")
+    # replay36 (rows N1 to N5, T1; X1 to X4 stay refused): a true quest note and five minutes are no reason to reject.
+    note = (
+        "fails or reopens (by its plot status id). A new note for a quest that already has that status is "
+        "welcome, it keeps the record current: judge only whether its plotImpact is true and already told, "
+        "and never reject a draft because the quest did not advance or is already recorded. Reject a "
+        "plotImpact that records"
+    )
+    minutes = "; five minutes beside a talk or a short look are never by themselves a reason to reject\n"
+    clock = "updateTime: activities >=5min" if suffix else '"updateTime": For activities taking 5+ minutes'
+    assert text.count(note) == 1 and text.count(clock + minutes) == 1
     assert "moveDeferred" not in text
     finding = (
         "A failed search leaves the clue undiscovered and proves no absence. Seeing a trail does not "
