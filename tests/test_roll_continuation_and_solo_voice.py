@@ -526,6 +526,16 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
     minutes = "; five minutes beside a talk or a short look are never by themselves a reason to reject\n"
     clock = "updateTime: activities >=5min" if suffix else '"updateTime": For activities taking 5+ minutes'
     assert text.count(note) == 1 and text.count(clock + minutes) == 1
+    # replay103 (rows PLAN and STAIR; NOW, UNASKED and WHICH stay refused): the answer to "how?" is a plan, "we go now" is not.
+    plan = (
+        "A line that says the party goes now is the move, also when it answers a question and also when it "
+        "tells the plan. So is a line that picks where or which way to go. Otherwise, when somebody present "
+        "has just asked how the party means to do something, the line that tells them is a plan, also when it"
+        " says \"I will\": the party stays and the talk goes on."
+    )
+    move = ("not for discussion/questions/plans/quotes/negation. " if suffix else
+            "Discussion, questions, plans, quotations, and negated movement do not require it. ")
+    assert text.count(plan) == 1 and text.count(move + plan + " ") == 1
     assert "moveDeferred" not in text
     finding = (
         "A failed search leaves the clue undiscovered and proves no absence. Seeing a trail does not "
