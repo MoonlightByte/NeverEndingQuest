@@ -753,6 +753,12 @@ def request_intent_batch(
         selected_contexts = [contexts[name] for name in player_names if name in contexts]
         if selected_contexts:
             payload["capabilityContext"] = selected_contexts[0]
+    # Hex or Hunter's Mark beside an attack: the rule is read last, where the
+    # planner keeps to it. Only for a player whose sheet lists the spell.
+    from core.combat.bonus_actions import mark_spell_note
+    mark_note = mark_spell_note(encounter, characters, pending_turn.get("actorIds") or [])
+    if mark_note:
+        payload["bonusActionSpellNote"] = mark_note
     if correction:
         payload["correction"] = correction
     messages = [

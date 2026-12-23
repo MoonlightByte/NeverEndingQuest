@@ -21,6 +21,7 @@
       "die": "1d6",
       "damageType": "necrotic",
       "holder": "target",
+      "abilityIfNoneNamed": "Wisdom",
       "source": "SRD 5.2.1",
       "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
     }
