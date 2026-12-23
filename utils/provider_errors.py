@@ -25,6 +25,8 @@ QUOTA_ERROR_CODES = frozenset({
     "insufficient_credit",
     "billing_hard_limit_reached",
     "credit_balance_exhausted",
+    # The spending limit of an OpenAI project, as recorded live on 2026-12-23.
+    "project_spend_limit_exceeded",
 })
 
 # #2072: the host's play-allowance backstop (HTTP 429). The host contract, in

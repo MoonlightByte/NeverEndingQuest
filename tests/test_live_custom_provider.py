@@ -800,3 +800,33 @@ def test_creator_mark_preserves_stops(run_case, case, cancel_after_response, kin
     assert result["kind"] == kind, result
     assert len(result["http_requests"]) == sends
     assert result["stop"] == ("bad_key" if case == "latched" else None)
+
+
+@pytest.mark.parametrize("status", [429, None], ids=["http_429", "error_event_in_the_stream"])
+@pytest.mark.parametrize(("kind", "code", "account"), [
+    ("insufficient_quota", "project_spend_limit_exceeded", True),  # as recorded live
+    ("insufficient_quota", "a_limit_the_game_does_not_know", True),
+    (None, "project_spend_limit_exceeded", True),
+    ("tokens", "rate_limit_exceeded", False),
+    ("invalid_request_error", "invalid_prompt", False),
+])
+def test_a_spent_account_is_told_at_the_first_refusal(status, kind, code, account):
+    import httpx
+    import openai
+    from utils.capture import live_provider_call as live
+    from utils.provider_errors import classify_provider_error, provider_refusal_line
+
+    request = httpx.Request("POST", "https://fixture.invalid/v1/responses")
+    body = {"message": "fixture", "type": kind, "param": None, "code": code}
+    cause = (openai.APIError("fixture", request, body=body) if status is None else
+             openai.RateLimitError("fixture", response=httpx.Response(status, request=request), body=body))
+    wrapped = type("ProviderCallError", (Exception,), {"original_error": cause, "provider": "openai"})()
+    envelope = live._primitive_error(wrapped, {"_request_provider": "openai"})
+    refusal = classify_provider_error(live.LiveProviderCompletedError("T067", envelope))
+    line = provider_refusal_line(refusal, "turn") or ""
+    if account:
+        assert envelope["disposition"] == "deterministic" and live._quiet_retry_category(envelope) is None
+        assert (refusal["category"], refusal["connection_class"]) == ("insufficient_quota", "out_of_quota")
+        assert line.startswith("Account problem: your OpenAI account has run out of credit or reached its spending limit.")
+    else:
+        assert refusal["connection_class"] != "out_of_quota" and "Account problem" not in line

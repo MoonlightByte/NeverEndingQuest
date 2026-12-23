@@ -2016,21 +2016,36 @@ def _http_status_of(original):
 
 
 def _structured_error_code(exc, original):
-    """Provider error CODE from structured fields (never the message text)."""
+    """Provider error CODE from structured fields (never the message text).
+
+    A code the game does not know, sent under a TYPE that is itself an account
+    code (OpenAI: insufficient_quota), is read as that account code; the debug
+    log keeps the code as it was sent.
+    """
+    from utils.provider_error_fields import _first_str
+    from utils.provider_errors import QUOTA_ERROR_CODES
+
+    code = None
     for item in (original, exc):
         if item is None:
             continue
         value = getattr(item, "code", None)
         if isinstance(value, str) and value:
-            return value
+            code = value
+            break
         body = getattr(item, "body", None)
         if isinstance(body, dict):
             detail = body.get("error")
             detail = detail if isinstance(detail, dict) else body
             value = detail.get("code")
             if isinstance(value, str) and value:
-                return value
-    return None
+                code = value
+                break
+    if (code or "").lower() not in QUOTA_ERROR_CODES:
+        kind = _first_str(exc, "error_type") or _first_str(exc, "type")
+        if kind and kind.lower() in QUOTA_ERROR_CODES:
+            return kind
+    return code
 
 
 def _error_disposition(exc, original, status, error_code=None):
@@ -2101,8 +2116,8 @@ def _primitive_error(exc, request_kwargs):
                 retry_after = None
     disposition = _error_disposition(exc, original, status, error_code)
     # #2046: the typed fields the parent writes to the debug log (bounded,
-    # never the message text); ``error_type`` is kept as a recorded fact,
-    # not a match key.
+    # never the message text); ``error_type`` is kept as a recorded fact.
+    # Only an account type counts, and it is already in ``error_code``.
     try:
         from utils.provider_error_fields import error_fields
 
