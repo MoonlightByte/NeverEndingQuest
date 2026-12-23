@@ -234,9 +234,9 @@ def _spare_waiting_hero(encounter, characters, pending_turn, passed, events, act
 
     A second one attacks somebody else who still stands: whoever the enemies
     went for least often this round, then the one with the most hit points,
-    then the initiative order. Nobody else standing, a later round or a hero
-    whose turn has come leaves every attack as declared. Only typed fields
-    are read, and no provider is asked.
+    then the initiative order. With nobody else to attack it holds back and
+    defends. A later round or a hero whose turn has come leaves every attack
+    as declared. Only typed fields are read, and no provider is asked.
     """
     hero = combatant_by_id(encounter, intent.get("targetId"))
     state = encounter.get("combatState") or {}
@@ -259,27 +259,27 @@ def _spare_waiting_hero(encounter, characters, pending_turn, passed, events, act
             continue
         for target_id in {target.get("combatantId") for target in event.get("targets") or []}:
             attacked[target_id] = attacked.get(target_id, 0) + 1
-    if not attacked.get(hero_id):
+    if not attacked.get(hero_id) or not validate_intent(encounter, characters, intent, strict=True)[0]:
         return intent, None
+    record = {"kind": "heroFirstTurnTarget", "actorId": actor.get("combatantId"), "fromTargetId": hero_id}
     others = [target_id for target_id in _living_opponent_ids(encounter, actor) if target_id != hero_id]
+    if not others:
+        return {
+            "actorId": actor.get("combatantId"),
+            "stateVersion": intent.get("stateVersion"),
+            "mode": "known",
+            "action": "defend",
+            "description": "The combatant takes a defensive stance.",
+        }, dict(record, action="defend")
     order = list(state.get("initiativeOrder") or [])
-    others.sort(key=lambda target_id: (
+    target_id = min(others, key=lambda target_id: (
         attacked.get(target_id, 0),
         -int(combatant_by_id(encounter, target_id).get("currentHitPoints") or 0),
         order.index(target_id) if target_id in order else len(order),
     ))
-    for target_id in others:
-        turned = dict(deepcopy(intent), targetId=target_id)
-        turned.pop("description", None)  # it may still name the hero
-        if validate_intent(encounter, characters, turned, strict=True)[0]:
-            return turned, {
-                "kind": "heroFirstTurnTarget",
-                "actorId": actor.get("combatantId"),
-                "fromTargetId": hero_id,
-                "action": "retarget",
-                "toTargetId": target_id,
-            }
-    return intent, None
+    turned = dict(deepcopy(intent), targetId=target_id)
+    turned.pop("description", None)  # it may still name the hero
+    return turned, dict(record, action="retarget", toTargetId=target_id)
 
 
 def _wake_struck_sleepers(event, encounter, characters):

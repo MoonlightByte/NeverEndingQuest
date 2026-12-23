@@ -1004,9 +1004,10 @@ def swings(encounter, sheets, actors, face=2, **more):
          "abilityRow": {"combatantId": actor, "family": "actions", "index": 0}}, **more) for actor in actors]}
     events = resolve_claimed_window(encounter, sheets, pending, batch,
                                     r.DeterministicRollSource({"d20": [face] * 9, "d6": [1] * 9}))[0]
-    assert [event["intent"]["targetId"] for event in events] == [
-        event["outcome"]["targets"][0]["combatantId"] for event in events]
-    return [event["intent"]["targetId"] for event in events], events
+    for event in events:
+        struck = [target["combatantId"] for target in event["outcome"].get("targets") or []]
+        assert struck == ([event["intent"]["targetId"]] if event["intent"]["action"] == "attack" else [])
+    return [event["intent"].get("targetId", event["intent"]["action"]) for event in events], events
 
 
 @pytest.mark.parametrize("face", [2, 15])
@@ -1032,16 +1033,30 @@ def test_an_attack_from_an_earlier_window_counts():
     assert swings(encounter, sheets, ["foe1", "foe2"])[0] == ["Gareth", "Kira"]
 
 
+@pytest.mark.parametrize("others", [0, 2])
+def test_with_nobody_else_standing_the_other_enemies_hold_back(others):
+    encounter, sheets = ambush(others=others)
+    for row in encounter["creatures"][1:1 + others]:
+        row.update(currentHitPoints=0, status="unconscious")
+    targets, events = swings(encounter, sheets, ["foe0", "foe1", "foe2"], 15, description="It swings at Mira.")
+    assert targets == ["Mira", "defend", "defend"]
+    for event in events[1:]:
+        assert event["intent"]["description"] == "The combatant takes a defensive stance." and not event["rolls"]
+        assert event["normalizations"] == [{"kind": "heroFirstTurnTarget", "actorId": event["actorId"],
+                                            "fromTargetId": "Mira", "action": "defend"}]
+
+
+def test_an_unusable_attack_still_goes_back_to_the_planner():
+    encounter, sheets = ambush(others=0, actedThisRound=["foe0"], turnCursor=1, roundEvents={"1": [
+        {"actorId": "foe0", "action": "attack", "targets": [{"combatantId": "Mira"}]}]})
+    with pytest.raises(CombatIntentError):
+        swings(encounter, sheets, ["foe1"], ability="Fang", abilityRow=None)
+
+
 def test_enemy_targets_stay_as_declared_outside_the_ambush():
     three = ["foe0", "foe1", "foe2"]
     encounter, sheets = ambush(enemies=1)
     assert swings(encounter, sheets, ["foe0"], attacks=2)[0] == ["Mira"]  # one enemy, both blows
-    encounter, sheets = ambush(others=0)
-    assert swings(encounter, sheets, three)[0] == ["Mira"] * 3  # nobody else is there
-    encounter, sheets = ambush()
-    for row in encounter["creatures"][1:3]:
-        row.update(currentHitPoints=0, status="unconscious")
-    assert swings(encounter, sheets, three)[0] == ["Mira"] * 3  # nobody else stands
     encounter, sheets = ambush(round=2)
     assert swings(encounter, sheets, three)[0] == ["Mira"] * 3
     encounter, sheets = ambush(actedThisRound=["Mira"])
