@@ -203,7 +203,7 @@ def settle(entry, faces=None, *, declined=False):
 
 
 def _score(check_id, faces=None):
-    from core.managers.checks_runtime import _stealth_record
+    from core.managers.checks_runtime import _stealth_record, _won_record
 
     record = checks_state.load_checks_state()["damageChecks"][check_id]
     entry = record["entry"]
@@ -224,7 +224,8 @@ def _score(check_id, faces=None):
         drawn = [rng.randint(1, stakes["sides"]) for _ in range(stakes["count"])]
         damage = {"faces": drawn, "concentrationSeed": list(checks.fresh_seed()),
                   "sheetDigest": checks_state.damage_coordinator().snapshot(sheet).digest}
-    if not checks_state.complete_damage_score(check_id, line, damage, stealth=stealth):
+    won = _won_record(binding["name"], role, scored, entry["reason"])
+    if not checks_state.complete_damage_score(check_id, line, damage, stealth=stealth, won=won):
         return {}
     if damage:
         _apply(check_id)

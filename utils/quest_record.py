@@ -854,6 +854,21 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
         return {"ok": False, "outcome": "unavailable", "ident": ident, "correction": None}
 
 
+def repeats_status(parameters, module, earlier=(), *, root=".") -> bool:
+    """Whether this updatePlot names the status the engine's record already
+    has. False for a quest that is not here, when nothing can be read, and
+    when a row before it (``earlier``) is an updatePlot of the same quest:
+    the record will be another one by then."""
+    def quest(p):
+        return str((p if isinstance(p, dict) else {}).get("plotPointId") or "").strip()
+
+    ident = quest(parameters)
+    if any(row["action"] == "updatePlot" and quest(row.get("parameters")) == ident for row in earlier):
+        return False
+    record = (quest_view(module, root=root) or {}).get(ident)
+    return record is not None and _status_word(parameters.get("newStatus")) == ENGINE_STATUS.get(str(record.get("status")))
+
+
 def refused(parameters, module, *, root=".") -> bool:
     """Whether the record would refuse this updatePlot as it stands. Nothing is
     written; an engine that cannot answer refuses nothing, as in apply_update."""

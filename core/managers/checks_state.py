@@ -96,13 +96,20 @@ def _add_stealth(state: Dict[str, Any], stealth: Any) -> None:
             state.pop("placeStealth", None)
 
 
+def _add_won(state: Dict[str, Any], won: Any) -> None:
+    """#2577: the typed record of a won check, kept beside its line (optional key)."""
+    if isinstance(won, dict):
+        state["wonResults"] = [*(state.get("wonResults") or []), won]
+
+
 @_locked
-def add_result(line: str, stealth: Any = None, *, failed: bool = False) -> None:
+def add_result(line: str, stealth: Any = None, *, failed: bool = False, won: Any = None) -> None:
     """``failed``: the check behind this line was scored and missed its DC. One mark
     for the batch, kept beside the lines and handed to a turn with them (#2577)."""
     state = load_checks_state()
     state["results"].append(line)
     _add_stealth(state, stealth)
+    _add_won(state, won)
     if failed:
         state["resultsFailed"] = True
     write_checks_state(state)
@@ -124,7 +131,7 @@ def pop_pending() -> Dict[str, Any] | None:
 
 @_locked
 def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, settlement=None,
-                     failed: bool = False) -> bool:
+                     failed: bool = False, won: Any = None) -> bool:
     """Remove a check only when its result can be saved in the same write.
 
     An EOF, process restart or failed write leaves the pending check available.
@@ -137,6 +144,7 @@ def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, s
     state['pending'].pop(0)
     state['results'].append(line)
     _add_stealth(state, stealth)
+    _add_won(state, won)
     if failed:
         state["resultsFailed"] = True  # as in add_result
     write_checks_state(state)
@@ -161,7 +169,7 @@ def arm_damage(check_id, record):
 
 
 @_locked
-def complete_damage_score(check_id, line, draw, stealth=None):
+def complete_damage_score(check_id, line, draw, stealth=None, won=None):
     """Persist the score and remove its queued roll in the same write."""
     state = load_checks_state()
     record = state.get("damageChecks", {}).get(check_id)
@@ -178,6 +186,7 @@ def complete_damage_score(check_id, line, draw, stealth=None):
         record["stage"] = "closed"
         if line:
             state["results"].append(line)
+            _add_won(state, won)
     write_checks_state(state)
     return True
 
@@ -247,6 +256,19 @@ def damage_for_turn(turn_marker):
     return delivered.get("damageRows") or []
 
 
+def _won_before(state: Dict[str, Any], turn_marker: Any) -> Dict[str, Any] | None:
+    """#2577: the checks won in the results the turn before ``turn_marker`` was told.
+    They stand for that one turn, again when its note is built again."""
+    before, delivered = state.get("wonBefore"), state.get("delivered")
+    if turn_marker is None:
+        return None
+    if isinstance(before, dict) and before.get("turn") == turn_marker:
+        return before
+    if not isinstance(delivered, dict) or delivered.get("turn") == turn_marker or not delivered.get("won"):
+        return None
+    return {"turn": turn_marker, "won": delivered["won"]}
+
+
 @_locked
 def consume_results(turn_marker: Any = None, *, settlement=None) -> List[str]:
     """The result lines for the DM turn starting now; cleared once that turn is known to have landed.
@@ -262,12 +284,14 @@ def consume_results(turn_marker: Any = None, *, settlement=None) -> List[str]:
     again: List[str] = []
     again_stealth: List[Dict[str, Any]] = []
     again_failed = False
+    again_won: List[Dict[str, Any]] = []
     if isinstance(delivered, dict) and delivered.get("turn") == turn_marker and turn_marker is not None:
         owned = set(delivered.get("damagePositions") or [])
         again = [line for index, line in enumerate(delivered.get("lines") or [], 1)
                  if isinstance(line, str) and index not in owned]
         again_stealth = [s for s in delivered.get("stealth") or [] if isinstance(s, dict)]
         again_failed = delivered.get("failed") is True
+        again_won = delivered.get("won") or []
     batch_size = len(state["results"])
     lines = again + list(state["results"])
     positions, damage_rows = [], []
@@ -289,10 +313,15 @@ def consume_results(turn_marker: Any = None, *, settlement=None) -> List[str]:
         damage_rows.append({"checkId": key, "result": len(lines), "effect": record["effect"]})
     # #2127 B8: the typed Stealth results ride with their lines for this one turn.
     stealth = again_stealth + [s for s in state.get("stealthResults") or [] if isinstance(s, dict)]
-    if lines or delivered is not None or "stealthResults" in state:
+    won, won_before = again_won + (state.get("wonResults") or []), _won_before(state, turn_marker)
+    if lines or delivered is not None or "stealthResults" in state or "wonBefore" in state:
         state["results"] = []
         state.pop("stealthResults", None)
         state.pop("resultsFailed", None)
+        state.pop("wonResults", None)
+        state.pop("wonBefore", None)
+        if won_before:
+            state["wonBefore"] = won_before
         state["delivered"] = {"turn": turn_marker, "lines": lines} if lines else None
         if lines and failed:
             state["delivered"]["failed"] = True
@@ -301,6 +330,8 @@ def consume_results(turn_marker: Any = None, *, settlement=None) -> List[str]:
             state["delivered"]["damageRows"] = damage_rows
         if lines and stealth:
             state["delivered"]["stealth"] = stealth
+        if lines and won:
+            state["delivered"]["won"] = won
         write_checks_state(state)
         # Replayed ordinary lines precede this batch. Damage lines follow it.
         if settlement is not None and 0 < settlement.position <= batch_size:
@@ -336,6 +367,15 @@ def stealth_for_turn(turn_marker: Any) -> List[Dict[str, Any]]:
     return [dict(s) for s in delivered.get("stealth") or [] if isinstance(s, dict)]
 
 
+def won_before_turn(turn_marker: Any) -> List[Dict[str, Any]]:
+    """#2577: the checks won in the results of the turn before ``turn_marker``; []
+    for any other turn, once a fight has opened, or in an old save."""
+    before = load_checks_state().get("wonBefore")
+    if turn_marker is None or not isinstance(before, dict) or before.get("turn") != turn_marker:
+        return []
+    return list(before.get("won") or [])
+
+
 def _place_matches(record: Any, module: Any, location_id: Any) -> bool:
     return (isinstance(record, dict) and isinstance(module, str) and isinstance(location_id, str)
             and bool(location_id) and record.get("module") == module and record.get("locationId") == location_id)
@@ -361,14 +401,16 @@ def sweep_place_stealth(module: Any, location_id: Any) -> None:
 
 
 @_locked
-def spend_place_stealth() -> None:
+def spend_standing_checks() -> None:
     """#2151 (D-AUTH-1): a fight that opens spends the standing Stealth record:
-    one pass, one surprise. Writes only when there is one."""
+    one pass, one surprise. #2577: no check won before it stands after it either.
+    Writes only when there is one."""
     state = load_checks_state()
-    if "placeStealth" not in state:
-        return
-    state.pop("placeStealth", None)
-    write_checks_state(state)
+    delivered = state["delivered"] if isinstance(state.get("delivered"), dict) else {}
+    spent = [record.pop(key) for record, key in (
+        (state, "placeStealth"), (state, "wonResults"), (state, "wonBefore"), (delivered, "won")) if key in record]
+    if spent:
+        write_checks_state(state)
 
 
 # #1122: an updatePlot the engine refused during a travel, told to the DM once.

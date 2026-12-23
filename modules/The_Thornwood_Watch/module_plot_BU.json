@@ -94,8 +94,8 @@
           "id": "SQ002",
           "xpTier": "minor",
           "publicLead": {"version": 1, "activation": "ready", "waypoints": [
-            {"label": "Ask Trader Sila about the stolen goods", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"], "until": {"visited": ["RO03"]}},
-            {"label": "Search around Trader's Rest for the trail to Sila's stolen chest", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"], "activation": "started"}
+            {"label": "Search around Trader's Rest for the trail to Sila's stolen chest", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"], "activation": "started"},
+            {"label": "Ask Trader Sila about the stolen goods", "destinationLocationId": "RO03", "publicRoad": ["RO01", "RO03"]}
           ]},
           "title": "Merchant's Dilemma",
           "description": "Trader Sila, the outpost's primary goods supplier, is packing to leave. Her cart of rare alchemical supplies was stolen in a raid. She asks the party to retrieve a specific iron-banded chest from a small bandit cache a few miles away. If they succeed, she'll stay.",
@@ -220,16 +220,6 @@
           "involvedLocations": [
             "NCW001"
           ],
-          "completion": {
-            "version": 1,
-            "resolved": [
-              {
-                "locationId": "NC03",
-                "occupant": "the_withered_hart"
-              }
-            ],
-            "impact": "The Withered Hart's fate is settled."
-          },
           "status": "not started",
           "plotImpact": ""
         },

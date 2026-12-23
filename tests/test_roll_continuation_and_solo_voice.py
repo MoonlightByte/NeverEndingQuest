@@ -281,10 +281,12 @@ def test_reissue_limit_after_committed_insight(check_world, monkeypatch, answer)
 @pytest.fixture(scope="module")
 def project_move():
     # Use the real player boundary without booting the game or a provider.
+    from utils import quest_record
+
     tree = ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)
                  and n.name in ("_player_move", "_travel_unsupported_siblings")]
-    env = {"_turn_check_outcomes": lambda history: history}
+    env = {"_turn_check_outcomes": lambda history: history, "quest_record": quest_record}
     exec(compile(ast.Module(body=functions, type_ignores=[]), "move-boundary", "exec"), env)
     party = {"module": "A", "worldConditions": {"currentLocationId": "C03"}}
     return lambda actions, history=(), **kw: env["_player_move"](actions, party, history, **kw)
@@ -2778,7 +2780,7 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
         PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
     if module == "The_Thornwood_Watch":  # Sila does not know where the chest is, and the row must not say
-        assert leads["SQ002"]["waypoints"][1] == _way(
+        assert leads["SQ002"]["waypoints"][0] == _way(
             "Search around Trader's Rest for the trail to Sila's stolen chest", "RO03",
             publicRoad=["RO01", "RO03"], activation="started")
     going_back = [(k, w["until"]["revisited"]) for k, lead in leads.items() for w in lead["waypoints"]
@@ -3050,12 +3052,12 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
     (folder / "module_plot.json").write_text(json.dumps(plot))
     status = dict(PP001="completed", PP002="started")
     words = dict(started="in progress", completed="completed", unstarted="not started")
-    for key, _, entry in quest_record.entries(plot):
-        entry.update(status=words[status.get(key, "unstarted")], open=[], ready=True)
     Path("characters").mkdir()
     Path("characters/hilda.json").write_text(json.dumps(dict(level=1)))
 
-    def stand(here, places):
+    def stand(here, places, moves=()):
+        for key, _, entry in quest_record.entries(plot):
+            entry.update(status=words[status.get(key, "unstarted")], open=[], ready=True)
         Path("party_tracker.json").write_text(json.dumps(dict(
             module="The Thornwood Watch", partyMembers=["Hilda"],
             worldConditions=dict(currentLocationId=here, currentAreaId=area, activeCombatEncounter=""))))
@@ -3064,13 +3066,38 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
             quests=[dict(id="quest:%s/%s" % (module, key), status=status.get(key, "unstarted"),
                          log=[dict(kind="started", tick=1)] if key in status else [])
                     for key, _, _ in quest_record.entries(plot)],
-            journal=dict(entries=[]),
+            journal=dict(entries=[dict(id="journal:%s/%d/%s" % (module, n, kind), kind=kind, place="loc:%s/%s" % (module, end), tick=n)
+                                  for n, move in enumerate(moves) for kind, end in zip(("departure", "arrival"), move)]),
             map=dict(party=["char:hilda"], closed=[], hazards=[],
                      visited=["loc:%s/%s" % (module, place) for place in places]))))
         return quest_leads.notes(module, plot)
 
     assert stand("RO04", seen)[0] == _STORY_K1
     assert stand("RO06", [place for place in seen if place != "RO04"])[1] == _REVIEW_R4B
+
+    # replay21 S1: the party has been to Trader's Rest, and Sila's quest has not begun. Her lead stays until it does.
+    ask = ("Ask Trader Sila about the stolen goods at Trader's Rest. ", "The road from here: Trader's Rest.", "The party is there now.")
+    grove = "(1) Find where the corruption comes from at Blighted Thornbriar Grove. The road from here: Trader's Rest, then North Tower Overlook"
+    status.update(PP002="completed", PP003="started", SQ001="completed", SQ004="completed")
+    walked = [*seen, "TW02", "TW05", "NC01", "NC02"]
+    for path in (folder / "areas").glob("*001.json"):
+        data = json.loads(path.read_text())
+        for room in data["locations"]:
+            room["explorationState"] = dict(status="visited" if room["locationId"] in walked else "unvisited")
+        path.write_text(json.dumps(data))
+    road = ["RO01", "RO03", "RO06", "TW01", "TW02", "TW05", "NC01", "NC02"]
+    moves = list(zip(road, road[1:]))
+    told, reviewed = (_told(note) for note in stand("RO01", walked, moves))
+    assert told == "%s. (2) %s%s" % (grove, *ask[:2])
+    assert reviewed == ("%s, then Ambush Site, then Bandit Trail, then Bandit Stronghold, then Corrupted Entry Cave, then "
+                        "Blighted Thornbriar Grove. (2) %s%s" % (grove, *ask[:2]))
+    assert _told(stand("RO03", walked)[0]).endswith("(2) " + ask[0] + ask[2])
+    status["SQ002"] = "started"
+    for here in ("RO01", "RO03"):
+        text = _told(stand(here, walked)[0])
+        assert "(2) Search around Trader's Rest for the trail to Sila's stolen chest at Trader's Rest. " in text and "Ask" not in text
+    status["SQ002"] = "completed"
+    assert "Sila" not in stand("RO01", walked)[0]
 
 
 def _told(note):
@@ -3512,6 +3539,203 @@ def test_a_failed_check_with_damage_marks_its_turn(check_world, cancelled):
     assert checks_state.arm_damage("d2", dict(stage="armed", waits=False, entry=entry))
     assert checks_state.complete_damage_score("d2", "Mira Athletics", None)
     assert checks_state.consume_results(3) == ["Mira Athletics"] and not checks_state.failed_for_turn(3)
+
+
+_WON_LINE = 'Last turn the check "searching the bedding and debris" succeeded (Investigation 14 against DC 11); that result stands.'
+
+
+@pytest.fixture
+def won_world(check_world, tmp_path, monkeypatch):
+    """Pip and Scout Kira in the den, and someone who is not with them. ``roll`` scores a check through the
+    real staging, and for the player the real answer; only the dice and the stored totals are given."""
+    import json
+    from types import SimpleNamespace as Box
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "characters").mkdir()
+    for name in ("Pip", "Scout Kira", "Bandit Rusk"):
+        (tmp_path / "characters" / (name.lower().replace(" ", "_") + ".json")).write_text(json.dumps(
+            dict(name=name, hitPoints=9, maxHitPoints=9)))
+    party = dict(module="Old_World", partyMembers=["Pip"], partyNPCs=[dict(name="Scout Kira")],
+                 worldConditions=dict(currentLocationId="R01", currentAreaId="R", activeCombatEncounter=""))
+    checks = checks_runtime.checks
+    scored = {}
+
+    def go(place):
+        party["worldConditions"]["currentLocationId"] = place
+        Path("party_tracker.json").write_text(json.dumps(party))
+
+    def roll(reason="searching the bedding and debris", who="Pip", total=14, dc=11, stat="skill:investigation", typed=True):
+        scored.update(total=total, dc=dc, success=None if dc is None else total >= dc)
+        ask = dict(characterName=who, stat=stat, reason=reason, **({} if dc is None else dict(dc=dc)),
+                   **({} if typed else dict(roller="engine")))
+        if checks_runtime.stage_roll_check(ask).get("pending"):
+            assert checks_runtime.settle_pending_rolls("9", [])["settled"]
+
+    monkeypatch.setattr(checks_runtime, "_resolve_character", lambda name: (
+        name, "player" if name == "Pip" else "npc", "sheet.json", dict(name=name)))
+    monkeypatch.setattr(checks, "net_mode", lambda *a: Box(mode="normal", reason=None, sources=[], dice=[]))
+    monkeypatch.setattr(checks, "resolve", lambda sheet, stat, **kw: checks.CheckResult(
+        True, stat, sheet["name"], faces=[9], kept=9, bonus=5, margin=0, **scored))
+    go("R01")
+
+    def line(turn):
+        """The note of this turn is built, and again as after a crash; then what its reviewer hears."""
+        checks_runtime.check_results_note(turn)
+        first = checks_runtime.won_before_line(turn)
+        checks_runtime.check_results_note(turn)
+        assert checks_runtime.won_before_line(turn) == first
+        return first
+
+    return Box(roll=roll, go=go, line=line)
+
+
+@pytest.mark.parametrize("who, typed", [("Pip", True), ("Pip", False), ("Scout Kira", False)])
+def test_a_won_check_stands_for_the_turn_after_it_was_told(won_world, who, typed):
+    won_world.roll(who=who, typed=typed)
+    assert checks_runtime.won_before_line(4) == ""
+    assert won_world.line(4) == ""  # this turn is told the result itself
+    assert won_world.line(5) == _WON_LINE
+    # Nobody else's review hears it: not one before the note, not one after the reply.
+    assert [checks_runtime.won_before_line(turn) for turn in (4, 6, None)] == [""] * 3
+    assert won_world.line(6) == "" and won_world.line(7) == ""
+    assert not {"wonBefore", "wonResults"} & set(checks_state.load_checks_state())
+
+
+def test_a_check_won_in_that_turn_is_the_next_one(won_world):
+    won_world.roll()
+    assert won_world.line(4) == ""
+    won_world.roll("reading the slate", total=12, dc=10, stat="check:intelligence")
+    assert won_world.line(5) == _WON_LINE
+    assert won_world.line(6) == (
+        'Last turn the check "reading the slate" succeeded (Intelligence 12 against DC 10); that result stands.')
+    assert won_world.line(7) == ""
+
+
+def test_only_the_partys_own_won_checks_are_told(won_world):
+    won_world.roll(total=10)                       # failed
+    won_world.roll(dc=None)                        # nothing to win
+    won_world.roll(who="Bandit Rusk", typed=False)  # not in the party
+    won_world.roll(reason="")
+    assert won_world.line(1) == "" and won_world.line(2) == ""
+
+
+def test_two_won_checks_are_two_sentences(won_world):
+    won_world.roll(who="Scout Kira", typed=False, total=16)
+    won_world.roll(total=3)
+    won_world.roll("holding the breath of the den", stat="save:constitution", total=15, dc=12)
+    won_world.roll(who="Scout Kira", typed=False, total=16)
+    won_world.line(1)
+    assert won_world.line(2) == (
+        _WON_LINE.replace("14", "16") + ' Last turn the check "holding the breath of the den" succeeded '
+        "(Constitution saving throw 15 against DC 12); that result stands.")
+
+
+@pytest.mark.parametrize("who, total, told", [("Pip", 14, True), ("Scout Kira", 14, True), ("Pip", 3, False)])
+def test_a_check_won_against_a_hazard_is_told_too(won_world, monkeypatch, who, total, told):
+    from core.managers import check_damage
+
+    won_world.roll(total=total)
+    for turn in (1, 2, 3):
+        won_world.line(turn)
+    entry = dict(characterName=who, stat="skill:investigation", dc=11, mode=None, reason="searching the bedding and debris")
+    assert checks_state.arm_damage("h1", dict(
+        stage="armed", waits=False, actor=check_damage.target(who)[0], place=["Old_World", "R01"], entry=entry,
+        stakes=dict(count=1, sides=4, damageType="piercing"), hazardId="spikes"))
+    monkeypatch.setattr(check_damage, "_apply", lambda check_id: None)
+    assert check_damage._score("h1")["settled"]
+    assert won_world.line(4) == "" and won_world.line(5) == (_WON_LINE if told else "")
+
+
+def test_leaving_the_place_and_a_fight_end_a_won_check(won_world):
+    won_world.roll()
+    won_world.line(1)
+    won_world.line(2)
+    won_world.go("R02")
+    assert checks_runtime.won_before_line(2) == ""
+    won_world.go("R01")  # a move that was not made: it was never spent
+    assert checks_runtime.won_before_line(2) == _WON_LINE
+    checks_state.spend_standing_checks()
+    assert checks_runtime.won_before_line(2) == ""
+    # A fight in the reply that was told the result, with another check scored just before it.
+    won_world.roll()
+    won_world.line(3)
+    won_world.roll()
+    checks_state.spend_standing_checks()
+    assert checks_runtime.check_results_note(4) and won_world.line(4) == "" and won_world.line(5) == ""
+    before = Path(checks_state.CHECKS_STATE_PATH).stat().st_mtime_ns
+    checks_state.spend_standing_checks()
+    assert Path(checks_state.CHECKS_STATE_PATH).stat().st_mtime_ns == before
+
+
+def test_a_load_brings_back_what_its_save_held(won_world):
+    import json
+
+    path = Path(checks_state.CHECKS_STATE_PATH)
+    won_world.roll()
+    won_world.line(1)
+    saved = path.read_bytes()
+    assert won_world.line(2) == _WON_LINE and won_world.line(3) == ""
+    path.write_bytes(saved)
+    assert won_world.line(2) == _WON_LINE
+    # A save from before this record knows the result's line only.
+    old = json.loads(saved)
+    del old["delivered"]["won"]
+    path.write_text(json.dumps(old))
+    assert won_world.line(2) == "" and won_world.line(3) == ""
+
+
+@pytest.mark.parametrize("reason, told", [
+    ("carefully searching the bedding and debris",) * 2, ("Bring Gareth out: a last try!",) * 2,
+    ("SEARCHING THE DEN. (The badge?)",) * 2, ("die Truhe \u00f6ffnen",) * 2,
+    ('searching for "Sila" and \u201cKael\u201d', "searching for 'Sila' and 'Kael'"),
+    ("searching the den\r\nand\tthe  heap\x07\u2028again", "searching the den and the heap again"),
+    ("searching " + "the heap " * 20 + "again", "searching" + " the heap" * 12),
+    ("a" * 119 + " b c", "a" * 119), ("a" * 118 + " b c", "a" * 118 + " b"), ("a" * 130, "a" * 120),
+    (" \n ", None), ("\x00", None)])
+def test_the_reason_of_a_won_check_is_quoted_and_never_read(won_world, reason, told):
+    won_world.roll(reason, who="Scout Kira", typed=False)
+    won_world.line(1)
+    assert told is None or len(told) <= 120
+    assert won_world.line(2) == ("" if told is None else _WON_LINE.replace("searching the bedding and debris", told))
+
+
+@pytest.mark.parametrize("history, heard", [([], False), (["one"], True), (["one", "two"], False)])
+def test_the_reviewer_hears_a_won_check_after_the_plot_record(won_world, restored_scene, monkeypatch, history, heard):
+    import json
+    import main
+
+    won_world.go("R01")
+    won_world.roll()
+    won_world.line(0)
+    won_world.line(1)
+    assemble = main._assemble_validation_messages
+    _scene_inputs(restored_scene[0], "Old_World", "R", monkeypatch)
+    monkeypatch.setattr(main, "_assemble_validation_messages", assemble)
+
+    class Sent(BaseException):
+        pass
+
+    def capture(task, *args, **kw):
+        assert task == "T065"
+        raise Sent(kw["messages"])
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    draft = json.dumps(dict(narration="Here.", actions=[]))
+    normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+    party = json.loads(Path("party_tracker.json").read_text())
+    talk = [message for reply in history for message in (
+        dict(role="user", content="Dungeon Master Note: x Player: Go on."), dict(role="assistant", content=reply))]
+    with pytest.raises(Sent) as sent:
+        main.validate_ai_response(draft, "I take the slate.", "Validate", talk, party, normalization=normal,
+                                  module_snapshot=dict(module_name="Old_World", nodes={}), campaign_end=False)
+    messages = sent.value.args[0]
+    at = [i for i, message in enumerate(messages) if "that result stands" in message["content"]]
+    assert len(at) == heard
+    if heard:
+        assert messages[at[0]] == dict(role="system", content=_WON_LINE)
+        assert messages[at[0] - 1]["content"].startswith("Canonical plot data for the current module follows.")
+        assert messages[at[0] + 1]["content"].startswith("Canonical location records for this review follow.")
 
 
 def _voice_packet(ident="kira", name="Scout Kira", evidence=None):

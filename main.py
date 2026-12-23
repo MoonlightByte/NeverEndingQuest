@@ -3695,8 +3695,9 @@ def _transition_departure_prompt(checkpoint, party, down_rules=None, stayed=None
 def _transition_arrival_facts(party, checkpoint=None):
     """Layer 2/3 (T063) grounding: the code-filtered destination projection,
     its player storage, and the people the engine records present there.
-    Hostile occupants are left out: the arrival never resolves or triggers an
-    encounter. "" when the destination is unreadable. The arrival time is
+    Hostile occupants are left out, but for those the author marks as in plain
+    sight: the arrival never resolves or triggers an encounter. "" when the
+    destination is unreadable. The arrival time is
     T013's: the checkpoint's committed arrival first (#312: a resumed turn's
     party can predate it), else the tracker's clock."""
     from core.nql import occupants
@@ -3748,6 +3749,14 @@ def _transition_arrival_facts(party, checkpoint=None):
     # escorts line, not a person present here. By occupant id only.
     escort_ids = set(action_handler.transition_escort_ids(checkpoint))
     rows = (views[0].get("present") or []) if views else []
+    seen = occupants.in_plain_sight(rows, party.get("module"), world.get("currentLocationId"))
+    if seen:
+        block += (
+            "\n\n    IN PLAIN SIGHT (already here and not yet aware of the player; show "
+            "them once, as the player first sees them on arriving, with no dialogue "
+            "and no new action; start no encounter):\n    "
+            + json.dumps([{"name": name} for name in seen], ensure_ascii=False)
+        )
     for occupant in _bystanders(party, rows, escort_ids):
         entry = {"name": occupant["name"]}
         if isinstance(occupant.get("count"), int) and occupant["count"] != 1:
@@ -5145,7 +5154,9 @@ def _player_move(actions, party, history, *, repaired=False):
         if crossing:
             allowed = row["action"] == "updateTime"
         else:
-            allowed = not _travel_unsupported_siblings([travel, row], outcomes)
+            # #2577: a quest note that only repeats the recorded status changes nothing.
+            allowed = not _travel_unsupported_siblings([travel, row], outcomes) and not (
+                row["action"] == "updatePlot" and quest_record.repeats_status(row.get("parameters"), module, kept))
         if allowed:
             kept.append(row)
         else:
@@ -6085,6 +6096,16 @@ def validate_ai_response(
     validation_messages_to_send = list(validation_messages_to_send) + [{
         "role": "system", "content": plot_context,
     }]
+
+    # #2577: a check won in the results of the turn before still stands, for this one turn.
+    from core.managers.checks_runtime import won_before_line
+    won_line = won_before_line(sum(
+        1 for message in conversation_history or []
+        if isinstance(message, dict) and message.get("role") == "assistant"))
+    if won_line:
+        validation_messages_to_send = list(validation_messages_to_send) + [{
+            "role": "system", "content": won_line,
+        }]
 
     # Engine-scored checks delivered with this turn's DM note (the sanitized history has no notes).
     from core.managers.checks_runtime import validation_context as _check_validation_context

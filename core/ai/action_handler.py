@@ -6776,10 +6776,11 @@ def process_action(
 
             if encounter_id:
                 print(f"[DEBUG ACTION_HANDLER] SUCCESS! Encounter created with ID: {encounter_id}")
-                # #2151 (D-AUTH-1): a built fight spends the standing Stealth record (one pass, one surprise).
+                # #2151 (D-AUTH-1): a built fight spends the standing Stealth record (one pass, one surprise),
+                # and the checks won before it (#2577).
                 try:
-                    from core.managers.checks_state import spend_place_stealth
-                    spend_place_stealth()
+                    from core.managers.checks_state import spend_standing_checks
+                    spend_standing_checks()
                 except (OSError, ValueError) as exc:
                     warning(f"SURPRISE: standing Stealth record not spent ({exc})", category="combat_processing")
 
