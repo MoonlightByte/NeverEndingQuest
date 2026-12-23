@@ -1567,7 +1567,8 @@ def test_a_fights_own_stat_block_keeps_the_plain_route(group_game, stat_block_ro
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
 @pytest.mark.parametrize("rated, own, total", [
     ("row", None, 200), ("row", 2, 450), ("boss", None, 700), ("nobody", None, 0), ("wrong", None, 0)])
-def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeypatch, tmp_path, rated, own, total):
+@pytest.mark.parametrize("feels", ["hostile", "indifferent"])
+def test_a_rated_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeypatch, tmp_path, rated, own, total, feels):
     import json
 
     game = group_game
@@ -1576,7 +1577,7 @@ def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monke
     declared = json.loads(path.read_text(encoding="utf-8"))
     row = declared["dispositions"][0]
     assert (row["name"], row["challengeRating"]) == ("Thorn-Touched Dryad Sylara", 1)
-    row["disposition"] = "hostile"
+    row["disposition"] = feels
     if rated != "row":
         del row["challengeRating"]
     if rated == "wrong":
@@ -1606,17 +1607,36 @@ def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monke
         assert commit_all(game, [stand_down(oid)]) is None and game.each() == [total // 2] * 2
 
 
+SYLARA = "Thorn-Touched Dryad Sylara"
+
+
+def sylara_fight(game, monkeypatch, tmp_path, number, side="hostile", status="unconscious"):
+    """What each member gets when a fight with Sylara ends."""
+    import json
+
+    encounter = {"encounterId": "NC02-E%d" % number, "encounterSummary": "", "creatures": [
+        {"type": "player", "name": "Mara", "status": "alive"},
+        {"type": "npc", "faction": side, "name": SYLARA, "status": status,
+         "occupantId": "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module}]}
+    path, paid = tmp_path / "encounter.json", []
+    path.write_text(json.dumps(encounter))
+    monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", lambda e, c, amount, **k: (
+        paid.append(amount), dict(encounter, combatState={"completion": {"appliedRewards": {"Mara": amount}}}))[1])
+    game.xp.settle_combat(str(path), [], fence=0)
+    return paid[0]
+
+
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
 @pytest.mark.parametrize("rated, own, side, status, total", [
     (True, None, "hostile", "unconscious", 200), (True, 2, "hostile", "dead", 450), (True, None, "hostile", "alive", 0),
     (True, None, "party", "unconscious", 0), (False, None, "hostile", "unconscious", 0), (False, 2, "hostile", "dead", 450)])
-def test_a_rated_person_who_is_no_enemy_at_first_still_pays_when_beaten(
+def test_a_rated_person_who_is_no_enemy_at_first_pays_when_beaten(
         group_game, monkeypatch, tmp_path, rated, own, side, status, total):
     """Sylara stands in her grove for all to see. A fight with her pays what it paid when she was marked hostile."""
     import json
     from web import web_interface as web
 
-    game, dm, name = group_game, web.dm_main, "Thorn-Touched Dryad Sylara"
+    game, dm, name = group_game, web.dm_main, SYLARA
     oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
     folder = tmp_path / "modules" / game.module
     declared = json.loads((folder / "module_declaration.json").read_text(encoding="utf-8"))
@@ -1636,22 +1656,33 @@ def test_a_rated_person_who_is_no_enemy_at_first_still_pays_when_beaten(
         (folder / "module_declaration.json").write_text(json.dumps(declared), encoding="utf-8")
     (tmp_path / "characters" / "thorn_touched_dryad_sylara.json").write_text(json.dumps(
         dict({"name": name, "hitPoints": 0, "maxHitPoints": 20}, **({"challengeRating": own} if own else {}))))
-    paid = []
-
-    def fight(number):
-        encounter = {"encounterId": "NC02-E%d" % number, "encounterSummary": "", "creatures": [
-            {"type": "player", "name": "Mara", "status": "alive"},
-            {"type": "npc", "faction": side, "name": name, "occupantId": oid, "status": status}]}
-        path = tmp_path / "encounter.json"
-        path.write_text(json.dumps(encounter))
-        monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", lambda e, c, amount, **k: (
-            paid.append(amount), dict(encounter, combatState={"completion": {"appliedRewards": {"Mara": amount}}}))[1])
-        game.xp.settle_combat(str(path), [], fence=0)
-
-    assert oid not in dict(game.xp.freeze(game.party).eligible)  # peace pays for enemies only
-    fight(1), fight(2)
+    # The storyteller may settle with her only when the module rates her.
+    assert (oid in dict(game.xp.freeze(game.party).eligible)) is rated
+    fights = [sylara_fight(game, monkeypatch, tmp_path, number, side, status) for number in (1, 2)]
     # Once only. Without a rating of the module's own nothing changes for anybody.
-    assert paid == [total // 2, 0 if rated else total // 2]
+    assert fights == [total // 2, 0 if rated else total // 2]
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+@pytest.mark.parametrize("how, total", [
+    (["standDown", "indifferent"], 200), (["standDown", "friendly"], 200), (["parley", "departed"], 200), ([None, "departed"], 0),
+    ([None, "friendly"], 0)])
+def test_a_peace_with_sylara_pays_once(group_game, monkeypatch, tmp_path, how, total):
+    import json
+
+    game, (method, result) = group_game, how
+    oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    (tmp_path / "characters" / "thorn_touched_dryad_sylara.json").write_text(
+        json.dumps({"name": SYLARA, "hitPoints": 20, "maxHitPoints": 20}))
+    act = (dict(action="resolveOccupant", parameters=dict(occupantId=oid, outcome=result, reason="agreed to go"))
+           if result == "departed" else dict(action="setOccupantAttitude", parameters=dict(occupantId=oid, attitude=result)))
+    if method:
+        act["parameters"]["resolutionMethod"] = method
+    assert commit_all(game, [act]) is None and game.each() == [total // 2] * 2
+    if method == "standDown":
+        assert commit_all(game, [act]) is None and game.each() == [total // 2] * 2  # said again
+    if total:
+        assert sylara_fight(game, monkeypatch, tmp_path, 1) == 0
 
 
 @CAMP
