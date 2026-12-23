@@ -1853,6 +1853,28 @@ def test_someone_who_is_no_threat_leaves_in_peace_whatever_method_is_named(group
     assert game.xp.freeze(game.party).bystanders == ()
 
 
+@POST
+def test_a_goodbye_to_someone_who_is_not_in_the_party_is_told_what_fits(group_game):
+    """Merchant Kael was sent home with updatePartyNPCs and the game answered with the party's list (#2577); with these
+    words 5 of 5 next drafts let Kael go (replay76)."""
+    import main
+    game = group_game
+    elen, far = "occ:%s/RO01/ranger_elen" % game.module, "occ:%s/TW06/merchant_kael" % game.module
+    ask = lambda oid: main._party_change_refusal([{"action": "updatePartyNPCs", "parameters": {
+        "operation": "remove", "occupantId": oid, "lifecycleContext": {"reason": "carries word home"}}}], game.party, None, False)
+    name = next(row["name"] for row in game.occupants.request(view=(game.place,))["live_state"]["occupants"] if row["id"] == elen)
+    assert ask(elen) == (
+        f"{name} is not in the party but one of the people here. Leave updatePartyNPCs out. If {name} goes away, use "
+        "resolveOccupant with outcome departed, or moveOccupant to a known place.")
+    for oid in (far, "occ:%s/RO01/nobody" % game.module):  # not here: the party's list, as before
+        text = ask(oid)
+        assert text.startswith("updatePartyNPCs remove for the companion: No companion in the party carries %s. " % oid)
+        assert text.endswith(". Correct that action from the people listed, or drop it and narrate why it cannot happen.")
+    assert game.occupants.apply_dm_action("resolveOccupant", {
+        "occupantId": elen, "outcome": "departed", "reason": "goes home"}, "dm:1", game.module, "RO01")["ok"]
+    assert ask(elen).startswith("updatePartyNPCs remove for the companion: No companion")
+
+
 def test_a_listed_threat_is_never_a_bystander(group_game):
     game = group_game
     origin, act = game.xp.freeze(game.party), game.action(2)
