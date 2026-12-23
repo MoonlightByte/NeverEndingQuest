@@ -81,7 +81,7 @@ def load_spell_attacks():
     srd_roll_contracts.check_source("srd_spell_attacks", metadata)
     contracts = srd_roll_contracts.load_spell_roll_contracts().get("contracts") or {}
     for key, record in records.items():
-        if not isinstance(record, dict) or set(record) - {"onHit"} != RECORD_FIELDS:
+        if not isinstance(record, dict) or set(record) - {"onHit", "maxCharacterLevel", "namedInPrompt"} != RECORD_FIELDS:
             raise SpellAttackDataError("%s has invalid fields" % key)
         if not record.get("_srd_attribution") or not str(record.get("source") or "").startswith("SRD 5.2.1 p."):
             raise SpellAttackDataError("%s lacks its SRD source or attribution" % key)
@@ -95,6 +95,12 @@ def load_spell_attacks():
         # damage once (Spiritual Weapon).
         if type(record.get("abilityModifierToDamage")) is not bool:
             raise SpellAttackDataError("%s has an invalid abilityModifierToDamage" % key)
+        # Only up to this character level is the spell one attack with these dice.
+        if "maxCharacterLevel" in record and (type(record["maxCharacterLevel"]) is not int or record["maxCharacterLevel"] < 1):
+            raise SpellAttackDataError("%s has an invalid maxCharacterLevel" % key)
+        # False: code scores the spell, but the planner's instructions do not name it.
+        if type(record.get("namedInPrompt", True)) is not bool:
+            raise SpellAttackDataError("%s has an invalid namedInPrompt" % key)
         contract = contracts.get(record.get("contractKey"))
         if not isinstance(contract, dict) or contract.get("classification") != "verified":
             raise SpellAttackDataError("%s names no verified roll contract" % key)
@@ -107,6 +113,14 @@ def load_spell_attacks():
                     or effect.get("tickTrigger") != "end_of_round"):
                 raise SpellAttackDataError("%s rider requires a typed round duration" % key)
     return document
+
+
+def within_level(record, level):
+    """False when the record holds only up to a character level (Eldritch
+    Blast has two beams from level 5) and the caster is above it, or its
+    level is unknown."""
+    top = record.get("maxCharacterLevel")
+    return top is None or (type(level) is int and level <= top)
 
 
 def lookup(name):

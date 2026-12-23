@@ -1063,3 +1063,83 @@ def test_enemy_targets_stay_as_declared_outside_the_ambush():
     assert swings(encounter, sheets, three)[0] == ["Mira"] * 3  # the hero has acted
     encounter, sheets = ambush(initiativeOrder=["Mira", "foe0", "foe1", "foe2", "Kira", "Gareth"])
     assert swings(encounter, sheets, three)[0] == ["Mira"] * 3  # the hero's turn has just passed
+
+
+@pytest.fixture
+def casting(tmp_path, monkeypatch):
+    """The player's cast through the real turn code; only the planner's answers are scripted."""
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.chdir(tmp_path)
+    encounter, sheets = world()
+    sheets["Mira"]["spellcasting"]["spells"] = {
+        "cantrips": ["Eldritch Blast", "Poison Spray", "Chill Touch"], "level2": ["Scorching Ray"], "level1": ["Charm Person"]}
+    encounter["combatState"] = {"pipelineMode": "agentic"}
+    for row, initiative in zip(encounter["creatures"], (15, 8)):
+        row.update(initiative=initiative)
+    path = tmp_path / "fight.json"
+    path.write_text(json.dumps(encounter))
+
+    def play(line, *answers, level=1):
+        sheets["Mira"]["level"] = level
+        corrections = []
+
+        def scripted(encounter, characters, pending, player_input, **kwargs):
+            corrections.append(kwargs["correction"])
+            answer = {"actorId": "p", "mode": "adjudicated", "action": "cast", "ability": "Eldritch Blast",
+                      "targetId": "g", "targets": [], "resources": [], **answers[len(corrections) - 1]}
+            return {"stateVersion": encounter["combatState"]["revision"],
+                    "intents": [answer, {"actorId": "g", "mode": "known", "action": "defend"}]}
+
+        try:
+            co.execute_agentic_turn(str(path), ["p", "g"], {}, sheets, line, intent_provider=scripted,
+                                    narrator=lambda *a, **k: {"narration": "Told.", "coveredEventIds": [e["eventId"] for e in a[1]]})
+            told = "turn played"
+        except co.CombatTurnPaused as pause:
+            told = pause.player_message
+        pending = json.loads(path.read_text())["combatState"].get("pendingTurn") or {}
+        return told or pending["weaponAttack"]["prompt"], corrections, pending
+
+    return play
+
+
+@pytest.mark.parametrize("level,name,dice", [
+    (1, "Eldritch Blast", (1, 10)), (4, "Eldritch Blast", (1, 10)), (5, "Eldritch Blast", None),
+    (None, "Eldritch Blast", None), (1, "Poison Spray", (1, 12)), (5, "Poison Spray", (2, 12)), (17, "Poison Spray", (4, 12))])
+def test_code_rolls_eldritch_blast_as_one_beam_and_poison_spray(level, name, dice):
+    encounter, characters = world()
+    characters["Mira"].update(level=level)
+    characters["Mira"]["spellcasting"]["spells"]["cantrips"] = [name]
+    intent = dict(cast(), ability=name)
+    if dice is None:
+        assert r.player_spell_attack_entry(encounter, characters, intent) is None
+        return
+    record, entry, hit = phase(encounter, characters, intent, 15, 5)
+    record["phase"] = "damage"
+    assert hit and r.player_weapon_attack_dice(record, entry) == dice
+
+
+def test_the_planner_text_names_only_the_spells_it_named_before():
+    from core.ai import combat_agent
+
+    named = {row["name"] for row in srd_spell_attacks.load_spell_attacks()["attacks"].values()
+             if row["name"] in combat_agent._spell_attack_prompt()}
+    assert named == {"Fire Bolt", "Guiding Bolt", "Ray of Frost", "Spiritual Weapon"}
+
+
+@pytest.mark.parametrize("ask", [None, {"kind": "roll", "phase": "attack", "die": "1d20", "spellName": "Eldritch Blast",
+                                        "prompt": "Roll."}])
+def test_an_eldritch_blast_answer_opens_the_d20_at_once(casting, ask):
+    told, corrections, pending = casting("I cast Eldritch Blast.", {"requiresPlayerInput": ask})
+    assert corrections == [None] and told.endswith("Eldritch Blast attack on Gorvek: 1d20")
+    assert pending["weaponAttack"]["phase"] == "attack" and not pending["weaponAttack"].get("ready")
+
+
+def test_from_level_5_the_planner_still_asks_for_the_dice_of_more_beams(casting):
+    ask = {"kind": "roll", "phase": "damage", "die": "3d10", "spellName": "Eldritch Blast", "prompt": "Roll 3d10."}
+    from core.ai.srd_roll_contracts import audit_spell_roll_request
+
+    assert casting("I cast it.", {"requiresPlayerInput": ask}, level=11)[:2] == ("Roll 3d10.", [None])
+    status = [audit_spell_roll_request({"ability": "Eldritch Blast", "requiresPlayerInput": ask}, {"level": level})["status"]
+              for level in (4, 5)]
+    assert status == ["rules_drift_reject", "rules_drift_unchecked_ambiguous"]

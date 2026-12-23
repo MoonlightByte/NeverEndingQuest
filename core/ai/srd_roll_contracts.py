@@ -353,6 +353,14 @@ def audit_spell_roll_request(intent, actor_sheet=None, document=None):
             "contractKey": key,
             "spellName": contract.get("name"),
         }
+    top = contract.get("maxCharacterLevel")
+    if top is not None and not (type((actor_sheet or {}).get("level")) is int and actor_sheet["level"] <= top):
+        # The typed dice hold only up to this character level.
+        return {
+            "status": "rules_drift_unchecked_ambiguous",
+            "contractKey": key,
+            "spellName": contract.get("name"),
+        }
     actual = _request_dice(request)
     if actual is None:
         return {

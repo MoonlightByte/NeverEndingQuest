@@ -3481,6 +3481,8 @@ def player_spell_attack_entry(encounter, characters, intent):
     bonus = casting.get("spellAttackBonus") if isinstance(casting, dict) else None
     if type(bonus) is not int or not _sheet_lists_spell(casting, record["name"]):
         return None
+    if not srd_spell_attacks.within_level(record, sheet.get("level")):
+        return None
     slot_level = None
     level = None
     if (phase.get("scaling") or {}).get("kind") == "slot_level":

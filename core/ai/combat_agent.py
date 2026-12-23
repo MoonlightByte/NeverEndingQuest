@@ -205,7 +205,7 @@ def _spell_attack_prompt():
         from core.ai import srd_spell_attacks
 
         records = srd_spell_attacks.load_spell_attacks()["attacks"]
-        names = sorted(record["name"] for record in records.values())
+        names = sorted(record["name"] for record in records.values() if record.get("namedInPrompt", True))
     except Exception:
         return ""
     if not names:
