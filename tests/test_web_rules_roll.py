@@ -1853,15 +1853,20 @@ def test_a_solved_puzzle_beside_an_action_that_must_wait_is_told_which_one(group
     game = group_game
     origin, solve, yields, gorvek = _with_puzzles(game, tmp_path)
     other = {"action": step, "parameters": {key: gorvek if value is None else value for key, value in params.items()}}
-    told = ("resolvePuzzle cannot share a reply with: %s. Keep the puzzle ID as it is. Leave the other action and its "
-            "result out of the narration, and let the player take it up next turn.")
-    leave = {"action": "transitionLocation", "parameters": {"newLocation": "TW04"}}
+    told = ("resolvePuzzle cannot share a reply with: %s. Leave out only %s and its result, and let the player take it up "
+            "next turn. Keep every other action and the puzzle ID as they are.")
+    more = ("resolvePuzzle cannot share a reply with: %s. Leave out only %s and their results, and let the player take them "
+            "up next turn. Keep every other action and the puzzle ID as they are.")
+    leave, rest = {"action": "transitionLocation", "parameters": {"newLocation": "TW04"}}, {"action": "rest", "parameters": {}}
     for right in ([solve["password"], yields], [yields, solve["password"]], [solve["lock"]]):
         assert game.xp.problem(right, origin) is None
         for actions in (right + [other], [other] + right, right + [other, other]):
             text = game.xp.problem(actions, origin)
-            assert text == told % step and game.xp.is_correction(text)
-        assert game.xp.problem([other] + right + [leave], origin) == told % (step + ", transitionLocation")
+            assert text == told % (step, step) and game.xp.is_correction(text)
+        text = game.xp.problem([other] + right + [leave], origin)
+        assert text == more % (step + ", transitionLocation", step + " and transitionLocation") and game.xp.is_correction(text)
+        assert game.xp.problem([other] + right + [leave, rest], origin) == more % (
+            step + ", transitionLocation, rest", step + ", transitionLocation and rest")
 
 
 @CAMP

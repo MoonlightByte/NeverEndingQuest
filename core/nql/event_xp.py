@@ -23,7 +23,8 @@ from utils.xp import combat_award, get_xp_for_cr, load_json_file, person_hint_cr
 
 LEDGER_PATH = "modules/event_xp.json"
 INVALID = "Use an eligible occupant ID and matching resolutionMethod."
-BESIDE = "%s cannot share a reply with: "
+BESIDE = "resolveOccupant cannot share a reply with: "
+BESIDE_PUZZLE = "resolvePuzzle cannot share a reply with: "
 STALE = "The event changed. Use its current state."
 REFUSE_AWARD = "Remove awardExperience. The engine awards XP."
 PUZZLE_ID = "Use a listed local puzzle ID."
@@ -1110,9 +1111,9 @@ def puzzle_plan(actions, origin):
     return None, plan
 
 
-def _beside(names, step="resolveOccupant", right="resolveOccupant"):
+def _beside(names):
     """The correction for a settlement that is right, beside an action that must wait."""
-    return (BESIDE % step + ", ".join(names) + ". Keep " + right + " as it is. Leave the other action and its result "
+    return (BESIDE + ", ".join(names) + ". Keep resolveOccupant as it is. Leave the other action and its result "
             "out of the narration, and let the player take it up next turn.")
 
 
@@ -1120,15 +1121,20 @@ def _beside_puzzle(names):
     """The same for a puzzle. Only its ID is known to be right here: whether it is solved is for the
     reviewer to say, and a check beside it may be what solves it."""
     if "rollCheck" in names:
-        return (BESIDE % "resolvePuzzle" + "rollCheck. Ask for the check, and leave the solve and its result "
+        return (BESIDE_PUZZLE + "rollCheck. Ask for the check, and leave the solve and its result "
                 "out of the narration until it is scored.")
-    return _beside(names, "resolvePuzzle", "the puzzle ID")
+    # It says that the rest stays: told only what to leave out, the storyteller left out the
+    # guardian's surrender too.
+    result, them = ("its result", "it") if len(names) == 1 else ("their results", "them")
+    left = " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+    return (BESIDE_PUZZLE + ", ".join(names) + ". Leave out only " + left + " and " + result + ", and let the player "
+            "take " + them + " up next turn. Keep every other action and the puzzle ID as they are.")
 
 
 def is_correction(text):
     """Whether this is one of the engine's own corrections, sent as it stands."""
     return text in (INVALID, STALE, REFUSE_AWARD, PUZZLE_ID, PUZZLE_LINK) or (
-        isinstance(text, str) and text.startswith((BESIDE % "resolveOccupant", BESIDE % "resolvePuzzle")))
+        isinstance(text, str) and text.startswith((BESIDE, BESIDE_PUZZLE)))
 
 
 def problem(actions, origin):
