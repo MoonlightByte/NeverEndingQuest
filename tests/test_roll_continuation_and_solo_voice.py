@@ -3907,8 +3907,8 @@ def test_a_move_to_where_the_party_stands_goes_on_along_the_trip(reviewed, monke
     game = reviewed
     move, escort, clock = game.move, game.escort, game.clock
     people = [escort("gareth", "RO01"), escort("kael", "RO01")]
-    # To the goal of the trip under way or, first, the one the draft names, with whom it meant to bring here.
-    result, accepted, _ = game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])
+    # To the goal that the draft names, with whom it meant to bring here.
+    result, accepted, _ = game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]], [True])
     assert accepted == [move("RO01"), clock, *people] and result["approved_transition_plan"].named_stop is False
     onward = game.handler.next_stop_of_trip([move("TW02", "NC01"), escort("elen", "TW02"), escort("kael", "RO03"), clock], game.party)
     assert onward == [move("NC01"), escort("elen", "NC01"), escort("kael", "RO03"), clock]
@@ -3916,21 +3916,22 @@ def test_a_move_to_where_the_party_stands_goes_on_along_the_trip(reviewed, monke
     # cannot carry it is something done here, as before.
     monkeypatch.setattr(main.quest_record, "repeats_status", lambda *a: True)
     note, thing = (dict(action=kind, parameters={}) for kind in ("updatePlot", "setOccupantAttitude"))
-    assert game.run(LiveTurnScope(), [[move("TW02"), clock, note]], [True])[1] == accepted
-    assert game.run(LiveTurnScope(), [[move("TW02"), clock, thing]], [True])[1] == [clock, thing]
+    assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock, note]], [True])[1] == accepted
+    assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock, thing]], [True])[1] == [clock, thing]
+    # "I stay here and search the wagons": the trip under way alone never makes a move of it.
+    for stays in (move("TW02"), move("TW02", "TW02")):
+        assert game.handler.next_stop_of_trip([stays, clock], game.party) is None
+        assert game.run(LiveTurnScope(), [[stays, clock]], [True])[1] == [clock]
     # The engine stops the party on the way.
     game.routes["RO01"] = "RO06"
     game.people.clear()
-    assert game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])[1] == [move("RO06", "RO01"), clock]
+    assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]], [True])[1] == [move("RO06", "RO01"), clock]
     # Once the reviewer has refused that, the same draft is what it always was: no move.
-    assert game.run(LiveTurnScope(), [[move("TW02"), clock]] * 2, [False, True])[1] == [clock]
-    # No stop on the way, or no trip at all: no move either.
+    assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]] * 2, [False, True])[1] == [clock]
+    # No stop on the way: no move either.
     for stop in ("", "TW02"):
         game.routes["RO01"] = stop
-        assert game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])[1] == [clock]
-    del game.routes["RO01"], game.record["goal"]
-    assert game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])[1] == [clock]
-    assert game.handler.next_stop_of_trip([move("TW02", "TW02")], game.party) is None
+        assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]], [True])[1] == [clock]
 
 
 @pytest.mark.parametrize("known", [True, False])

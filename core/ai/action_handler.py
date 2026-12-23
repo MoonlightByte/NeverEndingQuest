@@ -3607,13 +3607,13 @@ def trip_entries(draft):
 
 
 def next_stop_of_trip(actions, party_tracker_data):
-    """#2577: a draft that moves to the very spot where the party stands, on a trip (one
-    under way, or one that `toward` names), as the move it can only mean: on to the goal,
-    or to the first place on the way where the engine stops the party. `actions` begins
-    with the move. None when no trip is meant or the engine gives no such stop."""
-    trip = trip_under_way(party_tracker_data)
+    """#2577: a draft that moves to the very spot where the party stands and names in
+    `toward` a place beyond it, as the move it can only mean: on to that place, or to the
+    first one on the way where the engine stops the party. `actions` begins with the move.
+    None when the draft itself names no such place (a trip under way does not count: the
+    party may mean to stay) or the engine gives no such stop."""
     here = party_tracker_data["worldConditions"]["currentLocationId"]
-    goal = _parameters_of(actions[0]).get("toward") or (trip["goal"] if trip else "")
+    goal = _parameters_of(actions[0]).get("toward")
     if not isinstance(goal, str) or goal in ("", here):
         return None
     way = pre_validate_transition(
