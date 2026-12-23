@@ -1039,16 +1039,34 @@ def _journal_file_owed(module, root=".") -> bool:
     return isinstance(data, dict) and data.get(JOURNAL_OWED_FIELD) is True
 
 
-def _typed_blocks(plot, module) -> List[Tuple[str, Dict[str, Any]]]:
+# In module_declaration.json: the ids of the entries that being there completes.
+ARRIVALS = "arrivals"
+
+
+def _arrivals(root, module):
+    """The author's list, or nothing: without it, walking in is not doing it."""
+    from utils.completed_scenes import authored_field
+    try:
+        named = authored_field(root, module, ARRIVALS)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return ()
+    return named if isinstance(named, list) else ()
+
+
+def _typed_blocks(plot, module, arrivals=()) -> List[Tuple[str, Dict[str, Any]]]:
     """[(ident, block)] in authored order. A block of another version is
-    skipped with one warning: that entry stays the DM's, as today."""
+    skipped with one warning: that entry stays the DM's, as today. So does an
+    entry that names only places and is not one of the `arrivals`."""
     out = []
     for ident, _, record in entries(plot):
         block = record.get("completion")
         if block is None:
             continue
         if isinstance(block, dict) and block.get("version") == COMPLETION_VERSION:
-            out.append((ident, block))
+            if ident not in arrivals:
+                block = {key: value for key, value in block.items() if key != "visited"}
+            if block.get("visited") or block.get("resolved"):
+                out.append((ident, block))
         elif (module, ident) not in _COMPLETION_WARNED:
             _COMPLETION_WARNED.add((module, ident))
             warning("QUESTS: %s/%s has a completion block this game does not read; it stays the DM's"
@@ -1059,7 +1077,7 @@ def _typed_blocks(plot, module) -> List[Tuple[str, Dict[str, Any]]]:
 def typed_open_ids(module, *, root=".") -> List[str]:
     """The typed entries the engine has not closed yet (T065 is told of them)."""
     module = (module or "").replace(" ", "_")
-    blocks = _typed_blocks(played_plot(root, module), module)
+    blocks = _typed_blocks(played_plot(root, module), module, _arrivals(root, module))
     if not blocks:
         return []
     records = {ident: record for ident, _, record in entries(module_plot(module, root=root) or {})}
@@ -1115,7 +1133,7 @@ def apply_typed_completions(module, *, root=".", journal=True) -> List[str]:
     module = (module or "").replace(" ", "_")
     closed: List[str] = []
     try:
-        blocks = _typed_blocks(played_plot(root, module), module)
+        blocks = _typed_blocks(played_plot(root, module), module, _arrivals(root, module))
         # S8 R7: a busy fence gives None here; nothing closes on this pass,
         # and the next pass reads again.
         response = (occupants.request(view=_completion_places(blocks, module), root=root, bounded=True)
