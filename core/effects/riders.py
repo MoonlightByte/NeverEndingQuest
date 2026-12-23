@@ -37,6 +37,14 @@ def free_uses():
     return {entry["label"]: entry["freeUse"] for entry in riders.values() if entry.get("freeUse")}
 
 
+@lru_cache(maxsize=1)
+def default_abilities():
+    """{label of every spell with a rider: the ability it hinders when the player names none, or None}."""
+    with open(TABLE, encoding="utf-8") as handle:
+        riders = json.load(handle)["riders"]
+    return {entry["label"]: entry.get("abilityIfNoneNamed") for entry in riders.values()}
+
+
 def rider_for(intent, effect):
     """The rider an effect op carries, or None: the cast's typed ``ability``,
     then its ``spellName``, then the effect's own name (T096 words that one
