@@ -125,6 +125,13 @@ def entry(catalog_id: Any) -> Optional[Dict[str, Any]]:
     return entries().get(catalog_id)
 
 
+def standard_entry(catalog_id: Any) -> Optional[Dict[str, Any]]:
+    """The SRD entry ``catalog_id`` names, or None. An underscore is read as a
+    hyphen (module ids are written with underscores, SRD ids never); nothing
+    else is bent, and a module id is never one."""
+    return entries().get(catalog_id.replace("_", "-")) if isinstance(catalog_id, str) else None
+
+
 # P3a: items a module authors in modules/<module>/module_items.json, typed by an
 # authored itemKey under the module's namespace. Only the loader builds their
 # ids, as MODULE_ID_PREFIX + "<namespace>/<itemKey>".

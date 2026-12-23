@@ -306,13 +306,17 @@ def _loot_check(item_name: Any, catalog_id: str, quantity: Any, price: Any, part
         record = None
     if record is not None:
         record = item_catalog.bridged_location(record, party.get("module"), wait=wait)
-    listing = item_catalog.resolve_loot(record, party.get("module"), wait=wait) if record is not None else []
+    listing, complete = (item_catalog.loot_resolution(record, party.get("module"), wait=wait)
+                         if record is not None else ([], False))
     cid = json.dumps(catalog_id)
     if _present(item_name):
         return {"error": "give either itemName or catalogId, not both", "listing": listing}
     # The entry comes from the pack loaded above with the caller's wait, never a second load on the global wait.
     found = pack["entries"].get(catalog_id)
     if found is None:
+        standard = _standard_take(catalog_id, quantity, price, listing) if complete else None
+        if standard is not None:
+            return dict(standard, listing=listing)
         return {"error": f"{cid} is not a module item here", "code": refusal_lines.UNRESOLVED, "listing": listing}
     if acquisition.stated_cost(price) not in ((None, ""), (0, "")):
         return {"error": "a listed item is taken at price 0 or with no price", "listing": listing}
@@ -326,6 +330,22 @@ def _loot_check(item_name: Any, catalog_id: str, quantity: Any, price: Any, part
     return {"entry": found, "quantity": quantity, "cost": 0, "rule": None, "listing": listing}
 
 
+def _standard_take(catalog_id: str, quantity: Any, price: Any, listing: List[Dict[str, Any]]
+                   ) -> Optional[Dict[str, Any]]:
+    """The check of the SRD item a catalogId names where only a listed id
+    belongs, as if itemName had named it; ``standard`` marks a take. None keeps
+    the refusal: no SRD id, a listed item of that name (its row must be taken,
+    or the room would keep it), or no stated price (a catalogId means free, an
+    itemName the list price; the storyteller says which)."""
+    entry = item_catalog.standard_entry(catalog_id)
+    if entry is None or acquisition.stated_cost(price)[0] is None:
+        return None
+    if any(e["name"].casefold() == entry["name"].casefold() for e in listing):
+        return None
+    checked = catalog_check(entry["name"], quantity, price, entry.get("kind"))
+    return checked if "error" in checked else dict(checked, standard=True)
+
+
 def catalog_check(item_name: Any, quantity: Any, price: Any = None, kind: Any = None, *,
                   catalog_id: Any = None, party: Any = None, wait=None) -> Dict[str, Any]:
     """The checks of one acquisition that need no sheet and no purse (#878).
@@ -335,7 +355,8 @@ def catalog_check(item_name: Any, quantity: Any, price: Any = None, kind: Any = 
     checked with it before review and display; the purchase runs it again.
     With a ``catalog_id`` (P3a) the take is checked against the current
     location's lootItems, read from ``party`` with ``wait``, and every result
-    carries ``listing``; ``kind`` is ignored.
+    carries ``listing``; ``kind`` is ignored. An id that is not listed but
+    names a standard item is checked as that item (_standard_take).
     """
     if _present(catalog_id):
         return _loot_check(item_name, catalog_id, quantity, price, party, wait)
@@ -397,6 +418,10 @@ def _acquire(character_name, item_name, quantity, price, request_id, party_track
         checked = catalog_check(item_name, quantity, price, kind, catalog_id=catalog_id, party=party,
                                 wait=_waiting("Checking the area..."))
         loot["listing"] = checked["listing"]
+        if checked.get("standard"):
+            # From here on it is the standard item, as if itemName had named it:
+            # no room stock, no location on the receipt.
+            catalog_id, item_name, kind = None, checked["entry"]["name"], checked["entry"].get("kind")
     path = _resolve(character_name)
     if path is None:
         return {"success": False, "error": f"no character sheet for {character_name!r}"}

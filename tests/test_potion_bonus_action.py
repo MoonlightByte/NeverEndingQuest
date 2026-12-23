@@ -964,6 +964,90 @@ def test_separate_catalog_rows_receipt_totals(tmp_path, monkeypatch, counts):
     assert "ACQUIRED=" + grant["message"] in compact_sheet(after).splitlines()
 
 
+NO_COINS = {"gold": 0, "silver": 0, "copper": 0}
+
+
+@pytest.fixture
+def looting(tmp_path, monkeypatch):
+    """Sable in Keep of Doom, in a room whose loot is ``room``."""
+    from types import SimpleNamespace
+    from core.managers import current_location, item_acquisition as buy
+
+    monkeypatch.chdir(tmp_path)
+    items = Path("modules/Keep_of_Doom/module_items.json")
+    items.parent.mkdir(parents=True)
+    items.write_bytes((Path(__file__).resolve().parents[1] / items).read_bytes())
+    path = tmp_path / "characters" / "sable.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(hero(equipment=[], currency={"gold": 17, "silver": 0, "copper": 0})))
+    party = {"module": "Keep_of_Doom", "partyMembers": ["Sable"], "partyNPCs": [],
+             "worldConditions": {"currentLocationId": "G01"}}
+    Path("party_tracker.json").write_text(json.dumps(party))
+    room = {"locationId": "G01", "lootItems": []}
+    game = SimpleNamespace(buy=buy, party=party, room=room, read=lambda: json.loads(path.read_text()))
+    monkeypatch.setattr(current_location, "current_location_data", lambda *a, **k: game.room)
+    game.take = lambda catalog_id, name="", quantity=1, price=NO_COINS, request="r": buy.execute_acquisition(
+        "Sable", name, quantity, price, request, party, "consumable", catalog_id=catalog_id)
+    game.check = lambda catalog_id, name="", quantity=1, price=NO_COINS: buy.catalog_check(
+        name, quantity, price, "consumable", catalog_id=catalog_id, party=party, wait=lambda: None)
+    return game
+
+
+@pytest.mark.parametrize("catalog_id", ["itemdef:srd/potion_of_healing", POTION])
+def test_a_standard_item_named_by_its_id_is_taken_as_that_item(looting, catalog_id):
+    """Seat 37: a gift written with an underscore was sent back, came again without its type, and was given twice."""
+    assert "error" not in looting.check(catalog_id)
+    done = looting.take(catalog_id)
+    assert done["success"] and done["catalog_id"] == POTION
+    by_id, = looting.read()["acquisitions"]
+    assert "source" not in by_id  # no room's loot is counted by it
+    assert looting.take(catalog_id)["replay"] and len(looting.read()["equipment"]) == 1
+    assert looting.take(None, "Potion of Healing", request="by name")["success"]
+    by_name = looting.read()["acquisitions"][1]
+    assert set(by_id) == set(by_name) and by_id["catalogId"] == by_name["catalogId"] == POTION
+    assert by_id["message"] == "Sable acquired 1 Potion of Healing (paid nothing; purse now 17 gold 0 silver 0 copper)"
+
+
+@pytest.mark.parametrize("catalog_id", ["itemdef:srd/Potion_of_Healing", "itemdef:srd/potion of healing",
+                                        "itemdef:srd/potion_healing", "potion_of_healing", "Potion of Healing",
+                                        "itemdef:module/keep_of_doom/potion_of_healing"])
+def test_nothing_but_the_underscore_is_read_into_an_id(looting, catalog_id):
+    for result in (looting.check(catalog_id), looting.take(catalog_id)):
+        assert result["error"] == f"{json.dumps(catalog_id)} is not a module item here"
+        assert result["code"] == "unresolved" and result["listing"] == []
+    assert looting.read()["equipment"] == []
+
+
+def test_a_standard_id_never_takes_what_the_room_lists_or_guesses_a_price(looting):
+    greater = "itemdef:srd/potion_of_greater_healing"
+    assert "error" not in looting.check(greater)
+    by_name = looting.check(None, "Torch", price=None)
+    assert by_name["cost"] > 0  # by name no price means the list price; by id it means free, so neither is assumed
+    assert looting.check("itemdef:srd/torch", price=None)["code"] == "unresolved"
+    assert looting.check("itemdef:srd/torch", price="free")["code"] == "unresolved"
+    assert "error" in looting.check(greater, name="Potion of Greater Healing")
+    looting.room["lootItems"] = [{"itemKey": "potion_of_greater_healing", "quantity": 1}]
+    refused = looting.take(greater)
+    assert not refused["success"] and [e["name"] for e in refused["listing"]] == ["Potion of Greater Healing"]
+    looting.room["lootItems"] = [{"itemKey": "no such key", "quantity": 1}]  # the list did not all resolve
+    assert "error" in looting.check(greater)
+    looting.room = None  # the room could not be read
+    assert "error" in looting.check(greater)
+    assert looting.read()["equipment"] == []
+
+
+def test_a_standard_id_keeps_the_rules_of_its_item(looting):
+    from core.nql import item_catalog
+
+    refused = looting.check("itemdef:srd/arrows")
+    assert "lots of 20" in refused["error"] and refused["listing"] == []
+    assert looting.take("itemdef:srd/arrows", quantity=20)["success"]
+    assert looting.read()["ammunition"][0]["quantity"] == 20
+    assert looting.take("itemdef:srd/torch", price={"gold": 99}, request="dear")["code"] == "cannot_pay"
+    for entry_id, entry in item_catalog.entries().items():
+        assert item_catalog.standard_entry(entry_id) is item_catalog.standard_entry(entry_id.replace("-", "_")) is entry
+
+
 def test_receipt_excludes_spent_incompatible_and_repeated_ids():
     from core.nql import acquisition, item_catalog
 
