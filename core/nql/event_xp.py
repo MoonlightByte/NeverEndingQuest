@@ -455,13 +455,16 @@ def _is_group(seed):
     return seed.kind == "creatures" and seed.range not in (None, (1, 1))
 
 
-def _subjects(root, module, *, groups=False):
+def _subjects(root, module, *, groups=False, rated=False):
+    """Who can be paid for. `rated` adds the people the module gives a rating who are
+    not hostile at first: beaten in a fight they pay by it, a peace with them does not."""
     game = Game(root, [module])
     return {
         seed.id: seed
         for seed in seeds(game, [])
         if (seed.kind == "creatures" and seed.range == (1, 1))
-        or (seed.kind == "person" and seed.attitude == "hostile")
+        or (seed.kind == "person" and (
+            seed.attitude == "hostile" or rated and _person_rating(seed, root) is not None))
         or (groups and _is_group(seed))
     }
 
@@ -1494,7 +1497,7 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
         module, place = _module_and_place(tracker)
         if live:
             rows = _exact_rows(live)
-            listed = _subjects(root, module, groups=True)
+            listed = _subjects(root, module, groups=True, rated=True)
             groups = {oid: seed for oid, seed in listed.items() if _is_group(seed)}
             found = _combat_ids(encounter, listed, rows, place)
             bound = {index: oid for index, oid in found.items() if oid not in groups}

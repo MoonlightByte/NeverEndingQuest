@@ -1576,6 +1576,7 @@ def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monke
     declared = json.loads(path.read_text(encoding="utf-8"))
     row = declared["dispositions"][0]
     assert (row["name"], row["challengeRating"]) == ("Thorn-Touched Dryad Sylara", 1)
+    row["disposition"] = "hostile"
     if rated != "row":
         del row["challengeRating"]
     if rated == "wrong":
@@ -1603,6 +1604,54 @@ def test_a_hostile_person_pays_the_same_in_peace_and_in_defeat(group_game, monke
     assert paid == [total // 2]
     if total:
         assert commit_all(game, [stand_down(oid)]) is None and game.each() == [total // 2] * 2
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+@pytest.mark.parametrize("rated, own, side, status, total", [
+    (True, None, "hostile", "unconscious", 200), (True, 2, "hostile", "dead", 450), (True, None, "hostile", "alive", 0),
+    (True, None, "party", "unconscious", 0), (False, None, "hostile", "unconscious", 0), (False, 2, "hostile", "dead", 450)])
+def test_a_rated_person_who_is_no_enemy_at_first_still_pays_when_beaten(
+        group_game, monkeypatch, tmp_path, rated, own, side, status, total):
+    """Sylara stands in her grove for all to see. A fight with her pays what it paid when she was marked hostile."""
+    import json
+    from web import web_interface as web
+
+    game, dm, name = group_game, web.dm_main, "Thorn-Touched Dryad Sylara"
+    oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    folder = tmp_path / "modules" / game.module
+    declared = json.loads((folder / "module_declaration.json").read_text(encoding="utf-8"))
+    row = declared["dispositions"][0]
+    assert (row["name"], row["disposition"], row["challengeRating"]) == (name, "indifferent", 1)
+    # The arrival and the welcome name her, in the game's own words.
+    (grove,) = [room for room in json.loads((folder / "areas" / "NCW001_BU.json").read_text(encoding="utf-8"))["locations"]
+                if room["locationId"] == "NC02"]
+    monkeypatch.setattr(dm.location_manager, "get_storage_at_location", lambda place: [])
+    monkeypatch.setattr(dm, "get_location_data_from_party_tracker", lambda party: grove)
+    assert dm._transition_arrival_facts(game.party).endswith(
+        '\n\n    PRESENT HERE (people at this place, not travelers; show them only as present, with no dialogue or new actions):'
+        '\n    [{"name": "%s"}]\n' % name)
+    assert dm._resume_people_here(game.party) == [name]
+    if not rated:
+        del row["challengeRating"]
+        (folder / "module_declaration.json").write_text(json.dumps(declared), encoding="utf-8")
+    (tmp_path / "characters" / "thorn_touched_dryad_sylara.json").write_text(json.dumps(
+        dict({"name": name, "hitPoints": 0, "maxHitPoints": 20}, **({"challengeRating": own} if own else {}))))
+    paid = []
+
+    def fight(number):
+        encounter = {"encounterId": "NC02-E%d" % number, "encounterSummary": "", "creatures": [
+            {"type": "player", "name": "Mara", "status": "alive"},
+            {"type": "npc", "faction": side, "name": name, "occupantId": oid, "status": status}]}
+        path = tmp_path / "encounter.json"
+        path.write_text(json.dumps(encounter))
+        monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", lambda e, c, amount, **k: (
+            paid.append(amount), dict(encounter, combatState={"completion": {"appliedRewards": {"Mara": amount}}}))[1])
+        game.xp.settle_combat(str(path), [], fence=0)
+
+    assert oid not in dict(game.xp.freeze(game.party).eligible)  # peace pays for enemies only
+    fight(1), fight(2)
+    # Once only. Without a rating of the module's own nothing changes for anybody.
+    assert paid == [total // 2, 0 if rated else total // 2]
 
 
 @CAMP
