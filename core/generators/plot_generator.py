@@ -71,7 +71,7 @@ def model_facing_plot_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     point = schema.get("properties", {}).get("plotPoints", {}).get("items", {}).get("properties", {})
     point.pop("prerequisites", None)
     side = point.get("sideQuests", {}).get("items", {}).get("properties", {})
-    for authored_only in ("completedScenes", "publicLead", "xpTier"):
+    for authored_only in ("completedScenes", "publicLead", "xpTier", "rewardOccupant"):
         point.pop(authored_only, None)
         side.pop(authored_only, None)
     if isinstance(point.get("location"), dict):
@@ -598,6 +598,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
                 entry.pop("completedScenes", None)
                 entry.pop("publicLead", None)
                 entry.pop("xpTier", None)
+                entry.pop("rewardOccupant", None)
             prompt += (
                 "\nREPAIR: your previous plot failed validation. Previous plot:\n"
                 + json.dumps({"plotPoints": previous.get("plotPoints", [])}, indent=2)
@@ -671,6 +672,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             entry.pop("completedScenes", None)
             entry.pop("publicLead", None)
             entry.pop("xpTier", None)
+            entry.pop("rewardOccupant", None)
         structure = _drop_null_keys(structure)
         self.dropped_completions = _keep_typed_completions(structure)
         return structure

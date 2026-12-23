@@ -993,6 +993,7 @@ class ModuleStitcher:
                         entry.pop("completedScenes", None)
                         entry.pop("publicLead", None)
                         entry.pop("xpTier", None)  # an unknown size is read as none given
+                        entry.pop("rewardOccupant", None)  # and a link to nobody as no link
                 validate_available_schema(data, schema_name, filename)
             for filename, schema_name in optional_files.items():
                 file_path = module_root / filename

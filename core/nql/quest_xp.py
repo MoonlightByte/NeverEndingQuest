@@ -9,6 +9,10 @@ The XP record keeps two facts under "quests": `closed`, the quests of each modul
 that were completed when this rule first met it (they are never paid), and
 `share`, the party as it stood before the last reply's actions ran (`hold`). A
 person who joins in the reply that finishes a quest has no part in it.
+
+A quest that is about one opponent of the module may name them, as a puzzle does
+(`rewardOccupant`). Ending it is then the same deed as a peace or a fight with
+them, and whichever comes first is paid.
 """
 import glob
 import json
@@ -23,6 +27,7 @@ from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
 from utils.xp import get_xp_for_cr
 
 FIELD = "xpTier"
+LINK = "rewardOccupant"
 TIERS = ("none",) + tuple(event_xp.PUZZLE_CR)
 
 
@@ -84,7 +89,7 @@ def _settle_locked(root, holding):
                if ident not in book["closed"][module] and _key(module, ident) not in ledger["subjects"]]
         for ident, price in _prices(root, module, due) if share and due else ():
             try:
-                paid = _pay(coordinator, root, module, ident, price, share) or paid
+                paid = _pay(coordinator, root, module, ident, price, share, live) or paid
             except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
                 raise
             except Exception as exc:  # who shares is still refreshed below
@@ -131,8 +136,15 @@ def _write_book(coordinator, ledger, book):
     _durable_write_json(coordinator.ledger_path, ledger)
 
 
-def _pay(coordinator, root, module, ident, price, share):
+def _pay(coordinator, root, module, ident, price, share, live):
     before, ledger = event_xp._ledger(coordinator, root)
+    oid, fought = _reward_occupant(root, module, ident, live)
+    if fought or oid in ledger["subjects"]:
+        price = 0
+    elif oid and price:
+        # As after a peace: they are still here, and what becomes of them later pays nothing.
+        ledger["subjects"][oid] = {"source": "settlement", "xp": price,
+                                   "method": event_xp.STAND_DOWN, "methodSource": "quest"}
     each = price // len(share)
     ledger["subjects"][_key(module, ident)] = {
         "source": "quest", "xp": price, "recipients": [{"characterId": cid, "xp": each} for _, cid in share]}
@@ -142,6 +154,22 @@ def _pay(coordinator, root, module, ident, price, share):
     event_xp._execute(coordinator, "quest-xp", parts, raise_if_save_stopped, root)
     info("QUEST XP: %s/%s paid %d, %d each" % (module, ident, price, each), category="xp_tracking")
     return each > 0
+
+
+def _reward_occupant(root, module, ident, live):
+    """The occupant whose pay this quest's pay is, and whether a fight already
+    ended with them. (None, False) for a quest that names nobody to be paid for."""
+    row = next((record.get(LINK) for found, parent, record in quest_record.entries(
+        quest_record.authored_plot(root, module)) if found == ident and parent is not None), None)
+    if not isinstance(row, dict):
+        return None, False
+    oid = "occ:%s/%s/%s" % (module, row.get("locationId"), row.get("occupant"))
+    known = event_xp._subjects(root, module)
+    if oid not in known:
+        warning("QUEST XP: %s/%s names %s, who is nobody to be paid for" % (module, ident, oid), category="xp_tracking")
+        return None, False
+    place = occupants.place_id(module, row["locationId"])
+    return oid, oid in event_xp._previous_combat(root, known, event_xp._exact_rows(live), place)
 
 
 def _prices(root, module, idents):

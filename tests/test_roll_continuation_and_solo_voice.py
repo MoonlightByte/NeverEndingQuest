@@ -2177,7 +2177,7 @@ def test_completed_scene_does_not_trigger_plot_repair(monkeypatch):
     row = dict(monster, id="PP001", title="Bridge", description="River", location="R01",
                status="not started", plotImpact="", nextPoints=[], sideQuests=[
                    dict(monster, id="SQ001", title="Side", description="Flood", involvedLocations=["R01"],
-                        status="not started", plotImpact="")])
+                        status="not started", plotImpact="", rewardOccupant="somebody", xpTier="huge")])
     answer = Box(choices=[Box(message=Box(content=json.dumps(dict(plotPoints=[row]))))])
     send = Mock(return_value=answer)
     monkeypatch.setattr(plot_generator, "capture_and_fanout", send)
@@ -2188,7 +2188,7 @@ def test_completed_scene_does_not_trigger_plot_repair(monkeypatch):
     assert not generator.validate_plot(dict(output, plotTitle="A", mainObjective="B"),
                                        dict(locations=[dict(locationId="R01")]))
     send.assert_called_once()
-    assert "completedScenes" not in json.dumps(output)
+    assert not [field for field in ("completedScenes", "rewardOccupant", "xpTier") if field in json.dumps(output)]
 
 
 def test_completed_scene_linked_install_root_zero_opens(restored_scene, monkeypatch):
@@ -2855,7 +2855,7 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     before = copy.deepcopy(plot)
     assert clean_leads(plot, rooms) == [] and plot == before
     leads = {key: e["publicLead"] for key, _, e in quest_record.entries(plot) if "publicLead" in e}
-    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 18, "Keep_of_Doom": 14}[module]
+    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 19, "Keep_of_Doom": 14}[module]
     levels = {key: [w.get("recommendedLevel") for w in lead["waypoints"]] for key, lead in leads.items()
               if any("recommendedLevel" in w for w in lead["waypoints"])}
     assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP004=[3]), Keep_of_Doom=dict(
@@ -2884,6 +2884,24 @@ def test_creator_keeps_waypoints_true_when_rooms_are_renumbered():
         _way(to="B11", publicRoad=["A11", "B11"], after=dict(visited=["A11"]), until=dict(visited=["B11"], revisited=["B11"], completed=["B01"])),
         None, dict(publicRoad="A01", after=3)]
     assert not _update_completion_ids(dict(publicLead=[1]), dict(A01="A11"))
+    linked = dict(rewardOccupant=dict(locationId="A01", occupant="guard"))
+    assert _update_completion_ids(linked, dict(A01="A11")) and linked == dict(
+        rewardOccupant=dict(locationId="A11", occupant="guard"))
+    assert not any(_update_completion_ids(dict(rewardOccupant=odd), dict(A01="A11"))
+                   for odd in (None, "A01", {}, dict(locationId=["A01"])))
+
+
+@pytest.mark.parametrize("field, odd", [("rewardOccupant", "somebody"), ("xpTier", "huge"), ("publicLead", 3)])
+def test_an_odd_author_only_field_does_not_stop_publication(tmp_path, field, odd):
+    import json
+    from core.generators.module_stitcher import ModuleStitcher
+    row = dict(id="PP001", title="Bridge", description="River", location="R01", status="not started", plotImpact="",
+               nextPoints=[], sideQuests=[dict(id="SQ001", title="Side", description="Flood", involvedLocations=["R01"],
+                                               status="not started", plotImpact="", **{field: odd})])
+    (tmp_path / "module_plot.json").write_text(json.dumps(dict(plotTitle="A", mainObjective="B", plotPoints=[row])))
+    (tmp_path / "module_context.json").write_text("{}")
+    checked = ModuleStitcher._validate_required_publication_files(ModuleStitcher.__new__(ModuleStitcher), str(tmp_path))
+    assert checked == (False, "Required areas directory is missing")  # the plot itself was taken
 
 
 def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
@@ -2903,7 +2921,8 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
         for _, parent, entry in quest_record.entries(plot):
             entry.update(publicLead=lead, status="in progress")
             if parent is not None:
-                entry["xpTier"] = "milestone"  # D-XP-9: read by core/nql/quest_xp.py alone
+                entry["xpTier"] = "milestone"  # D-XP-9: both read by core/nql/quest_xp.py alone
+                entry["rewardOccupant"] = dict(locationId="R01", occupant="sentinel_guard")
         path.write_text(json.dumps(plot))
     assert all("Sentinel" in path.read_text() for path in files)
     bodies = _scene_inputs(room, "Old_World", "R", monkeypatch)
@@ -2938,7 +2957,8 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
             send()
     assert [b[:4] for b in bodies[-4:]] == ["T090", "T093", "T059", "T037"]
     assert all("xpTier" in path.read_text() for path in files)
-    assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b or "xpTier" in b or "milestone" in b]
+    assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b or "xpTier" in b or "milestone" in b
+                or "rewardOccupant" in b or "sentinel_guard" in b]
 
 
 @pytest.fixture
