@@ -5231,3 +5231,182 @@ def test_file_writer_drops_only_half_an_emoji(tmp_path, text, saved):
     assert ('"%s"' % saved).encode() in (tmp_path / "x.json").read_bytes()
     assert safe_json_load(str(tmp_path / "x.json")) == {"text": [saved]}
     assert sanitize_text(saved) == saved
+
+
+_NO_CREDIT = dict(disposition="completed", http_status=429, error_code="insufficient_quota", provider="openai")
+_NO_NET = dict(disposition="reissue_limit", http_status=None, provider="openai", connection_class="no_connection")
+_FIGHT_KEPT = "The fight is saved as it stands. "
+
+
+@pytest.fixture
+def refused_fight(tmp_path, monkeypatch):
+    """The real fight loop in a typed fight of two; only the round itself is scripted."""
+    import json
+    import shutil
+    from types import SimpleNamespace
+    from core.managers import combat_manager as combat
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+    from web import shared_state
+
+    repo = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    for name in ("data", "schemas", "prompts"):
+        Path(name).symlink_to(repo / name)
+    module = Path("modules/The_Thornwood_Watch")
+    for name in ("areas", "monsters"):
+        shutil.copytree(repo / module / name, module / name)
+    for source in (module / "areas").glob("*_BU.json"):
+        shutil.copy(source, source.with_name(source.name.replace("_BU", "")))
+    for name in ("characters", "modules/encounters", "modules/conversation_history"):
+        Path(name).mkdir(parents=True)
+    Path("characters/pip.json").write_text(json.dumps({
+        "name": "Pip", "type": "player", "character_type": "player", "character_role": "player", "level": 1,
+        "race": "Orc", "class": "Fighter", "hitPoints": 12, "maxHitPoints": 12, "armorClass": 14,
+        "abilities": dict.fromkeys(("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"), 12),
+        "status": "alive", "condition": "none", "equipment": [], "attacksAndSpellcasting": [],
+        "experience_points": 0, "exp_required_for_next_level": 300}))
+    ids = ["cmb-player-pip-1", "cmb-enemy-wolf-1"]
+    party = {"module": "The_Thornwood_Watch", "partyMembers": ["Pip"], "partyNPCs": [], "worldConditions": {
+        "year": 1492, "month": "Springmonth", "day": 1, "time": "09:00:00", "activeCombatEncounter": "RO01-E1",
+        "currentLocation": "Rangers' Command Post", "currentLocationId": "RO01", "currentAreaId": "RO001"}}
+    Path("party_tracker.json").write_text(json.dumps(party))
+    Path("modules/conversation_history/combat_conversation_history.json").write_text(json.dumps([
+        {"role": "system", "content": "Fight."}, {"role": "system", "content": "Current Combat Encounter: RO01-E1"},
+        {"role": "assistant", "content": '{"combat_round": 1, "narration": "It growls.", "actions": []}'}]))
+    path = Path("modules/encounters/encounter_RO01-E1.json")
+
+    def first(actor):
+        row = dict(status="alive", conditions=[], actions={"actionType": "", "target": ""}, armorClass=13,
+                   currentHitPoints=12, maxHitPoints=12)
+        path.write_text(json.dumps({"encounterId": "RO01-E1", "encounterSummary": "A wolf.", "creatures": [
+            dict(row, name="Pip", type="player", combatantId=ids[0], faction="party", initiative=9),
+            dict(row, name="Wolf", type="enemy", monsterType="wolf", combatantId=ids[1], faction="hostile", initiative=8),
+        ], "sceneFacts": {"contractVersion": "typed-agentic-v1", "revision": 0, "participants": [
+            dict(combatantId=key, sourceKind=kind, sourceRef=ref, displayName=name, participation="active",
+                 initiativeEligible=True, persistence=kept) for key, kind, ref, name, kept in (
+                (ids[0], "character", "characters/pip.json", "Pip", "canonical_character"),
+                (ids[1], "monster", "modules/The_Thornwood_Watch/monsters/wolf.json", "Wolf", "encounter"))],
+            "relations": [], "objectives": [], "disclosureGrants": []},
+            "combatState": {"version": 1, "pipelineMode": "agentic", "revision": 0, "phase": "awaiting_actor",
+                            "round": 1, "initiativeOrder": ids if actor == "Pip" else ids[::-1], "turnCursor": 0,
+                            "actedThisRound": [], "pendingTurn": None, "pendingDelivery": None,
+                            "activation": {"status": "active", "trackerActivated": True}}}))
+
+    seen = SimpleNamespace(sent=[], events=[], reads=0)
+
+    def play(answers, lines, start="Pip", first_line=None, envelope=_NO_CREDIT, box=True):
+        """`answers` per round played: True refused, a name = that actor is next; then the loop is stopped."""
+        first(start)
+        answers, lines = iter(answers), iter(lines)
+
+        def round_(where, actors, *args, **_kwargs):
+            seen.sent.append((actors[0], args[2]))
+            answer = next(answers, None)
+            if answer is None:
+                raise KeyboardInterrupt
+            if answer is True:
+                raise LiveProviderCompletedError("T096", dict(envelope))
+            data = json.loads(path.read_text())
+            data["combatState"].update(initiativeOrder=ids if answer == "Pip" else ids[::-1])
+            path.write_text(json.dumps(data))
+            return {"encounter": data, "narration": "Blows fall.", "events": []}
+
+        def read(_prompt=""):
+            seen.reads += 1
+            return next(lines)
+
+        monkeypatch.setattr(combat, "execute_agentic_turn", round_)
+        monkeypatch.setattr(combat, "input", read, raising=False)
+        monkeypatch.setattr(combat, "_display_combat_notice", lambda text: seen.events.append(text))
+        monkeypatch.setattr(combat, "capture_and_fanout", lambda *a, **k: SimpleNamespace(usage=None, model="m", choices=[
+            SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='{"combat_round": 1, "narration": "It waits.", "actions": []}'))]))
+        monkeypatch.setattr(shared_state, "has_player_output_sink", lambda: box)
+        monkeypatch.setattr(shared_state, "emit_player_output", lambda event: event.get("type") != "input_suggestion"
+                            or not seen.events.append((event["reason"], event["content"])))
+        with pytest.raises(KeyboardInterrupt):
+            combat.run_combat_simulation("RO01-E1", party, {"name": "Post", "locationId": "RO01"}, first_line=first_line)
+        assert json.loads(path.read_text())["combatState"]["phase"] == "awaiting_actor"
+        return seen
+
+    seen.play, seen.ids = play, ids
+    return seen
+
+
+def test_a_refused_action_stays_in_the_fight_and_the_next_line_counts(refused_fight):
+    seen = refused_fight.play([True, True], ["I strike.", "I strike.", "I shove it."])
+    told = [e for e in seen.events if isinstance(e, str)]
+    assert seen.sent == [(seen.ids[0], "I strike."), (seen.ids[0], "I strike."), (seen.ids[0], "I shove it.")]
+    assert seen.reads == 3  # no line is swallowed, none is sent without the player
+    assert len(told) == 2 and set(told) == {
+        "Account problem: your OpenAI account has run out of credit or reached its spending limit. Add credit on the "
+        "OpenAI website. " + _FIGHT_KEPT + "Send your action again when you're ready."}
+    assert [e for e in seen.events if e not in told] == [("lost_words", "I strike.")] * 2
+
+
+def test_a_terminal_sends_the_kept_fight_line_on_enter(refused_fight, capsys):
+    seen = refused_fight.play([True], ["I strike.", ""], box=False)
+    assert seen.sent == [(seen.ids[0], "I strike.")] * 2
+    assert "Press Enter to send it again, or type something else." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("line,back", [("go on", []), ("I strike.", [("lost_words", "I strike.")])])
+def test_a_refused_enemy_turn_waits_for_a_line_and_gives_it_back(refused_fight, line, back):
+    # Nothing is sent again without the player, and their early words are not lost.
+    seen = refused_fight.play([True, "Pip"], [line, "I dodge."], start="Wolf", envelope=_NO_NET)
+    assert [actor for actor, _line in seen.sent] == [seen.ids[1], seen.ids[1], seen.ids[0]]
+    assert seen.sent[-1][1] == "I dodge."
+    assert seen.events == ["Couldn't reach OpenAI. Check your internet connection, then try again. " + _FIGHT_KEPT
+                           + "Send 'go on' to continue the fight."] + back
+
+
+@pytest.mark.parametrize("start,first_line,lines,sent,back", [
+    ("Pip", "I strike.", [], ["I strike."], []),
+    ("Pip", "go on", ["I dodge."], ["I dodge."], []),
+    ("Wolf", "I strike.", ["I dodge."], [None, "I dodge."], [("lost_words", "I strike.")]),
+])
+def test_the_line_that_reopens_a_fight_is_the_action_or_comes_back(refused_fight, start, first_line, lines, sent, back):
+    seen = refused_fight.play([] if start == "Pip" else ["Pip"], lines, start=start, first_line=first_line)
+    assert [text if actor == seen.ids[0] else None for actor, text in seen.sent] == sent
+    assert seen.events == back
+
+
+def test_the_games_own_bound_still_leaves_the_fight_for_a_go_on(refused_fight):
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+
+    with pytest.raises(LiveProviderCompletedError):
+        refused_fight.play([True], ["I strike."], envelope={"disposition": "turn_call_ceiling", "provider": "openai"})
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_no_fight_or_level_up_refusal_sends_the_player_to_load(monkeypatch, hosted):
+    from utils import provider_errors as errors
+
+    monkeypatch.setattr(errors, "_through_gateway", lambda provider: hosted)
+    categories = tuple(errors._ACCOUNT_REFUSALS) + ("turn_call_ceiling", "repeated_failure", "unknown", None)
+    classes = (None, "no_connection", "rate_limited", "service_error", "no_answer", "bad_key", "out_of_quota")
+    for moment, tail in (("combat", "end your action again"), ("combat_go_on", "end 'go on' to continue the fight")):
+        for category in categories:
+            for kind in classes:
+                line = errors.fight_refusal_line(dict(category=category, provider="openai", connection_class=kind), moment)
+                assert tail in line and "is saved as it stands" in line and "load your game" not in line
+    for kind in classes:
+        for category in tuple(errors._ACCOUNT_REFUSALS) + ("turn_call_ceiling",):
+            line = errors.provider_refusal_line(dict(category=category, provider="openai", connection_class=kind), "level_up")
+            assert "level-up has not been applied" in line and "resend" not in line and "send your action" not in line
+
+
+def test_a_missing_connection_is_named_in_a_turn():
+    from utils import provider_errors as errors
+
+    refusal = dict(category="reissue_limit", provider="openai", connection_class="no_connection")
+    line = errors.provider_refusal_line(refusal, "turn")
+    assert line.startswith("Couldn't reach OpenAI. Check your internet connection, then try again.")
+    other = errors.provider_refusal_line(dict(refusal, connection_class="service_error"), "turn")
+    assert other.startswith("Your turn didn\u2019t go through.")
+
+
+def test_a_retry_notice_promises_only_the_try_that_runs():
+    from utils.provider_errors import player_exits_notice
+
+    line = player_exits_notice()
+    assert line.startswith("Your turn is safe and the game is trying again.") and "keep retrying" not in line

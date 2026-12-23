@@ -3,7 +3,7 @@ import { emitC } from '../../services/socket'
 import { useDialogs, useLog } from '../../stores'
 import { spendDisclaimer } from '../layout/spendText'
 import {
-  GUIDE_FOOTER, GUIDE_HEADING, GUIDE_INTRO, GUIDE_STEPS, KEY_HELP, KEY_NO_KEYCHAIN, KEY_RESTART,
+  GUIDE_FOOTER, GUIDE_HEADING, GUIDE_INTRO, GUIDE_STEPS, KEY_HELP, KEY_NO_KEYCHAIN, KEY_NO_RESTART,
   START_ADVENTURE, canStartAfter, keyCheckText, needsOpenaiKey,
 } from './keySetupText'
 import { resumeGatedAction } from './keyGate'
@@ -298,7 +298,7 @@ function LocalProviderPanelBody() {
         {keyCheck && keyCheckText(keyCheck) && (
           <p className="neq-settings-status-parity neq-key-check" data-result={keyCheck.result} role="status">
             {keyCheckText(keyCheck)}
-            {keyCheck.restart_needed && <> {KEY_RESTART}</>}
+            {keyCheck.game_running && <> {KEY_NO_RESTART}</>}
           </p>
         )}
         {settings.openaiKeychain === false && settings.openaiHasKey && (

@@ -192,6 +192,7 @@ from core.combat.down_scene import (
 )
 from core.managers import roll_prompt
 from core.managers.combat_orchestrator import CombatTurnPaused, execute_agentic_turn, open_roll_request
+from utils.provider_errors import classify_provider_error, fight_refusal_line
 from core.combat.invocation import InvocationSupersededError
 from utils.capture.live_provider_call import LiveProviderCompletedError, LiveProviderSuperseded, _limit_envelope
 
@@ -1807,6 +1808,41 @@ def _offer_opening_action(text):
     show_player_notice(line, opening_action=True)
     emit_player_output({"type": "input_suggestion", "channel": "input_suggestion",
                         "content": text, "opening_action": True})
+
+
+def _give_line_back(text):
+    """Return a fight line the game could not carry out, as a turn's words come
+    back (#1960): into the web box, never sent by itself. A terminal has no
+    box: True, and an empty Enter at the next read sends it."""
+    from web.shared_state import emit_player_output, has_player_output_sink
+
+    if not has_player_output_sink():
+        print("Press Enter to send it again, or type something else.")
+        return True
+    emit_player_output({"type": "input_suggestion", "channel": "input_suggestion",
+                        "content": text, "reason": "lost_words"})
+    return False
+
+
+def _refused_fight_turn(refused, json_file_path, typed, rolled=False):
+    """What a refused call leaves in an open fight: (the line for the player,
+    their words to give back or None). The turn itself is kept (#1087), and
+    the same words again are the same action, never a second one (#1118).
+    ``rolled``: the words answered the game's own roll request."""
+    from core.managers.combat_transaction import live_exchanges
+
+    encounter = safe_json_load(json_file_path) or {}
+    _ids, automatic = _agentic_actor_window(encounter)
+    words = None
+    if not automatic:
+        words = typed if isinstance(typed, str) and typed.strip() else None
+        if rolled and not _open_weapon_roll_prompt(json_file_path):
+            # The roll was taken: what still waits is the action it belongs to.
+            exchanges = live_exchanges((encounter.get("combatState") or {}).get("pendingTurn"))
+            last = exchanges[-1] if exchanges else {}
+            words = last.get("spokenInput") or last.get("playerInput")
+    line = fight_refusal_line(classify_provider_error(refused), "combat_go_on" if automatic else "combat")
+    return line, words
 
 
 def _open_weapon_roll_prompt(json_file_path):
@@ -4361,8 +4397,12 @@ def run_combat_simulation(
     party_tracker_data,
     location_info,
     invocation_claim=None,
+    first_line=None,
 ):
-   """Borrow outer combat authority, or own the complete direct/CLI entry."""
+   """Borrow outer combat authority, or own the complete direct/CLI entry.
+
+   ``first_line`` is the line that brought the player back into a live fight.
+   It is their action if the fight waits for one, else it is given back."""
    from utils.capture.live_provider_call import combat_execution_authority
 
    with combat_execution_authority(invocation_claim) as claim:
@@ -4374,6 +4414,7 @@ def run_combat_simulation(
                location_info,
                invocation_claim=claim,
                owned_round_scope=owned_round_scope,
+               first_line=first_line,
            )
        finally:
            _finish_owned_combat_round_scope(owned_round_scope)
@@ -4458,6 +4499,7 @@ def _run_combat_simulation(
     location_info,
     invocation_claim=None,
     owned_round_scope=None,
+    first_line=None,
 ):
    """Main function to run the combat simulation"""
    print(f"\n[COMBAT_MANAGER] ========== COMBAT SIMULATION START ==========")
@@ -5351,6 +5393,14 @@ This is narration only. Do not advance the round or apply any combat action."""
    # S8 (Q2): busy stores in a row, by the automatic turn they hold.
    busy_window = busy_window_now = None
    busy_streak = 0
+   # A refused call does not end the fight: a turn the game plays waits for
+   # one line first, so nothing is sent again without the player.
+   wait_after_refusal = False
+   # A line typed before the fight could take it: the player's action if
+   # nothing has happened since, else given back to them.
+   carried_line = None if is_go_on(first_line) else (first_line or None)
+   carried_is_current = True
+   held_words = None
 
    def require_retry_authority():
        raise_if_save_stopped()
@@ -5726,6 +5776,26 @@ This is narration only. Do not advance the round or apply any combat action."""
            agentic_actor_ids, automatic_initiative_step = _agentic_actor_window(
                encounter_data
            )
+           if wait_after_refusal and automatic_initiative_step:
+               raise_if_save_stopped()
+               try:
+                   with memory_wait_budget.player_prompt():
+                       waiting_line = input(f"{stats_display} {player_name_display}: ")
+               except EOFError:
+                   break
+               _require_current_combat_invocation(invocation_claim)
+               if not waiting_line.strip():
+                   continue
+               if not is_go_on(waiting_line):
+                   carried_line = waiting_line
+               from utils.capture.live_provider_call import get_live_turn_scope
+
+               waiting_scope = get_live_turn_scope()
+               if waiting_scope is not None:
+                   waiting_scope.renew_generation_budget("combat_input")
+           wait_after_refusal = False
+           if automatic_initiative_step:
+               carried_is_current = False
            current_window = _automatic_retry_window(
                encounter_id, encounter_data, agentic_recovery["action"],
                agentic_actor_ids, automatic_initiative_step,
@@ -5906,14 +5976,25 @@ This is narration only. Do not advance the round or apply any combat action."""
                opening_action = (
                    None if weapon_roll_prompt else take_opening_action(json_file_path)
                )
-               if opening_action:
-                   _offer_opening_action(opening_action)
-               with roll_prompt.reading_line(
-                   _open_line_roll(json_file_path) if agentic_mode else None
-               ), memory_wait_budget.player_prompt():
-                   user_input_text = input(
-                       weapon_roll_prompt or f"{stats_display} {player_name_display}: "
-                   )
+               line_now, carried_line = carried_line, None
+               if line_now and (weapon_roll_prompt or not carried_is_current):
+                   held_words = line_now if _give_line_back(line_now) else None
+                   line_now = opening_action = None
+               if line_now:
+                   opening_action = None
+                   user_input_text = line_now
+               else:
+                   if opening_action:
+                       _offer_opening_action(opening_action)
+                   with roll_prompt.reading_line(
+                       _open_line_roll(json_file_path) if agentic_mode else None
+                   ), memory_wait_budget.player_prompt():
+                       user_input_text = input(
+                           weapon_roll_prompt or f"{stats_display} {player_name_display}: "
+                       )
+                   if held_words and not user_input_text.strip():
+                       user_input_text = held_words
+                   held_words = None
                if weapon_roll_prompt:
                    weapon_roll_answer = user_input_text
                    if not user_input_text.strip():
@@ -6307,6 +6388,30 @@ This is narration only. Do not advance the round or apply any combat action."""
                        raise
                    _warn_unowned_supersession(exc, json_file_path)
                    raise CombatTurnPaused("unowned supersession") from exc
+               except LiveProviderCompletedError as refused:
+                   # The fight stays open where it stands. Nothing is sent
+                   # again until the player's next line, and that line counts.
+                   _require_current_combat_invocation(invocation_claim)
+                   if classify_provider_error(refused)["category"] == "turn_call_ceiling":
+                       raise  # the game's own bound keeps its "go on" read
+                   error(
+                       "FAILURE: A combat provider call was refused; the fight waits for the player",
+                       exception=refused,
+                       category="combat_events",
+                   )
+                   refusal_line, words = _refused_fight_turn(
+                       refused, json_file_path,
+                       None if automatic_initiative_step
+                       else raw_combat_input_text if weapon_roll_answer is None
+                       else weapon_roll_answer,
+                       rolled=weapon_roll_answer is not None,
+                   )
+                   _display_combat_notice(refusal_line)
+                   if words:
+                       held_words = words if _give_line_back(words) else None
+                   wait_after_refusal = True
+                   retry_window = None
+                   continue
            except (CombatTurnPaused, CombatTransactionError) as exc:
                # S8: a Load, Reset or Exit waiting on the same lock owns a
                # busy store; unwind as the supersede, with no pause line.

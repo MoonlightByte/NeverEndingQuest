@@ -38,6 +38,16 @@ describe('provider and voice settings behavior', () => {
     expect(screen.queryByText('Key saved.')).toBeNull()
   })
 
+  it('says after a key save that a running game needs no restart', () => {
+    useDialogs.setState(s => ({ settings: { ...s.settings, provider: 'openai', openaiHasKey: true } }))
+    render(<SettingsMenu />)
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    act(() => useDialogs.getState().setOpenaiKeyCheck({ result: 'accepted', game_running: true }))
+    expect(screen.getByRole('status').textContent).toMatch(/You don’t need to restart the game\.$/)
+    act(() => useDialogs.getState().setOpenaiKeyCheck({ result: 'accepted', game_running: false }))
+    expect(screen.getByRole('status').textContent).not.toContain('restart')
+  })
+
   it('times out an unanswered endpoint probe and accepts a successful retry', () => {
     vi.useFakeTimers()
     useDialogs.getState().setProvider({ provider: 'lmstudio' })

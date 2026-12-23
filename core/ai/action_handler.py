@@ -7091,9 +7091,10 @@ def process_action(
                         invocation_claim=invocation_claim,
                     )
                 except LiveProviderCompletedError as refused:
-                    # #1087: a refused combat call ends this window. Nothing
-                    # was cleared: the fight stays active and resumes at the
-                    # next start or Load. The one selector says why.
+                    # #1087: a refused call before the fight's first turn
+                    # ends this window. Nothing was cleared: the fight stays
+                    # active and goes on at the player's next line. The one
+                    # selector says why.
                     error(
                         "FAILURE: A combat provider call was refused; the fight is kept",
                         exception=refused,
@@ -7103,6 +7104,7 @@ def process_action(
                     return create_return(status="error", response_data={
                         "provider_refusal": refusal["category"],
                         "provider_refusal_provider": refusal["provider"],
+                        "provider_refusal_connection": refusal["connection_class"],
                         "provider_refusal_moment": "combat",
                         "active_encounter": encounter_id,
                     })

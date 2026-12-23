@@ -360,6 +360,7 @@ from utils.provider_errors import (  # noqa: E402
     PROVIDER_RETRY_MAX_DELAY,
     QUIET_RETRY_CATEGORIES,
     account_refusal_message,
+    fight_refusal_line,
     classify_provider_error,
     provider_refusal_line,
     provider_failure_policy,
@@ -7721,12 +7722,20 @@ def _action_failure_player_message(result):
     if isinstance(source_data, dict) and source_data.get("recovery_required") is True:
         return MODULE_RECOVERY_FAILURE_MESSAGE
     if isinstance(source_data, dict):
-        refusal_text = account_refusal_message(
-            source_data.get("provider_refusal"),
-            source_data.get("provider_refusal_provider"),
-            # A refused combat call left its fight saved (#1087).
-            "combat" if source_data.get("provider_refusal_moment") == "combat" else "after_narration",
-        )
+        if source_data.get("provider_refusal_moment") == "combat":
+            # A refused combat call left its fight saved (#1087). The turn's
+            # own action was played, so the player's next line only goes on.
+            refusal_text = fight_refusal_line({
+                "category": source_data.get("provider_refusal"),
+                "provider": source_data.get("provider_refusal_provider"),
+                "connection_class": source_data.get("provider_refusal_connection"),
+            }, "combat_go_on")
+        else:
+            refusal_text = account_refusal_message(
+                source_data.get("provider_refusal"),
+                source_data.get("provider_refusal_provider"),
+                "after_narration",
+            )
         if refusal_text is not None:
             return refusal_text
     return SAFE_ACTION_FAILURE_MESSAGE
@@ -11488,6 +11497,11 @@ class _CombatContinuation:
     encounter_id: str
 
 
+# Returned for a live fight a refused call left as it was: the game loop reads
+# the player's next line, which tries again.
+_COMBAT_WAITS = object()
+
+
 def _combat_continuation_available(party_tracker, encounter_id):
     from core.managers.combat_state import live_encounter_id
 
@@ -12208,10 +12222,12 @@ def _report_effects_migration(result):
 
 
 def _resume_active_combat(
-    party_tracker_data, active_encounter_id, claim, main_system_prompt_text, *, source
+    party_tracker_data, active_encounter_id, claim, main_system_prompt_text, *, source, first_line=None
 ):
     """Resume the tracker's active fight, at startup or on a player's input (#230).
 
+    ``first_line`` is that input: the fight takes it as the player's action
+    when it waits for one, and gives it back otherwise.
     Returns (outcome, party_tracker_data, conversation_history); outcome is
     None when the game loop goes on, else the loop returns it.
     """
@@ -12252,14 +12268,14 @@ def _resume_active_combat(
     try:
         combat_result = run_combat_simulation(
             active_encounter_id, party_tracker_data, location_data_resume,
-            invocation_claim=claim,
+            invocation_claim=claim, first_line=first_line,
         )
     except LiveProviderCompletedError as refused:
         # #1087: a refused combat call leaves the fight saved and active.
         combat_result = None
         refusal = classify_provider_error(refused)
         combat_ceiling = refusal["category"] == "turn_call_ceiling"
-        combat_refusal_line = provider_refusal_line(refusal, "combat")
+        combat_refusal_line = fight_refusal_line(refusal, "combat" if first_line else "combat_go_on")
     except CombatLeaseBusy as busy:
         # S8: a busy combat store outside a round leaves the fight saved and
         # active, as a refusal does. A Load, Reset or Exit waiting on the
@@ -12321,6 +12337,11 @@ def _resume_active_combat(
                 "The active encounter was preserved for recovery and "
                 "no post-combat narration was requested."
             )
+            if source == "input" and combat_refusal_line is not None:
+                # A refused call is no reason to stop the game: the fight is
+                # as it was, and only the player's next line tries again.
+                show_player_notice(combat_refusal_line, color="yellow")
+                return _COMBAT_WAITS, party_tracker_data, conversation_history
             if source == "input":
                 # #230: a fight re-entered from an input that still cannot
                 # resume pauses on the controls; it is never re-sent.
@@ -13320,7 +13341,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 )
             if isinstance(outcome, _CombatContinuation):
                 combat_continuation = outcome
-            elif outcome is not None:
+            elif outcome is not None and outcome is not _COMBAT_WAITS:
                 return outcome
             companion_advancement.next_turn()
             continue
@@ -13457,12 +13478,14 @@ def _main_game_loop(startup_authority, turn_authority):
                 )
             continue
 
-        # #230 (D-230-1/2): a fight still live after a mid-session break is
-        # re-entered on this input, as at startup; the typed line is not sent.
+        # #230 (D-230-1): a fight still live after a mid-session break is
+        # re-entered on this input, as at startup; the line goes with it.
         live_encounter_id = _live_active_encounter(party_tracker_data)
         if live_encounter_id:
+            from core.combat.down_scene import is_go_on
             from utils.capture.live_provider_call import combat_execution_authority
 
+            fight_line = None if is_go_on(user_input_text) else user_input_text
             with combat_execution_authority() as resume_claim:
                 outcome, party_tracker_data, conversation_history = _resume_active_combat(
                     party_tracker_data,
@@ -13470,8 +13493,11 @@ def _main_game_loop(startup_authority, turn_authority):
                     resume_claim,
                     main_system_prompt_text,
                     source="input",
+                    first_line=fight_line,
                 )
-            if isinstance(outcome, _CombatContinuation):
+            if outcome is _COMBAT_WAITS:
+                held_offer = fight_line if fight_line and _offer_lost_words(fight_line) else None
+            elif isinstance(outcome, _CombatContinuation):
                 combat_continuation = outcome
             elif outcome is not None:
                 return outcome

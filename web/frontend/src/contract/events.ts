@@ -331,7 +331,7 @@ export interface ServerEvents {
   /** #1399 G1: the typed result of checking a saved key; never the key or provider text. */
   openai_key_check: {
     result: 'checking' | 'no_new_key' | 'accepted' | 'rejected' | 'rate_limited' | 'denied' | 'no_quota' | 'unreachable';
-    has_key?: boolean; wait_seconds?: number | null; restart_needed?: boolean;
+    has_key?: boolean; wait_seconds?: number | null; game_running?: boolean;
   };
   gemini_key_status: { has_key: boolean };
   claude_key_status: { has_key: boolean };

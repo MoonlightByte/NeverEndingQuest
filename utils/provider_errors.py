@@ -283,7 +283,9 @@ _HOSTED_REISSUE_LIMIT_LINES = {
     "after_narration": "that action could not be completed, and no further actions from that reply were applied. This is a problem on the game's side, not anything you did. You don't need to do anything except wait a few minutes, then continue. If it still doesn't work, come back a little later. Your adventure will be right where you left it.",
     "welcome": "the DM couldn't open the scene. This is a problem on the game's side, not anything you did. Nothing in your game was changed. You don't need to do anything except wait a few minutes, then tell the DM what you do next. If it still doesn't work, come back a little later. Your adventure will be right where you left it.",
     "followup": "the DM couldn't narrate what comes next. This is a problem on the game's side, not anything you did. What already happened in your game is kept. You don't need to do anything except wait a few minutes, then continue. If it still doesn't work, come back a little later. Your adventure will be right where you left it.",
-    "combat": "the fight couldn't go on. This is a problem on the game's side, not anything you did. The fight is saved as it stands. You don't need to do anything except wait a few minutes, then load your game to continue the fight. If it still doesn't work, come back a little later. Your adventure will be right where you left it.",
+    "combat": "the fight couldn't go on. This is a problem on the game's side, not anything you did. The fight is saved as it stands. You don't need to do anything except wait a few minutes, then send your action again. If it still doesn't work, come back a little later. Your adventure will be right where you left it.",
+    "combat_go_on": "the fight couldn't go on. This is a problem on the game's side, not anything you did. The fight is saved as it stands. You don't need to do anything except wait a few minutes, then send 'go on' to continue the fight. If it still doesn't work, come back a little later. Your adventure will be right where you left it.",
+    "level_up": "your level-up has not been applied. This is a problem on the game's side, not anything you did. Nothing in your game was changed. You don't need to do anything except wait a few minutes, then ask to level up again. If it still doesn't work, come back a little later. Your adventure will be right where you left it.",
 }
 
 
@@ -307,7 +309,9 @@ _TURN_CALL_CEILING_LINES = {
     "after_narration": ("that action could not be completed, and no further actions from that reply were applied.", "What already happened in your game is kept. Just continue when you're ready."),
     "welcome": ("the DM couldn't open the scene.", "Nothing in your game was changed. Just tell the DM what you do next when you're ready."),
     "followup": ("the DM couldn't narrate what comes next.", "What already happened in your game is kept. Just continue when you're ready."),
-    "combat": ("the fight couldn't go on.", "The fight is saved as it stands. Just load your game to continue the fight."),
+    "combat": ("the fight couldn't go on.", "The fight is saved as it stands. Just send your action again when you're ready."),
+    "combat_go_on": ("the fight couldn't go on.", "The fight is saved as it stands. Send 'go on' to continue the fight."),
+    "level_up": ("your level-up has not been applied.", "Nothing in your game was changed. Just ask to level up again when you're ready."),
 }
 _TURN_CALL_CEILING_ENDING = "If it happens again, try a simpler action, or come back a little later. Your adventure will be right where you left it."
 
@@ -326,8 +330,13 @@ _ACCOUNT_REFUSAL_MOMENTS = {
     "welcome": "%s. Nothing in your game was changed. %s, then tell the DM what you do next.",
     # A follow-up after the response was applied (#442): what happened is kept.
     "followup": "%s. What already happened in your game is kept, but the DM could not narrate what comes next. %s, then continue.",
-    # A fight left after a refused combat call (#1087): it stays saved and active.
-    "combat": "%s. The fight is saved as it stands. %s, then load your game to continue the fight.",
+    # A refused combat call (#1087): the fight stays open where it stands. The
+    # player's own action failed ("combat"), or a turn the game plays did
+    # ("combat_go_on"): then no action of theirs is waiting to be sent again.
+    "combat": "%s. The fight is saved as it stands. %s, then send your action again.",
+    "combat_go_on": "%s. The fight is saved as it stands. %s, then send 'go on' to continue the fight.",
+    # The level-up talk has ended, so the last answer cannot be sent again.
+    "level_up": "%s. Your level-up has not been applied. Nothing changed. %s, then ask to level up again.",
 }
 
 
@@ -335,9 +344,12 @@ _ACCOUNT_REFUSAL_MOMENTS = {
 # a fight stopped because the AI gave the same unusable answer again.
 REPEATED_FAILURE_COMBAT_LINE = (
     "The AI kept giving the same unusable answer for this fight, so the game "
-    "stopped asking. The fight is saved as it stands; load your game to "
-    "continue it."
+    "stopped asking. The fight is saved as it stands."
 )
+_REPEATED_FAILURE_COMBAT_TAILS = {
+    "combat": "Send your action again when you're ready. If it happens again, try a simpler action.",
+    "combat_go_on": "Send 'go on' to continue the fight.",
+}
 
 
 def account_refusal_message(category, provider, moment):
@@ -351,7 +363,8 @@ def account_refusal_message(category, provider, moment):
     if category == "repeated_failure":
         # #2069 (OWNER D-TURN-1a): only a fight stops on a repeat; its own
         # line, verbatim. Any other moment keeps the caller's line.
-        return REPEATED_FAILURE_COMBAT_LINE if moment == "combat" else None
+        tail = _REPEATED_FAILURE_COMBAT_TAILS.get(moment)
+        return "%s %s" % (REPEATED_FAILURE_COMBAT_LINE, tail) if tail else None
     if category == "turn_call_ceiling":
         # #2068 (OWNER D-UX-4): its own text at each moment.
         return _turn_call_ceiling_line(provider, moment) if moment in _TURN_CALL_CEILING_LINES else None
@@ -436,10 +449,11 @@ def reissue_notice(disposition, http_status, provider, error_code=None,
 
 
 def player_exits_notice():
-    """What the player can do while a turn keeps retrying (once per turn)."""
+    """What the player can do while the game tries a turn again (once per
+    turn). The tries are bounded, so the line promises only the one running."""
     from utils.player_labels import restart_button_label
     return (
-        f"Your turn is safe and will keep retrying. Load or {restart_button_label()} stop it "
+        f"Your turn is safe and the game is trying again. Load or {restart_button_label()} stop it "
         "now. A Save is accepted right away and lands when the turn ends."
     )
 
@@ -920,7 +934,8 @@ _GIVE_UP_LINES_HOSTED = {
 # after a kept beat, #1228) keeps its existing line.
 _CONNECTION_TAILS = {
     "turn": "Nothing in your game changed. Send your action again when you're ready.",
-    "combat": "The fight is saved as it stands; load your game to continue the fight.",
+    "combat": "The fight is saved as it stands. Send your action again when you're ready.",
+    "combat_go_on": "The fight is saved as it stands. Send 'go on' to continue the fight.",
     "welcome": "Nothing in your game changed. Tell the DM what you do next when you're ready.",
     "level_up": "Your level-up has not been applied. Nothing changed; ask to level up again later.",
     "build": "The new adventure was not built, and nothing in your game was changed. Ask for it again when the connection works.",
@@ -935,9 +950,6 @@ _ACCOUNT_CLASS_TAILS = {
     "build": "The new adventure was not built, and nothing in your game was changed. Ask for it again once that is fixed.",
     "toolkit_build": "The module was not built, and nothing was changed. Start the build again once that is fixed.",
 }
-# A moment the account table does not name takes this one's account line
-# (level-up always used the turn's, #442).
-_ACCOUNT_MOMENT_FOR = {"level_up": "turn"}
 
 
 def _envelope_of(item):
@@ -1176,13 +1188,22 @@ def provider_refusal_line(refusal, moment):
         return None
     # Only here is this known to be an unapplied turn. The classifier's
     # generic "turn" fallback is also used by level-up and other callers.
-    if moment == "turn" and refusal.get("category") == "reissue_limit":
+    # A missing connection is named: only the player can restore it.
+    if (moment == "turn" and refusal.get("category") == "reissue_limit"
+            and refusal.get("connection_class") != "no_connection"):
         return "Your turn didn\u2019t go through. Nothing changed. Wait a few minutes, then send it again."
     notice = connection_notice(refusal.get("connection_class"), refusal.get("provider"), moment)
     if notice is not None:
         return notice
-    return account_refusal_message(
-        refusal.get("category"), refusal.get("provider"), _ACCOUNT_MOMENT_FOR.get(moment, moment)
+    return account_refusal_message(refusal.get("category"), refusal.get("provider"), moment)
+
+
+def fight_refusal_line(refusal, moment):
+    """provider_refusal_line for a fight that stays open ("combat" or
+    "combat_go_on"): a refusal without a class or category of its own still
+    says that the fight is kept and how it goes on."""
+    return provider_refusal_line(refusal, moment) or (
+        "The AI provider call could not be completed. " + _CONNECTION_TAILS[moment]
     )
 
 
