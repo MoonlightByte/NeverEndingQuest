@@ -2860,6 +2860,18 @@ def _module_creation_error_result(*, recovery_required=False, message=None):
     }
 
 
+def _way_toward(snapshot, path, goal):
+    """The shortest way from where this move starts to the goal, and whether the
+    place it ends at (`path`, start to end) lies on a shortest way there."""
+    from utils.path_encounter_analyzer import find_path_in_snapshot
+
+    whole = find_path_in_snapshot(snapshot, path[0], goal)
+    rest = find_path_in_snapshot(snapshot, path[-1], goal)
+    way = whole.get("path") or []
+    return way, (whole.get("success") is True and rest.get("success") is True
+                 and (len(path) - 1) + (len(rest["path"]) - 1) == len(way) - 1)
+
+
 def pre_validate_transition(
     parameters,
     party_tracker_data,
@@ -3027,15 +3039,8 @@ def pre_validate_transition(
                         "goal_reason": "toward is not a location id",
                     },
                 )
-            to_goal = find_path_in_snapshot(snapshot, current_location_id, toward_id)
-            from_hop = find_path_in_snapshot(snapshot, new_location_id, toward_id)
-            goal_path = to_goal.get("path") or []
+            goal_path, on_way = _way_toward(snapshot, path, toward_id)
             next_step = goal_path[1] if len(goal_path) > 1 else ""
-            on_way = (
-                to_goal.get("success") is True
-                and from_hop.get("success") is True
-                and (len(path) - 1) + (len(from_hop["path"]) - 1) == len(goal_path) - 1
-            )
             if not on_way:
                 goal_name = node_name(toward_id)
                 if next_step:
@@ -3563,6 +3568,88 @@ def carry_on_past_known_stop(plan, actions, party_tracker_data):
 
     info("TRAVEL: the trip toward %s goes on past %s to %s" % (goal, stop, end), category="location_transitions")
     return trip.plan, [whole_trip(action) for action in actions]
+
+
+def _parameters_of(action):
+    parameters = action.get("parameters") if isinstance(action, dict) else None
+    return parameters if isinstance(parameters, dict) else {}
+
+
+def _draft_actions(draft):
+    try:
+        rows = json.loads(draft)["actions"]
+    except (TypeError, ValueError, KeyError):
+        return []
+    return rows if isinstance(rows, list) else []
+
+
+def named_occupants(draft):
+    """Every occupant id that an action of this draft names, whatever it does with them."""
+    named, left = set(), _draft_actions(draft)
+    while left:
+        value = left.pop()
+        if isinstance(value, dict):
+            left.extend(value.values())
+        elif isinstance(value, list):
+            left.extend(value)
+        elif isinstance(value, str) and value.startswith("occ:"):
+            named.add(value)
+    return named
+
+
+def trip_entries(draft):
+    """The people this draft brings along on its move and the goal it names for it: what a
+    reviewer has seen of a trip (carry_trip_into_draft)."""
+    keys = {"moveOccupant": "occupantId", "transitionLocation": "toward"}
+    entries = [_parameters_of(row).get(keys.get(row.get("action")))
+               for row in _draft_actions(draft) if isinstance(row, dict)]
+    return {entry for entry in entries if isinstance(entry, str) and entry}
+
+
+def carry_trip_into_draft(actions, party_tracker_data, snapshot, *, named=(), judged=()):
+    """#2577: what the engine already knows about a move, put into the draft before anyone
+    reviews it. `actions` begins with the move and what is changed is returned as a new list.
+
+    Party members walk with the party, so an entry that brings one along is taken out, and
+    so is a `toward` that only repeats the stop. While a trip is under way (trip_under_way)
+    its goal is filled in when the draft names none and the stop leads there, and everybody
+    who came along on the last move comes along again: a person who is still here, not
+    hostile and fit to walk. Nobody whom the draft itself names (`named`), and nothing that
+    a reviewer has already seen in a draft of this turn (`judged`): a storyteller who then
+    leaves it out means it."""
+    from pathlib import Path
+    from core.nql import occupants, posted_return
+    from utils.path_encounter_analyzer import find_path_in_snapshot
+
+    move = dict(_parameters_of(actions[0]))
+    here = party_tracker_data["worldConditions"]["currentLocationId"]
+    stop = move.get("newLocation")
+    if not isinstance(stop, str) or stop in ("", here):
+        return actions
+    companions = _roster_ids(party_tracker_data.get("partyNPCs"))
+    rows = [action for action in actions[1:] if not (
+        isinstance(action, dict) and action.get("action") == "moveOccupant"
+        and _parameters_of(action).get("locationId") == stop
+        and _parameters_of(action).get("occupantId") in companions)]
+    if move.get("toward") == stop:
+        del move["toward"]
+    trip = trip_under_way(party_tracker_data)
+    if trip:
+        goal = trip["goal"]
+        if move.get("toward") in (None, "") and goal != stop and goal not in judged:
+            path = find_path_in_snapshot(snapshot, here, stop).get("path")
+            if path and _way_toward(snapshot, path, goal)[1]:
+                move["toward"] = goal
+        present = {person["id"]: person for person in occupants.present_people(party_tracker_data)}
+        for occupant_id in trip["occupantIds"]:
+            person = present.get(occupant_id)
+            if (person and occupant_id not in companions and occupant_id not in named and occupant_id not in judged
+                    and person.get("attitude") != "hostile" and posted_return._travel_sheet(person, Path("."))[1]):
+                rows.append({"action": "moveOccupant",
+                             "parameters": {"occupantId": occupant_id, "locationId": stop}})
+    if move == _parameters_of(actions[0]) and rows == actions[1:]:
+        return actions
+    return [dict(actions[0], parameters=move)] + rows
 
 
 def validate_location_transition(location_graph, current_location_id, destination_location_id):
