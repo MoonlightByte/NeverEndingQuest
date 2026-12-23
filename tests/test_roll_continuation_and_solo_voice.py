@@ -3974,6 +3974,34 @@ def test_a_move_the_engine_stops_earlier_keeps_its_own_goal(reviewed):
     assert "toward = RO01" in told[-1] and "RO03" not in told[-1]
 
 
+def test_who_leaves_the_party_at_a_stop_is_not_taken_along_again(helper_game):
+    """Gareth came along, joined the party at the stop and was sent away there: they no longer count as brought along."""
+    import json
+    game = helper_game
+    gareth = dict(name="Ranger Gareth", role="Ranger", occupantId=game.ids["gareth"])
+    place = game.party["worldConditions"]["currentLocationId"]
+    record = dict(module=game.module, locationId=place, occupantIds=[game.ids["gareth"], "occ:kael"], goal="RO01")
+    left = dict(record, occupantIds=["occ:kael"])
+
+    def change(rows, asked, record=record):
+        party = dict(json.loads(json.dumps(game.party)), partyNPCs=rows)
+        if record is not None:
+            party["lastMoveEscorts"] = record
+        Path("party_tracker.json").write_text(json.dumps(party))
+        kind = game.handler.update_party_npcs(party, asked, turn_roster=rows, request_id="r")["kind"]
+        saved = json.loads(Path("party_tracker.json").read_text())
+        assert saved == party
+        return kind, saved.get("lastMoveEscorts")
+
+    goodbye = dict(operation="remove", occupantId=game.ids["gareth"], lifecycleContext=dict(reason="Go home."))
+    assert change([gareth], goodbye) == ("leave", left)
+    # Who joins keeps the entry, and a refused goodbye changes nothing; no record, nothing written.
+    assert change([], game.add("gareth", tag=False)) == ("join", record)
+    assert change([], goodbye) == ("correction", record)
+    assert change([gareth], goodbye, record=None) == ("leave", None)
+    assert record["occupantIds"] == [game.ids["gareth"], "occ:kael"]
+
+
 @pytest.mark.parametrize("known", [True, False])
 def test_the_engine_says_itself_that_nobody_moved(reviewed, monkeypatch, known):
     import main

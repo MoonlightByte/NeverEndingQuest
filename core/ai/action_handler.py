@@ -1695,6 +1695,16 @@ def trip_under_way(party_tracker):
             "occupantIds": [oid for oid in ids if isinstance(oid, str) and oid] if isinstance(ids, list) else []}
 
 
+def forget_last_move_escort(party_tracker, occupant_id):
+    """#2577: who leaves the party here is from now on nobody who came along on its last
+    move, so the trip does not take them on again. Changes the given tracker only."""
+    record = party_tracker.get(LAST_MOVE_ESCORTS_KEY)
+    ids = record.get("occupantIds") if isinstance(record, dict) else None
+    if isinstance(ids, list) and occupant_id in ids:
+        party_tracker[LAST_MOVE_ESCORTS_KEY] = dict(
+            record, occupantIds=[other for other in ids if other != occupant_id])
+
+
 def _last_move_escort_ids(checkpoint):
     """#1861: the occupant ids this move's escorts brought along. The
     _transition_escorts predicate (#1842, main.py), committed receipts only:
@@ -4666,6 +4676,8 @@ def update_party_npcs(party_tracker_data, parameters, *, turn_roster, request_id
             party_tracker_data["partyNPCs"] = roster_after
         else:
             party_tracker_data["partyNPCs"] = roster_after
+            if outcome["kind"] == "leave":
+                forget_last_move_escort(party_tracker_data, outcome.get("occupant_id"))
             safe_json_dump(party_tracker_data, "party_tracker.json")
         info(f"STATE_CHANGE: Party NPCs updated - {outcome['kind']} {outcome.get('display_name')} ({outcome.get('occupant_id')})", category="character_updates")
     return outcome
