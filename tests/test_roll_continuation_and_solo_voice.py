@@ -4398,6 +4398,8 @@ def leaving_the_ossuary(tmp_path, monkeypatch):
     ("d\\u2014cor", "d--cor"),
     ("de\\u0301cor", "d\u00e9cor"),
     ("d\u2019cor", "d'cor"),  # a raw character was always replaced before the reply is parsed
+    ("d\\ud83dcor", "dcor"),  # half an emoji: no UTF-8 file can hold it
+    ("d\\ud83d\\ude00cor", "d\U0001F600cor"),
 ])
 def test_departure_commits_an_escaped_character(leaving_the_ossuary, word, stored):
     run, place, read = leaving_the_ossuary
@@ -4485,3 +4487,25 @@ def test_chosen_start_is_saved_with_any_character(tmp_path, monkeypatch, weather
     start = startup_wizard.get_ai_starting_location({"moduleName": "Keep_of_Doom"})
     assert asked == ["T093"] and start["weather"].replace("--", "-") == "Cold fog - rain"
     assert startup_wizard.update_party_tracker("Keep_of_Doom", "Vesper", starting_location=start) is True
+
+
+def test_departure_commits_a_summary_with_half_an_emoji(leaving_the_ossuary):
+    run, place, read = leaving_the_ossuary
+    assert run("d\\u00e9cor", "They left \ud83dquietly \U0001F600.") == ["T016", "T015"]
+    assert [e["summary"] for e in read("journal.json")["entries"]] == ["They left quietly \U0001F600."]
+    assert run("d\\u00e9cor") == []
+
+
+@pytest.mark.parametrize("text,saved", [
+    ("a\ud83db", "ab"),
+    ("a\ude00b", "ab"),
+    ("e\ud83d\u0301", "\u00e9"),  # the accent joins its letter, so a second cleaning changes nothing
+    ("\U0001F600 \U0001F468\u200d\U0001F469 \U0001F44D\U0001F3FD \u2694\ufe0f \ud7ff\ue000\ufffd",) * 2,
+])
+def test_file_writer_drops_only_half_an_emoji(tmp_path, text, saved):
+    from utils.encoding_utils import safe_json_dump, safe_json_load, sanitize_text
+
+    safe_json_dump({"text": [text]}, str(tmp_path / "x.json"))
+    assert ('"%s"' % saved).encode() in (tmp_path / "x.json").read_bytes()
+    assert safe_json_load(str(tmp_path / "x.json")) == {"text": [saved]}
+    assert sanitize_text(saved) == saved
