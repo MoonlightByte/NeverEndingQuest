@@ -8929,8 +8929,8 @@ def process_ai_response(
             deferred_actions = actions[transition_action_index + 1 :]
             if approved_transition_plan is not None:
                 # C11: an engine-approved move's travel time is the engine's
-                # trip time (at least SRD fast pace). The same list feeds the
-                # checkpoint and the deferred loop below, so they agree.
+                # trip time. The same list feeds the checkpoint and the
+                # deferred loop below, so they agree.
                 from core.nql.travel import timed_deferred
 
                 deferred_actions = timed_deferred(
@@ -10817,7 +10817,7 @@ _CROSSING_SHAPE_CORRECTION = (
 
 
 def _clean_move(actions, movement, hosted_removed=False):
-    """Only this draft can authorize a slower pace or propose a new join."""
+    """Only this draft can propose a new join, or a slower pace over a known one."""
     from core.nql.travel import clock_minutes
 
     return (
@@ -10859,12 +10859,12 @@ def _move_repair_draft(candidate, party):
     return json.dumps(dict(data, actions=kept)) if len(kept) != len(rows) else candidate
 
 
-def _bind_move_clock(actions, movement, minutes, *, hosted_removed=False):
-    """Let clean estimates use the normal floor. Never price a discarded action."""
+def _bind_move_clock(actions, movement, minutes, *, hosted_removed=False, longer_stands=False):
+    """The engine's time on the draft's clock. Never price a discarded action."""
     from core.nql.travel import clock_minutes, timed_deferred
 
     if _clean_move(actions, movement, hosted_removed):
-        timed = timed_deferred(actions[1:], minutes)
+        timed = timed_deferred(actions[1:], minutes, longer_stands=longer_stands)
         return actions if timed == actions[1:] else [actions[0]] + timed
     if type(minutes) is not int:
         return None
@@ -16051,7 +16051,8 @@ def _review_dm_candidate_body(
                         )
                         if movement:
                             bound = _bind_move_clock(
-                                actions, movement, trip["minutes"], hosted_removed=hosted_removed)
+                                actions, movement, trip["minutes"], hosted_removed=hosted_removed,
+                                longer_stands=True)
                             if bound is None or (trip["minutes"] is None and (
                                     trip["join"] is None or proposed is None)):
                                 rejected_candidate = ai_response_content
@@ -16101,8 +16102,22 @@ def _review_dm_candidate_body(
                         review_retry_status(retry_count)
 
                 if transition_check_passed and transition_indexes and not roster_actions:
-                    # #2577: the trip under way, as the engine knows it, goes into the
-                    # draft before anyone reviews it (a cancelled move brings no one).
+                    # #2577: the engine finds the way: a draft that names where the party is
+                    # going is given its stop. Not when its words are shown before the move
+                    # (something settled first, damage from a check): they may tell of that
+                    # place.
+                    from core.managers.check_damage import publication_receipt_ids
+                    if not leaving and not publication_receipt_ids():
+                        before = actions[:]
+                        staged = _trip_step(lambda: action_handler.engine_stop_of_move(
+                            before, party, module_snapshot, judged=trip_judged), before)
+                        if staged is not before:
+                            actions[:] = staged
+                            ai_response_content = json.dumps(response_data)
+                            info("VALIDATION: the engine's stop %s was put into the draft"
+                                 % staged[0]["parameters"]["newLocation"], category="location_transitions")
+                    # The trip under way, as the engine knows it, goes into the draft
+                    # before anyone reviews it (a cancelled move brings no one).
                     before = actions[leaving:]
                     completed = _trip_step(lambda: action_handler.carry_trip_into_draft(
                         before, party, module_snapshot,
