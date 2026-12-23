@@ -5,10 +5,11 @@
 
 The tables settle what grows; the engine applies it in one request: ``expand`` the
 hit point maximum by the gain and ``heal`` the same amount (max and current rise
-together), ``expand`` each spell slot level whose maximum grew. Feature pools take
-their new maximum from the tables on the sheet (genesis reads ``usage.max``), and
-the engine owns the current value from then on. All lines commit together or
-nothing does; the values written back are the engine's.
+together), ``expand`` each spell slot level whose maximum grew, ``heal`` a stored
+hit dice count by the new level's die. Feature pools take their new maximum from
+the tables on the sheet (genesis reads ``usage.max``), and the engine owns the
+current value from then on. All lines commit together or nothing does; the values
+written back are the engine's.
 """
 import copy
 import uuid
@@ -66,6 +67,12 @@ def grow(sheet: Dict[str, Any], hp_gain: int, slot_targets: Dict[str, int], *, l
                 lines.append(f'expand {_q(cid)} resource {_q(genesis.slot_resource_id(key))} by {target - current_max};')
             elif target < current_max:
                 gaps.append(f"{key} max {current_max} is above the table's {target}; left as is")
+    # The pool's maximum is the level, so a stored count gains the new level's die (the engine stops at
+    # the maximum). A sheet without a count starts full and stays without one.
+    die, stored_dice = genesis.hit_die(sheet), sheet.get(genesis.HIT_DICE_FIELD)
+    grows_dice = isinstance(stored_dice, dict) and type(stored_dice.get(f"d{die}")) is int
+    if grows_dice:
+        lines.append(f"heal {_q(cid)} resource {_q(genesis.hit_dice_resource_id(die))} by 1;")
     if not lines:
         # Nothing to expand, but the level and scores changed: the engine's
         # totals for the new facts are stored from a genesis+status request.
@@ -99,5 +106,8 @@ def grow(sheet: Dict[str, Any], hp_gain: int, slot_targets: Dict[str, int], *, l
             if isinstance(pool, dict) and isinstance(r, dict):
                 pool["max"] = int(r.get("maximum", pool.get("max", 0)))
                 pool["current"] = int(r.get("current", pool.get("current", 0)))
+    dice = res.get(genesis.hit_dice_resource_id(die)) or {}
+    if grows_dice and "current" in dice:
+        sheet[genesis.HIT_DICE_FIELD] = {**stored_dice, f"d{die}": int(dice["current"])}
     stats.store(sheet, statuses[0])
     return GrowthOutcome(True, sheet=sheet, operations=lines, receipt=response.get("receipt"), gaps=gaps)
