@@ -258,6 +258,8 @@ def run_startup_sequence():
                     else select_or_create_character(conversation, module))
             if not name:
                 return False
+            # The adventure can have changed in the talk.
+            module = {"name": (_startup_progress(conversation) or {}).get("module") or module["name"]}
             character = safe_json_load(ModulePathManager(module["name"]).get_character_unified_path(name))
         if not _startup_build_ready(module["name"], character):
             raise LiveProviderSuperseded("Startup state changed before handoff")
@@ -575,6 +577,31 @@ def _hard_pick_note(conversation, module, opening):
     return _too_hard_for_a_new_hero(module)
 
 
+def _level_label(module):
+    level_range = module.get("level_range") or {}
+    return (f"Levels {level_range['min']}-{level_range['max']}"
+            if 'min' in level_range and 'max' in level_range else 'Level range unknown')
+
+
+def _change_note(others):
+    """The sentence on the adventures the player can still change to, or ""."""
+    return others and (" The player can still change the adventure. Only in your reply to the message where they ask for "
+                       "or accept another one, set the field adventure, beside narration, to its name; what they chose "
+                       "for the hero stays. The others: " + "; ".join(f"{m['display_name']} ({_level_label(m)})" for m in others) + ".")
+
+
+def _changed_adventure(proposal, module, others):
+    """The adventure the guide's typed field changes to, or None. A name that cannot be taken is sent back."""
+    wanted = proposal.pop("adventure", None)
+    named = lambda m: _menu_key(wanted) in (_menu_key(m["name"]), _menu_key(m.get("display_name", "")))  # noqa: E731
+    if not wanted or named(module):
+        return None
+    if not any(map(named, others)):
+        raise ValueError("adventure can only be one of: "
+                         + ", ".join(m.get("display_name", m["name"]) for m in others or [module]))
+    return next(filter(named, others))
+
+
 def present_module_options(conversation, modules, fact=""):
     """Show available modules to player using AI"""
     if not modules:
@@ -584,11 +611,8 @@ def present_module_options(conversation, modules, fact=""):
     # Build module list for AI
     module_list = []
     for i, module in enumerate(modules, 1):
-        level_range = module['level_range']
-        level_label = (f"Levels {level_range['min']}-{level_range['max']}"
-                       if 'min' in level_range and 'max' in level_range else 'Level range unknown')
         module_list.append(
-            f"{i}. **{module['display_name']}** ({level_label})\n"
+            f"{i}. **{module['display_name']}** ({_level_label(module)})\n"
             f"   {module['description']}"
             + (f"\n   Estimated play time: {module['play_time']}" if module['play_time'] != 'Unknown' else "")
             + (f"\n   {_too_hard_for_a_new_hero(module)}" if _too_hard_for_a_new_hero(module) else "")
@@ -855,8 +879,15 @@ def select_or_create_character(conversation, module):
 
 def create_new_character(conversation, module):
     """The shared interview owns validation and durable finalization."""
-    character = ai_character_interview(conversation, module)
-    return character["name"] if character else None
+    while module:
+        character = ai_character_interview(conversation, module)
+        if character:
+            return character["name"]
+        # Changed in the talk: on as after a restart, with the adventure of the checkpoint and the same player line.
+        module = select_module(conversation)
+        if module and reset_foreign_save(module["name"]):
+            save_startup_conversation(conversation)
+    return None
 
 
 def _use_existing_startup_character(conversation, module, selected):
@@ -1929,6 +1960,8 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     if "facts" not in tail and tail["blocks"]["needed"]:
         # After the choices, where it is read last; not in the tail, which T124 reads too.
         note["instruction"] = note.pop("instruction") + ASK_WITH_OPTIONS
+    if "facts" not in tail and turn.get("others"):
+        note["instruction"] = note.pop("instruction") + _change_note(turn["others"])
     roll = _ability_roll(context)
     if roll:
         note["ability_roll"] = {k: v for k, v in roll.items() if k not in ("task_purpose", "startup_id")}
@@ -2555,6 +2588,7 @@ def ai_character_interview(conversation, module):
             _append_scope([conversation], menu, None)
         else:
             warning("Startup creation scope unavailable; the interview continues without it", category="startup")
+    installed = [m for m in scan_available_modules() if m["name"] != module["name"]]
     while True:
         scope = open_live_turn_scope()
         try:
@@ -2565,6 +2599,9 @@ def ai_character_interview(conversation, module):
             turn_items = []  # scope, state and drop items made this turn; saved only when it publishes (T4)
             turn = _new_turn(conversation)
             turn["hard_pick"] = _hard_pick_note(conversation, module, opening)
+            # Not in the answer to the line that has just picked this adventure: its checkpoint is newer than the line.
+            answered = (_startup_progress(conversation) or {}).get("latest_user_index")
+            turn["others"] = installed if answered != _latest_player_index(conversation) else []
             since = len(correction_context)
             next_request = None
 
@@ -2650,6 +2687,10 @@ def ai_character_interview(conversation, module):
                     except RecursionError as exc:
                         raise StartupContractError(
                             "Startup response must contain one JSON object", "no_json") from exc
+                    changed = _changed_adventure(authored_proposal, module, turn.get("others") or [])
+                    if changed:
+                        _set_startup_progress(conversation, live_scope=scope, module=changed["name"], location=None)
+                        return None
                     stage = "scope"
                     scope_result = False
                     if scoped:

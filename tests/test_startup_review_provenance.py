@@ -1473,6 +1473,127 @@ def test_a_player_who_picked_by_number_hears_the_warning_before_the_first_questi
     assert not any("A new hero starts" in m[-1]["content"] for _, m in again + easy)
 
 
+_CHANGE = (" The player can still change the adventure. Only in your reply to the message where they ask for or accept "
+           "another one, set the field adventure, beside narration, to its name; what they chose for the hero stays. "
+           "The others: %s.")
+_LOW, _HIGH = "Low Road (Levels 1-2)", "High Keep (Levels 3-5)"
+
+
+def _change_talk(scoped, monkeypatch, start, *steps):
+    """The hero talk after the pick of start. steps: (player line or None, the guide's replies to it). Returns the
+    history and per T092 call the note and the request."""
+    shelf = {"Low_Road": _adventure("Low_Road", 1, 2), "High_Keep": _adventure("High_Keep", 3, 5)}
+    monkeypatch.setattr(scoped, "scan_available_modules", lambda: copy.deepcopy(list(shelf.values())))
+    monkeypatch.setattr(scoped, "reset_foreign_save", lambda name: False)
+    conversation = scoped.initialize_startup_conversation()
+    conversation.append(dict(role="user", content="2"))
+    scoped._set_startup_progress(conversation, module=start, phase="interview")
+    answers, lines, calls = [r for _, replies in steps for r in replies], iter([line for line, _ in steps if line]), []
+
+    def model(messages, *args, **kwargs):
+        calls.append((json.loads(messages[-1]["content"]), copy.deepcopy(messages)))
+        return answers.pop(0)
+
+    def player(prompt=""):
+        for line in lines:
+            return line
+        raise EOFError
+
+    monkeypatch.setattr(scoped, "get_ai_response", model)
+    monkeypatch.setattr("builtins.input", player)
+    with pytest.raises(scoped.StartupCancelled):
+        scoped.create_new_character(conversation, shelf[start])
+    assert not answers
+    return conversation, calls
+
+
+def _change_turn(words, adventure=None, **picks):
+    reply = json.loads(_scoped_turn(dict(SCOPED_BLANK, **picks), words))
+    return json.dumps(dict(reply, **({} if adventure is None else {"adventure": adventure})))
+
+
+@pytest.mark.parametrize("name", ["Low Road", "Low_Road", " low road"])
+def test_the_player_can_change_the_adventure_in_the_hero_talk(scoped, monkeypatch, capsys, name):
+    # replay51 Q: the guide offered the switch, and the game began in the first adventure all the same.
+    half = dict(class_key="fighter", species_key="human")
+    conversation, calls = _change_talk(
+        scoped, monkeypatch, "High_Keep", (None, [_change_turn("High Keep, then!")]),
+        ("A human fighter.", [_change_turn("Noted.", **half)] * 2),
+        ("Is it too hard? Then the other one.", [_change_turn("Not heard.", name), _change_turn("Low Road it is!")]),
+        ("Go on.", [_change_turn("And now?")]))
+    notes = [note for note, _ in calls]
+    assert [n["committed_facts"]["selected_module"] for n in notes] == ["High_Keep"] * 4 + ["Low_Road"] * 2
+    # Told in every answer but the two that follow a pick of the adventure.
+    ends = [n["instruction"].partition(" The player can still change")[1:] for n in notes]
+    low, high = _CHANGE % _LOW, _CHANGE % _HIGH
+    assert ["".join(e) for e in ends] == ["", low, low, low, "", high]
+    # The same line is answered again in the new adventure, with the hero's choices.
+    request = calls[4][1]
+    said = [m["content"] for m in request if m["role"] == "user"]
+    assert said[-1] == "Is it too hard? Then the other one." and said.count(said[-1]) == 1
+    assert notes[4]["blocks"]["filled"] == notes[3]["blocks"]["filled"] == {"class_key": "fighter", "species_key": "human"}
+    opened = [json.loads(m["content"])["selected_adventure"] for m in request if '"selected_adventure"' in m["content"]]
+    assert [a["name"] for a in opened] == ["Low_Road"] and not any("engine_answer" in n for n in notes[4:])
+    assert scoped._startup_progress(conversation)["module"] == "Low_Road"
+    out = capsys.readouterr().out
+    assert "Low Road it is!" in out and "Not heard." not in out
+    assert not any('"adventure"' in m["content"] or "Not heard." in m["content"] for m in conversation)
+
+
+def test_a_change_to_a_harder_adventure_brings_its_warning(scoped, monkeypatch):
+    _, calls = _change_talk(scoped, monkeypatch, "Low_Road", (None, [_change_turn("Low Road!")]),
+                            ("The other one.", [_change_turn("x", "High Keep"), _change_turn("High Keep it is!")]),
+                            ("Go on.", [_change_turn("And now?")]))
+    assert [n.get("engine_answer") for n, _ in calls] == [None, None, [_HARD_3], None]
+
+
+def test_an_adventure_that_cannot_be_taken_is_sent_back(scoped, monkeypatch):
+    # An unknown name; then, in the answer to the line that has just changed it, the way back: one change per line.
+    conversation, calls = _change_talk(
+        scoped, monkeypatch, "High_Keep", (None, [_change_turn("Hello.", "Low Road"), _change_turn("Hello.", "High Keep")]),
+        ("The other one.", [_change_turn("x", "Lower Road"), _change_turn("x", "Low Road"), _change_turn("x", "High Keep"),
+                            _change_turn("Low Road it is!", "Low Road")]))
+    fault = "Rejected startup proposal (not approved): adventure can only be one of: %s. "
+    told = [("".join(map(str, n.get("engine_answer") or []))) for n, _ in calls]
+    assert told[1].startswith(fault % "High Keep") and told[3].startswith(fault % "Low Road")
+    assert told[5].startswith(fault % "Low Road") and [told[i] for i in (2, 4)] == ["", ""]
+    replies = [json.loads(m["content"]) for m in conversation if m["role"] == "assistant"]
+    assert [r["narration"] for r in replies] == ["Hello.", "Low Road it is!"] and not any("adventure" in r for r in replies)
+    assert scoped._startup_progress(conversation)["module"] == "Low_Road"
+
+
+def test_an_only_adventure_or_no_wish_leaves_the_request_as_it_was(scoped, monkeypatch):
+    monkeypatch.setattr(scoped, "scan_available_modules", lambda: [_adventure("Low_Road", 1, 2)])
+    lines = ["Hm.", "Hm."]
+    answers = [_change_turn("Hello."), _change_turn("Yes?"), _change_turn("Yes?", "")]
+    conversation, calls = _run_scoped(scoped, monkeypatch, answers, lines, module=_adventure("Low_Road", 1, 2))
+    assert not answers and len(calls) == 3 and "change the adventure" not in json.dumps([m for _, m in calls])
+    assert scoped._startup_progress(conversation)["module"] is None  # as this test began: nothing was picked or changed
+
+
+def test_the_game_begins_in_the_changed_adventure(scoped, monkeypatch):
+    shelf = [_adventure("Low_Road", 1, 2), _adventure("High_Keep", 3, 5)]
+    conversation, seen = scoped.initialize_startup_conversation(), []
+    scoped._set_startup_progress(conversation, module="High_Keep", phase="interview")
+    conversation.append(dict(role="system", content=json.dumps(dict(task_purpose="startup_character_interview"))))
+
+    def talk(conversation, module):
+        seen.append(module["name"])
+        if module["name"] == "High_Keep":
+            scoped._set_startup_progress(conversation, module="Low_Road")
+            return None
+        return {"name": "Alden"}
+
+    for name, stand_in in (("initialize_startup_conversation", lambda: conversation), ("ai_character_interview", talk),
+                           ("initialize_game_files_from_bu", lambda: 0), ("scan_available_modules", lambda: shelf),
+                           ("reset_foreign_save", lambda name: seen.append("reset " + name)),
+                           ("_startup_build_ready", lambda name, sheet: seen.append("ready " + name) or True),
+                           ("cleanup_startup_conversation", lambda: None)):
+        monkeypatch.setattr(scoped, name, stand_in)
+    assert scoped.run_startup_sequence() is True
+    assert seen == ["reset High_Keep", "High_Keep", "reset Low_Road", "Low_Road", "ready Low_Road"]
+
+
 def _purposes(conversation):
     out = []
     for message in conversation:

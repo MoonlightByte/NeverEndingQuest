@@ -185,6 +185,8 @@ def _scoped_reply_schema():
     schema = startup_response_schema(scoped=True)
     properties = schema["properties"]
     properties["creative"] = {"type": ["object", "null"]}
+    # The adventure the player changes to. The note of a turn that may change it names the field and the adventures.
+    properties["adventure"] = {"type": ["string", "null"]}
     properties["intent"]["properties"]["ability_scores"]["properties"]["assignment"] = {"type": ["object", "null"]}
     properties["intent"]["properties"]["considering"]["required"] = []  # a part left out keeps what is recorded
     gear = properties["starting_equipment"]["properties"]
