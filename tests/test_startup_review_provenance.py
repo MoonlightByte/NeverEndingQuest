@@ -2535,3 +2535,45 @@ def test_the_merged_t079_prompt_carries_t078s_rules_verbatim(wizard, authored, m
     assert hashlib.sha256(merged_system.encode()).hexdigest()[:12] == "d9934011f215"
 
 
+def _spell_rows(sheet):
+    """The spells the fight planner is given for this sheet; the storyteller's spell guidance names the same."""
+    from core.ai.combat_agent import build_contextual_spell_payload
+    from core.ai.srd_reference import sheet_spell_guidance
+    rows = [row["name"] for row in build_contextual_spell_payload({"A": sheet}, ["A"])["spellActionIndex"]]
+    told = [line[2:].split(" (concentration")[0] for line in sheet_spell_guidance("A", sheet).splitlines()[1:]]
+    assert told == rows
+    return rows
+
+
+@pytest.mark.parametrize("role", ["player", "npc"])
+def test_a_spell_picked_at_a_level_up_reaches_the_planner_and_the_storyteller(wizard, authored, monkeypatch, tmp_path, role):
+    known = ["Charm Person", "Sleep"]
+    sheet = _caster(authored, "Sorcerer", 1, known, role)
+    second = _level_up(sheet, 2, monkeypatch, tmp_path, {"prepared_spells": known + ["Shield", "Thunderwave"]})
+    assert _spell_rows(second) == ["Light"] + known + ["Shield", "Thunderwave"]
+    # A pick that the next level-up replaces is gone again: only what is prepared joins the lists.
+    third = _level_up(second, 3, monkeypatch, tmp_path, {
+        "prepared_spells": known + ["Shield", "Hold Person", "Mirror Image", "Web"], "subclass": "Draconic Sorcery"})
+    assert _spell_rows(third) == ["Light"] + known + ["Shield", "Hold Person", "Mirror Image", "Web"]
+
+
+def test_a_picked_spell_keeps_its_own_duration_in_a_fight(wizard, authored, monkeypatch, tmp_path):
+    from core.ai.combat_agent import build_contextual_spell_payload
+    from core.managers.combat_orchestrator import _apply_trusted_spell_durations
+    sheet = _level_up(_caster(authored, "Paladin", 1, ["Bless", "Cure Wounds"]), 2, monkeypatch, tmp_path,
+                      {"prepared_spells": ["Bless", "Cure Wounds", "Shield of Faith"], "fighting_style": "Defense"})
+    ward = {"op": "add", "combatantId": "p", "effect": {"name": "Shield of Faith", "description": "+2 AC"}}
+    batch = {"intents": [{"actorId": "p", "action": "cast", "ability": "Shield of Faith", "effects": [ward]}]}
+    timed = _apply_trusted_spell_durations(batch, build_contextual_spell_payload({"A": sheet}, ["A"]), 10 ** 9)
+    assert timed["intents"][0]["effects"][0]["effect"]["duration"] == "Concentration, up to 10 minutes"
+
+
+@pytest.mark.parametrize("prepared", [["Sleep"], ["sleep", "Charm Person"], [], None, "Shield"])
+def test_a_prepared_list_that_adds_nothing_changes_no_spell_row(authored, prepared):
+    # A wizard's book is longer than the prepared list; the rows are the book's, as before.
+    from core.ai.srd_reference import SRDContextMatcher
+    book = _caster(authored, "Wizard", 1, ["Charm Person", "Sleep", "Shield"])
+    book["spellcasting"].pop("preparedSpells")
+    rows = SRDContextMatcher().legal_spell_index([("A", book), ("B", book)])
+    book["spellcasting"]["preparedSpells"] = prepared
+    assert SRDContextMatcher().legal_spell_index([("A", book), ("B", book)]) == rows and len(rows) == 8
