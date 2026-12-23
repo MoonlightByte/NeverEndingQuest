@@ -11497,9 +11497,13 @@ class _CombatContinuation:
     encounter_id: str
 
 
-# Returned for a live fight a refused call left as it was: the game loop reads
-# the player's next line, which tries again.
-_COMBAT_WAITS = object()
+@dataclass(frozen=True)
+class _CombatWaits:
+    """A live fight a refused call left as it was: the game loop reads the
+    player's next line, which tries again. ``words``: the line that did not
+    count, to give back, or None."""
+
+    words: str = None
 
 
 def _combat_continuation_available(party_tracker, encounter_id):
@@ -12265,6 +12269,7 @@ def _resume_active_combat(
     # A quit at a combat prompt returns None; the fight stays active (#444).
     combat_refusal_line = None
     combat_ceiling = False
+    unplayed_line = None
     try:
         combat_result = run_combat_simulation(
             active_encounter_id, party_tracker_data, location_data_resume,
@@ -12275,7 +12280,8 @@ def _resume_active_combat(
         combat_result = None
         refusal = classify_provider_error(refused)
         combat_ceiling = refusal["category"] == "turn_call_ceiling"
-        combat_refusal_line = fight_refusal_line(refusal, "combat" if first_line else "combat_go_on")
+        unplayed_line = getattr(refused, "unplayed_line", first_line)
+        combat_refusal_line = fight_refusal_line(refusal, "combat" if unplayed_line else "combat_go_on")
     except CombatLeaseBusy as busy:
         # S8: a busy combat store outside a round leaves the fight saved and
         # active, as a refusal does. A Load, Reset or Exit waiting on the
@@ -12341,7 +12347,7 @@ def _resume_active_combat(
                 # A refused call is no reason to stop the game: the fight is
                 # as it was, and only the player's next line tries again.
                 show_player_notice(combat_refusal_line, color="yellow")
-                return _COMBAT_WAITS, party_tracker_data, conversation_history
+                return _CombatWaits(unplayed_line), party_tracker_data, conversation_history
             if source == "input":
                 # #230: a fight re-entered from an input that still cannot
                 # resume pauses on the controls; it is never re-sent.
@@ -13341,7 +13347,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 )
             if isinstance(outcome, _CombatContinuation):
                 combat_continuation = outcome
-            elif outcome is not None and outcome is not _COMBAT_WAITS:
+            elif outcome is not None and not isinstance(outcome, _CombatWaits):
                 return outcome
             companion_advancement.next_turn()
             continue
@@ -13495,8 +13501,8 @@ def _main_game_loop(startup_authority, turn_authority):
                     source="input",
                     first_line=fight_line,
                 )
-            if outcome is _COMBAT_WAITS:
-                held_offer = fight_line if fight_line and _offer_lost_words(fight_line) else None
+            if isinstance(outcome, _CombatWaits):
+                held_offer = outcome.words if outcome.words and _offer_lost_words(outcome.words) else None
             elif isinstance(outcome, _CombatContinuation):
                 combat_continuation = outcome
             elif outcome is not None:

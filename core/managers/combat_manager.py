@@ -7143,7 +7143,13 @@ Rules:
                    else:
                        warning("VALIDATION: Max retries exceeded for combat validation. Using last response.", category="combat_validation")
                        break
-           except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop, LiveProviderCompletedError):
+           except LiveProviderCompletedError as refused:
+               # An older fight ends its window here, maybe rounds after the line
+               # that reopened it: the refusal names the line that did not count
+               # (in a turn the game plays, the one still waiting, if any).
+               refused.unplayed_line = carried_line if automatic_initiative_step else raw_combat_input_text
+               raise
+           except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
                raise
            except Exception as e:
                error(f"FAILURE: Failed to get or validate AI response (Attempt {attempt + 1}/{max_retries})", exception=e, category="combat_events")

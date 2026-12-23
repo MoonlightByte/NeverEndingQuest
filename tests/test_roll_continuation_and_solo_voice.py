@@ -5370,6 +5370,78 @@ def test_the_line_that_reopens_a_fight_is_the_action_or_comes_back(refused_fight
     assert seen.events == back
 
 
+@pytest.mark.parametrize("sends,refused,enemy,asked,back", [
+    # The line that reopened the fight was played; the one after it was refused.
+    (["I strike."], {2}, "", ["I strike.", "I dodge."], ["I dodge."]),
+    # Refused twice in a row: the same line comes back, never the played one.
+    (["I strike.", None], {2, 3}, "", ["I strike.", "I dodge.", "I dodge."], ["I dodge."] * 2),
+    # The refused line is the very one that reopened the fight, once and twice.
+    (["I strike."], {1}, "", ["I strike."], ["I strike."]),
+    (["I strike.", None], {1, 2}, "", ["I strike."] * 2, ["I strike."] * 2),
+    # The enemy's turn is refused: after the line was played, and before it could be.
+    (["I strike."], {2}, "next", ["I strike.", "enemy"], []),
+    (["I strike."], {1}, "first", ["enemy"], ["I strike."]),
+])
+@pytest.mark.parametrize("box", [True, False])
+def test_an_older_fight_gives_back_only_the_line_that_did_not_count(refused_fight, monkeypatch, sends, refused, enemy, asked, back, box):
+    """A fight from an old save, reopened by the game loop's own statements."""
+    import json
+    import textwrap
+    from types import SimpleNamespace
+    import main
+    from core.managers import combat_manager as combat, initiative_tracker_ai
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+    from web import shared_state
+
+    refused_fight.play([], [], first_line="setup")  # writes the fight's files
+    path = Path("modules/encounters/encounter_RO01-E1.json")
+    fight = json.loads(path.read_text())
+    del fight["sceneFacts"]
+    fight["combatState"].update(pipelineMode="legacy", pendingTurn=None, pendingDelivery=None)
+    if enemy:
+        fight["creatures"][1]["initiative"] = 10
+    path.write_text(json.dumps(fight))
+    if enemy == "first":  # refused before its opening scene was kept: the enemy acts first
+        Path("modules/conversation_history/combat_conversation_history.json").unlink()
+    seen, given, told = [], [], []
+
+    def provide(task, *_args, **kwargs):
+        if task == "T045":
+            text = kwargs["messages"][-1]["content"]
+            seen.append(next((line for line in ("I strike.", "I dodge.") if line in text), "enemy"))
+            if len(seen) in refused:
+                raise LiveProviderCompletedError(task, dict(_NO_CREDIT))
+        answer = dict(combat_round=2 if task == "T045" and enemy else 1, narration="Blows fall.", actions=[])
+        if task == "T040":
+            answer = dict(valid=True, feedback=dict(positive="Fine.", negative="", recommendation=""))
+        return SimpleNamespace(usage=None, model="m", choices=[
+            SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=json.dumps(answer)))])
+
+    prompts = iter(["I dodge."])
+    monkeypatch.setattr(combat, "capture_and_fanout", provide)
+    monkeypatch.setattr(combat, "input", lambda _prompt="": next(prompts), raising=False)
+    monkeypatch.setattr(initiative_tracker_ai, "generate_live_initiative_tracker", lambda *a, **k: None)
+    monkeypatch.setattr(shared_state, "has_player_output_sink", lambda: box)
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda event: event.get("type") != "input_suggestion"
+                        or not given.append(event["content"]))
+    tree = ast.parse((Path(main.__file__)).read_text(encoding="utf-8"))
+    loop = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_main_game_loop")
+    reopen = next(n for n in ast.walk(loop) if isinstance(n, ast.If) and ast.unparse(n.test) == "live_encounter_id")
+    env = dict(vars(main), companion_advancement=Mock(), main_system_prompt_text="Rules.",
+               show_player_notice=lambda text, **_kwargs: told.append(text))
+    monkeypatch.setattr(main, "show_player_notice", env["show_player_notice"])
+    exec("def send(user_input_text, party_tracker_data, live_encounter_id='RO01-E1'):\n    held_offer = None\n    for _once in (0,):\n"
+         + textwrap.indent("\n".join(ast.unparse(s) for s in reopen.body), " " * 8) + "\n    return held_offer", env)
+    held = []
+    for line in sends:
+        kept = env["send"](line or (given + held)[-1], json.loads(Path("party_tracker.json").read_text()))
+        held += [kept] if kept else []
+        assert ("Send your action again" if back else "Send 'go on'") in told[-1]
+    assert seen == asked
+    # A page gets the line in its box; a terminal holds it for an empty Enter.
+    assert (given, held) == ((back, []) if box else ([], back))
+
+
 def test_the_games_own_bound_still_leaves_the_fight_for_a_go_on(refused_fight):
     from utils.capture.live_provider_call import LiveProviderCompletedError
 
