@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.49] - 2026-12-23
+
+### Added
+- When an adventure is made for heroes of a higher level than a new hero, the guide says so in the list and again when you pick it (#2612).
+- You can still change the adventure while you are making your hero. What you have chosen for the hero stays. Before, the guide could agree to a change and the game began in the old adventure (#2612).
+
+### Changed
+- Before your hero's first turn in a fight, only one enemy attacks your hero. The others turn to somebody else or hold back (#2613).
+- When you wait for an answer or for somebody who was sent for, the next reply brings it (#2612).
+- In The Thornwood Watch, the game knows who stands at the bandits' gate, Maelo has one flask of clean water left for the Withered Hart, and you find Ranger Thane alive and awake. The last two apply to new games (#2612).
+
+### Fixed
+- The game no longer stops when you leave a place and the written summary holds a broken character. This could happen in the Forgotten Ossuary, right before the end of Keep of Doom (#2609).
+- Eldritch Blast, Poison Spray and other attack spells no longer do nothing in a fight. You roll for them as for a weapon (#2613).
+- Hex and Hunter's Mark work as a bonus action beside your attack, in the same turn (#2613).
+- Companions who travel with you no longer stay behind when a trip stops on the way (#2611).
+- A trip keeps its goal, and the game no longer says that you set off when you did not (#2611).
+- After a level-up, hit dice, armor class and always-prepared spells such as Divine Smite and Find Steed are right at once (#2610).
+
 ## [1.2.48] - 2026-12-22
 
 ### Changed
