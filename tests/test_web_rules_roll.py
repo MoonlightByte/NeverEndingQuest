@@ -2378,16 +2378,19 @@ def test_a_quest_note_that_repeats_the_record_leaves_the_move(quest_game, monkey
 
     before = (game.root / "live_state.json").read_bytes()
     same = note("PP002", "in progress")
-    for repeated in (same, note(" PP002 ", "In  Progress"), note("PP001", "completed")):
+    written_out = [note(lead + game.module + "/PP002", "in progress") for lead in ("", "quest:")]
+    for repeated in (same, *written_out, note(" PP002 ", "In  Progress"), note("PP001", "completed")):
         assert review(move, clock, escort, repeated) == ([move, clock, escort], ["updatePlot"])
         assert review(move, repeated, clock) == ([move, clock], ["updatePlot"])
     changes = [note("PP002", "completed"), note("PP002", "failed"), note("PP003", "in progress"),
-               note("PP001", "reopened"), note("PP001", "in progress"), note("PP999", "in progress")]
+               note("PP001", "reopened"), note("PP001", "in progress"), note("PP999", "in progress"),
+               note("Another_Module/PP002", "in progress"), note("quest:Another_Module/PP002", "in progress")]
     for change in changes:
         assert review(move, clock, change) == ([move, clock, change], [])
         assert review(move, same, clock, change) == ([move, clock, change], ["updatePlot"])
     # After another note of the same quest it repeats nothing: the record is another one by then.
-    for pair in ((note("PP001", "reopened"), note(" PP001", "completed")), (note("PP002", "completed"), same)):
+    for pair in ((note("PP001", "reopened"), note(" PP001", "completed")), (note("PP002", "completed"), same),
+                 (note("PP002", "completed"), written_out[0]), (note("quest:%s/PP002" % game.module, "completed"), same)):
         assert review(move, clock, *pair) == ([move, clock, *pair], [])
         assert review(move, clock, pair[0], note("PP003", "in progress"), pair[1])[1] == []
     assert review(move, same, clock, note(" PP002 ", "In  Progress")) == ([move, clock], ["updatePlot"] * 2)
@@ -2502,6 +2505,9 @@ def test_only_a_quest_update_the_record_takes_lets_a_settlement_go_first(helper_
     live = (game.root / "live_state.json").read_bytes()
     first = lambda *actions, party=game.party: game.xp.settlements_before_goodbyes(list(actions), party, origin)  # noqa: E731
     assert first(game.done, foe) == [foe]
+    written_out = {"action": "updatePlot", "parameters": dict(
+        game.done["parameters"], plotPointId=game.module + "/PP002")}
+    assert first(written_out, foe) == [foe]
     for actions in ([early, foe], [unknown, foe], [foe, game.done], [game.done], [game.done, sheet, foe],
                     [game.done, game.action(9)]):
         assert first(*actions) == []
@@ -2543,6 +2549,48 @@ def test_the_helped_hart_ends_its_quest_and_then_walks_along(helper_reply, monke
     assert status() == "completed" and game.xp_of() == [100, 100]
 
 
+@pytest.mark.parametrize("lead", ["", "quest:"])
+def test_a_quest_written_out_with_its_module_is_that_quest(quest_game, lead):
+    """The list of started tasks writes "quest:<module>/SQ005", and a reply wrote "<module>/SQ005"."""
+    from utils import quest_record
+
+    game = quest_game
+    game.record("complete", "PP001"), game.record("complete", "PP002"), game.record("start", "PP003")
+    game.quests.settle()
+    status = lambda ident: quest_record.quest_view(game.module)[ident]["status"]  # noqa: E731
+
+    def update(ident, newStatus, now=[0]):
+        now[0] += 1
+        return quest_record.apply_update(
+            {"plotPointId": ident, "newStatus": newStatus, "plotImpact": "So it is."}, "out:%d" % now[0], game.module)
+
+    own = lead + game.module + "/"
+    odd = [lead + "Another_Module/SQ005", lead + game.module.lower() + "/SQ005", own + "SQ099", own + "sq005", own,
+           lead + game.module.replace("_", " ") + "/SQ005", own + own + "SQ005", own + "SQ005/", "quest:SQ005", "/SQ005"]
+    before = (game.root / "live_state.json").read_bytes()
+    for ident in odd:
+        answer = update(ident, "completed")
+        assert (answer["outcome"], answer["ident"]) == ("refused", ident)
+        assert "%s is not a quest of %s" % (ident, game.module) in answer["correction"]
+        assert quest_record.prepare_travel_update(
+            {"plotPointId": ident, "newStatus": "completed"}, "t:1", game.module)["quest_status"] == "refused"
+    assert (game.root / "live_state.json").read_bytes() == before
+    # On the way somewhere it is staged under its own id.
+    staged = [quest_record.prepare_travel_update(
+        {"plotPointId": ident, "newStatus": "completed", "plotImpact": "So it is."}, "t:1", game.module)
+        for ident in ("SQ005", own + "SQ005")]
+    assert staged[0] == staged[1] and staged[0]["ident"] == "SQ005" and staged[0]["quest_status"] == "prepared"
+    # It is closed, paid once, and known as closed however it is written afterwards.
+    assert update(own + "SQ005", "completed") == {"ok": True, "outcome": "applied", "ident": "SQ005", "correction": None}
+    assert status("SQ005") == "completed" and game.quests.settle() and game.xp_of() == [100, 100]
+    for ident in ("SQ005", own + "SQ005"):
+        assert quest_record.repeats_status({"plotPointId": ident, "newStatus": "completed"}, game.module)
+        assert update(ident, "completed")["outcome"] == "no_change"
+        again = update(ident, "in progress")
+        assert again["outcome"] == "refused" and "updatePlot for SQ005 was refused: it is completed" in again["correction"]
+    assert not game.quests.settle() and game.xp_of() == [100, 100]
+
+
 GROVE = pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
 
 
@@ -2562,6 +2610,8 @@ def sylara_game(quest_game, monkeypatch, tmp_path):
             "plotPointId": "SQ007", "newStatus": "completed", "plotImpact": "The grove is clean and Sylara is free."}},
         "calmed": {"action": "updatePlot", "parameters": {
             "plotPointId": "SQ007", "newStatus": "in progress", "plotImpact": "Sylara weeps the tears."}},
+        "freed-long": {"action": "updatePlot", "parameters": {
+            "plotPointId": game.module + "/SQ007", "newStatus": "completed", "plotImpact": "Sylara is free."}},
         "peace": stand_down(game.oid),
         "goes": {"action": "resolveOccupant", "parameters": {
             "occupantId": game.oid, "outcome": "departed", "reason": "agreed to go", "resolutionMethod": "parley"}},
@@ -2597,6 +2647,7 @@ def sylara_game(quest_game, monkeypatch, tmp_path):
     (["freed", "peace", "goes"], [200, 0, 0]), (["freed", "fight", "fight"], [200, 0, 0]),
     (["peace", "freed", "fight"], [200, 0, 0]), (["goes", "freed"], [200, 0]),
     (["fight", "freed", "freed"], [200, 0, 0]), (["lost fight", "freed"], [0, 200]),
+    (["freed-long peace", "freed", "fight"], [200, 0, 0]), (["fight", "freed-long"], [200, 0]),
     (["talk"], [0]), (["calmed", "fight"], [0, 200]), (["fight"], [200])])
 def test_sylara_is_paid_for_once_however_it_ends(sylara_game, steps, paid):
     """SQ007 names her: freeing her, a peace with her and a fight with her are one deed."""
