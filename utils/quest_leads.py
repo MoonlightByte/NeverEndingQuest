@@ -686,6 +686,56 @@ def _roads(module, snapshot, known, live) -> Dict[str, Set[str]]:
     return out
 
 
+def road_past(module: str, stop: str, goal: str, *, root: str = ".") -> Optional[int]:
+    """The ticks of the quickest road that leads from the party's place past `stop` to
+    `goal`, or None. Every place before `goal` is one the party has been to. A way beside
+    a locked or secret door, or one the author hides, counts only once it was walked; the
+    step to `stop` itself always counts. None as well while any way in the world is
+    closed or any place is marked as a hazard, and on unusable records."""
+    def build(module, _, party, live, folder, authored, root):
+        from utils.roster_conversion import declared_routes
+        from utils.travel_map import edge_ticks
+
+        atlas = _Atlas(module, party, live, folder)
+        if not atlas.ready or not atlas.open:
+            return None
+        here, edges, declared = atlas.here, atlas.snapshot["edges"], declared_routes(folder, [])
+        trips, hidden = _walked(module, live), _hidden_ways(module, root) or ()
+        roads = _roads(module, atlas.snapshot, atlas.known | {goal}, live)
+        for start in atlas.known:
+            for end in edges.get(start, ()):
+                if (start, end) in hidden or end not in roads.get(start, ()):
+                    walked = (start, end) == (here, stop) or _needed(start, end, edges, trips)
+                    ends = roads.setdefault(start, set())
+                    ends.add(end) if walked else ends.discard(end)
+
+        def ticks(start, end):
+            return edge_ticks(atlas.nodes, declared, start, end)
+
+        road = _quickest(roads, here, goal, ticks)
+        return sum(map(ticks, [here] + road, road)) if stop in road[:-1] else None
+
+    return _read(module, None, root, build)
+
+
+def _needed(start, end, edges, trips) -> bool:
+    """Whether the party has walked this way for certain: one of its trips is this way,
+    or cannot be made without it. A trip's record holds its two ends, not its stops."""
+    way = {start, end}
+
+    def reached(here, goal):
+        seen, queue = {here}, [here]
+        while queue:
+            place = queue.pop()
+            for step in edges.get(place, ()):
+                if step not in seen and {place, step} != way:
+                    seen.add(step)
+                    queue.append(step)
+        return goal in seen
+
+    return any(not reached(a, b) and not reached(b, a) for a, b in (tuple(t) for t in trips if len(t) == 2))
+
+
 def _barred(node):
     """A door here that is locked, or not an ordinary one. Which road it stands
     on is not recorded. (typedFacts.locks also lists chests, so it says nothing.)"""

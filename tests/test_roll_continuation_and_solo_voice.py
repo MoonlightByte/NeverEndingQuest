@@ -3332,6 +3332,68 @@ def test_ways_need_sound_records_and_no_fight(shipped_ways, monkeypatch, case):
     assert quest_leads.ways("The_Thornwood_Watch") is None
 
 
+def _after(game, here, moves, **map_view):
+    """The party at `here` after these moves; the player's map shows their ends as visited too."""
+    import json
+    seen = {here, *(key for move in moves for key in move)}
+    for source in (game.folder / "areas").glob("*_BU.json"):
+        data = json.loads(source.read_text())
+        for room in data["locations"]:
+            room["explorationState"] = dict(status="visited" if room["locationId"] in seen else "unvisited")
+        (game.folder / "areas" / source.name.replace("_BU", "")).write_text(json.dumps(data))
+    game.stand(here, moves, **map_view)
+
+
+_TO_DEN = [("RO01", "RO03"), ("RO03", "RO06"), ("RO06", "TW01"), ("TW01", "TW06")]
+_TO_GATE = [*_TO_DEN, ("TW06", "TW01"), ("TW01", "TW02"), ("TW02", "TW05")]
+_TO_HOLLOW = [("TW05", "NC01"), ("NC01", "NC02"), ("NC02", "NC04"), ("NC04", "NC03")]
+
+
+@pytest.mark.parametrize("here,moves,stop,goal,want", [
+    ("TW06", _TO_DEN, "TW01", "RO06", 75), ("TW06", _TO_DEN, "TW01", "RO01", 88),  # known places, one or more
+    ("TW06", _TO_DEN, "TW01", "TW02", 20),  # the goal alone may be new
+    ("TW06", _TO_DEN, "TW04", "TW03", None),  # never been to the stop
+    ("TW06", _TO_DEN, "TW01", "TW03", None),  # a new place between the stop and the goal
+    ("TW06", _TO_DEN, "TW01", "TW04", None),  # the stop is not on the road
+    ("TW06", _TO_DEN, "RO06", "TW01", None),  # it lies behind the goal
+    # The Stronghold's gate is locked: a way beside it counts once the party has walked it, on whatever trip.
+    ("TW02", _TO_GATE + [("TW05", "TW02")], "TW05", "NC01", None),
+    ("TW02", _TO_GATE + [("TW05", "NC01"), ("NC01", "TW05"), ("TW05", "TW02")], "TW05", "NC01", 102),
+    ("TW02", _TO_GATE + [("TW05", "TW02"), ("RO01", "NC01"), ("NC01", "TW02")], "TW05", "NC01", 102),
+    ("TW02", [("TW05", "NC01"), ("NC01", "TW05")], "TW05", "NC01", 102),  # the accepted step itself is not judged again
+    # So does the way the author hides, from the Hollow to the Nexus; the Grove's is open.
+    ("NC04", _TO_HOLLOW + [("NC03", "NC04")], "NC03", "NC05", None),
+    ("NC04", _TO_HOLLOW + [("NC03", "NC04")], "NC02", "NC05", 13),
+])
+def test_a_road_leads_past_known_places_and_walked_doors_only(shipped_ways, here, moves, stop, goal, want):
+    from core.nql import travel
+    from utils import quest_leads
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    _after(game, here, moves)
+    ticks = quest_leads.road_past("The Thornwood Watch", stop, goal)
+    assert (None if ticks is None else travel.minutes(ticks)) == want
+
+
+@pytest.mark.parametrize("case", ["closed", "hazard", "no_live", "other_place", "map_differs"])
+def test_no_road_leads_past_a_place_without_sound_records(shipped_ways, case):
+    from utils import quest_leads
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    _after(game, "TW06", _TO_DEN)
+    assert quest_leads.road_past(game.module, "TW01", "RO06")
+    if case in ("closed", "hazard"):  # anywhere in the world
+        _after(game, "TW06", _TO_DEN, **{"closed": dict(closed=[dict(any="record")]), "hazard": dict(hazards=[dict(any="record")])}[case])
+    if case == "no_live":
+        Path("live_state.json").unlink()
+    if case == "other_place":
+        _after(game, "TW01", _TO_DEN)
+    if case == "map_differs":  # only the engine says that the party was there
+        for area in (game.folder / "areas").glob("*.json"):
+            area.write_text(area.read_text().replace('{"status": "visited"}', '{"status": "unvisited"}'))
+    assert quest_leads.road_past(game.module, "TW01", "RO06") is None
+
+
 _KEEP_SECRETS = {("A03", "A06"), ("A05", "A06"), ("B02", "B08"), ("C01", "C08"), ("C07", "E01"), ("E04", "E06"), ("E06", "E04")}
 
 
