@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.46] - 2026-12-22
+
+### Added
+- Finishing a side quest now gives experience, once per quest. Adventure creators can set how much it is worth (#2602).
+- Making a lasting peace with a hostile group gives experience, as winning the fight would. Being let through once does not (#2602).
+- When you look for a way on, your companions and the storyteller name the real ways from where you are, how long they take, and whether the next place may be too hard for you yet. Secret ways stay secret (#2602).
+- Ask what to do next, and someone with you or the story itself tells you the open leads and the first stop on the road (#2602).
+
+### Changed
+- In The Thornwood Watch, Sila's chest can still be found when the first search fails: the party can keep searching for an hour. This applies to new games (#2602).
+- In The Thornwood Watch, the bandits on the trail no longer wait in ambush once the bells ring again. This applies to new games (#2602).
+
+### Fixed
+- Talking a whole group down settles everyone the group's leader speaks for, and pays for it once (#2602).
+- Coins and items agreed in a peace change hands together with the peace, or not at all (#2602).
+- A helper who says goodbye goes home, even when the same reply also moves the party or settles someone who is there (#2602).
+- A quest is no longer marked complete only because the player says it is done (#2602).
+
+### Note for saved games
+- Side quests you finished before this version stay finished and give no experience afterwards (#2602).
+
 ## [1.2.45] - 2026-12-22
 
 ### Added
