@@ -4248,8 +4248,8 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
         result.update(fields)
         return result
 
-    def refused(text):
-        return outcome("correction", None, text=text)
+    def refused(text, **fields):
+        return outcome("correction", None, text=text, **fields)
 
     def lines(kind, ident, name):
         return build_lines(kind, ident, name, module, location, world, reason=reason)
@@ -4356,6 +4356,14 @@ def plan_party_change(roster_before, parameters, world, *, turn_roster, module, 
             else:
                 ident = _new_party_id(removed.get("name"), module, location, world, carried, id_suffix)
         elif oid:
+            person = _occupants.world_occupant(world, oid)
+            if (person is not None and person.get("kind") == "person" and person.get("count") != 0
+                    and person.get("location") == _occupants.place_id(module, location)):
+                # They stand here, so the text says what fits them; "from the people listed" would not.
+                return refused(
+                    "%s is not in the party but one of the people here. Leave updatePartyNPCs out. If %s goes "
+                    "away, use resolveOccupant with outcome departed, or moveOccupant to a known place."
+                    % ((person.get("name") or oid,) * 2), whole=True)
             return refused(
                 "No companion in the party carries %s. For a companion shown with a [slot], pass "
                 "rosterSlot (and this id if it is that companion's person). To return someone who "

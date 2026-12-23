@@ -5661,7 +5661,8 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         before = list(actions)
         # Someone who is no threat and leaves in peace just leaves, before
         # anything below asks what is a settlement.
-        actions[:] = event_xp.plain_departures(actions, event_origin)
+        # What the record already holds is not entered again.
+        actions[:] = event_xp.without_repeats(event_xp.plain_departures(actions, event_origin), event_origin)
         unpaid = actions != before
         # Who is settled here is settled before the party leaves, wherever
         # the reply lists it; the rest is the move as any other.
@@ -15180,7 +15181,8 @@ def _party_change_refusal(actions, party, turn_roster, last_attempt):
     roster action is checked, and only when no earlier action of the reply
     could change the party or the people present. On the last attempt the
     draft passes, so the turn never fails on it; a failed read leaves the
-    outcome to the commit, as #360 does."""
+    outcome to the commit, as #360 does. A text the planner marks whole says
+    itself what to do."""
     from core.managers.item_acquisition import _stops
     from core.nql import occupants as _occupants
 
@@ -15217,9 +15219,12 @@ def _party_change_refusal(actions, party, turn_roster, last_attempt):
         text = str(outcome.get("text") or "").strip()
         if not text.endswith("."):
             text += "."
+        if outcome.get("whole"):
+            return text
         operation = parameters.get("operation")
-        return "updatePartyNPCs %s for %s: %s" % (
-            operation if operation in ("add", "remove") else "change", name or "the companion", text)
+        return ("updatePartyNPCs %s for %s: %s Correct that action from the people listed, or drop it and "
+                "narrate why it cannot happen." % (
+                    operation if operation in ("add", "remove") else "change", name or "the companion", text))
     return None
 
 
@@ -15918,9 +15923,8 @@ def _review_dm_candidate_body(
                     rejected_candidate = ai_response_content
                     retry_correction = (
                         "The previous structured response was rejected before "
-                        "anything was shown: " + party_refusal + " Correct that "
-                        "action from the people listed, or drop it and narrate "
-                        "why it cannot happen. Return the complete corrected JSON."
+                        "anything was shown: " + party_refusal
+                        + " Return the complete corrected JSON."
                     )
                     info(
                         f"VALIDATION: updatePartyNPCs refused before review; retry {retry_count}",

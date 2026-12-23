@@ -1843,14 +1843,92 @@ def test_someone_who_is_no_threat_leaves_in_peace_whatever_method_is_named(group
     # Every other claim about them goes back, and so does one about somebody who is not here.
     for claim in (_parley(elen, "surrendered"), _parley(elen, "surrendered", "submission"), _parley(elen, "fled"),
                   _parley(elen, "defeated", "takedown"), _parley(elen, "died", "takedown"), _parley(elen, "departed", "takedown"),
-                  _parley(elen, "departed", ["parley"]), _parley([elen]), _parley(tom), _parley("occ:nobody"),
-                  _parley("occ:%s/RO06/bandit" % game.module)):
+                  _parley(elen, "departed", ["parley"]), _parley([elen]), _parley(tom, "died", "takedown"),
+                  _parley("occ:nobody"), _parley("occ:%s/RO06/bandit" % game.module)):
         assert _tidied(game, claim) == [claim] and game.xp.problem([claim], game.xp.freeze(game.party)) == game.xp.INVALID
+    # Tom's leaving is on the record: entered again, it simply passes.
+    assert _tidied(game, clock, _parley(tom)) == [clock]
     # Whoever turns hostile is no bystander, and in a fight nobody is.
     game.occupants.apply_dm_action("setOccupantAttitude", {"occupantId": elen, "attitude": "hostile"}, "dm:2", game.module, "RO01")
     assert elen not in game.xp.freeze(game.party).bystanders and _tidied(game, _parley(elen)) == [_parley(elen)]
     game.party["worldConditions"]["activeCombatEncounter"] = "RO01-E1"
     assert game.xp.freeze(game.party).bystanders == ()
+
+
+@CAMP
+def test_a_settlement_of_someone_whose_fate_stands_is_told_so(group_game):
+    """Sir Garran's surrender entered again was answered "Use an eligible occupant ID", and a turn was lost (#2577);
+    with these words 7 of 7 next drafts left it out (replay76)."""
+    game, gorvek = group_game, "occ:%s/TW05/bandit_captain_gorvek" % group_game.module
+    ask = lambda *claim: game.xp.problem([_parley(gorvek, *claim)], game.xp.freeze(game.party))
+    assert ask("surrendered", "submission") is None and game.xp.freeze(game.party).settled == ()
+    told = ("Bandit Captain Gorvek is already settled in the game's records: %s. Nothing is left to record. Leave "
+            "resolveOccupant out and tell the scene.")
+    before = None
+    for outcome in ("surrendered", "departed", "defeated"):
+        if before:
+            assert game.occupants.request('return occupant "%s" from %s "x";' % (gorvek, before), "back:" + outcome,
+                                          view=(game.place,))["ok"]
+            assert ask("surrendered", "submission") is None  # he is here again
+        assert game.occupants.apply_dm_action("resolveOccupant", {
+            "occupantId": gorvek, "outcome": outcome, "reason": "x"}, "dm:" + outcome, game.module, "TW05")["ok"]
+        before = outcome
+        for claim in (("surrendered", "submission"), ("surrendered", "parley"), ("defeated", "takedown"), ("departed", "parley")):
+            assert ask(*claim) == told % outcome and game.xp.is_correction(told % outcome)
+            # The very same outcome passes as done before anything is asked of the storyteller.
+            assert _tidied(game, _parley(gorvek, *claim)) == ([] if claim[0] == outcome else [_parley(gorvek, *claim)])
+    # A group is not one person: its count is asked for as before.
+    game.occupants.request('resolve occupant "%s" as fled;' % game.oid, "gone", view=(game.place,))
+    assert game.xp.problem([_parley(game.oid, "fled")], game.xp.freeze(game.party)) == game.xp.INVALID
+
+
+@CAMP
+def test_what_the_record_already_holds_is_not_entered_again(group_game, tmp_path):
+    """The two drafts of the lost turn: the solved ritual and Sir Garran's surrender, both entered once more (#2577)."""
+    import json
+    game = group_game
+    origin, solve, yields, gorvek = _with_puzzles(game, tmp_path)
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    assert _tidied(game, solve["password"], yields) == [solve["password"], yields]  # the first time it counts
+    plain = {"action": "resolveOccupant", "parameters": {"occupantId": gorvek, "outcome": "surrendered", "reason": "again"}}
+    assert game.occupants.apply_dm_action("resolveOccupant", plain["parameters"], "dm:1", game.module, "TW05")["ok"]
+    # The puzzle that hangs on him is still open: his row stays with it.
+    assert _tidied(game, solve["password"], yields) == [solve["password"], yields]
+    origin = game.xp.freeze(game.party)
+    from dataclasses import replace
+    origin = replace(origin, puzzles=tuple(replace(p, solved=p.puzzle_id == "password") for p in origin.puzzles))
+    tidy = lambda *rows: _tidied(game, *rows, origin=origin)
+    assert tidy(solve["password"], yields) == [] and tidy(yields, clock, solve["password"]) == [clock]
+    assert tidy(plain, clock) == [clock]  # without a method the engine refused it after the text was shown
+    assert tidy(solve["password"], solve["lock"]) == [solve["lock"]]
+    # Anything else about him, or a claim the record does not hold, stands as written.
+    back = {"action": "returnOccupant", "parameters": {"occupantId": gorvek, "outcome": "surrendered"}}
+    other = json.loads(json.dumps(yields).replace("surrendered", "departed").replace("submission", "parley"))
+    two = json.loads(json.dumps(yields).replace('"reason"', '"count": 2, "reason"'))
+    for rows in ([back, yields], [other], [two], [_parley(game.oid)], [{"action": "resolvePuzzle", "parameters": {}}]):
+        assert tidy(*rows) == rows
+
+
+@POST
+def test_a_goodbye_to_someone_who_is_not_in_the_party_is_told_what_fits(group_game):
+    """Merchant Kael was sent home with updatePartyNPCs and the game answered with the party's list (#2577); with these
+    words 5 of 5 next drafts let Kael go (replay76)."""
+    import main
+    game = group_game
+    elen, far = "occ:%s/RO01/ranger_elen" % game.module, "occ:%s/TW06/merchant_kael" % game.module
+    ask = lambda oid: main._party_change_refusal([{"action": "updatePartyNPCs", "parameters": {
+        "operation": "remove", "occupantId": oid, "lifecycleContext": {"reason": "carries word home"}}}], game.party, None, False)
+    name = next(row["name"] for row in game.occupants.request(view=(game.place,))["live_state"]["occupants"] if row["id"] == elen)
+    assert ask(elen) == (
+        f"{name} is not in the party but one of the people here. Leave updatePartyNPCs out. If {name} goes away, use "
+        "resolveOccupant with outcome departed, or moveOccupant to a known place.")
+    for oid in (far, "occ:%s/RO01/nobody" % game.module):  # not here: the party's list, as before
+        text = ask(oid)
+        assert text.startswith("updatePartyNPCs remove for the companion: No companion in the party carries %s. " % oid)
+        assert text.endswith(". Correct that action from the people listed, or drop it and narrate why it cannot happen.")
+    assert game.occupants.apply_dm_action("resolveOccupant", {
+        "occupantId": elen, "outcome": "departed", "reason": "goes home"}, "dm:1", game.module, "RO01")["ok"]
+    assert ask(elen).startswith("updatePartyNPCs remove for the companion: No companion")
 
 
 def test_a_listed_threat_is_never_a_bystander(group_game):
