@@ -3308,3 +3308,58 @@ def test_quest_xp_earns_the_level_the_storyteller_offers(quest_game):
     assert [key for key in sheet if key in order] == order
     assert (list(sheet["abilities"]), list(sheet["currency"])) == (["strength", "dexterity"], ["gold", "copper"])
     assert (sheet["experience_points"], sheet["level"], sheet["levelUpsPending"]) == (550, 1, 1)
+
+
+@CAMP
+def test_the_engine_rolls_for_a_single_creature_that_is_here(group_game, monkeypatch):
+    """Sir Garran's saving throw (#2577): the storyteller wrote it six times and the name check refused each."""
+    import json
+    import main as dm
+    from core.managers import checks_runtime, checks_state
+
+    game, gorvek = group_game, "Bandit Captain Gorvek"
+    # The players' own sheets are test stubs; the check itself runs in the real engine.
+    ask = lambda name, stat="save:wisdom", **more: dict(characterName=name, stat=stat, dc=30, roller="engine", **more)
+    refused = lambda name, **more: dm.normalize_character_names_in_response(json.dumps(
+        {"narration": "x", "actions": [{"action": "rollCheck", "parameters": ask(name, **more)}]}), game.party)[0] is None
+    assert not refused(gorvek) and not refused("bandit_captain_gorvek") and not refused("Mara")
+    # A near name, a group, somebody who stands elsewhere, a person without a stat block, a listed hazard.
+    for name in ("Gorvek", "Captain Gorvek", "Bandit Sentry", "Malarok the Corruptor", "Scout Kira"):
+        assert refused(name) and checks_runtime.stat_block_here(name, game.party) is None
+    assert refused(gorvek, hazardId="pit")
+    # Only rollCheck: nobody changes this creature's sheet or hands it things.
+    for action, field in (("updateCharacterInfo", "characterName"), ("acquireItem", "characterName"), ("transferItem", "toCharacter")):
+        assert dm.normalize_character_names_in_response(json.dumps(
+            {"narration": "x", "actions": [{"action": action, "parameters": {field: gorvek}}]}), game.party)[0] is None
+
+    told = checks_runtime.stage_roll_check(ask("bandit_captain_gorvek", reason="at the pit"))["resolved"]
+    assert told.startswith(gorvek + " Wisdom saving throw: the game rolled ") and "vs DC 30: fails" in told and "[at the pit]" in told
+    assert checks_runtime.check_results_note(4).count(told) == 1
+    assert not checks_state.failed_for_turn(4)  # his failure is not the party's: the turn keeps its leads
+    assert not checks_state.load_checks_state().get("pending")
+
+    path = "modules/%s/monsters/bandit_captain_gorvek.json" % game.module
+    with open(path, encoding="utf-8") as stream:
+        shipped = json.load(stream)
+
+    def bonus(**changes):
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(dict(shipped, **changes), stream)
+        block = checks_runtime.stat_block_here(gorvek, game.party)
+        return block and checks_runtime.checks.resolve(block, "save:wisdom", dc=10).bonus
+
+    assert bonus() == 0 and bonus(savingThrows=["wisdom"]) == 2
+    assert [bonus(savingThrows=["wisdom"], challengeRating=cr) for cr in (0.5, 5, 13, 24, 30)] == [2, 3, 5, 7, 9]
+    assert bonus(abilities=None) is None
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write("{")
+    assert checks_runtime.stat_block_here(gorvek, game.party) is None  # an unreadable block: refused as before
+    bonus()
+    oid = "occ:%s/TW05/bandit_captain_gorvek" % game.module
+    for outcome, rolls in (("surrendered", True), ("departed", False)):
+        game.occupants.request('return occupant "%s" from surrendered;' % oid, "back:" + outcome, view=(game.place,))
+        assert game.occupants.apply_dm_action("resolveOccupant", {
+            "occupantId": oid, "outcome": outcome, "reason": "x"}, "dm:" + outcome, game.module, "TW05")["ok"]
+        assert (checks_runtime.stat_block_here(gorvek, game.party) is not None) is rolls
+    monkeypatch.setattr(game.occupants, "request", lambda *a, **k: None)
+    assert refused(gorvek)  # the engine cannot be asked

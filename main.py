@@ -4945,7 +4945,8 @@ def normalize_character_names_in_response(response_text, party_tracker_data):
     updateCharacterInfo and levelUp must name a party character; transferItem,
     transferCurrency, splitCurrency, removeEffect, awardExperience, rollCheck,
     expendCharges, acquireItem and storageInteraction a party character or an
-    existing sheet, exactly (case ignored, "_" read as a space). A near name
+    existing sheet, exactly (case ignored, "_" read as a space); rollCheck also
+    a single creature with a stat block at this place (#2577). A near name
     ("Kira", "Ranger Kira") is refused with the exact names, never matched to
     another character. An updateCharacterInfo, levelUp or storageInteraction
     that names no character is refused (#914, #959, #1048). The response is
@@ -5023,6 +5024,12 @@ def normalize_character_names_in_response(response_text, party_tracker_data):
                         rejections.append(f"Action {i+1} ({action_type} {field}): '{original_name}' is not present here")
                         print(f"[NPC_NORM] REJECT: '{original_name}' is a sheet outside the party and not present")
                         continue
+                    if normalized_name is None and action_type == 'rollCheck' and 'hazardId' not in params:
+                        # #2577: the engine also rolls for a single creature that is here and has a stat block.
+                        from core.managers.checks_runtime import stat_block_here
+
+                        if stat_block_here(original_name, party_tracker_data) is not None:
+                            normalized_name = original_name
                 else:
                     normalized_name, _match_type = normalize_npc_name_for_action(
                         original_name, party_tracker_data, debug_print=True

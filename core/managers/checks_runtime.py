@@ -72,6 +72,56 @@ def current_place() -> Optional[tuple]:
     return module, location_id
 
 
+def stat_block_here(name: Any, party: Any) -> Optional[Dict[str, Any]]:
+    """#2577: the stat block, under its roster name, of the one creature the engine lists under exactly this
+    name (case and "_" aside) at the party's place: a single one, standing or recorded as surrendered. None
+    for a group, for a name two of them share, for anyone with a character sheet or without a stat block, and
+    when nothing can be read."""
+    from core.managers.campaign_manager import default_visible_waits
+    from core.nql import occupants, stats
+    from utils.encoding_utils import safe_json_load
+    from utils.module_path_manager import ModulePathManager
+    from utils.npc_name_normalizer import exact_character_reference
+
+    party = party if isinstance(party, dict) else {}
+    location_id = (party.get("worldConditions") or {}).get("currentLocationId")
+    module = party.get("module")
+    if (not (isinstance(name, str) and name.strip() and location_id and module)
+            or exact_character_reference(name, party) is not None):
+        return None
+    place = occupants.place_id(module, location_id)
+
+    def plain(text):
+        return " ".join(str(text or "").lower().replace("_", " ").split())
+
+    def single(row):
+        tally = row.get("tally") or []
+        return row.get("count") == 1 or (row.get("count") == 0 and len(tally) == 1
+                                         and tally[0].get("outcome") == "surrendered" and tally[0].get("count") == 1)
+
+    # S8 class 4: this engine read waits visibly and can be interrupted.
+    with default_visible_waits("who_is_here"):
+        response = occupants.request(view=(place,), create=False)
+    if not response or not response.get("ok"):
+        return None
+    found = [row for row in (response.get("live_state") or {}).get("occupants") or []
+             if row.get("location") == place and row.get("kind") == "creatures" and plain(row.get("name")) == plain(name)]
+    if len(found) != 1 or not single(found[0]) or not found[0].get("type"):
+        return None
+    try:
+        block = safe_json_load(ModulePathManager(module).get_monster_path(found[0]["type"]))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(block, dict) or not isinstance(block.get("abilities"), dict):
+        return None
+    block = dict(block, name=found[0]["name"])
+    bonus = stats.proficiency_bonus_for_cr(block.get("challengeRating"))
+    if block.get("level") is None and bonus:
+        # The engine reads the Proficiency Bonus from a level; this is the first level that has the one of its CR.
+        block["level"] = 4 * bonus - 7
+    return block
+
+
 def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, expected_place=None) -> Dict[str, Any]:
     """Validate a rollCheck action and either resolve it now or hold it for the player's answer."""
     if "hazardId" in parameters:
@@ -99,13 +149,21 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
     roller = parameters.get("roller") or "player"
     if roller not in ("player", "engine"):
         return {"error": "rollCheck: roller must be player or engine."}
-    resolved, role, _path, sheet = _resolve_character(name)
+    from utils.encoding_utils import safe_json_load
+
+    block = stat_block_here(name, safe_json_load("party_tracker.json"))
+    if block is not None:
+        resolved, role, sheet = block["name"], "monster", block
+    else:
+        resolved, role, _path, sheet = _resolve_character(name)
     reason = str(parameters.get("reason") or "").strip()
     if roller == "engine" or not _is_player(role):
         result = checks.resolve(sheet, stat, dc=dc, mode=mode)
         line = checks.describe(result) + (f" [{reason}]" if reason else "")
         checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if _is_player(role) else None,
-                                failed=result.success is False, won=_won_record(resolved, role, result, reason))
+                                # A creature's failed roll is not the party's failure: the turn keeps its leads.
+                                failed=result.success is False and block is None,
+                                won=_won_record(resolved, role, result, reason))
         info(f"CHECK: {line}", category="character_updates")
         return {"resolved": line}
     net = checks.net_mode(sheet, stat, mode)
