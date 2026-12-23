@@ -383,7 +383,7 @@ def build_level_one_sheet(intent: Dict[str, Any], creative: Optional[Dict[str, A
     else:
         b.gap("background.%s.feat-ref" % background_key, "origin feat", "origins.backgrounds[%s].feat_ref" % background_key)
 
-    always = [a["spell"] for a in d.choices.get("always_prepared") or []
+    always = [a["spell"] for a in creation_scope.always_prepared_at_creation(d)
               if (a.get("granted_by") or {}).get("class") == cls
               or ((a.get("granted_by") or {}).get("species_key") == species_key
                   and (a.get("granted_by") or {}).get("lineage") in species_picks["options"])]

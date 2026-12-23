@@ -597,6 +597,101 @@ def test_a_companions_class_spell_does_not_count(wizard, authored, monkeypatch, 
     assert written[0]["spellcasting"]["preparedSpells"] == ["Cure Wounds", "Goodberry", "Alarm", "Hunter\u2019s Mark"]
 
 
+def _paladin(authored, level, prepared, character_type="player"):
+    sheet = _caster(authored, "Paladin", level, prepared, character_type)
+    sheet["classFeatures"] = [{"name": "Paladin's Smite", "description": "typed", "source": "Paladin level 2",
+                               "usage": _pool(1, 1, "longRest")}] if level > 1 else []
+    return sheet
+
+
+def _smites(sheet):
+    casting = sheet["spellcasting"]
+    listed = [name for names in casting["spells"].values() for name in names]
+    return [[name for name in names if name in ("Divine Smite", "Find Steed")]
+            for names in (casting["preparedSpells"], listed)]
+
+
+def test_a_paladin_has_divine_smite_from_level_2_and_find_steed_from_level_5(wizard, authored, monkeypatch, tmp_path):
+    # SRD 5.2.1 p. 54 and 55: always prepared, beside the spells the player picks.
+    sheet = _paladin(authored, 1, ["Bless", "Cure Wounds"])
+    session, say, requests, written = _guided(sheet, 2, monkeypatch, tmp_path)
+    turn = say("Heroism, and Defense.", _answer(prepared_spells=["Bless", "Cure Wounds", "Heroism"],
+                                                fighting_style="Defense", hit_points={"method": "fixed"}))
+    assert _packet_character(requests[0])["always_prepared"] == "Divine Smite is always prepared and does not count."
+    options = next(point["options"] for point in json.loads(requests[0][1]["content"].split("\n", 1)[1])["choice_points"]
+                   if point["id"] == "prepared_spells")
+    assert not any("Divine Smite" in option for option in options)
+    assert turn.kind == "complete" and _smites(written[0]) == [["Divine Smite"]] * 2
+    assert written[0]["spellcasting"]["preparedSpells"] == ["Bless", "Cure Wounds", "Heroism", "Divine Smite"]
+    for level, spells in ((4, ["Divine Smite"]), (5, ["Divine Smite", "Find Steed"])):
+        sheet = _paladin(authored, level - 1, ["Bless", "Divine Smite"])
+        assert _smites(_level_up(sheet, level, monkeypatch, tmp_path)) == [spells] * 2
+
+
+@pytest.mark.parametrize("role", ["player", "npc"])
+def test_an_old_paladin_gets_divine_smite_at_the_next_level_up(wizard, authored, monkeypatch, tmp_path, role):
+    sheet = _paladin(authored, 2, ["Bless", "Cure Wounds", "Heroism"], role)
+    session, say, requests, written = _guided(sheet, 3, monkeypatch, tmp_path)
+    session._choices = {"prepared_spells": ["Bless", "Cure Wounds", "Heroism", "Command"], "subclass": "Oath of Devotion"}
+    turn = session._commit("")
+    assert _smites(written[0]) == [["Divine Smite"]] * 2 and len(written[0]["spellcasting"]["preparedSpells"]) == 5
+    told = " Divine Smite is prepared too; it comes from your class and does not count."
+    assert turn.narration.endswith(told) == (role == "player")
+
+
+def test_a_new_hero_has_only_the_always_prepared_spells_of_level_1():
+    from core.nql import creation_build, creation_scope
+    for cls, spell in (("paladin", None), ("ranger", "Hunter\u2019s Mark"), ("druid", "Speak with Animals")):
+        rows = creation_scope.creation_scope({"class_key": cls})["class"]["always_prepared"]
+        assert [row["granted_by"]["level"] for row in rows] == ([1] if spell else [])
+        data = creation_scope._Data()
+        data.choices = dict(data.choices, always_prepared=[
+            row for row in data.choices["always_prepared"] if row["granted_by"]["level"] == 1])
+        intent = _complete_free_picks(cls)
+        sheet, _ = creation_build.build_level_one_sheet(intent, None, preview=True)
+        assert sheet == creation_build.build_level_one_sheet(intent, None, data, preview=True)[0]
+        assert _smites(sheet) == [[], []] and (spell is None or spell in sheet["spellcasting"]["preparedSpells"])
+
+
+@pytest.mark.parametrize("role", ["player", "npc"])
+@pytest.mark.parametrize("stored, kept", [
+    ({"d10": 1}, {"d10": 2}), ({"d10": 0}, {"d10": 1}),
+    ({"d10": 5}, {"d10": 2}),       # never above the new level
+    ({"d8": 1}, {"d8": 1}),         # another die's count is not this class's
+    ({}, {}), (None, None),         # no stored count: the hero starts full
+])
+def test_a_level_up_brings_its_hit_die(wizard, authored, monkeypatch, tmp_path, role, stored, kept):
+    from core.nql import genesis
+    sheet = _as_class(copy.deepcopy(authored["character"]), "Fighter", [("Second Wind", None)])
+    sheet.update(character_type=role, type=role)
+    if stored is not None:
+        sheet["hitDice"] = stored
+    after = _level_up(sheet, 2, monkeypatch, tmp_path)
+    assert after["level"] == 2 and after.get("hitDice") == kept
+    if stored in ({}, None):
+        assert ("hitdice:d10", 2, 2) in genesis.pool_resources(after, [])
+
+
+@pytest.mark.parametrize("cls, level, choices, features, armor, before, after", [
+    ("Paladin", 1, {"fighting_style": "Defense"}, [], True, 16, 17),
+    ("Fighter", 1, {}, [("Fighting Style: Defense", None)], True, 17, 17),
+    ("Sorcerer", 2, {"subclass": "Draconic Sorcery"}, [], False, 12, 15),
+    ("Rogue", 3, {"ability_score_improvement": {"asi": {"dexterity": 2}}}, [], False, 12, 13),
+    ("Monk", 3, {"ability_score_improvement": {"asi": {"wisdom": 2}}}, [("Unarmored Defense", None)], False, 14, 15),
+])
+def test_a_level_up_writes_the_armor_class_in_the_same_commit(wizard, authored, monkeypatch, tmp_path, cls, level,
+                                                              choices, features, armor, before, after):
+    # The play of 2026-12-22: a Paladin picked Defense and the sheet said 18 for an hour, 19 after a purchase.
+    from core.nql import armor_class
+    sheet = _as_class(copy.deepcopy(authored["character"]), cls, features, dexterity=14, wisdom=14, charisma=16)
+    sheet.update(level=level, proficiencies={"armor": ["Heavy armor"], "weapons": [], "tools": []},
+                 equipment=[dict(row, equipped=armor) for row in sheet["equipment"] if row["item_name"] == "Chain Mail"])
+    sheet = armor_class.project(sheet).sheet
+    assert sheet["armorClass"] == before
+    leveled = _level_up(sheet, level + 1, monkeypatch, tmp_path, choices)
+    assert leveled["armorClass"] == after == armor_class.project(leveled).sheet["armorClass"]
+
+
 @pytest.mark.parametrize("named, fact", [
     (["Find Familiar"], "Find Familiar is always prepared and does not count"),
     ([], "1 more to choose"),
@@ -1783,6 +1878,25 @@ def _complete_order_intent(cls, order, option):
         for cid in open_ids:
             intent["choices"][cid] = list((points[cid].get("option_keys") or [])[:points[cid].get("count") or 1])
     assert not creation_scope.open_choice_ids(intent)
+    return intent
+
+
+def _complete_free_picks(cls):
+    """A complete intent for a class with free picks too (a Paladin's Weapon Mastery names weapons)."""
+    from core.nql import creation_scope
+    intent = {"class_key": cls, "species_key": "human", "background_key": "sage", "choices": {},
+              "considering": {"class_keys": [], "species_keys": [], "background_keys": []},
+              "ability_scores": {"method": "standard_array", "assignment": {
+                  "strength": 15, "dexterity": 14, "constitution": 13, "intelligence": 12, "wisdom": 10,
+                  "charisma": 8}}}
+    data = creation_scope._Data()
+    for _ in range(12):
+        points = creation_scope.issued_points(intent)
+        for cid in creation_scope.open_choice_ids(intent):
+            taken = {pick for picks in intent["choices"].values() for pick in picks}
+            options = points[cid].get("option_keys") or creation_scope._mastery_weapons(cid, intent, data)
+            intent["choices"][cid] = [o for o in options if o not in taken][:points[cid].get("count") or 1]
+    assert not creation_scope.open_choice_ids(intent) and not creation_scope.choice_problems(intent)
     return intent
 
 
