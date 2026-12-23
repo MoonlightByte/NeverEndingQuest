@@ -14563,6 +14563,24 @@ def _turn_check_outcomes(conversation_history):
     return delivered_for_turn(turn)
 
 
+def _trip_step(step, otherwise):
+    """One look at the trip under way (#2577), or `otherwise` when it cannot be had: the
+    draft then goes on as the storyteller wrote it."""
+    from core.combat.invocation import InvocationSupersededError
+    from core.managers.campaign_manager import pass_visible_wait_interrupt
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    try:
+        return step()
+    except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+        raise
+    except Exception as exc:
+        pass_visible_wait_interrupt(exc)
+        warning("VALIDATION: the trip under way was not read (%s)" % exc, category="location_transitions")
+        return otherwise
+
+
 def _travel_unsupported_siblings(actions, check_outcomes):
     """The actions after a within-module transitionLocation (actions[0]) that
     a travel turn may not carry. Travel-owned: updateTime, updatePlot, and an
@@ -15290,6 +15308,7 @@ def _review_dm_candidate_body(
     storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
     # #2577: kept on the turn's scope, so a second review of the same turn still knows them.
     named_ends = getattr(scope, "named_ends", set())
+    trip_judged = getattr(scope, "trip_judged", set())
 
     def require_current():
         if scope is not None and scope.is_superseded():
@@ -15466,16 +15485,13 @@ def _review_dm_candidate_body(
                 )
             if (retry_stage == "validator" and last_category in ("travel", "action_order")
                     and approved_transition_plan is not None):
+                # #2577: the engine knows that nobody moved, so it says so itself.
                 current_place, _ = _known_clarification_places(party_tracker_data, module_snapshot)
-                narration = travel_review_narration(
-                    "Tell the player in the Dungeon Master's voice that the move did not happen "
-                    "and they are still where they were. Return one JSON object with the narration "
-                    "and an empty actions list.",
-                    {"playerInput": player_input, "currentPlace": current_place},
-                )
                 return {
                     "status": "review_exhausted",
-                    "player_message": narration or "The move didn't go through. You're still where you were.",
+                    "player_message": (
+                        "You have not set off yet; you are still at %s." % current_place if current_place
+                        else "The move didn't go through. You're still where you were."),
                 }
             # #2394 D: a take or give the engine refused shows its approved line.
             refusal_line = _refusal_line(pass_refusal, invocation_claim)
@@ -15489,6 +15505,7 @@ def _review_dm_candidate_body(
             }
         approved_transition_plan = None
         pass_refusal = None
+        goal_filled = moved_on = False
         if module_snapshot is None:
             # Internal entrants have no ordinary preparation result. Read only
             # a request-local view; never rebuild or persist their frozen base.
@@ -15600,6 +15617,7 @@ def _review_dm_candidate_body(
                         review_retry_status(retry_count)
                         continue
             if normalization is None:
+                named_people = action_handler.named_occupants(ai_response_content)
                 normalized, normalization = _normalize_dm_candidate(
                     ai_response_content, party,
                     player_history=accepted_history if player_turn else None,
@@ -15614,6 +15632,7 @@ def _review_dm_candidate_body(
                     review_retry_status(retry_count)
                     continue
                 normalization["hosted_removed"] = bool(removed)
+                normalization["named_people"] = named_people
             hosted_removed = normalization.get("hosted_removed", False)
             ai_response_content = normalization["candidate"]
 
@@ -15857,7 +15876,21 @@ def _review_dm_candidate_body(
                 if transition_check_passed and transition_indexes:
                     new_location = actions[leaving].get("parameters", {}).get("newLocation", "")
                     current_location_id = party_tracker_data["worldConditions"]["currentLocationId"]
-                    if new_location == current_location_id:
+                    onward = None
+                    if (new_location == current_location_id and leaving == 0 and not roster_actions
+                            and current_location_id not in trip_judged):
+                        onward = _trip_step(lambda: action_handler.next_stop_of_trip(actions, party), None)
+                    if onward and not _travel_unsupported_siblings(
+                            onward, _turn_check_outcomes(conversation_history)):
+                        # #2577: on a trip the party goes on from here, it does not go here.
+                        moved_on = True
+                        actions[:] = onward
+                        if player_turn:
+                            normalization["movement"] = _player_move(actions, party, accepted_history)
+                        ai_response_content = json.dumps(response_data)
+                        info("VALIDATION: a move to where the party stands goes on along its trip to %s"
+                             % actions[0]["parameters"]["newLocation"], category="location_transitions")
+                    elif new_location == current_location_id:
                         info(f"VALIDATION: Same-location transition detected ({current_location_id}), stripping action", category="location_transitions")
                         print(f"DEBUG: [SAME-LOCATION] Stripping transitionLocation({current_location_id}) from response")
                         del actions[leaving]
@@ -16007,6 +16040,20 @@ def _review_dm_candidate_body(
                             % str(exc)
                         )
                         review_retry_status(retry_count)
+
+                if transition_check_passed and transition_indexes and not roster_actions:
+                    # #2577: the trip under way, as the engine knows it, goes into the
+                    # draft before anyone reviews it (a cancelled move brings no one).
+                    before = actions[leaving:]
+                    completed = _trip_step(lambda: action_handler.carry_trip_into_draft(
+                        before, party, module_snapshot,
+                        named=normalization.get("named_people", ()), judged=trip_judged), before)
+                    if completed is not before:
+                        goal_filled = (not before[0]["parameters"].get("toward")
+                                       and bool(completed[0]["parameters"].get("toward")))
+                        actions[leaving:] = completed
+                        ai_response_content = json.dumps(response_data)
+                        info("VALIDATION: the trip under way was put into the draft", category="location_transitions")
 
                 if transition_check_passed and transition_indexes:
                     # Owner ruling 2026-08-23: one model response resolves one
@@ -16178,6 +16225,7 @@ def _review_dm_candidate_body(
             if not guardian_result[0]:
                 retry_stage = "guardian"
                 rejected_candidate = ai_response_content
+                trip_judged.update(action_handler.trip_entries(ai_response_content))
                 if roster_proposal is not None:
                     retire_roster_cancellation()
                     # Give the next redraft the verdict on rejected_candidate.
@@ -16316,9 +16364,9 @@ def _review_dm_candidate_body(
                     # #2577: a goal that only a later draft adds does not lead past this
                     # place (carry_on_past_known_stop).
                     end = approved_transition_plan.destination_location_id
-                    if not approved_transition_plan.goal_location_id:
+                    if goal_filled or not approved_transition_plan.goal_location_id:
                         named_ends.add(end)
-                    elif end in named_ends:
+                    if approved_transition_plan.goal_location_id and end in named_ends:
                         approved_transition_plan = replace(approved_transition_plan, named_stop=True)
                 planner_projection = {"reason_code": "approved", **dict(route_outcome.facts or {})}
                 # #1348: T065 reviews the travel time the engine will apply
@@ -16417,6 +16465,9 @@ def _review_dm_candidate_body(
                 validation_reason = validation_result if isinstance(validation_result, str) else ""
             if not is_valid:
                 rejected_candidate = ai_response_content
+                trip_judged.update(action_handler.trip_entries(ai_response_content))
+                if moved_on:
+                    trip_judged.add(party_tracker_data["worldConditions"]["currentLocationId"])
                 last_verdict_category = (
                     validation_result[2] if isinstance(validation_result, tuple) and len(validation_result) > 2 else None)
                 if validation_reason:

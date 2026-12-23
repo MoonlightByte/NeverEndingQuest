@@ -3598,6 +3598,38 @@ def test_a_turn_that_was_given_up_is_not_carried_on(trip):
             trip.go()
 
 
+def test_the_last_move_keeps_its_goal_while_the_trip_goes_on(tmp_path, monkeypatch):
+    import json
+    from core.ai import action_handler as handler
+
+    monkeypatch.chdir(tmp_path)
+    party = dict(module="The Thornwood Watch", worldConditions=dict(currentLocationId="TW02"))
+    receipt = dict(escort=True, status="committed", occupant_id="occ:gareth")
+    move = dict(module_name="The_Thornwood_Watch", destination_location_id="TW02",
+                deferred_actions=dict(actions=[dict(family="moveOccupant", receipt=receipt)]))
+
+    def after(**more):
+        Path("party_tracker.json").write_text(json.dumps(party))
+        handler._record_last_move_escorts(dict(move, **more))
+        return json.loads(Path("party_tracker.json").read_text())
+
+    plain = dict(module="The_Thornwood_Watch", locationId="TW02", occupantIds=["occ:gareth"])
+    goal = dict(trip_goal=dict(location_id="RO01", name="Rangers' Command Post"))
+    under_way = after(**goal)
+    assert under_way["lastMoveEscorts"] == dict(plain, goal="RO01")
+    assert handler.trip_under_way(under_way) == dict(goal="RO01", occupantIds=["occ:gareth"])
+    # At the goal, without one, and on a move into another module the record is what it was.
+    assert after()["lastMoveEscorts"] == after(trip_goal=dict(location_id="TW02"))["lastMoveEscorts"] == plain
+    crossed = after(**goal, module_handoff=dict(target_projection=dict(module="Keep_of_Doom")))["lastMoveEscorts"]
+    assert crossed == dict(plain, module="Keep_of_Doom")
+    # A trip is under way only from the very place where its last move ended.
+    record = under_way["lastMoveEscorts"]
+    for other in (dict(under_way, module="Keep_of_Doom"), dict(under_way, worldConditions=dict(currentLocationId="TW01")),
+                  dict(under_way, lastMoveEscorts=plain), dict(under_way, lastMoveEscorts=dict(record, goal="TW02")),
+                  dict(under_way, lastMoveEscorts=dict(record, goal=None)), dict(party), {}, None):
+        assert handler.trip_under_way(other) is None
+
+
 @pytest.mark.parametrize("before,accepted,kept", [
     ([("RO03", "")], ("RO03", "NC01"), True),  # seat 16 #3: "to Trader's Rest and then the Corrupted Entry Cave"
     ([("TW01", "")], ("TW01", "TW02"), True),  # seat 31 #224: "to the Ambush Site and on toward the Bandit Trail"
@@ -3673,6 +3705,322 @@ def test_the_engine_alone_is_asked_about_the_rest_of_a_trip(shipped_ways, monkey
     assert (answer.approved, answer.reason_code, asked) == (False, "engine_unavailable", [])
     handler.pre_validate_transition(*move, return_plan=True)
     assert asked == ["model"]
+
+
+@pytest.fixture
+def under_way(shipped_ways, monkeypatch):
+    """The party at the Bandit Trail on its way to the Command Post; Gareth and Kael came along, Kira is a member."""
+    import json
+    from types import SimpleNamespace
+    from core.ai import action_handler as handler
+    from core.nql import occupants
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+
+    shipped_ways.load("The_Thornwood_Watch")
+    _after(shipped_ways, "TW02", _TO_GATE)
+    game = SimpleNamespace(handler=handler, snapshot=build_active_module_snapshot("The_Thornwood_Watch", roster=False))
+    game.people = {who: dict(id="occ:" + who, name=who.title(), kind="person", attitude="friendly")
+                   for who in ("gareth", "kael", "kira", "elen")}
+    game.record = dict(module="The_Thornwood_Watch", locationId="TW02", occupantIds=["occ:gareth", "occ:kael"], goal="RO01")
+    game.party = dict(json.loads(Path("party_tracker.json").read_text()), lastMoveEscorts=game.record,
+                      partyNPCs=[dict(name="Kira", occupantId="occ:kira")])
+    game.party["worldConditions"].update(currentLocation="Bandit Trail", currentArea="The Thornwood")
+    monkeypatch.setattr(occupants, "present_people", lambda party, **kw: list(game.people.values()))
+    game.move = lambda new, toward=None: dict(
+        action="transitionLocation", parameters=dict(newLocation=new, **({"toward": toward} if toward else {})))
+    game.escort = lambda who, place: dict(action="moveOccupant", parameters=dict(occupantId="occ:" + who, locationId=place))
+    game.clock = dict(action="updateTime", parameters=dict(timeEstimate=5))
+    game.draft = lambda *actions: json.dumps(dict(narration="They go.", actions=list(actions)))
+    game.fill = lambda *actions, **more: handler.carry_trip_into_draft(list(actions), game.party, game.snapshot, **more)
+    return game
+
+
+def test_a_move_on_the_way_brings_along_who_came_and_names_the_goal(under_way):
+    import copy
+    game = under_way
+    move, escort, clock = game.move, game.escort, game.clock
+    both = [escort("gareth", "TW01"), escort("kael", "TW01")]
+    draft = [move("TW01"), clock]
+    before = copy.deepcopy(draft)
+    assert game.fill(*draft) == [move("TW01", "RO01"), clock, *both] and draft == before
+    # A complete draft is the very same one, whichever order it is in; a goal of its own stays.
+    for whole in ([move("TW01", "RO01"), both[1], clock, both[0]], [move("TW01", "RO06"), *both]):
+        assert game.handler.carry_trip_into_draft(
+            whole, game.party, game.snapshot, named={"occ:gareth", "occ:kael"}) is whole
+    # A draft that names the stop itself as its goal ends the trip there; the people still come along.
+    assert game.fill(move("TW01", "TW01")) == [move("TW01"), *both]
+    # Off the way, and at the goal, people come along and no goal is named.
+    assert game.fill(move("TW05")) == [move("TW05"), escort("gareth", "TW05"), escort("kael", "TW05")]
+    game.record["goal"] = "TW01"
+    assert game.fill(move("TW01")) == [move("TW01"), *both]
+    # On the way, but the engine stops the party before it gets there: this draft will be sent back as it is.
+    game.record["goal"] = "NC04"
+    assert game.fill(move("TW05"))[0] == move("TW05", "NC04")
+    assert game.fill(move("NC02"))[0] == move("NC02")
+
+
+def test_nobody_is_brought_along_who_stays_is_named_or_cannot_go(under_way):
+    import json
+    game = under_way
+    move, escort = game.move, game.escort
+    alone = [move("TW01", "RO01")]
+    # What a reviewer has seen in a draft of this turn is not put in again.
+    seen = game.handler.trip_entries(game.draft(move("TW01", "RO01"), escort("gareth", "TW01"), game.clock))
+    assert seen == {"RO01", "occ:gareth"}
+    assert game.fill(move("TW01"), judged=seen) == [move("TW01"), escort("kael", "TW01")]
+    # Whom the draft itself names, for whatever it does with them, is left to it.
+    named = game.handler.named_occupants(game.draft(
+        move("TW01"), escort("kael", "RO03"), dict(action="updatePartyNPCs", parameters=dict(npc=dict(occupantId="occ:gareth")))))
+    assert named == {"occ:gareth", "occ:kael"} and game.fill(*alone, named=named)[1:] == []
+    for broken in (None, "", "[]", "{}", '{"actions": 3}', '{"actions": [3, null, {"action": "moveOccupant"}]}'):
+        assert game.handler.named_occupants(broken) == game.handler.trip_entries(broken) == set()
+    # Hostile now, at 0 HP, gone, or a member of the party by now.
+    game.people["gareth"]["attitude"] = "hostile"
+    Path("characters/kael.json").write_text(json.dumps(dict(name="Kael", hitPoints=0)))
+    assert game.fill(*alone) == alone
+    Path("characters/kael.json").write_text(json.dumps(dict(name="Kael", hitPoints=4)))
+    assert game.fill(*alone) == [*alone, escort("kael", "TW01")]
+    del game.people["kael"]
+    game.people["gareth"]["attitude"] = "friendly"
+    game.party["partyNPCs"].append(dict(name="Gareth", occupantId="occ:gareth"))
+    assert game.fill(*alone) == alone
+
+
+@pytest.mark.parametrize("record", ["no goal", "elsewhere", "none"])
+def test_without_a_trip_under_way_only_surplus_entries_go(under_way, record):
+    """A member of the party needs no entry, and `toward` names nothing when it is the stop itself."""
+    game = under_way
+    move, escort, clock = game.move, game.escort, game.clock
+    if record == "none":
+        del game.party["lastMoveEscorts"]
+    elif record == "no goal":
+        del game.record["goal"]
+    else:
+        game.record["locationId"] = "TW05"
+    plain = [move("TW01"), clock]
+    assert game.handler.carry_trip_into_draft(plain, game.party, game.snapshot) is plain
+    assert game.fill(move("TW01", "TW01"), escort("kira", "TW01"), clock, escort("elen", "TW01")) == [
+        *plain, escort("elen", "TW01")]
+    elsewhere = [move("TW01"), escort("kira", "RO03")]  # the order check answers this one
+    assert game.handler.carry_trip_into_draft(elsewhere, game.party, game.snapshot) is elsewhere
+
+
+@pytest.fixture
+def reviewed(under_way, monkeypatch):
+    """Whole reviews: `run(scope, drafts, verdicts)` gives the accepted actions, the plan and the drafts the reviewer saw."""
+    import json
+    import main
+    from core.nql import event_xp
+
+    game = under_way
+    outcome = game.handler.TransitionPrevalidationOutcome
+    game.routes = {}
+
+    def check(parameters, *args, **options):
+        new, goal = parameters["newLocation"], parameters.get("toward", "")
+        if new in game.routes:
+            return outcome(False, "intermediate_stop", facts=dict(player_goal_id=goal or new),
+                           intermediate_destination_id=game.routes[new])
+        return outcome(True, "approved", plan=game.handler.ApprovedTransitionPlan(
+            origin_location_id="TW02", destination_location_id=new, module_name="The_Thornwood_Watch", path=("TW02", new),
+            topology_identity="t", evidence_identity="e", authority="engine", travel_minutes=5, goal_location_id=goal))
+
+    monkeypatch.setattr(event_xp, "freeze", lambda *a, **kw: None)
+    game.reads = lambda history, *a, **kw: list(history)
+    monkeypatch.setattr(main, "_build_dm_review_request", lambda *a, **kw: game.reads(*a, **kw))
+    monkeypatch.setattr(main, "_escort_refusal", lambda *a: None)
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
+    monkeypatch.setattr(game.handler, "pre_validate_transition", check)
+
+    def run(scope, drafts, verdicts, category=None, player_turn=True):
+        left, answers, seen = [game.draft(*draft) for draft in drafts], list(verdicts), []
+
+        def judge(text, *args, **kw):
+            seen.append(json.loads(text)["actions"])
+            return (True, text) if answers.pop(0) else (False, "Something is wrong.", category)
+
+        monkeypatch.setattr(main, "_get_live_ai_response", lambda *a, **kw: left.pop(0))
+        monkeypatch.setattr(main, "validate_ai_response", judge)
+        result = main._review_dm_candidate(
+            None, accepted_history=[dict(role="user", content="We go on.")], player_input="We go on.", party=game.party,
+            validation_prompt="V", npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None,
+            location_graph=None, campaign_end=False, turn_roster={}, player_turn=player_turn, module_snapshot=game.snapshot)
+        assert not left and not answers
+        return result, json.loads(result["candidate"])["actions"] if "candidate" in result else None, seen
+
+    game.run = run
+    return game
+
+
+def test_the_reviewer_sees_the_whole_move_and_leaving_somebody_out_then_means_it(reviewed, monkeypatch):
+    from core.npc import party_guardian
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, escort, clock = game.move, game.escort, game.clock
+    whole = [move("TW01", "RO01"), clock, escort("gareth", "TW01"), escort("kael", "TW01")]
+    turn = LiveTurnScope()
+    result, accepted, seen = game.run(turn, [[move("TW01"), clock]], [True])
+    assert accepted == whole and seen == [whole]
+    # The storyteller took this stop for the end, so the trip is not carried past it.
+    assert result["approved_transition_plan"].named_stop is True
+    assert game.run(LiveTurnScope(), [[move("TW01", "RO01"), clock]], [True])[0]["approved_transition_plan"].named_stop is False
+    # Refused with both; the next draft has Kael alone: Gareth stays, for the rest of this turn.
+    kael = [move("TW01", "RO01"), escort("kael", "TW01"), clock]
+    turn = LiveTurnScope()
+    assert game.run(turn, [[move("TW01"), clock], kael], [False, True])[1] == [move("TW01", "RO01"), clock, escort("kael", "TW01")]
+    assert game.run(turn, [kael], [True])[1][2:] == [escort("kael", "TW01")]
+    assert game.run(LiveTurnScope(), [kael], [True])[1][2:] == [escort("kael", "TW01"), escort("gareth", "TW01")]
+    # The reviewer of the party's membership counts as well.
+    monkeypatch.setattr(party_guardian, "review_party_membership", Mock(side_effect=[(False, "Something is wrong."), (True, "")]))
+    assert game.run(LiveTurnScope(), [[move("TW01"), clock], kael], [True])[1][2:] == [escort("kael", "TW01")]
+
+
+def test_a_draft_no_reviewer_saw_does_not_leave_anybody_behind(reviewed):
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, escort, clock = game.move, game.escort, game.clock
+    game.routes["RO01"] = "TW01"  # the engine stops the way to the Command Post at the Ambush Site
+    _, accepted, seen = game.run(LiveTurnScope(), [[move("RO01"), clock], [move("TW01", "RO01"), clock]], [True])
+    assert accepted == seen[0] == [move("TW01", "RO01"), clock, escort("gareth", "TW01"), escort("kael", "TW01")]
+
+
+def test_a_reply_that_changes_the_party_cancels_its_move_and_brings_nobody(reviewed, monkeypatch):
+    import main
+    from core.npc import party_guardian
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    part = dict(action="updatePartyNPCs", parameters=dict(operation="remove", npc=dict(occupantId="occ:kira", name="Kira")))
+    monkeypatch.setattr(main, "_party_change_refusal", lambda *a: None)
+    monkeypatch.setattr(party_guardian, "review_party_membership", lambda *a, **kw: (True, ""))
+    assert game.run(LiveTurnScope(), [[game.move("TW01"), part]], [True], player_turn=False)[1] == [part]
+
+
+def test_the_trip_that_cannot_be_read_leaves_the_draft_as_it_was(reviewed, monkeypatch):
+    from core.combat.invocation import InvocationSupersededError
+    from core.nql import occupants
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    draft = [game.move("TW01"), game.clock]
+    monkeypatch.setattr(occupants, "present_people", Mock(side_effect=ValueError("record")))
+    assert game.run(LiveTurnScope(), [draft], [True])[1] == draft
+    monkeypatch.setattr(occupants, "present_people", Mock(side_effect=InvocationSupersededError("gone")))
+    with pytest.raises(InvocationSupersededError):
+        game.run(LiveTurnScope(), [draft], [True])
+
+
+def test_a_move_to_where_the_party_stands_goes_on_along_the_trip(reviewed, monkeypatch):
+    import main
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, escort, clock = game.move, game.escort, game.clock
+    people = [escort("gareth", "RO01"), escort("kael", "RO01")]
+    # To the goal that the draft names, with whom it meant to bring here.
+    result, accepted, _ = game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]], [True])
+    assert accepted == [move("RO01"), clock, *people] and result["approved_transition_plan"].named_stop is False
+    onward = game.handler.next_stop_of_trip([move("TW02", "NC01"), escort("elen", "TW02"), escort("kael", "RO03"), clock], game.party)
+    assert onward == [move("NC01"), escort("elen", "NC01"), escort("kael", "RO03"), clock]
+    # Such a draft is a move like any other: a quest note that only repeats the record goes. With anything a move
+    # cannot carry it is something done here, as before.
+    monkeypatch.setattr(main.quest_record, "repeats_status", lambda *a: True)
+    note, thing = (dict(action=kind, parameters={}) for kind in ("updatePlot", "setOccupantAttitude"))
+    assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock, note]], [True])[1] == accepted
+    assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock, thing]], [True])[1] == [clock, thing]
+    # "I stay here and search the wagons": the trip under way alone never makes a move of it.
+    for stays in (move("TW02"), move("TW02", "TW02")):
+        assert game.handler.next_stop_of_trip([stays, clock], game.party) is None
+        assert game.run(LiveTurnScope(), [[stays, clock]], [True])[1] == [clock]
+    # The engine stops the party on the way.
+    game.routes["RO01"] = "RO06"
+    game.people.clear()
+    assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]], [True])[1] == [move("RO06", "RO01"), clock]
+    # Once the reviewer has refused that, the same draft is what it always was: no move.
+    assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]] * 2, [False, True])[1] == [clock]
+    # No stop on the way: no move either.
+    for stop in ("", "TW02"):
+        game.routes["RO01"] = stop
+        assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]], [True])[1] == [clock]
+
+
+def test_a_draft_that_ends_the_trip_at_its_stop_is_believed(reviewed):
+    """NQL's case A: "we go only as far as the Ambush Site", and the same draft again after a refusal."""
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, escort, clock = game.move, game.escort, game.clock
+    end, both = [move("TW01", "TW01"), clock], [escort("gareth", "TW01"), escort("kael", "TW01")]
+    result, accepted, seen = game.run(LiveTurnScope(), [end], [True])
+    assert accepted == [move("TW01"), clock, *both] and seen == [accepted]
+    assert result["approved_transition_plan"].goal_location_id == ""
+    # Once it has been the end in this turn, a goal that a later draft adds does not lead past it.
+    result, accepted, seen = game.run(LiveTurnScope(), [end, [move("TW01", "RO01"), *both, clock]], [False, True])
+    assert seen[0][0] == move("TW01") and accepted[0] == move("TW01", "RO01")
+    assert result["approved_transition_plan"].named_stop is True
+
+
+def test_a_move_the_engine_stops_earlier_keeps_its_own_goal(reviewed):
+    """NQL's case B: the correction names the place this draft went to, not the goal of the trip before it."""
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, clock = game.move, game.clock
+    game.people.clear()
+    game.record["goal"] = "RO03"
+    game.routes["RO01"] = "TW01"
+    assert game.fill(move("RO01"), clock) == [move("RO01"), clock]
+    told = []
+    build = game.reads
+    game.reads = lambda history, *a, **kw: told.append(str(a[:2])) or build(history)
+    accepted = game.run(LiveTurnScope(), [[move("RO01"), clock], [move("TW01", "RO01"), clock]], [True])[1]
+    assert accepted == [move("TW01", "RO01"), clock]
+    assert "toward = RO01" in told[-1] and "RO03" not in told[-1]
+
+
+def test_who_leaves_the_party_at_a_stop_is_not_taken_along_again(helper_game):
+    """Gareth came along, joined the party at the stop and was sent away there: they no longer count as brought along."""
+    import json
+    game = helper_game
+    gareth = dict(name="Ranger Gareth", role="Ranger", occupantId=game.ids["gareth"])
+    place = game.party["worldConditions"]["currentLocationId"]
+    record = dict(module=game.module, locationId=place, occupantIds=[game.ids["gareth"], "occ:kael"], goal="RO01")
+    left = dict(record, occupantIds=["occ:kael"])
+
+    def change(rows, asked, record=record):
+        party = dict(json.loads(json.dumps(game.party)), partyNPCs=rows)
+        if record is not None:
+            party["lastMoveEscorts"] = record
+        Path("party_tracker.json").write_text(json.dumps(party))
+        kind = game.handler.update_party_npcs(party, asked, turn_roster=rows, request_id="r")["kind"]
+        saved = json.loads(Path("party_tracker.json").read_text())
+        assert saved == party
+        return kind, saved.get("lastMoveEscorts")
+
+    goodbye = dict(operation="remove", occupantId=game.ids["gareth"], lifecycleContext=dict(reason="Go home."))
+    assert change([gareth], goodbye) == ("leave", left)
+    # Who joins keeps the entry, and a refused goodbye changes nothing; no record, nothing written.
+    assert change([], game.add("gareth", tag=False)) == ("join", record)
+    assert change([], goodbye) == ("correction", record)
+    assert change([gareth], goodbye, record=None) == ("leave", None)
+    assert record["occupantIds"] == [game.ids["gareth"], "occ:kael"]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_the_engine_says_itself_that_nobody_moved(reviewed, monkeypatch, known):
+    import main
+    from core.nql import occupants
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    model = Mock()
+    monkeypatch.setattr(main, "capture_and_fanout", model)
+    visited = ["loc:The_Thornwood_Watch/TW02"] if known else []
+    monkeypatch.setattr(occupants, "_load", lambda root: dict(map=dict(visited=visited)))
+    draft = [game.move("TW01"), game.clock]
+    result, _, _ = game.run(LiveTurnScope(), [draft] * 5, [False] * 5, category="travel")
+    assert result == dict(status="review_exhausted", player_message=(
+        "You have not set off yet; you are still at Bandit Trail." if known
+        else "The move didn't go through. You're still where you were."))
+    model.assert_not_called()
+    # A reply refused for another reason keeps the line of that reason.
+    other = game.run(LiveTurnScope(), [draft] * 5, [False] * 5, category="roll")[0]
+    assert other["generic_rejection"] is True and "set off" not in other["player_message"]
 
 
 _KEEP_SECRETS = {("A03", "A06"), ("A05", "A06"), ("B02", "B08"), ("C01", "C08"), ("C07", "E01"), ("E04", "E06"), ("E06", "E04")}

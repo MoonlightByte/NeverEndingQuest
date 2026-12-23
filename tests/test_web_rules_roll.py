@@ -912,7 +912,8 @@ def test_task_helper_leaving_at_cave(game, monkeypatch, case):
     cave, post = "loc:The_Thornwood_Watch/NC01", "loc:The_Thornwood_Watch/RO01"
     party = dict(module=module, partyMembers=["Sylwen"],
                  partyNPCs=[dict(name=name, occupantId=oid, helperTaskId=task)],
-                 worldConditions=dict(currentLocationId="NC01", currentLocation="Corrupted Entry Cave"))
+                 worldConditions=dict(currentLocationId="NC01", currentLocation="Corrupted Entry Cave"),
+                 lastMoveEscorts=dict(module=module, locationId="NC01", occupantIds=[oid, "occ:kael"]))
     helpers.TRACKER.write_text(json.dumps(party))
     status = "started" if case in ("started", "dismissed") else "completed"
     live = dict(format="nql-live-state", checksum="stub", places=[post, cave], requests=[],
@@ -946,6 +947,9 @@ def test_task_helper_leaving_at_cave(game, monkeypatch, case):
     release = helpers.release(party, ident=oid if case == "dismissed" else None)
     assert bool(release.departed) == (case in ("completed", "dismissed"))
     assert bool(party["partyNPCs"]) == (case == "started")
+    came = [oid, "occ:kael"] if case == "started" else ["occ:kael"]
+    assert party["lastMoveEscorts"]["occupantIds"] == came
+    assert json.loads(helpers.TRACKER.read_text())["lastMoveEscorts"]["occupantIds"] == came
     assert not helpers.release(party).departed
     if case != "completed":
         assert not events

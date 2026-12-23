@@ -259,7 +259,7 @@ def release(party, *, ident=None, reason=None):
     if not tagged(party.get("partyNPCs")):
         return result
     from core.managers.campaign_manager import _visible_transition_lock
-    from core.ai.action_handler import _apply_party_npc_lifecycle, build_lines
+    from core.ai.action_handler import _apply_party_npc_lifecycle, build_lines, forget_last_move_escort
     from updates.update_character_info import find_character_file_fuzzy
 
     scope = get_live_provider_scope()
@@ -339,6 +339,7 @@ def release(party, *, ident=None, reason=None):
                     yield
 
                 updated = dict(current, partyNPCs=[other for other in roster if other is not row])
+                forget_last_move_escort(updated, oid)
                 if not safe_write_json(str(TRACKER), updated, create_backup=False, commit_guard=before_roster, on_read_only="raise"):
                     break
                 before_party = TRACKER.read_bytes()
@@ -346,6 +347,7 @@ def release(party, *, ident=None, reason=None):
                     break
                 current = updated
                 party["partyNPCs"] = updated["partyNPCs"]
+                forget_last_move_escort(party, oid)
                 result.removed.append(row)
                 if retire:
                     continue
