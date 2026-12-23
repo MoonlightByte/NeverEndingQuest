@@ -2082,7 +2082,7 @@ def _scene_inputs(room, module, area, monkeypatch):
 @pytest.mark.parametrize("change,same", [
     ("nothing", True), ("new side quest", True), ("new side quest first", True), ("two new side quests", True),
     ("side quest renamed", False), ("side quest missing", False), ("side quest moved", False),
-    ("side quest elsewhere", False), ("side quest now a main one", False), ("known one needs the new one", False),
+    ("side quest elsewhere", True), ("side quest now a main one", False), ("known one needs the new one", False),
     ("main quest elsewhere", False), ("main quest leads on", False), ("main quest renamed", False),
     ("new main quest", False), ("new side quest twice", False), ("new side quest with a main id", False),
     ("new side quest without an id", False), ("other adventure", False)])
@@ -2117,8 +2117,9 @@ def test_a_side_quest_added_later_leaves_a_running_game_as_it_was(restored_scene
         first["sideQuests"] = [new]
     elif change == "side quest moved":
         second["sideQuests"], first["sideQuests"] = [side], [new]
-    elif change == "side quest elsewhere":
+    elif change == "side quest elsewhere":  # an author's list set right; the quest itself is the same
         side["involvedLocations"] = ["R01"]
+        expected["plotPoints"][0]["sideQuests"][0]["involvedLocations"] = ["R01"]
     elif change == "side quest now a main one":
         plot["plotPoints"].append(first["sideQuests"].pop())
     elif change == "known one needs the new one":
@@ -2151,6 +2152,95 @@ def test_a_side_quest_added_later_leaves_a_running_game_as_it_was(restored_scene
     old["plotPoints"][1]["location"] = "Q"  # the game's own author's file has to match as well
     (mine / "module_plot_BU.json").write_text(json.dumps(old))
     assert quest_leads._authored("Old_World", ".") == {} and project("Old World", room) is room
+
+
+# A game begun in October: the place list of one side quest was still wrong, no declared start, and in the rooms fewer or
+# differently worded rows. {room: rows of each list, in order, the ones that go when the bells ring or the relic falls marked "-"}
+_OCTOBER = {
+    "The_Thornwood_Watch": ("SQ002", ["RO001"], "SQ001", dict(
+        RO01=dict(features=["Command Table", "-Sabotaged Silver Bell Network", "Ranger Equipment Racks", "Temporary Holding Area"],
+                  dcChecks=["Insight DC 12: Elen's concern", "Investigation DC 10: tactical maps",
+                            "-Perception DC 8: signals from the bell network", "-Investigation DC 15: corruption in the bell network"],
+                  plotHooks=["PRIMARY CRISIS", "Rusk", "-SECONDARY CONCERN (after intel): bells", "Scout Kira", "SUPPLY LOGISTICS"]),
+        RO04=dict(features=["Watch Platform", "Signal Equipment", "Observation Logs", "-East Tower Bell"],
+                  dcChecks=["Perception DC 10", "Survival DC 12", "Investigation DC 11", "Perception DC 13"],
+                  plotHooks=["Dark energy", "Wildlife", "Malarok's agents", "-No word from the northern posts"]),
+        RO05=dict(features=["Relay Towers", "Signal Platform", "Equipment Cache", "Disturbed Undergrowth", "-West Tower Bell"],
+                  dcChecks=["Investigation DC 12", "Investigation DC 15", "Perception DC 13", "Survival DC 11"]),
+        RO06=dict(features=["-Ancient Watchtower", "Scenic Overlook", "Sabotage Evidence", "-Hidden Bell Clapper", "Surveillance Post"],
+                  dcChecks=["Investigation DC 12: the clapper", "Perception DC 13", "Investigation DC 10", "Survival DC 11"],
+                  plotHooks=["-The missing bell clapper", "Insider knowledge", "Coordinated sabotage", "-An early warning post once restored"]),
+        TW02=dict(dcChecks=["-Stealth DC 13: bandit patrols", "Survival DC 11", "Perception DC 12"]))),
+    "Keep_of_Doom": ("SQ001", ["HH001"], "PP004", dict(E07=dict(features=["Shadow Relic", "Ritual Channels", "History Pillars"]))),
+}
+
+
+@pytest.mark.parametrize("module", sorted(_OCTOBER))
+@pytest.mark.parametrize("layout,change", [("same", ""), ("separate", ""), ("same", "own quests"), ("separate", "own quests"),
+                                           ("separate", "other start"), ("separate", "damaged start")])
+def test_a_game_begun_in_october_gets_the_settled_rooms_and_the_leads(tmp_path, monkeypatch, module, layout, change):
+    """Its folder is the install itself, updated in place, or one of its own. A player's own adventure that carries a
+    shipped name gets nothing."""
+    import copy
+    import json
+    from utils import shipped_modules
+    from utils.completed_scenes import authored_field, project
+    from utils.quest_leads import FIELD, HIDDEN_WAYS, _authored
+
+    quest, places, done, rooms = _OCTOBER[module]
+    shipped = Path(__file__).parents[1] / "modules" / module
+    declared = json.loads((shipped / "module_declaration.json").read_bytes())
+    plot = json.loads((shipped / "module_plot_BU.json").read_bytes())
+    for point in plot["plotPoints"]:
+        point["sideQuests"] = [side for side in point["sideQuests"] if side["id"] not in ("SQ006", "SQ007")]
+    expected, old = plot, copy.deepcopy(plot)
+    scenes = {}
+    for key, entry in [(e["id"], e) for point in old["plotPoints"] for e in (point, *point["sideQuests"])]:
+        scenes.update({row["locationId"]: row for row in entry.pop("completedScenes", ()) if key == done})
+        entry.pop(FIELD, None)
+        if key == quest:
+            assert entry["involvedLocations"] != places
+            entry["involvedLocations"] = places
+    assert set(scenes) == set(rooms)
+    if change == "own quests":
+        old["plotPoints"][1]["location"] = "X01"
+    start = {"other start": dict(declared["start"], locationId="RO02"), "damaged start": "RO01"}.get(change)
+
+    monkeypatch.chdir(tmp_path)
+    local = Path("modules") / module
+    local.mkdir(parents=True)
+    (local / "module_plot.json").write_text(json.dumps(old))
+    if layout == "same":
+        monkeypatch.setattr(shipped_modules, "install_root", lambda: str(tmp_path))
+        for name in ("module_plot_BU.json", "module_declaration.json"):
+            (local / name).write_bytes((shipped / name).read_bytes())
+    else:
+        monkeypatch.setattr(shipped_modules, "install_root", lambda: str(shipped.parents[1]))
+        (local / "module_plot_BU.json").write_text(json.dumps(old))
+        (local / "module_declaration.json").write_text(json.dumps(
+            dict(format=declared["format"], version=1, module=module, start=start)))
+        try:
+            borrowed = authored_field(".", module, HIDDEN_WAYS)
+        except ValueError:
+            assert change == "damaged start"
+            borrowed = None
+        assert borrowed == (None if change else declared[HIDDEN_WAYS])
+    assert _authored(module, ".") == ({} if change else expected)
+
+    for status in ("started", "completed"):
+        Path("live_state.json").write_text(json.dumps(dict(
+            format="nql-live-state", places=["loc:%s/%s" % (module, room) for room in rooms],
+            quests=[dict(id="quest:%s/%s" % (module, done), status=status)])))
+        for key, lists in rooms.items():
+            room = dict(locationId=key, description="Broken.", dmInstructions="Broken.",
+                        **{field: [row.lstrip("-") for row in rows] for field, rows in lists.items()})
+            view = project(module, room)
+            if change or status == "started":
+                assert view is room
+                continue
+            assert view == dict(room, description=scenes[key]["description"],
+                                dmInstructions=scenes[key].get("dmInstructions", "Broken."),
+                                **{field: [row for row in rows if row[0] != "-"] for field, rows in lists.items()})
 
 
 def test_completed_scene_story_arrival_and_review(restored_scene, monkeypatch):
