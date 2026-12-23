@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.47] - 2026-12-22
+
+### Changed
+- In The Thornwood Watch, healing the Withered Hart finishes its quest and gives its experience, and the Hart leads you on. This applies to new games (#2604).
+- In The Thornwood Watch, you see who is waiting for you when you reach the last place, and Sylara when you enter her grove, before anything happens. This applies to new games (#2604).
+- Adventure creators can mark a place where enemies stand in plain sight on arrival (#2604).
+
+### Fixed
+- Something you found with a successful check is no longer taken back a turn later (#2604).
+- Setting off no longer fails because the story also wrote a quest note that was already recorded (#2604).
+- The hint to talk to Trader Sila stays until you have her quest, instead of ending with your first visit (#2604).
+
 ## [1.2.46] - 2026-12-22
 
 ### Added
