@@ -2078,6 +2078,81 @@ def _scene_inputs(room, module, area, monkeypatch):
     return [message, arrival, *assembled]
 
 
+@pytest.mark.parametrize("own", ["running", "loaded after a Reset"])
+@pytest.mark.parametrize("change,same", [
+    ("nothing", True), ("new side quest", True), ("new side quest first", True), ("two new side quests", True),
+    ("side quest renamed", False), ("side quest missing", False), ("side quest moved", False),
+    ("side quest elsewhere", False), ("side quest now a main one", False), ("known one needs the new one", False),
+    ("main quest elsewhere", False), ("main quest leads on", False), ("main quest renamed", False),
+    ("new main quest", False), ("new side quest twice", False), ("new side quest with a main id", False),
+    ("new side quest without an id", False), ("other adventure", False)])
+def test_a_side_quest_added_later_leaves_a_running_game_as_it_was(restored_scene, own, change, same):
+    """An update may add a side quest. The game that began before it keeps its leads and its restored rooms."""
+    import copy
+    import json
+    from utils import quest_leads
+    from utils.completed_scenes import project
+    room, _, folder, plot = restored_scene
+    mine = Path("modules/Old_World")
+    old = json.loads((mine / "module_plot.json").read_text())
+    for played in (old, plot):
+        played["plotPoints"].append(dict(id="PP002", location="R"))
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        (mine / name).write_text(json.dumps(old))
+    first, second = plot["plotPoints"]
+    first["publicLead"] = dict(version=1, waypoints=[dict(label="Mend the bridge", destinationLocationId="R01")])
+    expected = copy.deepcopy(plot)
+    side, new = first["sideQuests"][0], dict(id="SQ009", involvedLocations=["R01"], publicLead=dict(version=1))
+    if change == "new side quest":
+        first["sideQuests"].append(new)
+    elif change == "new side quest first":
+        first["sideQuests"].insert(0, new)
+    elif change == "two new side quests":
+        first["sideQuests"].append(new)
+        second["sideQuests"] = [dict(new, id="SQ010")]
+        expected["plotPoints"][1]["sideQuests"] = []
+    elif change == "side quest renamed":
+        side["id"] = "SQ009"
+    elif change == "side quest missing":
+        first["sideQuests"] = [new]
+    elif change == "side quest moved":
+        second["sideQuests"], first["sideQuests"] = [side], [new]
+    elif change == "side quest elsewhere":
+        side["involvedLocations"] = ["R01"]
+    elif change == "side quest now a main one":
+        plot["plotPoints"].append(first["sideQuests"].pop())
+    elif change == "known one needs the new one":
+        first["sideQuests"].append(new)
+        side["prerequisites"] = ["SQ009"]
+    elif change == "main quest elsewhere":
+        first["sideQuests"].append(new)
+        second["location"] = "Q"
+    elif change == "main quest leads on":
+        first["nextPoints"] = ["PP002"]
+    elif change == "main quest renamed":
+        second["id"] = "PP003"
+    elif change == "new main quest":
+        plot["plotPoints"].append(dict(id="PP003", location="R"))
+    elif change == "new side quest twice":
+        first["sideQuests"] += [new, new]
+    elif change == "new side quest with a main id":
+        first["sideQuests"].append(dict(new, id="PP002"))
+    elif change == "new side quest without an id":
+        first["sideQuests"].append(dict(new, id=" "))
+    elif change == "other adventure":
+        first["sideQuests"].append(new)
+        said = json.loads((folder / "module_declaration.json").read_text())
+        (folder / "module_declaration.json").write_text(json.dumps(dict(said, start=dict(areaId="R", locationId="R02"))))
+    (folder / "module_plot_BU.json").write_text(json.dumps(plot))
+    if own != "running":
+        (mine / "module_plot_BU.json").write_text(json.dumps(plot))
+    assert quest_leads._authored("Old_World", ".") == (expected if same else {})
+    assert (project("Old World", room)["description"] == "The bridge stands again.") is same
+    old["plotPoints"][1]["location"] = "Q"  # the game's own author's file has to match as well
+    (mine / "module_plot_BU.json").write_text(json.dumps(old))
+    assert quest_leads._authored("Old_World", ".") == {} and project("Old World", room) is room
+
+
 def test_completed_scene_story_arrival_and_review(restored_scene, monkeypatch):
     room = restored_scene[0]
     for body in _scene_inputs(room, "Old_World", "R", monkeypatch):
@@ -2102,7 +2177,7 @@ def test_completed_scene_does_not_trigger_plot_repair(monkeypatch):
     row = dict(monster, id="PP001", title="Bridge", description="River", location="R01",
                status="not started", plotImpact="", nextPoints=[], sideQuests=[
                    dict(monster, id="SQ001", title="Side", description="Flood", involvedLocations=["R01"],
-                        status="not started", plotImpact="")])
+                        status="not started", plotImpact="", rewardOccupant="somebody", xpTier="huge")])
     answer = Box(choices=[Box(message=Box(content=json.dumps(dict(plotPoints=[row]))))])
     send = Mock(return_value=answer)
     monkeypatch.setattr(plot_generator, "capture_and_fanout", send)
@@ -2113,7 +2188,7 @@ def test_completed_scene_does_not_trigger_plot_repair(monkeypatch):
     assert not generator.validate_plot(dict(output, plotTitle="A", mainObjective="B"),
                                        dict(locations=[dict(locationId="R01")]))
     send.assert_called_once()
-    assert "completedScenes" not in json.dumps(output)
+    assert not [field for field in ("completedScenes", "rewardOccupant", "xpTier") if field in json.dumps(output)]
 
 
 def test_completed_scene_linked_install_root_zero_opens(restored_scene, monkeypatch):
@@ -2193,16 +2268,23 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
 
 
 @pytest.mark.parametrize("here,ways", [
-    ("RO03", ("the trail is hard to read but not lost", "takes one hour and needs no new check",
+    ("RO03", ("not as part of the initial crisis briefing. While SQ002 is not started and the party asks her about "
+              "supplies or about her chest, have Sila say, ", "Raiders took my cart and my iron-banded chest. Bring me "
+              "that chest, and I will stay.", "the trail is hard to read but not lost", "takes one hour and needs no new check",
               "can follow it. The offer itself takes no time; the hour passes only when they search on.")),
     ("RO05", ("when they examine the tracks: ", "iron banding stamped with Sila's trade mark",
               "Finding the cache still takes the Investigation check, DC 12. Sila's iron-banded chest is in it. If "
-              "that check fails, the cache is well hidden but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache. "
-              "The offer itself takes no time; the hour passes only when they search on.")),
+              "that check fails, the cache is well hidden but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache: "
+              "tools, papers and Sila's iron-banded chest, locked. The offer itself takes no time; the hour passes only when they search on.")),
+    ("RO06", ("they find the missing clapper hidden among the rubble. If that check fails, the clapper is well "
+              "hidden but not lost. Say so, and offer to keep searching.", "takes one hour and needs no new check; when "
+              "the hour has passed, the party finds the clapper. The offer itself takes no time; the hour passes only "
+              "when they search on. The bandits will flee")),
 ])
 @pytest.mark.parametrize("bells", ["started", "completed"])
-def test_ways_to_silas_chest_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways, bells):
-    """A failed search for the trail or the cache costs an hour, not the chest, and ringing the bells hides neither."""
+def test_second_ways_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways, bells):
+    """A failed search for the trail, the cache or the bell clapper costs an hour, not the thing. Ringing the bells
+    hides neither the trail nor the cache; the clapper is no longer looked for."""
     import json
     from utils import completed_scenes, shipped_modules
     module = "The_Thornwood_Watch"
@@ -2221,12 +2303,12 @@ def test_ways_to_silas_chest_reach_story_and_reviewer(tmp_path, monkeypatch, her
         format="nql-live-state", places=["loc:%s/%s" % (module, here)],
         quests=[dict(id="quest:%s/SQ001" % module, status=bells)])))
     swapped = completed_scenes.project(module, room) is not room
-    assert swapped == (here == "RO05" and bells == "completed")
+    assert swapped == (here != "RO03" and bells == "completed")
     story, _arrival, *reviews = _scene_inputs(room, module, "RO001", monkeypatch)  # arrival prose gets no instructions
     assert len(reviews) == 2
     for body in (story, *reviews):
         for words in ways:
-            assert words in body
+            assert (words in body) == (here != "RO06" or bells == "started")
     if here == "RO05":  # the check the mark points to is still offered
         assert any(check.startswith("Investigation DC 12: Follow drag marks") for check in room["dcChecks"])
 
@@ -2773,7 +2855,7 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     before = copy.deepcopy(plot)
     assert clean_leads(plot, rooms) == [] and plot == before
     leads = {key: e["publicLead"] for key, _, e in quest_record.entries(plot) if "publicLead" in e}
-    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 18, "Keep_of_Doom": 14}[module]
+    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 19, "Keep_of_Doom": 14}[module]
     levels = {key: [w.get("recommendedLevel") for w in lead["waypoints"]] for key, lead in leads.items()
               if any("recommendedLevel" in w for w in lead["waypoints"])}
     assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP004=[3]), Keep_of_Doom=dict(
@@ -2802,6 +2884,24 @@ def test_creator_keeps_waypoints_true_when_rooms_are_renumbered():
         _way(to="B11", publicRoad=["A11", "B11"], after=dict(visited=["A11"]), until=dict(visited=["B11"], revisited=["B11"], completed=["B01"])),
         None, dict(publicRoad="A01", after=3)]
     assert not _update_completion_ids(dict(publicLead=[1]), dict(A01="A11"))
+    linked = dict(rewardOccupant=dict(locationId="A01", occupant="guard"))
+    assert _update_completion_ids(linked, dict(A01="A11")) and linked == dict(
+        rewardOccupant=dict(locationId="A11", occupant="guard"))
+    assert not any(_update_completion_ids(dict(rewardOccupant=odd), dict(A01="A11"))
+                   for odd in (None, "A01", {}, dict(locationId=["A01"])))
+
+
+@pytest.mark.parametrize("field, odd", [("rewardOccupant", "somebody"), ("xpTier", "huge"), ("publicLead", 3)])
+def test_an_odd_author_only_field_does_not_stop_publication(tmp_path, field, odd):
+    import json
+    from core.generators.module_stitcher import ModuleStitcher
+    row = dict(id="PP001", title="Bridge", description="River", location="R01", status="not started", plotImpact="",
+               nextPoints=[], sideQuests=[dict(id="SQ001", title="Side", description="Flood", involvedLocations=["R01"],
+                                               status="not started", plotImpact="", **{field: odd})])
+    (tmp_path / "module_plot.json").write_text(json.dumps(dict(plotTitle="A", mainObjective="B", plotPoints=[row])))
+    (tmp_path / "module_context.json").write_text("{}")
+    checked = ModuleStitcher._validate_required_publication_files(ModuleStitcher.__new__(ModuleStitcher), str(tmp_path))
+    assert checked == (False, "Required areas directory is missing")  # the plot itself was taken
 
 
 def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
@@ -2821,7 +2921,8 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
         for _, parent, entry in quest_record.entries(plot):
             entry.update(publicLead=lead, status="in progress")
             if parent is not None:
-                entry["xpTier"] = "milestone"  # D-XP-9: read by core/nql/quest_xp.py alone
+                entry["xpTier"] = "milestone"  # D-XP-9: both read by core/nql/quest_xp.py alone
+                entry["rewardOccupant"] = dict(locationId="R01", occupant="sentinel_guard")
         path.write_text(json.dumps(plot))
     assert all("Sentinel" in path.read_text() for path in files)
     bodies = _scene_inputs(room, "Old_World", "R", monkeypatch)
@@ -2856,7 +2957,8 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
             send()
     assert [b[:4] for b in bodies[-4:]] == ["T090", "T093", "T059", "T037"]
     assert all("xpTier" in path.read_text() for path in files)
-    assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b or "xpTier" in b or "milestone" in b]
+    assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b or "xpTier" in b or "milestone" in b
+                or "rewardOccupant" in b or "sentinel_guard" in b]
 
 
 @pytest.fixture
@@ -3330,6 +3432,247 @@ def test_ways_need_sound_records_and_no_fight(shipped_ways, monkeypatch, case):
         stamps = iter([1, 2])
         monkeypatch.setattr(quest_leads, "_stamp", lambda root: next(stamps))
     assert quest_leads.ways("The_Thornwood_Watch") is None
+
+
+def _after(game, here, moves, **map_view):
+    """The party at `here` after these moves; the player's map shows their ends as visited too."""
+    import json
+    seen = {here, *(key for move in moves for key in move)}
+    for source in (game.folder / "areas").glob("*_BU.json"):
+        data = json.loads(source.read_text())
+        for room in data["locations"]:
+            room["explorationState"] = dict(status="visited" if room["locationId"] in seen else "unvisited")
+        (game.folder / "areas" / source.name.replace("_BU", "")).write_text(json.dumps(data))
+    game.stand(here, moves, **map_view)
+
+
+_TO_DEN = [("RO01", "RO03"), ("RO03", "RO06"), ("RO06", "TW01"), ("TW01", "TW06")]
+_TO_GATE = [*_TO_DEN, ("TW06", "TW01"), ("TW01", "TW02"), ("TW02", "TW05")]
+_TO_HOLLOW = [("TW05", "NC01"), ("NC01", "NC02"), ("NC02", "NC04"), ("NC04", "NC03")]
+
+
+@pytest.mark.parametrize("here,moves,stop,goal,want", [
+    ("TW06", _TO_DEN, "TW01", "RO06", 75), ("TW06", _TO_DEN, "TW01", "RO01", 88),  # known places, one or more
+    ("TW06", _TO_DEN, "TW01", "TW02", 20),  # the goal alone may be new
+    ("TW06", _TO_DEN, "TW04", "TW03", None),  # never been to the stop
+    ("TW06", _TO_DEN, "TW01", "TW03", None),  # a new place between the stop and the goal
+    ("TW06", _TO_DEN, "TW01", "TW04", None),  # the stop is not on the road
+    ("TW06", _TO_DEN, "RO06", "TW01", None),  # it lies behind the goal
+    # The Stronghold's gate is locked: a way beside it counts once the party has walked it, on whatever trip.
+    ("TW02", _TO_GATE + [("TW05", "TW02")], "TW05", "NC01", None),
+    ("TW02", _TO_GATE + [("TW05", "NC01"), ("NC01", "TW05"), ("TW05", "TW02")], "TW05", "NC01", 102),
+    ("TW02", _TO_GATE + [("TW05", "TW02"), ("RO01", "NC01"), ("NC01", "TW02")], "TW05", "NC01", 102),
+    ("TW02", [("TW05", "NC01"), ("NC01", "TW05")], "TW05", "NC01", 102),  # the accepted step itself is not judged again
+    # So does the way the author hides, from the Hollow to the Nexus; the Grove's is open.
+    ("NC04", _TO_HOLLOW + [("NC03", "NC04")], "NC03", "NC05", None),
+    ("NC04", _TO_HOLLOW + [("NC03", "NC04")], "NC02", "NC05", 13),
+])
+def test_a_road_leads_past_known_places_and_walked_doors_only(shipped_ways, here, moves, stop, goal, want):
+    from core.nql import travel
+    from utils import quest_leads
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    _after(game, here, moves)
+    ticks = quest_leads.road_past("The Thornwood Watch", stop, goal)
+    assert (None if ticks is None else travel.minutes(ticks)) == want
+
+
+@pytest.mark.parametrize("case", ["closed", "hazard", "no_live", "other_place", "map_differs"])
+def test_no_road_leads_past_a_place_without_sound_records(shipped_ways, case):
+    from utils import quest_leads
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    _after(game, "TW06", _TO_DEN)
+    assert quest_leads.road_past(game.module, "TW01", "RO06")
+    if case in ("closed", "hazard"):  # anywhere in the world
+        _after(game, "TW06", _TO_DEN, **{"closed": dict(closed=[dict(any="record")]), "hazard": dict(hazards=[dict(any="record")])}[case])
+    if case == "no_live":
+        Path("live_state.json").unlink()
+    if case == "other_place":
+        _after(game, "TW01", _TO_DEN)
+    if case == "map_differs":  # only the engine says that the party was there
+        for area in (game.folder / "areas").glob("*.json"):
+            area.write_text(area.read_text().replace('{"status": "visited"}', '{"status": "unvisited"}'))
+    assert quest_leads.road_past(game.module, "TW01", "RO06") is None
+
+
+@pytest.fixture
+def trip(monkeypatch):
+    """An accepted move from the den to the Ambush Site, on the way to the Command Post. `answers` is what the
+    engine says to each (place, goal), `road` the minutes of the road past the Ambush Site."""
+    from types import SimpleNamespace
+    from core.ai import action_handler as handler
+    from core.nql import travel
+    from utils import quest_leads
+
+    game = SimpleNamespace(handler=handler, asked=[], answers={}, road=75, foes=False)
+
+    def plan(end, minutes, goal="", **more):
+        return handler.ApprovedTransitionPlan(**{**dict(
+            origin_location_id="TW06", destination_location_id=end, module_name="The_Thornwood_Watch", path=("TW06", end),
+            topology_identity="t", evidence_identity="e", authority="engine", travel_minutes=minutes, goal_location_id=goal), **more})
+
+    def ask(parameters, party, history, graph, paths, **options):
+        game.asked.append((parameters, options))
+        answer = game.answers[parameters["newLocation"], parameters.get("toward")]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def past(module, stop, goal):
+        assert (module, stop) == ("The_Thornwood_Watch", "TW01")
+        return game.road and game.road * 60
+
+    monkeypatch.setattr(handler, "pre_validate_transition", ask)
+    monkeypatch.setattr(quest_leads, "road_past", past)
+    monkeypatch.setattr(travel, "holds_enemies", lambda module, place: game.foes and place == "TW01")
+    outcome = handler.TransitionPrevalidationOutcome
+    game.plan = plan
+    game.yes = lambda new: outcome(True, "approved", plan=new)
+    game.no = lambda stop="", reason="intermediate_stop": outcome(False, reason, intermediate_destination_id=stop)
+    game.first = plan("TW01", 15, "RO01")
+    game.actions = [
+        dict(action="transitionLocation", parameters=dict(newLocation="TW01", toward="RO01")),
+        dict(action="updateTime", parameters=dict(timeEstimate=15)),
+        dict(action="moveOccupant", parameters=dict(occupantId="occ:gareth", locationId="TW01")),
+        dict(action="updatePlot", parameters=dict(plotPointId="PP002", newStatus="in progress", plotImpact="On the way."))]
+    game.go = lambda first=None, actions=None: handler.carry_on_past_known_stop(first or game.first, actions or game.actions, {})
+    return game
+
+
+def test_a_trip_goes_on_past_a_known_stop_to_its_goal_or_the_first_real_stop(trip):
+    import copy
+    before = copy.deepcopy(trip.actions)
+    whole = trip.plan("RO01", 75)
+    trip.answers["RO01", None] = trip.yes(whole)
+    plan, actions = trip.go()
+    assert plan is whole and [row["parameters"] for row in actions] == [
+        dict(newLocation="RO01"), dict(timeEstimate=15), dict(occupantId="occ:gareth", locationId="RO01"), before[3]["parameters"]]
+    # The engine holds it at the North Tower: that is the end, still on the way, and who came along is there.
+    held = trip.plan("RO06", 75, "RO01", stop_reason="hostile_presence")
+    trip.answers.update({("RO01", None): trip.no("RO06"), ("RO06", "RO01"): trip.yes(held)})
+    plan, actions = trip.go()
+    assert plan is held and actions[0]["parameters"] == dict(newLocation="RO06", toward="RO01")
+    assert actions[2]["parameters"]["locationId"] == "RO06" and [row["action"] for row in actions] == [row["action"] for row in before]
+    # The reply itself is left as it was, and only the engine is asked.
+    assert trip.actions == before and len(trip.asked) == 3
+    assert all(options == dict(return_plan=True, engine_only=True) for _, options in trip.asked)
+    # Someone sent elsewhere is not of the party.
+    away = [before[0], dict(before[2], parameters=dict(occupantId="occ:mila", locationId="RO03"))]
+    assert trip.go(actions=away)[1][1] is away[1]
+
+
+@pytest.mark.parametrize("case", [
+    "no plan", "own check", "at the goal", "no goal", "real stop", "quest done", "quest failed", "refused", "stops there anyway",
+    "second refused", "new or barred", "slower", "enemies", "fault", "named stop"])
+def test_a_trip_stays_at_its_stop_in_every_other_case(trip, case):
+    from types import SimpleNamespace
+    trip.answers["RO01", None] = trip.yes(trip.plan("RO01", 75))
+    assert trip.go()[0] is not trip.first
+    trip.asked.clear()
+    first, actions = trip.first, trip.actions
+    if case in ("quest done", "quest failed"):
+        actions = [*actions, dict(action="updatePlot", parameters=dict(plotPointId="SQ001", newStatus=case.split()[1].replace("done", "completed")))]
+    first = {"no plan": SimpleNamespace(travel_minutes=15), "own check": trip.plan("TW01", 15, "RO01", authority="snapshot"),
+             "at the goal": trip.plan("TW01", 15, "TW01"), "no goal": trip.plan("TW01", 15),
+             "real stop": trip.plan("TW01", 15, "RO01", stop_reason="hostile_presence"),
+             "named stop": trip.plan("TW01", 15, "RO01", named_stop=True)}.get(case, first)
+    trip.answers["RO01", None] = {
+        "refused": trip.no(reason="engine_unavailable"), "stops there anyway": trip.no("TW01"), "second refused": trip.no("RO06"),
+        "fault": ValueError("map")}.get(case, trip.answers["RO01", None])
+    trip.answers["RO06", "RO01"] = trip.no(reason="not_toward_goal")
+    trip.road = {"new or barred": None, "slower": 90}.get(case, 75)
+    trip.foes = case == "enemies"
+    plan, kept = trip.go(first, actions)
+    assert plan is first and kept is actions
+    asks = dict.fromkeys(("refused", "stops there anyway", "new or barred", "slower", "enemies", "fault"), 1) | {"second refused": 2}
+    assert len(trip.asked) == asks.get(case, 0)
+
+
+def test_a_turn_that_was_given_up_is_not_carried_on(trip):
+    from core.combat.invocation import InvocationSupersededError
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    for stop in (LiveProviderSuperseded("gone"), InvocationSupersededError("gone")):
+        trip.answers["RO01", None] = stop
+        with pytest.raises(type(stop)):
+            trip.go()
+
+
+@pytest.mark.parametrize("before,accepted,kept", [
+    ([("RO03", "")], ("RO03", "NC01"), True),  # seat 16 #3: "to Trader's Rest and then the Corrupted Entry Cave"
+    ([("TW01", "")], ("TW01", "TW02"), True),  # seat 31 #224: "to the Ambush Site and on toward the Bandit Trail"
+    ([("TW01", ""), ("TW01", "")], ("TW01", "TW02"), True),
+    ([], ("TW01", "RO01"), False),
+    ([("TW01", "RO01")], ("TW01", "RO01"), False),  # sent back for something else
+    ([("TW04", "")], ("TW01", "RO01"), False),  # another place was named
+])
+def test_a_stop_that_a_draft_named_as_the_end_is_kept_for_this_turn(trip, monkeypatch, before, accepted, kept):
+    """The reviewer asks for the goal beyond the stop; what the storyteller first took for the end stays the end."""
+    import json
+    import main
+    from core.nql import event_xp
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    def draft(move):
+        way = dict(newLocation=move[0], **({"toward": move[1]} if move[1] else {}))
+        return json.dumps(dict(narration="They go.", actions=[
+            dict(action="transitionLocation", parameters=way), dict(action="updateTime", parameters=dict(timeEstimate=15))]))
+
+    def check(parameters, *args, **options):
+        return trip.yes(trip.plan(parameters["newLocation"], 15, parameters.get("toward", "")))
+
+    monkeypatch.setattr(event_xp, "freeze", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_build_dm_review_request", lambda history, *a, **kw: list(history))
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
+    monkeypatch.setattr(trip.handler, "pre_validate_transition", check)
+    party = dict(module="The_Thornwood_Watch", partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="TW001", currentLocationId="TW06"))
+    nodes = {key: dict(location_name=key, area_id="TW001", area_name="Wood", location_data=dict(locationId=key, name=key))
+             for key in ("TW06", "TW01", "TW02", "TW04", "RO01", "RO03", "NC01")}
+
+    def review(scope, moves, stale=None, **more):
+        """Whether the last of these drafts keeps its stop; every one before it is sent back."""
+        drafts, verdicts = [draft(move) for move in moves], [False] * (len(moves) - 1) + [True]
+        monkeypatch.setattr(main, "_get_live_ai_response", lambda *a, **kw: drafts.pop(0))
+        monkeypatch.setattr(main, "validate_ai_response",
+                            lambda text, *a, **kw: (True, text) if verdicts.pop(0) else (False, "Name the goal."))
+        result = main._review_dm_candidate(
+            stale, accepted_history=[dict(role="user", content="We go.")], player_input="We go.", party=party,
+            validation_prompt="V", npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None,
+            location_graph=None, campaign_end=False, turn_roster={}, player_turn=True,
+            module_snapshot=dict(module_name="The_Thornwood_Watch", nodes=nodes, edges={}, read_errors=[]), **more)
+        assert result["status"] == "accepted" and not drafts and not verdicts
+        plan = result["approved_transition_plan"]
+        assert (plan.destination_location_id, plan.goal_location_id) == accepted
+        return plan.named_stop
+
+    turn = LiveTurnScope()
+    assert review(turn, [*before, accepted]) is kept
+    # The travel records changed and the same turn is reviewed again: it still knows, although no draft names it anew.
+    assert review(turn, [accepted], draft(accepted), correction_reason="The travel records changed.") is kept
+    # The next turn does not, and neither does a review without a turn.
+    assert review(LiveTurnScope(), [accepted]) is False and review(None, [accepted]) is False
+
+
+def test_the_engine_alone_is_asked_about_the_rest_of_a_trip(shipped_ways, monkeypatch):
+    """With no answer from the engine the move check asks a model; the rest of a trip never does."""
+    import json
+    from core.ai import action_handler as handler, transition_validator
+    from core.nql import travel
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    _after(game, "TW06", _TO_DEN)
+    asked = []
+    monkeypatch.setattr(travel, "engine_route", lambda *a, **k: None)
+    monkeypatch.setattr(transition_validator, "validate_transition_request", lambda *a, **k: (asked.append("model"), dict(approved=True))[1])
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["worldConditions"].update(currentLocation="Wolf's Den Cave", currentArea="The Thornwood")
+    move = (dict(newLocation="RO06"), party, [], None, None)
+    answer = handler.pre_validate_transition(*move, return_plan=True, engine_only=True)
+    assert (answer.approved, answer.reason_code, asked) == (False, "engine_unavailable", [])
+    handler.pre_validate_transition(*move, return_plan=True)
+    assert asked == ["model"]
 
 
 _KEEP_SECRETS = {("A03", "A06"), ("A05", "A06"), ("B02", "B08"), ("C01", "C08"), ("C07", "E01"), ("E04", "E06"), ("E06", "E04")}

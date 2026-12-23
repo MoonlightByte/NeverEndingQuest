@@ -163,6 +163,14 @@
                   "description": "Author-only (D-XP-9): the XP the engine pays once, shared by the party, when this side quest is completed. none 0, minor 100, standard 200, major 450, milestone 1100. Left out, the engine picks a size. Never sent to a model.",
                   "enum": ["none", "minor", "standard", "major", "milestone"]
                 },
+                "rewardOccupant": {
+                  "type": "object", "additionalProperties": false, "required": ["locationId", "occupant"],
+                  "description": "Author-only: the one opponent this side quest is about. Completing it, a peace with them and a fight with them are paid once together, whichever comes first. Never sent to a model.",
+                  "properties": {
+                    "locationId": {"type": "string", "minLength": 1},
+                    "occupant": {"type": "string", "pattern": "^[a-z0-9_-]+$"}
+                  }
+                },
                 "involvedLocations": {
                   "type": "array",
                   "items": {

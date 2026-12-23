@@ -61,6 +61,40 @@ def spell_bucket(level: int) -> str:
     return f"level{level}" if level else "cantrips"
 
 
+def always_prepared_spells(sheet: Dict[str, Any], cls: str, level: int,
+                           picks: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The spells a feat, the class or the species keeps always prepared at ``level``: they do not count
+    against the class's prepared number. Typed facts only: the feat's grantedSpells, the always_prepared
+    rows and the species' spells by level; ``picks`` is creation_picks(), without it no species spell is
+    known. [{"key", "name", "level", "since" (the character level), "source"}]"""
+    found: Dict[str, Dict[str, Any]] = {}
+
+    def add(name: Any, source: str, since: int) -> None:
+        entry = spell(name) if isinstance(name, str) else None
+        if entry and int(entry["level"]) >= 1 and since <= level:
+            key = spell_key(name)
+            found.setdefault(key, {"key": key, "name": entry["name"], "level": int(entry["level"]),
+                                   "since": since, "source": source})
+    for feat in sheet.get("feats") or []:
+        for row in (feat.get("grantedSpells") or []) if isinstance(feat, dict) else []:
+            if isinstance(row, dict):
+                add(row.get("spell"), "feat", 1)
+    species = (picks or {}).get("species_key")
+    picked = {option for cid, options in ((picks or {}).get("choices") or {}).items()
+              if cid.startswith(f"species.{species}.") and isinstance(options, list) for option in options}
+    for row in data().get("always_prepared") or []:
+        by = row.get("granted_by") or {}
+        if by.get("class") == cls:
+            add(row["spell"], "class", int(by.get("level", 1)))
+        elif species and by.get("species_key") == species and by.get("lineage") in picked:
+            add(row["spell"], "species", int(by.get("level", 1)))
+    for since in range(1, level + 1):
+        for grant in tables.species_grants_gained(sheet, picks, since)[0]:
+            if grant["kind"] == "spell":
+                add(grant["spell"], "species", since)
+    return list(found.values())
+
+
 def append_spell(names: List[str], name: str) -> None:
     key = spell_key(name)
     if name not in names and (key is None or all(spell_key(n) != key for n in names)):

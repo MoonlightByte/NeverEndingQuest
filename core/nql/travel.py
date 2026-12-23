@@ -324,6 +324,11 @@ def _hostiles(place: str, root: str) -> List[str]:
     return out
 
 
+def holds_enemies(module: str, location_id: str, *, root: str = ".") -> bool:
+    """Whether a hostile occupant is present at this place, so a trip stops there."""
+    return bool(_hostiles("loc:%s/%s" % (module.replace(" ", "_"), location_id), root))
+
+
 def engine_route(module: str, origin_id: str, destination_id: str, path: List[str], *,
                  root: str = ".", goal_id: Optional[str] = None,
                  goal_path: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:

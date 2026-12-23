@@ -59,6 +59,10 @@ Fresh internal follow-ups use `_process_fresh_dm_response` (`main.py`) outside r
    player's goal (`toward`) at this move's destination, the approved facts carry `trip_stop`
    (#1862, D-1862): the DM narrates the stop as a story beat from perceivable cues, never naming or
    counting a creature, and keeps the goal as the way onward; T065 rejects a stop narrated as the end.
+   After the review `carry_on_past_known_stop` (#2577) takes an accepted trip past such a stop when the
+   engine has no reason to stop there: the engine approves the whole trip anew, to the goal or to the first
+   real stop, over places the party has been to. No model is asked, and escorts named for the first stop come along.
+   A stop that an earlier draft of the same player turn named without `toward` is kept: the player may have asked for it.
 5. The existing transition publisher stages its v2 checkpoint. The draft is not
    independently published as accepted history before movement freshness succeeds.
 6. Travel-owned sibling receipts are prepared outside the mutation lock.
