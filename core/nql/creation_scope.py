@@ -871,6 +871,12 @@ def _menu(d: _Data, *, classes: bool, species: bool, backgrounds: bool) -> Dict[
     return menu
 
 
+def always_prepared_at_creation(d: _Data) -> List[Dict[str, Any]]:
+    """The always_prepared rows a new hero already has: creation is level 1, a later level's row is a level-up's."""
+    return [row for row in d.choices.get("always_prepared") or []
+            if int((row.get("granted_by") or {}).get("level", 1)) <= 1]
+
+
 def _class_facts(cls: str, d: _Data) -> Dict[str, Any]:
     traits = d.choices["class_traits"][cls]
     prog = (d.progression.get("classes") or {}).get(cls) or {}
@@ -890,7 +896,7 @@ def _class_facts(cls: str, d: _Data) -> Dict[str, Any]:
     orders = [o for o in d.origins.get("class_order_options") or [] if str(o.get("class")).lower() == cls]
     if orders:
         facts["order_options"] = orders
-    facts["always_prepared"] = [a for a in d.choices.get("always_prepared") or []
+    facts["always_prepared"] = [a for a in always_prepared_at_creation(d)
                                 if (a.get("granted_by") or {}).get("class") == cls]
     return facts
 
@@ -910,7 +916,7 @@ def _species_facts(key: str, d: _Data) -> Dict[str, Any]:
                if (b.get("granted_by") or {}).get("species_key") == key]
     if bonuses:
         entry["hp_bonuses"] = bonuses
-    lineage = [a for a in d.choices.get("always_prepared") or []
+    lineage = [a for a in always_prepared_at_creation(d)
                if (a.get("granted_by") or {}).get("species_key") == key]
     if lineage:
         entry["always_prepared"] = lineage

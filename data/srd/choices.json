@@ -9387,6 +9387,32 @@
    }
   },
   {
+   "spell": "divine_smite",
+   "granted_by": {
+    "kind": "class_feature",
+    "class": "paladin",
+    "level": 2,
+    "feature": "Paladin's Smite"
+   },
+   "source": {
+    "section": "Classes > Paladin > Level 2: Paladin's Smite",
+    "page": 54
+   }
+  },
+  {
+   "spell": "find_steed",
+   "granted_by": {
+    "kind": "class_feature",
+    "class": "paladin",
+    "level": 5,
+    "feature": "Faithful Steed"
+   },
+   "source": {
+    "section": "Classes > Paladin > Level 5: Faithful Steed",
+    "page": 55
+   }
+  },
+  {
    "spell": "speak_with_animals",
    "granted_by": {
     "kind": "species_lineage",
