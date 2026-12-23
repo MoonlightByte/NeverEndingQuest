@@ -572,9 +572,7 @@ def _hard_pick_note(conversation, module, opening):
     begun = max(i for i, m in enumerate(conversation) if m.get("content") == opening)
     if any(m.get("role") == "assistant" for m in conversation[begun:]):
         return ""
-    hard = _too_hard_for_a_new_hero(module)
-    return hard and (hard + " The player has picked this adventure and may not have read that. Tell them so in this "
-                            "answer, before your question.")
+    return _too_hard_for_a_new_hero(module)
 
 
 def present_module_options(conversation, modules, fact=""):
@@ -605,8 +603,6 @@ def present_module_options(conversation, modules, fact=""):
     
     builder_clause = ("; the last one, creating a new adventure with the module builder, is coming soon"
                       if _builder_option_shown() else "")
-    hard_clause = (" Where a line above says that an adventure will be very hard for a new hero, tell the player so "
-                   "beside that adventure." if any(map(_too_hard_for_a_new_hero, modules)) else "")
     # AI prompt for module selection
     ai_prompt = f"""Welcome the player to NeverEndingQuest in a few warm sentences of your own, then present the available modules. Leave out what is unknown. Tell each adventure by its name and levels, not by its number of areas.
 You may draw on a few of these, never as a list:
@@ -624,7 +620,7 @@ Present EVERY listed option with its exact menu number{builder_clause}. Recommen
 only from its actual known level metadata; unknown is not level 1. Never choose
 for the player. Even a sole installed module needs the player's confirmation.
 
-Ask the player which module they'd like to play, and explain that they can type its number (1, 2, etc.) or its name, or simply say which adventure they want.{hard_clause}"""
+Ask the player which module they'd like to play, and explain that they can type its number (1, 2, etc.) or its name, or simply say which adventure they want."""
     
     _present_startup_menu(conversation, f"{fact}\n\n{ai_prompt}" if fact else ai_prompt, phase="startup_module_selection")
     

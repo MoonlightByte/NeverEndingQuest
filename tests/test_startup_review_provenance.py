@@ -1439,8 +1439,7 @@ def test_the_menu_warns_of_an_adventure_above_a_new_heros_level(wizard, monkeypa
     assert "1. **Low Road** (Levels 1-2)\n   An adventure.\n\n2. **High Keep** (Levels 3-5)\n   An adventure.\n   %s\n\n3. " % (
         _HARD_3) in shown[0]
     assert shown[0].count("A new hero starts") == 2 and _HARD_3.replace("level 3", "level 7") in shown[0]
-    assert shown[0].endswith("which adventure they want. Where a line above says that an adventure will be very hard for a "
-                             "new hero, tell the player so beside that adventure.")
+    assert shown[0].endswith("or simply say which adventure they want.")
     # No such adventure: the menu's text is as before.
     wizard.present_module_options([], [easy, unknown])
     assert "new hero" not in shown[1] and shown[1].endswith("or simply say which adventure they want.")
@@ -1459,8 +1458,7 @@ def test_the_level_of_a_new_hero_is_the_one_the_game_gives(wizard):
 
 def test_a_player_who_picked_by_number_hears_the_warning_before_the_first_question(scoped, monkeypatch):
     # The pick alone starts the interview, so the first answer has to say it: also after a refused one, and only once.
-    told = _HARD_3 + (" The player has picked this adventure and may not have read that. Tell them so in this answer, "
-                      "before your question.")
+    told = _HARD_3
     nothing = {"class_key": None, "species_key": None, "background_key": None, "choices": {}, "ability_scores": None,
                "considering": {"class_keys": [], "species_keys": [], "background_keys": []}}
     picked = [dict(role="assistant", content="Welcome! 1 or 2?"), dict(role="user", content="2")]
