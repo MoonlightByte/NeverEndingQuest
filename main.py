@@ -6111,10 +6111,11 @@ def validate_ai_response(
     }]
 
     # #2577: a check won in the results of the turn before still stands, for this one turn.
-    from core.managers.checks_runtime import won_before_line
-    won_line = won_before_line(sum(
+    from core.managers.checks_runtime import won_before_line, won_here_line
+    turn_marker = sum(
         1 for message in conversation_history or []
-        if isinstance(message, dict) and message.get("role") == "assistant"))
+        if isinstance(message, dict) and message.get("role") == "assistant")
+    won_line = won_before_line(turn_marker)
     if won_line:
         validation_messages_to_send = list(validation_messages_to_send) + [{
             "role": "system", "content": won_line,
@@ -6465,6 +6466,13 @@ def validate_ai_response(
         validation_messages_to_send.insert(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": lead_note},
+        )
+    won_here = won_here_line(turn_marker)
+    if won_here:
+        # #2577: the last words before the player's own: a deed done here needs no roll again.
+        validation_messages_to_send.insert(
+            len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
+            {"role": "system", "content": won_here},
         )
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:

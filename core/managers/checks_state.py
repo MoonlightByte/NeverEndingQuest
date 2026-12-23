@@ -96,10 +96,25 @@ def _add_stealth(state: Dict[str, Any], stealth: Any) -> None:
             state.pop("placeStealth", None)
 
 
+# #2577: what these find or hold counts for the moment, like every saving throw, so no win of theirs is kept.
+_MOMENT_STATS = ("skill:stealth", "skill:perception", "skill:insight", "initiative")
+_WON_PER_PLACE = 8
+
+
 def _add_won(state: Dict[str, Any], won: Any) -> None:
-    """#2577: the typed record of a won check, kept beside its line (optional key)."""
-    if isinstance(won, dict):
-        state["wonResults"] = [*(state.get("wonResults") or []), won]
+    """#2577: the typed record of a won check, kept beside its line (optional key),
+    and for good for its place (placeWon, optional too: an older save has none).
+    Won again for the same words, the newer one stays; a place keeps its newest."""
+    if not isinstance(won, dict):
+        return
+    state["wonResults"] = [*(state.get("wonResults") or []), won]
+    if won["stat"] in _MOMENT_STATS or won["stat"].startswith("save:"):
+        return
+    kept = [r for r in state.get("placeWon") or [] if (r["place"], r["reason"]) != (won["place"], won["reason"])]
+    here = [r for r in kept if r["place"] == won["place"]]
+    if len(here) >= _WON_PER_PLACE:
+        kept.remove(here[0])
+    state["placeWon"] = [*kept, won]
 
 
 @_locked
@@ -376,6 +391,18 @@ def won_before_turn(turn_marker: Any) -> List[Dict[str, Any]]:
     return list(before.get("won") or [])
 
 
+def won_at_place(place: Any, turn_marker: Any) -> List[Dict[str, Any]]:
+    """#2577: the checks won at ``place`` ([module, location id]) in earlier turns,
+    oldest first. Not among them: a result that no turn was told yet, and those that
+    the turn ``turn_marker`` is told as its results or by won_before_turn."""
+    state = load_checks_state()
+    told = list(state.get("wonResults") or [])
+    for turn in (state.get("delivered"), state.get("wonBefore")):
+        if isinstance(turn, dict) and turn.get("turn") == turn_marker:
+            told += turn.get("won") or []
+    return [r for r in state.get("placeWon") or [] if r["place"] == place and r not in told]
+
+
 def _place_matches(record: Any, module: Any, location_id: Any) -> bool:
     return (isinstance(record, dict) and isinstance(module, str) and isinstance(location_id, str)
             and bool(location_id) and record.get("module") == module and record.get("locationId") == location_id)
@@ -403,7 +430,8 @@ def sweep_place_stealth(module: Any, location_id: Any) -> None:
 @_locked
 def spend_standing_checks() -> None:
     """#2151 (D-AUTH-1): a fight that opens spends the standing Stealth record:
-    one pass, one surprise. #2577: no check won before it stands after it either.
+    one pass, one surprise. #2577: no check won before it stands after it either,
+    except as a deed done at its place (placeWon).
     Writes only when there is one."""
     state = load_checks_state()
     delivered = state["delivered"] if isinstance(state.get("delivered"), dict) else {}

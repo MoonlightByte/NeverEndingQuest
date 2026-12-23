@@ -661,6 +661,16 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
     return data
 
 
+def logged(module, *, root=".") -> Dict[str, int]:
+    """#2577: how many entries the log of each of the module's quests has now, by
+    its short id; a quest without an entry is left out."""
+    from core.nql import occupants
+
+    prefix = quest_id((module or "").replace(" ", "_"), "")
+    return {_short(q["id"]): len(q["log"]) for q in (occupants._load(root) or {}).get("quests") or []
+            if q.get("log") and str(q.get("id")).startswith(prefix)}
+
+
 def plot_digest(plot_data) -> str:
     """The digest of what the readers see: the adapter's JSON, sorted keys."""
     import hashlib
