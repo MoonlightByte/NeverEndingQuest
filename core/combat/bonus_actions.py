@@ -107,6 +107,79 @@ def _mark_payment(sheet: Dict[str, Any], actor_name: str, label: str, bonus: Dic
             "delta": -1}
 
 
+def _carries_mark(encounter: Dict[str, Any], characters: Dict[str, Any], actor_id: str, label: str,
+                  creature: Dict[str, Any]) -> bool:
+    from core.combat.resolver import attack_damage_riders
+
+    return any(row["label"] == label for row in attack_damage_riders(encounter, characters, actor_id, creature))
+
+
+def _mark_moves(encounter: Dict[str, Any], characters: Dict[str, Any], actor_id: str, label: str) -> bool:
+    """The actor's mark sits on a creature that is down: it moves without a payment (both spells' text)."""
+    return any(_carries_mark(encounter, characters, actor_id, label, c) and not c.get("currentHitPoints")
+               for c in encounter.get("creatures") or [])
+
+
+def mark_spell_note(encounter: Dict[str, Any], characters: Dict[str, Any], actor_ids: List[str]) -> Optional[str]:
+    """What T096 is told of the Hex or Hunter's Mark on the acting player's
+    sheet: the Bonus Action it is, the attack it goes with, and the payment as
+    the sheet stands now; on a creature that carries it already, that nothing is
+    cast or paid. None when no player's sheet in the window lists one."""
+    from core.combat.resolver import _resource_snapshot, _sheet_lists_spell
+    from core.effects.riders import default_abilities, free_uses
+    from core.managers.combat_state import combatant_by_id, is_hostile, resolve_creature_controller
+
+    notes = []
+    for actor_id in actor_ids:
+        actor = combatant_by_id(encounter, actor_id)
+        if actor is None or resolve_creature_controller(actor, encounter.get("combatState")) != "human":
+            continue
+        sheet = (characters or {}).get(actor.get("name")) or {}
+        casting = sheet.get("spellcasting")
+        if not isinstance(casting, dict):
+            continue
+        for label, ability in default_abilities().items():
+            if not _sheet_lists_spell(casting, label):
+                continue
+            free = free_uses().get(label)
+            uses = (_resource_snapshot(sheet, "featureUse", free) if free else None) or (0, 0)
+            slots = {n: _resource_snapshot(sheet, "spellSlot", "level%d" % n) or (0, 0) for n in range(1, 10)}
+            level = next((n for n, (left, most) in slots.items() if left and most), None)
+            standing = [c for c in encounter.get("creatures") or [] if c.get("currentHitPoints")]
+            marked = next((c for c in standing if _carries_mark(encounter, characters, actor_id, label, c)), None)
+            shape, verb, to = "", "casts", ""
+            if marked:
+                notes.append(
+                    "{0}'s {1} already runs on {2}. When the player casts {1} on {2} again, nothing new is cast: the "
+                    "attack they name beside it is the intent's action alone, with no bonusAction for {1}, nothing "
+                    "paid and no question.".format(actor["name"], label, marked["name"]))
+                if not any(is_hostile(c) for c in standing if c is not marked):
+                    continue
+                to = " on another creature"
+            if _mark_moves(encounter, characters, actor_id, label):
+                paid, verb = "at no cost, because it moves on from a creature that is down", "casts or moves"
+            elif uses[0]:
+                paid = "paid with a use of %s (%d of %s left)" % (free, *uses)
+            elif level:
+                shape = ", slotLevel: %d" % level
+                paid = "paid with one level %d slot (%d of %d left)" % (level, *slots[level])
+            else:
+                notes.append(
+                    "{0} has no spell slot left for {1}{2}. When the player casts {1}{2}, say so and ask what they do "
+                    "instead (requiresPlayerInput kind 'choice'), and spend nothing. When the player does not cast "
+                    "{1}, leave it out.".format(actor["name"], label, to))
+                continue
+            cantrip = "a cantrip like Eldritch Blast" if _sheet_lists_spell(casting, "Eldritch Blast") else "a cantrip"
+            notes.append(
+                "For {0}, {1} is a Bonus Action and goes together with {2} or a weapon attack in the same turn. When "
+                "the player {3} {1}{7}, the attack they name beside it is the intent's action and {1} is its bonusAction "
+                "{{spellName: {1}, targetId{4}}}, {5}. {6}When the player does not cast {1}, leave it out.".format(
+                    actor["name"], label, cantrip, verb, shape, paid,
+                    "Do not ask which ability %s hinders: if the player names none, take %s. " % (label, ability)
+                    if ability else "", to))
+    return " ".join(notes) or None
+
+
 def type_bonus_spells(batch: Any, encounter: Dict[str, Any], characters: Dict[str, Any]) -> Any:
     """The player's Hex or Hunter's Mark, typed by the planner as the turn's
     bonusAction or among the effects of an attack or a cantrip, becomes one
@@ -115,7 +188,7 @@ def type_bonus_spells(batch: Any, encounter: Dict[str, Any], characters: Dict[st
     creature is down moves without a payment (both spells' text). Beside a
     levelled spell, and for a spell the sheet does not list, nothing changes."""
     from core.ai.srd_reference import load_srd_reference_index
-    from core.combat.resolver import _sheet_lists_spell, attack_damage_riders
+    from core.combat.resolver import _sheet_lists_spell
     from core.effects.riders import rider_for
     from core.managers.combat_state import combatant_by_id, resolve_creature_controller
 
@@ -146,17 +219,12 @@ def type_bonus_spells(batch: Any, encounter: Dict[str, Any], characters: Dict[st
                        if c is not None and c is not actor), None)
         if target is None:
             continue
-
-        def carries(creature):
-            return any(row["label"] == rider["label"] for row in attack_damage_riders(
-                encounter, characters, actor["combatantId"], creature))
-
-        running = carries(target)
+        mark = (encounter, characters, actor["combatantId"], rider["label"])
+        running = _carries_mark(*mark, target)
         if bonus is not None and name is None and not running:
             continue  # two Bonus Actions in one turn: the player chooses (_validate_bonus_actions)
         op = next((op for op in own_ops if _aimed_at(encounter, op) is target), {})
-        moved = any(carries(c) and not c.get("currentHitPoints") for c in encounter.get("creatures") or [])
-        paid = [] if moved else [_mark_payment(sheet, actor["name"], rider["label"], named, intent)]
+        paid = [] if _mark_moves(*mark) else [_mark_payment(sheet, actor["name"], rider["label"], named, intent)]
         intent["effects"] = [kept for kept in intent.get("effects") or [] if kept not in ops]
         intent["resources"] = [kept for kept in intent.get("resources") or [] if not _pays_mark(kept, rider["label"])]
         if name:

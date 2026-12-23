@@ -1607,3 +1607,254 @@ def test_only_the_players_own_mark_is_typed():
     batch = {"intents": [{"actorId": "p", "action": "cast", "ability": "Eldritch Blast", **marks("Hex", "g")}]}
     encounter["creatures"][0]["type"] = "npc"
     assert type_bonus_spells(deepcopy(batch), encounter, sheets) == batch
+
+
+def pact(*levels):
+    """Spell slots as creation writes them: all nine levels, (current, max) for the ones given."""
+    held = dict(levels)
+    return {"level%d" % n: dict(zip(("current", "max"), held.get(n, (0, 0)))) for n in range(1, 10)}
+
+
+@pytest.fixture
+def planner(monkeypatch):
+    """The planner's real request for one hero's turn, and the request after a refused answer."""
+    from core.ai import combat_agent
+
+    def ask(slots, correction=None):
+        encounter, sheets = world()
+        sheets["Mira"]["spellcasting"].update(spellSlots=slots, spells={"cantrips": ["Eldritch Blast"], "level1": ["Hex"]})
+        before, sent = deepcopy(sheets), []
+
+        def provider(task, call, **kwargs):
+            sent.append(json.loads(kwargs["messages"][-1]["content"]))
+            raise SystemExit
+
+        monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+        references = combat_agent.build_contextual_spell_payload(sheets, ["Mira"])
+        with pytest.raises(SystemExit):
+            combat_agent.request_intent_batch(encounter, sheets, {"actorIds": ["p"]}, "Hex.", spell_references=references)
+        assert sheets == before
+        hints = {row["name"]: [(h["name"], h["current"], h["max"]) for h in row["resourceHints"]]
+                 for row in sent[0]["spellActionIndex"]}
+        return sent[0]["sheets"]["Mira"]["spellcasting"]["spellSlots"], hints
+
+    return ask
+
+
+@pytest.mark.parametrize("left", [2, 1, 0])
+def test_a_level_3_warlock_reads_no_row_for_the_slots_it_lacks_below(planner, left):
+    slots = pact((2, (left, 2)))
+    seen, hints = planner(slots)
+    assert seen == {name: row for name, row in slots.items() if name != "level1"}
+    assert hints == {"Eldritch Blast": [], "Hex": [("level2", left, 2)]}
+
+
+def test_a_level_9_warlock_reads_only_its_level_5_slots(planner):
+    seen, hints = planner(pact((5, (1, 2))))
+    assert list(seen) == ["level5", "level6", "level7", "level8", "level9"] and hints["Hex"] == [("level5", 1, 2)]
+    seen, hints = planner(pact((1, (1, 2)), (3, (2, 2))))  # with a level in another casting class
+    assert list(seen)[:3] == ["level1", "level3", "level4"] and hints["Hex"] == [("level1", 1, 2), ("level3", 2, 2)]
+
+
+@pytest.mark.parametrize("slots,hex_hints", [
+    (pact((1, (1, 1))), [("level1", 1, 1)]), (pact((1, (0, 4)), (2, (2, 3))), [("level1", 0, 4), ("level2", 2, 3)]),
+    (pact(), [("level1", 0, 0)]), ({"level1": {"current": 1, "max": 0}, "level2": {"current": 1, "max": 2}},
+                                   [("level1", 1, 0), ("level2", 1, 2)]),
+    ({"level1": 2, "level2": {"current": 1, "max": 2}}, [("level1", 2, None), ("level2", 1, 2)]), ({}, [])])
+def test_every_other_hero_is_shown_to_the_planner_as_before(planner, slots, hex_hints):
+    from core.ai.combat_agent import without_missing_slots
+
+    seen, hints = planner(slots)
+    assert json.dumps(seen) == json.dumps(slots) and hints["Hex"] == hex_hints
+    sheet = {"spellcasting": {"spellSlots": slots}}
+    assert without_missing_slots(sheet) is sheet
+
+
+@pytest.mark.parametrize("sheet", [None, {}, {"spellcasting": None}, {"spellcasting": {"spellSlots": []}}])
+def test_a_sheet_without_spell_slots_is_left_alone(sheet):
+    from core.ai.combat_agent import without_missing_slots
+
+    assert without_missing_slots(sheet) is sheet
+
+
+def test_the_storytellers_spell_list_keeps_its_rows():
+    from core.ai.srd_reference import sheet_spell_guidance
+
+    sheet = {"spellcasting": {"spells": {"level1": ["Hex"]}, "spellSlots": pact((2, (1, 2)))}}
+    assert "slot keys: level1 current=0 max=0; level2 current=1 max=2" in sheet_spell_guidance("Mira", sheet)
+
+
+def test_a_correction_about_hex_shows_a_level_3_warlock_only_its_slots(marking, monkeypatch):
+    from core.managers import combat_orchestrator as co
+
+    marking.start(spellcasting={**marking.sheet()["spellcasting"], "spellSlots": pact((2, (0, 2)))})
+    seen = []
+    real = co.execute_agentic_turn
+
+    def watched(*args, intent_provider, **kwargs):
+        def provider(*a, **k):
+            seen.append(deepcopy(k["correction"]))
+            return intent_provider(*a, **k)
+        return real(*args, intent_provider=provider, **kwargs)
+
+    monkeypatch.setattr(co, "execute_agentic_turn", watched)
+    cast = {"ability": "Hex", "resources": [dict(SLOT, name="level2")], "effects": [
+        {"op": "add", "combatantId": "g0", "effect": {"name": "Hex", "description": "Cursed.", "concentration": True}}]}
+    assert marking.turn("Hex.", cast, CHOICE) == "What instead?"
+    rows = [row for row in seen[1]["ruleReferences"] if row["name"] == "Hex"]
+    assert [[(h["name"], h["current"], h["max"]) for h in row["resourceHints"]] for row in rows] == [[("level2", 0, 2)]]
+
+
+GOES = ("For Mira, %s is a Bonus Action and goes together with a cantrip like Eldritch Blast or a weapon attack in the same turn. "
+        "When the player casts %s, the attack they name beside it is the intent's action and %s is its bonusAction ")
+ASKS_NOT = "Do not ask which ability Hex hinders: if the player names none, take Wisdom. "
+NO_SLOT = ("Mira has no spell slot left for %s. When the player casts %s, say so and ask what they do instead "
+           "(requiresPlayerInput kind 'choice'), and spend nothing. When the player does not cast %s, leave it out.")
+HEX_GOES = GOES % (("Hex",) * 3) + "{spellName: Hex, targetId, slotLevel: %d}, paid with one level %d slot (%d of %d left). " + ASKS_NOT
+MARK_GOES = GOES % (("Hunter's Mark",) * 3) + "{spellName: Hunter's Mark, targetId%s}, paid with %s left). "
+UNLESS = "When the player does not cast %s, leave it out."
+RUNS = ("Mira's Hex already runs on Gorvek. When the player casts Hex on Gorvek again, nothing new is cast: the attack they name "
+        "beside it is the intent's action alone, with no bonusAction for Hex, nothing paid and no question.")
+ELSEWHERE_NO_SLOT = (" Mira has no spell slot left for Hex on another creature. When the player casts Hex on another creature, say so "
+                     "and ask what they do instead (requiresPlayerInput kind 'choice'), and spend nothing. ") + UNLESS % "Hex"
+
+
+def note_for(marking, **sheet):
+    """The note for the fight and the sheet on disk, which it does not change."""
+    from core.combat.bonus_actions import mark_spell_note
+
+    marking.start(**sheet) if sheet else None
+    encounter, sheets = json.loads(marking.files[0][1]), {"Mira": marking.sheet(), "Gorvek": {}, "Brak": {}}
+    before = deepcopy((encounter, sheets))
+    note = mark_spell_note(encounter, sheets, [c["combatantId"] for c in encounter["creatures"]])
+    assert (encounter, sheets) == before
+    return note
+
+
+def knows(marking, *names, **slots):
+    casting = {**marking.sheet()["spellcasting"], "spells": {"cantrips": ["Eldritch Blast"], "level1": list(names)}}
+    return {"spellcasting": {**casting, "spellSlots": {name: dict(zip(("current", "max"), row)) for name, row in slots.items()}}}
+
+
+@pytest.mark.parametrize("slots,told,paid", [
+    ({"level1": (1, 2)}, (1, 1, 1, 2), [0]), ({"level1": (0, 0), "level2": (1, 2)}, (2, 2, 1, 2), [0, 0]),
+    ({"level1": (0, 4), "level2": (2, 3)}, (2, 2, 2, 3), [0, 1]), ({"level1": (3, 4), "level2": (2, 3)}, (1, 1, 3, 4), [2, 2]),
+    ({"level5": (2, 2)}, (5, 5, 2, 2), [1])])
+def test_the_planner_is_told_how_hex_is_cast_beside_an_attack(marking, slots, told, paid):
+    assert note_for(marking, **knows(marking, "Hex", **slots)) == HEX_GOES % told + UNLESS % "Hex"
+    # An answer in the form the note gives costs just what the note says.
+    form = {"bonusAction": {"spellName": "Hex", "targetId": "g0", "slotLevel": told[0]}}
+    assert marking.turn("Both.", form).endswith("Eldritch Blast attack on Gorvek: 1d20") and marking.corrections == [None]
+    marking.turn("3")
+    assert [row["current"] for row in marking.sheet()["spellcasting"]["spellSlots"].values()] == paid
+    assert marking.sheet()["concentration"]["name"] == "Hex"
+
+
+@pytest.mark.parametrize("uses,slots,shape,paid,after", [
+    (2, {"level1": 2}, "", "a use of Favored Enemy (2 of 2", (1, 0, 2)),
+    (0, {"level1": 1}, ", slotLevel: 1", "one level 1 slot (1 of 2", (0, 0, 0)),
+    (1, {"level2": 0}, "", "a use of Favored Enemy (1 of 2", (0, 0, 0))])
+def test_the_planner_is_told_of_the_free_hunters_mark_first(ranger, uses, slots, shape, paid, after):
+    ranger.ranger(uses, **slots)
+    casting = ranger.sheet()["spellcasting"]
+    casting["spells"]["level1"].remove("Hex")
+    features = ranger.sheet()["classFeatures"]
+    told = MARK_GOES % (shape, paid) + UNLESS % "Hunter's Mark"
+    assert note_for(ranger, classFeatures=features, spellcasting=casting) == told
+    form = {"spellName": "Hunter's Mark", "targetId": "g0", **({"slotLevel": 1} if shape else {})}
+    ranger.turn("Both.", {**MARKS[1][1], "bonusAction": form})
+    assert ranger.corrections == [None]
+    ranger.turn("3")
+    left = ranger.paid()
+    assert (left[0], left[-1]) == (after[0], after[-1])
+
+
+def test_the_planner_is_told_when_no_slot_is_left_for_a_mark(marking):
+    assert note_for(marking, **knows(marking, "Hex", level1=(0, 0), level2=(0, 2))) == NO_SLOT % (("Hex",) * 3)
+    assert note_for(marking, **knows(marking, "Hunter's Mark", level1=(0, 2))) == NO_SLOT % (("Hunter's Mark",) * 3)
+    assert note_for(marking, **knows(marking, "Hex", level1=(1, 0))) == NO_SLOT % (("Hex",) * 3)
+
+
+def test_the_planner_is_told_that_a_mark_moves_free_from_a_fallen_creature(marking):
+    hexer = knows(marking, "Hex", level1=(1, 2))
+    marking.start(foes=("Gorvek", "Brak"), hp=8, **hexer)
+    for answer in ("Both.", "17", "5, 4"):
+        marking.turn(answer, marks("Hex"))
+    assert marking.now() == (0, (0, 1), (8, 0))
+    assert note_for(marking) == (GOES % (("Hex",) * 3)).replace("player casts Hex", "player casts or moves Hex") + (
+        "{spellName: Hex, targetId}, at no cost, because it moves on from a creature that is down. ") + ASKS_NOT + UNLESS % "Hex"
+    marking.turn("The next.", {"targetId": "g1", "bonusAction": {"spellName": "Hex", "targetId": "g1"}})
+    assert marking.corrections == [None] and "for Hex" in marking.turn("17")
+    marking.start(foes=("Gorvek", "Brak"), **hexer)
+    marking.turn("Both.", marks("Hex"))
+    marking.turn("3")  # the marked creature stands: another one costs a slot, and none is left
+    assert note_for(marking) == RUNS + ELSEWHERE_NO_SLOT
+
+
+def test_only_a_player_whose_sheet_lists_a_mark_brings_the_note(marking):
+    from core.combat.bonus_actions import mark_spell_note
+
+    assert note_for(marking, **knows(marking, "Magic Missile", level1=(1, 2))) is None
+    both = note_for(marking, **knows(marking, "Hunter\u2019s Mark", "Hex", level1=(1, 2)))
+    assert both.count("For Mira, ") == 2 and both.count("take Wisdom") == 1
+    plain = knows(marking, "Hex", level1=(1, 2))
+    plain["spellcasting"]["spells"]["cantrips"] = ["Chill Touch"]
+    assert " with a cantrip or a weapon attack in " in note_for(marking, **plain)
+    assert note_for(marking, spellcasting=None) is None
+    encounter, sheets = world()
+    sheets["Mira"]["spellcasting"]["spells"]["level1"].append("Hex")
+    assert mark_spell_note(encounter, sheets, ["p"]) and not mark_spell_note(encounter, sheets, ["g", "nobody"])
+    assert mark_spell_note(encounter, {}, ["p"]) is None
+    encounter["creatures"][0]["type"] = "npc"
+    assert mark_spell_note(encounter, sheets, ["p", "g"]) is None
+
+
+def test_the_note_is_the_last_thing_the_planner_reads_before_a_correction(monkeypatch):
+    from core.ai import combat_agent
+
+    sent = []
+
+    def provider(task, call, **kwargs):
+        sent.append(json.loads(kwargs["messages"][-1]["content"]))
+        raise SystemExit
+
+    monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+    encounter, sheets = world()
+    for spells, actors, correction in ((["Hex"], ["p"], None), (["Hex"], ["p"], {"error": "no"}), (["Hex"], ["g"], None),
+                                       (["Magic Missile"], ["p"], None)):
+        sheets["Mira"]["spellcasting"]["spells"]["level1"] = spells
+        with pytest.raises(SystemExit):
+            combat_agent.request_intent_batch(encounter, sheets, {"actorIds": actors}, "Hex.", correction=correction)
+    assert [list(q)[-1] for q in sent[:2]] == ["bonusActionSpellNote", "correction"]
+    assert list(sent[1])[-2] == "bonusActionSpellNote" and sent[0]["bonusActionSpellNote"].startswith("For Mira, Hex is ")
+    assert not any("bonusActionSpellNote" in q for q in sent[2:])
+
+
+@pytest.mark.parametrize("foes,left,elsewhere", [
+    (("Gorvek",), 1, ""), (("Gorvek",), 2, ""), (("Gorvek", "Brak"), 1, ELSEWHERE_NO_SLOT),
+    (("Gorvek", "Brak"), 2, " " + (HEX_GOES % (1, 1, 1, 2)).replace("casts Hex,", "casts Hex on another creature,") + UNLESS % "Hex")])
+def test_the_planner_is_told_that_a_running_mark_is_not_cast_again(marking, foes, left, elsewhere):
+    marking.start(foes=foes, **knows(marking, "Hex", level1=(left, 2)))
+    marking.turn("Both.", marks("Hex"))
+    marking.turn("3")
+    assert note_for(marking) == RUNS + elsewhere
+    before = marking.now()  # the same line again, answered as the note says
+    assert marking.turn("Both.", {}).endswith("Eldritch Blast attack on Gorvek: 1d20") and marking.corrections == [None]
+    assert "1d6 for Hex" in marking.turn("17")
+    marking.turn("1, 1")
+    assert marking.now()[0] == before[0] and marking.now()[1] == (25, 1)
+
+
+def test_a_marked_creature_is_named_only_while_the_mark_is_the_heros_own(marking):
+    from core.combat.bonus_actions import mark_spell_note
+
+    marking.start(foes=("Gorvek", "Brak"), **knows(marking, "Hex", level1=(2, 2)))
+    marking.turn("Both.", marks("Hex"))
+    marking.turn("3")
+    encounter, sheets = json.loads(marking.files[0][1]), {"Mira": marking.sheet(), "Gorvek": {}, "Brak": {}}
+    assert mark_spell_note(encounter, sheets, ["p"]).startswith(RUNS)
+    encounter["creatures"][2].update(type="npc", faction="party")  # nobody else to curse
+    assert mark_spell_note(encounter, sheets, ["p"]) == RUNS
+    for effect in encounter["creatures"][1]["activeEffects"]:
+        effect["sourceCombatantId"] = "somebody"
+    assert mark_spell_note(encounter, sheets, ["p"]) == HEX_GOES % (1, 1, 1, 2) + UNLESS % "Hex"

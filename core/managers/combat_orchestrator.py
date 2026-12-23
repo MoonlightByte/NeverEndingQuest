@@ -5527,13 +5527,14 @@ def execute_agentic_turn(
                     ) from exc
                 rejected_batches.append(provider_batch)
             try:
+                from core.ai.combat_agent import without_missing_slots
                 from core.ai.srd_reference import corrective_rule_references
 
                 references = corrective_rule_references(
                     batch,
                     getattr(exc, "actor_id", None),
                     encounter,
-                    provider_characters,
+                    {name: without_missing_slots(sheet) for name, sheet in provider_characters.items()},
                 )
                 if references:
                     correction["ruleReferences"] = references
