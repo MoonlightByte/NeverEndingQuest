@@ -2274,8 +2274,8 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
               "can follow it. The offer itself takes no time; the hour passes only when they search on.")),
     ("RO05", ("when they examine the tracks: ", "iron banding stamped with Sila's trade mark",
               "Finding the cache still takes the Investigation check, DC 12. Sila's iron-banded chest is in it. If "
-              "that check fails, the cache is well hidden but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache. "
-              "The offer itself takes no time; the hour passes only when they search on.")),
+              "that check fails, the cache is well hidden but not lost.", "takes one hour and needs no new check; when the hour has passed, the party finds the cache: "
+              "tools, papers and Sila's iron-banded chest, locked. The offer itself takes no time; the hour passes only when they search on.")),
     ("RO06", ("they find the missing clapper hidden among the rubble. If that check fails, the clapper is well "
               "hidden but not lost. Say so, and offer to keep searching.", "takes one hour and needs no new check; when "
               "the hour has passed, the party finds the clapper. The offer itself takes no time; the hour passes only "
