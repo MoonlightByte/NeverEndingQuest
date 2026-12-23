@@ -29,6 +29,14 @@ def _table():
     }
 
 
+@lru_cache(maxsize=1)
+def free_uses():
+    """{label: the class feature whose use casts the spell without a slot}."""
+    with open(TABLE, encoding="utf-8") as handle:
+        riders = json.load(handle)["riders"]
+    return {entry["label"]: entry["freeUse"] for entry in riders.values() if entry.get("freeUse")}
+
+
 def rider_for(intent, effect):
     """The rider an effect op carries, or None: the cast's typed ``ability``,
     then its ``spellName``, then the effect's own name (T096 words that one

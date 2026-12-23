@@ -22,6 +22,10 @@ ability modifier to the damage of that attack". It is listed when the sheet
 holds two Light melee weapons (typed equipment rows and the catalog's Light
 property) and resolves after the Action (owner: the SRD's order). Second Wind
 at full hit points restores nothing and is refused, naming the other options.
+
+A spell with a casting time of a Bonus Action whose marked target takes a die
+from the caster's hits (Hex, Hunter's Mark: data/srd_damage_riders.json) is a
+bonusAction too, for the player: ``type_bonus_spells`` writes its ``cast``.
 """
 from __future__ import annotations
 
@@ -38,6 +42,146 @@ CUNNING_ACTION_OPTIONS = ("dash", "disengage", "hide")
 # R3: the Light property's extra attack, and the style that keeps its modifier.
 OFF_HAND_ATTACK = "Off-hand Attack"
 TWO_WEAPON_STYLE_FEATURE = "Fighting Style: Two-Weapon Fighting"
+
+
+def bonus_cast(intent: Any) -> Optional[Dict[str, Any]]:
+    """The spell cast code typed as the intent's Bonus Action, or None."""
+    bonus = intent.get("bonusAction") if isinstance(intent, dict) else None
+    return bonus.get("cast") if isinstance(bonus, dict) else None
+
+
+def _mark_ops(intent: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The Action's effect ops that put a mark with a typed damage rider on a creature."""
+    from core.effects.riders import rider_for
+
+    return [op for op in intent.get("effects") or [] if isinstance(op, dict) and op.get("op") == "add"
+            and rider_for(None, op.get("effect"))]
+
+
+def _aimed_at(encounter: Dict[str, Any], row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The creature a typed record names: its targetId, combatantId or owner."""
+    from core.managers.combat_state import combatant_by_id
+
+    return (combatant_by_id(encounter, row.get("targetId") or row.get("combatantId"))
+            or next((c for c in encounter.get("creatures") or [] if row.get("owner") and c.get("name") == row["owner"]), None))
+
+
+def _casts_a_levelled_spell(intent: Dict[str, Any]) -> bool:
+    """The Action is a spell and not a known cantrip: a turn spends one spell slot."""
+    from core.ai.srd_reference import load_srd_reference_index
+
+    if intent.get("action") != "cast":
+        return False
+    name = intent.get("ability") or intent.get("spellName")
+    reference = load_srd_reference_index().reference(name) if isinstance(name, str) else None
+    return not reference or (reference.get("entry") or {}).get("level") != 0
+
+
+def _mark_payment(sheet: Dict[str, Any], actor_name: str, label: str, bonus: Dict[str, Any],
+                  intent: Dict[str, Any]) -> Dict[str, Any]:
+    """One payment for the mark: the one typed, else the class feature's free
+    use, else a slot of the level typed, or of the lowest level the sheet has."""
+    from core.combat.resolver import _resource_snapshot
+    from core.effects.riders import free_uses
+
+    free = free_uses().get(label)
+    typed = next((r for source in (bonus, intent) for r in source.get("resources") or [] if isinstance(r, dict)
+                  and (r.get("kind") == "spellSlot" or r.get("kind") == "featureUse" and r.get("name") == free)), {})
+    pool = _resource_snapshot(sheet, "featureUse", free) if free else None
+    if typed.get("kind") == "featureUse" or not typed and "slotLevel" not in bonus and pool and pool[0]:
+        return {"owner": actor_name, "kind": "featureUse", "name": free, "delta": -1}
+    held = [name for name in ("level%d" % n for n in range(1, 10))
+            if (_resource_snapshot(sheet, "spellSlot", name) or (0, 0))[1]]
+    name = typed.get("name") or "level%s" % bonus.get("slotLevel")
+    return {"owner": actor_name, "kind": "spellSlot", "name": name if name in held else (held or ["level1"])[0],
+            "delta": -1}
+
+
+def type_bonus_spells(batch: Any, encounter: Dict[str, Any], characters: Dict[str, Any]) -> Any:
+    """The player's Hex or Hunter's Mark, typed by the planner as the turn's
+    bonusAction or among the effects of an attack or a cantrip, becomes one
+    bonusAction with the ``cast`` code resolves before the Action. A mark the
+    target already carries from this caster is not cast again; one whose
+    creature is down moves without a payment (both spells' text). Beside a
+    levelled spell, and for a spell the sheet does not list, nothing changes."""
+    from core.ai.srd_reference import load_srd_reference_index
+    from core.combat.resolver import _sheet_lists_spell, attack_damage_riders
+    from core.effects.riders import rider_for
+    from core.managers.combat_state import combatant_by_id, resolve_creature_controller
+
+    for intent in (batch.get("intents") if isinstance(batch, dict) else None) or []:
+        if not isinstance(intent, dict):
+            continue
+        bonus = intent.get("bonusAction")
+        if isinstance(bonus, dict):
+            bonus.pop("cast", None)  # written here only
+        actor = combatant_by_id(encounter, intent.get("actorId"))
+        if (actor is None or resolve_creature_controller(actor, encounter.get("combatState")) != "human"
+                or _casts_a_levelled_spell(intent)):
+            continue
+        ops = _mark_ops(intent) if intent.get("action") in ("attack", "cast") else []
+        named = bonus if isinstance(bonus, dict) and "item" not in bonus else {}
+        name = next((named[key] for key in ("featureName", "spellName", "spell", "ability", "name")
+                     if rider_for(None, {"name": named.get(key)})), None)
+        if name is None and not ops:
+            continue
+        rider = rider_for(None, {"name": name} if name else ops[0]["effect"])
+        sheet = (characters or {}).get(actor.get("name")) or {}
+        casting = sheet.get("spellcasting")
+        if not isinstance(casting, dict) or not _sheet_lists_spell(casting, rider["label"]):
+            continue
+        own_ops = ops + _mark_ops(named)
+        listed = [row for source in (named, intent) for row in source.get("targets") or [] if isinstance(row, dict)]
+        target = next((c for c in (_aimed_at(encounter, row) for row in [named, *own_ops, intent, *listed])
+                       if c is not None and c is not actor), None)
+        if target is None:
+            continue
+
+        def carries(creature):
+            return any(row["label"] == rider["label"] for row in attack_damage_riders(
+                encounter, characters, actor["combatantId"], creature))
+
+        running = carries(target)
+        if bonus is not None and name is None and not running:
+            continue  # two Bonus Actions in one turn: the player chooses (_validate_bonus_actions)
+        op = next((op for op in own_ops if _aimed_at(encounter, op) is target), {})
+        moved = any(carries(c) and not c.get("currentHitPoints") for c in encounter.get("creatures") or [])
+        paid = [] if moved else [_mark_payment(sheet, actor["name"], rider["label"], named, intent)]
+        intent["effects"] = [kept for kept in intent.get("effects") or [] if kept not in ops]
+        intent["resources"] = [kept for kept in intent.get("resources") or []
+                               if not isinstance(kept, dict) or kept.get("kind") != "spellSlot"]
+        if name:
+            intent.pop("bonusAction")
+        if running:
+            continue
+        spell = load_srd_reference_index().reference(rider["label"])["entry"]
+        holder = ({"owner": target["name"]} if target.get("type") in ("player", "npc")
+                  else {"combatantId": target["combatantId"]})
+        effect = {"description": spell["description"], **(op.get("effect") or {}),
+                  "name": rider["label"], "concentration": True}
+        intent["bonusAction"] = {
+            "featureName": rider["label"], "targetId": target["combatantId"],
+            "cast": {"actorId": actor["combatantId"], "mode": "adjudicated", "action": "cast",
+                     "ability": rider["label"], "description": rider["label"], "targets": [],
+                     "resources": paid, "effects": [dict(holder, op="add", effect=effect)]}}
+    return batch
+
+
+def two_bonus_actions(intent: Dict[str, Any], sheet: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The question for the player when a mark stands beside another bonusAction, or None."""
+    from core.effects.riders import rider_for
+    from core.nql.item_use import resolve_row
+
+    bonus = intent.get("bonusAction")
+    ops = _mark_ops(intent) if intent.get("action") in ("attack", "cast") else []
+    if not isinstance(bonus, dict) or not ops or _casts_a_levelled_spell(intent) or bonus_name_refused(sheet, bonus):
+        return None
+    row = resolve_row(sheet, bonus["item"]) if isinstance(bonus.get("item"), dict) else None
+    other = row[1].get("item_name") if row else bonus.get("featureName")
+    if not other:
+        return None
+    return ("%s and %s both need your Bonus Action, and you have one each turn. Which one do you want to use?"
+            % (rider_for(None, ops[0]["effect"])["label"], other))
 
 
 def _level(sheet: Dict[str, Any]) -> int:
@@ -173,6 +317,8 @@ def bonus_action_problem(sheet: Optional[Dict[str, Any]], bonus: Any, intent: Op
         return "bonusAction must be one object"
     if "item" in bonus:
         return item_bonus_problem(sheet, bonus, encounter)
+    if bonus.get("cast"):
+        return None  # written by type_bonus_spells; the engine rules its payment
     name = bonus.get("featureName")
     if name not in names:
         if controller is not None:
@@ -288,6 +434,8 @@ def bonus_subintent(intent: Dict[str, Any], bonus: Dict[str, Any], actor_name: s
     Second Wind spends one of its own uses and heals its user (the #881
     formula: the rolled d10 plus the Fighter level); Cunning Action takes its
     option with no outcome of its own."""
+    if bonus.get("cast"):
+        return deepcopy(bonus["cast"])
     actor_id = intent.get("actorId")
     name = bonus.get("featureName")
     sub = {"actorId": actor_id, "mode": "adjudicated", "ability": name, "targets": [], "resources": [],
@@ -338,6 +486,9 @@ def bonus_record(bonus: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]
         record["normalizations"] = deepcopy(event["normalizations"])
     if event.get("rolls"):
         record["rolls"] = deepcopy(event["rolls"])
+    if event.get("effects"):
+        # A spell's own effects: the pipeline moves them to the actor's event.
+        record["effects"] = deepcopy(event["effects"])
     return record
 
 

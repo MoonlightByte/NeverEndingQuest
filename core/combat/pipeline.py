@@ -679,7 +679,7 @@ def _resolve_off_hand(encounter, characters, actor, controller, bonus, event_id,
 
 
 def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonus, event_id, roll_source,
-                          clamp_feature_heals=False):
+                          clamp_feature_heals=False, durable_owners=None):
     """R2: the actor's typed Bonus Action, resolved and applied before its
     Action (owner: bonus action first). Returns (record, encounter,
     characters); the record rides on the actor's one event."""
@@ -718,7 +718,8 @@ def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonu
     problems = validate_event(resolution.get("event"))
     if problems:
         raise CombatIntentError("; ".join(problems), actor_id, {"violations": problems})
-    next_encounter, next_characters = apply_resolution(encounter, characters, resolution)
+    next_encounter, next_characters = apply_resolution(encounter, characters, resolution,
+                                                       concentration_owners=durable_owners)
     return bonus_record(bonus, resolution["event"]), next_encounter, next_characters
 
 
@@ -967,7 +968,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
         elif bonus is not None:
             bonus_done, next_encounter, next_characters = _resolve_bonus_action(
                 next_encounter, next_characters, actor, controller, intent, bonus, event_id,
-                roll_source, clamp_feature_heals,
+                roll_source, clamp_feature_heals, durable_owners,
             )
             # The bonus action's own use, listed again on the Action, is the
             # same spend: it is not taken twice.
@@ -1139,6 +1140,9 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 clamp_feature_heals=clamp_feature_heals,
                 # #725: this actor's refused remove op was re-ruled once.
                 drop_refused_removals=actor_id in drop_removals_for,
+                # A mark cast this turn is news to the planner: the damage it
+                # states for a spell keeps its own dice, as before.
+                riders=[] if bonus_done and bonus_done.get("effects") and intent.get("action") == "cast" else None,
             )
         else:
             raise CombatIntentError("Unknown intent mode %r" % mode, actor_id)
@@ -1274,6 +1278,11 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             before_characters,
             next_characters,
         )
+        if bonus_done is not None and bonus_done.get("effects"):
+            # A spell cast as the Bonus Action: its effects (and what they
+            # replaced) lead the event's own, so commit and recovery apply them.
+            for key in ("normalizations", "effects"):
+                resolution["event"][key] = bonus_done.pop(key, []) + list(resolution["event"].get(key) or [])
         if stood:
             # #1889: after this actor's own resolution is applied (an empty
             # effectOps falls back to event.effects, so not before), its

@@ -30,13 +30,17 @@ from core.combat.bonus_actions import (
     bonus_action_names,
     bonus_action_options,
     bonus_action_problem,
+    bonus_cast,
     bonus_name_refused,
     second_wind_pool,
+    two_bonus_actions,
+    type_bonus_spells,
 )
 from core.combat.pipeline import (
-    CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents,
+    CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents, _resolve_bonus_action,
 )
 from core.combat.resolver import (
+    DeterministicRollSource,
     _action_entries,
     _ammunition_row,
     _sheet_combatants,
@@ -73,6 +77,7 @@ from core.combat.resolver import (
     validate_intent,
     weapon_attack_sheet_entry,
 )
+from core.effects.riders import rider_for
 from core.managers.combat_state import (
     combatant_by_id,
     ensure_combat_state,
@@ -1075,9 +1080,8 @@ def _apply_trusted_spell_durations(batch, spell_references, now_scalar=None):
         return trusted.get(effect_name.strip().casefold())
 
     normalized = deepcopy(batch)
-    for intent in normalized.get("intents") or []:
-        if not isinstance(intent, dict):
-            continue
+    intents = [intent for intent in normalized.get("intents") or [] if isinstance(intent, dict)]
+    for intent in intents + [cast for cast in map(bonus_cast, intents) if cast]:
         intent_duration = None
         for field in ("spellName", "spell", "ability", "action"):
             value = intent.get(field)
@@ -1807,6 +1811,16 @@ def _validate_bonus_actions(batch, encounter, characters):
         actor = combatant_by_id(encounter, intent.get("actorId"))
         sheet = (characters or {}).get((actor or {}).get("name"))
         bonus = intent["bonusAction"]
+        asked = intent.get("requiresPlayerInput")
+        if _is_human_controlled(encounter, actor) and not (isinstance(asked, dict) and asked.get("kind") == "choice"):
+            question = two_bonus_actions(intent, sheet)
+            if question:
+                raise CombatPlayerInputRequired("Two Bonus Actions in one turn", intent.get("actorId"),
+                                                {"request": {"kind": "choice", "prompt": question}})
+            if bonus_cast(intent):
+                # On copies: a spell that cannot be paid is refused before any roll.
+                _resolve_bonus_action(deepcopy(encounter), deepcopy(characters), actor, "human", intent, bonus,
+                                      "bonus-spell-check", DeterministicRollSource({}))
         problem = bonus_action_problem(
             sheet, bonus, intent=intent, encounter=encounter,
             asking=isinstance(intent.get("requiresPlayerInput"), dict),
@@ -3446,6 +3460,7 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
             record["faces"]["attack"] = list(roll["faces"][0])
             last = live_exchanges(pending)[-1]
             record["sources"]["attack"] = "game" if last.get("rolledBy") == "game" else "player"
+            record["batch"] = batch
             _score_weapon_d20(encounter, characters, record, entry)
             record["ready"] = True
     record["batch"] = deepcopy(batch)
@@ -3793,6 +3808,10 @@ def _score_weapon_d20(encounter, characters, record, entry):
                    "attackTotal": total, "targetAC": ac})
     marked = attack_damage_riders(encounter, characters, record.get("actorId"),
                                   combatant_by_id(encounter, record.get("targetId"))) if hit else []
+    # A mark cast this turn, before the attack, is on the target when it hits.
+    cast = bonus_cast(((record.get("batch") or {}).get("intents") or [None])[0])
+    if hit and cast and record["batch"]["intents"][0]["bonusAction"]["targetId"] == record.get("targetId"):
+        marked.append(dict(rider_for(cast, None), sourceCombatantId=record.get("actorId")))
     if hit and not record.get("sneakAttackUsed") and not record.get("spell"):
         actor = combatant_by_id(encounter, record.get("actorId"))
         sneak = sneak_attack_rider((characters or {}).get(actor.get("name")), entry, record.get("mode"))
@@ -4896,7 +4915,7 @@ def execute_agentic_turn(
             provider_batch = deepcopy(batch) if isinstance(batch, dict) else None
             _require_current_invocation(invocation_claim)
             batch = _apply_trusted_spell_durations(
-                batch,
+                type_bonus_spells(batch, encounter, characters),
                 spell_references,
                 now_scalar=combat_now_scalar,
             )
