@@ -5154,7 +5154,9 @@ def _player_move(actions, party, history, *, repaired=False):
         if crossing:
             allowed = row["action"] == "updateTime"
         else:
-            allowed = not _travel_unsupported_siblings([travel, row], outcomes)
+            # #2577: a quest note that only repeats the recorded status changes nothing.
+            allowed = not _travel_unsupported_siblings([travel, row], outcomes) and not (
+                row["action"] == "updatePlot" and quest_record.repeats_status(row.get("parameters"), module, kept))
         if allowed:
             kept.append(row)
         else:
@@ -6094,6 +6096,16 @@ def validate_ai_response(
     validation_messages_to_send = list(validation_messages_to_send) + [{
         "role": "system", "content": plot_context,
     }]
+
+    # #2577: a check won in the results of the turn before still stands, for this one turn.
+    from core.managers.checks_runtime import won_before_line
+    won_line = won_before_line(sum(
+        1 for message in conversation_history or []
+        if isinstance(message, dict) and message.get("role") == "assistant"))
+    if won_line:
+        validation_messages_to_send = list(validation_messages_to_send) + [{
+            "role": "system", "content": won_line,
+        }]
 
     # Engine-scored checks delivered with this turn's DM note (the sanitized history has no notes).
     from core.managers.checks_runtime import validation_context as _check_validation_context

@@ -1126,6 +1126,34 @@ def test_the_arrival_shows_the_enemies_the_author_puts_in_plain_sight(group_game
     assert "IN PLAIN SIGHT" not in arrive()
 
 
+@pytest.mark.parametrize("built", [True, False])
+def test_a_fight_that_opens_ends_the_checks_won_before_it(group_game, monkeypatch, tmp_path, built):
+    """#2577: through the game's own fight step; only the builder's child process is stood in for."""
+    import json
+    from core.ai import action_handler
+    from core.managers import checks_state
+    from utils import child_process
+
+    won = dict(stat="skill:investigation", total=14, dc=11, reason="searching the heap", place=[group_game.module, "RO06"])
+    checks_state.add_result("won", won=won)
+    checks_state.consume_results(3)
+    assert checks_state.load_checks_state()["delivered"]["won"] == [won]
+    (tmp_path / "modules" / "encounters").mkdir()
+    (tmp_path / "modules" / "encounters" / "encounter_RO06-E1.json").write_text(json.dumps({"encounterId": "RO06-E1"}))
+
+    def child(argv, **kwargs):
+        with open(argv[argv.index("--result-file") + 1], "w") as result:
+            json.dump(dict(version=1, status="saved" if built else "failed", encounterId="RO06-E1"), result)
+        return 0, "", ""
+
+    monkeypatch.setattr(child_process, "run_fenced", child)
+    action_handler.process_action({"action": "createEncounter", "parameters": {
+        "encounterSummary": "They strike.", "player": "Mara", "npcs": [], "monsters": ["Bandit"]}}, group_game.party, {}, [])
+    assert checks_state.load_checks_state()["delivered"] == dict(turn=3, lines=["won"], **({} if built else dict(won=[won])))
+    checks_state.consume_results(4)
+    assert checks_state.won_before_turn(4) == ([] if built else [won])
+
+
 def stand_down(oid, attitude="indifferent", method="standDown", **more):
     return {"action": "setOccupantAttitude", "parameters": {
         "occupantId": oid, "attitude": attitude, **({"resolutionMethod": method} if method else {}), **more}}
@@ -1452,6 +1480,7 @@ def test_peace_with_a_creature_without_a_stat_block_pays_what_its_fight_would(
         fought.append((argv[-5], int(argv[-3]), argv[-1]))
         return 1, "", "stop here"
 
+    monkeypatch.setattr(combat_builder, "_STOP_FILE", None)  # an earlier test may leave one set
     monkeypatch.setattr(combat_builder, "run_fenced", child)
     for name in names:
         if built:
@@ -2322,6 +2351,58 @@ def quest_game(group_game, tmp_path, monkeypatch):
     game.ledger = lambda: json.loads((tmp_path / "modules" / "event_xp.json").read_text())
     game.root = tmp_path
     return game
+
+
+def test_a_quest_note_that_repeats_the_record_leaves_the_move(quest_game, monkeypatch):
+    """#2577: beside a move, a note that names the status on record is taken out before the review and
+    listed there. One that changes the status stays, and so does any note of a turn without a move."""
+    import json
+    import main
+    from utils import quest_record
+
+    game = quest_game
+    game.record("start", "PP001"), game.record("complete", "PP001"), game.record("start", "PP002")
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    escort = {"action": "moveOccupant", "parameters": {"occupantId": "occ:x/RO01/ranger_marcus", "locationId": "RO03"}}
+
+    def note(ident, status):
+        return {"action": "updatePlot", "parameters": {
+            "plotPointId": ident, "newStatus": status, "plotImpact": "The party goes on."}}
+
+    def review(*actions, player_turn=True, origin=None):
+        ok, record = main._normalize_dm_candidate(
+            json.dumps({"narration": "They go.", "actions": actions}), game.party,
+            player_history=[] if player_turn else None, event_origin=origin)
+        assert ok, record
+        return json.loads(record["candidate"])["actions"], (record["movement"] or {}).get("droppedActionTypes")
+
+    before = (game.root / "live_state.json").read_bytes()
+    same = note("PP002", "in progress")
+    for repeated in (same, note(" PP002 ", "In  Progress"), note("PP001", "completed")):
+        assert review(move, clock, escort, repeated) == ([move, clock, escort], ["updatePlot"])
+        assert review(move, repeated, clock) == ([move, clock], ["updatePlot"])
+    changes = [note("PP002", "completed"), note("PP002", "failed"), note("PP003", "in progress"),
+               note("PP001", "reopened"), note("PP001", "in progress"), note("PP999", "in progress")]
+    for change in changes:
+        assert review(move, clock, change) == ([move, clock, change], [])
+        assert review(move, same, clock, change) == ([move, clock, change], ["updatePlot"])
+    # After another note of the same quest it repeats nothing: the record is another one by then.
+    for pair in ((note("PP001", "reopened"), note(" PP001", "completed")), (note("PP002", "completed"), same)):
+        assert review(move, clock, *pair) == ([move, clock, *pair], [])
+        assert review(move, clock, pair[0], note("PP003", "in progress"), pair[1])[1] == []
+    assert review(move, same, clock, note(" PP002 ", "In  Progress")) == ([move, clock], ["updatePlot"] * 2)
+    assert review(move, clock, note("PP001", "reopened"), same) == ([move, clock, note("PP001", "reopened")], ["updatePlot"])
+    # Who is settled here still goes first, and the note is listed beside that too.
+    settle = game.action(2)
+    assert review(move, clock, settle, same, origin=game.xp.freeze(game.party)) == ([settle, move, clock], ["updatePlot"])
+    # No move, or no player's turn: the note stays, whatever it says.
+    for stays in ([same], [clock, same], [same, clock]):
+        assert review(*stays) == (stays, None)
+    assert review(move, clock, same, player_turn=False) == ([move, clock, same], None)
+    assert (game.root / "live_state.json").read_bytes() == before
+    # A record that cannot be read takes nothing out.
+    monkeypatch.setattr(quest_record, "quest_view", lambda *a, **k: None)
+    assert review(move, clock, same) == ([move, clock, same], [])
 
 
 @pytest.fixture
