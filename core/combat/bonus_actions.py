@@ -307,6 +307,61 @@ def hit_spell_can_follow(encounter: Dict[str, Any], characters: Dict[str, Any], 
                            {"bonusAction": {"spellName": caster[2]["label"]}})
 
 
+def hit_spell_note(encounter: Dict[str, Any], characters: Dict[str, Any], pending: Dict[str, Any],
+                   correction: Any = None) -> Optional[str]:
+    """What T096 is told of the spell the acting player can cast right after a
+    melee hit (Divine Smite). With a plan: that it waits for the hit, and its
+    payment, or that nothing is left. With an open roll: only after a melee hit
+    it can still follow, the dice it adds. None otherwise; also for a hero who
+    makes more than one attack a turn, whose plan code does not roll."""
+    from core.combat.resolver import critical_rider
+    from core.nql.class_conditions import attack_action_count
+
+    open_roll = correction.get("openRollReply") if isinstance(correction, dict) else None
+    record = pending.get("weaponAttack") if isinstance(open_roll, dict) else None
+    notes = []
+    for actor_id in pending.get("actorIds") or []:
+        caster = _caster_of_hit_spell(encounter, characters, actor_id)
+        if caster is None:
+            continue
+        actor, sheet, row = caster
+        name, label = actor["name"], row["label"]
+        free, uses, level, slots = _means(sheet, label)
+        shape = "" if uses[0] else ", slotLevel: %s" % level
+        paid = ("a use of %s (%d of %s left)" % (free, *uses) if uses[0]
+                else "one level %d slot (%d of %d left)" % (level, *slots[level]) if level else None)
+        if isinstance(open_roll, dict):
+            bonus = hit_spell_can_follow(encounter, characters, record)
+            if bonus is None or record["actorId"] != actor_id:
+                continue
+            rider = hit_spell_rider(encounter, characters, bonus)
+            rider = critical_rider(rider) if record.get("critical") else rider
+            against = _dice_against(encounter, characters, bonus["targetId"], row)
+            notes.append(
+                "{0}'s {1} has just hit {2}, so {3} can follow now, as a Bonus Action. When the player's line smites, "
+                "set bonusAction {{spellName: {3}, targetId: {4}{5}}} on the player's intent, paid with {6}. The hit "
+                "stands: the game adds {7} {8}{9} to this same damage roll, and requiresPlayerInput.prompt asks for "
+                "that roll. When the player's line does not smite, leave {3} out.".format(
+                    name, open_roll.get("label"), record.get("targetName"), label, bonus["targetId"], shape, paid,
+                    rider["die"], rider["damageType"],
+                    " (%s is %s)" % (record.get("targetName"), against["named"]) if against else ""))
+        elif attack_action_count(sheet) > 1:
+            continue
+        elif paid is None:
+            notes.append(
+                "{0} has no spell slot and no use of {1} left for {2}. When the player says they smite, the attack "
+                "they name goes ahead alone: say in rollLead that nothing is left for the smite, and spend nothing. "
+                "When the player does not smite, leave {2} out.".format(name, free, label))
+        else:
+            notes.append(
+                "For {0}, {1} is a Bonus Action that follows a hit with a melee weapon or an Unarmed Strike. When the "
+                "player says they smite, the intent's action is the melee attack they name, or one with the weapon in "
+                "hand if they name none, and {1} is its bonusAction {{spellName: {1}, targetId{2}}}, paid with {3}. "
+                "Ask for the attack roll alone: the game takes the payment and asks for the smite's dice only when "
+                "the attack hits. When the player does not smite, leave {1} out.".format(name, label, shape, paid))
+    return " ".join(notes) or None
+
+
 START_NOTES = {
     "Rage": "Rage is a Bonus Action beside this turn's Action. When the player's words say the hero flies into a rage, "
             "add bonusAction {featureName:'Rage'} and keep the Action. Code spends the use and starts it.",

@@ -2326,6 +2326,13 @@ def test_a_smite_beside_another_bonus_action_is_the_players_choice(paladin, plan
     assert paladin.turn("5, 9") == "turn played" and paladin.left() == (0, 0, 0, 11)
 
 
+def test_rage_typed_as_an_effect_beside_a_mark_is_the_players_choice(marking):
+    marking.start(classFeatures=[RAGE], level=1, **{"class": "Barbarian"})
+    before = marking.now()
+    assert marking.turn("Both.", {**SWORD, **marks("Hunter's Mark"), **AS_EFFECT}) == WHICH % ("Rage", "Hunter's Mark")
+    assert marking.now() == before and rage_of(marking) == (2, [])
+
+
 @pytest.mark.parametrize("other,name,asks,lost", [
     (RAGES, "Rage", "to roll: 1d8, as one total", 9), (marks("Hunter's Mark"), "Hunter's Mark", "and 1d6 for Hunter's Mark, one number for each.", 11),
     ({"bonusAction": DRINK}, "Potion of Healing", "to roll: 1d8, as one total", 7)])
@@ -2375,3 +2382,91 @@ def test_a_rolled_smite_stays_when_the_planner_must_rule_the_turn_again(paladin,
     assert paladin.turn(answer, {**SWORD, "targets": [{"combatantId": "g0", "hpDelta": -16}], **retyped}) == "turn played"
     assert len(calls) == 2 and paladin.left() == (0, 1, 0, 27 - lost) and paladin.sheet()["equipment"][0]["quantity"] == 1
     assert "Divine Smite %dd8 = 9 radiant on Gorvek." % (4 if d20 == "20" else 2) in paladin.shown
+
+
+BEFORE = ("For Mira, Divine Smite is a Bonus Action that follows a hit with a melee weapon or an Unarmed Strike. When the player says "
+          "they smite, the intent's action is the melee attack they name, or one with the weapon in hand if they name none, and Divine "
+          "Smite is its bonusAction {spellName: Divine Smite, targetId%s}, paid with %s left). Ask for the attack roll alone: the game "
+          "takes the payment and asks for the smite's dice only when the attack hits. When the player does not smite, leave Divine "
+          "Smite out.")
+AFTER = ("Mira's Longsword has just hit Gorvek, so Divine Smite can follow now, as a Bonus Action. When the player's line smites, set "
+         "bonusAction {spellName: Divine Smite, targetId: g0%s} on the player's intent, paid with %s left). The hit stands: the game "
+         "adds %s to this same damage roll, and requiresPlayerInput.prompt asks for that roll. When the player's line does not smite, "
+         "leave Divine Smite out.")
+NOTHING = ("Mira has no spell slot and no use of Paladin's Smite left for Divine Smite. When the player says they smite, the attack they "
+           "name goes ahead alone: say in rollLead that nothing is left for the smite, and spend nothing. When the player does not "
+           "smite, leave Divine Smite out.")
+A_USE, ONE_SLOT = "a use of Paladin's Smite (1 of 1", "one level 1 slot (1 of 2"
+
+
+@pytest.fixture
+def planner_asked(paladin, monkeypatch):
+    """The planner's request for the fight on disk, up to the provider call; ``turn`` with the real request."""
+    from core.ai import combat_agent
+
+    sent = []
+
+    def provider(task, call, **kwargs):
+        sent.append(json.loads(kwargs["messages"][-1]["content"]))
+        raise SystemExit
+
+    def asked(correction=None, **more):
+        encounter = json.loads(paladin.files[0][1])
+        encounter["creatures"][0].update(more)
+        pending = encounter["combatState"].get("pendingTurn") or {"actorIds": ["p", "g0"]}
+        monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+        with pytest.raises(SystemExit):
+            combat_agent.request_intent_batch(encounter, {"Mira": paladin.sheet(), "Gorvek": {"type": paladin.foe}}, pending, "I smite.",
+                                              correction=correction)
+        return sent[-1]
+    return asked
+
+
+@pytest.mark.parametrize("sheet,note", [
+    ({}, BEFORE % ("", A_USE)), ({"uses": 0, "slots": (1, 2)}, BEFORE % (", slotLevel: 1", ONE_SLOT)), ({"uses": 0}, NOTHING),
+    ({"level": 5}, None), ({"slots": (0, 0), "classFeatures": [{"name": "Lay On Hands"}]}, NOTHING)])
+def test_the_planner_is_told_of_divine_smite_before_the_attack(paladin, planner_asked, sheet, note):
+    paladin.paladin(**sheet)
+    path, text = paladin.files[1]
+    path.write_text(text.replace("Hunter's Mark", "Bless"))
+    told = planner_asked()
+    assert told.get("bonusActionSpellNote") == note and (note is None or list(told)[-1] == "bonusActionSpellNote")
+    assert list(planner_asked({"error": "no"}))[-1] == "correction"
+    assert "bonusActionSpellNote" not in planner_asked(type="npc")
+    assert "bonusActionSpellNote" not in planner_asked({"openRollReply": {"label": "Longsword", "phase": "attack"}})
+    path.write_text(text.replace("Hunter's Mark", "Bless").replace("Divine Smite", "Aid"))
+    assert "bonusActionSpellNote" not in planner_asked()
+
+
+@pytest.mark.parametrize("sheet,d20,note", [
+    ({}, "17", AFTER % ("", A_USE, "2d8 radiant")), ({"uses": 0, "slots": (1, 2)}, "17", AFTER % (", slotLevel: 1", ONE_SLOT, "2d8 radiant")),
+    ({"foe": "Undead"}, "17", AFTER % ("", A_USE, "3d8 radiant (Gorvek is Undead)")),
+    ({"foe": "Fiend"}, "20", AFTER % ("", A_USE, "6d8 radiant (Gorvek is a Fiend)")), ({"uses": 0}, "17", None),
+    ({"level": 5}, "17", AFTER % ("", A_USE, "2d8 radiant"))])
+def test_the_planner_is_told_of_divine_smite_after_a_hit(paladin, planner_asked, monkeypatch, sheet, d20, note):
+    from core.managers import combat_orchestrator as co
+
+    paladin.paladin(**sheet)
+    path, text = paladin.files[1]
+    path.write_text(text.replace("Hunter's Mark", "Bless"))
+    paladin.turn("I strike.", SWORD)
+    replies, whole = [], co._open_roll_reply
+
+    def reply(encounter, pending, line, request, given, **kwargs):
+        def provider(*a, correction, **k):
+            replies.append(correction["openRollReply"])
+            return given["intent_provider"](*a, correction=correction, **k)
+        return whole(encounter, pending, line, request, dict(given, intent_provider=provider), **kwargs)
+
+    monkeypatch.setattr(co, "_open_roll_reply", reply)
+    paladin.turn("Hm?", {})
+    paladin.turn(d20)
+    paladin.turn("Hm?", {})
+    at_the_d20, at_the_damage = replies
+    assert at_the_d20["dropAllowed"] is True and ("dropAllowed" in at_the_damage) is (note is None)
+    told = planner_asked({"openRollReply": at_the_damage})
+    assert told.get("bonusActionSpellNote") == note and list(told)[-1] == "correction"
+    if note:  # the smite is cast: it cannot follow a second time
+        paladin.turn("I smite it", FOLLOWS)
+        assert pending_turn(paladin)["weaponAttack"]["hitSpell"]
+        assert "bonusActionSpellNote" not in planner_asked({"openRollReply": at_the_damage})
