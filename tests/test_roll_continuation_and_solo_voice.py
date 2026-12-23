@@ -3747,10 +3747,16 @@ def test_a_move_on_the_way_brings_along_who_came_and_names_the_goal(under_way):
     for whole in ([move("TW01", "RO01"), both[1], clock, both[0]], [move("TW01", "RO06"), *both]):
         assert game.handler.carry_trip_into_draft(
             whole, game.party, game.snapshot, named={"occ:gareth", "occ:kael"}) is whole
+    # A draft that names the stop itself as its goal ends the trip there; the people still come along.
+    assert game.fill(move("TW01", "TW01")) == [move("TW01"), *both]
     # Off the way, and at the goal, people come along and no goal is named.
     assert game.fill(move("TW05")) == [move("TW05"), escort("gareth", "TW05"), escort("kael", "TW05")]
     game.record["goal"] = "TW01"
     assert game.fill(move("TW01")) == [move("TW01"), *both]
+    # On the way, but the engine stops the party before it gets there: this draft will be sent back as it is.
+    game.record["goal"] = "NC04"
+    assert game.fill(move("TW05"))[0] == move("TW05", "NC04")
+    assert game.fill(move("NC02"))[0] == move("NC02")
 
 
 def test_nobody_is_brought_along_who_stays_is_named_or_cannot_go(under_way):
@@ -3813,13 +3819,15 @@ def reviewed(under_way, monkeypatch):
     def check(parameters, *args, **options):
         new, goal = parameters["newLocation"], parameters.get("toward", "")
         if new in game.routes:
-            return outcome(False, "intermediate_stop", facts={}, intermediate_destination_id=game.routes[new])
+            return outcome(False, "intermediate_stop", facts=dict(player_goal_id=goal or new),
+                           intermediate_destination_id=game.routes[new])
         return outcome(True, "approved", plan=game.handler.ApprovedTransitionPlan(
             origin_location_id="TW02", destination_location_id=new, module_name="The_Thornwood_Watch", path=("TW02", new),
             topology_identity="t", evidence_identity="e", authority="engine", travel_minutes=5, goal_location_id=goal))
 
     monkeypatch.setattr(event_xp, "freeze", lambda *a, **kw: None)
-    monkeypatch.setattr(main, "_build_dm_review_request", lambda history, *a, **kw: list(history))
+    game.reads = lambda history, *a, **kw: list(history)
+    monkeypatch.setattr(main, "_build_dm_review_request", lambda *a, **kw: game.reads(*a, **kw))
     monkeypatch.setattr(main, "_escort_refusal", lambda *a: None)
     monkeypatch.setattr(main, "status_retrying", lambda *a: None)
     monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
@@ -3932,6 +3940,38 @@ def test_a_move_to_where_the_party_stands_goes_on_along_the_trip(reviewed, monke
     for stop in ("", "TW02"):
         game.routes["RO01"] = stop
         assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]], [True])[1] == [clock]
+
+
+def test_a_draft_that_ends_the_trip_at_its_stop_is_believed(reviewed):
+    """NQL's case A: "we go only as far as the Ambush Site", and the same draft again after a refusal."""
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, escort, clock = game.move, game.escort, game.clock
+    end, both = [move("TW01", "TW01"), clock], [escort("gareth", "TW01"), escort("kael", "TW01")]
+    result, accepted, seen = game.run(LiveTurnScope(), [end], [True])
+    assert accepted == [move("TW01"), clock, *both] and seen == [accepted]
+    assert result["approved_transition_plan"].goal_location_id == ""
+    # Once it has been the end in this turn, a goal that a later draft adds does not lead past it.
+    result, accepted, seen = game.run(LiveTurnScope(), [end, [move("TW01", "RO01"), *both, clock]], [False, True])
+    assert seen[0][0] == move("TW01") and accepted[0] == move("TW01", "RO01")
+    assert result["approved_transition_plan"].named_stop is True
+
+
+def test_a_move_the_engine_stops_earlier_keeps_its_own_goal(reviewed):
+    """NQL's case B: the correction names the place this draft went to, not the goal of the trip before it."""
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, clock = game.move, game.clock
+    game.people.clear()
+    game.record["goal"] = "RO03"
+    game.routes["RO01"] = "TW01"
+    assert game.fill(move("RO01"), clock) == [move("RO01"), clock]
+    told = []
+    build = game.reads
+    game.reads = lambda history, *a, **kw: told.append(str(a[:2])) or build(history)
+    accepted = game.run(LiveTurnScope(), [[move("RO01"), clock], [move("TW01", "RO01"), clock]], [True])[1]
+    assert accepted == [move("TW01", "RO01"), clock]
+    assert "toward = RO01" in told[-1] and "RO03" not in told[-1]
 
 
 @pytest.mark.parametrize("known", [True, False])
