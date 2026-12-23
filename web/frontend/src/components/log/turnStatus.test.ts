@@ -22,6 +22,8 @@ describe('waitStatusText (#1271)', () => {
       .toBe('Setting up your character (42 s): request sent, waiting for OpenAI to start.')
     expect(waitStatusText(wait({ purpose: 'starting_location', phase: 'connecting' }), 0))
       .toBe('Choosing your starting location (5 s): connecting to OpenAI.')
+    expect(waitStatusText(wait({ purpose: 'adventure_check', phase: 'sent' }), 0))
+      .toBe('Checking the adventures (5 s): request sent, waiting for OpenAI to start.')
   })
 
   it('advances elapsed time and last activity from the local receipt clock', () => {

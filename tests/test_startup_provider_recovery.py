@@ -224,3 +224,85 @@ def test_repeated_refusal_requires_another_deliberate_save(recovery_case):
     assert len(result['configuration_messages']) == 2
     assert [r['requests'] for r in result['wait_observations']] == [1, 2]
     assert len(result['usage_rows']) == 1
+
+
+_CHECK_SILENT = dict(disposition="reissue_limit", http_status=None, provider="openai", connection_class="no_answer")
+_CHECK_DECLINED = dict(disposition="refusal", http_status=None, provider="openai", connection_class=None)
+
+
+@pytest.fixture
+def start_check(monkeypatch):
+    """The start's content check (T033) of one adventure after another; the provider is scripted."""
+    from types import SimpleNamespace
+    from core.generators import module_stitcher as stitcher
+    from utils.capture import live_provider_call as live
+
+    asked = []
+
+    def run(answers, provider="openai", scan=True):
+        """Each answer: a verdict text, or the envelope of a refusal. Returns the status per adventure."""
+        waiting = iter(answers)
+
+        def provide(task, _send, **kwargs):
+            asked.append((task, kwargs))
+            answer = next(waiting)
+            if isinstance(answer, dict):
+                raise live.LiveProviderCompletedError(task, answer)
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+
+        monkeypatch.setattr(stitcher, "capture_and_fanout", provide)
+        monkeypatch.setattr("utils.build_inputs.build_provider", lambda: provider)
+        keeper = stitcher.ModuleStitcher.__new__(stitcher.ModuleStitcher)
+        scope = live.open_live_turn_scope()
+        token = stitcher._SCAN_CHECK.set({"unanswered": None} if scan else None)
+        try:
+            return scope, [keeper._ai_validate_content_safety({"plotObjective": "Quest %d" % i}).status.value
+                           for i in range(len(answers))]
+        finally:
+            stitcher._SCAN_CHECK.reset(token)
+            live.finish_live_turn_scope(scope)
+
+    run.asked = asked
+    return run
+
+
+def test_a_silent_service_is_asked_about_one_adventure_only(start_check):
+    scope, seen = start_check([_CHECK_SILENT, '{"safe": true}'])
+    assert seen == ["unavailable", "unavailable"] and len(start_check.asked) == 1
+    task, sent = start_check.asked[0]
+    # The optional call's rules, told as the check of the adventures, ended by a Load or Reset of the start.
+    assert (task, sent["_live_selected"], sent["_wait_purpose"]) == ("T033", "advisory", "adventure_check")
+    assert sent["_detached_scope"].parent is scope and sent["_detached_scope"].completion_required is True
+
+
+def test_an_answer_about_one_adventure_does_not_stop_the_next(start_check):
+    assert start_check([_CHECK_DECLINED, "no json", '{"safe": false, "reason": "x"}', '{"safe": true}'])[1] == [
+        "unavailable", "unavailable", "unsafe", "safe"]
+    assert len(start_check.asked) == 4
+
+
+@pytest.mark.parametrize("provider", ["lmstudio", "gemini"])
+def test_a_slow_model_with_its_own_clock_is_asked_once(start_check, provider):
+    start_check(['{"safe": true}'], provider=provider)
+    assert start_check.asked[0][1]["_detached_scope"].completion_required is False
+
+
+def test_a_build_keeps_its_own_route_for_the_content_check(start_check):
+    assert start_check([_CHECK_SILENT, '{"safe": true}'], scan=False)[1] == ["unavailable", "safe"]
+    for _task, sent in start_check.asked:
+        assert sent["_live_selected"] is False and "_detached_scope" not in sent and "_wait_purpose" not in sent
+
+
+def test_only_the_scan_marks_its_checks(monkeypatch):
+    from unittest.mock import Mock
+    from core.generators import module_stitcher as stitcher
+
+    seen = []
+    monkeypatch.setattr("utils.module_lifecycle.ModuleLifecycleStore", lambda _path: Mock(recover=lambda: Mock(status=None)))
+    monkeypatch.setattr("utils.commit_state.recover_incomplete_refresh_commit", lambda: None)
+    keeper = stitcher.ModuleStitcher.__new__(stitcher.ModuleStitcher)
+    keeper.modules_dir = "modules"
+    monkeypatch.setattr(keeper, "_scan_and_integrate_new_modules_locked",
+                        lambda priority_module=None: seen.append(dict(stitcher._SCAN_CHECK.get())) or [], raising=False)
+    assert keeper.scan_and_integrate_new_modules() == []
+    assert seen == [{"unanswered": None}] and stitcher._SCAN_CHECK.get() is None

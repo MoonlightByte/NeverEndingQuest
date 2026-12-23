@@ -196,7 +196,7 @@ export interface WaitRecord {
   /** The turn's reply is already on screen: this wait is the turn's finishing work. */
   afterReply?: boolean
   kind: 'provider_call';
-  purpose: 'character_setup' | 'adventure_choice' | 'starting_location' | 'level_up' | 'combat' | 'turn' | string;
+  purpose: 'character_setup' | 'adventure_choice' | 'adventure_check' | 'starting_location' | 'level_up' | 'combat' | 'turn' | string;
   taskId: string;
   provider: string | null;
   providerName: string | null;
