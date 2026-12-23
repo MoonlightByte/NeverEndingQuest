@@ -646,6 +646,8 @@ def _previous_combat(root, subjects, rows, place):
             if not isinstance(row, dict):
                 continue
             if is_defeated(str(row.get("status") or "")) or left_by_resolution(row):
+                if row.get("type") == "npc" and row.get("faction") != "hostile":
+                    continue  # fell or fled at the party's side: nobody beat them
                 oid = row.get("occupantId")
                 if isinstance(oid, str) and oid in subjects:
                     found.add(oid)

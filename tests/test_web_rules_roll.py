@@ -2786,17 +2786,40 @@ def test_sylaras_quest_as_the_module_writes_it(sylara_game):
 
 
 @GROVE
-@pytest.mark.parametrize("status, paid", [("dead", 0), ("alive", 200)])
-def test_a_fight_with_sylara_from_before_the_xp_record_counts(sylara_game, status, paid):
+@pytest.mark.parametrize("end", ["freed", "peace", "freed peace"])
+@pytest.mark.parametrize("side, how, paid", [
+    ("hostile", dict(status="dead"), 0), ("hostile", dict(status="alive", resolution="fled"), 0),
+    ("hostile", dict(status="alive"), 200), ("party", dict(status="unconscious"), 200),
+    ("party", dict(status="alive", resolution="fled"), 200)])
+def test_only_a_recorded_fight_against_sylara_counts_as_her_defeat(sylara_game, side, how, paid, end):
+    """The record of a fight from before the XP record. At the party's side she may fall or flee, and nobody beat her."""
     import json
 
     game = sylara_game
     folder = game.root / "modules" / "encounters"
     folder.mkdir(exist_ok=True)
     (folder / "encounter_NC02-E1.json").write_text(json.dumps({"encounterId": "NC02-E1", "creatures": [
-        {"type": "npc", "faction": "hostile", "name": SYLARA, "status": status, "occupantId": game.oid}]}))
+        dict({"type": "npc", "faction": side, "name": SYLARA, "occupantId": game.oid}, **how)]}))
+    game.occupants.resolve_combat("NC02-E1")
     game.quests.settle()
-    assert game.step("freed") == paid
+    assert [game.step(end), game.step("freed"), game.step("peace")] == [paid, 0, 0]
+
+
+@GROVE
+@pytest.mark.parametrize("named", [True, False])
+def test_a_creature_beaten_in_an_old_fight_counts_without_a_side(sylara_game, named):
+    """Old records of a fight give no side."""
+    import json
+
+    game = sylara_game
+    shrub = "occ:%s/NC02/awakened_shrub" % game.module
+    assert shrub in dict(game.xp.freeze(game.party).eligible)
+    folder = game.root / "modules" / "encounters"
+    folder.mkdir(exist_ok=True)
+    (folder / "encounter_NC02-E1.json").write_text(json.dumps({"encounterId": "NC02-E1", "creatures": [
+        dict({"type": "enemy", "name": "Awakened Shrub", "monsterType": "awakened_shrub", "status": "dead"},
+             **({"occupantId": shrub} if named else {}))]}))
+    assert shrub not in dict(game.xp.freeze(game.party).eligible)
 
 
 @GROVE
