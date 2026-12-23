@@ -616,24 +616,20 @@ def standing_stealth_note(turn_marker=None) -> str:
 
 
 _WON_REASON_LIMIT = 120
-_WON_REASON_SIGNS = '"\u201c\u201d.;:!?()[]{}|'
-# The form of a word like "searching"; "ring" and "bring" have no vowel before the ending.
-_WON_FIRST_WORD = re.compile(r"[a-z-]*[aeiouy][a-z-]*ing")
 
 
 def _won_sentence(record: Dict[str, Any]) -> str:
-    """#2577: the engine's sentence for one won check, with the storyteller's own
-    reason for the roll in it; "" for a reason whose form does not fit it."""
-    reason = record["reason"][0].lower() + record["reason"][1:]
-    if (not _WON_FIRST_WORD.fullmatch(reason.split(" ")[0]) or not reason.isprintable()
-            or any(sign in reason for sign in _WON_REASON_SIGNS)):
-        return ""
+    """#2577: the engine's sentence for one won check. It quotes the storyteller's
+    own reason for the roll and never reads it: one line, no double quote inside
+    the quotation, a long one cut at a word's end; "" when there is no reason."""
+    # Reading the state file has already dropped control characters and straightened curly quotes.
+    reason = " ".join(record["reason"].replace('"', "'").split())
     if len(reason) > _WON_REASON_LIMIT:
-        reason = reason[:_WON_REASON_LIMIT + 1].rpartition(" ")[0].rstrip(" ,")
-        if not reason:
-            return ""
+        reason = reason[:_WON_REASON_LIMIT + 1].rpartition(" ")[0] or reason[:_WON_REASON_LIMIT]
+    if not reason:
+        return ""
     what = checks.label(record["stat"]).removesuffix(" check")
-    return (f"Last turn {reason} succeeded ({what} {record['total']} against DC {record['dc']}); "
+    return (f'Last turn the check "{reason}" succeeded ({what} {record["total"]} against DC {record["dc"]}); '
             "that result stands.")
 
 

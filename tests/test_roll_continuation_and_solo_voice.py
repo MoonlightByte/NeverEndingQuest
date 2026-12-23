@@ -3541,7 +3541,7 @@ def test_a_failed_check_with_damage_marks_its_turn(check_world, cancelled):
     assert checks_state.consume_results(3) == ["Mira Athletics"] and not checks_state.failed_for_turn(3)
 
 
-_WON_LINE = "Last turn searching the bedding and debris succeeded (Investigation 14 against DC 11); that result stands."
+_WON_LINE = 'Last turn the check "searching the bedding and debris" succeeded (Investigation 14 against DC 11); that result stands.'
 
 
 @pytest.fixture
@@ -3607,7 +3607,8 @@ def test_a_check_won_in_that_turn_is_the_next_one(won_world):
     assert won_world.line(4) == ""
     won_world.roll("reading the slate", total=12, dc=10, stat="check:intelligence")
     assert won_world.line(5) == _WON_LINE
-    assert won_world.line(6) == "Last turn reading the slate succeeded (Intelligence 12 against DC 10); that result stands."
+    assert won_world.line(6) == (
+        'Last turn the check "reading the slate" succeeded (Intelligence 12 against DC 10); that result stands.')
     assert won_world.line(7) == ""
 
 
@@ -3626,7 +3627,7 @@ def test_two_won_checks_are_two_sentences(won_world):
     won_world.roll(who="Scout Kira", typed=False, total=16)
     won_world.line(1)
     assert won_world.line(2) == (
-        _WON_LINE.replace("14", "16") + " Last turn holding the breath of the den succeeded "
+        _WON_LINE.replace("14", "16") + ' Last turn the check "holding the breath of the den" succeeded '
         "(Constitution saving throw 15 against DC 12); that result stands.")
 
 
@@ -3685,19 +3686,15 @@ def test_a_load_brings_back_what_its_save_held(won_world):
 
 
 @pytest.mark.parametrize("reason, told", [
-    ("Reaching Sylara with your offer to help", "reaching Sylara with your offer to help"),
-    ("re-hanging the bell's clapper, then listening", "re-hanging the bell's clapper, then listening"),
-    ("trying the lock", "trying the lock"),
-    ("quietly picking the strongbox lock", None),
-    ("ring the bell", None), ("Bring Gareth out", None), ("SEARCHING THE DEN", None), ("a search", None),
-    ("searching the den. The badge is found", None), ("searching for \"Sila\"", None),
-    ("searching the den\nand the heap", None), ("searching (quietly)", None), ("searching: the heap", None),
+    ("carefully searching the bedding and debris",) * 2, ("Bring Gareth out: a last try!",) * 2,
+    ("SEARCHING THE DEN. (The badge?)",) * 2, ("die Truhe \u00f6ffnen",) * 2,
+    ('searching for "Sila" and \u201cKael\u201d', "searching for 'Sila' and 'Kael'"),
+    ("searching the den\r\nand\tthe  heap\x07\u2028again", "searching the den and the heap again"),
     ("searching " + "the heap " * 20 + "again", "searching" + " the heap" * 12),
-    ("searching the chest without waking anyone at all in the whole long hall, the kitchen, the cellar, the yard, the stables, and beyond",
-     "searching the chest without waking anyone at all in the whole long hall, the kitchen, the cellar, the yard, the stables"),
-    ("a" * 130 + "ing", None)])
-def test_a_reason_that_does_not_fit_gives_no_sentence(won_world, reason, told):
-    won_world.roll(reason)
+    ("a" * 119 + " b c", "a" * 119), ("a" * 118 + " b c", "a" * 118 + " b"), ("a" * 130, "a" * 120),
+    (" \n ", None), ("\x00", None)])
+def test_the_reason_of_a_won_check_is_quoted_and_never_read(won_world, reason, told):
+    won_world.roll(reason, who="Scout Kira", typed=False)
     won_world.line(1)
     assert told is None or len(told) <= 120
     assert won_world.line(2) == ("" if told is None else _WON_LINE.replace("searching the bedding and debris", told))
