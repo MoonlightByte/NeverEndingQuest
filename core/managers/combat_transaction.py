@@ -1569,6 +1569,8 @@ def _keep_code_weapon_damage(exchanges, record):
     faces = record.get("faces") or {}
     proof.update(damage=faces.get("damage"), damageFaces=deepcopy(faces.get("damageFaces")),
                  source=(record.get("sources") or {}).get("damage"))
+    if record.get("hitSpell"):
+        proof["hitSpell"] = deepcopy(record["hitSpell"])  # cast on this hit, its dice rolled below
     answer["codeWeaponDamage"] = proof
     if record.get("damageRiders"):
         answer["riderAnswers"] = [

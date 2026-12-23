@@ -30,12 +30,20 @@ from core.combat.bonus_actions import (
     bonus_action_names,
     bonus_action_options,
     bonus_action_problem,
+    bonus_action_label,
     bonus_cast,
     bonus_name_refused,
+    hit_spell_bonus,
+    hit_spell_can_follow,
+    hit_spell_rider,
     second_wind_pool,
     two_bonus_actions,
     type_bonus_spells,
     type_feature_starts,
+    type_hit_spells,
+    types_hit_spell,
+    waits_for_hit,
+    which_bonus_action,
 )
 from core.combat.pipeline import (
     CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents, _resolve_bonus_action,
@@ -78,7 +86,7 @@ from core.combat.resolver import (
     validate_intent,
     weapon_attack_sheet_entry,
 )
-from core.effects.riders import rider_for
+from core.effects.riders import hit_spells, rider_for
 from core.managers.combat_state import (
     combatant_by_id,
     ensure_combat_state,
@@ -933,6 +941,9 @@ def _bind_weapon_answer(intent, pending, answered):
         if "damage" not in proof and last.get("rolledBy") == "game" and last.get("rolledFaces"):
             proof["damageFaces"] = deepcopy(last["rolledFaces"][0])
         intent["codeWeaponDamage"] = proof
+        if proof.get("hitSpell"):
+            # Divine Smite, cast on this hit and rolled with it, is paid and dealt with it.
+            intent["bonusAction"] = deepcopy(proof["hitSpell"])
 
 
 def _attach_answered_rolls(batch, encounter, pending, kept=None):
@@ -1839,6 +1850,19 @@ def _validate_bonus_actions(batch, encounter, characters):
                  "bonusActionNameRefused": bonus_name_refused(sheet, bonus),
                  "bonusActionOptions": bonus_action_options(sheet, bonus), "retryable": True, **extra},
             )
+
+
+def _refuse_unrolled_hit_spell(batch, encounter, characters):
+    """A spell cast right after a hit (Divine Smite) needs the hit code scores.
+    On an attack code does not roll it is refused as a bonusAction this actor
+    does not have, unless the reply still asks the player something, or the
+    hit was scored before the stored plan had to be ruled again."""
+    for intent in (batch or {}).get("intents", []) or []:
+        if (isinstance(intent, dict) and waits_for_hit(intent.get("bonusAction"))
+                and (intent.get("requiresPlayerInput") or {}).get("kind") != "choice"
+                and not (intent.get("codeWeaponDamage") or {}).get("hitSpell")):
+            intent["bonusAction"].pop("cast")
+            _validate_bonus_actions(dict(batch, intents=[intent]), encounter, characters)
 
 
 def _check_sent_rows(batch, sent_rows, encounter, characters):
@@ -2821,8 +2845,13 @@ def _scored_damage_lines(events, encounter, characters):
         outcome = event.get("outcome") or {}
         if outcome.get("scoredBy") == "code" and "spellAttack" not in outcome and "spellSave" not in outcome:
             scored = dict(event, outcome=outcome)
-            lines.append(_scored_damage_line(scored, (event.get("intent") or {}).get("targetId"),
-                                             encounter, characters))
+            line = _scored_damage_line(scored, (event.get("intent") or {}).get("targetId"), encounter, characters)
+            lines.append(line)
+            if line is None:
+                # An Unarmed Strike rolls no damage of its own: the smite's dice, which the game rolled, get their line.
+                lines.extend(_rider_line(encounter, event["intent"].get("targetId"), rider)
+                             for swing in outcome.get("swings") or [] for rider in swing.get("damageRiders") or []
+                             if rider["label"] in hit_spells())
         bonus = event.get("bonusAction")
         if isinstance(bonus, dict) and bonus.get("featureName") == OFF_HAND_ATTACK:
             scored = dict(bonus, actorId=event.get("actorId"))
@@ -2830,10 +2859,14 @@ def _scored_damage_lines(events, encounter, characters):
         if outcome.get("scoredBy") != "code":
             lines.extend(_ruled_damage_lines(event, encounter, characters))
             for rider in outcome.get("damageRiders") or []:
-                target = combatant_by_id(encounter, rider.get("combatantId")) or {}
-                lines.append("%s %s = %d %s on %s." % (rider["label"], rider["die"], rider["rolled"],
-                                                       rider["damageType"], _spoken_name(target.get("name"))))
+                lines.append(_rider_line(encounter, rider.get("combatantId"), rider))
     return [line for line in lines if line]
+
+
+def _rider_line(encounter, target_id, rider):
+    target = combatant_by_id(encounter, target_id) or {}
+    return "%s %s = %d %s on %s." % (rider["label"], rider["die"], rider["rolled"], rider["damageType"],
+                                     _spoken_name(target.get("name")))
 
 
 def _ruled_damage_lines(event, encounter, characters):
@@ -3472,7 +3505,12 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
         record = open_player_spell_attack(encounter, characters, intent, spell, _fresh_rolls(encounter))
         entry = weapon_attack_sheet_entry(encounter, characters, record)
     else:
+        spell_waits = waits_for_hit(intent.get("bonusAction"))
+        if spell_waits and entry.get("type") != "melee":
+            return None
         record = open_player_weapon_attack(encounter, characters, swing, entry, _fresh_rolls(encounter))
+        if spell_waits:
+            record["hitSpell"] = deepcopy(intent["bonusAction"])
         if answered:
             count, sides = player_weapon_attack_dice(record, entry)
             if _roll_die_terms(roll["requestedRoll"]) != [(count, sides)]:
@@ -3489,6 +3527,8 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
         # is superseded by the code-issued roll phase.
         if isinstance(stored, dict) and stored.get("actorId") == record["actorId"]:
             stored.pop("requiresPlayerInput", None)
+            if waits_for_hit(stored.get("bonusAction")):
+                stored.pop("bonusAction")  # it waits on the record (hitSpell) for the hit
             if other_save:
                 stored.pop("rollLead", None)
     if record.get("ready") is not True:
@@ -3552,6 +3592,15 @@ def _open_off_hand_phase(encounter_path, encounter, characters, pending, batch, 
     return record
 
 
+def _batch_with_hit_spell(record):
+    """The stored batch, with the spell that waited for the hit (Divine Smite)
+    as the turn's Bonus Action: the engine pays it with the turn, never before."""
+    batch = deepcopy(record.get("batch"))
+    if record.get("hitSpell"):
+        batch["intents"][0]["bonusAction"] = deepcopy(record["hitSpell"])
+    return batch
+
+
 def _resolve_ready_phase(encounter_path, encounter, characters, pending, character_paths=None,
                          invocation_claim=None):
     """Item 3: resolve the window from a completed code-issued roll phase,
@@ -3571,7 +3620,7 @@ def _resolve_ready_phase(encounter_path, encounter, characters, pending, charact
             encounter,
             characters,
             pending,
-            deepcopy(ready_attack.get("batch")),
+            _batch_with_hit_spell(ready_attack),
             rolls,
             durable_owners=frozenset(character_paths or ()),
             companion_ids=read_combat_companion_ids(),
@@ -3750,7 +3799,7 @@ _DROP_ROLL = object()
 
 
 def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unfitting=False,
-                     reader_unavailable=False, main_swing=None, allow_drop=False, landed=False):
+                     reader_unavailable=False, main_swing=None, allow_drop=False, landed=False, followed_by=None):
     """Item 2 (#1118, D-1118-4 A): the re-ask in the DM's own words. One
     words-only T096 call (correction openRollReply) answers the player's line
     and asks again for the same open roll; code keeps the request, and only
@@ -3760,7 +3809,9 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
     the roll up with the typed dropRoll on the player's intent: _DROP_ROLL is
     returned and the caller acts on it as on a T126 decline (#1118 r4). A
     dropRoll the caller did not allow, or one after a ``landed`` hit, returns
-    None: the hit stands (D-1118-10 as changed 2026-12-23)."""
+    None: the hit stands (D-1118-10 as changed 2026-12-23). An intent of the
+    player that types the spell cast right after a hit is added to the
+    ``followed_by`` list where the caller gives one."""
     from core.combat.invocation import InvocationSupersededError
     from utils.capture.live_provider_call import LiveProviderSuperseded
 
@@ -3797,6 +3848,9 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
     text = None
     ignored = 0
     for intent in (batch.get("intents") if isinstance(batch, dict) else None) or []:
+        if (followed_by is not None and isinstance(intent, dict) and types_hit_spell(intent)
+                and _is_human_controlled(encounter, combatant_by_id(encounter, intent.get("actorId")))):
+            followed_by.append(intent)
         if (isinstance(intent, dict) and intent.get("dropRoll") is True
                 and _is_human_controlled(encounter, combatant_by_id(encounter, intent.get("actorId")))):
             if allow_drop and not landed:
@@ -3835,6 +3889,11 @@ def _score_weapon_d20(encounter, characters, record, entry):
     if (hit and cast and rider_for(cast, None)
             and record["batch"]["intents"][0]["bonusAction"]["targetId"] == record.get("targetId")):
         marked.append(dict(rider_for(cast, None), sourceCombatantId=record.get("actorId")))
+    # Divine Smite, declared with the attack: its dice join a hit; a miss drops it, and nothing is paid.
+    if hit and record.get("hitSpell"):
+        marked.append(hit_spell_rider(encounter, characters, record["hitSpell"]))
+    elif not hit:
+        record.pop("hitSpell", None)
     if hit and not record.get("sneakAttackUsed") and not record.get("spell"):
         actor = combatant_by_id(encounter, record.get("actorId"))
         sneak = sneak_attack_rider((characters or {}).get(actor.get("name")), entry, record.get("mode"))
@@ -3852,6 +3911,38 @@ def _score_weapon_d20(encounter, characters, record, entry):
         for rider, faces in zip(marked, _roll_terms([_roll_die_terms(rider["die"])[0] for rider in marked])):
             rider["faces"], rider["source"] = list(faces), "game"
     return hit
+
+
+def _cast_on_hit(encounter, characters, record, entry, typed, lead):
+    """The player casts the spell that can follow their landed hit (Divine
+    Smite): its dice join the open damage roll, and it is paid when the turn is
+    scored. Returns the words beside the new dice; the question, when the turn
+    already holds another Bonus Action (the next time it is typed, it takes
+    that one's place); None, the stored ask again, when it is typed for another
+    creature."""
+    from core.managers.checks_runtime import new_message_id
+
+    spell = hit_spell_bonus(encounter, characters, record["actorId"], record["targetId"], typed)
+    if spell is None:
+        return None
+    intent = record["batch"]["intents"][0]
+    other = intent.get("bonusAction")
+    if other is not None:
+        if record.get("bonusActionAsked") is not True:
+            record["bonusActionAsked"] = True
+            sheet = (characters or {}).get((combatant_by_id(encounter, record["actorId"]) or {}).get("name"))
+            return which_bonus_action(bonus_action_label(sheet, other), spell["featureName"])
+        intent.pop("bonusAction")
+        record.pop("bonusAtOpen", None)
+        if bonus_cast({"bonusAction": other}):
+            record["damageRiders"] = [rider for rider in record.get("damageRiders") or []
+                                      if rider["label"] != other["featureName"]]
+    record["hitSpell"] = spell
+    rider = hit_spell_rider(encounter, characters, spell)
+    record["damageRiders"] = [*(record.get("damageRiders") or []),
+                              critical_rider(rider) if record.get("critical") else rider]
+    record["card"], record["cardId"] = _roll_card(record, entry), new_message_id()
+    return lead or record.get("lead") or ""
 
 
 def _finish_weapon_roll(encounter, characters, record, entry, phase):
@@ -3956,12 +4047,17 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
                                player_message="One number for each die, please: %s, or I can roll them."
                                % _spoken_dice(count, sides))
     if values in ("invalid", "other"):
+        spell_can_follow = hit_spell_can_follow(encounter, characters, record) is not None
+        followed_by = [] if landed else None
         lead = _open_roll_reply(
             encounter, pending, text or "", request, reply, follow_up=True,
             unfitting=values == "invalid", reader_unavailable=reader_unavailable,
             main_swing=_main_swing_facts(record),
-            allow_drop=not off_hand and not bound, landed=landed,
+            allow_drop=not off_hand and not bound and not spell_can_follow, landed=landed, followed_by=followed_by,
         )
+        if followed_by and not record.get("hitSpell"):
+            # Words about a smite that cannot follow are not shown: the stored ask is.
+            lead = _cast_on_hit(encounter, characters, record, entry, followed_by[0], lead) if spell_can_follow else None
         if lead is _DROP_ROLL and not bound:
             # The DM's typed dropRoll: as a T126 decline, the line goes back
             # to T096 as a new plan and nothing is scored; the drop reply's
@@ -4949,7 +5045,8 @@ def execute_agentic_turn(
             provider_batch = deepcopy(batch) if isinstance(batch, dict) else None
             _require_current_invocation(invocation_claim)
             batch = _apply_trusted_spell_durations(
-                type_feature_starts(type_bonus_spells(batch, encounter, characters), encounter, characters),
+                type_hit_spells(type_feature_starts(type_bonus_spells(batch, encounter, characters), encounter,
+                                                    characters), encounter, characters),
                 spell_references,
                 now_scalar=combat_now_scalar,
             )
@@ -5153,6 +5250,12 @@ def execute_agentic_turn(
                         character_paths=character_paths,
                     )
                     raise CombatTurnPaused("Bound attack awaits its faces", player_message=message)
+                spell = original_answer.get("bonusAction")
+                if (waits_for_hit(spell) and spell["targetId"] == record["targetId"]
+                        and bound_intent.get("bonusAction") is None):
+                    # Declared with the d20's answer: checked as on any plan, then it waits for the hit.
+                    _validate_bonus_actions(dict(batch, intents=[original_answer]), encounter, characters)
+                    record["hitSpell"] = deepcopy(spell)
                 intents[0] = deepcopy(bound_intent)
                 record["batch"] = deepcopy(batch)
                 _finish_weapon_roll(encounter, characters, record, entry, "attack")
@@ -5212,6 +5315,7 @@ def execute_agentic_turn(
                 )
                 if events is not None:
                     continue
+            _refuse_unrolled_hit_spell(batch, encounter, characters)
             _guard_unarmed_damage(batch, encounter, characters)
             _validate_player_input_request_ownership(batch, encounter, corrected_saves)
             for item in batch.get("intents") or []:
