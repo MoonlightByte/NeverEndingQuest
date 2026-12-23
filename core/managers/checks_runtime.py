@@ -37,6 +37,22 @@ def _stealth_record(name: Any, stat: Any, result: Any) -> Optional[Dict[str, Any
     return record
 
 
+def _won_record(name: Any, role: Any, result: Any, reason: Any) -> Optional[Dict[str, Any]]:
+    """#2577: the typed record of a check won against a DC, for won_before_line;
+    None for any other check, and for anyone who is not in the party."""
+    if (getattr(result, "success", None) is not True or not reason
+            or type(result.total) is not int or type(result.dc) is not int):
+        return None
+    if not _is_player(role):
+        from core.managers.check_damage import target
+
+        if target(name) is None:
+            return None
+    place = current_place()
+    return place and {"stat": result.stat, "total": result.total, "dc": result.dc, "reason": reason,
+                      "place": list(place)}
+
+
 def current_place() -> Optional[tuple]:
     """#2151: the party's (module, current location id) from party_tracker.json,
     or None when it cannot be read or names no location."""
@@ -89,7 +105,7 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
         result = checks.resolve(sheet, stat, dc=dc, mode=mode)
         line = checks.describe(result) + (f" [{reason}]" if reason else "")
         checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if _is_player(role) else None,
-                                failed=result.success is False)
+                                failed=result.success is False, won=_won_record(resolved, role, result, reason))
         info(f"CHECK: {line}", category="character_updates")
         return {"resolved": line}
     net = checks.net_mode(sheet, stat, mode)
@@ -319,7 +335,8 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
         settlement = CheckSettlement(entry, scored) if scored.ok and _is_player(_role) else None
         if not checks_state.complete_pending(entry, result_line, settlement=settlement,
                                              stealth=_stealth_record(name, entry.get("stat"), scored),
-                                             failed=scored.success is False):
+                                             failed=scored.success is False,
+                                             won=_won_record(name, _role, scored, entry.get("reason"))):
             return result
         result["settled"] = True
         if settlement is not None:
@@ -596,6 +613,42 @@ def standing_stealth_note(turn_marker=None) -> str:
             "here, whichever comes first. It is settled: ask for another Stealth check only for a new attempt. If "
             "the next fight here opens while it stands, the engine marks the monsters surprised unless your "
             "createEncounter gives a monster surprised itself.")
+
+
+_WON_REASON_LIMIT = 120
+_WON_REASON_SIGNS = '"\u201c\u201d.;:!?()[]{}|'
+# The form of a word like "searching"; "ring" and "bring" have no vowel before the ending.
+_WON_FIRST_WORD = re.compile(r"[a-z-]*[aeiouy][a-z-]*ing")
+
+
+def _won_sentence(record: Dict[str, Any]) -> str:
+    """#2577: the engine's sentence for one won check, with the storyteller's own
+    reason for the roll in it; "" for a reason whose form does not fit it."""
+    reason = record["reason"][0].lower() + record["reason"][1:]
+    if (not _WON_FIRST_WORD.fullmatch(reason.split(" ")[0]) or not reason.isprintable()
+            or any(sign in reason for sign in _WON_REASON_SIGNS)):
+        return ""
+    if len(reason) > _WON_REASON_LIMIT:
+        reason = reason[:_WON_REASON_LIMIT + 1].rpartition(" ")[0].rstrip(" ,")
+        if not reason:
+            return ""
+    what = checks.label(record["stat"]).removesuffix(" check")
+    return (f"Last turn {reason} succeeded ({what} {record['total']} against DC {record['dc']}); "
+            "that result stands.")
+
+
+def won_before_line(turn_marker) -> str:
+    """#2577: what the reviewer is told of the checks the party won in the results
+    of the turn before ``turn_marker``, while the party is where they were
+    scored; "" when there is none. Never raises."""
+    try:
+        place = current_place()
+        records = checks_state.won_before_turn(turn_marker) if place else []
+        return " ".join(dict.fromkeys(filter(None, (
+            _won_sentence(record) for record in records if record["place"] == list(place)))))
+    except (OSError, ValueError) as exc:
+        warning(f"CHECK: won checks not read ({exc})", category="character_updates")
+        return ""
 
 
 def check_results_note(turn_marker=None, *, settlement=None) -> str:

@@ -1045,6 +1045,34 @@ def group_game(tmp_path, monkeypatch, request):
                            action=action, settle=settle, each=each, fight=fight, row=row)
 
 
+@pytest.mark.parametrize("built", [True, False])
+def test_a_fight_that_opens_ends_the_checks_won_before_it(group_game, monkeypatch, tmp_path, built):
+    """#2577: through the game's own fight step; only the builder's child process is stood in for."""
+    import json
+    from core.ai import action_handler
+    from core.managers import checks_state
+    from utils import child_process
+
+    won = dict(stat="skill:investigation", total=14, dc=11, reason="searching the heap", place=[group_game.module, "RO06"])
+    checks_state.add_result("won", won=won)
+    checks_state.consume_results(3)
+    assert checks_state.load_checks_state()["delivered"]["won"] == [won]
+    (tmp_path / "modules" / "encounters").mkdir()
+    (tmp_path / "modules" / "encounters" / "encounter_RO06-E1.json").write_text(json.dumps({"encounterId": "RO06-E1"}))
+
+    def child(argv, **kwargs):
+        with open(argv[argv.index("--result-file") + 1], "w") as result:
+            json.dump(dict(version=1, status="saved" if built else "failed", encounterId="RO06-E1"), result)
+        return 0, "", ""
+
+    monkeypatch.setattr(child_process, "run_fenced", child)
+    action_handler.process_action({"action": "createEncounter", "parameters": {
+        "encounterSummary": "They strike.", "player": "Mara", "npcs": [], "monsters": ["Bandit"]}}, group_game.party, {}, [])
+    assert checks_state.load_checks_state()["delivered"] == dict(turn=3, lines=["won"], **({} if built else dict(won=[won])))
+    checks_state.consume_results(4)
+    assert checks_state.won_before_turn(4) == ([] if built else [won])
+
+
 def stand_down(oid, attitude="indifferent", method="standDown", **more):
     return {"action": "setOccupantAttitude", "parameters": {
         "occupantId": oid, "attitude": attitude, **({"resolutionMethod": method} if method else {}), **more}}

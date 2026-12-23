@@ -3516,6 +3516,206 @@ def test_a_failed_check_with_damage_marks_its_turn(check_world, cancelled):
     assert checks_state.consume_results(3) == ["Mira Athletics"] and not checks_state.failed_for_turn(3)
 
 
+_WON_LINE = "Last turn searching the bedding and debris succeeded (Investigation 14 against DC 11); that result stands."
+
+
+@pytest.fixture
+def won_world(check_world, tmp_path, monkeypatch):
+    """Pip and Scout Kira in the den, and someone who is not with them. ``roll`` scores a check through the
+    real staging, and for the player the real answer; only the dice and the stored totals are given."""
+    import json
+    from types import SimpleNamespace as Box
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "characters").mkdir()
+    for name in ("Pip", "Scout Kira", "Bandit Rusk"):
+        (tmp_path / "characters" / (name.lower().replace(" ", "_") + ".json")).write_text(json.dumps(
+            dict(name=name, hitPoints=9, maxHitPoints=9)))
+    party = dict(module="Old_World", partyMembers=["Pip"], partyNPCs=[dict(name="Scout Kira")],
+                 worldConditions=dict(currentLocationId="R01", currentAreaId="R", activeCombatEncounter=""))
+    checks = checks_runtime.checks
+    scored = {}
+
+    def go(place):
+        party["worldConditions"]["currentLocationId"] = place
+        Path("party_tracker.json").write_text(json.dumps(party))
+
+    def roll(reason="searching the bedding and debris", who="Pip", total=14, dc=11, stat="skill:investigation", typed=True):
+        scored.update(total=total, dc=dc, success=None if dc is None else total >= dc)
+        ask = dict(characterName=who, stat=stat, reason=reason, **({} if dc is None else dict(dc=dc)),
+                   **({} if typed else dict(roller="engine")))
+        if checks_runtime.stage_roll_check(ask).get("pending"):
+            assert checks_runtime.settle_pending_rolls("9", [])["settled"]
+
+    monkeypatch.setattr(checks_runtime, "_resolve_character", lambda name: (
+        name, "player" if name == "Pip" else "npc", "sheet.json", dict(name=name)))
+    monkeypatch.setattr(checks, "net_mode", lambda *a: Box(mode="normal", reason=None, sources=[], dice=[]))
+    monkeypatch.setattr(checks, "resolve", lambda sheet, stat, **kw: checks.CheckResult(
+        True, stat, sheet["name"], faces=[9], kept=9, bonus=5, margin=0, **scored))
+    go("R01")
+
+    def line(turn):
+        """The note of this turn is built, and again as after a crash; then what its reviewer hears."""
+        checks_runtime.check_results_note(turn)
+        first = checks_runtime.won_before_line(turn)
+        checks_runtime.check_results_note(turn)
+        assert checks_runtime.won_before_line(turn) == first
+        return first
+
+    return Box(roll=roll, go=go, line=line)
+
+
+@pytest.mark.parametrize("who, typed", [("Pip", True), ("Pip", False), ("Scout Kira", False)])
+def test_a_won_check_stands_for_the_turn_after_it_was_told(won_world, who, typed):
+    won_world.roll(who=who, typed=typed)
+    assert checks_runtime.won_before_line(4) == ""
+    assert won_world.line(4) == ""  # this turn is told the result itself
+    assert won_world.line(5) == _WON_LINE
+    # Nobody else's review hears it: not one before the note, not one after the reply.
+    assert [checks_runtime.won_before_line(turn) for turn in (4, 6, None)] == [""] * 3
+    assert won_world.line(6) == "" and won_world.line(7) == ""
+    assert not {"wonBefore", "wonResults"} & set(checks_state.load_checks_state())
+
+
+def test_a_check_won_in_that_turn_is_the_next_one(won_world):
+    won_world.roll()
+    assert won_world.line(4) == ""
+    won_world.roll("reading the slate", total=12, dc=10, stat="check:intelligence")
+    assert won_world.line(5) == _WON_LINE
+    assert won_world.line(6) == "Last turn reading the slate succeeded (Intelligence 12 against DC 10); that result stands."
+    assert won_world.line(7) == ""
+
+
+def test_only_the_partys_own_won_checks_are_told(won_world):
+    won_world.roll(total=10)                       # failed
+    won_world.roll(dc=None)                        # nothing to win
+    won_world.roll(who="Bandit Rusk", typed=False)  # not in the party
+    won_world.roll(reason="")
+    assert won_world.line(1) == "" and won_world.line(2) == ""
+
+
+def test_two_won_checks_are_two_sentences(won_world):
+    won_world.roll(who="Scout Kira", typed=False, total=16)
+    won_world.roll(total=3)
+    won_world.roll("holding the breath of the den", stat="save:constitution", total=15, dc=12)
+    won_world.roll(who="Scout Kira", typed=False, total=16)
+    won_world.line(1)
+    assert won_world.line(2) == (
+        _WON_LINE.replace("14", "16") + " Last turn holding the breath of the den succeeded "
+        "(Constitution saving throw 15 against DC 12); that result stands.")
+
+
+@pytest.mark.parametrize("who, total, told", [("Pip", 14, True), ("Scout Kira", 14, True), ("Pip", 3, False)])
+def test_a_check_won_against_a_hazard_is_told_too(won_world, monkeypatch, who, total, told):
+    from core.managers import check_damage
+
+    won_world.roll(total=total)
+    for turn in (1, 2, 3):
+        won_world.line(turn)
+    entry = dict(characterName=who, stat="skill:investigation", dc=11, mode=None, reason="searching the bedding and debris")
+    assert checks_state.arm_damage("h1", dict(
+        stage="armed", waits=False, actor=check_damage.target(who)[0], place=["Old_World", "R01"], entry=entry,
+        stakes=dict(count=1, sides=4, damageType="piercing"), hazardId="spikes"))
+    monkeypatch.setattr(check_damage, "_apply", lambda check_id: None)
+    assert check_damage._score("h1")["settled"]
+    assert won_world.line(4) == "" and won_world.line(5) == (_WON_LINE if told else "")
+
+
+def test_leaving_the_place_and_a_fight_end_a_won_check(won_world):
+    won_world.roll()
+    won_world.line(1)
+    won_world.line(2)
+    won_world.go("R02")
+    assert checks_runtime.won_before_line(2) == ""
+    won_world.go("R01")  # a move that was not made: it was never spent
+    assert checks_runtime.won_before_line(2) == _WON_LINE
+    checks_state.spend_standing_checks()
+    assert checks_runtime.won_before_line(2) == ""
+    # A fight in the reply that was told the result, with another check scored just before it.
+    won_world.roll()
+    won_world.line(3)
+    won_world.roll()
+    checks_state.spend_standing_checks()
+    assert checks_runtime.check_results_note(4) and won_world.line(4) == "" and won_world.line(5) == ""
+    before = Path(checks_state.CHECKS_STATE_PATH).stat().st_mtime_ns
+    checks_state.spend_standing_checks()
+    assert Path(checks_state.CHECKS_STATE_PATH).stat().st_mtime_ns == before
+
+
+def test_a_load_brings_back_what_its_save_held(won_world):
+    import json
+
+    path = Path(checks_state.CHECKS_STATE_PATH)
+    won_world.roll()
+    won_world.line(1)
+    saved = path.read_bytes()
+    assert won_world.line(2) == _WON_LINE and won_world.line(3) == ""
+    path.write_bytes(saved)
+    assert won_world.line(2) == _WON_LINE
+    # A save from before this record knows the result's line only.
+    old = json.loads(saved)
+    del old["delivered"]["won"]
+    path.write_text(json.dumps(old))
+    assert won_world.line(2) == "" and won_world.line(3) == ""
+
+
+@pytest.mark.parametrize("reason, told", [
+    ("Reaching Sylara with your offer to help", "reaching Sylara with your offer to help"),
+    ("re-hanging the bell's clapper, then listening", "re-hanging the bell's clapper, then listening"),
+    ("trying the lock", "trying the lock"),
+    ("quietly picking the strongbox lock", None),
+    ("ring the bell", None), ("Bring Gareth out", None), ("SEARCHING THE DEN", None), ("a search", None),
+    ("searching the den. The badge is found", None), ("searching for \"Sila\"", None),
+    ("searching the den\nand the heap", None), ("searching (quietly)", None), ("searching: the heap", None),
+    ("searching " + "the heap " * 20 + "again", "searching" + " the heap" * 12),
+    ("searching the chest without waking anyone at all in the whole long hall, the kitchen, the cellar, the yard, the stables, and beyond",
+     "searching the chest without waking anyone at all in the whole long hall, the kitchen, the cellar, the yard, the stables"),
+    ("a" * 130 + "ing", None)])
+def test_a_reason_that_does_not_fit_gives_no_sentence(won_world, reason, told):
+    won_world.roll(reason)
+    won_world.line(1)
+    assert told is None or len(told) <= 120
+    assert won_world.line(2) == ("" if told is None else _WON_LINE.replace("searching the bedding and debris", told))
+
+
+@pytest.mark.parametrize("history, heard", [([], False), (["one"], True), (["one", "two"], False)])
+def test_the_reviewer_hears_a_won_check_after_the_plot_record(won_world, restored_scene, monkeypatch, history, heard):
+    import json
+    import main
+
+    won_world.go("R01")
+    won_world.roll()
+    won_world.line(0)
+    won_world.line(1)
+    assemble = main._assemble_validation_messages
+    _scene_inputs(restored_scene[0], "Old_World", "R", monkeypatch)
+    monkeypatch.setattr(main, "_assemble_validation_messages", assemble)
+
+    class Sent(BaseException):
+        pass
+
+    def capture(task, *args, **kw):
+        assert task == "T065"
+        raise Sent(kw["messages"])
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    draft = json.dumps(dict(narration="Here.", actions=[]))
+    normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+    party = json.loads(Path("party_tracker.json").read_text())
+    talk = [message for reply in history for message in (
+        dict(role="user", content="Dungeon Master Note: x Player: Go on."), dict(role="assistant", content=reply))]
+    with pytest.raises(Sent) as sent:
+        main.validate_ai_response(draft, "I take the slate.", "Validate", talk, party, normalization=normal,
+                                  module_snapshot=dict(module_name="Old_World", nodes={}), campaign_end=False)
+    messages = sent.value.args[0]
+    at = [i for i, message in enumerate(messages) if "that result stands" in message["content"]]
+    assert len(at) == heard
+    if heard:
+        assert messages[at[0]] == dict(role="system", content=_WON_LINE)
+        assert messages[at[0] - 1]["content"].startswith("Canonical plot data for the current module follows.")
+        assert messages[at[0] + 1]["content"].startswith("Canonical location records for this review follow.")
+
+
 def _voice_packet(ident="kira", name="Scout Kira", evidence=None):
     return dict(npc=dict(id=ident, name=name), mode="OUT_OF_COMBAT", beat=dict(id="beat", relationshipEvidence=evidence),
                 relationship=dict(counterpartyId="pip"), scene=dict(module="M", locationId="NC02"),

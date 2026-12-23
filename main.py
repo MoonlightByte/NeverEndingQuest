@@ -6088,6 +6088,16 @@ def validate_ai_response(
         "role": "system", "content": plot_context,
     }]
 
+    # #2577: a check won in the results of the turn before still stands, for this one turn.
+    from core.managers.checks_runtime import won_before_line
+    won_line = won_before_line(sum(
+        1 for message in conversation_history or []
+        if isinstance(message, dict) and message.get("role") == "assistant"))
+    if won_line:
+        validation_messages_to_send = list(validation_messages_to_send) + [{
+            "role": "system", "content": won_line,
+        }]
+
     # Engine-scored checks delivered with this turn's DM note (the sanitized history has no notes).
     from core.managers.checks_runtime import validation_context as _check_validation_context
     check_context = (_check_validation_context(remaining_check=remaining_check)
