@@ -1874,12 +1874,39 @@ def test_a_settlement_of_someone_whose_fate_stands_is_told_so(group_game):
             "occupantId": gorvek, "outcome": outcome, "reason": "x"}, "dm:" + outcome, game.module, "TW05")["ok"]
         before = outcome
         for claim in (("surrendered", "submission"), ("surrendered", "parley"), ("defeated", "takedown"), ("departed", "parley")):
-            assert ask(*claim) == told % outcome and game.xp.is_correction(told % outcome)
-            # The very same outcome passes as done before anything is asked of the storyteller.
-            assert _tidied(game, _parley(gorvek, *claim)) == ([] if claim[0] == outcome else [_parley(gorvek, *claim)])
+            same, row = claim[0] == outcome, _parley(gorvek, *claim)
+            assert ask(*claim) == (told % outcome if same else game.xp.INVALID) and game.xp.is_correction(ask(*claim))
+            # The very same outcome passes as done before anything is asked of the storyteller. Whoever surrendered may
+            # still leave: that pays nothing, so it needs no method.
+            plain = {"action": row["action"], "parameters": {k: v for k, v in row["parameters"].items() if k != "resolutionMethod"}}
+            assert _tidied(game, row) == ([] if same else [plain if outcome == "surrendered" else row])
     # A group is not one person: its count is asked for as before.
     game.occupants.request('resolve occupant "%s" as fled;' % game.oid, "gone", view=(game.place,))
     assert game.xp.problem([_parley(game.oid, "fled")], game.xp.freeze(game.party)) == game.xp.INVALID
+
+
+@CAMP
+@pytest.mark.parametrize("claim", [("departed", "parley"), ("departed", None), ("died", "takedown")])
+def test_a_single_creature_that_surrendered_may_still_leave(group_game, claim):
+    """The engine brings it back first, as it does a person (#1837), and records what became of it. Nothing is paid."""
+    import json
+    game, gorvek = group_game, "occ:%s/TW05/bandit_captain_gorvek" % group_game.module
+    send = lambda oid, n, outcome, **more: game.occupants.apply_dm_action("resolveOccupant", dict(
+        occupantId=oid, outcome=outcome, reason="x%d" % n, **more), "dm:%d" % n, game.module, "TW05")["ok"]
+    find = lambda oid: next(r for r in game.occupants.request(view=(game.place,))["live_state"]["occupants"] if r["id"] == oid)
+    assert send(gorvek, 1, "surrendered")
+    row = _parley(gorvek, *claim)
+    if claim[1] is None:
+        del row["parameters"]["resolutionMethod"]
+    row, = _tidied(game, row)
+    assert "resolutionMethod" not in row["parameters"] and game.xp.problem([row], game.xp.freeze(game.party)) is None
+    assert game.occupants.apply_dm_action("resolveOccupant", row["parameters"], "dm:2", game.module, "TW05")["ok"]
+    assert (find(gorvek)["count"], find(gorvek)["tally"]) == (0, [{"outcome": claim[0], "count": 1, "reason": "goes home"}])
+    assert game.each() == [0, 0]
+    # Whoever left or fell stays gone, a group is counted as before, and a creature joins as someone new.
+    assert not send(gorvek, 3, "surrendered") and not send(gorvek, 4, "fled")
+    assert send(game.oid, 5, "surrendered") and not send(game.oid, 6, "departed")
+    assert find(game.oid)["tally"][0]["outcome"] == "surrendered"
 
 
 @CAMP
@@ -1905,8 +1932,10 @@ def test_what_the_record_already_holds_is_not_entered_again(group_game, tmp_path
     back = {"action": "returnOccupant", "parameters": {"occupantId": gorvek, "outcome": "surrendered"}}
     other = json.loads(json.dumps(yields).replace("surrendered", "departed").replace("submission", "parley"))
     two = json.loads(json.dumps(yields).replace('"reason"', '"count": 2, "reason"'))
-    for rows in ([back, yields], [other], [two], [_parley(game.oid)], [{"action": "resolvePuzzle", "parameters": {}}]):
+    for rows in ([back, yields], [two], [_parley(game.oid)], [{"action": "resolvePuzzle", "parameters": {}}]):
         assert tidy(*rows) == rows
+    del other["parameters"]["resolutionMethod"]
+    assert tidy(json.loads(json.dumps(yields).replace("surrendered", "departed").replace("submission", "parley"))) == [other]
 
 
 @POST
