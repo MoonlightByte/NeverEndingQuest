@@ -4748,6 +4748,123 @@ def test_a_load_brings_back_what_its_save_held(won_world):
     assert won_world.line(2) == "" and won_world.line(3) == ""
 
 
+_HERE_END = (" achieved is done and needs no check again. If the story has undone it since, or the player now tries something "
+             "else, the usual check rules apply, even when the skill and the DC are the same.")
+_HERE_SEARCH = '"searching the bedding and debris" (Investigation 14 against DC 11)'
+_HERE_LINE = "Won earlier at this place, by the game's own record: " + _HERE_SEARCH + ". What this check" + _HERE_END
+
+
+def test_a_deed_done_stays_done_at_its_place(won_world):
+    here = checks_runtime.won_here_line
+    won_world.roll()
+    assert here(4) == ""  # scored, and no turn was told it yet
+    assert won_world.line(4) == "" and here(4) == ""  # the turn that is told the result
+    assert won_world.line(5) == _WON_LINE and here(5) == ""  # one sentence for one check
+    for turn in (6, 7, 30):
+        assert won_world.line(turn) == "" and here(turn) == _HERE_LINE
+    won_world.go("R02")
+    assert here(30) == ""
+    won_world.go("R01")
+    checks_state.spend_standing_checks()  # a fight does not undo it
+    assert here(30) == _HERE_LINE
+    won_world.roll("reading the slate", who="Scout Kira", typed=False, total=12, dc=10, stat="check:intelligence")
+    assert here(30) == _HERE_LINE
+    won_world.line(31), won_world.line(32), won_world.line(33)
+    assert here(33) == _HERE_LINE.replace(". What this check", '; "reading the slate" (Intelligence 12 against DC 10). What these checks')
+    # A later failure for the same words takes nothing away; a later win takes the older one's place, as the newest.
+    won_world.roll(total=3)
+    assert here(33).count(_HERE_SEARCH) == 1
+    won_world.roll(total=18)
+    for turn in (34, 35, 36):
+        won_world.line(turn)
+    assert here(36).index("reading the slate") < here(36).index("(Investigation 18 against DC 11)") and _HERE_SEARCH not in here(36)
+
+
+@pytest.mark.parametrize("stat, kept", [
+    ("skill:investigation", True), ("skill:animal-handling", True), ("check:strength", True), ("skill:stealth", False),
+    ("skill:perception", False), ("skill:insight", False), ("save:wisdom", False), ("initiative", False)])
+def test_what_holds_for_the_moment_is_not_kept_for_the_place(won_world, stat, kept):
+    won_world.roll(stat=stat)
+    won_world.line(1)
+    assert "that result stands" in won_world.line(2)
+    won_world.line(3)
+    assert bool(checks_runtime.won_here_line(3)) is kept is bool(checks_state.load_checks_state().get("placeWon"))
+
+
+def test_a_place_keeps_its_newest_won_checks(won_world):
+    won_world.roll("opening the first door")
+    won_world.go("R02")
+    for number in range(9):
+        won_world.roll(f"lifting stone {number}")
+    for turn in (1, 2, 3):
+        won_world.line(turn)
+    line = checks_runtime.won_here_line(3)
+    assert "stone 0" not in line and [line.count(f"lifting stone {number}\"") for number in range(1, 9)] == [1] * 8
+    won_world.go("R01")
+    assert "opening the first door" in checks_runtime.won_here_line(3)
+
+
+def test_an_older_save_has_no_deeds_and_a_load_brings_back_its_own(won_world):
+    import json
+
+    path = Path(checks_state.CHECKS_STATE_PATH)
+    assert checks_runtime.won_here_line(1) == "" and checks_runtime.won_notes("Old_World", "SQ001", ["R01"]) == []
+    checks_state.add_result("a line from an older build")
+    assert "placeWon" not in json.loads(path.read_text()) and checks_runtime.won_here_line(1) == ""
+    saved = path.read_bytes()
+    won_world.roll()
+    for turn in (1, 2, 3):
+        won_world.line(turn)
+    assert checks_runtime.won_here_line(3) == _HERE_LINE
+    path.write_bytes(saved)
+    assert checks_runtime.won_here_line(3) == ""
+
+
+def test_the_journal_reads_a_won_check_where_it_happened_in_the_log(won_world, monkeypatch):
+    import copy
+    import json
+    from utils import quest_player_formatter
+
+    def log(*texts):
+        entries = [dict(kind="note" if i else "started", text=text) for i, text in enumerate(texts)]
+        Path("live_state.json").write_text(json.dumps(dict(format="nql-live-state", quests=[
+            dict(id="quest:Old_World/SQ001", status="started", log=entries), dict(id="quest:Old_World/SQ002", status="unstarted")])))
+        return entries
+
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["worldConditions"]["currentLocation"] = "The Den"
+    Path("party_tracker.json").write_text(json.dumps(party))
+    log()
+    won_world.roll("lifting the bar")
+    log("The bell is broken.")
+    won_world.roll("hanging the clapper", who="Scout Kira", typed=False)
+    won_world.roll("ringing it")
+    entries = log("The bell is broken.", "It rings.")
+    den = lambda what: dict(kind="note", text=f"Done at The Den, by a check the party won: {what}.")
+    quest = dict(id="SQ001", title="The Bell", description="Mend it.", status="in progress", log=entries, involvedLocations=["R01"])
+    quests = dict(SQ001=quest, SQ002=dict(quest, id="SQ002", log=[]), SQ003=dict(quest, status="completed"),
+                  SQ004=dict(quest, involvedLocations=["R02"]), PP001=dict(quest, id="PP001", involvedLocations=None))
+    before = copy.deepcopy(quests)
+    told = quest_player_formatter._with_won_checks("Old_World", quests)
+    assert told["SQ001"] == dict(quest, log=[
+        den("lifting the bar"), entries[0], den("hanging the clapper"), den("ringing it"), entries[1]])
+    assert [row["text"] for row in told["SQ002"]["log"]] == [
+        den(what)["text"] for what in ("lifting the bar", "hanging the clapper", "ringing it")]
+    assert all(told[name] is quests[name] for name in ("SQ003", "SQ004", "PP001")) and quests == before
+    assert quest_player_formatter._with_won_checks("Another_World", quests) == before
+    # The writer's request has the notes; the saved journal and its digest are those of the plot.
+    sent = []
+    monkeypatch.setattr(quest_player_formatter, "format_quest_batch", lambda batch: sent.append(batch) or {k: "Text." for k in batch})
+    plot = dict(plotPoints=[dict(quests["PP001"], sideQuests=[quest])])
+    built = quest_player_formatter._build_player_quests("Old_World", plot, "digest")
+    assert sent[0]["SQ001"] == told["SQ001"] and built["sourceDigest"] == "digest"
+    assert built["quests"]["PP001"]["sideQuests"]["SQ001"]["playerDescription"] == "Text."
+    # An unreadable record leaves the journal as it was.
+    monkeypatch.setattr(checks_state, "load_checks_state", Mock(side_effect=OSError("x")))
+    assert quest_player_formatter._with_won_checks("Old_World", quests) is quests
+    assert checks_runtime.won_here_line(3) == ""
+
+
 @pytest.mark.parametrize("reason, told", [
     ("carefully searching the bedding and debris",) * 2, ("Bring Gareth out: a last try!",) * 2,
     ("SEARCHING THE DEN. (The badge?)",) * 2, ("die Truhe \u00f6ffnen",) * 2,
@@ -4956,6 +5073,7 @@ def test_storyteller_note_is_the_last_message_of_its_request_only(tmp_path, monk
 
 @pytest.mark.parametrize("provider", ["openai", "lmstudio"])
 def test_reviewer_note_sits_before_the_players_words_and_the_draft(tmp_path, monkeypatch, restored_scene, provider):
+    """And the deeds done at this place after it, as the last words of the engine."""
     import json
     import main
     import model_config
@@ -4994,6 +5112,17 @@ def test_reviewer_note_sits_before_the_players_words_and_the_draft(tmp_path, mon
     tail = 3 if provider == "lmstudio" else 2
     assert plain == none and plain[-tail - 1] == voice and [m["content"] for m in plain[-tail:]][:2] == ["Wait", draft]
     assert noted == plain[:-tail] + [dict(role="system", content=_REVIEW_R4B)] + plain[-tail:]
+    monkeypatch.setattr(checks_runtime, "current_place", lambda: ("Old_World", "R01"))
+    checks_state.add_result("x", won=dict(stat="skill:investigation", total=14, dc=11, place=["Old_World", "R01"],
+                                          reason="searching the bedding and debris"))
+    for turn in (-3, -2, -1):
+        checks_state.consume_results(turn)
+    for note in ({}, dict(lead_note=_REVIEW_R4B)):
+        with pytest.raises(Sent):
+            main.validate_ai_response(draft, "Wait", "Validate", [], party, normalization=normal,
+                                      module_snapshot=dict(module_name="Old_World", nodes={}), campaign_end=False, **note)
+    deeds = [dict(role="system", content=_HERE_LINE)]
+    assert sent[3:] == [plain[:-tail] + deeds + plain[-tail:], noted[:-tail] + deeds + noted[-tail:]]
 
 
 @pytest.mark.parametrize("player_turn", [True, False])

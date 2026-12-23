@@ -38,8 +38,9 @@ def _stealth_record(name: Any, stat: Any, result: Any) -> Optional[Dict[str, Any
 
 
 def _won_record(name: Any, role: Any, result: Any, reason: Any) -> Optional[Dict[str, Any]]:
-    """#2577: the typed record of a check won against a DC, for won_before_line;
-    None for any other check, and for anyone who is not in the party."""
+    """#2577: the typed record of a check won against a DC, for won_before_line,
+    won_here_line and the journal; None for any other check, and for anyone who is
+    not in the party."""
     if (getattr(result, "success", None) is not True or not reason
             or type(result.total) is not int or type(result.dc) is not int):
         return None
@@ -49,13 +50,24 @@ def _won_record(name: Any, role: Any, result: Any, reason: Any) -> Optional[Dict
         if target(name) is None:
             return None
     place = current_place()
-    return place and {"stat": result.stat, "total": result.total, "dc": result.dc, "reason": reason,
-                      "place": list(place)}
+    if not place:
+        return place
+    from utils.quest_record import logged
+
+    # The place's name and how long each quest's log is now: for the journal's note (won_notes).
+    return {"stat": result.stat, "total": result.total, "dc": result.dc, "reason": reason, "place": list(place),
+            "placeName": _place_now()[2], "logged": logged(place[0])}
 
 
 def current_place() -> Optional[tuple]:
     """#2151: the party's (module, current location id) from party_tracker.json,
     or None when it cannot be read or names no location."""
+    now = _place_now()
+    return now and now[:2]
+
+
+def _place_now() -> Optional[tuple]:
+    """current_place with the location's name as the tracker has it ("" when it has none)."""
     from utils.encoding_utils import safe_json_load
 
     try:
@@ -69,7 +81,8 @@ def current_place() -> Optional[tuple]:
     module = tracker.get("module")
     if not isinstance(module, str) or not isinstance(location_id, str) or not location_id:
         return None
-    return module, location_id
+    name = tracker["worldConditions"].get("currentLocation")
+    return module, location_id, name if isinstance(name, str) else ""
 
 
 def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, expected_place=None) -> Dict[str, Any]:
@@ -618,19 +631,25 @@ def standing_stealth_note(turn_marker=None) -> str:
 _WON_REASON_LIMIT = 120
 
 
-def _won_sentence(record: Dict[str, Any]) -> str:
-    """#2577: the engine's sentence for one won check. It quotes the storyteller's
-    own reason for the roll and never reads it: one line, no double quote inside
-    the quotation, a long one cut at a word's end; "" when there is no reason."""
+def _won_reason(record: Dict[str, Any]) -> str:
+    """#2577: the storyteller's own reason for a won roll, to be quoted and never
+    read: one line, no double quote inside the quotation, a long one cut at a word's
+    end; "" when there is no reason."""
     # Reading the state file has already dropped control characters and straightened curly quotes.
     reason = " ".join(record["reason"].replace('"', "'").split())
     if len(reason) > _WON_REASON_LIMIT:
         reason = reason[:_WON_REASON_LIMIT + 1].rpartition(" ")[0] or reason[:_WON_REASON_LIMIT]
-    if not reason:
-        return ""
-    what = checks.label(record["stat"]).removesuffix(" check")
-    return (f'Last turn the check "{reason}" succeeded ({what} {record["total"]} against DC {record["dc"]}); '
-            "that result stands.")
+    return reason
+
+
+def _won_score(record: Dict[str, Any]) -> str:
+    return f'{checks.label(record["stat"]).removesuffix(" check")} {record["total"]} against DC {record["dc"]}'
+
+
+def _won_sentence(record: Dict[str, Any]) -> str:
+    """#2577: the engine's sentence for one check won in the turn before; "" without a reason."""
+    reason = _won_reason(record)
+    return reason and f'Last turn the check "{reason}" succeeded ({_won_score(record)}); that result stands.'
 
 
 def won_before_line(turn_marker) -> str:
@@ -645,6 +664,38 @@ def won_before_line(turn_marker) -> str:
     except (OSError, ValueError) as exc:
         warning(f"CHECK: won checks not read ({exc})", category="character_updates")
         return ""
+
+
+def won_here_line(turn_marker) -> str:
+    """#2577: what the reviewer is told of the checks the party won in earlier turns
+    where it is now: a deed that was done there needs no roll again. The line of the
+    turn before (won_before_line) comes first; a check is never in both. "" when
+    there is none. Never raises."""
+    try:
+        place = current_place()
+        won = checks_state.won_at_place(list(place), turn_marker) if place else []
+        said = [f'"{_won_reason(record)}" ({_won_score(record)})' for record in won if _won_reason(record)]
+    except (OSError, ValueError) as exc:
+        warning(f"CHECK: checks won here not read ({exc})", category="character_updates")
+        return ""
+    if not said:
+        return ""
+    return (f"Won earlier at this place, by the game's own record: {'; '.join(said)}. What "
+            f"{'this check' if len(said) == 1 else 'these checks'} achieved is done and needs no check again. If the "
+            "story has undone it since, or the player now tries something else, the usual check rules apply, even when "
+            "the skill and the DC are the same.")
+
+
+def won_notes(module: str, quest: str, places: List[Any]) -> List[tuple]:
+    """#2577: (how many entries the quest's log had then, the engine's sentence) for
+    each check the party won at one of the quest's own places, oldest first."""
+    out, module = [], module.replace(" ", "_")
+    for record in checks_state.load_checks_state().get("placeWon") or []:
+        reason, (played, location_id) = _won_reason(record), record["place"]
+        if played.replace(" ", "_") == module and location_id in places and reason and record["placeName"]:
+            out.append((record["logged"].get(quest, 0),
+                        f'Done at {record["placeName"]}, by a check the party won: {reason}.'))
+    return out
 
 
 def check_results_note(turn_marker=None, *, settlement=None) -> str:

@@ -510,6 +510,27 @@ def _format_quests_for_player_unlocked(
         return False
 
 
+def _with_won_checks(module_name, quests):
+    """#2577: the quests with one more note in the log of an open one for each check
+    the party won at one of its own places, where it happened, so that the journal
+    does not tell a mended thing as broken. The source digest does not know these
+    notes: a won check alone starts no new journal. Never raises."""
+    try:
+        from core.managers.checks_runtime import won_notes
+
+        out = {}
+        for quest_id, quest in quests.items():
+            notes = won_notes(module_name, quest_id, quest.get('involvedLocations') or []) if quest.get('status') == 'in progress' else []
+            log = list(quest.get('log') or [])
+            for at, text in reversed(notes):
+                log.insert(at, {'kind': 'note', 'text': text})
+            out[quest_id] = {**quest, 'log': log} if notes else quest
+        return out
+    except Exception as exc:  # noqa: BLE001 - optional; the journal is written as before
+        warning(f"Won checks not added to the journal ({type(exc).__name__})", category="quest_formatting")
+        return quests
+
+
 def _build_player_quests(module_name, plot_data, source_digest, *, max_attempts=MAX_RETRIES):
     """Build a complete derived candidate without performing filesystem writes."""
     try:
@@ -544,6 +565,9 @@ def _build_player_quests(module_name, plot_data, source_digest, *, max_attempts=
         
         debug(f"Found {len(quests_to_format)} quests to format", category="quest_formatting")
         
+        # What the writer reads; the entries below are built from the plot itself.
+        told = _with_won_checks(module_name, quests_to_format)
+
         # Send to AI for reformatting in batches (to handle large modules)
         batch_size = 10
         all_reformatted = {}
@@ -551,7 +575,7 @@ def _build_player_quests(module_name, plot_data, source_digest, *, max_attempts=
         quest_ids = list(quests_to_format.keys())
         for i in range(0, len(quest_ids), batch_size):
             batch_ids = quest_ids[i:i + batch_size]
-            batch_quests = {qid: quests_to_format[qid] for qid in batch_ids}
+            batch_quests = {qid: told[qid] for qid in batch_ids}
             
             reformatted = None
             for attempt in range(max_attempts):
