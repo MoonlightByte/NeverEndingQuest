@@ -42,6 +42,9 @@ _MAX_UNSETTLED_TURNS = 3
 _REFUSED_PLAYER = (". Nothing is on the sheet yet. Tell the player and ask for their choice; "
                    "choose yourself only if they left it to you.")
 _ANSWER_AGAIN = ". Answer again with valid choices."
+_THE_PLAYERS_SPELLS = ("Give only the spells that the player named, kept or left to you, even when that is fewer than "
+                       "the count: the rules then see to the rest. If the player named or kept spells, a \"yes\" or "
+                       "\"go on\" does not ask you to add one.")
 _SCHEDULED_SCENE_INSTRUCTION = (
     '- For a companion packet with "scene", call the growth advancement or advancing and ground it in the '
     'scene when available. Others may notice and a friend may remark. Omit level numbers and experience '
@@ -438,6 +441,8 @@ class LevelUpSession:
                 gifts = self._gifts()
             if point["id"] in self._choices:
                 p["settled"] = self._choices[point["id"]]
+            if point["kind"] == "prepared_spells" and self.is_player:
+                p["hand_in"] = _THE_PLAYERS_SPELLS
             points.append(p)
         return {
             "mode": "player" if self.is_player else "companion",

@@ -715,6 +715,23 @@ def test_an_account_refusal_is_told_when_a_companions_other_choice_is_open(wizar
     assert turn.kind == "not_applied" and turn.narration and session.provider_refused and written == []
 
 
+@pytest.mark.parametrize("character_type", ["player", "npc"])
+def test_the_guide_reads_last_that_only_the_players_spells_count(wizard, authored, monkeypatch, tmp_path, character_type):
+    session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS, character_type), 2,
+                                              monkeypatch, tmp_path)
+    if character_type == "player":
+        say("These four.", _answer("One more?", done=False))
+    else:
+        say("", _answer("Alden grows.", prepared_spells=_BARD_SPELLS + ["Bane"], expertise=_REST["expertise"]))
+    points = json.loads(requests[0][1]["content"].split("\n", 1)[1])["choice_points"]
+    # A companion has no player to ask, so its guide fills the list itself.
+    assert [point["id"] for point in points if "hand_in" in point] == (
+        ["prepared_spells"] if character_type == "player" else [])
+    if character_type == "player":
+        name, words = list(next(point for point in points if point["id"] == "prepared_spells").items())[-1]
+        assert name == "hand_in" and words.startswith("Give only the spells that the player named, kept or left to you")
+
+
 def test_a_companions_full_list_after_a_short_one_is_kept(wizard, authored, monkeypatch, tmp_path):
     session, say, requests, written = _guided(_caster(authored, "Bard", 1, _BARD_SPELLS, "npc"), 2, monkeypatch, tmp_path)
     five = _BARD_SPELLS + ["Bane"]
