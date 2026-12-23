@@ -20,8 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The game no longer stops when you leave a place and the written summary holds a broken character. This could happen in the Forgotten Ossuary, right before the end of Keep of Doom (#2609).
+- Keep of Doom no longer gets stuck at its end after you bind the relic with the ritual: Sir Garran is himself again, the cage falls apart and Elen is free. New games have the whole of it; in a game already begun, the room shows her free once Garran's fate is settled (#2616).
+- After you solve a puzzle, the storyteller no longer mixes up which puzzle it was when another step has to wait for the next turn (#2617).
 - Eldritch Blast, Poison Spray and other attack spells no longer do nothing in a fight. You roll for them as for a weapon (#2613).
-- Hex and Hunter's Mark work as a bonus action beside your attack, in the same turn (#2613).
+- Hex and Hunter's Mark work as a bonus action beside your attack, in the same turn, at every level (#2613, #2615).
 - Companions who travel with you no longer stay behind when a trip stops on the way (#2611).
 - A trip keeps its goal, and the game no longer says that you set off when you did not (#2611).
 - After a level-up, hit dice, armor class and always-prepared spells such as Divine Smite and Find Steed are right at once (#2610).
