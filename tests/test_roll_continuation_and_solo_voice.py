@@ -2365,6 +2365,11 @@ def test_thane_is_seen_at_his_camp_until_his_quest_is_done(tmp_path, monkeypatch
 
 _CAGE_FALLS = (" When Sir Garran is defeated or himself again, or the relic is bound, cleansed or destroyed, the Shadow Cage "
                "falls apart at once and Scout Elen is free. Until then only breaking the cage frees her.")
+_RITUAL_ENDS = (" The containment ritual binds the relic only when its Arcana check succeeds; it does not use up "
+                 "the Knight's Heart, which the hero keeps. Outside a fight, once the relic is bound, cleansed or "
+                 "destroyed, its hold on Sir Garran ends: he is himself again, lays down his sword and yields. "
+                 "After the ritual, record only that it is solved and that he surrendered (submission); the "
+                 "relic, the cage, Elen and the quest need no entry.")
 _ELEN_FREE = ("Sir Garran's fate is settled. The Shadow Cage has fallen apart and Scout Elen is free: weak, but alive and able "
               "to walk and speak. ")
 
@@ -2372,7 +2377,7 @@ _ELEN_FREE = ("Sir Garran's fate is settled. The Shadow Cage has fallen apart an
 @pytest.mark.parametrize("status", ["not started", "started", "completed"])
 @pytest.mark.parametrize("game", ["new", "running"])
 def test_elen_is_free_when_garrans_fate_is_settled(tmp_path, monkeypatch, status, game):
-    """Word for word the texts tried on the real model (replay53). Before the quest is closed she stays in the cage. A game
+    """Word for word the texts tried on the real model (replay53, replay61). Before the quest is closed she is caged. A game
     begun before these texts keeps its own room, and gets the settled one from the installed copy."""
     import json
     from utils import completed_scenes, shipped_modules
@@ -2382,7 +2387,7 @@ def test_elen_is_free_when_garrans_fate_is_settled(tmp_path, monkeypatch, status
     room = dict(next(row for row in area["locations"] if row["locationId"] == "E07"), adventureSummary="Elen is caught.")
     plot = json.loads((src / "module_plot_BU.json").read_bytes())
     if game == "running":
-        room["dmInstructions"] = room["dmInstructions"].replace(_CAGE_FALLS, "")
+        room["dmInstructions"] = room["dmInstructions"].replace(_RITUAL_ENDS + _CAGE_FALLS, "")
         del next(point for point in plot["plotPoints"] if point["id"] == "PP004")["completedScenes"]
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(shipped_modules, "install_root", lambda: str(root))
@@ -2401,7 +2406,7 @@ def test_elen_is_free_when_garrans_fate_is_settled(tmp_path, monkeypatch, status
         assert ("only wisps of shadow are left." in body) is done
         assert ("holds the fully manifested form of Sir Garran Vael" in body) is not done
     for body in (story, *reviews):  # arrival prose gets no instructions
-        assert (_ELEN_FREE in body) is done and (_CAGE_FALLS in body) is (game == "new" and not done)
+        assert (_ELEN_FREE in body) is done and (_RITUAL_ENDS + _CAGE_FALLS in body) is (game == "new" and not done)
     view = completed_scenes.project(module, room)
     if not done:
         assert view is room
@@ -2417,7 +2422,9 @@ def test_the_people_and_things_of_the_relic_chamber_agree_with_its_rule():
     import json
     area = json.loads((Path(__file__).parents[1] / "modules/Keep_of_Doom/areas/TCD001_BU.json").read_bytes())
     room = next(row for row in area["locations"] if row["locationId"] == "E07")
-    assert room["dmInstructions"].count(_CAGE_FALLS) == 1
+    assert room["dmInstructions"].count(_RITUAL_ENDS + _CAGE_FALLS) == 1
+    # Bound, cleansed or destroyed: he and she go free each time, so no sentence may promise otherwise.
+    assert "different consequences for Sir Garran" not in room["dmInstructions"]
     elen = next(row for row in room["npcs"] if row["name"] == "Scout Elen")
     cage = next(row for row in room["monsters"] if row["name"] == "Shadow Cage")
     assert elen["description"] == ("Held in the Shadow Cage near the ceiling until it falls apart, barely conscious but still "

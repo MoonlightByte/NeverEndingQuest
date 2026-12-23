@@ -744,7 +744,7 @@ def test_creator_mark_sends_full_shipped_module(run_case):
     assert result["status"] == "no_selection" and result["selected"] == [], result
     assert result["children"] == len(result["http_requests"]) == 1
     messages = result["http_requests"][0]["body"]["input"]
-    assert len(json.dumps(messages, ensure_ascii=True, separators=(",", ":")).encode("utf-8")) == 66722
+    assert len(json.dumps(messages, ensure_ascii=True, separators=(",", ":")).encode("utf-8")) == 67135
     assert "completedScenes" not in messages[1]["content"] and "wisps of shadow are left" not in messages[1]["content"]
     packet = json.loads(messages[1]["content"])
     assert any(row["scene"].get("dmInstructions") for row in packet["people"])
