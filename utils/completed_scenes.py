@@ -108,10 +108,22 @@ def _bindings(plot):
     return result
 
 
+def _known_bindings(plot, played):
+    """The plot's bindings, after leaving out, in place, the side quests that the
+    adventure gained after this game began. Everything else must still match."""
+    _bindings(plot)  # an id used twice is refused before anything is left out
+    for point in plot["plotPoints"]:
+        if isinstance(point, dict) and isinstance(point.get("sideQuests"), list):
+            point["sideQuests"] = [side for side in point["sideQuests"]
+                                   if not isinstance(side, dict) or side["id"] in played]
+    return _bindings(plot)
+
+
 def matching_plot(root, module, wanted=lambda plot: True):
     """The authored plot: the installed copy when this game holds the same
-    adventure, else the game's own. None when the copies differ in their
-    bindings, or when `wanted` finds nothing in it to use."""
+    adventure, else the game's own. A side quest that this game does not know is
+    left out. None when the copies differ in their other bindings, or when
+    `wanted` finds nothing in it to use."""
     from utils import shipped_modules
 
     local = _folder(root, module)
@@ -120,14 +132,15 @@ def matching_plot(root, module, wanted=lambda plot: True):
     plot = quest_record.load(_direct(source, "module_plot_BU.json"))
     if not wanted(plot):
         return None
-    bindings = _bindings(plot)
+    played = _bindings(quest_record.load(_direct(local, "module_plot.json")))
+    if _known_bindings(plot, played) != played:
+        return None
     if source != local:
         if _identity(source, module) != _identity(local, module):
             return None
-        if _bindings(quest_record.load(_direct(local, "module_plot_BU.json"))) != bindings:
+        if _known_bindings(quest_record.load(_direct(local, "module_plot_BU.json")), played) != played:
             return None
-    played = quest_record.load(_direct(local, "module_plot.json"))
-    return plot if _bindings(played) == bindings else None
+    return plot
 
 
 def _scene(module, room):

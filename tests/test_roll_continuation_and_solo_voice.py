@@ -2078,6 +2078,81 @@ def _scene_inputs(room, module, area, monkeypatch):
     return [message, arrival, *assembled]
 
 
+@pytest.mark.parametrize("own", ["running", "loaded after a Reset"])
+@pytest.mark.parametrize("change,same", [
+    ("nothing", True), ("new side quest", True), ("new side quest first", True), ("two new side quests", True),
+    ("side quest renamed", False), ("side quest missing", False), ("side quest moved", False),
+    ("side quest elsewhere", False), ("side quest now a main one", False), ("known one needs the new one", False),
+    ("main quest elsewhere", False), ("main quest leads on", False), ("main quest renamed", False),
+    ("new main quest", False), ("new side quest twice", False), ("new side quest with a main id", False),
+    ("new side quest without an id", False), ("other adventure", False)])
+def test_a_side_quest_added_later_leaves_a_running_game_as_it_was(restored_scene, own, change, same):
+    """An update may add a side quest. The game that began before it keeps its leads and its restored rooms."""
+    import copy
+    import json
+    from utils import quest_leads
+    from utils.completed_scenes import project
+    room, _, folder, plot = restored_scene
+    mine = Path("modules/Old_World")
+    old = json.loads((mine / "module_plot.json").read_text())
+    for played in (old, plot):
+        played["plotPoints"].append(dict(id="PP002", location="R"))
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        (mine / name).write_text(json.dumps(old))
+    first, second = plot["plotPoints"]
+    first["publicLead"] = dict(version=1, waypoints=[dict(label="Mend the bridge", destinationLocationId="R01")])
+    expected = copy.deepcopy(plot)
+    side, new = first["sideQuests"][0], dict(id="SQ009", involvedLocations=["R01"], publicLead=dict(version=1))
+    if change == "new side quest":
+        first["sideQuests"].append(new)
+    elif change == "new side quest first":
+        first["sideQuests"].insert(0, new)
+    elif change == "two new side quests":
+        first["sideQuests"].append(new)
+        second["sideQuests"] = [dict(new, id="SQ010")]
+        expected["plotPoints"][1]["sideQuests"] = []
+    elif change == "side quest renamed":
+        side["id"] = "SQ009"
+    elif change == "side quest missing":
+        first["sideQuests"] = [new]
+    elif change == "side quest moved":
+        second["sideQuests"], first["sideQuests"] = [side], [new]
+    elif change == "side quest elsewhere":
+        side["involvedLocations"] = ["R01"]
+    elif change == "side quest now a main one":
+        plot["plotPoints"].append(first["sideQuests"].pop())
+    elif change == "known one needs the new one":
+        first["sideQuests"].append(new)
+        side["prerequisites"] = ["SQ009"]
+    elif change == "main quest elsewhere":
+        first["sideQuests"].append(new)
+        second["location"] = "Q"
+    elif change == "main quest leads on":
+        first["nextPoints"] = ["PP002"]
+    elif change == "main quest renamed":
+        second["id"] = "PP003"
+    elif change == "new main quest":
+        plot["plotPoints"].append(dict(id="PP003", location="R"))
+    elif change == "new side quest twice":
+        first["sideQuests"] += [new, new]
+    elif change == "new side quest with a main id":
+        first["sideQuests"].append(dict(new, id="PP002"))
+    elif change == "new side quest without an id":
+        first["sideQuests"].append(dict(new, id=" "))
+    elif change == "other adventure":
+        first["sideQuests"].append(new)
+        said = json.loads((folder / "module_declaration.json").read_text())
+        (folder / "module_declaration.json").write_text(json.dumps(dict(said, start=dict(areaId="R", locationId="R02"))))
+    (folder / "module_plot_BU.json").write_text(json.dumps(plot))
+    if own != "running":
+        (mine / "module_plot_BU.json").write_text(json.dumps(plot))
+    assert quest_leads._authored("Old_World", ".") == (expected if same else {})
+    assert (project("Old World", room)["description"] == "The bridge stands again.") is same
+    old["plotPoints"][1]["location"] = "Q"  # the game's own author's file has to match as well
+    (mine / "module_plot_BU.json").write_text(json.dumps(old))
+    assert quest_leads._authored("Old_World", ".") == {} and project("Old World", room) is room
+
+
 def test_completed_scene_story_arrival_and_review(restored_scene, monkeypatch):
     room = restored_scene[0]
     for body in _scene_inputs(room, "Old_World", "R", monkeypatch):
