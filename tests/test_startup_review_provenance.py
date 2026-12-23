@@ -1447,6 +1447,9 @@ SCOPED_BLANK = {"class_key": None, "species_key": None, "background_key": None, 
                 "considering": {"class_keys": [], "species_keys": [], "background_keys": []}}
 SCOPED_CLERIC = dict(SCOPED_BLANK, class_key="cleric", species_key="dwarf", background_key="acolyte",
                      choices={"cleric.divine-order.divine-order": ["Thaumaturge"]})
+_CANTRIP = "cleric.divine-order.divine-order.thaumaturge.thaumaturge-cantrip"  # opened by that pick, so asked for
+_ASKS_CANTRIP = {"asks": [_CANTRIP], "refused": [], "options": [
+    {"choice_id": _CANTRIP, "option": "Guidance", "say": "Guidance: help with a check"}]}
 
 
 @pytest.fixture
@@ -1631,6 +1634,49 @@ def test_the_plain_words_of_a_handed_back_turn_keep_their_options(scoped, monkey
     reply = _hero_turn("Where were we?", [SIZE], _offer(SIZE, "Medium", "Small"))
     monkeypatch.setattr(scoped, "get_ai_response", lambda *a, **k: reply)
     assert scoped._handback_words([], None) == ("Where were we?\n\n- Medium: what it means\n- Small: what it means")
+
+
+_OPENING_PICKS = [
+    ("fighter", "human", "species.human.versatile", "Skilled", "species.human.versatile.skilled.proficiencies",
+     ["Arcana", "History", "Nature"]),
+    ("cleric", "dwarf", "cleric.divine-order.divine-order", "Thaumaturge",
+     "cleric.divine-order.divine-order.thaumaturge.thaumaturge-cantrip", ["guidance"]),
+    ("druid", "dwarf", "druid.primal-order.primal-order", "Magician",
+     "druid.primal-order.primal-order.magician.magician-cantrip", ["guidance"]),
+    ("fighter", "elf", "species.elf.elven-lineage", "High Elf", "species.elf.elven-lineage.spellcasting-ability",
+     ["Intelligence"]),
+]
+
+
+@pytest.mark.parametrize("cls, species, cid, pick, opened, answer", _OPENING_PICKS)
+@pytest.mark.parametrize("then", ["filled", "left again", "asked"])
+def test_a_pick_that_opens_a_choice_is_not_left_there(scoped, monkeypatch, capsys, cls, species, cid, pick, opened,
+                                                      answer, then):
+    # replay73: "You choose the rest", the guide took Skilled, filled nothing of it and asked nothing; no sheet came.
+    from core.nql import creation_scope
+    named = dict(SCOPED_BLANK, class_key=cls, species_key=species, background_key="soldier")
+    options = creation_scope.issued_points(dict(named, choices={cid: [pick]}))[opened]["option_keys"]
+    asks = dict(_NO_CLAIMS, asks=[opened], options=_offer(opened, options[0]))
+    turn = lambda words, claims=None, **choices: _scoped_turn(dict(named, choices=choices), words, claims)  # noqa: E731
+    took = {cid: [pick]}
+    answers = [turn("One."), turn("Two.", asks if then == "asked" else None, **took)]
+    if then != "asked":
+        answers.append(turn("Three.", **(dict(took, **{opened: answer}) if then == "filled" else took)))
+    conversation, calls = _run_scoped(scoped, monkeypatch, answers, [])
+    assert not answers and ("Dungeon Master: Two." in capsys.readouterr().out) == (then == "asked")
+    last = json.loads([m for m in conversation if m["role"] == "assistant"][-1]["content"])
+    assert last["intent"]["choices"].get(opened, []) == (answer if then == "filled" else [])
+    if then != "asked":  # the same kind of ask as for a class: the new scope and the note, no new word
+        note = _note(calls[-1][1])
+        assert opened in note["blocks"]["needed"] and opened in {e["id"] for e in note["open_choices"]}
+        assert "engine_answer" not in note
+        assert opened in json.dumps([m for m in calls[-1][1] if '"startup_creation_scope"' in m["content"]][-1])
+
+
+def test_a_choice_that_no_pick_opened_costs_no_further_ask(scoped, monkeypatch):
+    hero = _hero_turn("A fighter then.", choices={SIZE: ["Medium"]})
+    _, calls = _run_scoped(scoped, monkeypatch, [_hero_turn("Hm."), hero, _hero_turn("Good.")], ["Medium."])
+    assert len(calls) == 3
 
 
 def _change_talk(scoped, monkeypatch, start, *steps):
@@ -1926,7 +1972,8 @@ def test_new_interview_gets_the_scoped_prompt_and_menu_not_the_reference(scoped,
 
 
 def test_intent_rescopes_once_and_no_review_call_follows(scoped, monkeypatch):
-    answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC), _scoped_turn(SCOPED_CLERIC)]
+    answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC),
+               _scoped_turn(SCOPED_CLERIC, claims=_ASKS_CANTRIP)]
     conversation, calls = _run_scoped(scoped, monkeypatch, answers, ["A dwarf cleric acolyte, please."])
     assert [task for task, _ in calls] == ["T092"] * 3  # the menu answer, then the re-ask after the re-scope
     assert "startup_engine_review" not in _purposes(conversation)
@@ -1993,7 +2040,8 @@ def test_the_whole_mode_reviews_the_engine_built_turn_with_t124(scoped, monkeypa
     monkeypatch.setattr(scoped, "_review_startup_response", whole)
     monkeypatch.setattr(scoped, "build_startup_rules_reference",  # the data files are outside the test's cwd
                         lambda: {"task_purpose": scoped.STARTUP_RULES_REFERENCE_PURPOSE})
-    answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC), _scoped_turn(SCOPED_CLERIC)]
+    answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC),
+               _scoped_turn(SCOPED_CLERIC, claims=_ASKS_CANTRIP)]
     conversation, calls = _run_scoped(scoped, monkeypatch, answers, ["A dwarf cleric acolyte."])
     assert reviewed and all(reviewed)
     assert not scoped._startup_rules_reference_present(conversation)  # the history stays on the engine path
@@ -2221,7 +2269,7 @@ def test_a_refused_finalize_reprompts_the_author_with_typed_problems_and_no_revi
     finalize.update(decision="finalize_character", starting_equipment=None,
                     confirmation={"player_message_index": 1, "whole_build_approved": True})
     answers = [_scoped_turn(SCOPED_BLANK), _scoped_turn(SCOPED_CLERIC), json.dumps(finalize),
-               _scoped_turn(SCOPED_CLERIC)]
+               _scoped_turn(SCOPED_CLERIC, claims=_ASKS_CANTRIP)]
     conversation, calls = _run_scoped(scoped, monkeypatch, answers, ["A dwarf cleric acolyte. Finish her."])
     assert {task for task, _ in calls} == {"T092"} and len(calls) == 4
     retry = calls[3][1]

@@ -1500,6 +1500,18 @@ def _presentation_problems(correction_context, choice_turn, turn, standing):
     return fresh
 
 
+def _opened_unasked(held, intent, choice_turn):
+    """The choices that a pick of this turn opened (the Skilled feat's three skills, a lineage's spellcasting ability, an
+    order's cantrip) and that a reply which asks the player nothing leaves open: the player would get neither the sheet
+    nor a question. The guide is asked again for the same answer, as for any scope it changes, once more in the turn
+    than for the class, the species and the background."""
+    if choice_turn.get("asks"):
+        return []
+    known = set(creation_scope.issued_points(creation_blocks.checked(held)["intent"])) | set(
+        creation_scope.issued_points(dict(intent, choices={})))
+    return [cid for cid in creation_scope.open_choice_ids(intent) if cid not in known]
+
+
 def _log_rejection(count, stage, exc, intent=None):
     """One log-file line per rejected T092 reply, with typed reasons only (#2090). Never the console (#1241:
     the player's narration stream in web mode), and never reply text: an id is logged only when the engine
@@ -1580,7 +1592,7 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
 
     The valid blocks stand whatever else the response got wrong. A class, species or background that arrived or
     changed opens its scope; returns True when T092 must be asked again for the same answer (at most once per
-    response chain; a rejection starts a new chain). CARRIED_ANSWERED requests a re-ask without spending the
+    response chain; a rejection starts a new chain; and once per turn for _opened_unasked). CARRIED_ANSWERED requests a re-ask without spending the
     scope re-ask. A pick sent with its new parent is checked against the new
     scope: a valid one is kept, an invalid one is left out without a refusal on that first ask. Otherwise a refused block, a contradicted claim, or a finalize with open choice ids raises
     StartupScopeRefusal. correction_context is the turn's request base, turn_items its pending items: the saved
@@ -1680,6 +1692,9 @@ def _scoped_turn(correction_context, turn_items, proposal, turn, rescoped, persi
         shown = _presentation_problems(correction_context, proposal.get("choice_turn") or {}, turn, merged.standing)
         if shown:
             raise StartupPresentationRefusal(shown, open_ids)
+        if not turn.get("opened_asked") and _opened_unasked(turn["held"], intent, proposal.get("choice_turn") or {}):
+            turn["opened_asked"] = True
+            return True
     rolled = roll["rolled"] if roll else None
     told = None if creation_blocks.needed(merged.standing) else _summary_shown(turn["summary"], merged.standing, rolled)
     was, now = turn["held"]["creative"], merged.standing["creative"]
