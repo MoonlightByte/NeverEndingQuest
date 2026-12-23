@@ -542,6 +542,11 @@
       "both": true
     }
   ],
+  "arrivals": [
+    "PP001",
+    "PP002",
+    "PP003"
+  ],
   "hiddenWays": [
     {
       "from": "A03",

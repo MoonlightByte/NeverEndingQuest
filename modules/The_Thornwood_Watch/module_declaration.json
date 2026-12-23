@@ -379,6 +379,11 @@
       "as": "Scout Elen"
     }
   ],
+  "arrivals": [
+    "PP001",
+    "PP002",
+    "PP003"
+  ],
   "hiddenWays": [
     {
       "from": "NC03",

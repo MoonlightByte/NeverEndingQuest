@@ -2939,6 +2939,72 @@ def test_the_helped_hart_ends_its_quest_and_then_walks_along(helper_reply, monke
     assert status() == "completed" and game.xp_of() == [100, 100]
 
 
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_walking_into_a_smithy_mends_no_forge(quest_game, monkeypatch):
+    """A creator's entries name rooms as `visited`. Being there neither ends nor pays them; a foe they name does.
+    Only an entry the author lists in `arrivals` ends by being there."""
+    import json
+    from utils import quest_player_formatter, quest_record
+
+    game = quest_game
+    monkeypatch.setattr(quest_player_formatter, "format_quests_for_player", lambda module: True)
+    foe = {"locationId": "RO06", "occupant": "bandit"}
+    side = lambda ident, title, **done: dict(  # noqa: E731
+        id=ident, title=title, description="", involvedLocations=[], status="not started", plotImpact="",
+        completion=dict(version=1, impact="It is done.", **done))
+    plot = {"plotTitle": "Three Cold Forges", "mainObjective": "Mend them.", "plotPoints": [{
+        "id": "PP001", "title": "The road to the forges", "description": "", "location": "RO06", "nextPoints": [],
+        "status": "not started", "plotImpact": "",
+        "completion": {"version": 1, "visited": ["RO06"], "impact": "The party reached the forges."},
+        "sideQuests": [side("SQ001", "Mend three forges", visited=["RO06", "RO04", "RO05"]),
+                       side("SQ002", "The thief at the forge", visited=["RO06"], resolved=[foe])]}]}
+    for name in ("module_plot_BU.json", "module_plot.json"):
+        (game.root / "modules" / game.module / name).write_text(json.dumps(plot))
+    status = lambda: {ident: entry["status"] for ident, _, entry in quest_record.entries(  # noqa: E731
+        quest_record.module_plot(game.module))}
+    declaration = game.root / "modules" / game.module / "module_declaration.json"
+    said = json.loads(declaration.read_text())
+    declare = lambda marks: declaration.write_text(json.dumps(dict(  # noqa: E731
+        {key: value for key, value in said.items() if key != "arrivals"}, **marks)))
+    game.quests.settle()
+    for marks in ({}, {"arrivals": None}, {"arrivals": 7}, {"arrivals": ["PP009", None]}):
+        declare(marks)
+        assert quest_record.typed_open_ids(game.module) == ["SQ002"]
+        assert quest_record.apply_typed_completions(game.module) == []
+    declare({"arrivals": ["PP001"]})
+    assert quest_record.typed_open_ids(game.module) == ["PP001", "SQ002"]
+    assert quest_record.apply_typed_completions(game.module) == ["PP001"]
+    game.quests.settle()
+    assert status() == {"PP001": "completed", "SQ001": "not started", "SQ002": "not started"}
+    assert game.xp_of() == [0, 0]
+    game.settle()
+    assert quest_record.apply_typed_completions(game.module) == ["SQ002"]
+    done = quest_record.apply_update(
+        {"plotPointId": "SQ001", "newStatus": "completed", "plotImpact": "All three burn."}, "forges", game.module)
+    assert done["outcome"] == "applied" and set(status().values()) == {"completed"}
+
+
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch"], indirect=True)
+def test_a_begun_game_keeps_the_steps_that_arriving_completes(quest_game):
+    """The shipped adventures list every entry they meant to end by being there. A game
+    begun before the list reads it from the installed copy."""
+    import json
+    from pathlib import Path
+    from utils import quest_record
+
+    for folder in (Path(__file__).resolve().parents[1] / "modules").iterdir():
+        if (folder / "module_declaration.json").is_file():
+            assert json.loads((folder / "module_declaration.json").read_text())["arrivals"] == [
+                ident for ident, _, entry in quest_record.entries(json.loads((folder / "module_plot_BU.json").read_text()))
+                if (entry.get("completion") or {}).get("visited")]
+    folder = quest_game.root / "modules" / quest_game.module
+    said = json.loads((folder / "module_declaration.json").read_text())
+    del said["arrivals"]
+    (folder / "module_declaration.json").write_text(json.dumps(said))
+    (folder / "module_plot.json").write_text((folder / "module_plot_BU.json").read_text())
+    assert {"PP001", "PP002", "PP003"} <= set(quest_record.typed_open_ids(quest_game.module))
+
+
 @pytest.mark.parametrize("lead", ["", "quest:"])
 def test_a_quest_written_out_with_its_module_is_that_quest(quest_game, lead):
     """The list of started tasks writes "quest:<module>/SQ005", and a reply wrote "<module>/SQ005"."""
