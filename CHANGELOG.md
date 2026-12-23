@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.50] - 2026-12-23
+
+### Added
+- While you make your hero, the game itself lists the options of a question. Before, the guide sometimes asked and left them out (#2619).
+- Rage does what the rules say: you resist blows, cuts and stabs, your Strength attacks hit harder, and Strength checks and saves get advantage. The page tells you when your Rage begins and ends (#2619).
+- Ten traps in The Thornwood Watch and Keep of Doom now have their saving throw and damage in the rules engine. This reaches games already begun (#2619).
+- A single enemy or person who stands here can make a check or a saving throw with their own numbers, for example Sir Garran (#2619).
+
+### Changed
+- In adventures the game creates, a quest no longer completes itself when you walk into one of its rooms. You have to do what it asks (#2619).
+- What you won with a check stays won. When you come back later, the storyteller does not ask for the same roll again (#2619).
+- In Keep of Doom, both side quests of the Hollow show in your journal from the start (#2619).
+- At the end of a level-up, the guide tells you in plain sentences what your hero gained (#2619).
+
+### Fixed
+- When your OpenAI project reaches its spending limit, the game says so. Before, it told you to try again (#2619).
+- When OpenAI refuses or does not answer in a fight, the fight stays open and your words go back into the box, so you can send them again. This also works in a fight from an older save (#2619).
+- When OpenAI is silent at the start of a game, the page tells you within seconds and lets you go on after about half a minute, not after nine minutes (#2619).
+- When a picture cannot be made, the game says why, and the button stays usable (#2619).
+- A hit stays a hit when you ask a question or name Divine Smite before you roll the damage (#2619).
+- Fewer turns are lost: the storyteller's replies are no longer sent back for a missing "are you ready to go?", for a harmless note in the quest log, for five minutes of talk, for a farewell to somebody who is not in your party, or for something the game had already written down (#2619).
+- "You choose the rest" while making a hero always brings an answer, also when a pick opens new picks (#2619).
+- The storyteller sees the spells you prepared at a level-up (#2619).
+- When somebody peaceful leaves at the end of a quest, the quest closes. In Keep of Doom, the quest around Morvath's worry for Elen can be completed by telling him openly (#2619).
+- Older saved games get the improved room texts and quest leads too (#2619).
+
 ## [1.2.49] - 2026-12-23
 
 ### Added
