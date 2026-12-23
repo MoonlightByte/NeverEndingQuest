@@ -1929,6 +1929,42 @@ def test_what_changes_hands_is_written_before_the_party_leaves(bargain, monkeypa
     assert json.loads(history[-1]["content"])["actions"] == [settle, coins]
 
 
+@pytest.mark.parametrize("beside", ["nothing", "a peace", "a check with damage"])
+def test_an_accepted_trip_is_carried_on_only_when_nothing_was_settled_before_it(bargain, monkeypatch, beside):
+    """The place where the whole trip takes over: its plan, its time and its places are what is carried out."""
+    import json
+    from types import SimpleNamespace
+    import main
+    from core.managers import check_damage
+
+    game, seen = bargain, []
+    short, whole = SimpleNamespace(travel_minutes=8), SimpleNamespace(travel_minutes=75)
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03", "toward": "TW01"}}
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    far = dict(move, parameters={"newLocation": "TW01"})
+    actions = [move, clock] if beside != "a peace" else [game.action(2), move, clock]
+    reply = json.dumps({"narration": "They go.", "actions": actions})
+
+    def travel(action, *args, approved_transition_plan=None, transition_deferred_actions=None, **kwargs):
+        seen.append((action, approved_transition_plan, transition_deferred_actions))
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (True, None))
+    monkeypatch.setattr(main.action_handler, "plan_after_settlement", lambda plan: plan)
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop",
+                        lambda plan, rows, party: (whole, [far if row == move else row for row in rows]))
+    if beside == "a check with damage":
+        monkeypatch.setattr(check_damage, "publication_receipt_ids", lambda: ("check-1",))
+    main.process_ai_response(
+        reply, game.party, {}, [{"role": "user", "content": "Player: Then go."}], player_input="Then go.",
+        approved_transition_plan=short,
+        review_context={"candidate": reply, "player_line": "Then go.", "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
+    timed = {"action": "updateTime", "parameters": {"timeEstimate": 75}}
+    assert seen == [(far, whole, [timed]) if beside == "nothing" else (move, short, [clock])]
+
+
 def test_what_changes_hands_goes_behind_the_settlement_wherever_it_is_listed(bargain):
     import json
     import main

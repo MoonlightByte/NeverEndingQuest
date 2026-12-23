@@ -854,6 +854,11 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
         return {"ok": False, "outcome": "unavailable", "ident": ident, "correction": None}
 
 
+def ends_quest(parameters) -> bool:
+    """Whether this updatePlot reports a quest as completed or failed."""
+    return _status_word(parameters.get("newStatus")) in (COMPLETED, ENGINE_STATUS["failed"])
+
+
 def repeats_status(parameters, module, earlier=(), *, root=".") -> bool:
     """Whether this updatePlot names the status the engine's record already
     has. False for a quest that is not here, when nothing can be read, and

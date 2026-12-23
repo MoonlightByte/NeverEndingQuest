@@ -8892,6 +8892,9 @@ def process_ai_response(
             # Step 1: Process actions to update state (summary, party_tracker, etc.)
             actions_processed = False
             pre_transition_message = None
+            if not (departure_settlements or has_settlement or publication_receipt_ids()):
+                approved_transition_plan, actions = action_handler.carry_on_past_known_stop(
+                    approved_transition_plan, actions, party_tracker_data)
             transition_actions = actions[: transition_action_index + 1]
             deferred_actions = actions[transition_action_index + 1 :]
             if approved_transition_plan is not None:
