@@ -27,6 +27,7 @@ Four parts:
   reader of plot status keeps its code and reads the engine.
 """
 import collections
+import hashlib
 import json
 import os
 from typing import Any, Dict, List, Optional, Tuple
@@ -563,9 +564,11 @@ def open_quest_impacts(module, live, *, include_progress):
         return {}
 
 
-def _overlay(record, view_record, authored_impact, own=()):
+def _overlay(record, view_record, authored_impact, own=(), told=()):
     """The plot entry with the engine's status and the newest impact. Its `own`
-    parts are no requirements for a reader: with only them open it can begin."""
+    parts are no requirements for a reader: with only them open it can begin.
+    `told`: what the storyteller told once the game had closed it (keep_told); it joins
+    the log alone, and the impact stays the engine's."""
     log = [e for e in view_record.get("log") or [] if isinstance(e, dict)]
     record["status"] = ENGINE_STATUS.get(str(view_record.get("status")), str(view_record.get("status")))
     texts = [e.get("text") for e in log if isinstance(e.get("text"), str) and e.get("text")]
@@ -580,6 +583,8 @@ def _overlay(record, view_record, authored_impact, own=()):
     record["open"] = [r for r in waits if r not in own]
     record["ready"] = bool(view_record.get("ready")) or bool(
         waits and not record["open"] and view_record.get("status") in ("unstarted", "started"))
+    for row in reversed(told):  # each behind the entries that stood when it was told
+        log.insert(row["after"], {"kind": "note", "text": row["text"]})
     # The engine's log, as it happened (#544: the journal summarizes this,
     # not the authored description).
     record["log"] = [
@@ -597,6 +602,17 @@ def _overlay(record, view_record, authored_impact, own=()):
         record.pop("aheadOf", None)
         record.pop("aheadReason", None)
     return record
+
+
+def _told(module) -> Dict[str, List[Dict[str, Any]]]:
+    """{quest's short id: what was told of it once the game had closed it (checks_state.keep_told)}"""
+    from core.managers import checks_state
+
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for row in checks_state.load_checks_state().get("questTold") or []:
+        if row["quest"].startswith(quest_id(module, "")):
+            out.setdefault(_short(row["quest"]), []).append(row)
+    return out
 
 
 def _mark_bypassed(plot):
@@ -649,12 +665,14 @@ def module_complete(plot):
     return closed, len(main_plots), closed == len(main_plots) and len(main_plots) > 0
 
 
-def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any]]:
+def module_plot(module, *, root=".", busy_raises=None, told=False) -> Optional[Dict[str, Any]]:
     """The module_plot.json shape for readers: authored text from the file,
     status and impact from the engine's quests view (plus requires, open,
     ready, aheadOf, aheadReason). Without a document or engine: the file as
     it is, logged once per process. S8 R7: ``busy_raises`` bounds the view's
-    read and raises that class on a busy fence (never the file's statuses)."""
+    read and raises that class on a busy fence (never the file's statuses).
+    ``told``: with what was told of a closed quest in its log, for the writer of the
+    player's journal alone; no request of the storyteller or the reviewer has it."""
     module = (module or "").replace(" ", "_")
     data = played_plot(root, module)
     if not data:
@@ -678,16 +696,16 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
             warning("QUESTS: the engine's quest record for %s could not be read; plot status "
                     "read from module_plot.json" % module, category="plot_updates")
         return data
-    parts = played_parts(root, module)
+    parts, late = played_parts(root, module), _told(module) if told else {}
     for point in data.get("plotPoints") or []:
         if not isinstance(point, dict):
             continue
         record = view.get(point.get("id"))
         if record is not None:
-            _overlay(point, record, point.get("plotImpact"), parts.get(point.get("id"), ()))
+            _overlay(point, record, point.get("plotImpact"), parts.get(point.get("id"), ()), late.get(point.get("id"), ()))
         for sq in point.get("sideQuests") or []:
             if isinstance(sq, dict) and view.get(sq.get("id")) is not None:
-                _overlay(sq, view[sq.get("id")], sq.get("plotImpact"), parts.get(sq.get("id"), ()))
+                _overlay(sq, view[sq.get("id")], sq.get("plotImpact"), parts.get(sq.get("id"), ()), late.get(sq.get("id"), ()))
     _mark_bypassed(data)
     _offer_next(data, module, root, _deeds(played, parts), places, view)
     return data
@@ -751,8 +769,9 @@ def _named_quest(parameters, module, known):
 
 def update_line(module, parameters, view, *, root=".") -> Dict[str, Any]:
     """Map one updatePlot to an engine line. Returns {"line", "reason",
-    "guidance", "ident", "status", "notes"}: a line when the action is
-    allowed locally, else the refusal's reason and guidance."""
+    "guidance", "ident", "status", "notes", "impact"}: a line when the action is
+    allowed locally, else the refusal's reason and guidance. An empty line asks
+    nothing of the engine: the quest stands as it is."""
     p = parameters if isinstance(parameters, dict) else {}
     titles = _titles(module, root)
     ident = _named_quest(p, module, titles)
@@ -761,7 +780,7 @@ def update_line(module, parameters, view, *, root=".") -> Dict[str, Any]:
     ahead_reason, reason_notes = clean(p.get("aheadReason"))
     notes = ["plotImpact: " + c for c in impact_notes] + ["aheadReason: " + c for c in reason_notes]
     out: Dict[str, Any] = {"line": None, "reason": None, "guidance": None, "ident": ident,
-                           "status": status, "notes": notes}
+                           "status": status, "notes": notes, "impact": impact}
     known = view if view is not None else {}
     if not ident or ident not in titles:
         out["reason"] = "%s is not a quest of %s" % (ident or "(no plotPointId)", module)
@@ -782,6 +801,8 @@ def update_line(module, parameters, view, *, root=".") -> Dict[str, Any]:
                 out["line"] = "note quest %s impact %s;" % (q(qid), q(impact))
         elif now == "unstarted":
             out["line"] = "start quest %s%s;" % (q(qid), text)
+        elif now == "completed":
+            out["line"] = ""  # what is told of it is kept (_keep_told)
         else:
             out["line"] = "start quest %s%s;" % (q(qid), text)  # the engine answers E_QUEST status
     elif status == COMPLETED:
@@ -790,7 +811,7 @@ def update_line(module, parameters, view, *, root=".") -> Dict[str, Any]:
             # The game closes it with its last part. The rest of the reply stands.
             notes.append("left open: not done yet: %s" % ", ".join(waits))
             out["line"] = ""
-        elif now == "completed" and (ident in parts or quest_parts.owner(parts, ident)):
+        elif now == "completed":
             out["line"] = ""  # the game was first
         elif ahead_reason is not None:
             out["line"] = "complete quest %s ahead because %s%s;" % (q(qid), q(ahead_reason), text)
@@ -893,12 +914,23 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
             warning("QUESTS: updatePlot %s refused locally: %s" % (ident, mapped["reason"]), category="plot_updates")
             return {"ok": False, "outcome": "refused", "ident": ident,
                     "correction": correction(ident, mapped["reason"], mapped["guidance"])}
+        if mapped["line"] == "" and _keep_told(module, ident, mapped["impact"], root):
+            return {"ok": True, "outcome": "applied", "ident": ident, "correction": None}
         if mapped["line"] == "":
             info("QUESTS: updatePlot %s: %s; nothing to record"
                  % (ident, "in progress with no impact on a started quest" if mapped["status"] == IN_PROGRESS
-                    else "the game closes a quest that has parts"), category="plot_updates")
+                    else "the game closed it, or closes it with its last part"), category="plot_updates")
             return {"ok": True, "outcome": "no_change", "ident": ident, "correction": None}
         response = occupants.request(mapped["line"], request_id, root=root)
+        if ((response or {}).get("fault") or {}).get("code") == "E_REQUEST_REUSE":
+            # A turn may have several replies (one before a fight or a roll, one after it), and each counts
+            # its actions from the first: this is another report, unless its words are on record already.
+            log = ((view or {}).get(ident) or {}).get("log") or []
+            if mapped["status"] == IN_PROGRESS and mapped["impact"] and mapped["impact"] in [e.get("text") for e in log]:
+                debug("QUESTS: %s already applied" % request_id, category="plot_updates")
+                return {"ok": True, "outcome": "historical", "ident": ident, "correction": None}
+            request_id = "%s:%s" % (request_id, hashlib.sha256(mapped["line"].encode("utf-8")).hexdigest()[:12])
+            response = occupants.request(mapped["line"], request_id, root=root)
         if response is None:
             warning("QUESTS: quest_unavailable: updatePlot %s %s not recorded (engine unavailable): %s"
                     % (ident, mapped["status"], mapped["line"]), category="plot_updates")
@@ -926,6 +958,31 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
             raise  # S8 class 4: an interrupted wait ends the step
         warning("QUESTS: updatePlot %s skipped (%s)" % (ident, exc), category="plot_updates")
         return {"ok": False, "outcome": "unavailable", "ident": ident, "correction": None}
+
+
+def _keep_told(module, ident, text, root) -> bool:
+    """Keep what was told of a quest that the game had closed: the engine's log takes no more
+    of it. False when it is not closed so, the words are there already, or they cannot be
+    written: that loses the words, and neither the turn nor the arrival."""
+    from core.managers import checks_state
+    from core.managers.campaign_manager import pass_visible_wait_interrupt
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    try:
+        record = (quest_view(module, root=root) or {}).get(ident) or {}
+        log = record.get("log") or []
+        kept = (record.get("status") == "completed" and text is not None and all(entry.get("text") != text for entry in log)
+                and checks_state.keep_told(quest_id(module, ident), text, len(log)))
+    except (LiveProviderSuperseded, ReadOnlySaveStop):
+        raise  # the turn is over, or the save takes nothing more
+    except Exception as exc:  # fail forward
+        pass_visible_wait_interrupt(exc)
+        warning("QUESTS: what was told of %s is not kept (%s)" % (ident, exc), category="plot_updates")
+        return False
+    if kept:
+        info("QUESTS: %s is closed; what was told of it is kept" % ident, category="plot_updates")
+    return kept
 
 
 def ends_quest(parameters) -> bool:
@@ -994,6 +1051,8 @@ def prepare_travel_update(parameters, request_id, module, *, root=".") -> Dict[s
             return receipt
         receipt["quest_id"] = quest_id(module, mapped["ident"])
         receipt["line"] = mapped["line"]
+        if mapped["status"] in (IN_PROGRESS, COMPLETED):
+            receipt["impact"] = mapped["impact"]
         receipt["quest_status"] = "prepared"
         return receipt
     except Exception as exc:  # fail forward
@@ -1027,6 +1086,7 @@ def apply_travel_receipt(receipt, *, root=".") -> str:
     line = receipt.get("line")
     request_id = str(receipt.get("request_id") or "")
     if line == "":
+        _keep_told(receipt.get("module"), receipt.get("ident"), receipt.get("impact"), root)
         receipt["quest_status"] = "committed"
         return "committed"
     if not line or not request_id:
@@ -1047,7 +1107,9 @@ def apply_travel_receipt(receipt, *, root=".") -> str:
                 % (request_id, line), category="plot_updates")
         return "attempted_unavailable"
     fault = response.get("fault") or {}
-    if response.get("ok") or fault.get("code") == "E_NO_CHANGE":
+    # The arrival may just have closed it (apply_typed_completions): its log takes no more words.
+    late = not response.get("ok") and _keep_told(receipt.get("module"), receipt.get("ident"), receipt.get("impact"), root)
+    if response.get("ok") or late or fault.get("code") == "E_NO_CHANGE":
         receipt["quest_status"] = "committed"
         info("QUESTS: travel updatePlot %s: %s" % (request_id, line), category="plot_updates")
         return "committed"

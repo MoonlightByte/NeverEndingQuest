@@ -160,6 +160,26 @@ def keep_quest_held(items: List[str]) -> None:
         write_checks_state(state)
 
 
+_TOLD_PER_QUEST = 4
+
+
+@_locked
+def keep_told(quest: str, text: str, after: int) -> bool:
+    """#2577: what the storyteller told of a quest that the game had closed already, kept beside
+    the engine's log of it (optional key; read by utils/quest_record.py). ``after``: how many
+    entries that log had. False, with nothing written, when the same words are kept."""
+    state = load_checks_state()
+    kept = [row for row in state.get("questTold") or [] if row["quest"] == quest]
+    if any(row["text"] == text for row in kept):
+        return False
+    rest = [row for row in state.get("questTold") or [] if row["quest"] != quest]
+    state["questTold"] = [*rest, *kept, {"quest": quest, "text": text, "after": after}][-200:]
+    if len(kept) >= _TOLD_PER_QUEST:
+        state["questTold"].remove(kept[0])
+    write_checks_state(state)
+    return True
+
+
 @_locked
 def add_result(line: str, stealth: Any = None, *, failed: bool = False, won: Any = None) -> None:
     """``failed``: the check behind this line was scored and missed its DC. One mark
