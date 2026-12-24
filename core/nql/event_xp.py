@@ -44,7 +44,8 @@ OUTCOMES = {
     "flight": ("fled",),
 }
 # What became of a foe is the storyteller's to say, how that is booked is the engine's (#2577).
-DERIVED_METHODS = {"surrendered": "submission", "defeated": "takedown", "died": "takedown", "fled": "flight"}
+DERIVED_METHODS = {"departed": "parley", "surrendered": "submission", "defeated": "takedown", "died": "takedown",
+                   "fled": "flight"}
 INCOMPATIBLE = frozenset((
     "transitionLocation", "moveToLocation", "createEncounter", "createNewModule",
     "updatePartyNPCs", "moveOccupant", "returnOccupant", "setOccupantAttitude",
@@ -216,6 +217,8 @@ class Origin:
     # Who is here, payable or not, and who of them stood down for pay.
     standing: tuple = field(default=(), compare=False, repr=False)
     stood_down: tuple = field(default=(), compare=False, repr=False)
+    # Who of the eligible is a foe: a creature, or a person whom the module or the record calls hostile.
+    foes: tuple = field(default=(), compare=False, repr=False)
     # Who is here, not hostile on the record, and nobody the module lists as a threat.
     bystanders: tuple = field(default=(), compare=False, repr=False)
     # Whose fate at this place is on the record: (occupant id, name, outcome, kind).
@@ -554,7 +557,7 @@ def rate(actions, origin):
     and the first request without an answer is the last of this turn."""
     unrated = {oid for oid, price in origin.eligible if price == UNRATED} if origin else set()
     wanted = {_resolution(action["parameters"])[0] for action in actions if unrated and is_settlement(action, origin)
-              and not is_puzzle(action)} & unrated
+              and not is_puzzle(action) and not left_behind(action, actions)} & unrated
     if not wanted:
         return
     from utils.enhanced_logger import game_logger, set_script_name
@@ -881,11 +884,13 @@ def _origin(root, tracker, live, paid, owed=()):
         row = rows[oid]
         if oid not in eligible and oid in listed and _is_group(listed[oid]) and "count" in row:
             groups[oid] = Group(row["count"], 1, row["count"], _gone(row), row["count"] + _gone(row))
+    foes = tuple(oid for oid in eligible if listed[oid].kind == "creatures"
+                 or "hostile" in (listed[oid].attitude, rows[oid].get("attitude")))
     members = _members(tracker, live, place, root) if eligible or puzzles else ()
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
                   groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down,
-                  bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
+                  foes=foes, bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
                   cleared=_cleared(rows, place))
 
 
@@ -937,6 +942,13 @@ def derived_method(action):
         return None
     _, outcome = _resolution(params)
     return DERIVED_METHODS.get(outcome) if isinstance(outcome, str) else None
+
+
+def left_behind(action, actions):
+    """Whether this foe goes, by no method the reply names, in the very reply in which
+    the party leaves. It may only have been walked past, so that pays nothing."""
+    return derived_method(action) == "parley" and any(
+        isinstance(row, dict) and row.get("action") == "transitionLocation" for row in actions)
 
 
 def is_puzzle(action):
@@ -1060,10 +1072,12 @@ def is_settlement(action, origin=None):
         return True
     if origin is None or derived_method(action) is None:
         return False
-    oid, _ = _resolution(params)
+    oid, outcome = _resolution(params)
     group = dict(origin.groups).get(oid)
+    # Whoever is no foe may just go: that is worth something only as the parley the reply says it was.
     # A number or a reason that does not fit is for the engine to name: it says what is wrong.
     return (any(oid == payable for payable, _ in origin.eligible)
+            and (outcome != "departed" or oid in origin.foes)
             and (group is None or group.members(params.get("count")) is not None)
             and not occupants.dm_action_line("resolveOccupant", params, origin.module)[1])
 
@@ -1552,7 +1566,8 @@ def commit(candidate, action, approval, *, current, root=".", changes=()):
                 raise SettlementChanged("Event target changed")
             if group != dict(approval.origin.groups).get(oid):
                 raise SettlementChanged("Event group changed")
-            unpaid = price == UNRATED  # its stat block could not be made
+            # Its stat block could not be made, or nobody can say that the party sent it away.
+            unpaid = price == UNRATED or left_behind(action, actions)
         # Who stays without that pay may still earn it, even as a friend.
         owed = stands and price == UNRATED and oid not in ledger.get("owed", ())
         if owed:

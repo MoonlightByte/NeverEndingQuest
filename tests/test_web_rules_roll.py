@@ -1796,6 +1796,23 @@ def test_a_peace_with_sylara_pays_once(group_game, monkeypatch, tmp_path, how, t
         assert sylara_fight(game, monkeypatch, tmp_path, 1) == 0
 
 
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
+@pytest.mark.parametrize("hostile, outcome, each", [
+    (False, "departed", 0), (True, "departed", 100), (False, "fled", 100), (True, "fled", 100)])
+def test_sylara_may_just_go_until_she_is_a_foe(group_game, tmp_path, hostile, outcome, each):
+    """The module rates her and calls her indifferent. Only a foe that goes is taken for one who was talked away."""
+    import json
+
+    game, oid = group_game, "occ:%s/NC02/thorn_touched_dryad_sylara" % group_game.module
+    (tmp_path / "characters" / "thorn_touched_dryad_sylara.json").write_text(
+        json.dumps({"name": SYLARA, "hitPoints": 20, "maxHitPoints": 20}))
+    if hostile:
+        assert game.occupants.apply_dm_action(
+            "setOccupantAttitude", {"occupantId": oid, "attitude": "hostile"}, "dm:1", game.module, "NC02")["ok"]
+    act = {"action": "resolveOccupant", "parameters": {"occupantId": oid, "outcome": outcome, "reason": "she turns away"}}
+    assert commit_all(game, [act]) is None and game.each() == [each] * 2
+
+
 @CAMP
 @pytest.mark.parametrize("puzzle_first", [True, False])
 def test_a_solved_puzzle_and_its_guardian_standing_down_pay_once(group_game, monkeypatch, tmp_path, puzzle_first):
@@ -1921,15 +1938,63 @@ def test_group_beaten_in_part_still_pays_for_those_who_then_leave(group_game):
     assert game.settle(3) is None and game.row()["count"] == 0 and game.each() == [12, 12]
 
 
-def test_group_leaving_without_a_method_is_counted_and_earns_nothing(group_game):
+@pytest.mark.parametrize("move_first", [True, False])
+@pytest.mark.parametrize("outcome, method, each", [
+    ("departed", None, 0), ("departed", "parley", 25), ("fled", None, 25), ("surrendered", None, 25)])
+def test_who_goes_while_the_party_goes_is_recorded_and_pays_only_by_a_method(bargain, monkeypatch, move_first, outcome, method, each):
+    """The party walks on and the reply says that the bandits left: perhaps they were only passed by. They are off the
+    record all the same. Whoever runs or gives up did so because of the party."""
+    import json
+    from types import SimpleNamespace
+    import main
+
+    game, seen = bargain, []
+    act, move = game.action(2, outcome, method), {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    acts = _tidied(game, *([move, act] if move_first else [act, move]))
+    assert acts == [act, move] and game.xp.problem(acts, game.xp.freeze(game.party)) is None
+
+    def travel(action, *args, **kwargs):
+        seen.append((action["action"], game.each(), game.row()["count"]))
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (True, None))
+    monkeypatch.setattr(main.action_handler, "plan_after_settlement", lambda plan: plan)
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    reply = json.dumps({"narration": "They go, and so do you.", "actions": acts})
+    main.process_ai_response(
+        reply, game.party, {}, [{"role": "user", "content": "Player: On we go."}], player_input="On we go.",
+        approved_transition_plan=SimpleNamespace(travel_minutes=8),
+        review_context={"candidate": reply, "player_line": "On we go.",
+                        "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
+    assert seen == [("transitionLocation", [each, each], 0)]
+    assert [(e["outcome"], e["count"]) for e in game.row()["tally"]] == [(outcome, 2)]
+
+
+@SMITHS
+def test_a_departure_without_a_reason_is_told_so_by_the_engine(group_game):
     game = group_game
     act = game.action(3, method=None)
-    assert not game.xp.is_settlement(act, game.xp.freeze(game.party))
-    apply = game.occupants.apply_dm_action
-    assert not apply("resolveOccupant", game.action(5, method=None)["parameters"], "dm:1", game.module, "RO06")["ok"]
-    assert "count" not in game.row()
-    assert apply("resolveOccupant", act["parameters"], "dm:2", game.module, "RO06")["ok"]
-    assert game.row()["count"] == 0 and game.row()["tally"][0]["count"] == 3 and game.each() == [0, 0]
+    del act["parameters"]["reason"]
+    origin = game.xp.freeze(game.party)
+    assert not game.xp.is_settlement(act, origin) and game.xp.problem([act], origin) is None
+    told = game.occupants.apply_dm_action("resolveOccupant", act["parameters"], "dm:1", game.module, "RO06")
+    assert not told["ok"] and "a departed outcome needs a reason" in told["correction"]
+
+
+def test_no_stat_block_is_asked_for_somebody_the_party_leaves_behind(group_game, monkeypatch):
+    from dataclasses import replace
+    from core.generators import monster_builder
+
+    game, asked = group_game, []
+    monkeypatch.setattr(monster_builder, "build_monster_file", lambda name, *a, **k: asked.append(name) or True)
+    origin = replace(game.xp.freeze(game.party), eligible=((game.oid, game.xp.UNRATED),))
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    for acts, made in (([game.action(2, method=None), move], 0), ([game.action(2, method=None)], 1),
+                       ([game.action(2), move], 1), ([game.action(2, "fled", None), move], 1)):
+        asked.clear()
+        game.xp.rate(acts, origin)
+        assert len(asked) == made
 
 
 POST = pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "RO01"), ("My_Own_Module", "RO01")], indirect=True)
@@ -2049,7 +2114,7 @@ def test_a_group_that_went_two_ways_has_no_one_fate_to_repeat(group_game):
 
 
 @pytest.mark.parametrize("outcome, method", [
-    ("surrendered", "submission"), ("defeated", "takedown"), ("died", "takedown"), ("fled", "flight")])
+    ("departed", "parley"), ("surrendered", "submission"), ("defeated", "takedown"), ("died", "takedown"), ("fled", "flight")])
 def test_a_group_pays_the_same_without_a_method(bargain, outcome, method):
     """The reviewer is told that the engine adds the method. That has to hold for a group as for one."""
     import json
@@ -3231,8 +3296,8 @@ def test_only_leading_settlements_may_share_a_reply_with_the_move(group_game):
         assert "updateCharacterInfo" in game.xp.problem(actions, origin)
     for actions in ([sheet, settle, move], [settle, sheet, settle, move], [settle, clock, sheet, move]):
         assert game.xp.settled_before_travel(actions, origin) == 0
-    # Leaving with no method is no settlement, so the move stays first as before.
-    assert game.xp.settled_before_travel([game.action(2, method=None), move], origin) == 0
+    # Leaving with no method is recorded where they stood, before the move. It pays nothing then.
+    assert game.xp.settled_before_travel([game.action(2, method=None), move], origin) == 1
 
 
 @pytest.mark.parametrize("plan_ok", [True, False])
