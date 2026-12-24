@@ -60,6 +60,7 @@ class RollMode:
     sources: List[str] = field(default_factory=list)   # condition names, e.g. ["poisoned"]
     reason: Optional[str] = None   # engine unavailable / refused
     dice: List[Dict[str, Any]] = field(default_factory=list)  # #889: added dice in force {type, name, count, sides}
+    uncounted: List[str] = field(default_factory=list)  # sheet effects meant for this roll that the engine does not hold
 
 
 def effect_name(sheet: Dict[str, Any], condition_type: Any) -> str:
@@ -86,6 +87,14 @@ def added_dice(sheet: Dict[str, Any], records: Any) -> List[Dict[str, Any]]:
                          sum=int(record.get("sum") or 0))
         out.append(entry)
     return out
+
+
+def uncounted(world: Any, cid: str, stat: str) -> List[str]:
+    """The names of the sheet's effects whose record helps this roll but which the world does not hold
+    (genesis ``uncarried``): the roll is made without them, so nothing may say that they applied."""
+    every = {"save": "bonus:saves"}.get(stat.partition(":")[0], "bonus:checks")
+    return list(dict.fromkeys(name for holder, name, stats_ in world.uncarried
+                              if holder == cid and (stat in stats_ or every in stats_)))
 
 
 def combine(requested: Optional[str], conditions: str) -> str:
@@ -125,7 +134,7 @@ def net_mode(sheet: Dict[str, Any], stat: str, requested: Optional[str] = None, 
                 sources = sorted({effect_name(sheet, src.get("type", "")).replace(stats.STATE_PREFIX, "")
                                   for src in record.get("roll_sources") or [] if isinstance(src, dict)})
                 dice = added_dice(sheet, record.get("added_dice"))
-    return RollMode(combine(requested, conditions), sources, dice=dice)
+    return RollMode(combine(requested, conditions), sources, dice=dice, uncounted=uncounted(world, cid, stat))
 
 
 @dataclass
@@ -149,6 +158,9 @@ class CheckResult:
     # #1944: who rolled each face, "player" or "game", in face order, when the caller knows (a fight's save,
     # whose faces the caller sends); None reads the engine's own `drawn`. In memory only, never saved.
     rolled_by: Optional[List[str]] = None
+    # The live effects' flat numbers inside ``bonus`` [{name, amount}], and the effects that did not count.
+    numbers: List[Dict[str, Any]] = field(default_factory=list)
+    uncounted: List[str] = field(default_factory=list)
 
 
 def resolve(sheet: Dict[str, Any], stat: str, *, dc: Optional[int] = None, mode: Optional[str] = None,
@@ -176,7 +188,7 @@ def resolve(sheet: Dict[str, Any], stat: str, *, dc: Optional[int] = None, mode:
     try:
         response = apply.call({"world": world.source, "world_name": "check-genesis.nql", "actions": action,
                                "actions_name": "check.nql", "actor": {"kind": "character", "id": cid},
-                               "request": f"check:{os.urandom(8).hex()}"}, binary=binary)
+                               "request": f"check:{os.urandom(8).hex()}", "status": [cid]}, binary=binary)
     except apply.EngineUnavailable as error:
         return CheckResult(False, stat, name, dc, mode, reason=str(error))
     if not response.get("ok"):
@@ -194,9 +206,18 @@ def resolve(sheet: Dict[str, Any], stat: str, *, dc: Optional[int] = None, mode:
     net = record.get("roll") or (mode if mode in MODES and not sources else "normal")
     if record.get("faces") == [] and record.get("kept") is None:
         net = "fail"
+    status = next((s for s in response.get("status") or [] if isinstance(s, dict)), {})
+    numbers = [{"name": world.effect_names.get(instance, instance), "amount": amount}
+               for instance, amount in stats.effect_numbers(status, stat)]
+    lost = uncounted(world, cid, stat)
+    if lost:
+        from utils.enhanced_logger import warning
+        warning(f"CHECK: {name} {label(stat)}: {', '.join(lost)} did not count (not held by the engine)",
+                category="character_updates")
     return CheckResult(True, stat, name, dc, mode, net, sources, list(record.get("faces") or []),
                        bool(record.get("drawn")), record.get("kept"), record.get("bonus"), record.get("total"),
-                       record.get("success"), record.get("margin"), added=added_dice(sheet, record.get("added")))
+                       record.get("success"), record.get("margin"), added=added_dice(sheet, record.get("added")),
+                       numbers=numbers, uncounted=lost)
 
 
 ROLLERS = ("player", "game")
@@ -228,6 +249,12 @@ def added_text(dice: List[Dict[str, Any]]) -> str:
                    + (", the game rolled" if d.get("drawn") else "") + ")" for d in dice or [])
 
 
+def bonus_text(result: CheckResult) -> str:
+    """'+1', or '+1 +10 Pass without Trace': the character's own bonus, then each live effect's number by name."""
+    own = result.bonus - sum(n["amount"] for n in result.numbers)
+    return f"{own:+d}" + "".join(f" {n['amount']:+d} {n['name']}" for n in result.numbers)
+
+
 def describe(result: CheckResult) -> str:
     """The one line the DM reads: dice, mode and why, bonus, total, verdict."""
     what = label(result.stat)
@@ -239,7 +266,7 @@ def describe(result: CheckResult) -> str:
     modes = f", {result.mode}{why}, kept {result.kept}" if result.mode in MODES else ""
     if result.requested in MODES and result.sources and result.mode == "normal":
         modes = f" ({result.requested} for the situation and {', '.join(result.sources)} cancel)"
-    line = f"{result.character} {what}: {rolled_words(result)}{modes}; {result.kept} {result.bonus:+d}{added_text(result.added)} = {result.total}"
+    line = f"{result.character} {what}: {rolled_words(result)}{modes}; {result.kept} {bonus_text(result)}{added_text(result.added)} = {result.total}"
     if result.dc is None:
         return line + " (no DC: compare totals)"
     verdict = f"succeeds by {result.margin}" if result.success else f"fails by {-result.margin}"

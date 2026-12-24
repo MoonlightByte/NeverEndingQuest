@@ -7360,3 +7360,162 @@ def test_a_weapon_rows_damage_is_written_for_a_player(row, text):
     from core.combat.attacks import damage_text
 
     assert damage_text(row) == text
+
+
+ABILITIES = ("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")
+HARD_PULL = {"characterName": "Oda", "stat": "check:strength", "dc": 12, "reason": "lifting the mill gate"}
+
+
+@pytest.fixture
+def mill(tmp_path, monkeypatch):
+    """An invented adventure, the real rules engine and one level 1 hero whose own numbers are known. `cast` puts an
+    effect on the sheet as T079 writes one, `end` takes it off, `ask` is the storyteller's check and its answer."""
+    import json
+    from types import SimpleNamespace
+    from core.effects.lifecycle import apply_effect_ops
+    from core.managers import checks_runtime, checks_state
+    from core.nql import stats
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "modules" / "The_Silent_Mill").mkdir(parents=True)
+    (tmp_path / "characters").mkdir()
+    (tmp_path / "party_tracker.json").write_text(json.dumps({
+        "module": "The_Silent_Mill", "partyMembers": ["Oda"], "partyNPCs": [], "worldConditions": {
+            "year": 1492, "month": "Springmonth", "day": 1, "time": "09:44:00", "currentLocationId": "M01",
+            "currentLocation": "Mill Race", "currentAreaId": "SM001"}}))
+    path = tmp_path / "characters" / "oda.json"
+    sheet = {"name": "Oda", "class": "Cleric", "level": 1, "experience_points": 0, "hitPoints": 10, "maxHitPoints": 10,
+             "status": "alive", "abilities": dict(dict.fromkeys(ABILITIES, 10), dexterity=12), "temporaryEffects": [],
+             "savingThrows": ["Wisdom", "Charisma"], "skills": {"Stealth": 0, "Athletics": 0, "Perception": 0}}
+    assert stats.refresh(sheet) is None
+    path.write_text(json.dumps(sheet))
+
+    def write(operation):
+        now = json.loads(path.read_text())
+        path.write_text(json.dumps(apply_effect_ops(now, [operation])))
+
+    def cast(name, *modifiers, number=1):
+        write({"op": "add", "effect": {
+            "effectId": "fx-%d" % number, "name": name, "description": "Help on a roll.", "source": "Oda",
+            "authoredBy": "classifier", "modifiers": list(modifiers), "conditions": [], "incapacitates": False,
+            "durationKind": "minutes", "durationValue": 1, "expiration": "1492-04-01T09:45:00"}})
+
+    def ask(face=3, **change):
+        entry = checks_runtime.stage_roll_check(dict(HARD_PULL, **change))["pending"]
+        assert checks_runtime.settle_pending_rolls(str(face), [])["settled"]
+        return entry, checks_state.load_checks_state()["results"][-1]
+
+    return SimpleNamespace(cast=cast, ask=ask, sheet=lambda: json.loads(path.read_text()), start=sheet,
+                           end=lambda number=1: write({"op": "remove", "effectId": "fx-%d" % number}))
+
+
+@pytest.mark.parametrize("named, stat, counts", [
+    ("abilityCheck.strength", "check:strength", True), ("abilityCheck.strength", "skill:athletics", True),
+    ("abilityCheck.strength", "skill:stealth", False), ("abilityCheck.skill.athletics", "skill:athletics", True),
+    ("abilityCheck.skill.athletics", "check:strength", False), ("abilityChecks", "check:strength", True),
+    ("abilityChecks", "skill:stealth", True), ("abilityChecks", "save:wisdom", False)])
+@pytest.mark.parametrize("name", ["Guidance", "Prayer of the Third Bell"])
+def test_a_die_on_checks_is_asked_for_and_counted(mill, name, named, stat, counts):
+    """Seat 44: Guidance on Strength checks, a Strength check, "Guidance applies", and no d4 anywhere."""
+    mill.cast(name, {"stat": named, "die": "1d4"})
+    entry, line = mill.ask(stat=stat)
+    assert entry.get("dice", []) == ([{"name": name, "count": 1, "sides": 4}] if counts else [])
+    assert ("(%s 1d4, the game rolled)" % name in line) is counts
+    if stat == "check:strength" and counts:
+        total = int(line.split(" = ")[1].split(" ")[0])
+        assert 4 <= total <= 7 and line.startswith("Oda Strength check: the player rolled 3; 3 +0 +%d (" % (total - 3))
+
+
+@pytest.mark.parametrize("named, stat, said, total", [
+    ("abilityCheck.skill.stealth", "skill:stealth", "3 +3 +10 Hush of Reeds", 16),
+    ("abilityCheck.dexterity", "skill:stealth", "3 +3 +10 Hush of Reeds", 16),
+    ("abilityCheck.dexterity", "check:dexterity", "3 +1 +10 Hush of Reeds", 14),
+    ("abilityChecks", "skill:athletics", "3 +2 +10 Hush of Reeds", 15),
+    ("abilityCheck.skill.stealth", "check:dexterity", "3 +1", 4)])
+def test_a_number_on_checks_counts_once_and_never_stays_on_the_sheet(mill, named, stat, said, total):
+    before = mill.sheet()
+    assert before["skills"] == {"Stealth": 3, "Athletics": 2, "Perception": 2} and before["initiative"] == 1
+    mill.cast("Hush of Reeds", {"stat": named, "value": 10})
+    from core.nql import stats
+
+    def own(sheet):
+        return [sheet[key] for key in ("skills", "initiative", "senses", "expertise", "savingThrowBonuses")]
+
+    during = mill.sheet()
+    assert during["temporaryEffects"][0]["engineOwned"] is True and own(during) == own(before)
+    assert stats.refresh(during) is None and own(during) == own(before)  # a later write by the engine
+    for _ in range(2):
+        assert "; %s = %d vs DC 12" % (said, total) in mill.ask(stat=stat)[1]
+    mill.end()
+    assert own(mill.sheet()) == own(before) and mill.sheet()["temporaryEffects"] == []
+    assert "Hush" not in mill.ask(stat=stat)[1]
+
+
+def test_one_effect_helps_one_roll_once(mill):
+    mill.cast("Miller's Blessing", *({"stat": stat, "value": 2} for stat in (
+        "abilityCheck.strength", "abilityCheck.skill.athletics", "abilityChecks")))
+    assert "; 3 +2 +2 Miller's Blessing = 7 vs" in mill.ask(stat="skill:athletics")[1]
+    mill.cast("Heavy Air", {"stat": "abilityCheck.strength", "value": -1}, number=2)
+    assert "; 3 +0 -1 Heavy Air +2 Miller's Blessing = 4 vs" in mill.ask()[1]
+    mill.cast("Miller's Blessing", {"stat": "abilityCheck.strength", "value": 3},
+              {"stat": "abilityCheck.skill.athletics", "value": 1}, number=3)
+    assert "; 3 +2 -1 Heavy Air +3 Miller's Blessing = 7 vs" in mill.ask(stat="skill:athletics")[1]
+
+
+def test_one_spell_cast_twice_helps_once_and_a_help_on_every_check_is_no_loss(mill):
+    """Two effects of one name do not combine (D-889b-neq-1), and the second is not called lost where the first helps."""
+    from copy import deepcopy
+    from core.nql import checks
+
+    mill.cast("Miller's Blessing", {"stat": "abilityChecks", "value": 2}, {"stat": "abilityCheck.strength", "value": 1})
+    sheet = mill.sheet()
+    second = dict(deepcopy(sheet["temporaryEffects"][0]), effectId="fx-2", source="Bram")
+    second["modifiers"].append({"stat": "savingThrow.wisdom", "die": "1d4"})
+    sheet["temporaryEffects"].append(second)
+    scored = checks.resolve(sheet, "check:strength", dc=12, faces=[3])
+    assert (scored.total, scored.numbers, scored.uncounted) == (5, [{"name": "Miller's Blessing", "amount": 2}], [])
+    assert checks.resolve(sheet, "save:wisdom", dc=12, faces=[3]).uncounted == ["Miller's Blessing"]
+
+
+@pytest.mark.parametrize("change", [{"engineOwned": False}, {"authoredBy": "legacy"}, {"effectId": "a:b"}])
+def test_a_help_the_engine_does_not_hold_is_named_as_not_counted(mill, change):
+    from core.nql import checks
+
+    mill.cast("Guidance", {"stat": "abilityCheck.strength", "die": "1d4"})
+    sheet = mill.sheet()
+    assert checks.net_mode(sheet, "check:strength").uncounted == []
+    sheet["temporaryEffects"][0].update(change)
+    net, scored = checks.net_mode(sheet, "check:strength"), checks.resolve(sheet, "check:strength", dc=12, faces=[3])
+    assert net.uncounted == scored.uncounted == ["Guidance"] and net.dice == scored.added == []
+    assert checks.describe(scored) == "Oda Strength check: the player rolled 3; 3 +0 = 3 vs DC 12: fails by 9"
+    assert checks.resolve(sheet, "skill:stealth", dc=12, faces=[3]).uncounted == []
+
+
+@pytest.mark.parametrize("modifier, least, most", [
+    ({"stat": "initiative", "value": 5}, 5, 5), ({"stat": "initiative", "die": "1d4"}, 1, 4),
+    ({"stat": "abilityCheck.dexterity", "value": 3}, 3, 3), ({"stat": "abilityChecks", "value": 2}, 2, 2),
+    ({"stat": "abilityCheck.strength", "value": 5}, 0, 0)])
+def test_a_help_on_initiative_counts_when_a_fight_starts(mill, monkeypatch, modifier, least, most):
+    from core.generators.combat_builder import _roll_initiative
+    from core.nql import checks
+
+    monkeypatch.setattr(checks, "fresh_seed", lambda: (7, 11))  # the same d20 with and without the help
+    alone = _roll_initiative(mill.sheet(), True)
+    mill.cast("Quick Bell", modifier)
+    assert least <= _roll_initiative(mill.sheet(), True) - alone <= most
+
+
+def test_the_record_and_the_engine_share_one_table():
+    from core.effects.model import engine_stats, normalize_modifier
+    from core.nql import checks, srd_stats
+
+    named = (["abilityChecks", "savingThrows", "initiative"] + ["abilityCheck." + a for a in ABILITIES]
+             + ["savingThrow." + a for a in ABILITIES] + ["abilityCheck.skill." + s for s in srd_stats.SKILLS])
+    reached = set()
+    for stat in named:
+        assert normalize_modifier({"stat": stat, "die": "1d4"}) == {"stat": stat, "die": "1d4"}
+        assert set(engine_stats(stat)) <= set(checks.STATS) | {"bonus:checks", "bonus:saves"} and engine_stats(stat)
+        reached.update(engine_stats(stat))
+    assert reached == set(checks.STATS) | {"bonus:checks", "bonus:saves"}
+    for stat in ("armorClass", "speed", "damageRolls", "spellSaveDC", "abilities.strength", "luck", None):
+        assert engine_stats(stat) == ()

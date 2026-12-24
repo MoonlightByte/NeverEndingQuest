@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.effects import features
 from core.effects.clock import DAYS_PER_MONTH, SECONDS_PER_DAY
 from core.effects.effective import _effect_name_key, _live_effects
-from core.effects.model import _MODIFIER_DIE, canonical_stat
+from core.effects.model import _MODIFIER_DIE, canonical_stat, engine_stats
 from core.leveling import tables as leveling_tables
 from core.nql import class_conditions, item_catalog, srd_stats, stats
 
@@ -126,6 +126,9 @@ class Genesis:
     # weapon proficiency, a multiclass sheet's Martial Arts die or second
     # Unarmored Defense). Unlike gaps, they never stop an AC projection.
     notes: List[str] = field(default_factory=list)
+    # (char id, effect name, engine stats) of a sheet effect's help on a d20 roll that this
+    # world does not hold: the roll is made without it (core/nql/checks says so, typed).
+    uncarried: List[Tuple[str, str, Tuple[str, ...]]] = field(default_factory=list)
 
 
 ABILITY_NAMES = ("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")
@@ -905,42 +908,77 @@ def effect_defense_recipes(sheets: List[Dict[str, Any]], gaps: Optional[List[str
     return "".join(out)
 
 
-def _die_engine_stat(stat: Any) -> Optional[str]:
-    """The engine stat an added die names (#889): saves and ability checks.
-    Attack-roll dice are not the engine's: code rolls them in combat."""
-    if not isinstance(stat, str):
-        return None
-    if stat == "savingThrows":
-        return "bonus:saves"
-    if stat == "abilityChecks":
-        return "bonus:checks"
-    if stat.startswith("savingThrow.") and stat[12:] in ABILITY_NAMES:
-        return "save:" + stat[12:]
-    if stat.startswith("abilityCheck.skill.") and stat[19:] in srd_stats.SKILLS:
-        return "skill:" + stat[19:]
-    return None
-
-
 def unrolled_die_stats(effect: Dict[str, Any]) -> List[str]:
     """The stats an effect's added dice name that nobody rolls (#889 fail forward: the effect
     applies without them). Attack-roll dice are code's, so they are not listed."""
     return [str(m.get("stat")) for m in effect.get("modifiers") or []
             if isinstance(m, dict) and isinstance(m.get("die"), str)
-            and m.get("stat") != "attackRolls" and _die_engine_stat(m.get("stat")) is None]
+            and m.get("stat") != "attackRolls" and not engine_stats(m.get("stat"))]
+
+
+def _is_check_stat(stat: str) -> bool:
+    return stat in ("bonus:checks", "initiative") or stat.startswith(("check:", "skill:"))
+
+
+def _once_per_roll(found: List[Tuple[str, Any]], size: Any) -> List[Tuple[str, Any]]:
+    """One effect helps one roll once: of several modifiers that reach the same engine stat (an
+    ability and one of its skills) the larger stays, and beside a help on every check no equal
+    or smaller one on a single check."""
+    best: Dict[str, Any] = {}
+    for stat, amount in found:
+        if stat not in best or size(amount) > size(best[stat]):
+            best[stat] = amount
+    every = best.get("bonus:checks")
+    return [(stat, amount) for stat, amount in best.items()
+            if every is None or stat == "bonus:checks" or not _is_check_stat(stat) or size(amount) > size(every)]
+
+
+def effect_check_numbers(effect: Dict[str, Any]) -> List[Tuple[str, int]]:
+    """[(engine stat, amount)] for the effect's flat numbers on ability checks and Initiative (Pass
+    without Trace: +10 on one skill). Apart from effect_engine_modifiers, whose numbers the sheet
+    stores: these reach a roll only, and stats.write_back keeps them off the sheet."""
+    return _once_per_roll([(stat, modifier["value"]) for modifier in effect.get("modifiers") or []
+                           if isinstance(modifier, dict) and type(modifier.get("value")) is int and modifier["value"]
+                           for stat in engine_stats(modifier.get("stat")) if _is_check_stat(stat)], abs)
 
 
 def effect_engine_dice(effect: Dict[str, Any]) -> List[Tuple[str, int, int]]:
     """[(engine stat, count, sides)] for the effect's added dice (#889: Bless
     1d4 on saves, Guidance 1d4 on one skill). effect_engine_modifiers never
     reads them, so every flat-number consumer is unchanged."""
-    out: List[Tuple[str, int, int]] = []
+    out: List[Tuple[str, Tuple[int, int]]] = []
     for modifier in effect.get("modifiers") or []:
         if not isinstance(modifier, dict) or not isinstance(modifier.get("die"), str):
             continue
-        engine_stat = _die_engine_stat(modifier.get("stat"))
-        if engine_stat is not None and _MODIFIER_DIE.fullmatch(modifier["die"]):
-            count, sides = modifier["die"].split("d")
-            out.append((engine_stat, int(count), int(sides)))
+        if _MODIFIER_DIE.fullmatch(modifier["die"]):
+            count, sides = map(int, modifier["die"].split("d"))
+            out.extend((stat, (count, sides)) for stat in engine_stats(modifier.get("stat")))
+    return [(stat, *die) for stat, die in _once_per_roll(out, lambda die: die[0] * die[1])]
+
+
+def _roll_help_stats(effect: Dict[str, Any]) -> List[str]:
+    """The engine stats of every number or die the effect's record adds to a check, a save or Initiative."""
+    return [stat for modifier in effect.get("modifiers") or []
+            if isinstance(modifier, dict) and (isinstance(modifier.get("die"), str) or modifier.get("value"))
+            for stat in engine_stats(modifier.get("stat"))]
+
+
+def uncarried_helps(sheet: Dict[str, Any], cid: str,
+                    carried: Dict[str, List[str]]) -> List[Tuple[str, str, Tuple[str, ...]]]:
+    """(char id, effect name, engine stats) of each help on a d20 roll that the sheet records and the
+    world does not hold. ``carried`` is effectId -> the engine stats it was declared with. A second
+    effect of one name is no loss where the first already helps the roll."""
+    held = {(_effect_name_key(effect), stat) for effect in sheet.get("temporaryEffects") or []
+            if isinstance(effect, dict) for stat in carried.get(str(effect.get("effectId")), ())}
+    out = []
+    for effect in sheet.get("temporaryEffects") or []:
+        if not isinstance(effect, dict) or not isinstance(effect.get("modifiers"), list):
+            continue
+        lost = tuple(stat for stat in dict.fromkeys(_roll_help_stats(effect))
+                     if (_effect_name_key(effect), stat) not in held
+                     and not (_is_check_stat(stat) and (_effect_name_key(effect), "bonus:checks") in held))
+        if lost:
+            out.append((cid, str(effect.get("name") or effect.get("effectId")), lost))
     return out
 
 
@@ -995,7 +1033,7 @@ def effect_type_line(effect: Dict[str, Any], modifiers: List[Tuple[str, int]],
             parts.append(f'modifier "m{index}" stat "defense" at least {amount};')
         elif kind == "saves":
             parts.append(f'modifier "m{index}" stat "bonus:saves" add {amount};')
-        elif kind == "speed" or kind.startswith("save:"):
+        elif kind == "speed" or kind.startswith("save:") or _is_check_stat(kind):
             parts.append(f'modifier "m{index}" stat {_q(kind)} add {amount};')
         else:
             parts.append(f'modifier "m{index}" resource "hp" maximum add {amount};')
@@ -1010,7 +1048,8 @@ def _effect_lines(sheet: Dict[str, Any], cid: str, gaps: List[str],
                   names: Dict[str, str], clock_tick: Optional[int] = None,
                   first_holders: Optional[Dict[str, str]] = None,
                   ids: Optional[Dict[Tuple[str, str], Tuple[str, str]]] = None,
-                  notes: Optional[List[str]] = None) -> Tuple[List[str], List[str]]:
+                  notes: Optional[List[str]] = None,
+                  uncarried: Optional[List[Tuple[str, str, Tuple[str, ...]]]] = None) -> Tuple[List[str], List[str]]:
     """(condition type lines, instance lines) for the sheet's effects.
 
     A type is declared for every live effect the engine can hold, so a later
@@ -1029,6 +1068,7 @@ def _effect_lines(sheet: Dict[str, Any], cid: str, gaps: List[str],
     instances: List[str] = []
     seen: set = set()
     dice_names: set = set()
+    carried: Dict[str, List[str]] = {}
     for effect in live_effects(sheet):
         modifiers = effect_engine_modifiers(effect)
         if modifiers is None:
@@ -1057,21 +1097,26 @@ def _effect_lines(sheet: Dict[str, Any], cid: str, gaps: List[str],
         # do not combine, so among one name only the first carries them
         # (owner D-889b-neq-1, as core.effects.effective.modifier_dice).
         dice: Tuple[Tuple[str, int, int], ...] = ()
+        numbers: List[Tuple[str, int]] = []
         if effect.get(EFFECT_ENGINE_OWNED) is True:
             dice = tuple(effect_engine_dice(effect))
+            numbers = effect_check_numbers(effect)
             unrolled = unrolled_die_stats(effect)
             if unrolled:
                 # Fail forward: the effect applies without that die.
                 gaps.append(f"{cid}: effect {effect.get('name')!r} adds a die on {', '.join(unrolled)}, "
                             "which the engine does not roll; the effect applies without it")
             key = _effect_name_key(effect)
-            if dice and key is not None:
+            if (dice or numbers) and key is not None:
                 if key in dice_names:
-                    dice = ()
+                    dice, numbers = (), []
                 else:
                     dice_names.add(key)
         if effect.get(EFFECT_ENGINE_OWNED) is True:
+            carried[eid] = ["bonus:saves" if kind == "saves" else kind for kind, _ in modifiers + numbers]
+            carried[eid].extend(row[0] for row in dice)
             modifiers.extend(("speed", amount) for amount in _speed_modifiers(effect))
+            modifiers.extend(numbers)
         types.append(effect_type_line(effect, modifiers, dice, tid))
         iid = effect_instance_id(effect, scope)
         if ids is not None:
@@ -1082,6 +1127,8 @@ def _effect_lines(sheet: Dict[str, Any], cid: str, gaps: List[str],
             timed = clock_tick is not None and type(expires) is int and effect.get("roundsRemaining") is None
             ticks = f" ticks {max(1, expires - clock_tick)}" if timed else ""
             instances.append(f"condition {_q(iid)} of {_q(tid)} to {_q(cid)}{ticks};")
+    if uncarried is not None:
+        uncarried.extend(uncarried_helps(sheet, cid, carried))
     return types, instances
 
 
@@ -1530,6 +1577,7 @@ def build_world(sheets: List[Dict[str, Any]], location: str, location_name: str 
     effect_types: List[str] = []
     effect_names: Dict[str, str] = {}
     effect_ids: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    uncarried: List[Tuple[str, str, Tuple[str, ...]]] = []
     first_holders = effect_first_holders(sheets)
     all_ids: set = set()
     carried: Dict[str, str] = {}
@@ -1608,7 +1656,8 @@ def build_world(sheets: List[Dict[str, Any]], location: str, location_name: str 
             if kind.startswith(class_conditions.AC_FORMULA_PREFIX) and kind not in condition_types:
                 condition_types.append(kind)  # #1433: declared only in a world whose sheet holds it
             conditions.append(f"condition {_q(kind + ':' + cid.split(':', 1)[1])} of {_q(kind)} to {_q(cid)};")
-        types, instances = _effect_lines(sheet, cid, gaps, effect_names, clock_tick, first_holders, effect_ids, notes)
+        types, instances = _effect_lines(sheet, cid, gaps, effect_names, clock_tick, first_holders, effect_ids, notes,
+                                         uncarried)
         effect_types.extend(types)
         conditions.extend(instances)
         # Older typed effects may lack an engine instance. Read their speed
@@ -1814,7 +1863,8 @@ def build_world(sheets: List[Dict[str, Any]], location: str, location_name: str 
     lines.extend(charged[0])
     return Genesis(source="\n".join(lines) + "\n", location=loc, character_ids=character_ids, item_ids=item_ids,
                    container_ids=container_ids, content_ids=content_ids, effect_names=effect_names, gaps=gaps,
-                   carried=carried, notes=notes, effect_ids=effect_ids, held_hands=held)
+                   carried=carried, notes=notes, effect_ids=effect_ids, held_hands=held,
+                   uncarried=uncarried)
 
 
 def expected_armor_class(sheet: Dict[str, Any]) -> Tuple[Optional[int], List[str]]:
