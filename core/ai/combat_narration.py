@@ -686,7 +686,7 @@ def render_committed_events(encounter, events):
         targets = fact.get("targets") or []
         target = targets[0] if targets else None
         target_name = target.get("targetName") if isinstance(target, dict) else None
-        if fact.get("kind") == "attack":
+        if fact.get("kind") == "attack" or "hit" in fact:
             # NUM-B2: a committed draw is part of the swing
             attacker = "%s draws the %s and" % (actor, fact["drew"]) if fact.get("drew") else actor
             if fact.get("hit"):
