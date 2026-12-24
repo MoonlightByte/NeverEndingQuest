@@ -17,6 +17,8 @@ what the game can see for itself; any one way is enough:
 - solved: the module's puzzle is on record as solved.
 
 A part without a way that can be seen is the storyteller's to report by its id.
+`after` names parts of the same entry without which this one cannot be done: when
+it is done, so are they, whoever saw it.
 The list is read from the played file, as `completion` is: a game that began
 without parts plays as before. Only ids, numbers and records are compared, never
 words. utils/quest_record.py declares the parts and closes them.
@@ -75,6 +77,20 @@ def ways(part) -> Dict[str, list]:
     return out
 
 
+def before(own, key) -> List[str]:
+    """The full ids of the entry's parts that are done when this one is: those that
+    it comes `after`, and those that they do."""
+    entry, out, todo = key[:len(key) - len(own[key]["id"])], [], [key]
+    while todo:
+        named = own[todo.pop()].get("after")
+        for ident in named if isinstance(named, list) else ():
+            other = entry + ident if isinstance(ident, str) else None
+            if other in own and other != key and other not in out:
+                out.append(other)
+                todo.append(other)
+    return out
+
+
 def rooms(part) -> set:
     """Every place that a usable way of this part names."""
     way = ways(part)
@@ -116,6 +132,11 @@ def faults(plot, rooms, occupants_at, items, puzzles) -> List[str]:
     for own in declared(plot).values():
         for key, part in own.items():
             way = ways(part)
+            after = part.get("after", [])
+            if (not isinstance(after, list) or len(set(map(str, after))) != len(after)
+                    or any(ident == part["id"] or ident not in [row["id"] for row in own.values()] for ident in after)
+                    or any(key in before(own, other) for other in before(own, key))):
+                out.append("%s: `after` names something else than other parts of its quest" % key)
             done = part.get("done", {})
             for kind, rows in done.items() if isinstance(done, dict) else [("nothing", None)]:
                 if len(way.get(kind, ())) != (len(rows) if isinstance(rows, list) else -1):

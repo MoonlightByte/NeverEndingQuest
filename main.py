@@ -3864,10 +3864,13 @@ def _transition_outcome_lines(checkpoint, party):
 
 
 def _append_transition_outcomes(narration, checkpoint, party):
+    from utils.completed_scenes import arrival_line
+
     lines = _transition_outcome_lines(checkpoint, party)
-    if not lines:
-        return narration
-    return "%s\n\n%s" % (narration.rstrip(), " ".join(lines))
+    world = party.get("worldConditions") if isinstance(party, dict) else None
+    told = arrival_line(party.get("module"), world.get("currentLocationId")) if isinstance(world, dict) else None
+    paragraphs = [text for text in (told, " ".join(lines)) if text]  # #2577: what a finished deed brings here
+    return "\n\n".join([narration.rstrip(), *paragraphs]) if paragraphs else narration
 
 
 def _publish_transition_narration(checkpoint, scope, publish, publication):

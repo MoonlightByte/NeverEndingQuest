@@ -1142,6 +1142,18 @@ def typed_open_ids(module, *, root=".") -> List[str]:
     return [ident for ident, _ in blocks if not is_closed(records.get(ident))]
 
 
+def _part_done(module, key, row, root) -> None:
+    from core.nql import occupants
+
+    request_id = "part:%s:%s" % (module, key)
+    line = "complete quest %s impact %s;" % (q(quest_id(module, key)), q(clean(row["label"])[0]))
+    answer = occupants.request(line, request_id, root=root, bounded=True)
+    if answer and answer.get("ok"):
+        info("QUESTS: part done %s: %s" % (request_id, line), category="plot_updates")
+    else:
+        warning("QUESTS: part %s not recorded (%s)" % (key, (answer or {}).get("fault")), category="plot_updates")
+
+
 def _close_with_parts(module, root) -> List[str]:
     """Complete every quest whose parts are all completed, once: one the DM
     reopens stays open. Returns the ids closed here."""
@@ -1151,6 +1163,14 @@ def _close_with_parts(module, root) -> List[str]:
     closed: List[str] = []
     for ident, own in played_parts(root, module).items():
         view = quest_view(module, root=root) or {}
+        ahead = {key: quest_parts.before(own, key) for key in own}
+        for key in own:  # who did a later deed has done what it needs
+            record = view.get(key) or {}
+            if (record.get("status") in ("unstarted", "started")
+                    and any(key in ahead[other] and (view.get(other) or {}).get("status") == "completed" for other in own)
+                    and not any(entry.get("kind") == "reopened" for entry in record.get("log") or [])):
+                _part_done(module, key, own[key], root)
+        view = quest_view(module, root=root) or {}
         record = view.get(ident)
         if (not record or record.get("status") not in ("unstarted", "started")
                 or any((view.get(key) or {}).get("status") != "completed" for key in own)):
@@ -1159,7 +1179,8 @@ def _close_with_parts(module, root) -> List[str]:
         if ended is None:
             continue
         # What the last part brought is what the quest brought.
-        texts = [(e.get("tick") or 0, n, e["text"]) for n, key in enumerate(own)
+        last = [key for key in own if not any(key in keys for keys in ahead.values())] or own
+        texts = [(e.get("tick") or 0, n, e["text"]) for n, key in enumerate(last)
                  for e in view[key].get("log") or [] if e.get("text")]
         line = _done_line(module, ident, view, ended, max(texts)[2] if texts else None, root)
         request_id = "parts:%s:%s" % (module, ident)
@@ -1211,22 +1232,13 @@ def _closed_note(ident, impact) -> str:
 
 def _close_parts(module, parts, places, done, root) -> None:
     """Complete each open part that is done by the game's own records, once."""
-    from core.nql import occupants
-
     view = quest_view(module, root=root) or {}
     seen = quest_parts.Seen(module, places, root=root)
     waiting = [(key, row) for own in parts.values() for key, row in own.items()
                if (view.get(key) or {}).get("status") in ("unstarted", "started")]
     for key, row in waiting:
-        request_id = "part:%s:%s" % (module, key)
-        if request_id in done or not quest_parts.met(row, seen, _completion_met):
-            continue
-        line = "complete quest %s impact %s;" % (q(quest_id(module, key)), q(clean(row["label"])[0]))
-        answer = occupants.request(line, request_id, root=root, bounded=True)
-        if answer and answer.get("ok"):
-            info("QUESTS: part done %s: %s" % (request_id, line), category="plot_updates")
-        else:
-            warning("QUESTS: part %s not recorded (%s)" % (key, (answer or {}).get("fault")), category="plot_updates")
+        if "part:%s:%s" % (module, key) not in done and quest_parts.met(row, seen, _completion_met):
+            _part_done(module, key, row, root)
     quest_parts.keep_held([row for _, row in waiting], seen)
 # Going on (#2577) ----------------------------------------------------------
 # The main line is a chain, and most of its steps close only when the

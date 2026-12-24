@@ -55,6 +55,7 @@
                 "locationId": {"type": "string", "minLength": 1},
                 "description": {"type": "string", "minLength": 1},
                 "dmInstructions": {"type": "string", "minLength": 1},
+                "onArrival": {"description": "What the party notices the first time it comes here with the deed done; the game shows the text as it stands. present: only while one of these occupants is still here.", "type": "object", "additionalProperties": false, "required": ["text"], "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 240, "pattern": "^[ -~]+$"}, "present": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[a-z0-9_-]+$"}}}},
                 "omit": {"type": "object", "minProperties": 1, "propertyNames": {"enum": ["features", "dcChecks", "plotHooks"]},
                   "additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 0}}}
               }
@@ -91,6 +92,7 @@
               "properties": {
                 "id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$"},
                 "label": {"description": "The deed in plain words. The player reads it in the journal.", "type": "string", "minLength": 8, "maxLength": 80},
+                "after": {"description": "Ids of parts of the same entry that this deed needs: with it, they are done too.", "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$"}},
                 "completedScenes": {"description": "As on the entry itself, for when this part is done.", "type": "array", "minItems": 1, "items": {"type": "object"}},
                 "done": {
                   "description": "What the game can see for itself; any one way is enough. Left out, the storyteller reports the part by its id.",
@@ -211,6 +213,7 @@
                       "locationId": {"type": "string", "minLength": 1},
                       "description": {"type": "string", "minLength": 1},
                       "dmInstructions": {"type": "string", "minLength": 1},
+                      "onArrival": {"description": "What the party notices the first time it comes here with the deed done; the game shows the text as it stands. present: only while one of these occupants is still here.", "type": "object", "additionalProperties": false, "required": ["text"], "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 240, "pattern": "^[ -~]+$"}, "present": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[a-z0-9_-]+$"}}}},
                       "omit": {"type": "object", "minProperties": 1, "propertyNames": {"enum": ["features", "dcChecks", "plotHooks"]},
                         "additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 0}}}
                     }
@@ -247,6 +250,7 @@
                     "properties": {
                       "id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$"},
                       "label": {"description": "The deed in plain words. The player reads it in the journal.", "type": "string", "minLength": 8, "maxLength": 80},
+                      "after": {"description": "Ids of parts of the same entry that this deed needs: with it, they are done too.", "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$"}},
                       "completedScenes": {"description": "As on the entry itself, for when this part is done.", "type": "array", "minItems": 1, "items": {"type": "object"}},
                       "done": {
                         "description": "What the game can see for itself; any one way is enough. Left out, the storyteller reports the part by its id.",

@@ -10,9 +10,19 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip()) and value.isprintable()
 
 
+def _valid_arrival(said):
+    """`onArrival`: what the party notices the first time it comes here with the deed done; the
+    engine shows it as written. `present`: only while one of these occupants is still here."""
+    return (isinstance(said, dict) and not set(said) - {"text", "present"} and _text(said.get("text"))
+            and said["text"].isascii() and len(said["text"]) <= 240
+            and ("present" not in said or isinstance(said["present"], list) and bool(said["present"])
+                 and all(map(_text, said["present"]))))
+
+
 def _valid_scene(row):
-    if (not isinstance(row, dict) or set(row) - {"locationId", "description", "omit", "dmInstructions"}
+    if (not isinstance(row, dict) or set(row) - {"locationId", "description", "omit", "dmInstructions", "onArrival"}
             or not _text(row.get("locationId")) or not _text(row.get("description"))
+            or ("onArrival" in row and not _valid_arrival(row["onArrival"]))
             or ("dmInstructions" in row and not _text(row["dmInstructions"]))):
         return False
     if "omit" not in row:
@@ -26,13 +36,14 @@ def _valid_scene(row):
 
 
 def clean_scenes(plot, locations):
-    """Filter an author's detached plot in place. Never choose between competing rows."""
+    """Filter an author's detached plot in place. Never choose between competing rows: only the
+    parts of one quest, and that quest, may each have a scene for the same room, in their order."""
     entries = quest_parts.with_entries(plot)
     ids = Counter(key for key, _, _ in entries if _text(key))
     rooms = Counter(room for room in locations if _text(room))
     candidates = []
     dropped = []
-    for key, _, entry in entries:
+    for key, parent, entry in entries:
         if "completedScenes" not in entry:
             continue
         scenes = entry.pop("completedScenes")
@@ -41,12 +52,15 @@ def clean_scenes(plot, locations):
             continue
         for row in scenes:
             if _valid_scene(row) and rooms[row["locationId"]] == 1:
-                candidates.append((key, entry, row))
+                candidates.append((key, parent if entry.get("id") != key else key, entry, row))
             else:
                 dropped.append(key)
-    targets = Counter(row["locationId"] for _, _, row in candidates)
-    for key, entry, row in candidates:
-        if targets[row["locationId"]] == 1:
+    owners = {}
+    for key, quest, _, row in candidates:
+        owners.setdefault(row["locationId"], []).append((quest, key))
+    for key, _, entry, row in candidates:
+        rivals = owners[row["locationId"]]
+        if len({quest for quest, _ in rivals}) == 1 and len(set(rivals)) == len(rivals):
             entry.setdefault("completedScenes", []).append(row)
         else:
             dropped.append(key)
@@ -157,6 +171,7 @@ def matching_plot(root, module, wanted=lambda plot: True):
 
 
 def _scene(module, room):
+    """(the quest or part that is over, its row for this room), or None."""
     from utils.module_lifecycle import validate_module_name
 
     module = validate_module_name(module.replace(" ", "_"))
@@ -178,16 +193,45 @@ def _scene(module, room):
     prefix = "loc:%s/" % module
     clean_scenes(plot, [p[len(prefix):] for p in live["places"] if p.startswith(prefix)])
     parts = quest_record.played_parts(root, module)
+
+    def over(key):
+        return [q["status"] for q in live["quests"] if q["id"] == quest_record.quest_id(module, key)] == [quest_record.COMPLETED]
+
+    whole, own = None, []
     for key, parent, entry in quest_parts.with_entries(plot):
         for row in entry.get("completedScenes", []):
-            if row["locationId"] == room:
-                if entry.get("id") != key and not quest_parts.owner(parts, key):
-                    key = parent  # a game begun before the quest had parts: the whole quest counts
-                qid = quest_record.quest_id(module, key)
-                states = [q["status"] for q in live["quests"] if q["id"] == qid]
-                if states == [quest_record.COMPLETED]:
-                    return row
-    return None
+            if row["locationId"] == room and entry.get("id") == key:
+                whole = (key, row) if over(key) else None
+            elif row["locationId"] == room:
+                own.append((key, parent, row))
+    if whole or not own:
+        return whole
+    if not quest_parts.owner(parts, own[0][0]):
+        # A game begun before the quest had parts: the whole quest counts, if that says which scene.
+        return own[0][1:] if len(own) == 1 and over(own[0][1]) else None
+    return next(((key, row) for key, _, row in reversed(own) if over(key)), None)
+
+
+def arrival_line(module, room):
+    """The author's line for the party that has just come to this room, the first time since the
+    deed was done, by the engine's journal. None at any other time, or when it cannot be known."""
+    from core.nql import occupants
+
+    try:
+        key, row = _scene(module, room) or (None, {})
+        said, module = row.get("onArrival"), module.replace(" ", "_")
+        record = (quest_record.quest_view(module) or {}).get(key) or {}
+        ticks = [entry["tick"] for entry in record.get("log") or [] if entry["kind"] == quest_record.COMPLETED]
+        if not said or not ticks or quest_record._left_since((room,), ticks[-1], module, "."):
+            return None
+        if "present" in said:
+            place = occupants.place_id(module, room)
+            here = {o["id"] for view in occupants.view([place]) or () for o in view.get("present") or ()}
+            if not any("occ:%s/%s/%s" % (module, room, name) in here for name in said["present"]):
+                return None
+        return said["text"]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        return None
 
 
 def project(module, location):
@@ -219,7 +263,7 @@ def spent_checks(module, room):
 
 def _with_scene(module, location):
     try:
-        scene = _scene(module, location["locationId"])
+        _, scene = _scene(module, location["locationId"]) or (None, None)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         return location
     if not scene:

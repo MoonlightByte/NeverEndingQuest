@@ -243,7 +243,7 @@ def clean_leads(plot, locations):
         if isinstance(location, dict) and isinstance(location.get("locationId"), str):
             rooms.setdefault(location["locationId"], []).append(location)
     rows = quests.entries(plot)
-    ids = Counter(key for key, _, _ in rows if isinstance(key, str))
+    ids = Counter(key for key, _, _ in quest_parts.with_entries(plot) if isinstance(key, str))
     dropped = []
     for key, _, entry in rows:
         if FIELD not in entry:
@@ -537,6 +537,9 @@ def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
     clean_leads(authored, [node["location_data"] for node in atlas.nodes.values()])
     plans = {key: e[FIELD] for key, _, e in quests.entries(authored) if FIELD in e}
     status = {key: e["status"] for key, _, e in rows}
+    prefix = quests.quest_id(atlas.module, "")
+    held = {r["id"][len(prefix):]: _WORD.get(r["status"]) for r in atlas.live["quests"] if r["id"].startswith(prefix)}
+    status.update({part: held.get(part) for own in quest_parts.declared(authored).values() for part in own})
     ticks, (first, left) = _ticks(atlas.module, atlas.live), _stays(atlas.module, atlas.live)
 
     def returned(places, quest, passed):
@@ -544,7 +547,7 @@ def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
         every condition in `passed` came true. False when the order is not recorded."""
         since, after = [ticks.get(quest)], []
         for when in passed:
-            since += [ticks.get(key) for key in when.get("completed", ())]
+            since += [ticks.get(key) for key in asked(when, quest)]
             if "visited" in when:
                 seen = [first.get(key) for key in when["visited"] if atlas.been(key)]
                 after.append(None if None in seen else min(seen, default=None))
@@ -554,11 +557,18 @@ def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
         return any(tick > max(since) and turn > max(after, default=-1)
                    for turn, tick in (left[key] for key in places if key in left))
 
+    def asked(when, quest):
+        """What `completed` asks for. A game begun before the quest had these parts goes by the
+        rest of the condition, or by the quest when there is no rest."""
+        named = when.get("completed", [])
+        known = [key for key in named if status.get(key)]
+        return [quest] if named and not known and set(when) == {"completed"} else known
+
     def holds(when, quest, passed=()):
         # revisited ends a direction to go back; what was said there is not recorded.
         return (("visited" not in when or any(atlas.been(key) for key in when["visited"]))
                 and ("revisited" not in when or returned(when["revisited"], quest, passed))
-                and all(status.get(key) == quests.COMPLETED for key in when.get("completed", ())))
+                and all(status.get(key) == quests.COMPLETED for key in asked(when, quest)))
 
     out = {}
     for key, parent, entry in rows:
@@ -575,9 +585,9 @@ def _waypoints(rows, authored, atlas) -> Dict[str, dict]:
                 continue  # its own word first, then the quest's
             place, until = way["destinationLocationId"], way.get("until")
             # A visit retires a direction, not the task there: it stays until the party leaves,
-            # and a later stay does not bring it back.
-            done = until and holds(until, key, [*passed, way.get("after", {})]) and not (
-                place == atlas.here and place not in left and place in until.get("visited", ()))
+            # and a later stay does not bring it back. A task on record as done is over at once.
+            done = until and holds(until, key, [*passed, way.get("after", {})]) and (asked(until, key) or not (
+                place == atlas.here and place not in left and place in until.get("visited", ())))
             if holds(way.get("after", {}), key) and not done:
                 out[key] = way
                 break

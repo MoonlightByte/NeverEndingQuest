@@ -2643,7 +2643,7 @@ def leads_game(tmp_path, monkeypatch):
                  worldConditions=dict(currentLocationId="A01", currentAreaId="A001"))
     word = dict(unstarted="not started", started="in progress", completed="completed", failed="failed")
     game = SimpleNamespace(areas=areas, live=live, party=party, status=dict(P1="completed", P2="started"),
-                           ticks={}, open={}, target="B001", folder=folder)
+                           ticks={}, open={}, parts={}, target="B001", folder=folder)
 
     def entry(key, title, **more):
         return dict(id=key, title=title, status=word[game.status.get(key, "unstarted")], ready=True,
@@ -2657,6 +2657,7 @@ def leads_game(tmp_path, monkeypatch):
         live["quests"] = [dict(id="quest:Old_World/" + key, status=game.status.get(key, "unstarted"),
                                log=[dict(kind="started", tick=game.ticks.get(key, 1))])
                           for key in ("P1", "S1", "S2", "S3", "S4", "P2", "P3")]
+        live["quests"] += [dict(id="quest:Old_World/" + key, status=state) for key, state in game.parts.items()]
         for area, rooms in areas.items():
             (folder / "areas" / (area + ".json")).write_text(json.dumps(
                 dict(areaId=area, areaName=area, locations=rooms)))
@@ -2840,6 +2841,7 @@ def waypoint_game(leads_game):
         rows = {e["id"]: e for p in plot["plotPoints"] for e in [p, *p.get("sideQuests", [])]}
         for key, value in leads.items():
             rows[key]["publicLead"] = dict(dict(version=1), **value)
+            rows[key].update(parts=rows[key]["publicLead"].pop("parts")) if "parts" in value else None
         (game.folder / "module_plot.json").write_text(json.dumps(plot))
 
     game.author = author
@@ -2904,6 +2906,34 @@ def test_waypoints_run_in_order_and_retire(waypoint_game):
     game.status = dict(P1="completed", S1="started", S2="started")
     game.ticks = dict(S2=9)
     assert game.lines() == [first + " Head to Ford.", "Side quest: Task 2."]
+
+
+def test_a_direction_ends_with_the_part_it_leads_to(waypoint_game):
+    """Being there does not mend the marker: with the deed as a part of the quest, the direction stays until
+    the deed is done, and then it is over at once. A game begun without the parts keeps the old rule."""
+    game = waypoint_game
+    both = dict(visited=["A02"], completed=["S1.ford"])
+    first, second = "Side quest: Mend the ford's old marker.", "Side quest: Speak with the gate warden."
+    game.author(S1=dict(waypoints=[_way("Mend the ford's old marker", "A02", until=both),
+                                   _way("Speak with the gate warden", "B01", after=dict(completed=["S1.ford"]))],
+                        parts=[dict(id="ford", label="Mend the ford's marker"), dict(id="gate", label="Warn the warden")]))
+    game.status, game.parts = dict(P1="completed", S1="started"), {"S1.ford": "unstarted", "S1.gate": "unstarted"}
+    assert game.lines() == [first + " Head to Ford."]
+    _travel(game, ("-A01", 5), ("+A02", 6))
+    assert game.lines() == [first + " You're at Ford."]
+    _travel(game, ("-A02", 7), ("+A01", 8))
+    assert game.lines() == [first + " Head to Ford."]  # been there, not mended
+    _travel(game, ("-A01", 9), ("+A02", 10))
+    game.parts["S1.ford"] = "completed"
+    assert game.lines() == [second + " Head to Old Gate."]  # while they still stand there
+    game.parts = {}
+    game.stand("A01", "A001")
+    assert game.lines() == ["Side quest: Task 1."]  # been there: over; the next one waits for the quest
+    game.author(S1=dict(waypoints=[_way("Mend the ford's old marker", "A02", until=dict(completed=["S1.ford"]))],
+                        parts=[dict(id="ford", label="Mend the ford's marker"), dict(id="gate", label="Warn the warden")]))
+    assert game.lines() == [first + " Head to Ford."]
+    game.author(S1=dict(waypoints=[_way("Mend the ford's old marker", "A02", until=dict(completed=["S1.ford"]))]))
+    assert game.lines() == ["Side quest: Task 1."]  # no such part: the direction is not used
 
 
 def test_waypoint_level_line_reads_the_hero_only(waypoint_game):

@@ -3693,6 +3693,156 @@ def test_a_quest_with_parts_closes_with_its_last_one(forges):
     assert game.xp_of() == [100, 100]
 
 
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_later_deed_brings_the_ones_it_needs(forges):
+    """The bellows are mended with the hide: who mended them has found it, whoever saw that. A part that the
+    storyteller opens again stays open."""
+    import json
+    from core.managers import checks_state
+    from utils import quest_parts, quest_record
+
+    game = forges
+    parts = [{"id": "ask", "label": "Ask what the river forge needs"},
+             {"id": "hide", "label": "Find a whole tanned hide", "after": ["ask"]},
+             {"id": "bellows", "label": "Mend the bellows", "after": ["hide"], "done": {"checks": [
+                 {"locationId": "RO05", "stat": "skill:sleight-of-hand", "dc": 12}]}},
+             {"id": "gate", "label": "Mend the gate forge"}]
+    game.begin(parts)
+    faults = lambda *after: quest_parts.faults(_forges([dict(parts[0], after=after[0]), *parts[1:]]), {}, None, (), ())  # noqa: E731
+    known = quest_parts.faults(_forges(parts), {}, None, (), ())
+    for odd in ("ask", ["ask"], ["Gate"], ["gate", "gate"], ["SQ001.gate"], [7], [["gate"]], None, ["bellows"]):
+        assert any("`after`" in line and "SQ001.ask" in line for line in faults(odd)), odd
+    assert faults(["gate"]) == known and not any("`after`" in line for line in known)
+    assert game.tell("SQ001.hide", "completed")["outcome"] == "applied" and game.look() == []
+    assert game.states() == dict(ask="completed", hide="completed", bellows="unstarted", gate="unstarted")
+    game.tell("SQ001.ask", "reopened"), game.look()
+    assert game.states()["ask"] == "started"
+    checks_state.add_result("a roll", won=_won(game.module, "RO05", "skill:sleight-of-hand"))
+    assert game.look() == [] and game.states()["ask"] == "started" and game.states()["bellows"] == "completed"
+    game.tell("SQ001.ask", "completed")
+    assert game.tell("SQ001.gate", "completed", impact="Tolm lights the gate forge.")["outcome"] == "applied"
+    game.look()
+    assert game.row()["status"] == "completed"
+
+    # The last deed closes them all, and the quest ends with its own words, not with those of the deeds before it.
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert game.occupants.request(view=("loc:%s/RO06" % game.module,))["ok"]
+    game.begin(parts[:2] + [{"id": "bellows", "label": "Mend the bellows", "after": ["hide"]}])
+    assert game.tell("SQ001.bellows", "completed", impact="Dagny's bellows breathe again.")["outcome"] == "applied"
+    game.look()
+    assert game.row()["status"] == "completed" and set(game.states().values()) == {"completed"}
+    assert game.row()["log"][-1]["text"] == "Dagny's bellows breathe again.", json.dumps(game.row()["log"])
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_every_finished_part_has_its_own_text_for_the_room(forges):
+    """Two deeds in one room: after the first the author's words for it, after the second those for both. Another
+    quest with words for the same room takes them from all. A game begun without the parts has no words to choose."""
+    import copy
+    import json
+    from utils import completed_scenes, quest_record
+
+    game = forges
+    scene = lambda text, **more: dict(locationId="RO04", description=text, omit=dict(dcChecks=[0]), **more)  # noqa: E731
+    parts = [{"id": "upper", "label": "Mend the upper forge", "completedScenes": [scene("The upper forge burns.")]},
+             {"id": "bell", "label": "Hang the forge's bell", "completedScenes": [
+                 dict(scene("The upper forge burns, and its bell rings."), omit=dict(dcChecks=[0, 1]))]},
+             {"id": "gate", "label": "Mend the gate forge"}]
+    room = dict(locationId="RO04", description="Cold.", dcChecks=["Athletics DC 12: Heave", "Athletics DC 10: Hang", "Arcana DC 9: Read"])
+    see = lambda: (lambda view: (view["description"], len(view["dcChecks"])))(  # noqa: E731
+        completed_scenes.project(game.module.replace("_", " "), room))
+    game.begin(parts)
+    assert see() == ("Cold.", 3)
+    game.tell("SQ001.upper", "completed")
+    assert see() == ("The upper forge burns.", 2)
+    game.tell("SQ001.bell", "completed")
+    assert see() == ("The upper forge burns, and its bell rings.", 1)
+    game.tell("SQ001.upper", "reopened")
+    assert see() == ("The upper forge burns, and its bell rings.", 1)
+    game.tell("SQ001.bell", "reopened")
+    assert see() == ("Cold.", 3)
+    for ident in ("upper", "bell", "gate"):
+        game.tell("SQ001." + ident, "completed")
+    game.look()
+    assert game.row()["status"] == "completed" and see() == ("The upper forge burns, and its bell rings.", 1)
+    game.begin(parts, completedScenes=[scene("Three forges burn.")])
+    assert see() == ("Three forges burn.", 2)
+    plot = _forges(parts)
+    folder = game.root / "modules" / game.module
+    for row in plot["plotPoints"][0]["sideQuests"]:
+        del row["parts"]
+    (folder / "module_plot.json").write_text(json.dumps(plot))
+    (folder / "module_plot_BU.json").write_text(json.dumps(_forges(parts)))
+    assert quest_record.played_parts(".", game.module) == {} and see() == ("Cold.", 3)
+    (folder / "module_plot_BU.json").write_text(json.dumps(_forges([parts[0], parts[2]])))
+    assert see() == ("The upper forge burns.", 2)
+    plot = _forges(copy.deepcopy(parts))
+    plot["plotPoints"][0]["completedScenes"] = [scene("The road is clear.")]
+    assert completed_scenes.clean_scenes(plot, ["RO04"]) == ["PP001", "SQ001.upper", "SQ001.bell"]
+    parts[0]["completedScenes"] *= 2
+    assert completed_scenes.clean_scenes(_forges(parts), ["RO04"]) == ["SQ001.upper", "SQ001.upper", "SQ001.bell"]
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_what_a_finished_deed_brings_to_a_place_is_told_once(forges, monkeypatch):
+    """The author's line follows the arrival text the first time the party comes there with the deed done, while the
+    one it warns of is still there. Not before, not twice, and not after a road that was walked in between."""
+    import copy
+    import main
+    from core.nql import occupants
+    from utils import completed_scenes
+
+    game = forges
+    line = "Smoke rises over the Upper Forge again. The thieves on this road have seen it too."
+    parts = [{"id": "upper", "label": "Mend the upper forge", "completedScenes": [
+                 dict(locationId="RO06", description="The road.", onArrival=dict(text=line))]},
+             {"id": "gate", "label": "Mend the gate forge"}]
+    journal, here = [], []
+    monkeypatch.setattr(occupants, "view", lambda places, **kw: [dict(id=places[0], present=[
+        dict(id="occ:%s/RO06/%s" % (game.module, name)) for name in here])])
+    ask = occupants.request
+    monkeypatch.setattr(occupants, "request", lambda *a, **kw: dict(ok=True, journal=dict(entries=[
+        e for e in journal if e["place"] == kw["journal_view"]["place"]])) if "journal_view" in kw else ask(*a, **kw))
+    party = dict(module=game.module.replace("_", " "), worldConditions=dict(currentLocationId="RO06"))
+    told = lambda text="You arrive.\n": main._append_transition_outcomes(text, dict(), party)  # noqa: E731
+
+    def left(room, tick):
+        journal.append(dict(kind="departure", place=occupants.place_id(game.module, room), tick=tick))
+
+    game.begin(parts)
+    assert told() == "You arrive.\n"
+    game.tell("SQ001.upper", "completed")
+    since = completed_scenes.quest_record.quest_view(game.module)["SQ001.upper"]["log"][-1]["tick"]
+    left("RO06", since - 1), left("RO05", since + 1)
+    assert told() == "You arrive.\n\n" + line
+    monkeypatch.setattr(main, "_transition_outcome_lines", lambda *a: ["Kira comes with you."])
+    assert told() == "You arrive.\n\n" + line + "\n\nKira comes with you."
+    party["worldConditions"]["currentLocationId"] = "RO05"
+    assert told() == "You arrive.\n\nKira comes with you."
+    party["worldConditions"]["currentLocationId"] = "RO06"
+    left("RO06", since)
+    assert told() == "You arrive.\n\nKira comes with you."
+    journal.clear()
+    game.tell("SQ001.upper", "reopened")
+    assert line not in told()
+
+    watched = copy.deepcopy(parts)
+    watched[0]["completedScenes"][0]["onArrival"]["present"] = ["thief", "thief_chief"]
+    game.begin(watched)
+    game.tell("SQ001.upper", "completed")
+    assert line not in told()  # whom it warns of is gone
+    here.append("thief_chief")
+    assert line in told()
+    for odd in (dict(text=""), dict(text="x" * 241), dict(text="Rauch \u00fcber"), dict(text=line, present=[]), dict(text=line, present="thief"),
+                dict(text=line, who=["thief"]), dict(present=["thief"]), line, None):
+        plot = _forges(copy.deepcopy(parts))
+        plot["plotPoints"][0]["sideQuests"][0]["parts"][0]["completedScenes"][0]["onArrival"] = odd
+        assert completed_scenes.clean_scenes(plot, ["RO06"]) == ["SQ001.upper"], odd
+    assert completed_scenes.clean_scenes(_forges(copy.deepcopy(watched)), ["RO06"]) == []
+    assert main._append_transition_outcomes("You arrive.", dict(), None) == "You arrive.\n\nKira comes with you."
+
+
 @pytest.mark.parametrize("order", [("SQ001.gate", "SQ001"), ("SQ001", "SQ001.gate")])
 @pytest.mark.parametrize("leaving", [False, True])
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)

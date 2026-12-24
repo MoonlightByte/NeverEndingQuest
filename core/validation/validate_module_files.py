@@ -990,6 +990,11 @@ class ModuleValidator:
                     errors.append("%s: %r is not an occupant of %s"
                                   % (ident, item.get("occupant"), item.get("locationId")))
         from utils import quest_parts
+        for ident, _, entry in quest_parts.with_entries(plot):
+            for row in entry.get("completedScenes") or []:  # clean_scenes left the usable ones
+                for name in (row.get("onArrival") or {}).get("present", []):
+                    if name not in occupants_at(locations[row["locationId"]]):
+                        errors.append("%s: %r is not an occupant of %s" % (ident, name, row["locationId"]))
         if any(isinstance(record, dict) and quest_parts.FIELD in record for record in records):
             blocks += 1
             errors += quest_parts.faults(plot, locations, occupants_at, *self._own_ids())
