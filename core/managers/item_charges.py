@@ -37,7 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.effects.clock import GameTimeError, scalar_from_calendar
 from core.nql import apply, genesis, item_catalog, stats
-from core.managers.item_acquisition import _backup, _discard, _projected, _resolve, _restore, _stops
+from core.managers.item_acquisition import _backup, _discard, _projected, _resolve, _restore, _stops, receipt_for
 from utils.encoding_utils import safe_json_load
 from utils.enhanced_logger import debug, info
 from utils.file_operations import safe_write_json
@@ -375,9 +375,10 @@ def execute_expend(character_name: str, item_name: str, charges: Any, request_id
 
             # A retried request id: already applied, nothing more to do.
             if request_id:
-                for receipt in sheet.get("chargeUses") or []:
-                    if isinstance(receipt, dict) and receipt.get("request") == request_id:
-                        return {"success": True, "message": receipt.get("message") or "already applied", "replay": True}
+                receipt, request_id = receipt_for(sheet.get("chargeUses"), request_id, lambda r: (
+                    _norm(r.get("item")), r.get("requested")) == (wanted, charges))
+                if receipt:
+                    return {"success": True, "message": receipt.get("message") or "already applied", "replay": True}
 
             rows = charged_rows(sheet)
             matches = [i for i, e in enumerate(sheet.get("equipment") or [])
