@@ -427,6 +427,12 @@ class _ModuleCheckCouldNotRun(_ModuleFilesRefused):
     """
 
 
+# In the folder of an adventure made in play whose content check gave no answer: a new hero is not
+# offered it (startup_wizard) until a start of the game has joined it, which takes the file away.
+# A reset leaves it alone: it forgets the registry, and with it what was joined before.
+CHECK_PENDING = ".check-pending"
+
+
 class _ModuleCheckUnavailable(ValueError):
     """The safety check produced no verdict while building registry bytes."""
 
@@ -4779,6 +4785,15 @@ Respond with JSON:
                     print(f"Failed to integrate module {module_name}: {e}")
                     continue
             
+            for module_name in integrated_modules:
+                try:
+                    (Path(self.modules_dir) / module_name / CHECK_PENDING).unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    warning(f"Module {module_name} is joined, but a new hero is not offered it: {exc}",
+                            category="module_integration")
+
             if integrated_modules:
                 print(f"Successfully integrated {len(integrated_modules)} modules: {', '.join(integrated_modules)}")
             

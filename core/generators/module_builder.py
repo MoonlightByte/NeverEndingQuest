@@ -253,7 +253,7 @@ def _publication_step(prepare_candidate, builder_holder):
         location_declarations = getattr(builder, "_location_declarations", {})
         normalization = []
         if prepare_candidate is not None:
-            from core.generators.module_stitcher import ModuleStitcher, _ModuleCheckUnavailable
+            from core.generators.module_stitcher import CHECK_PENDING, ModuleStitcher, _ModuleCheckUnavailable
             from utils.openai_usage_tracker import provisional_module_request
 
             try:
@@ -268,6 +268,7 @@ def _publication_step(prepare_candidate, builder_holder):
                 warning(f"MODULE_CREATION: {final_name} is installed but not joined: {exc}; the next start asks again",
                         category="module_creation")
                 builder_holder["check_later"] = True
+                (Path(candidate_path) / CHECK_PENDING).touch()
         _raise_if_build_stopped()
         if boss_occurrence is not None:
             builder._boss_normalization = normalization

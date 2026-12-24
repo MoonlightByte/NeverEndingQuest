@@ -9001,7 +9001,8 @@ def test_the_same_wish_again_leaves_the_waiting_adventure_as_it_is(forge_makers)
     third, _ = forge_makers.make()
     assert third == "Three_Forges_v3" and forge_makers.joined(third) and not forge_makers.joined(first)
     assert forge_makers.start() == ([first, second], {})
-    assert before == {path: path.read_bytes() for path in before}
+    assert [path.name for path in before if not path.exists()] == [".check-pending"]
+    assert all(path.read_bytes() == text for path, text in before.items() if path.exists())
 
 
 @pytest.fixture
@@ -9092,6 +9093,39 @@ def test_an_older_game_loaded_while_the_adventure_waits_does_not_call_it_ready(f
     main.close_open_build_notes(loaded)
     main.close_open_build_notes(loaded)
     assert _build_notes(loaded, build) == ["started", "waiting"] and loaded[-1]["content"] == _NOT_YET % "Three Forges"
+
+
+def _offered_to_a_new_hero():
+    from utils import startup_wizard
+
+    return sorted(row["name"] for row in startup_wizard.scan_available_modules())
+
+
+@pytest.mark.parametrize("answer", ["cut", '{"safe": false, "reason": "No."}'])
+def test_a_new_hero_is_offered_an_adventure_made_in_play_once_it_is_joined(forge_makers, forge_wish, monkeypatch, answer):
+    from utils import reset_campaign
+
+    monkeypatch.setattr(reset_campaign, "create_backup", lambda: "none")  # named by the second; two resets here take less
+    forge_wish()
+    by_toolkit, _ = forge_makers.make("Other Forges", checked=False)
+    by_hand = forge_makers.folder / "Hand_Forges"
+    own = dict(R001="H001", K001="J001", A01="C01", A02="C02", A03="C03", B01="D01")
+    _forge_files(by_hand, own)
+    for path in sorted((by_hand / "areas").iterdir()):
+        path.rename(path.with_name(own[path.name[:4]] + path.name[4:]))
+    others = [by_hand.name, by_toolkit]
+    assert _offered_to_a_new_hero() == others
+    forge_makers.check = answer
+    forge_makers.start()
+    assert not forge_makers.joined("Three_Forges") and _offered_to_a_new_hero() == others
+    reset_campaign.perform_reset_logic()
+    assert _offered_to_a_new_hero() == others  # a reset is no answer
+    forge_makers.check = '{"safe": true, "reason": ""}'
+    forge_makers.start()
+    assert forge_makers.joined("Three_Forges") and _offered_to_a_new_hero() == others + ["Three_Forges"]
+    reset_campaign.perform_reset_logic()
+    assert not (forge_makers.folder / "world_registry.json").exists()  # what was joined is forgotten
+    assert _offered_to_a_new_hero() == others + ["Three_Forges"]
 
 
 def test_the_toolkit_and_the_headless_build_say_when_the_adventure_opens(forge_makers, monkeypatch, capsys):
