@@ -463,19 +463,19 @@ def optional_steps_to_side_quests(
     points = plot["plotPoints"]
     taken = {quest["id"] for point in points for quest in point["sideQuests"]}
     free = (ident for ident in (f"SQ{number:03d}" for number in range(1, 1000)) if ident not in taken)
-    for beat in outline["beats"]:
-        ident = beat_to_plot[beat["id"]]
+    left_out = {beat_to_plot[beat["id"]]: beat for beat in outline["beats"] if _may_be_left_out(beat)}
+    left_out = {row["id"]: left_out[row["id"]] for row in points if row["id"] in left_out and not row["nextPoints"]}
+    *_, last = [None, *(row for row in points if row["id"] not in left_out)]
+    if last is None or set(last["nextPoints"]) - set(left_out):
+        return plot, areas  # the last step leads on
+    for ident, beat in left_out.items():
         point = next(row for row in points if row["id"] == ident)
-        rest = [row for row in points if row is not point]
-        before = [row for row in rest if ident in row["nextPoints"]]
-        if not _may_be_left_out(beat) or point["nextPoints"] or not before:
-            continue
-        *_, last = rest
-        if set(last["nextPoints"]) - {ident} or any(row is not last and row["nextPoints"] == [ident] for row in before):
-            continue  # a main step would lead nowhere, or the last one on
+        before = [row for row in points if ident in row["nextPoints"]]
+        if not before or any(row is not last and row["nextPoints"] == [ident] for row in before):
+            continue  # nothing leads to it, or a main step would lead nowhere
         # Beside the last step it would be found when the story is over.
         host = next((row for row in reversed(before) if row is not last),
-                    next((row for row in reversed(rest) if last["id"] in row["nextPoints"]), last))
+                    next((row for row in reversed(points) if last["id"] in row["nextPoints"]), last))
         for row in before:
             row["nextPoints"].remove(ident)
         quest_id = next(free)

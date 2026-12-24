@@ -8535,6 +8535,26 @@ def test_a_step_that_does_not_fit_stays_a_main_step():
     assert after({1: (2, 3), 3: (4,), 2: (4,)})[1] == 4  # it leads on
     assert after({1: (2, 3, 4), 2: (4,)}, lambda beats: beats[2].update(isCrescendo=True))[1] == 4  # a climax is never left out
     assert after({1: (2, 4), 2: (4,), 4: (3,)}) == ([("PP001", ["PP002", "PP004"], 0), ("PP002", ["PP004"], 1)], 3)  # not beside the last step
+    assert after({1: (2, 4), 2: (4,), 4: (3, 2)})[1] == 4  # the last step leads on
+
+
+@pytest.mark.parametrize("rows", [
+    [(1, ()), (2, (1,)), (3, (2,)), (4, (2,))],  # both after the end
+    [(1, ()), (2, (1,)), (3, (2,)), (4, (1,))],  # one after the end, one before it
+    [(1, ()), (3, (2,)), (4, (2,)), (2, (1,))],  # both after the end, and told before it
+    [(1, ()), (3, (1,)), (4, (1,)), (2, (1,))]])
+def test_two_steps_that_may_be_left_out_hang_where_the_story_still_runs(rows):
+    """Step 2 is the end, 3 and 4 may be left out. The one that was looked at second had been taken for the end."""
+    from core.generators.story_first.compilers import optional_steps_to_side_quests
+
+    beats = [dict(id="B%03d" % n, optionalTerminal=n > 2, prerequisites=["B%03d" % to for to in before], isCrescendo=n == 2, purpose="An aim.", consequences=[]) for n, before in rows]
+    ids = {beat["id"]: "PP%03d" % number for number, beat in enumerate(beats, 1)}
+    plot = dict(plotPoints=[dict(id=ids[beat["id"]], title=beat["id"], description="Told.", location="A01", sideQuests=[],
+                                 nextPoints=[ids[later["id"]] for later in beats if beat["id"] in later["prerequisites"]]) for beat in beats])
+    new, _ = optional_steps_to_side_quests(plot, [dict(locations=[dict(locationId="A01", plotHooks=[])])], dict(beats=beats), ids)
+    first, last = new["plotPoints"]
+    assert (first["title"], first["nextPoints"], last["title"], last["nextPoints"], last["sideQuests"]) == ("B001", [ids["B002"]], "B002", [], [])
+    assert [(quest["id"], quest["title"]) for quest in first["sideQuests"]] == [("SQ001", "B003"), ("SQ002", "B004")]
 
 
 def test_a_side_quest_belongs_to_one_area_and_its_use_is_the_storytellers():

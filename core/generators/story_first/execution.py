@@ -44,8 +44,9 @@ _ALLOWED_FAILURE_CLASSES = frozenset(
         "capacity",
         "authentication",
         # #2046: the provider declined or did not answer after the send
-        # layer's one quiet retry: the stage is not retried and the build
-        # fails (no fallback to the legacy generator).
+        # layer's one quiet retry: the stage is not retried. Up to the rooms
+        # the build fails (no fallback to the legacy generator); a stage
+        # after them (T101 to T103) goes on without its answer (#2577).
         "provider_declined",
     }
 )
@@ -274,7 +275,7 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
 
         if is_wall_cut(exc):
             # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the stage ends as a declined send does (#2046): it is not
-            # sent again and the build fails, with no fallback generator.
+            # sent again, with no fallback generator.
             raise GatewayFailure("provider_declined") from None
         raise GatewayFailure(_provider_failure_class(exc)) from None
     try:
@@ -453,7 +454,7 @@ def execute_structured_stage(
             )
             if failures[-1] == "provider_declined":
                 # #2046: the send layer already made its one quiet retry; the
-                # stage is not sent again and the build fails.
+                # stage is not sent again.
                 raise StageExecutionError(
                     StageEvidence(
                         stage=stage,
