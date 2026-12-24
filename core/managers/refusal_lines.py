@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Fair-Source-1.0
 # License: See LICENSE file in the repository root
 
-"""#2394 D: the player line for a take or a give the engine refused.
+"""#2394 D: the player line for a step of the storyteller the engine refused.
 
 Each refusal site that knows its cause returns a typed ``code`` beside its
 reason text, with the names this module may show, taken only from typed data:
@@ -10,7 +10,8 @@ reason text, with the names this module may show, taken only from typed data:
 ``character`` from a character sheet's ``name``. Nothing here reads model text.
 The words are the owner's approved lines (2026-12-11). A code without an
 approved line, or a line whose name is missing, gives None, and the caller
-keeps its usual line.
+keeps its usual line. `not_done` is that line for a turn that ends on a refusal:
+the kind of step alone says what did not happen.
 """
 
 from typing import Any, Optional
@@ -21,6 +22,25 @@ TOO_FEW = "too_few"
 UNRESOLVED = "unresolved"
 CANNOT_PAY = "cannot_pay"
 NOT_CARRYING = "not_carrying"
+NOT_ENOUGH = "not_enough"
+HIT_DICE_KEPT = "hit_dice_kept"
+
+_NOT_DONE = {
+    "updateCharacterInfo": "That change to the character sheet was not made.",
+    "acquireItem": "That item was not added to the pack.",
+    "transferItem": "That item was not handed over.",
+    "transferCurrency": "Those coins did not change hands.",
+    "splitCurrency": "Those coins were not shared out.",
+    "storageInteraction": "Nothing was put away or taken out by that.",
+    "useItem": "That item was not used.",
+    "expendCharges": "No charge was spent on that.",
+    "rest": "That rest did not happen.",
+    "transitionLocation": "You have not left this place.",
+    "updatePartyNPCs": "That change to your party was not made.",
+    "updatePlot": "That change to the quest log was not made.",
+    "createEncounter": "No fight has started.",
+}
+_NOT_DONE_ELSE = "The last step of that did not happen."
 
 
 def _name(value: Any) -> Optional[str]:
@@ -45,11 +65,20 @@ def player_line(refusal: Any) -> Optional[str]:
         return f"{character} doesn't have enough coins for that."
     if code == NOT_CARRYING and character:
         return f"{character} isn't carrying that."
+    if code == NOT_ENOUGH and item and character and type(refusal.get("held")) is int:
+        return f"{item}: {character} has only {refusal['held']}, so nothing was taken from the pack."
     return None
+
+
+def not_done(action: Any, refusal: Any = None) -> str:
+    """What the engine did not do, by the kind of the refused action."""
+    if isinstance(refusal, dict) and refusal.get("code") == HIT_DICE_KEPT:
+        return "The rest counts, but not every Hit Die could be spent."
+    return _NOT_DONE.get(action, _NOT_DONE_ELSE)
 
 
 def typed(result: Any) -> dict:
     """The typed refusal fields of a refusal result (code and its names), for passing on."""
     if not isinstance(result, dict) or not result.get("code"):
         return {}
-    return {key: result[key] for key in ("code", "itemName", "character") if key in result}
+    return {key: result[key] for key in ("code", "itemName", "character", "held") if key in result}

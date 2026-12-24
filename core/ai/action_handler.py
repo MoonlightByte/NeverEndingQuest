@@ -3906,67 +3906,36 @@ class TurnRoster:
 
 
 class TurnRefusal:
-    """#2394 D: the takes and gives the engine refused at commit in a turn, as
-    one (turn key, last typed refusal, count) entry. The turn's needs_response
-    follow-up shows the last refusal's approved player line when its review
-    gives up; a second refusal in the turn ends the turn with its line (D2,
-    fail fast), or with today's fail-forward line when it has none (D3). A
-    refusal without a typed code leaves no line but counts; a new
-    turn key starts a new count; nothing is kept under an empty key. An
-    accepted draft answers the last refusal and keeps the count."""
+    """#2394 D: the last take or give the engine refused at commit in a turn, as
+    one (turn key, typed refusal) entry. The turn's needs_response follow-up
+    shows its approved player line when its review gives up. A refusal without
+    a typed code leaves no line; nothing is kept under an empty key. An
+    accepted draft answers it."""
 
     _lock = threading.Lock()
     _entry = None
 
     @classmethod
     def record(cls, key, result):
-        """Count one commit refusal of this turn; returns the turn's count (0 without a key)."""
+        """Keep a commit refusal of this turn; returns it typed ({} without a code)."""
         from core.managers.refusal_lines import typed
 
-        refusal = typed(result) or None
+        refusal = typed(result)
         with cls._lock:
-            if not key:
-                cls._entry = None
-                return 0
-            count = cls._entry[2] + 1 if cls._entry is not None and cls._entry[0] == key else 1
-            cls._entry = (key, refusal, count)
-            return count
+            cls._entry = (key, refusal) if key and refusal else None
+        return refusal
 
     @classmethod
     def get(cls, key):
         """The turn's last refusal not yet answered, or None."""
         with cls._lock:
-            if key and cls._entry is not None and cls._entry[0] == key and cls._entry[1]:
+            if key and cls._entry is not None and cls._entry[0] == key:
                 return dict(cls._entry[1])
             return None
 
     @classmethod
-    def repeats(cls, key):
-        """D3: True from this turn's second commit refusal on."""
-        with cls._lock:
-            entry = cls._entry
-        return bool(key) and entry is not None and entry[0] == key and entry[2] >= 2
-
-    @classmethod
-    def repeated_line(cls, key):
-        """D2: the approved line of this turn's second or later commit refusal, or None."""
-        from core.managers.refusal_lines import player_line
-
-        with cls._lock:
-            entry = cls._entry
-        if not key or entry is None or entry[0] != key or entry[2] < 2:
-            return None
-        return player_line(entry[1])
-
-    @classmethod
     def answered(cls):
-        """An accepted draft answers the last refusal; the turn's count stays."""
-        with cls._lock:
-            if cls._entry is not None:
-                cls._entry = (cls._entry[0], None, cls._entry[2])
-
-    @classmethod
-    def clear(cls):
+        """An accepted draft answers the last refusal."""
         with cls._lock:
             cls._entry = None
 
@@ -7930,7 +7899,8 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     "hand before readying another item) or narrate "
                     "why it cannot happen.")})
                 needs_conversation_history_update = True
-                return create_return(status="needs_response", needs_update=True)
+                return create_return(status="needs_response", needs_update=True,
+                                     response_data={"refusal": refusal.typed})
             except Exception as e:
                 error(f"FAILURE: Exception in character update", exception=e, category="character_updates")
                 # Use print with separate arguments to avoid format string interpretation
@@ -8973,7 +8943,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 needs_conversation_history_update = True
             else:
                 print(f"ERROR: Transfer failed: {result.get('error')}")
-                TurnRefusal.record(turn_key(invocation_claim), result)
+                refusal = TurnRefusal.record(turn_key(invocation_claim), result)
                 error_message = (
                     f"Transfer Error: {result.get('error', 'the handoff was refused')}. Nothing moved; both sheets are "
                     "unchanged. Later actions from this response have not executed. Do not repeat earlier completed "
@@ -8981,7 +8951,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 )
                 conversation_history.append({"role": "user", "content": error_message})
                 needs_conversation_history_update = True
-                return create_return(status="needs_response", needs_update=True)
+                return create_return(status="needs_response", needs_update=True, response_data={"refusal": refusal})
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception as e:
@@ -9106,7 +9076,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 needs_conversation_history_update = True
             else:
                 print(f"ERROR: Acquisition failed: {result.get('error')}")
-                TurnRefusal.record(turn_key(invocation_claim), result)
+                refusal = TurnRefusal.record(turn_key(invocation_claim), result)
                 if result.get("listing") is not None:
                     # P3a: a catalogId take is refused with its location's listing.
                     from core.managers.item_acquisition import dispatch_refusal
@@ -9121,7 +9091,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     )
                 conversation_history.append({"role": "user", "content": error_message})
                 needs_conversation_history_update = True
-                return create_return(status="needs_response", needs_update=True)
+                return create_return(status="needs_response", needs_update=True, response_data={"refusal": refusal})
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception as e:
@@ -9242,7 +9212,8 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                         "Tell the player in the story which die is kept and why, without the record's field "
                         "names. Do not state the rest again and do not move the clock.")})
                     needs_conversation_history_update = True
-                    return create_return(status="needs_response", needs_update=True)
+                    return create_return(status="needs_response", needs_update=True,
+                                         response_data={"refusal": {"code": "hit_dice_kept"}})
             else:
                 print(f"ERROR: rest failed: {result.get('error')}")
                 conversation_history.append({"role": "user", "content": (
