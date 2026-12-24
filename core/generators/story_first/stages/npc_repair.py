@@ -71,8 +71,7 @@ def _apply_repairs(
 
 
 def _each_in_one_place(areas, duplicates, villain, climax_id):
-    """Without the model: a person listed twice stays in the first place, the villain in the climax if listed
-    there. The other places say that it is the same person, for their text may still speak of them."""
+    """Without the model: a person listed twice stays in the first place, the villain in the climax if listed there."""
     result = copy.deepcopy(areas)
     rooms = {room["locationId"]: room for area in result for room in area["locations"]}
     for name, places in duplicates.items():
@@ -84,12 +83,6 @@ def _each_in_one_place(areas, duplicates, villain, climax_id):
             room["npcs"] = [
                 npc for npc in room["npcs"] if not any(npc is row for row in own) or (place == home and npc is own[0])
             ]
-            if place != home:
-                room["dmInstructions"] = merge_room_instructions(
-                    room["dmInstructions"],
-                    f"ONE PERSON: {name} is listed in {rooms[home]['name']}. If this place speaks of {name}, "
-                    "it is the same person, never a second one.",
-                )
     return result
 
 
