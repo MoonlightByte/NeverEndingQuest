@@ -770,8 +770,12 @@ def rest(sheets: List[Dict[str, Any]], kind: str, *, location: str = "party", re
     if kind == "long":
         # #891 (owner D-891-2 A): a sheet that has a feat with its own use
         # but no pool yet gets it, full, on its first Long Rest.
+        # Whoever is above 0 wakes from it, unless a live effect holds them asleep (#2577).
+        from core.combat.sleeper import free_healed
+
         for sheet in sheets:
             add_feat_usage(sheet)
+            free_healed(sheet)
     ids = [genesis.character_id(s) for s in sheets]
     if len(set(ids)) != len(ids):
         return RestOutcome(False, reason="two of the characters resolve to the same engine id")

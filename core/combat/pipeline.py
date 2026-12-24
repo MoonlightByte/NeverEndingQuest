@@ -67,6 +67,8 @@ from core.managers.combat_state import (
     round_events,
     stated_incapacitation,
     stated_only,
+    woken_before_their_turn,
+    STILL_TO_ACT,
 )
 
 
@@ -764,6 +766,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
     passed = []
     carried = []
     carried_before = [None]
+    waiting = []
 
     def carry_slot(slot_id):
         passed.append(slot_id)
@@ -780,11 +783,20 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 "%s-turn-end-%s" % (pending_turn.get("turnId"), slot_id), slot_id)
             carried.extend(ticks)
 
+    def pass_slot(slot_id):
+        # Somebody healed before their place has their turn still to come: the
+        # turn-end ticks wait for it. Who cannot act as their place comes (held)
+        # has had it.
+        if slot_id in woken_before_their_turn(encounter, next_encounter, pending_turn):
+            waiting.append(slot_id)
+        else:
+            carry_slot(slot_id)
+
     def pass_slots_before(actor_id):
         if actor_id not in walk:
             return
         while walk[0] != actor_id:
-            carry_slot(walk.pop(0))
+            pass_slot(walk.pop(0))
         walk.pop(0)
         passed.append(actor_id)
 
@@ -1320,16 +1332,21 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
         raise CombatIntentError("Intent batch contains actors outside the claimed window")
 
     state = next_encounter.get("combatState") or {}
+    still_to_act = [slot_id for slot_id in woken_before_their_turn(encounter, next_encounter, pending_turn)
+                    if slot_id not in passed]
     acted_after = set(state.get("actedThisRound") or []).union(
         pending_turn.get("skippedActorIds") or [],
         pending_turn.get("actorIds") or [],
-    )
+    ).difference(still_to_act)
     ends_round = round_ends(next_encounter, acted_after)
     # #1914: slots the walk still holds, and, when the window ends the round,
     # every slot to the round's end; their ticks ride the last event.
-    for slot_id in list(walk):
-        carry_slot(slot_id)
+    for slot_id in waiting + list(walk):
+        if slot_id not in still_to_act:
+            carry_slot(slot_id)
     del walk[:]
+    if still_to_act and events:
+        events[-1][STILL_TO_ACT] = still_to_act
     if ends_round:
         for slot_id in turn_slots_passed(next_encounter, pending_turn, ends_round=True):
             if slot_id not in passed:

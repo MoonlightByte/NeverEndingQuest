@@ -1291,6 +1291,27 @@ def _skipped_actor_ids_through_window(encounter, actor_ids):
     return skipped
 
 
+# Staging's answer to the question below: ids on the staged turn.
+STILL_TO_ACT = "stillToAct"
+
+
+def woken_before_their_turn(claimed, encounter, pending):
+    """Whom the claim skipped at 0 hit points and who can act now: they were
+    healed. ``claimed`` is the encounter of the claim, ``encounter`` the one as
+    it stands.
+
+    Asked as the order reaches their place (one that lay before the healer's is
+    gone by then: they act in the next round) and as the window ends. Staging
+    alone asks and writes the answer down, for the last ticks can change who is
+    able to act; the commit never asks again.
+    """
+    return [
+        actor_id for actor_id in pending.get("skippedActorIds") or []
+        if (combatant_by_id(claimed, actor_id) or {}).get("currentHitPoints") == 0
+        and is_turn_eligible(combatant_by_id(encounter, actor_id))
+    ]
+
+
 def begin_turn(encounter, actor_ids, turn_id=None, expected_revision=None):
     """Persist a recoverable turn claim before any model or mechanical work."""
     state = ensure_combat_state(encounter)
@@ -1357,6 +1378,11 @@ def stage_turn_events(encounter, turn_id, events):
             raise ValueError(f"Duplicate eventId in turn: {event_id}")
         event_ids.append(event_id)
         normalized.append(deepcopy(event))
+    # Told on the last event, kept on the turn: it is no part of what happened.
+    waiting = [actor_id for event in normalized for actor_id in event.pop(STILL_TO_ACT, None) or []]
+    pending.pop(STILL_TO_ACT, None)
+    if waiting:
+        pending[STILL_TO_ACT] = waiting
     # A clock-only claim has one engine event and no model actor. It exists
     # solely to durably tick timed effects when every living combatant is
     # temporarily incapacitated.
@@ -1585,7 +1611,12 @@ def commit_turn(encounter, turn_id, applied_event_ids):
             state["completion"]["endedBy"] = "standoff"
 
     actor_ids = pending["actorIds"]
-    consumed_actor_ids = list(pending.get("skippedActorIds") or []) + actor_ids
+    # Whoever was healed before the order reached them still acts this round.
+    # A turn staged by an earlier version names nobody.
+    waiting = pending.get(STILL_TO_ACT) or []
+    consumed_actor_ids = [
+        actor_id for actor_id in pending.get("skippedActorIds") or [] if actor_id not in waiting
+    ] + actor_ids
     for actor_id in consumed_actor_ids:
         if actor_id not in state["actedThisRound"]:
             state["actedThisRound"].append(actor_id)

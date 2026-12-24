@@ -6398,6 +6398,49 @@ def _refresh_effect_control_flags(encounter, characters):
             )
 
 
+def _wake_healed(event, encounter, characters, new_encounter, new_characters):
+    """The way up from 0 hit points, the one place for every kind of healing.
+
+    Whoever lay at 0 in this event and ends it above 0 is conscious, on the
+    sheet and on the row: a spell, a feature, a potion or another item, by an
+    Action or a Bonus Action, for either side, or an effect that gives hit
+    points and has no target record. The event tells who lay at 0 (its
+    records, or the row and the hit points it left them with), for after a crash
+    the sheet may be written already; hit points above 0 alone never do, a
+    sleeper has them too. Healed and felled again in one event ends at 0 and
+    stays down; temporary hit points are not hit points.
+    """
+    from core.combat.sleeper import UNCONSCIOUS, effect_states_unconscious, free_healed
+
+    bonus = event.get("bonusAction") if isinstance(event.get("bonusAction"), dict) else {}
+    lay = {record.get("combatantId") for deed in (event, bonus)
+           for record in (deed.get("outcome") or {}).get("targets") or []
+           if isinstance(record, dict) and record.get("hpBefore") == 0}
+    left_with = event.get("characterStateAfter") or {}
+
+    def lay_at_zero(creature):
+        name, combatant_id = creature.get("name"), creature.get("combatantId")
+        if combatant_id in lay or (_sheet_backed_target(characters, creature) or {}).get("hitPoints") == 0:
+            return True
+        changed = name not in new_characters or "hitPoints" in (left_with.get(name) or {})
+        return changed and (combatant_by_id(encounter, combatant_id) or {}).get("currentHitPoints") == 0
+
+    for creature in new_encounter.get("creatures", []) or []:
+        if not isinstance(creature, dict):
+            continue
+        sheet = _sheet_backed_target(new_characters, creature)
+        hp = creature.get("currentHitPoints") if sheet is None else sheet.get("hitPoints")
+        if type(hp) is not int or hp <= 0 or not lay_at_zero(creature):
+            continue
+        if sheet is not None:
+            free_healed(sheet)
+        elif UNCONSCIOUS in (creature.get("conditions") or []) and not effect_states_unconscious(
+                {"temporaryEffects": creature.get("activeEffects")}):
+            creature["conditions"] = [name for name in creature.get("conditions") or [] if name != UNCONSCIOUS]
+        if normalize_status(creature.get("status")) == PLAYER_UNCONSCIOUS:
+            creature["status"] = "alive"
+
+
 def settle_effect_zero_status(encounter, before, characters):
     """#1550: give a sheet that an effect took to 0 the status a hit records.
 
@@ -6641,18 +6684,6 @@ def apply_resolution(encounter, characters, resolution, *, concentration_owners=
             sheet["status"] = delta["status"]
 
     bonus = event.get("bonusAction") if isinstance(event.get("bonusAction"), dict) else {}
-    # During staging the potion is its own useItem event. Recovery reads
-    # the same target record nested under the committed action.
-    potion = event if (event.get("intent") or {}).get("action") == "useItem" else bonus
-    if potion is event or potion.get("item"):
-        from core.nql import stats as nql_stats
-
-        for record in (potion.get("outcome") or {}).get("targets") or []:
-            if record["hpBefore"] == 0 and record["hpAfter"] > 0 and record["statusAfter"] == "alive":
-                target = combatant_by_id(new_encounter, record["combatantId"])
-                sheet = _sheet_backed_target(new_characters, target)
-                if sheet is not None:
-                    nql_stats.carry_states({"status": record["statusAfter"]}, sheet)
     hand_over = event.get("handOver") if isinstance(event.get("handOver"), dict) else None
     # R2: the bonus action's spends come first (its absolute 'after' values
     # are already on the sheet when the live path applied it). #145: with a
@@ -6844,6 +6875,7 @@ def apply_resolution(encounter, characters, resolution, *, concentration_owners=
             sheet["temporaryHitPoints"] = max(0, snapshot["temporaryHitPoints"])
         if "status" in snapshot:
             sheet["status"] = snapshot["status"]
+    _wake_healed(event, encounter, characters, new_encounter, new_characters)
     # #1900 C6: a sheet whose sleeper wake effect this event ended (C4's
     # remove, the round-1 tick) reads alive when nothing states unconscious;
     # a function of the event, so the commit replay agrees with the live step.
