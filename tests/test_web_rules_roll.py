@@ -5555,6 +5555,70 @@ def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
         ("RO01", "osk"): one}
 
 
+@pytest.mark.parametrize("group_game", ["The_Three_Cold_Forges"], indirect=True)
+def test_a_smith_who_is_talked_into_leaving_is_recorded_where_the_party_met_him(salt_road):
+    """A smith whom the author places at two forges stands once in the record, at his home. The storyteller reports that
+    he left the second one, by the id he has or by the one that this place would give: it is recorded there."""
+    import json
+
+    game, name, asked = salt_road, "Tolm Ash, smith", iter(range(100))
+    folder = game.root / "modules" / game.module
+    for path in (folder / "areas").glob("*.json"):
+        area = json.loads(path.read_text())
+        for room in area["locations"]:
+            if room["locationId"] in ("RO01", "RO04"):
+                room.setdefault("npcs", []).append({"name": name, "description": "Mends bellows.", "disposition": "friendly"})
+        path.write_text(json.dumps(area))
+    declared = json.loads((folder / "module_declaration.json").read_text())
+    declared["beings"] = [{"name": name, "home": "RO01", "appearances": ["RO01", "RO04"], "names": {"RO04": "Tolm"}}]
+    (folder / "module_declaration.json").write_text(json.dumps(declared))
+    home, second = ("occ:%s/%s" % (game.module, end) for end in ("RO01/tolm_ash_smith", "RO04/tolm"))
+
+    def say(oid, room, outcome="departed", number=None, reason="The party talked him into going home."):
+        return game.occupants.apply_dm_action("resolveOccupant", {"occupantId": oid, "outcome": outcome, "reason": reason},
+                                              "dm:%d" % (next(asked) if number is None else number), game.module, room)
+
+    def smith():
+        answer = game.occupants.request(view=(game.place,), align=False)
+        return next(o for o in answer["live_state"]["occupants"] if o["id"] == home)
+
+    place = "loc:%s/%%s" % game.module
+    for oid in (home, second):
+        game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+        game.go("RO04")
+        assert say(oid, "RO04", "joined")["ok"] and smith()["location"] == place % "RO01"  # that is updatePartyNPCs' to do
+        assert game.look() == []
+        assert say(oid, "RO04", number=50) == {"ok": True, "correction": None}
+        assert (smith()["location"], smith()["count"]) == (place % "RO04", 0)
+        assert say(oid, "RO04", number=50) == {"ok": True, "correction": None}  # the reply sent again
+        assert [row["count"] for row in smith()["tally"]] == [1] and game.look() == ["PP001"]
+    # He walks off from his own forge: that is not the deed at the other one.
+    game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+    game.go("RO01")
+    assert say(home, "RO01")["ok"] and smith()["location"] == place % "RO01"
+    game.go("RO04")
+    assert game.look() == [] and not say(second, "RO04", "died")["ok"] and smith()["location"] == place % "RO01"
+    # Where the author does not place him, nothing is made up.
+    game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+    game.go("RO03")
+    assert not say("occ:%s/RO03/tolm" % game.module, "RO03")["ok"] and smith()["count"] == 1
+    assert say(home, "RO03")["ok"] and smith()["location"] == place % "RO01"
+    # Nor does he come back from his own forge, where he had yielded, to leave the other one.
+    game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+    assert say(home, "RO01", "surrendered")["ok"]
+    refused = say(second, "RO04")
+    assert not refused["ok"] and "Recorded at this location" not in refused["correction"]
+    assert smith()["location"] == place % "RO01" and [row["outcome"] for row in smith()["tally"]] == ["surrendered"]
+    # A smith in good health does not die of a story.
+    sheet = game.root / "characters/tolm_ash_smith.json"
+    sheet.parent.mkdir(exist_ok=True)
+    sheet.write_text(json.dumps({"name": name, "hitPoints": 9}))
+    game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+    game.go("RO04")
+    refused = say(second, "RO04", "died")
+    assert not refused["ok"] and "present at 9 HP" in refused["correction"] and smith()["count"] == 1
+
+
 def test_which_places_a_step_still_waits_for():
     """One rule for the step's end and for the lead that points to its next place."""
     from utils import quest_record
