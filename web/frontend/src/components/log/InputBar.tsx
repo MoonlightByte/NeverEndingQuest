@@ -20,6 +20,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { emitC } from '../../services/socket'
 import { PhoneActivity } from '../mobile/PhoneActivity'
 import { useSession } from '../../stores'
+import { useConnectionNotice } from '../../stores/connectionNotices'
 import { useTurnStatus } from './turnStatus'
 import { ThinkingMist, useDmBusy } from './ThinkingMist'
 import { useComposerGating } from '../../modes/useComposerGating'
@@ -38,6 +39,7 @@ const RECEIPT_MS = 350
 function WaitingLines() {
   const waiting = useUnsentLine((s) => s.waiting)
   const connected = useSession((s) => s.connected)
+  const noteClosed = useConnectionNotice((s) => s.closed)
   const some = waiting.length > 0
   const [late, setLate] = useState(false)
   useEffect(() => {
@@ -45,6 +47,7 @@ function WaitingLines() {
     const timer = window.setTimeout(() => setLate(true), RECEIPT_MS)
     return () => { window.clearTimeout(timer); setLate(false) }
   }, [some])
+  if (!some && noteClosed && !connected) return <p className="neq-turn-status" role="status">Waiting for the connection</p>
   if (!some || !late) return null
   return <div className="neq-input-waiting" role="status">
     {waiting.map(({ id, input }) => <p key={id} className="neq-turn-status">{`${connected ? 'Sending' : 'Waiting for the connection'}: ${input}`}</p>)}
