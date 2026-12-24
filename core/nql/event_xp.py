@@ -218,6 +218,8 @@ class Origin:
     settled: tuple = field(default=(), compare=False, repr=False)
     # (occupant id, how many) of each creature of which none stands here and some lie beaten.
     beaten: tuple = field(default=(), compare=False, repr=False)
+    # (occupant id, outcome) of each creature group of which nobody is left here and all went the same way.
+    cleared: tuple = field(default=(), compare=False, repr=False)
 
     # Evidence for one correction only. Neither field grants settlement authority.
     historical_ids: tuple = field(default=(), compare=False, repr=False)
@@ -782,6 +784,19 @@ def _beaten(rows, place):
         (oid, occupants.beaten_here(row, place)) for oid, row in rows.items()) if lying)
 
 
+def _cleared(rows, place):
+    """The creature groups that stood here, with the one outcome the record holds for all of them."""
+    found = []
+    for oid, row in rows.items():
+        if (row.get("location") != place or row.get("kind") != "creatures"
+                or type(row.get("count")) is not int or row["count"]):
+            continue
+        ways = {entry.get("outcome") for entry in row.get("tally") or []}
+        if len(ways) == 1 and ways <= set(occupants.OUTCOMES) - {"joined"} and _gone(row) > 1:
+            found.append((oid, *ways))
+    return tuple(found)
+
+
 def _already_settled(origin, oid, outcome):
     """What the storyteller is told about a settlement that is on the record already, or None. Another outcome is not
     told so: whoever surrendered may still leave."""
@@ -825,7 +840,7 @@ def _origin(root, tracker, live, paid, owed=()):
         members = _members(tracker, live, place, root) if puzzles else ()
         return Origin(module, place, (), (), puzzles, _puzzle_members(tracker, members) if puzzles else (),
                       historical_ids=_historical_ids(live, rows, place), standing=standing, stood_down=stood_down,
-                      settled=_settled(rows, place), beaten=_beaten(rows, place))
+                      settled=_settled(rows, place), beaten=_beaten(rows, place), cleared=_cleared(rows, place))
     listed = _subjects(root, module, groups=True)
     bystanders = tuple(oid for oid in standing if oid not in listed
                        and rows[oid].get("attitude") in ("friendly", "indifferent"))
@@ -866,7 +881,8 @@ def _origin(root, tracker, live, paid, owed=()):
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
                   groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down,
-                  bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place))
+                  bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
+                  cleared=_cleared(rows, place))
 
 
 def freeze(tracker, root=".", bounded=False):
@@ -983,12 +999,13 @@ def plain_departures(actions, origin):
 
 def without_repeats(actions, origin):
     """The reply's rows without those that state again what the record already holds: a solved puzzle, or the one
-    outcome of somebody settled here. Such a row would pay nothing and change nothing, so the reply goes on without
-    it. It stays where another row names the same occupant, or an open puzzle hangs on them. A person's outcome
-    without a method stays too: the record takes it, with its new reason."""
+    outcome of somebody settled here, or of a whole group of which nobody is left. Such a row would pay nothing and
+    change nothing, so the reply goes on without it. It stays where another row names the same occupant, or an open
+    puzzle hangs on them. A person's outcome without a method stays too: the record takes it, with its new reason."""
     if origin is None:
         return list(actions)
     fates = {oid: (outcome, kind) for oid, _, outcome, kind in origin.settled}
+    cleared = dict(origin.cleared)
     solved = {puzzle.puzzle_id for puzzle in origin.puzzles if puzzle.solved}
     busy = {puzzle.linked_id for puzzle in origin.puzzles if not puzzle.solved}
 
@@ -999,11 +1016,17 @@ def without_repeats(actions, origin):
         if is_puzzle(action):
             return set(params) == {"puzzleId"} and isinstance(params["puzzleId"], str) and params["puzzleId"] in solved
         oid, outcome = _resolution(params)
-        if action.get("action") != "resolveOccupant" or not isinstance(oid, str) or oid not in fates:
+        if action.get("action") != "resolveOccupant" or not isinstance(oid, str):
+            return False
+        count = params.get("count", 1)
+        if oid in cleared:
+            # However many are said to go, nobody of them is here any more.
+            return outcome == cleared[oid] and type(count) is int and count > 0
+        if oid not in fates:
             return False
         stands, kind = fates[oid]
         return (outcome == stands and ("resolutionMethod" in params or kind == "creatures")
-                and type(params.get("count", 1)) is int and params.get("count", 1) == 1)
+                and type(count) is int and count == 1)
 
     again = [repeats(action) for action in actions]
     for action, repeat in zip(actions, again):

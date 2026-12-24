@@ -2010,6 +2010,42 @@ def test_a_settlement_of_someone_whose_fate_stands_is_told_so(group_game):
     assert game.xp.problem([_parley(game.oid, "fled")], game.xp.freeze(game.party)) == game.xp.INVALID
 
 
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch", ("My_Own_Module", "RO06", ("Smith", 3, 5))], indirect=True)
+def test_a_group_that_is_gone_is_not_reported_gone_again(group_game):
+    """The reply after the die tells once more who left: that is on the record, pays nothing and costs no draft."""
+    game, clock = group_game, {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    game.engine('count occupant "%s" as 4;')
+    two, rest = game.action(2), game.action()
+    cleared = lambda: game.xp.freeze(game.party).cleared
+    game.settle(2)
+    # While some of them are still here, every row is judged as before.
+    assert game.row()["count"] == 2 and cleared() == ()
+    assert _tidied(game, two) == [two] and _tidied(game, rest) == [rest]
+    game.settle()
+    paid = game.each()
+    assert game.row()["count"] == 0 and paid == [50, 50] and cleared() == ((game.oid, "departed"),)
+    for again in (two, rest, game.action(4), game.action(9), _parley(game.oid)):
+        assert _tidied(game, clock, again) == [clock]
+    # Another fate, a count that is none, or a second row about them goes back as before.
+    for odd in (game.action(1, "surrendered", "submission"), game.action(0), game.action(True), game.action("2")):
+        assert _tidied(game, odd) == [odd] and game.xp.problem([odd], game.xp.freeze(game.party)) == game.xp.INVALID
+    back = {"action": "returnOccupant", "parameters": {"occupantId": game.oid, "outcome": "departed", "reason": "goes home"}}
+    assert _tidied(game, rest, back) == [rest, back] and game.each() == paid
+
+
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch", ("My_Own_Module", "RO06", ("Smith", 3, 5))], indirect=True)
+def test_a_group_that_went_two_ways_has_no_one_fate_to_repeat(group_game):
+    """Two left and two gave up. A row that says "departed" now may mean those who gave up, so it is judged as before."""
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    game.settle(2)
+    game.settle(2, "surrendered", "submission")
+    assert [(entry["outcome"], entry["count"]) for entry in game.row()["tally"]] == [("departed", 2), ("surrendered", 2)]
+    assert game.row()["count"] == 0 and game.xp.freeze(game.party).cleared == ()
+    for row in (game.action(2), game.action(2, "surrendered", "submission")):
+        assert _tidied(game, row) == [row]
+
+
 @CAMP
 @pytest.mark.parametrize("claim", [("departed", "parley"), ("departed", None), ("died", "takedown")])
 def test_a_single_creature_that_surrendered_may_still_leave(group_game, claim):
