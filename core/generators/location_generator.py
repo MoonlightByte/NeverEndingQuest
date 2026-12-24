@@ -13,6 +13,7 @@ import copy
 import json
 import os
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
@@ -1313,8 +1314,12 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
                                context_header: str = "",
                                *,
                                finale_location_id=None,
-                               finale_rosters=STORY_FIRST_ROSTERS) -> Dict[str, Any]:
-        """Generate all locations for an area in one go for better coherence"""
+                               finale_rosters=STORY_FIRST_ROSTERS,
+                               room_rules=None) -> Dict[str, Any]:
+        """Generate all locations for an area in one go for better coherence.
+
+        room_rules: what the caller asks of a room beyond the schema (story-first's RoomRules). A room that breaks it
+        is asked for once more by the targeted repair; that repair failing costs nothing but the rows in question."""
         
         generation_context = {
             "module": {
@@ -1545,6 +1550,8 @@ Return no commentary or Markdown.
             parsed = _canonicalize_t026_response_fields(
                 parsed, stubs, module_name=module_name, area_id=area_id,
             )
+            if room_rules is not None:
+                room_rules.settle(_validate_location_envelope(parsed, stubs), stubs)
             choice = None
             if accept_finale and isinstance(selection, list) and len(selection) == 1:
                 locations = _validate_location_envelope(parsed, stubs)
@@ -1553,6 +1560,10 @@ Return no commentary or Markdown.
             return parsed, choice, declarations
 
         def _accepted(parsed, stubs, choice, declarations, replaced=()):
+            if room_rules is not None:
+                locations = _validate_location_envelope(parsed, stubs)
+                room_rules.settle(locations, stubs)
+                replaced = {*replaced, *room_rules.drop(locations)}
             result = _validate_location_batch_contract(parsed, stubs, self.schema)
             if choice is not None:
                 result["finale_choice"] = choice
@@ -1751,6 +1762,14 @@ Do not return commentary or Markdown.
                         )
             invalid_by_index = remaining_invalid
 
+        only_rules = room_rules is not None and not invalid_by_index
+        if room_rules is not None:
+            for index, location in enumerate(first_locations):
+                broken = [_SchemaIssue(f"locations[{index}].{path}", _compact_issue_message(message))
+                          for path, message in room_rules.issues(location)]
+                if broken:
+                    invalid_by_index[index] = [*invalid_by_index.get(index, ()), *broken]
+
         if not invalid_by_index:
             try:
                 return _accepted(first_parsed, location_stubs, first_choice, first_declarations, replaced)
@@ -1833,9 +1852,10 @@ Invalid locations and deterministic validation paths:
 """
 
         try:
-            repair_response = _semantic_call(
-                repair_prompt, len(repair_stubs), replace_finale, include_declarations=False,
-            )
+            with provisional_module_request() if only_rules else nullcontext():
+                repair_response = _semantic_call(
+                    repair_prompt, len(repair_stubs), replace_finale, include_declarations=False,
+                )
             repair_parsed, repair_choice, _ = _decode(
                 repair_response, repair_stubs, replace_finale, include_declarations=False,
             )
@@ -1844,7 +1864,16 @@ Invalid locations and deterministic validation paths:
                 repair_stubs,
                 self.schema,
             )
-        except ValueError as repair_error:
+        except (ValueError, api_client.ProviderCallError, LocationBatchCapacityError) as repair_error:
+            if only_rules and not is_module_build_stop(repair_error):
+                # The rooms were good but for the caller's own rules: keep them, without the rows in question.
+                print(
+                    "WARNING: T026 repair of rooms that break the caller's rules failed; "
+                    f"keeping the first rooms: {type(repair_error).__name__}"
+                )
+                return _accepted(first_parsed, location_stubs, first_choice, first_declarations, replaced)
+            if not isinstance(repair_error, ValueError):
+                raise
             raise ValueError(
                 f"{_T026_INVALID_RESPONSE_MESSAGE} The targeted repair "
                 f"remained invalid: {repair_error}"

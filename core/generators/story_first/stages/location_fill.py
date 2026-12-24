@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import Any, Callable, Dict, Mapping, Optional
+import re
+import unicodedata
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 import jsonschema
 
 from core.generators.combat_finale import STORY_FIRST_ROSTERS, surviving_choice
+from utils.status_words import name_without_status_words, status_word_refusal
 
 from ..contracts import (
     AcceptedAreas,
@@ -28,6 +31,7 @@ from ..compilers import (
     project_side_threads_to_locations,
 )
 from ..validators import (
+    TRUSTED_LOCATION_FIELDS,
     validate_side_thread_location_projection,
     validate_story_first_location_result,
 )
@@ -35,6 +39,75 @@ from .plot_derivation import trusted_mappings
 
 
 TASK_ID = "T026"
+
+
+def _plain(value: Any) -> Any:
+    """The value with every text in ASCII: an accent goes, its letter stays."""
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    if not isinstance(value, str) or value.isascii():
+        return value
+    out = []
+    for char in unicodedata.normalize("NFKD", value):
+        letter = re.match(r"LATIN (SMALL|CAPITAL) (?:LETTER|LIGATURE) ([A-Z]{1,2})\b", unicodedata.name(char, ""))
+        if letter:
+            out.append(letter[2].lower() if letter[1] == "SMALL" else letter[2].capitalize())
+        else:
+            out.append(char.casefold() if not char.isascii() and char.casefold().isascii() else char)
+    return "".join(out).encode("ascii", "ignore").decode("ascii") or "?"
+
+
+class RoomRules:
+    """What this creator asks of a room beyond T026's own form (#2577). It had been checked only when T026 was done, and
+    one slip cost the whole adventure. Now T026 is told `issues` with the one repair that it has anyway; what the game
+    knows by itself is put right without a word (`settle`), and what is still wrong at the end is left out (`drop`)."""
+
+    def __init__(self, outline: Mapping[str, Any], seed: Mapping[str, Any]):
+        self.briefed = [brief["name"].strip() for brief in outline["creatureBriefs"]]
+        self.party = {str(name).strip().casefold() for name in seed.get("campaignContext", {}).get("partyNames", ())}
+
+    @staticmethod
+    def _rows(location: Mapping[str, Any], field: str) -> List[Tuple[int, Dict[str, Any]]]:
+        rows = location.get(field)
+        return [(index, row) for index, row in enumerate(rows if isinstance(rows, list) else [])
+                if isinstance(row, dict) and isinstance(row.get("name"), str)]
+
+    def _stranger(self, row: Mapping[str, Any]) -> bool:
+        return row["name"].strip().casefold() not in {name.casefold() for name in self.briefed}
+
+    def _of_the_party(self, row: Mapping[str, Any]) -> bool:
+        return row["name"].strip().casefold() in self.party
+
+    def issues(self, location: Mapping[str, Any]) -> List[Tuple[str, str]]:
+        """[(path in the room, what is wrong)]"""
+        known = "use only these names: " + ", ".join(self.briefed) if self.briefed else "creatureBriefs is empty, so monsters must be []"
+        return [("monsters[%d].name" % index, "%r is not in creatureBriefs; %s" % (row["name"], known))
+                for index, row in self._rows(location, "monsters") if self._stranger(row)
+                ] + [("npcs[%d].name" % index, "%r is a member of the party; give this person another name" % row["name"])
+                     for index, row in self._rows(location, "npcs") if self._of_the_party(row)]
+
+    def settle(self, locations: List[Dict[str, Any]], stubs: Iterable[Mapping[str, Any]]) -> None:
+        """Nothing that T026 made up is lost by this."""
+        for location, stub in zip(locations, stubs):
+            location.update({key: _plain(value) for key, value in location.items()})
+            location.update({field: copy.deepcopy(stub[field]) for field in TRUSTED_LOCATION_FIELDS if field in stub})
+            for _, row in self._rows(location, "npcs"):
+                if status_word_refusal(row["name"]):
+                    row["name"] = name_without_status_words(row["name"]) or row["name"]
+
+    def drop(self, locations: List[Dict[str, Any]]) -> Set[str]:
+        """The ids of the rooms that lost somebody."""
+        poorer = set()
+        for location in locations:
+            for field, wrong in (("monsters", self._stranger),
+                                 ("npcs", lambda row: self._of_the_party(row) or bool(status_word_refusal(row["name"])))):
+                gone = {index for index, row in self._rows(location, field) if wrong(row)}
+                if gone:
+                    location[field] = [row for index, row in enumerate(location[field]) if index not in gone]
+                    poorer.add(location["locationId"])
+        return poorer
 
 
 def context_header(
@@ -119,7 +192,7 @@ def run(
     locationfile_schema: Mapping[str, Any],
     generate_batch: Optional[Callable[..., Dict[str, Any]]] = None,
 ) -> AcceptedAreas:
-    """Fill each trusted area stub through T026, without changing T026 mechanics."""
+    """Fill each trusted area stub through T026, which is told this creator's own rules for a room."""
     # #2018: compared with the provider the build started on
     from utils.build_inputs import build_provider as get_provider
 
@@ -165,6 +238,7 @@ def run(
             context_header=context_header(
                 outline, frozen_area, beat_to_plot, world.beat_locations
             ),
+            room_rules=RoomRules(outline_value, seed_value),
             **finale_options,
         )
         choice = result.pop("finale_choice", None)

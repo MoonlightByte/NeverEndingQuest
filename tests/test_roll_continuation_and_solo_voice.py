@@ -8631,8 +8631,9 @@ def _forge_advice(*levels, guards=("Slag Hound",), place="B01"):
                               levelGuidance=[dict(level=level, guidance="Use %d hound." % level) for level in levels])])
 
 
-def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None, sheet=lambda answer: answer):
-    """(the finished build, {task: its requests}): the whole story-first pipeline on the three smithies; T102 gives ``advice``, one after the other."""
+def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None, sheet=lambda answer: answer, answers=None, party=()):
+    """(the finished build, {task: its requests}): the whole story-first pipeline on the three smithies; T102 gives ``advice``, one after the other.
+    With ``answers`` T026 is asked by the game itself: each takes what the rooms' call would answer, and changes or returns it, or raises."""
     import copy
     import json
 
@@ -8680,8 +8681,25 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
             **{key: known.get(stub["locationId"], empty)[key] for key in ("description", "dmInstructions", "dcChecks", "plotHooks", "lootTable", "features", "monsters")},
             npcs=[dict(npc, description="Somebody of the forge.", attitude="worried") for npc in known.get(stub["locationId"], empty)["npcs"]]) for stub in location_stubs])
 
-    pipeline = StoryFirstPipeline(candidate_dir=tmp_path, provider="openai", model="stub", schemas=schemas, blocklist=(), gateway=gateway, generate_batch=batch)
-    seed = StorySeed(seed_id="forge", concept="Three cold smithies.", module_controls=dict(numAreas=2, locationsPerArea=3, levelMin=1, levelMax=2), campaign_context={})
+    def asked(task, _call, messages, **_):
+        import re
+        import types
+
+        assert task == "T026"  # no room is so broken that a field of it is asked for alone
+        prompt = messages[-1]["content"]
+        stubs = json.JSONDecoder().raw_decode(prompt, re.search(r"\nContext[^\n]*:\n", prompt).end())[0]["locationStubs"]
+        answer = batch({}, stubs, prompt)
+        change = turns.pop(0) if turns else None
+        answer = change(answer) or answer if change else answer
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(finish_reason="stop", message=types.SimpleNamespace(content=json.dumps(answer)))])
+
+    turns = list(answers or ())
+    if answers is not None:
+        from core.generators import location_generator
+
+        monkeypatch.setattr(location_generator, "capture_and_fanout", asked)
+    pipeline = StoryFirstPipeline(candidate_dir=tmp_path, provider="openai", model="stub", schemas=schemas, blocklist=(), gateway=gateway, generate_batch=None if answers is not None else batch)
+    seed = StorySeed(seed_id="forge", concept="Three cold smithies.", module_controls=dict(numAreas=2, locationsPerArea=3, levelMin=1, levelMax=2), campaign_context=dict(partyNames=list(party)) if party else {})
     return pipeline.run(seed), sent
 
 
@@ -8774,6 +8792,87 @@ def test_an_adventure_is_never_lost_over_missing_advice(tmp_path, monkeypatch, b
     assert [room["dmInstructions"] for room in done.areas[0]["locations"]] == ["The party arrives here.", "The flue is blocked.", "The bellows are torn."]
     kept = next(item for item in done.evidence if item.stage == "candidate_hardening")
     assert (kept.result, kept.attempts, kept.failure_classes) == ("accepted", 3, ("semantic", "schema", "semantic"))
+
+
+def _slips(answer):
+    """The first area with what a room's writer may get wrong: the first room only what the game knows better, the second a creature and a hero."""
+    gate, north, _ = answer["locations"]
+    gate.update(dangerLevel="High", name="The Town Gate", adventureSummary="They came.", description="Caf\u00e9 of J\u00f8rn by the wei\u00dfe Gate.",
+                npcs=[dict(gate["npcs"][0], name="Wounded Wena Holt")])
+    north["monsters"].append(dict(name="Rust Rat", quantity=dict(min=1, max=2)))
+    north["npcs"].append(dict(north["npcs"][0], name="Mira Vale"))
+    answer["puzzles"] = [dict(id=ident, locationId=place, label="A " + ident, xpTier="minor") for ident, place in (("gate_lock", "A01"), ("flue_wheel", "A02"))]
+
+
+def _forge_rooms(done):
+    rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}
+    gate = rooms["A01"]
+    assert (gate["name"], gate["dangerLevel"], gate["adventureSummary"]) == ("Town Gate", "Low", "")
+    assert gate["description"] == "Cafe of Jorn by the weisse Gate." and [npc["name"] for npc in gate["npcs"]] == ["Wena Holt"]
+    assert not rooms["A02"]["monsters"] and [npc["name"] for npc in rooms["A02"]["npcs"]] == ["Tolm Ash"]
+    return [packet["row"]["id"] for packets in done.location_declarations.values() for packet in packets if packet["kind"] == "puzzles"]
+
+
+def test_a_room_with_a_stranger_is_asked_for_once_more_and_told_why(tmp_path, monkeypatch):
+    """The checks after T026 threw a whole adventure away over one of these. Only the room in question is asked for again."""
+    def accent(answer):
+        answer["locations"][0]["monsters"][0]["name"] = "Sl\u00e1g Hound"
+
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), answers=[_slips, None, accent], party=["Mira Vale"])
+    assert _forge_rooms(done) == ["gate_lock"] and len(sent["T026"]) == 3 and done.areas[1]["locations"][0]["monsters"][0]["name"] == "Slag Hound"
+    first, again, last = sent["T026"]
+    payload = again[again.index("Invalid locations and deterministic validation paths:"):]
+    assert payload.count('"expectedLocationId"') == 1 and '"expectedLocationId": "A02"' in payload
+    assert '"message": "\'Rust Rat\' is not in creatureBriefs; use only these names: Slag Hound"' in payload and '"path": "locations[1].monsters[0].name"' in payload
+    assert '"message": "\'Mira Vale\' is a member of the party; give this person another name"' in payload and '"path": "locations[1].npcs[1].name"' in payload
+    assert "Repair invalid" not in first + last
+
+
+def test_no_adventure_is_lost_over_a_strangers_name(tmp_path, monkeypatch):
+    """The second try is as bad, or no rooms at all, or no answer: the rooms stay, without the stranger and what hung on that room's list."""
+    from core.ai.api_client import ProviderCallError
+    from core.ai.module_creation_contract import ModuleCreationCancelledError
+    from core.generators.location_generator import LocationBatchCapacityError
+
+    def as_bad(answer):
+        answer["locations"][0]["monsters"].append(dict(name="Rust Rat", quantity=dict(min=1, max=2)))
+
+    def fails(error):
+        def answer(_):
+            raise error
+        return answer
+
+    for number, again in enumerate((as_bad, lambda _: dict(locations=[]), fails(LocationBatchCapacityError("full")), fails(ProviderCallError("openai", "stub", original_error=RuntimeError("down"))))):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        done, sent = _forge_pipeline(folder, monkeypatch, _forge_advice(1, 2), answers=[_slips, again], party=["Mira Vale"])
+        assert _forge_rooms(done) == ["gate_lock"] and len(sent["T026"]) == 3, number
+    stop = ModuleCreationCancelledError("stop")
+    for number, error in enumerate((stop, ProviderCallError("openai", "stub", original_error=stop))):
+        folder = tmp_path / ("stop%d" % number)
+        folder.mkdir()
+        with pytest.raises(type(error)):  # the player's own stop is no failed try
+            _forge_pipeline(folder, monkeypatch, answers=[_slips, fails(error)], party=["Mira Vale"])
+
+
+def test_only_the_request_that_may_fail_is_free_to_fail(tmp_path, monkeypatch):
+    """A lost line at the second request for a good room must not stop the build; at every other request it does as before."""
+    from contextlib import contextmanager
+
+    from core.generators import location_generator
+
+    free, seen = [], []
+
+    @contextmanager
+    def provisional():
+        free.append(1)
+        yield
+        free.pop()
+
+    monkeypatch.setattr(location_generator, "provisional_module_request", provisional)
+    look = lambda change=lambda answer: None: lambda answer: seen.append(len(free)) or change(answer)
+    _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), answers=[look(_slips), look(), look()], party=["Mira Vale"])
+    assert seen == [0, 1, 0]
 
 
 def test_the_games_own_rule_stands_before_the_scene_that_is_told():
