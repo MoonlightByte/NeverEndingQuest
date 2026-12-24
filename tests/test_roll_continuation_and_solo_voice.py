@@ -4654,11 +4654,53 @@ def test_the_arrival_line_is_for_the_first_time_there(monkeypatch):
     import main
     from utils import quest_leads
 
-    visits = iter([None, dict(lastLeftAt="09:00")])
+    visits = iter([None, dict(minutesSinceLeaving=None)])
     monkeypatch.setattr(main, "_transition_previous_visit", lambda checkpoint, party: next(visits))
     monkeypatch.setattr(quest_leads, "too_hard_here", lambda module: module + "!")
     assert main._too_hard_arrival_line(dict(module_name="M"), {}) == "M!"
     assert main._too_hard_arrival_line(dict(module_name="M"), {}) is None
+
+
+def _back_at_the_second_forge(monkeypatch, game, left_at, now):
+    """The party walks from the second forge to the third and back; `left_at` None: it was never at the second."""
+    import json
+    import main
+    from core.nql import journal
+    game.stand("V02", [("V01", "V02"), ("V02", "V03"), ("V03", "V02")])
+    place = "loc:%s/V02" % game.module
+    been = [] if left_at is None else [
+        dict(id="journal:earlier/arrival", kind="arrival", place=place, tick=left_at - 1200),
+        dict(id="journal:earlier/departure", kind="departure", place=place, tick=left_at)]
+    this_trip = dict(id=journal.entry_id(game.module, "op", "arrival"), kind="arrival", place=place, tick=now)
+    monkeypatch.setattr(journal, "at", lambda where, kinds: [e for e in been + [this_trip] if e["place"] == where])
+    monkeypatch.setattr(main, "_transition_trip_minutes", lambda checkpoint: 6)
+    monkeypatch.setattr(main, "_transition_trip_arrival_tick", lambda checkpoint: now)
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["worldConditions"]["currentLocation"] = "Deepvein Smithy"
+    text = main._transition_departure_prompt(dict(module_name=game.module, operation_id="op"), party, down_rules="DOWN")
+    return text, json.loads(text.split("\n\nTRIP FACTS:\n")[1].split("\n")[0])
+
+
+@pytest.mark.parametrize("gap, ago", [
+    (0, ""), (57, ""), (1439, ""), (1440, "1 day"), (1501, "1 day and 1 hour"),
+    (1632, "1 day and 3 hours"), (2 * 1440 + 59, "2 days"), (9 * 1440 + 120, "9 days and 2 hours")])
+def test_the_time_since_the_last_visit_is_told_from_one_day_on(monkeypatch, three_forges, gap, ago):
+    text, facts = _back_at_the_second_forge(monkeypatch, three_forges, 500000, 500000 + gap * 60 + 30)
+    assert facts["previousVisit"] is True and facts["tripMinutes"] == 6
+    assert "changed only from the supplied facts. Otherwise it is a first arrival." in text
+    line = ("\nBefore this trip, the player was last at Deepvein Smithy %s ago. This is not how long the journey took, "
+            "and not the time since the player left the origin. Say it once, as how long ago the player was last "
+            "there.\n\nDOWN" % ago)
+    assert (line in text) is bool(ago) and ("last at" in text) is bool(ago)
+    assert "since the player left. " not in text and "SinceLeaving" not in text and "lastLeft" not in text
+
+
+def test_a_first_arrival_and_an_unknown_time_name_no_last_visit(monkeypatch, three_forges):
+    text, facts = _back_at_the_second_forge(monkeypatch, three_forges, None, 500000)
+    assert "previousVisit" not in facts and "last at" not in text
+    assert "only from the supplied facts, such as the time since the player left. Otherwise it is a first" in text
+    text, facts = _back_at_the_second_forge(monkeypatch, three_forges, 500000, 400000)  # the clock was set back
+    assert facts["previousVisit"] is True and "last at" not in text
 
 
 _GATE_CROWD = "Bandit Captain Gorvek, Bandit Sentries and Bandit Warriors"
