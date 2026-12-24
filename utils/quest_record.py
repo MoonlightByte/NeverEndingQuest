@@ -27,6 +27,7 @@ Four parts:
   reader of plot status keeps its code and reads the engine.
 """
 import collections
+import hashlib
 import json
 import os
 from typing import Any, Dict, List, Optional, Tuple
@@ -918,6 +919,15 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
                     else "the game closed it, or closes it with its last part"), category="plot_updates")
             return {"ok": True, "outcome": "no_change", "ident": ident, "correction": None}
         response = occupants.request(mapped["line"], request_id, root=root)
+        if ((response or {}).get("fault") or {}).get("code") == "E_REQUEST_REUSE":
+            # A turn may have several replies (one before a fight or a roll, one after it), and each counts
+            # its actions from the first: this is another report, unless its words are on record already.
+            log = ((view or {}).get(ident) or {}).get("log") or []
+            if mapped["status"] == IN_PROGRESS and mapped["impact"] and mapped["impact"] in [e.get("text") for e in log]:
+                debug("QUESTS: %s already applied" % request_id, category="plot_updates")
+                return {"ok": True, "outcome": "historical", "ident": ident, "correction": None}
+            request_id = "%s:%s" % (request_id, hashlib.sha256(mapped["line"].encode("utf-8")).hexdigest()[:12])
+            response = occupants.request(mapped["line"], request_id, root=root)
         if response is None:
             warning("QUESTS: quest_unavailable: updatePlot %s %s not recorded (engine unavailable): %s"
                     % (ident, mapped["status"], mapped["line"]), category="plot_updates")

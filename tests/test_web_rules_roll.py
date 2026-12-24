@@ -3375,6 +3375,27 @@ def test_a_quest_written_out_with_its_module_is_that_quest(quest_game, lead):
     assert not game.quests.settle() and game.xp_of() == [100, 100]
 
 
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_each_reply_of_a_turn_may_report_a_quest(forges):
+    """A turn with a fight or a roll has two replies, and both may begin with a report on the same quest: the second
+    one is no repeat of the first. A reply that is sent again is."""
+    from utils import quest_record
+
+    game = forges
+    game.begin(None)
+    report = lambda text, status="in progress": quest_record.apply_update(  # noqa: E731
+        dict(plotPointId="SQ001", newStatus=status, plotImpact=text), "dm:turn-1:0:updatePlot", game.module)
+    log = lambda: [entry["text"] for entry in quest_record.quest_view(game.module)["SQ001"]["log"]]  # noqa: E731
+    told = ["The party stands in the first forge.", "The smith was freed, and the smith knows a way up."]
+    assert report(told[0])["outcome"] == "applied" and report(told[1])["outcome"] == "applied"
+    assert [report(text)["outcome"] for text in (told[1], told[0], told[1])].count("applied") == 0 and log() == told
+    # The end of the quest is a report of its own, whatever its words, and also without any.
+    assert report(told[1], "completed")["outcome"] == "applied" and log() == told + told[1:]
+    game.anew(None)
+    assert report(None)["outcome"] == "applied" and report(None, "completed")["outcome"] == "applied"
+    assert game.row()["status"] == "completed"
+
+
 def test_what_is_told_of_a_quest_that_the_game_closed_is_kept(quest_game, monkeypatch):
     """The third smith is found, and the game closes the quest; then somebody tells where the smith had been.
     The engine's log takes no more of it, so the words stand beside it, and the reply goes on."""
