@@ -3265,6 +3265,10 @@ def test_the_signpost_names_a_deed_only_once_it_is_asked_for_and_can_be_done(smi
     assert game.ask() == ["Main quest: Light the Ashhand forge. Head to Ashhand Smithy."]  # no typed deed brings the coal
     game.steps["M1"]["parts"][2]["done"] = dict(found=["coal"])
     assert game.ask() == ["Main quest: Sweep the Ashhand chimney. Head to Ashhand Smithy."]
+    # A deed whose ways have places of their own is done there, not at the place its author wrote beside them.
+    sweep = game.steps["M1"]["parts"][1]
+    game.steps["M1"]["parts"][1] = dict(sweep, locationId="S01", done=dict(checks=[dict(sweep["done"]["checks"][0], locationId="S02")]))
+    assert game.ask() == ["Main quest: Sweep the Ashhand chimney. Head to Deepvein Smithy."]
     game.parts["M1.sweep"] = "completed"
     assert game.ask() == ["Main quest: Fetch the coal. Head to Stonebrow Smithy."]
     # A side quest in progress whose deeds are listed has a signpost too; not begun, only its author sends the party.
@@ -7444,7 +7448,10 @@ def test_two_deeds_that_want_the_end_of_the_same_smith_are_reported(tmp_path):
     twice = "%s: the end of occ:Three_Cold_Forges/R01/tolm_ash_smith is the deed of %s too, and it can happen only once"
     assert errors([talk(home)], [talk(second)]) == [twice % ("PP002.deed0", "PP001.deed0")]
     assert errors([talk(home), talk(second)]) == [twice % ("PP001.deed1", "PP001.deed0")]
-    assert errors(talk(home, bram), [talk(second)]) == [twice % ("PP002.deed0", "PP001")]
+    assert errors(talk(home), [talk(second)]) == [twice % ("PP002.deed0", "PP001")]
+    assert errors(talk(home, second), [talk(second)]) == [twice % ("PP002.deed0", "PP001")]  # one person under two names
+    # A `completion` is met by any one of those it names, or by a visited place: the step does not need him.
+    assert errors(talk(home, bram), [talk(second)]) == [] and errors(dict(talk(home), visited=["R02"]), [talk(second)]) == []
     assert errors([talk(home)], [talk(second)], beings=False) == []  # two people then
     # Another way to do it, somebody else, or two steps that the engine tells apart itself: nothing to report.
     assert errors([talk(home)], [dict(talk(second), visited=["R02"])]) == []

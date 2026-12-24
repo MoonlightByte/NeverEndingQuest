@@ -129,22 +129,21 @@ def with_entries(plot) -> List[Tuple[Any, Any, Dict[str, Any]]]:
 
 def _same_end(plot, people) -> List[str]:
     """A person or a group ends once. Two deeds that only the end of the same one can do are one deed: the second
-    would wait for somebody who is gone. A quest without parts needs the end of everybody in its `completion`."""
+    would wait for somebody who is gone. Any one way is enough, for a part and for a `completion`: whoever else is
+    named, and a place to be visited, do it too."""
     from utils.quest_record import entries
 
     parts, wanted = declared(plot), {}
 
-    def named(rows):
-        return {people.get((row["locationId"], row["occupant"]), "%s/%s" % (row["locationId"], row["occupant"])) for row in rows}
-
     for ident, _, entry in entries(plot):
-        for key, part in parts.get(ident, {}).items():
-            way = ways(part)  # any one of these is enough
-            if set(way) == {"resolved"} and len(named(way["resolved"])) == 1:
-                wanted.setdefault(named(way["resolved"]).pop(), []).append(key)
+        deeds = {key: ways(part) for key, part in parts.get(ident, {}).items()}
         if isinstance(ident, str) and ident not in parts:
-            for who in named(ways({"done": entry.get("completion")}).get("resolved", ())):
-                wanted.setdefault(who, []).append(ident)
+            deeds = {ident: ways({"done": entry.get("completion")})}
+        for key, way in deeds.items():
+            who = {people.get((row["locationId"], row["occupant"]), "%s/%s" % (row["locationId"], row["occupant"]))
+                   for row in way.get("resolved", ())}
+            if set(way) == {"resolved"} and len(who) == 1:
+                wanted.setdefault(who.pop(), []).append(key)
     own = {key for rows in parts.values() for key in rows}
     return ["%s: the end of %s is the deed of %s too, and it can happen only once" % (keys[-1], who, " and ".join(keys[:-1]))
             for who, keys in wanted.items() if len(keys) > 1 and own & set(keys)]
