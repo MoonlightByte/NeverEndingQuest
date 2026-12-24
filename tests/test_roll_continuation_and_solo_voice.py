@@ -5324,6 +5324,7 @@ def test_the_guardian_never_gets_the_rulebook(smithy, monkeypatch, tmp_path):
     import shutil
     from types import SimpleNamespace
     import main
+    import model_config
     from core.npc import party_guardian
     from utils.capture import multi_model_capture
     from utils.capture.live_provider_call import LiveTurnScope
@@ -5345,10 +5346,16 @@ def test_the_guardian_never_gets_the_rulebook(smithy, monkeypatch, tmp_path):
             dict(role="assistant", content="Brunna looks up from her anvil.")]
     whole, saved = main.ensure_main_system_prompt(told, rulebook), tmp_path / "history.json"
     saved.write_text(json.dumps(whole))
-    for history in (whole, main._reload_conversation_history_if_safe(whole, str(saved)), told):
+    loaded = main._reload_conversation_history_if_safe(whole, str(saved))
+    twice = [told[0], whole[0], *told[1:], loaded[0]]  # nor two of them, wherever they stand
+    # Gemini gets the history as it is.
+    for provider, history in (("openai", whole), ("openai", loaded), ("openai", told), ("openai", twice), ("lmstudio", loaded),
+                              ("claude", loaded), ("gemini", loaded)):
+        monkeypatch.setattr(model_config, "get_provider", lambda provider=provider: provider)
         kept = json.loads(json.dumps(history))
         assert smithy.run(LiveTurnScope(), [[smithy.join("Brunna")]], [True], history=history)[1] == [smithy.join("Brunna")]
-        assert packets.pop()["accepted_history"] == told and not packets and history == kept  # the game's own is untouched
+        assert packets.pop()["accepted_history"] == (kept if provider == "gemini" else told) and not packets
+        assert history == kept  # the game's own is untouched
 
 
 @pytest.mark.parametrize("case", ["a check", "the clock", "a quest", "an item", "nothing", "somebody leaves", "not here",
