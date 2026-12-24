@@ -144,11 +144,6 @@ def build_levels():
     return level, min(level + 2, 20)
 
 
-def with_party_levels(text):
-    """A prompt's text with its <<PARTY-LEVELS>> marks filled, as in 1-3."""
-    return text.replace("<<PARTY-LEVELS>>", "%d-%d" % build_levels())
-
-
 def build_levels_line():
     """What a page with a field for the wish says about the level."""
     low, high = build_levels()

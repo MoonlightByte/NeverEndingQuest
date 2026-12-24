@@ -8911,11 +8911,6 @@ def test_an_adventure_without_a_named_level_starts_at_the_partys(salt_road, leve
     assert build_inputs.build_levels() == made_for
     line = build_inputs.build_levels_line()
     assert ("level 20." if made_for == (20, 20) else "levels %d to %d." % made_for) in line
-    note = (Path(__file__).parents[1] / "prompts/generators/module_creation_prompt.txt").read_text(encoding="utf-8")
-    assert "(Level %d-%d challenges)" % made_for in build_inputs.with_party_levels(note)
-    assert "<<" not in build_inputs.with_party_levels(note) and note.count("<<PARTY-LEVELS>>") == 1
-    game = (Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")
-    assert game.split('open("prompts/generators/module_creation_prompt.txt"')[1].split("f.read()")[0].endswith("with_party_levels(")
 
 
 def test_no_game_at_all_makes_an_adventure_for_a_new_hero(tmp_path, monkeypatch):

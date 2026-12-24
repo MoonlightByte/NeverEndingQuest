@@ -902,7 +902,7 @@
   "prompts/combat/combat_sim_prompt_uncompressed.txt": "b2ba0404af0f17381ca0a1a558987c0c4170c8bec796b53efcb60ce84dd9af18",
   "prompts/combat/combat_validation_prompt.txt": "2cd0d68691cc2570ad25864f5f9e7749eed2d46c2f3ffa5c2d0c9686cbb83c79",
   "prompts/combat/combat_validation_prompt_compressed.txt": "f23ba1ac31ba6890136e6190f8ec14f33a27f7a574c6f7a8d5741fd77fa49dd3",
-  "prompts/generators/module_creation_prompt.txt": "cccaea1658aebce55e64a3fc906396d22f8b0de39180aacafb9c28dd4a8ba3e2",
+  "prompts/generators/module_creation_prompt.txt": "33ad8d5323101085dedf097137c881f6f2d86e737a7c5f54a85c959d176ce1bc",
   "prompts/generators/module_transition.txt": "ad0af87fd9b717bf427c0ec7a468d1f5060dd80b56b01dc681fc5e376cafd6e3",
   "prompts/generators/npc_builder_prompt.txt": "c083ce76ca121340a95768eede42679c9b0dff50a0015c06f52b2c70e99077a3",
   "prompts/initiative_tracker.txt": "1af2e80836b43bd8882fcbf1299f1705741e54e06f7236552902b0208407053e",

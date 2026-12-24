@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - The main story of an adventure made by the module creator could stop for good at beasts that you had already got past, or at a friendly person whom you had left. When you have been where they are and go on to the place of the next step, the story now goes with you, also over ground you know. They stay where you left them. Other people and the great enemy of a story still have to be dealt with (#2577).
 - In adventures made by the module creator somebody could be told as standing in a room, not be shown when you arrived there, and join you as a second person of the same name while the first one stayed at home. The person whom the story needs in a room is now there when you come in, and it is the same one (#2577).
-- A new adventure for which you name no level is now made for the level of your party, or for level 1 without a party. Until now it was always made for levels 3 to 5, too hard for a new hero. The builder page says beside the wish for which levels it will be made; name another level in your wish if you want one.
+- An adventure from the builder page for which you name no level is now made for the level of your party, or for level 1 without a party. Until now it was made for levels 3 to 5, too hard for a new hero. The page says beside the wish for which levels it will be made; name another level in your wish if you want one.
 
 ## [1.2.53] - 2026-12-24
 
