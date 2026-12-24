@@ -3436,6 +3436,91 @@ def test_the_healed_hero_is_asked_again_at_their_next_place(rescue, monkeypatch,
         assert cs.expected_actor_ids(fight) == [foe["combatantId"], hero["combatantId"]]
 
 
+@pytest.mark.parametrize("foe_at", (12, 8))
+@pytest.mark.parametrize("how, own_turn", (
+    ("hands", True), ("effect", True), ("held to end_of_turn", False), ("held to end_of_round", False), ("felled again", False),
+    ("felled again, another hero to come", False), ("held above 0 and freed", False)))
+def test_a_round_with_a_heal_counts_every_effect_down_once(tmp_path, monkeypatch, how, own_turn, foe_at):
+    """Played to the start of round 2: who still has a turn is settled once, also when a hold ends with the last ticks."""
+    from core.managers import combat_orchestrator as co, combat_state as cs
+
+    monkeypatch.chdir(tmp_path)
+    creatures, sheets, _ = deepcopy(RESCUES["invented"])
+    hero, friend, foe = creatures
+    friend["initiative"], foe["initiative"] = 14, foe_at
+
+    def lasting(end, rounds, **more):
+        return dict({"effectId": "EFF-%s-%d" % (end, rounds), "name": "Chill", "description": "Cold.", "authoredBy": "engine",
+                     "modifiers": [], "durationKind": "rounds", "duration": "some rounds", "roundsRemaining": rounds,
+                     "tickTrigger": end}, **more)
+
+    sheets[friend["name"]]["temporaryEffects"] = [lasting("end_of_round", 5)]
+    sheets[hero["name"]].update(condition="unconscious", condition_affected=["unconscious"],
+                                temporaryEffects=[lasting("end_of_turn", 5)])
+    if how.startswith("held"):
+        sheets[hero["name"]]["temporaryEffects"].append(
+            lasting("end_of_round" if "freed" in how else how.split()[-1], 1, name="Hold", incapacitates=True, conditions=["paralyzed"]))
+        hero["effectIncapacitated"] = True
+    another = [dict(friend, name="Ivo", combatantId="cmb-player-2", type="player", initiative=3)] if "another" in how else []
+    creatures += another
+    for row in another:
+        sheets[row["name"]] = dict(deepcopy(sheets[friend["name"]]), name=row["name"], temporaryEffects=[])
+    fight = tmp_path / "fight.json"
+    fight.write_text(json.dumps({"encounterId": "E", "combatState": {"pipelineMode": "agentic"}, "creatures": creatures}))
+    paths = {c["name"]: tmp_path / (c["name"] + ".json") for c in [hero, friend] + another}
+    for name, path in paths.items():
+        path.write_text(json.dumps(sheets[name]))
+    heal = {"mode": "adjudicated", "action": "adjudicated", "description": "Tuva helps Odo.",
+            "targets": [{"combatantId": hero["combatantId"], "hpDelta": 5}]}
+    if how == "effect":
+        heal.pop("targets")
+        heal["effects"] = [{"op": "add", "owner": hero["name"], "effect": {
+            "name": "Mending", "description": "Mended.", "modifiers": [], "durationKind": "encounter", "duration": "encounter",
+            "onApply": [{"stat": "hitPoints", "delta": 5}]}}]
+    deeds = {friend["combatantId"]: heal,
+             hero["combatantId"]: {"mode": "adjudicated", "action": "adjudicated", "description": "Odo gets up.", "targets": []}}
+    if "freed" in how:  # as before: only who lay at 0 gets the place back
+        hero.update(currentHitPoints=5, status="alive", conditions=[])
+        paths[hero["name"]].write_text(json.dumps(dict(
+            sheets[hero["name"]], hitPoints=5, status="alive", condition="none", condition_affected=[])))
+        fight.write_text(json.dumps({"encounterId": "E", "combatState": {"pipelineMode": "agentic"}, "creatures": creatures}))
+        heal["targets"] = []
+        heal["effects"] = [{"op": "remove", "owner": hero["name"], "effectId": "EFF-end_of_round-1", "name": "Hold"}]
+    if how.startswith("felled again"):
+        deeds[foe["combatantId"]] = {"mode": "adjudicated", "action": "adjudicated", "description": "It strikes Odo.",
+                                     "targets": [{"combatantId": hero["combatantId"], "hpDelta": -20}]}
+    deeds.update({row["combatantId"]: deeds[hero["combatantId"]] for row in another})
+    windows, told = [], []
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            dict(deeds.get(i) or {"mode": "known", "action": "defend"}, actorId=i) for i in pending["actorIds"]]}
+
+    def narrator(*args, **kwargs):
+        told.append(json.dumps([args, kwargs], default=str))
+        return {"narration": "Told.", "coveredEventIds": [event["eventId"] for event in args[1]]}
+
+    while True:
+        encounter = json.loads(fight.read_text())
+        cs.ensure_combat_state(encounter)
+        if encounter["combatState"]["round"] == 2:
+            break
+        ids = cs.recovery_action(encounter)["actorIds"]
+        windows.append(ids)
+        co.execute_agentic_turn(str(fight), ids, {name: str(path) for name, path in paths.items()},
+                                {name: json.loads(path.read_text()) for name, path in paths.items()}, "Go on.",
+                                intent_provider=scripted, narrator=narrator)
+        encounter = json.loads(fight.read_text())
+        encounter["combatState"]["pendingDelivery"] = None
+        fight.write_text(json.dumps(encounter))
+    assert windows == [[friend["combatantId"], foe["combatantId"]]] + [[hero["combatantId"]]] * own_turn + [
+        [row["combatantId"]] for row in another]
+    after = {name: json.loads(path.read_text())["temporaryEffects"] for name, path in paths.items()}
+    assert [after[who["name"]][0]["roundsRemaining"] for who in (hero, friend)] == [4, 4]
+    assert not [e for e in after[hero["name"]] if e["name"] == "Hold"]
+    assert "stillToAct" not in "".join(told) + fight.read_text()  # neither the narrator's nor the record's
+
+
 @pytest.mark.parametrize("case", ("healed", "the row reads it", "asleep by an effect", "pending turn", "never at zero", "still down"))
 def test_a_saved_fight_frees_whoever_was_healed_and_still_reads_unconscious(tmp_path, monkeypatch, case):
     """A fight saved by an earlier version, on load and at the loop top."""

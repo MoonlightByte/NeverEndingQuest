@@ -1291,33 +1291,25 @@ def _skipped_actor_ids_through_window(encounter, actor_ids):
     return skipped
 
 
-def woken_before_their_turn(encounter, pending, events):
-    """Whom this window skipped as down although their place comes after the heal.
+# Staging's answer to the question below: ids on the staged turn.
+STILL_TO_ACT = "stillToAct"
 
-    The claim passes the places of those who are down. Whoever is healed from 0
-    hit points before the order reaches them has a turn left in this round, so
-    their place is not used up. A place that lay before the healer's is gone:
-    they act in the next round. ``encounter`` holds the events; the cursor is
-    still the claim's. Only the events' records are read, so staging, commit
-    and a replay agree.
+
+def woken_before_their_turn(claimed, encounter, pending):
+    """Whom the claim skipped at 0 hit points and who can act now: they were
+    healed. ``claimed`` is the encounter of the claim, ``encounter`` the one as
+    it stands.
+
+    Asked as the order reaches their place (one that lay before the healer's is
+    gone by then: they act in the next round) and as the window ends. Staging
+    alone asks and writes the answer down, for the last ticks can change who is
+    able to act; the commit never asks again.
     """
-    state = encounter.get("combatState") or {}
-    order = list(state.get("initiativeOrder") or [])
-    cursor = state.get("turnCursor") if type(state.get("turnCursor")) is int else 0
-    place = {actor_id: (index - cursor) % len(order) for index, actor_id in enumerate(order)}
-    skipped = set(pending.get("skippedActorIds") or [])
-    woken = []
-    for event in events or []:
-        bonus = event.get("bonusAction") if isinstance(event.get("bonusAction"), dict) else {}
-        for deed in (event, bonus):
-            for record in (deed.get("outcome") or {}).get("targets") or []:
-                target_id = record.get("combatantId")
-                if (record.get("hpBefore") == 0 and record.get("statusAfter") == ACTIVE_STATUS
-                        and target_id in skipped and target_id not in woken
-                        and place.get(event.get("actorId"), len(order)) < place.get(target_id, -1)
-                        and is_turn_eligible(combatant_by_id(encounter, target_id))):
-                    woken.append(target_id)
-    return woken
+    return [
+        actor_id for actor_id in pending.get("skippedActorIds") or []
+        if (combatant_by_id(claimed, actor_id) or {}).get("currentHitPoints") == 0
+        and is_turn_eligible(combatant_by_id(encounter, actor_id))
+    ]
 
 
 def begin_turn(encounter, actor_ids, turn_id=None, expected_revision=None):
@@ -1386,6 +1378,11 @@ def stage_turn_events(encounter, turn_id, events):
             raise ValueError(f"Duplicate eventId in turn: {event_id}")
         event_ids.append(event_id)
         normalized.append(deepcopy(event))
+    # Told on the last event, kept on the turn: it is no part of what happened.
+    waiting = [actor_id for event in normalized for actor_id in event.pop(STILL_TO_ACT, None) or []]
+    pending.pop(STILL_TO_ACT, None)
+    if waiting:
+        pending[STILL_TO_ACT] = waiting
     # A clock-only claim has one engine event and no model actor. It exists
     # solely to durably tick timed effects when every living combatant is
     # temporarily incapacitated.
@@ -1615,7 +1612,8 @@ def commit_turn(encounter, turn_id, applied_event_ids):
 
     actor_ids = pending["actorIds"]
     # Whoever was healed before the order reached them still acts this round.
-    waiting = woken_before_their_turn(encounter, pending, pending.get("events"))
+    # A turn staged by an earlier version names nobody.
+    waiting = pending.get(STILL_TO_ACT) or []
     consumed_actor_ids = [
         actor_id for actor_id in pending.get("skippedActorIds") or [] if actor_id not in waiting
     ] + actor_ids
