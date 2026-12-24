@@ -7918,6 +7918,162 @@ def forge_writer(tmp_path, monkeypatch):
     return it
 
 
+@pytest.fixture
+def same_ids(forge_writer, monkeypatch):
+    """Adventures that all use the ids of the three smithies, with their quests, checks and things. ``.install``: one that
+    waits for the next start; ``.start``: a start of the game; ``.play``: one made in play, by the real publication."""
+    import json
+    import shutil
+    import types
+
+    from core.generators import module_declaration, module_stitcher
+    from utils import module_publish
+    from utils.module_refresh_lock import module_refresh_lock
+
+    assert forge_writer.plan(_forge_answer())
+    source, written = forge_writer.publish()
+    assert written == ["PP001", "SQ001", "PP002"] and (source / "module_items.json").exists()
+    (forge_writer.root / "schemas").symlink_to(Path(__file__).resolve().parents[1] / "schemas")
+    monkeypatch.setattr(module_declaration, "type_joining_module", lambda *a, **k: None)
+    monkeypatch.setattr(module_stitcher.ModuleStitcher, "_validate_module_safety",
+                        lambda *a, **k: module_stitcher.ModuleSafetyResult(module_stitcher.ModuleSafetyStatus.SAFE, ""))
+    it = types.SimpleNamespace(modules=forge_writer.root / "modules", stitcher=module_stitcher, publishing=module_publish)
+    (it.modules / "world_registry.json").write_text(json.dumps(dict(modules={}, areas={})))
+
+    def files(name):
+        return {path.relative_to(it.modules / name).as_posix(): path.read_text()
+                for path in sorted((it.modules / name).rglob("*.json"))}
+
+    def rooms(name):
+        """Its ids by area, in the order of the three smithies."""
+        found = {}
+        for path, text in files(name).items():
+            if path.startswith("areas/") and not path.endswith("_BU.json"):
+                area = json.loads(text)
+                found[area["areaName"]] = [area["areaId"], *(room["locationId"] for room in area["locations"])]
+        return found["Upper Town"] + found["Low Road"]
+
+    def carried(name):
+        """Every file of the adventure is the one that was made, by its new ids."""
+        new = dict(zip(rooms_made, rooms(name)))
+        want = {}
+        for path, text in made.items():
+            for old in new:
+                text, path = text.replace('"%s"' % old, '"@%s"' % old), path.replace("areas/%s" % old, "areas/@%s" % old)
+            for old in new:
+                text, path = text.replace("@" + old, new[old]), path.replace("@" + old, new[old])
+            want[path] = json.loads(text)
+        have = {path: json.loads(text) for path, text in files(name).items()}
+        assert have == want
+
+    def play(name):
+        with module_refresh_lock() as held:
+            assert held
+            return module_publish.publish_module_atomic(
+                name, lambda candidate, final: shutil.copytree(source, candidate, dirs_exist_ok=True), modules_dir=it.modules,
+                prepare_registry_fn=module_stitcher.ModuleStitcher().build_publication_registry_bytes).module_name
+
+    def start():
+        stitcher = module_stitcher.ModuleStitcher()
+        return stitcher.scan_and_integrate_new_modules()
+
+    def apart(*names):
+        """All of them are joined, and no two share an area or a room."""
+        registry = json.loads((it.modules / "world_registry.json").read_text())
+        assert all(module_stitcher.ModuleStitcher.is_joined_registry_module(registry, name) for name in names)
+        ids = [ident for name in names for ident in rooms(name)]
+        assert len(ids) == len(set(ids)) == 6 * len(names)
+        for name in names:
+            carried(name)
+        assert not [path.name for path in it.modules.iterdir() if path.name.startswith((".module_import_", ".module_build_"))]
+
+    it.install = lambda name: shutil.copytree(source, it.modules / name)
+    it.play, it.start, it.rooms, it.apart = play, start, rooms, apart
+    it.install("Made")
+    made, rooms_made = files("Made"), rooms("Made")
+    shutil.rmtree(it.modules / "Made")
+    return it
+
+
+def test_an_adventure_made_in_play_is_kept_beside_two_that_wait_with_its_ids(same_ids):
+    same_ids.install("One")
+    same_ids.install("Two")
+    assert same_ids.play("Three") == "Three"
+    same_ids.apart("Three")
+    assert not set(same_ids.rooms("Three")) & set(same_ids.rooms("One"))
+    assert sorted(same_ids.start()) == ["One", "Two"]
+    same_ids.apart("One", "Two", "Three")
+
+
+def test_one_start_opens_all_the_adventures_that_wait_with_the_same_ids(same_ids):
+    names = ["One", "Three", "Two"]
+    for name in names:
+        same_ids.install(name)
+    assert same_ids.start() == names
+    same_ids.apart(*names)
+    assert same_ids.start() == []
+
+
+def test_an_adventure_that_cannot_be_read_holds_up_no_other(same_ids):
+    for name in ("Broken", "One", "Two"):
+        same_ids.install(name)
+    (same_ids.modules / "Broken/areas/K001.json").write_text("{")
+    assert same_ids.play("Three") == "Three"
+    assert same_ids.start() == ["One", "Two"]
+    same_ids.apart("One", "Two", "Three")
+
+
+def test_rooms_are_avoided_too_where_all_the_areas_of_a_waiting_adventure_are_known(same_ids):
+    """Two has the areas of One and other rooms; Three has areas of its own and the rooms of Two."""
+    same_ids.install("One")
+    same_ids.install("Two")
+    for path in [*(same_ids.modules / "Two").rglob("*.json")]:
+        path.write_text(path.read_text().replace('"A0', '"C0').replace('"B0', '"D0'))
+    two = same_ids.rooms("Two")
+    assert two == ["R001", "C01", "C02", "C03", "K001", "D01"]
+    from utils.module_refresh_lock import module_refresh_lock
+
+    with module_refresh_lock():
+        stitcher = same_ids.stitcher.ModuleStitcher()
+        view = stitcher._registry_with_live_publication_identities(dict(modules={}, areas={}))
+        view["areas"].pop("R001"), view["areas"].pop("K001")
+        clash, why, others = stitcher._detect_legacy_publication_conflicts("Three", str(same_ids.modules / "Two"), view)
+    assert clash and others == ("Two",) and "C01" in why
+    assert same_ids.play("Three") == "Three"
+    assert not set(same_ids.rooms("Three")) & {*two, *same_ids.rooms("One")}
+
+
+@pytest.mark.parametrize("stop", ["before the first move", "between the two moves", "before the registry"])
+def test_a_stop_in_the_middle_of_new_ids_loses_no_adventure(same_ids, monkeypatch, stop):
+    class Stopped(BaseException):
+        pass
+
+    names = ["One", "Three", "Two"]
+    for name in names:
+        same_ids.install(name)
+    move, write, moves = same_ids.publishing._replace_entry, same_ids.publishing._replace_exact_bytes, []
+
+    def moving(source, target):
+        moves.append(target)
+        if len(moves) == {"before the first move": 1, "between the two moves": 2}.get(stop):
+            raise Stopped()
+        return move(source, target)
+
+    def writing(path, data):
+        if stop == "before the registry":
+            raise Stopped()
+        return write(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(same_ids.publishing, "_replace_entry", moving)
+        patch.setattr(same_ids.publishing, "_replace_exact_bytes", writing)
+        with pytest.raises(Stopped):
+            same_ids.start()
+    assert (same_ids.modules / "Three").exists() == (stop != "between the two moves")
+    assert sorted(same_ids.start()) == ["Three", "Two"]
+    same_ids.apart(*names)
+
+
 @pytest.mark.parametrize("provider", ["openai", "lmstudio"])
 def test_only_a_local_model_reads_the_form_in_words(forge_writer, monkeypatch, provider):
     import re

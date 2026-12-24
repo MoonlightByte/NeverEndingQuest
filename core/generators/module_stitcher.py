@@ -1284,6 +1284,7 @@ class ModuleStitcher:
             and isinstance(area_data.get("module"), str)
             and area_data.get("module") != module_name
         }
+        existing_module_names.update(registry_snapshot.get("installedModules", ()))
         for existing_name in sorted(existing_module_names):
             existing_path = self._target_module_path(existing_name)
             if existing_path is None:
@@ -2611,6 +2612,12 @@ Create atmospheric travel narration that leads into this adventure."""
         the caller owns ``module_refresh_lock``; never rewrite the live registry
         as part of discovery. ``exclude_module`` leaves out the live tree that
         a managed import is about to replace (its own old identities).
+
+        Adventures that wait to be joined may hold the same ids as each other
+        or as a joined one, until a start of the game renumbers them. That is
+        no reason to refuse this candidate: it avoids the ids of them all, so
+        ``installedModules`` names every tree read here, also one whose areas
+        all belong to an earlier one.
         """
         from utils.module_refresh_lock import assert_module_refresh_lock_owned
 
@@ -2619,6 +2626,7 @@ Create atmospheric travel narration that leads into this adventure."""
         conflict_areas = conflict_registry.get("areas")
         if not isinstance(conflict_areas, dict):
             raise ValueError("World registry shape is invalid")
+        installed = conflict_registry["installedModules"] = []
 
         support_roots = {
             "backups",
@@ -2661,18 +2669,20 @@ Create atmospheric travel narration that leads into this adventure."""
                 self._module_identity_sets_for_conflict_scan(module_path)
             )
             if area_ids is None:
-                raise ValueError(
-                    f"Live module identities could not be inspected: {reason}"
-                )
-            for area_id in area_ids:
-                owner = conflict_areas.get(area_id)
-                if owner is None:
-                    conflict_areas[area_id] = {"module": module_name}
-                    continue
-                if not isinstance(owner, dict) or owner.get("module") != module_name:
+                if self.is_joined_registry_module(registry, module_name):
                     raise ValueError(
-                        f"Found duplicate live area identity: {area_id}"
+                        f"Live module identities could not be inspected: {reason}"
                     )
+                # It cannot be joined as it is, and is checked again if it is mended.
+                warning(
+                    f"The ids of {module_name}, which is not joined, are left out of "
+                    f"account: {reason}",
+                    category="module_integration",
+                )
+                continue
+            installed.append(module_name)
+            for area_id in area_ids:
+                conflict_areas.setdefault(area_id, {"module": module_name})
 
         return conflict_registry
 
@@ -3793,6 +3803,7 @@ Create atmospheric travel narration that leads into this adventure."""
             and isinstance(area_info.get("module"), str)
             and area_info.get("module") != module_name
         }
+        existing_module_names.update(registry.get("installedModules", ()))
         for existing_module_name in sorted(existing_module_names):
             existing_path = self._target_module_path(existing_module_name)
             if existing_path is None:
