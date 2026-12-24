@@ -1437,7 +1437,8 @@ def _stage_terminal(root, live, origin, params, request, group=None):
         raise SettlementChanged("Engine settlement arguments changed")
     if group is not None and group.present is None:
         line = occupants.count_line(oid, group.size(params["count"])) + line
-    world, _, _ = occupants._world(root, probe_live=live)
+    world, places, _ = occupants._world(root, probe_live=live)
+    world = occupants._with_held_places(world, places, live)
     reply = occupants._call(world, live, line, request, [origin.place])
     after = reply.get("live_state")
     if (not reply.get("ok") or reply.get("historical") or not isinstance(after, dict)
@@ -1484,7 +1485,8 @@ def _stage_stand_down(root, live, origin, params, request, group=None):
         line += change
     if not line:
         return live
-    world, _, _ = occupants._world(root, probe_live=live)
+    world, places, _ = occupants._world(root, probe_live=live)
+    world = occupants._with_held_places(world, places, live)
     reply = occupants._call(world, live, line, request, [origin.place])
     after = reply.get("live_state")
     if (not reply.get("ok") or reply.get("historical") or not isinstance(after, dict)

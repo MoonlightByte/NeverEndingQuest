@@ -1302,6 +1302,114 @@ def test_an_attitude_without_the_method_pays_nothing(group_game, method):
 CAMP = pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "TW05"), ("My_Own_Module", "TW05")], indirect=True)
 
 
+@pytest.fixture
+def salt_cellar(group_game, tmp_path):
+    """A second invented adventure has joined the game: two rooms, two rats, one of them beaten. `rooms` writes its
+    folder, under other letters if asked; `rats` is what the record holds of them."""
+    import json
+    import shutil
+    from types import SimpleNamespace
+
+    game, folder, rat = group_game, tmp_path / "modules" / "Salt_Cellar", "occ:Salt_Cellar/A02/salt_rat"
+
+    def rooms(letters="A"):
+        (folder / "areas").mkdir(parents=True, exist_ok=True)
+        text = json.dumps({"areaId": "SC001", "areaName": "Salt Cellar", "locations": [
+            {"locationId": letters + "01", "name": "Salt Stair", "monsters": []},
+            {"locationId": letters + "02", "name": "Salt Vault", "monsters": [
+                {"name": "Salt Rat", "quantity": {"min": 2, "max": 2}}]}]})
+        for name in ("SC001.json", "SC001_BU.json"):
+            (folder / "areas" / name).write_text(text)
+
+    def join():
+        (tmp_path / "modules" / "world_registry.json").write_text(json.dumps(
+            {"modules": {game.module: {}, "Salt_Cellar": {"plotObjective": "Clear the cellar."}}}))
+
+    def record():
+        return json.loads((tmp_path / "live_state.json").read_text())
+
+    rooms()
+    join()
+    assert game.occupants.request(
+        'resolve occupant "%s" as defeated by 1 because "beaten";' % rat, "cellar:1", view=(game.place,))["ok"]
+    return SimpleNamespace(
+        folder=folder, rooms=rooms, join=join, record=record, delete=lambda: shutil.rmtree(folder),
+        held=lambda: sorted(p for p in record()["places"] if "Salt_Cellar" in p),
+        rats=lambda: next(o for o in record()["occupants"] if o["id"] == rat))
+
+
+@pytest.mark.parametrize("group_game", ["My_Own_Module"], indirect=True)
+@pytest.mark.parametrize("how", ["folder deleted", "other letters", "other letters, played on"])
+def test_rooms_that_are_gone_never_stop_a_settlement(group_game, salt_cellar, how):
+    """The player deleted the folder of another adventure, or loaded a save from before its rooms got other letters: the
+    engine then refused every settlement, everywhere, and nothing ever repaired it."""
+    from utils import quest_record
+
+    game, cellar = group_game, salt_cellar
+    old, rats = ["loc:Salt_Cellar/A01", "loc:Salt_Cellar/A02"], cellar.rats()
+    assert cellar.held() == old and (rats["count"], [row["outcome"] for row in rats["tally"]]) == (1, ["defeated"])
+    cellar.delete()
+    if how != "folder deleted":
+        cellar.rooms("TX")
+    if how.endswith("played on"):
+        assert game.occupants.request(view=(game.place,))["ok"]
+        assert cellar.held() == old + ["loc:Salt_Cellar/TX01", "loc:Salt_Cellar/TX02"]
+    assert not quest_record.refused({"plotPointId": "PP002", "newStatus": "in progress"}, game.module)
+    assert quest_record.refused({"plotPointId": "PP003", "newStatus": "completed"}, game.module)
+    assert game.settle(1) is None and game.row()["count"] == 1 and game.each() == [12, 12]
+    assert commit_all(game, [stand_down(game.oid)]) is None
+    assert game.row()["attitude"] == "indifferent" and game.each() == [24, 24]
+    # The record of those rooms is kept, and it counts again when the adventure comes back.
+    assert set(old) <= set(cellar.held()) and cellar.rats() == rats
+    if how != "folder deleted":
+        cellar.delete()
+    cellar.rooms()
+    view = game.occupants.request(view=("loc:Salt_Cellar/A02",))
+    assert view["ok"] and view["locations"][0]["location"]["name"] == "Salt Vault" and cellar.rats() == rats
+
+
+@pytest.mark.parametrize("group_game", ["My_Own_Module"], indirect=True)
+def test_a_settlement_refused_for_its_own_reason_stays_refused_beside_rooms_that_are_gone(group_game, salt_cellar, tmp_path):
+    import json
+
+    game, act = group_game, group_game.action(2)
+    salt_cellar.delete()
+    origin = game.xp.freeze(game.party)
+    candidate = json.dumps({"narration": "They go.", "actions": [act]})
+    game.engine('count occupant "%s" as 2;')
+    game.engine('resolve occupant "%s" as departed by 2 because "they left before";')
+    before = (tmp_path / "live_state.json").read_bytes()
+    for _ in range(2):
+        with pytest.raises(game.xp.SettlementChanged):
+            game.xp.commit(candidate, act, game.xp.Approval(candidate, origin), current=lambda: None)
+        # The engine itself, asked past every check before it: nobody is left to go.
+        with pytest.raises(game.xp.SettlementChanged, match="fresh settlement"):
+            game.xp._stage_terminal(".", salt_cellar.record(), origin, act["parameters"], "settlement-xp:late")
+    assert (tmp_path / "live_state.json").read_bytes() == before and game.each() == [0, 0]
+    assert not (tmp_path / "modules" / "event_xp.json").exists()
+
+
+@pytest.mark.parametrize("group_game", ["My_Own_Module"], indirect=True)
+@pytest.mark.parametrize("broken", ["area", "registry"])
+def test_a_file_that_cannot_be_read_is_no_room_that_is_gone(group_game, salt_cellar, tmp_path, broken):
+    """Half-written while an adventure is built, or a bad disk: nothing is settled on such a reading, nothing is
+    written, and the settlement goes through once the file is whole again."""
+    game, cellar = group_game, salt_cellar
+    path = cellar.folder / "areas" / "SC001_BU.json" if broken == "area" else tmp_path / "modules" / "world_registry.json"
+    before, whole = (tmp_path / "live_state.json").read_bytes(), path.read_bytes()
+    path.write_bytes(whole[:len(whole) // 2])
+    with pytest.raises(ValueError):
+        game.settle(1)
+    if broken == "area":  # as every call does
+        with pytest.raises(ValueError):
+            game.occupants.request(view=(game.place,))
+    assert (tmp_path / "live_state.json").read_bytes() == before and game.each() == [0, 0]
+    assert not (tmp_path / "modules" / "event_xp.json").exists()
+    path.write_bytes(whole)
+    assert game.settle(1) is None and game.each() == [12, 12]
+    assert cellar.held() == ["loc:Salt_Cellar/A01", "loc:Salt_Cellar/A02"]
+
+
 def camp(game):
     import json
 
