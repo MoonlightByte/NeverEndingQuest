@@ -194,6 +194,87 @@ def test_updater_overrides_model_slot_payment_once(tmp_path, monkeypatch):
     assert json.loads(path.read_text(encoding="utf-8")) == sheet  # preparation does not commit
 
 
+_EARLY = {"name": "Entangle", "description": "Reeds grip those in the area.", "source": "Ysolde Karr",
+          "modifiers": [], "conditions": [], "incapacitates": False, "durationKind": "minutes", "durationValue": 1,
+          "restKind": "none", "concentration": True, "caster": "Ysolde Karr", "onApply": [], "onRemove": []}
+
+
+def _pay_opening(tmp_path, monkeypatch, effect, offered, slots=1, **fields):
+    """The payment step of a fight that begins with "I cast Entangle around the eel": the real update of a real
+    sheet file, only T079 is scripted. effect: what T079 adds to the sheet beside the payment, or None."""
+    from core.ai import action_handler
+    from core.managers import concentration_runtime, effects_runtime, effects_state
+    updater = importlib.import_module("updates.update_character_info")
+    sheet = json.loads((ROOT / "tests/fixtures/startup-authored-alden.json").read_text(encoding="utf-8"))["character"]
+    sheet.update(name="Ysolde Karr", temporaryEffects=[], hitPoints=5, **fields)
+    sheet["spellcasting"]["spellSlots"]["level1"] = {"current": slots, "max": 2}
+    path = tmp_path / "hero.json"
+    path.write_text(json.dumps(sheet), encoding="utf-8")
+    tracker = {"module": "The_Salt_Pans", "partyMembers": ["Ysolde Karr"], "partyNPCs": [], "worldConditions": {
+        "year": 1492, "month": "Springmonth", "day": 1, "time": "09:00:00"}}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(tracker), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for module in (updater, effects_runtime, concentration_runtime):
+        monkeypatch.setattr(module, "get_character_path", lambda *args: str(path), raising=False)
+    for module in (effects_runtime, effects_state):
+        monkeypatch.setattr(module, "campaign_effects_migrated", lambda: True)
+    monkeypatch.setattr(updater, "load_conversation_history", lambda: [])
+    logged = []
+    monkeypatch.setattr(updater, "info", lambda text, **kwargs: logged.append(text))
+    reply = {} if effect is None else {
+        "effectChange": {"operation": "add", "effect": dict(_EARLY, **effect), "remove": {}}}
+    monkeypatch.setattr(updater, "capture_and_fanout", lambda *args, **kwargs: SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(reply)))], model="offline-script"))
+    payments = action_handler.stage_encounter_payments([
+        {"action": "updateCharacterInfo", "parameters": {
+            "characterName": "Ysolde Karr", "changes": "Ysolde casts Entangle.",
+            "castingResource": {"kind": "slot", "level": 1, "spell": "entangle"}}},
+        {"action": "createEncounter", "parameters": {
+            "openingAction": offered, "openingActionSource": "latest_player_message"}}])
+    result = action_handler._pay_encounter(payments, tracker, {}, [], None, None)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    return SimpleNamespace(
+        result=result, payments=payments, slots=saved["spellcasting"]["spellSlots"]["level1"]["current"],
+        running=[row["name"] for row in saved.get("temporaryEffects") or []],
+        concentration=(saved.get("concentration") or {}).get("name"),
+        held=[line for line in logged if line.startswith("OPENING_HOLD")])
+
+
+@pytest.mark.parametrize("effect", [None, {}, {"conditions": ["restrained"]}], ids=["none", "in-words", "condition"])
+@pytest.mark.parametrize("before", [None, "Speak with Animals"])
+def test_a_declared_opening_spell_is_paid_when_it_is_cast(tmp_path, monkeypatch, effect, before):
+    fields = {"concentration": {"name": before, "group": "CN-1", "targets": ["Ysolde Karr"], "expiration": None}
+              } if before else {}
+    end = _pay_opening(tmp_path, monkeypatch, effect, "I cast Entangle around the eel.", **fields)
+    assert end.result is None and end.payments["held"] == [0] and end.payments["committed"] == []
+    # Nothing says that the spell runs, so the fight can cast it; what ran before goes on until then.
+    assert (end.slots, end.running, end.concentration) == (1, [], before)
+    line, = end.held
+    assert "Ysolde Karr: entangle " in line and '{"spellSlotDelta": {"level1": -1}}' in line
+    assert ("effect left out: Entangle" in line) == (effect is not None)
+
+
+@pytest.mark.parametrize("effect,offered", [
+    ({"modifiers": [{"stat": "attackRolls", "die": "1d4"}]}, "I strike the eel."),
+    ({"onApply": [{"stat": "hitPoints", "delta": 5}]}, "I strike the eel."),
+    ({"onRemove": [{"stat": "hitPoints", "delta": -5}]}, "I strike the eel."),
+    ({"conditions": ["Invisible"]}, "I strike the eel."),
+    ({}, None),  # the fight offers no declared act
+], ids=["1d4", "on-apply", "on-remove", "invisible", "no-offer"])
+def test_a_spell_that_already_counts_stays_paid_before_the_fight(tmp_path, monkeypatch, effect, offered):
+    end = _pay_opening(tmp_path, monkeypatch, effect, offered)
+    assert end.result is None and end.payments["committed"] == [0] and end.payments["held"] == []
+    assert (end.slots, end.running, end.concentration, end.held) == (0, ["Entangle"], "Entangle", [])
+
+
+@pytest.mark.parametrize("effect", [None, {}], ids=["none", "in-words"])
+def test_an_opening_spell_without_a_slot_still_stops_the_fight(tmp_path, monkeypatch, effect):
+    end = _pay_opening(tmp_path, monkeypatch, effect, "I cast Entangle around the eel.", slots=0)
+    assert end.result["status"] == "needs_response"
+    assert end.payments["held"] == [] and end.payments["committed"] == [] and end.payments["staged"] == [0]
+    assert (end.slots, end.running, end.concentration, end.held) == (0, [], None, [])
+
+
 def test_goodberry_cast_and_short_rest_do_not_heal_the_caster():
     from core.nql import resources
 

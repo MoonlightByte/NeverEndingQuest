@@ -193,6 +193,38 @@ def test_game_roll_and_answer_only_for_the_ask_they_were_read_against(tmp_path):
                                      expected_ask=ct.ask_occurrence(again, answered=True)) is None
     assert _exchanges(path) == again["playerExchanges"]
 
+_OFFERED = "I hook the boat with my billhook and hold it fast"
+_SUGGESTED = ("\nSuggestion the game had shown the player before that: " + _OFFERED + "\nNote: when the "
+              "original player action only accepts the suggestion (such as \"send it\" or \"go ahead\"), rule the "
+              "suggestion. When it says anything else, rule what it says alone and leave the suggestion out.")
+
+@pytest.mark.parametrize("said,offer,tail", [
+    ("I strike the eel.", {}, _SUGGESTED),  # another act
+    ("Send it as is.", {}, _SUGGESTED),
+    (_OFFERED, {}, ""),  # sent as shown
+    ("I strike the eel.", {"openingActionAnswered": None}, ""),  # a save from before the flag
+    ("I strike the eel.", {"openingActionAnswered": True}, ""),  # answered in an earlier turn
+])
+def test_offered_action_stands_behind_the_players_own_words(tmp_path, said, offer, tail):
+    import json
+    from core.managers import combat_orchestrator as co, combat_transaction as ct
+    path = _pending_file(tmp_path, [])
+    fight = json.loads(path.read_text())
+    fight.update(combatState={}, openingAction=_OFFERED, openingActionOffered=True, openingActionAnswered=False)
+    fight.update(offer)
+    path.write_text(json.dumps({k: v for k, v in fight.items() if v is not None}))
+    _, pending = ct.claim_turn(str(path), [_ACTOR], turn_id="t", player_input=said)
+    first = "Original player action: " + said + tail
+    assert co._composed_player_input(pending, "") == first
+    # The game asks and the player goes on: both follow the note, and the offer is told once.
+    ct.record_pending_player_request(str(path), "t", "Which one?", timeout_seconds=None)
+    ct.append_pending_player_input(str(path), "t", "The big one.", timeout_seconds=None)
+    read = {"playerExchanges": _exchanges(path)}
+    assert co._composed_player_input(read, "") == first + "\nDM requested: Which one?\nPlayer follow-up: The big one."
+    # Taken back before its roll: neither the words nor the offer behind them count.
+    read["playerExchanges"][0]["withdrawn"] = True
+    assert co._composed_player_input(read, "") == "Withdrawn player action: %s\nPlayer action: The big one." % said
+
 def test_game_roll_marks_the_answer_that_follows_its_ask(tmp_path):
     from core.managers import combat_transaction as ct
     ask = {"playerInput": "I punch it", "dmRequest": "Roll a d20.", "requestedRoll": "1d20", "requestedPhase": "attack"}
