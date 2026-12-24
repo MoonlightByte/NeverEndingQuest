@@ -359,12 +359,33 @@ def test_two_rows_of_one_short_name_are_asked_about_again():
 def test_the_words_that_name_an_item():
     updater = importlib.import_module("updates.update_character_info")
     words = updater._name_words
-    assert words("The Key of the 3 Guilds and Halls") == {"key", "guild", "hall"}
-    assert words("Sila\u2019s Keys") == words("SILA'S KEY") == {"key"}
+    assert words("The Key of the 3 Guilds and Halls") == {"key", "guilds", "guild", "halls", "hall"}
+    assert words("Sila\u2019s Axes") == {"axes", "axe", "ax"} and words("SILA'S KEY") == {"key"}
     assert words("Odrik's") == {"odrik"} and words("The 13") == set()
-    # A name without such a word cannot be missing from a change.
-    sheet, delta = {"equipment": [{"item_name": "The 13", "quantity": 1}]}, {"equipment": [_less("The 13")]}
-    assert updater._drop_removals_not_asked(sheet, delta, "Deals the cards.", False) == []
+
+    def left_out(changes, *names):
+        sheet = {"equipment": [{"item_name": name, "quantity": 1} for name in dict.fromkeys(names)]}
+        return updater._drop_removals_not_asked(sheet, {"equipment": [_less(name) for name in names]}, changes, False)
+
+    # The end of a word will do, from three letters on; so will any change for a name without a word.
+    for changes, name in [("Eats two berries.", "Goodberry"), ("Drops the sword.", "Longsword"), ("Sells the bow.", "Shortbow"),
+                          ("Throws an axe.", "Handaxe"), ("Throws both axes.", "Handaxe"), ("Leans on the staff.", "Quarterstaff"),
+                          ("Burns the book.", "Spellbook"), ("Leaves the pack.", "Backpack"), ("Deals the cards.", "The 13")]:
+        assert left_out(changes, name) == [], (changes, name)
+    for changes, name in [("Lights one lamp.", "Potion of Healing"), ("Walks on.", "Potion of Healing"), ("Bends the bar.", "Scythe"),
+                          ("No longer carries it.", "Nose Ring"), ("Throws the longsword.", "Sword"),
+                          ("Lifts a hand.", "Handaxe"),
+                          # Known limits: another word for the thing.
+                          ("Loses the lockpicks.", "Thieves' Tools"), ("Uses a bandage.", "Healer's Kit")]:
+        assert left_out(changes, name) == [name], (changes, name)
+    # Two rows nobody named are a change about everything; one row said twice is still one pick.
+    assert left_out("The jailers take all weapons and gear.", "Hammer Head", "Guild Key") == []
+    assert left_out("Remove the bellows valve.", "Guild Key", "Guild Key") == ["Guild Key", "Guild Key"]
+    # What is on no row is left out of it on the last try all the same.
+    sheet = {"equipment": [{"item_name": name, "quantity": 1} for name in ("Hammer Head", "Guild Key")]}
+    delta = {"equipment": [_less(name) for name in ("Hammer Head", "Bellows Valve", "Guild Key")]}
+    assert updater._drop_removals_not_asked(sheet, delta, "The jailers take all of it.", True) == ["Bellows Valve"]
+    assert [entry["item_name"] for entry in delta["equipment"]] == ["Hammer Head", "Guild Key"]
 
 
 def _less(name, count=-1, **more):
@@ -373,6 +394,9 @@ def _less(name, count=-1, **more):
 
 POTION = "Potion of Healing"
 ONE_MORE = _less(POTION, 1)
+HELD = {"Guild Key": 1, "Hammer Head": 1, "Torch": 5, "Rations (1 day)": 3, "Brunna's Thanks": 1, POTION: 2,
+        "Hempen Rope (50 feet)": 1, "Silver bell clapper": 1, "Letter bearing the twisted-tree sigil": 1,
+        "Brass Token of the Low Fire": 3, "Goodberry": 10, "Sila's Key": 1}
 @pytest.mark.parametrize("changes,tries,kept,left_out", [
     # Everyday words: one word of the name is enough.
     ("Drank a healing potion.", [[_less(POTION)]], {POTION: 1}, None),
@@ -384,6 +408,16 @@ ONE_MORE = _less(POTION, 1)
     ("Pays the sluice keeper with two tokens.", [[_less("Brass Token of the Low Fire", -2)]],
      {"Brass Token of the Low Fire": 1}, None),
     ("Eats two goodberries.", [[_less("Goodberry", -2)]], {"Goodberry": 8}, None),
+    ("Eats two berries.", [[_less("Goodberry", -2)]], {"Goodberry": 8}, None),
+    # A change about everything: rows nobody named go, alone or beside one that is named. A single one is a wrong pick.
+    ("The jailers take all weapons and gear.", [[_less("Hammer Head"), _less("Torch", -5), _less("Guild Key")]],
+     {"Hammer Head": 0, "Torch": 0, "Guild Key": 0}, None),
+    ("The jailers take the torches and all other gear.", [[_less("Torch", -5), _less("Hammer Head"), _less("Guild Key")]],
+     {"Hammer Head": 0, "Torch": 0, "Guild Key": 0}, None),
+    # (As counts of 0 the whole sheet is refused, with or without this rule: "Critical array reduction".)
+    ("Gives everything carried to the smith.", [[_less(name, -count) for name, count in HELD.items()]],
+     dict.fromkeys(HELD, 0), None),
+    ("The jailers take all weapons and gear.", [[_less("Hammer Head")]], {}, "Hammer Head"),
     # Two recorded evenings: the thing was not on the sheet, and another item was taken for it.
     ("Remove the iron-banded chest and its alchemical supplies from inventory. Add 1 Potion of Healing to inventory.",
      [[_less("Sila's Key"), ONE_MORE]], {POTION: 3}, "Sila's Key"),
@@ -435,11 +469,8 @@ def test_only_what_the_change_names_leaves_the_sheet(tmp_path, monkeypatch, chan
     who = "Tamsin Reed"
     sheet = json.loads((ROOT / "tests/fixtures/startup-authored-alden.json").read_text(encoding="utf-8"))["character"]
     row = {"item_type": "miscellaneous", "description": "From the guild.", "quantity": 1, "equipped": False}
-    held = {"Guild Key": 1, "Hammer Head": 1, "Torch": 5, "Rations (1 day)": 3, "Brunna's Thanks": 1, POTION: 2,
-            "Hempen Rope (50 feet)": 1, "Silver bell clapper": 1, "Letter bearing the twisted-tree sigil": 1,
-            "Brass Token of the Low Fire": 3, "Goodberry": 10, "Sila's Key": 1}
     sheet.update(name=who, equipment=[dict(row, item_name=name, quantity=count, nql_id=f"item:{n}")
-                                      for n, (name, count) in enumerate(held.items())])
+                                      for n, (name, count) in enumerate(HELD.items())])
     party = {"partyMembers": [who], "partyNPCs": [], "module": "The_Three_Cold_Forges",
              "worldConditions": dict(game_clock.START)}
     (tmp_path / "party_tracker.json").write_text(json.dumps(party))
@@ -473,7 +504,7 @@ def test_only_what_the_change_names_leaves_the_sheet(tmp_path, monkeypatch, chan
             out[item["item_name"]] = out.get(item["item_name"], 0) + item["quantity"]
         return {name: count for name, count in out.items() if count}
 
-    left = {name: count for name, count in {**held, **kept}.items() if count}
+    left = {name: count for name, count in {**HELD, **kept}.items() if count}
     actions = [{"action": "updateCharacterInfo", "parameters": {"characterName": who, "changes": changes}},
                {"action": "updateTime", "parameters": {"timeEstimate": 10}}]
     # Worked out first and written later.
@@ -495,7 +526,7 @@ def test_only_what_the_change_names_leaves_the_sheet(tmp_path, monkeypatch, chan
         path.write_text(json.dumps(sheet), encoding="utf-8")
         assert updater.update_character_info(who, changes, "player")
         assert stock(json.loads(path.read_text(encoding="utf-8"))) == {
-            name: count for name, count in {**held, **kept, "Guild Key": 0}.items() if count}
+            name: count for name, count in {**HELD, **kept, "Guild Key": 0}.items() if count}
 
 
 @pytest.mark.parametrize("down,explicit", [("Scout Kira", False), ("Scout Kira", True), ("Sylwen", True)])
