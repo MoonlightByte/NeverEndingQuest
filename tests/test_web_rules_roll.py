@@ -3652,6 +3652,14 @@ def test_a_quest_with_parts_closes_with_its_last_one(forges):
                     {"locationId": "RO05", "stat": "skill:arcana", "dc": 12},
                     {"locationId": "RO05", "stat": "skill:religion", "dc": 12, "missedToo": True}]}},
                 {"id": "gate", "label": "Mend the gate forge"}])
+    # A deed done before anybody asked for it counts, but it does not offer the quest: that is the storyteller's.
+    checks_state.add_result("a roll", won=_won(game.module, "RO04"))
+    assert game.look() == [] and game.states()["upper"] == "completed"
+    assert game.row()["status"] == "not started" and quest_parts.journal(game.module) == {}
+    (game.root / "live_state.json").unlink()
+    checks_state.write_checks_state(checks_state._empty())
+    quest_record._VIEW_CACHE.clear()
+    assert game.occupants.request(view=("loc:%s/RO06" % game.module,))["ok"] and quest_record.quest_view(game.module, create=True)
     # A reader of the plot sees the quest as before: no parts, none of them a requirement, ready to begin.
     row = game.row()
     assert "parts" not in row and row["requires"] == row["open"] == [] and row["ready"] is True
@@ -4131,11 +4139,13 @@ def test_what_is_told_of_the_parts(forges):
     assert "(SQ002)" in told and "(SQ002)" in review and "SQ001" not in told + review
 
 
+@pytest.mark.parametrize("begun", [True, False], ids=["begun", "nobody said so"])
 @pytest.mark.parametrize("ending", ["a blow", "a life"])
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC05"), ("My_Own_Module", "NC05")], indirect=True)
-def test_the_fall_of_the_villain_does_not_end_what_he_began(quest_game, ending):
+def test_the_fall_of_the_villain_does_not_end_what_he_began(quest_game, ending, begun):
     """Seat 38, screens 307-327: the sorcerer fell, the main step closed, and the stone that made him still stood. Both are
-    the step now. What is left is told there, and the journal shows where to go for it."""
+    the step now. What is left is told there, and the journal shows where to go for it. The storyteller of seat 38 never
+    began the step: his fall does."""
     import json
     import shutil
     from core.managers import checks_state
@@ -4150,8 +4160,10 @@ def test_the_fall_of_the_villain_does_not_end_what_he_began(quest_game, ending):
     room = next(r for r in json.loads((folder / "areas/NCW001_BU.json").read_text())["locations"] if r["locationId"] == "NC05")
     see = lambda: completed_scenes.project(module, room)  # noqa: E731
     quest_record.apply_typed_completions(module)
-    game.record("start", "PP004")
-    assert see() is room and "Destroy the Voidstone" in quest_parts.notes(module)[0]
+    if begun:
+        game.record("start", "PP004")
+        assert "Destroy the Voidstone" in quest_parts.notes(module)[0]
+    assert see() is room and (status("PP004") == "started") is begun
     assert game.occupants.request('resolve occupant "occ:%s/NC05/malarok_the_corruptor" as defeated;' % module, "falls")["ok"]
     assert quest_record.apply_typed_completions(module) == []
     assert [status(key) for key in ("PP004.malarok", "PP004.stone", "PP004", "PP005")] == [
@@ -4475,6 +4487,7 @@ def test_a_step_with_two_deeds_is_over_when_both_are_done(salt_road):
     status = lambda: [game.step(number)["status"] for number in (1, 2)]  # noqa: E731
     put_out = lambda: checks_state.add_result("a roll", won=_won(game.module, "RO06", "skill:arcana", 13))  # noqa: E731
     parts = lambda: [r["state"] for r in quest_parts.journal(game.module)["PP001"]]  # noqa: E731
+    parts2 = lambda: [r["state"] for r in quest_parts.journal(game.module)["PP002"]]  # noqa: E731
     home = (["RO05"], ("RO06", "bandit")), (["RO02"], None), (["RO03"], None)
     game.begin(*home, parts={1: [foe, fire]})
     game.go("RO02"), game.go("RO06"), game.tell(1), game.end("defeated")
@@ -4501,10 +4514,19 @@ def test_a_step_with_two_deeds_is_over_when_both_are_done(salt_road):
     # The last part of a step is done there, and the step before it was begun and never closed: both are over.
     game.begin((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None), parts={2: [foe, fire]})
     game.go("RO02"), game.tell(1), game.go("RO06"), game.end("defeated")
-    assert game.look() == [] and status() == ["in progress", "not started"]
+    assert game.look() == ["PP001"] and status() == ["completed", "in progress"]  # nobody said it: the deed begins the step
+    assert game.look() == [] and game.step(1)["plotImpact"] == "Told 1."
     put_out()
-    assert game.look() == ["PP001", "PP002"] and game.step(1)["plotImpact"] == "Told 1."
-    assert game.ready() == ["3"] and game.look() == []
+    assert game.look() == ["PP002"] and game.ready() == ["3"] and game.look() == []
+    # Its turn has not come: one deed done there begins nothing, until it is ready.
+    game.begin((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None), parts={2: [foe, fire]})
+    game.end("defeated")
+    assert game.look() == [] and status() == ["not started"] * 2
+    game.tell(1, "completed")
+    assert game.look() == [] and status() == ["completed", "in progress"] and parts2() == ["done", "open"]
+    game.begin((["RO02"], None), (None, ("RO06", "bandit")), parts={2: [foe, fire]})
+    game.tell(1, "completed")
+    assert game.look() == [] and status() == ["completed", "not started"]  # ready, and nothing is done there yet
     # Not begun: then the step waits, as one with a typed deed does; it closes with the one before it.
     game.begin((None, ("RO06", "bandit")), (["RO06"], None), parts={2: [foe, fire]})
     put_out(), game.end("defeated")

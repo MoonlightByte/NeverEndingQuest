@@ -1196,6 +1196,28 @@ def _close_with_parts(module, root) -> List[str]:
     return closed
 
 
+def _begin_with_parts(module, root) -> None:
+    """Begin every main step that is ready and has a part done, once: the party is at it,
+    though nobody said so. A side quest is offered by the storyteller, not by a deed."""
+    from core.nql import occupants
+
+    view = quest_view(module, root=root) or {}
+    waiting = [ident for ident, own in played_parts(root, module).items()
+               if (view.get(ident) or {}).get("status") == "unstarted"
+               and any((view.get(key) or {}).get("status") == "completed" for key in own)]
+    if not waiting:
+        return
+    for point in (module_plot(module, root=root) or {}).get("plotPoints") or []:
+        if point.get("id") in waiting and point.get("ready"):
+            request_id = "begun:%s:%s" % (module, point["id"])
+            line = "start quest %s;" % q(quest_id(module, point["id"]))
+            answer = occupants.request(line, request_id, root=root, bounded=True)
+            if answer and answer.get("ok"):
+                info("QUESTS: %s begun with its first part" % request_id, category="plot_updates")
+            else:
+                warning("QUESTS: %s not begun (%s)" % (point["id"], (answer or {}).get("fault")), category="plot_updates")
+
+
 def _completion_places(blocks, module) -> Tuple[str, ...]:
     from core.nql import occupants
     ids = set()
@@ -1528,6 +1550,8 @@ def _typed_pass(module, root, blocks, parts) -> List[str]:
             checks_state.add_quest_note(request_id, _closed_note(ident, impact), kind="typed_close")
         if closed and parts:  # a quest whose parts are done may have waited for one of these
             closed += _close_with_parts(module, root)
+        if parts:
+            _begin_with_parts(module, root)
     return closed
 
 
