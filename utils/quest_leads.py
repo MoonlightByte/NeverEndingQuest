@@ -798,11 +798,12 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     Only typed data is read. The label is the step's title. The place is the first of its typed
     places that it still waits for (places_owed in utils/quest_record.py, the rule by which the
     engine ends a step of visits) and that no secret way hides; then one whose typed enemy or
-    person the engine still has on record, there or at their home (on_record). A step that has
-    parts leads to those that are open, what they need first, and is never passed. A step not begun
-    begins where the party stands, when that is one of its places and the party has not left it
-    for this step before. A begun step with nothing left counts as passed, as the engine lets the
-    party pass it (_offer_next in utils/quest_record.py), and the signpost is the next step's.
+    person the engine still has on record, there or at their home (on_record), unless they let
+    the party pass (lets_pass). A step that has parts leads to those that are open, what they
+    need first, and is never passed. A step not begun begins where the party stands, when that is
+    one of its places and the party has not left it for this step before. A begun step, or one
+    that lets the party pass, with nothing left counts as passed, as the engine has it
+    (_offer_next, lets_pass in utils/quest_record.py), and the signpost is the next step's.
     Side quests have none: only their author sends the party to them."""
     from utils.roster_conversion import declared_routes
     from utils.travel_map import edge_ticks
@@ -819,6 +820,8 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     view = {row["id"][len(prefix):]: row for row in atlas.live["quests"] if row["id"].startswith(prefix)}
     known = {row.get("id"): row for row in atlas.live.get("occupants") or ()}
     deeds = {key: block.get("resolved") or [] for key, block in quests._played_blocks(authored, atlas.module, root)}
+    later = {before for _, parent, entry, _ in rows if parent is None for before in entry.get("requires") or ()}
+    open_way = {key for key in later & deeds.keys() if quests.lets_pass({"resolved": deeds[key]}, atlas.module, known, root)}
     parts = {key: own for key, own in quests.played_parts(root, atlas.module).items() if key in texts}
     still = {part for own in parts.values() for part in own if (view.get(part) or {}).get("status") in ("unstarted", "started")}
     marks, walked = _hidden_ways(atlas.module, root), _walked(atlas.module, atlas.live)
@@ -842,7 +845,7 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
         foes = [(row["locationId"], quests.on_record(row, atlas.module, known)) for row in deeds.get(key, ())]
         rooms = [end for end in [*(block.get("visited") or ()), *(end for end, _ in foes)] if end in near]
         return rooms, owed(rooms, since) or [
-            end for end, who in foes if end in near and who is not None and who.get("count") != 0]
+            end for end, who in foes if key not in open_way and end in near and who is not None and who.get("count") != 0]
 
     def owed(rooms, since):
         return quests.places_owed(rooms, since, ways, {here})
@@ -867,7 +870,8 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
             return here, None
         if ahead or not rooms:
             return ahead[0] if ahead else None, None
-        return rooms[-1], max(left.get(end, since) for end in rooms) if begun and not still & parts.get(key, {}).keys() else None
+        past = (begun or key in open_way) and not still & parts.get(key, {}).keys()
+        return rooms[-1], max(left.get(end, since) for end in rooms) if past else None
 
     def waypoint(key, end):
         road = _quickest(roads, here, end, lambda a, b: edge_ticks(nodes, declared, a, b), one=True) if atlas.open else []
