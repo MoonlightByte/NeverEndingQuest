@@ -2890,6 +2890,51 @@ def test_the_one_remedy_is_paid_once_whoever_the_plan_names(rescue, monkeypatch,
     assert [r["quantity"] for r in table.sheets[friend]["equipment"]] == [0] * theirs
 
 
+@pytest.mark.parametrize("scene", RESCUES)
+@pytest.mark.parametrize("hp", [1, 17])
+def test_only_the_player_spends_what_a_hero_above_0_hp_carries(rescue, monkeypatch, scene, hp):
+    """The remedy is spent before anything is told, so the player could not refuse; the planner plans again."""
+    creatures, sheets, plan = deepcopy(RESCUES[scene])
+    hero, friend = creatures[0]["name"], creatures[1]["name"]
+    creatures[0].update(status="alive", currentHitPoints=hp, initiative=1)  # acts after the friend
+    sheets[hero].update(status="alive", hitPoints=hp)
+    monkeypatch.setitem(RESCUES, scene, (creatures, sheets, plan))
+    table = rescue(scene, None, {"action": "defend", "mode": "known"})
+    refused = ("On %s's turn %s is above 0 HP, and only the player spends what is in %s's pack. Nothing was spent."
+               % (friend, hero, hero))
+    first, second = table.told
+    assert first is None and second["error"] == refused and refused in second["instruction"]
+    assert "PLAYER" not in second["instruction"] and "requiresPlayerInput" not in second["instruction"]
+    assert table.heard == [table.line] * 2  # the player is asked nothing
+    assert table.sheets[hero]["equipment"][0]["quantity"] == 1 and table.sheets[hero]["hitPoints"] == hp
+
+
+@pytest.mark.parametrize("owner,hp", [("player", 0), ("npc", 0), ("npc", 9)])
+def test_who_may_still_reach_into_a_friends_pack(owner, hp):
+    """Two remedies, two friends who both want to help: of the hero's pack only the first, who gets the hero up."""
+    creatures, sheets, plan = deepcopy(RESCUES["invented"])
+    creatures[0].update(type=owner, currentHitPoints=hp, status="alive" if hp else "unconscious")
+    sheets["Odo Marrin"].update(hitPoints=hp, status=creatures[0]["status"])
+    sheets["Odo Marrin"]["equipment"][0]["quantity"] = 2
+    creatures.append(dict(creatures[1], name="Hob Tannet", combatantId="cmb-hob"))
+    sheets["Hob Tannet"] = dict(sheets["Tuva Reed"], name="Hob Tannet")
+    encounter = {"encounterId": "E", "combatState": {"revision": 1, "round": 1}, "creatures": creatures}
+
+    def play(*ids):
+        batch = {"stateVersion": 1, "intents": [dict(deepcopy(plan), actorId=i, stateVersion=1, targets=[], resources=[]) for i in ids]}
+        return resolve_claimed_window(encounter, sheets, {"baseRevision": 1, "round": 1, "turnId": "turn", "actorIds": list(ids)},
+                                      batch, r.DeterministicRollSource({}))[2]
+
+    ids = ("cmb-npc-1", "cmb-hob")
+    assert play(ids[0])["Odo Marrin"]["equipment"][0]["quantity"] == 1
+    if owner == "npc":
+        assert play(*ids)["Odo Marrin"]["equipment"][0]["quantity"] == 0
+    else:
+        with pytest.raises(CombatIntentError, match="On Hob Tannet's turn Odo Marrin is above 0 HP, and only the player spends"):
+            play(*ids)
+    assert sheets["Odo Marrin"]["equipment"][0]["quantity"] == 2  # the sheets given in are never written
+
+
 def test_whose_remedy_a_friend_reaches_for():
     """Their own first; the pack of the ally it is used on when that is empty; no other pack, and nobody's across the lines."""
     from core.combat.bonus_actions import item_bonus_owner

@@ -903,7 +903,8 @@ def with_fallen_allies_items(encounter, characters, actor_ids, listed):
 def item_bonus_owner(encounter, characters, actor, bonus):
     """The sheet a named item comes from: the actor's own, or, when that has none
     left, the pack of the ally it is used on (#2577), both of the party. Found by
-    the item's stored id; never a third one's pack, and never an enemy's."""
+    the item's stored id; never a third one's pack, and never an enemy's. Of a
+    player's character above 0 HP nothing is taken: item_bonus_problem."""
     from core.nql.item_use import held, resolve_row
     from core.managers.combat_state import combatant_by_id, is_party_member
     own = (characters or {}).get((actor or {}).get("name"))
@@ -942,6 +943,10 @@ def item_bonus_problem(sheet, bonus, encounter, controller=None, owner=None):
     if (target is None or normalize_status(target.get("status")) not in ("alive", "unconscious")
             or (target.get("currentHitPoints") == 0 and not is_party_member(target))):
         return _INVALID_ITEM_TARGET
+    if owner is not sheet and target.get("type") == "player" and target.get("currentHitPoints"):
+        # The item is spent before anything is told, so the player could not refuse.
+        return ("On %s's turn %s is above 0 HP, and only the player spends what is in %s's pack. Nothing was spent."
+                % ((sheet or {}).get("name"), other, other))
     return None
 
 
