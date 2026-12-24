@@ -3434,6 +3434,16 @@ def _transition_previous_visit(checkpoint, party):
     return {key: value for key, value in visit.items() if value is not None} or None
 
 
+def _too_hard_arrival_line(checkpoint, party):
+    """#2577: the engine's own line under the party's first arrival at a place that is too
+    hard for the hero, or None. The words of a move's draft reach nobody, so a warning in
+    them is lost."""
+    from utils import quest_leads
+
+    return _optional_turn_note("Arrival line", lambda: None if _transition_previous_visit(
+        checkpoint, party) else quest_leads.too_hard_here(checkpoint["module_name"]))
+
+
 def _transition_arrival_time(party):
     """The clock at the arrival and its time of day (the label the game's
     prompt shows), or None when the tracker's time is unreadable."""
@@ -3898,6 +3908,8 @@ def _publish_transition_narration(checkpoint, scope, publish, publication):
         if published_here:
             _check_live_authority(scope)
             display_dm_narration(narration["text"], message_id=narration["message_id"])
+            if narration.get("notice"):
+                show_player_notice(narration["notice"], message_id="%s-notice" % narration["message_id"])
             if publication is not None:
                 publication["published_here"] = True
             narration["status"] = "published"
@@ -4128,9 +4140,12 @@ def _resume_v2_location_transition(
         )
         _check_live_authority(scope)
         final_text = _append_transition_outcomes(final_text, checkpoint, party)
+        # The player reads it in a box of its own; the history has it under the arrival, so
+        # that the storyteller knows it was told.
+        too_hard = _too_hard_arrival_line(checkpoint, party)
         narration_entry = {
             "role": "assistant",
-            "content": final_text,
+            "content": "%s\n\n%s" % (final_text, too_hard) if too_hard else final_text,
             "message_id": narration_record["message_id"],
         }
         history = load_json_file(json_file) or []
@@ -4149,6 +4164,7 @@ def _resume_v2_location_transition(
                 "history_index": len(history) if existing is None else existing,
                 "history_entry_before": None,
                 "history_entry_after": narration_entry,
+                **({"notice": too_hard} if too_hard else {}),
             }
         )
         checkpoint["phase"] = "narration_pending"

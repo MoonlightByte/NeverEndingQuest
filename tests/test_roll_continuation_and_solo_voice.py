@@ -4223,6 +4223,108 @@ def test_ways_need_sound_records_and_no_fight(shipped_ways, monkeypatch, case):
     assert quest_leads.ways("The_Thornwood_Watch") is None
 
 
+_HARD_HERE = "This may be too hard for you yet."
+
+
+@pytest.fixture
+def three_forges(shipped_ways, tmp_path):
+    """An invented adventure: a village (level 1), then a mine (level 3) behind the last smithy."""
+    import json
+
+    def room(key, name, links, area=()):
+        return dict(locationId=key, name=name, connectivity=links, areaConnectivity=[], areaConnectivityId=list(area),
+                    doors=[], monsters=[], npcs=[], explorationState=dict(status="unvisited"))
+
+    source = tmp_path / "author/Three_Cold_Forges"
+    (source / "areas").mkdir(parents=True)
+    for area, level, rooms in (
+            ("V001", 1, [room("V01", "Ashhand Smithy", ["V02"]), room("V02", "Deepvein Smithy", ["V01", "V03"]),
+                         room("V03", "Stonebrow Smithy", ["V02"], ["M01"])]),
+            ("M001", 3, [room("M01", "Mine Mouth", ["M02"], ["V03"]), room("M02", "Coal Face", ["M01"])])):
+        (source / "areas" / (area + "_BU.json")).write_text(json.dumps(
+            dict(areaId=area, areaName=area, recommendedLevel=level, locations=rooms)))
+    (source / "module_declaration.json").write_text("{}")
+    step = lambda n, title, area: dict(id="PP%03d" % n, title=title, description="x", location=area, nextPoints=[],
+                                       status="not started", plotImpact="", sideQuests=[])
+    plot = dict(plotTitle="Three Cold Forges", mainObjective="x",
+                plotPoints=[step(1, "Mend the Bellows", "V001"), step(2, "Coal for Three Fires", "M001")])
+    (source / "module_plot_BU.json").write_text(json.dumps(plot))
+    shipped_ways.load("Three_Cold_Forges", source)
+    shipped_ways.plot = plot
+    return shipped_ways
+
+
+def test_a_first_arrival_is_too_hard_by_the_author_s_mark(shipped_ways):
+    from utils import quest_leads
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+
+    def line(start, end, level, *before):
+        game.stand(end, [*before, (start, end)], level=level)
+        return quest_leads.too_hard_here(game.module)
+
+    assert line("NC02", "NC05", 2) == line("NC02", "NC05", 1) == _HARD_HERE
+    assert line("NC02", "NC05", 3) is None
+    assert line("TW01", "TW02", 1) == line("TW02", "TW05", 1) == _HARD_HERE
+    assert line("NC01", "TW05", 1) is None  # out of the harder forest: the ground gets no harder
+    assert line("NC01", "NC02", 1) is None  # the author marks other places, and not this one
+    game.stand("NC05", ())
+    assert quest_leads.too_hard_here(game.module) is None  # no move ended here
+
+
+def test_a_first_arrival_is_too_hard_by_the_area_when_no_place_is_marked(three_forges):
+    import json
+    from utils import quest_leads
+    game = three_forges
+
+    def line(moves, level=2):
+        game.stand(moves[-1][1], moves, level=level)
+        return quest_leads.too_hard_here(game.module)
+
+    road = [("V01", "V02"), ("V02", "V03"), ("V03", "M01")]
+    assert [line(road[:n]) for n in (1, 2, 3)] == [None, None, _HARD_HERE]
+    assert line(road, level=3) is None
+    assert line([*road, ("M01", "M02")]) is None  # told where the mine begins, and not in every room of it
+    assert line([*road, ("M01", "V03"), ("V03", "M02")]) is None
+    assert line([*road, ("M01", "V03")]) is None
+    # The author's own mark stands in place of the area's level.
+    for version, told in ((1, [_HARD_HERE, None, None]), (9, [None, None, _HARD_HERE])):  # 9: no usable lead
+        game.plot["plotPoints"][0]["publicLead"] = dict(version=version, waypoints=[
+            dict(label="Warm the second forge", destinationLocationId="V02", recommendedLevel=3)])
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            (game.folder / name).write_text(json.dumps(game.plot))
+        assert [line(road[:n]) for n in (1, 2, 3)] == told
+
+
+@pytest.mark.parametrize("notice", [None, _HARD_HERE])
+def test_the_arrival_line_stands_in_its_own_box_once(monkeypatch, notice):
+    import main
+    from core.ai import action_handler
+    from utils.capture import live_provider_call
+
+    shown = []
+    monkeypatch.setattr(live_provider_call, "_check_live_authority", lambda scope: None)
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, message_id=None: shown.append((text, message_id)))
+    monkeypatch.setattr(main, "show_player_notice", lambda text, message_id=None: shown.append((text, message_id)))
+    monkeypatch.setattr(action_handler, "_write_location_transition_checkpoint", lambda checkpoint: None)
+    trip = dict(operation_id="t1", narration=dict(status="retained", text="You arrive.", message_id="m1",
+                                                  **(dict(notice=notice) if notice else {})))
+    assert main._publish_transition_narration(trip, None, True, None)
+    assert not main._publish_transition_narration(trip, None, True, None)
+    assert shown == [("You arrive.", "m1")] + ([(_HARD_HERE, "m1-notice")] if notice else [])
+
+
+def test_the_arrival_line_is_for_the_first_time_there(monkeypatch):
+    import main
+    from utils import quest_leads
+
+    visits = iter([None, dict(lastLeftAt="09:00")])
+    monkeypatch.setattr(main, "_transition_previous_visit", lambda checkpoint, party: next(visits))
+    monkeypatch.setattr(quest_leads, "too_hard_here", lambda module: module + "!")
+    assert main._too_hard_arrival_line(dict(module_name="M"), {}) == "M!"
+    assert main._too_hard_arrival_line(dict(module_name="M"), {}) is None
+
+
 _GATE_CROWD = "Bandit Captain Gorvek, Bandit Sentries and Bandit Warriors"
 _WHO_STORY = (
     "Engine note: here at this place now, by the game's record: " + _GATE_CROWD + ", and nobody else. Malarok the Corruptor is "
