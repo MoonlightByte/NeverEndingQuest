@@ -4962,6 +4962,57 @@ def salt_road(quest_game, monkeypatch):
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_the_storyteller_is_told_when_a_step_is_done_that_the_game_cannot_see(salt_road):
+    """The author's sentence stands in the note in place of the title, for a main step in progress that has neither a
+    part nor somebody to beat; and in no request as a field."""
+    import json
+    from utils import quest_leads, quest_parts, quest_record
+
+    game, note = salt_road, 'Engine note: only you can tell when %s: send updatePlot with plotPointId "%s" and "completed" in the reply that tells it.'
+    part = [{"id": "ask", "label": "Ask for the way", "done": {"visited": ["RO05"]}}]
+    game.begin(("RO06", None), (["RO05"], None), (["RO05"], ("RO06", "bandit")), ("RO05", None), parts={4: part})
+    path = game.root / "modules" / game.module / "module_plot.json"
+    plot = json.loads(path.read_text())
+    for number, point in enumerate(plot["plotPoints"], 1):
+        point["doneWhen"] = "Done when the party has seen  sign %d." % number
+        point["sideQuests"] = [dict(id="SQ00%d" % number, title="Aside", description="", involvedLocations=[], status="not started",
+                                    plotImpact="", doneWhen="Done when nobody asks.")]
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        (path.parent / name).write_text(json.dumps(plot))
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert game.occupants.request(view=("loc:%s/RO06" % game.module,))["ok"] and quest_record.quest_view(game.module, create=True)
+    assert "doneWhen" not in str(quest_record.module_plot(game.module)) and "doneWhen" not in str(quest_leads.strip(json.loads(path.read_text())))
+    assert quest_parts.notes(game.module) is None  # nothing is in progress
+    game.tell(1)
+    assert quest_parts.notes(game.module) == (note % ("the party has seen sign 1", "PP001"), "")
+    # The reviewer's own note stays as it is, and the storyteller's goes on after the others.
+    assert quest_leads.with_parts(("Leads.", "For the review."), quest_parts.notes(game.module)) == (
+        "Leads. " + note % ("the party has seen sign 1", "PP001"), "For the review.")
+    assert quest_record.apply_update(dict(plotPointId="SQ001", newStatus="in progress", plotImpact="Told."), "aside", game.module)["outcome"] == "applied"
+    assert quest_record.module_plot(game.module)["plotPoints"][0]["sideQuests"][0]["status"] == "in progress"
+    assert quest_parts.notes(game.module)[0] == note % ("the party has seen sign 1", "PP001")  # a side quest has no such words
+    game.tell(1, "completed")
+    game.tell(2)
+    assert quest_parts.notes(game.module)[0] == note % ("the party has seen sign 2", "PP002")
+    game.tell(2, "completed")
+    game.tell(3)
+    assert quest_parts.notes(game.module) is None  # it is over with the bandit
+    game.tell(3, "completed")
+    game.tell(4)
+    told, review = quest_parts.notes(game.module)
+    assert "sign 4" not in told and '"Ask for the way" (PP004.ask)' in told and review.startswith("Engine note for this review. The quest")
+    # An author who writes no such sentence, or one of another form, gets the game as it was.
+    for other in ("When it is over.", "", 7, None):
+        for point in plot["plotPoints"]:
+            point.pop("parts", None)
+            point.pop("completion", None)
+            point["doneWhen"] = other
+        path.write_text(json.dumps(plot))
+        assert quest_parts.notes(game.module) is None
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
 def test_a_step_that_nobody_closed_does_not_hold_up_the_story(salt_road):
     """The storyteller only ever says that a step goes on. At its own place the next one is offered; once that is
     begun there, the one before is over, in the words that were told; and the adventure can be finished."""

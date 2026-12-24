@@ -224,7 +224,7 @@ def with_parts(notes, told):
 
 
 def _joined(notes, own):
-    return tuple("%s %s" % pair for pair in zip(notes, own)) if notes and own else notes or own or None
+    return tuple(" ".join(filter(None, pair)) for pair in zip(notes, own)) if notes and own else notes or own or None
 
 
 def companion_ways(name, listed):
@@ -301,10 +301,12 @@ def strip(plot):
             if isinstance(point, dict):
                 point.pop(FIELD, None)
                 point.pop(quest_parts.FIELD, None)
+                point.pop(quest_parts.WHEN, None)
                 for side in point["sideQuests"] if isinstance(point.get("sideQuests"), list) else ():
                     if isinstance(side, dict):
                         side.pop(FIELD, None)
                         side.pop(quest_parts.FIELD, None)
+                        side.pop(quest_parts.WHEN, None)
                         side.pop("xpTier", None)  # D-XP-9: both read by core/nql/quest_xp.py alone
                         side.pop("rewardOccupant", None)
     return plot

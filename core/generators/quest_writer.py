@@ -22,6 +22,7 @@ import re
 from pathlib import Path
 
 from utils.enhanced_logger import debug, info, warning
+from utils.quest_parts import WHEN_FORM
 
 TASK = "T134"
 MOST_QUESTS = 7  # in one call
@@ -585,7 +586,7 @@ def _quest_faults(adv, quest, reached, new):
         yield "has more than %d deeds" % MOST_DEEDS
     if quest["text"] is not None and not 40 <= len(quest["text"]) <= 1200:
         yield "its text is too short or too long"
-    if not quest["doneWhen"].startswith("Done when "):
+    if not quest["doneWhen"].startswith(WHEN_FORM):
         yield 'doneWhen does not begin with "Done when"'
     for deed in deeds:
         for text in _deed_faults(adv, quest, deed, reached, new):
@@ -691,6 +692,15 @@ def usable(adv, answer):
     return kept(ids)
 
 
+def only_said(adv, answer, good):
+    """{main step: its sentence} for those without a deed that can be used: the storyteller ends them, and the sentence
+    says when. Not where the quest was written anew or wanted a thing of its own, since neither will be there."""
+    have = {quest["id"] for quest in good["quests"]}
+    return {quest["id"]: quest["doneWhen"] for quest in answer["quests"]
+            if quest["id"] in adv.main and quest["id"] not in have and quest["doneWhen"].startswith(WHEN_FORM)
+            and not quest["text"] and not any(deed.get("newThing") for deed in quest["deeds"])}
+
+
 def without_end(adv, answer):
     """The last step of the main story has no deed that can be used: (the answer without the rest that cannot be used,
     what is wrong with the step), for one more repair of it alone. None when it has one."""
@@ -718,10 +728,12 @@ def ask_for_deeds(adv, ask):
                                    lambda ids: repair_prompt(adv, before, wrong, ids), before)
     if not any_first and not any_second:
         return None
-    ending = without_end(adv, answer)
+    whole, ending = answer["quests"], without_end(adv, answer)
     if ending:
         _, answer = asked(2, [[adv.last]], lambda ids: repair_prompt(adv, *ending, ids), ending[0])
-    return usable(adv, answer)
+    good = usable(adv, answer)
+    last = {quest["id"]: quest for quest in [*whole, *answer["quests"]]}  # the last round leaves out what cannot be used
+    return dict(good, said=only_said(adv, {"quests": list(last.values())}, good))
 
 
 # Asking, before the publication lock --------------------------------------------
@@ -884,6 +896,8 @@ def _write_plot(plot, answer):
                 entry["description"] = _text(quest["text"])
             entry["doneWhen"] = _text(quest["doneWhen"])
             entry["parts"] = [_part(deed) for deed in quest["deeds"]]
+        elif ident in answer.get("said", {}):
+            entry["doneWhen"] = _text(answer["said"][ident])
     return plot
 
 
@@ -983,8 +997,9 @@ def publish_quests(builder, folder, module, normalization):
                 warning(f"QUESTS: {quest['id']} of {module} stays as it was written: {refused[0]}", category="module_creation")
             else:
                 fit.add(quest["id"])
-        answer = usable(adv, {"quests": [quest for quest in answer["quests"] if quest["id"] in fit]})
-        if not answer["quests"]:
+        good = usable(adv, {"quests": [quest for quest in answer["quests"] if quest["id"] in fit]})
+        answer = dict(good, said={**planned.get("said", {}), **only_said(adv, planned, good)})
+        if not answer["quests"] and not answer["said"]:
             return []
         _write_typed_loot(_documents(folder, adv, module, answer), folder, folder / DECLARATION)
         debug(f"QUESTS: written into {module}: {[quest['id'] for quest in answer['quests']]}", category="module_creation")

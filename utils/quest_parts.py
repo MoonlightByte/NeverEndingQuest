@@ -39,6 +39,8 @@ _ROWS = {
     "resolved": {"locationId": str, "occupant": str},
 }
 _LISTS = ("found", "solved", "visited")
+WHEN = "doneWhen"  # an entry's own sentence, for the storyteller: "Done when ..."
+WHEN_FORM = "Done when "
 
 
 def _said(value, kind):
@@ -405,6 +407,7 @@ _LOST = (' A failed part can never be done, so the quest cannot be completed any
 _REPORT = 'send updatePlot with plotPointId "%s" and "completed" in the reply that tells it.'
 _HERE = ' Here "%s" is done %s. When the party does it in another good way%s, ' + _REPORT
 _ONLY_YOU = ' Only you can tell when "%s" is done: ' + _REPORT
+_ONLY_YOU_WHEN = "only you can tell when %s: " + _REPORT  # a main step without a deed that the game sees
 _REVIEW = (" A done part may be told, shown and used, without a check. A draft that says an open part is done is wrong, "
            "unless the party does it in this turn; it then sends updatePlot with that part's id and \"completed\", and if "
            "only that is missing, ask for it.")
@@ -476,22 +479,39 @@ def _words(ident, title, rows, seen: Seen) -> Tuple[str, str]:
     return told, review + (_REVIEW_LOST if lost else _REVIEW_LEAVE % ident)
 
 
+def _by_word(module, plot, root) -> List[Tuple[str, str]]:
+    """The words on each main step in progress whose end the game cannot see, by what its author wrote that it is done
+    by. A step with parts has their labels, and one that names somebody is over with them."""
+    from utils import quest_record as quests
+
+    own, view, told = declared(plot), quests.quest_view(module, root=root) or {}, []
+    for ident, parent, entry in quests.entries(plot):
+        when, end = entry.get(WHEN), entry.get("completion")
+        if (parent is None and ident not in own and _said(when, str) and when.startswith(WHEN_FORM)
+                and not (isinstance(end, dict) and end.get("resolved"))
+                and str((view.get(ident) or {}).get("status")) == "started"):
+            told.append((_ONLY_YOU_WHEN % (" ".join(when[len(WHEN_FORM):].split()).rstrip("."), ident), ""))
+    return told
+
+
 def notes(module, *, root=".") -> Optional[Tuple[str, str]]:
-    """(the storyteller's note, its reviewer's note) on the quests in progress that
-    have parts and to which the party's place belongs, or None."""
+    """(the storyteller's note, its reviewer's note or "") on the quests in progress that have parts and to which the
+    party's place belongs, and on the main steps that only the storyteller can end; or None."""
     from utils import quest_record as quests
 
     seen = Seen((module or "").replace(" ", "_"), (), root=root)
-    about = {ident: entry.get("involvedLocations") for ident, _, entry in quests.entries(quests.played_plot(root, seen.module))}
+    plot = quests.played_plot(root, seen.module)
+    about = {ident: entry.get("involvedLocations") for ident, _, entry in quests.entries(plot)}
     own = []
     for ident, title, rows in standing(module, root=root):
         here = any(seen.here in rooms(r["part"]) for r in rows)
         if here or not about.get(ident) or seen.here in about[ident]:
             own.append((not here, ident, title, rows))
-    told = [_words(ident, title, rows, seen) for _, ident, title, rows in sorted(own, key=lambda row: row[0])]
+    told = _by_word(seen.module, plot, root)
+    told += [_words(ident, title, rows, seen) for _, ident, title, rows in sorted(own, key=lambda row: row[0])]
     while len(told) > 1 and len(" ".join(words for words, _ in told).encode("utf-8")) > MOST_TOLD:
         told.pop()
     if not told:
         return None
-    storyteller, reviewer = (" ".join(words[0].upper() + words[1:] for words in side) for side in zip(*told))
-    return "Engine note: " + storyteller[0].lower() + storyteller[1:], "Engine note for this review. " + reviewer
+    storyteller, reviewer = (" ".join(words[0].upper() + words[1:] for words in side if words) for side in zip(*told))
+    return "Engine note: " + storyteller[0].lower() + storyteller[1:], reviewer and "Engine note for this review. " + reviewer

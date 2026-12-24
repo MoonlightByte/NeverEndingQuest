@@ -7705,6 +7705,35 @@ def test_without_a_repair_only_the_way_or_the_deed_that_is_wrong_goes(forge_writ
     assert forge_writer.w.ways(kept["SQ001"][0]) == [("thing", "brass_bellows_valve")]
 
 
+@pytest.mark.parametrize("change, kept", [
+    (lambda quest: None, True),
+    (lambda quest: quest.update(text="All three smithies stand cold, and nobody in the town knows how to light them."), False),
+    (lambda quest: quest["deeds"][0].update(newThing=dict(itemKey="flint", name="Flint", description="A flint.", lies="It lies here.", loot=None)), False),
+    (lambda quest: quest.update(doneWhen="When they burn."), False),
+])
+def test_a_main_step_without_a_usable_deed_keeps_its_sentence(forge_writer, change, kept):
+    """Then the storyteller ends the step, and the sentence says when; unless it speaks of what will not be there."""
+    answer = _forge_answer()
+    answer["PP001"]["deeds"][0]["label"] = "Clear"  # too short, and no repair comes
+    answer["SQ001"]["deeds"] = []  # a side quest has no such sentence
+    answer["SQ001"]["text"] = None
+    change(answer["PP001"])
+    assert forge_writer.plan(answer, {})["said"] == (dict(PP001="Done when the smithies have what they need.") if kept else {})
+    folder, written = forge_writer.publish()
+    assert written == ["PP002"]
+    first = _forge_read(folder, "module_plot.json")["plotPoints"][0]
+    assert first.get("doneWhen") == ("Done when the smithies have what they need." if kept else None) and "parts" not in first
+    assert first["description"] == "All three smithies stand cold." and "doneWhen" not in first["sideQuests"][0]
+
+
+def test_a_sentence_alone_is_written_too(forge_writer):
+    answer = dict(PP001=_forge_answer()["PP001"])
+    answer["PP001"]["deeds"] = []
+    assert forge_writer.plan(answer, {}, {})["quests"] == []
+    folder, written = forge_writer.publish()
+    assert written == [] and _forge_read(folder, "module_plot_BU.json")["plotPoints"][0]["doneWhen"].startswith("Done when ")
+
+
 def test_one_quest_that_the_game_refuses_costs_no_other(forge_writer):
     """The declaration knows Tolm by a second name at the south smithy: his end would be the deed of two quests."""
     import json
@@ -7722,13 +7751,18 @@ def test_one_quest_that_the_game_refuses_costs_no_other(forge_writer):
 def test_an_adventure_without_a_usable_quest_is_not_touched(forge_writer):
     import json
 
-    assert forge_writer.plan(dict(PP002=_forge_answer()["PP002"]), {})
+    text = "A hound of slag keeps the old smithy, and nobody can light its hearth."
+    answer = dict(PP002=dict(_forge_answer()["PP002"], text=text))
+    assert forge_writer.plan(answer, {})
     for name in ("K001.json", "K001_BU.json"):
         area = _forge_read(forge_writer.folder, "areas/" + name)
         area["locations"][0]["monsters"] = []
         (forge_writer.folder / "areas" / name).write_text(json.dumps(area))
     before = {path: path.read_bytes() for path in forge_writer.folder.rglob("*.json")}
     assert forge_writer.publish()[1] == [] and {path: path.read_bytes() for path in before} == before
+    forge_writer.builder.quest_plan["quests"][0]["text"] = None  # then its sentence still holds
+    assert forge_writer.publish()[1] == []
+    assert _forge_read(forge_writer.folder, "module_plot.json")["plotPoints"][1]["doneWhen"].startswith("Done when ")
 
 
 def test_no_answer_and_a_broken_one_leave_the_adventure_as_it_is(forge_writer):

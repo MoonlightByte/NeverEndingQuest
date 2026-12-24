@@ -685,6 +685,7 @@ def module_plot(module, *, root=".", busy_raises=None, told=False) -> Optional[D
         record.pop("xpTier", None)  # D-XP-9: only core/nql/quest_xp.py reads these two
         record.pop("rewardOccupant", None)
         record.pop(quest_parts.FIELD, None)  # #2577: told in words of its own (utils/quest_parts.py)
+        record.pop(quest_parts.WHEN, None)
     view = quest_view(module, root=root, busy_raises=busy_raises)
     if view is None:
         # No document yet (before the first DM turn) is silent: the headless
