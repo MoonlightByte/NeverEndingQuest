@@ -131,9 +131,9 @@ def ways(module: str, *, root: str = ".") -> Optional[str]:
 def too_hard_here(module: str, *, root: str = ".") -> Optional[str]:
     """The player's own line when the party's last move ended at a place that the records
     call too hard for the hero, or None; the first time there only, by the party's own moves.
-    The author's mark for the place decides (``recommendedLevel`` of a publicLead), once in
-    an area for places marked alike; in an adventure that has none, the level its author gave
-    the area, when the party first enters it. Not on the way out of an area as hard."""
+    The author's mark for the place decides (``recommendedLevel`` of a publicLead), else the
+    level its author gave the area. Once in an area, unless a place there is marked harder
+    than all the party has been at. Not on the way out of an area as hard."""
     return _read(module, None, root, _hard_arrival)
 
 
@@ -153,14 +153,9 @@ def _hard_arrival(module, _, party, live, folder, authored, root):
             if "recommendedLevel" in way:
                 key = way["destinationLocationId"]
                 marks[key] = max(marks.get(key, 1), way["recommendedLevel"])
-    if marks:
-        needed = marks.get(atlas.here, 1)
-        told = any(marks.get(key, 1) >= needed for key in inside)
-    else:
-        needed, told = atlas.area_level(atlas.here), bool(inside)
-    # From within the area its own level says nothing: the way in may have no mark.
-    ground = 1 if atlas.nodes[came]["area_id"] == area else atlas.area_level(came)
-    return TOO_HARD if needed > max(level, ground) and not told else None
+    needed = marks.get(atlas.here) or atlas.area_level(atlas.here)
+    told = any((marks.get(key) or atlas.area_level(key)) >= needed for key in inside)
+    return TOO_HARD if needed > max(level, atlas.area_level(came)) and not told else None
 
 
 def with_ways(notes, listed):
