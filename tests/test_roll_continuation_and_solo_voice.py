@@ -2886,6 +2886,216 @@ def test_waypoint_shows_the_label_and_only_a_known_or_public_road(waypoint_game)
     assert game.lines() == [MAIN_LEAD]
 
 
+@pytest.fixture
+def smith_game(tmp_path, monkeypatch):
+    """An adventure nobody has written: three smithies round a hall, a spring behind the
+    third. No step has a publicLead; every step has a typed deed."""
+    import json
+    from types import SimpleNamespace
+    from utils import quest_leads
+
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "modules/Cold_Forges"
+    (folder / "areas").mkdir(parents=True)
+
+    def room(key, name, links, area=()):
+        return dict(locationId=key, name=name, connectivity=links, areaConnectivity=[], areaConnectivityId=list(area), doors=[])
+
+    rooms = {r["locationId"]: r for r in (
+        room("S00", "Gather Hall", ["S01", "S02", "S03"]), room("S01", "Ashhand Smithy", ["S00"]),
+        room("S02", "Deepvein Smithy", ["S00"]), room("S03", "Stonebrow Smithy", ["S00"], ["H01"]),
+        room("H01", "Frozen Spring", ["H02"], ["S03"]), room("H02", "Frost Cellar", ["H01"]))}
+    areas = dict(V001=dict(areaName="Forge Vale", recommendedLevel=1), H001=dict(areaName="High Moor", recommendedLevel=1))
+    visit = lambda *keys: dict(version=1, visited=list(keys))
+    steps = dict(M1=dict(title="Light the Cold Forges", location="V001", completion=visit("S01", "S02", "S03")),
+                 M2=dict(title="What Sleeps Under the Spring", location="H001",
+                         completion=dict(version=1, resolved=[dict(locationId="H01", occupant="frost_spirit")])))
+    game = SimpleNamespace(rooms=rooms, areas=areas, steps=steps, status={}, began={}, ended={}, again={}, moves=[], start="S00", visit=visit,
+                           gone=set(), live={}, module=quest_leads)
+    words = dict(unstarted="not started", started="in progress", completed="completed")
+
+    def log(key):
+        kinds = dict(started=game.began, completed=game.ended, reopened=game.again)
+        return [dict(kind=kind, tick=ticks[key]) for kind, ticks in kinds.items() if key in ticks]
+
+    def ask(read=None):
+        place = "loc:Cold_Forges/%s".__mod__
+        here = game.moves[-1][1] if game.moves else game.start
+        seen = {game.start, *(end for move in game.moves for end in move[:2])}
+        for area, more in areas.items():
+            locations = [dict(r, explorationState=dict(status="visited" if key in seen else "unvisited"))
+                         for key, r in rooms.items() if (key[0] == "H") == (area == "H001")]
+            (folder / "areas" / (area + ".json")).write_text(json.dumps(dict(areaId=area, locations=locations, **more)))
+        side = dict(id="Q1", title="The Lost Hammer", completion=visit("S02"))
+        points = [dict(dict(id=key, sideQuests=[side] if key == "M1" else []), **step) for key, step in steps.items()]
+        (folder / "module_plot.json").write_text(json.dumps(dict(plotPoints=points)))
+        state = {key: game.status.get(key, "unstarted") for key in steps}
+        Path("live_state.json").write_text(json.dumps(dict(dict(
+            format="nql-live-state", characters=[dict(id="char:hilda", location=place(here))],
+            occupants=[dict(id="occ:Cold_Forges/H01/frost_spirit", count=1)] if "frost_spirit" not in game.gone else [],
+            quests=[dict(id="quest:Cold_Forges/" + key, status=word, log=log(key)) for key, word in dict(state, Q1="unstarted").items()],
+            journal=dict(entries=[dict(id="journal:Cold_Forges/%d/%s" % (n, kind), kind=kind, place=place(end), tick=tick, seq=2 * n + k)
+                                  for n, (start, to, tick) in enumerate(game.moves)
+                                  for k, (kind, end) in enumerate((("departure", start), ("arrival", to)))]),
+            map=dict(party=["char:hilda"], visited=sorted(map(place, seen)), closed=[], hazards=[])), **game.live)))
+        Path("party_tracker.json").write_text(json.dumps(dict(module="Cold Forges", partyMembers=["Hilda"], worldConditions=dict(
+            currentLocationId=here, currentAreaId="H001" if here[0] == "H" else "V001"))))
+        plot, before = dict(plotPoints=[]), None
+        for key, step in steps.items():
+            waits = [before] if before and state[before] != "completed" else []
+            plot["plotPoints"].append(dict(id=key, title=step["title"], location=step["location"], status=words[state[key]],
+                                           ready=state[key] == "unstarted" and not waits, open=waits, bypassed=False,
+                                           requires=[before] if before else [], description="SECRET", sideQuests=[dict(
+                                               id="Q1", title="The Lost Hammer", status="not started", ready=True, open=[],
+                                               bypassed=False)] if key == "M1" else []))
+            before = key
+        answer = (read or quest_leads.leads)("Cold Forges", plot)
+        assert "SECRET" not in str(answer) and "Hammer" not in str(answer)  # a side quest is the author's to tell
+        return answer
+
+    game.ask = ask
+    return game
+
+
+FORGES, SPRING = "Main quest: Light the Cold Forges.", "Main quest: What Sleeps Under the Spring."
+
+
+def test_made_lead_follows_the_open_places_where_the_author_wrote_none(smith_game):
+    game = smith_game
+    assert game.ask() == [FORGES + " Head to Ashhand Smithy."]  # not begun yet: this is the next step
+    game.status["M1"] = "started"
+    game.moves = [("S00", "S01", 10), ("S01", "S00", 20)]
+    assert game.ask() == [FORGES + " Head to Deepvein Smithy."]
+    game.moves += [("S00", "S02", 30)]
+    assert game.ask() == [FORGES + " Head toward Stonebrow Smithy via Gather Hall."]
+    game.moves += [("S02", "S00", 40), ("S00", "S03", 50)]
+    assert game.ask() == [FORGES + " You're at Stonebrow Smithy."]  # the whole stay belongs to the step
+    game.moves += [("S03", "S00", 60)]  # nobody has closed the step, and nothing is left of it
+    assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
+    story, review = game.ask(game.module.notes)
+    assert _told(story) == ("(1) What Sleeps Under the Spring at Frozen Spring. The road from here: Stonebrow Smithy, then "
+                            "Frozen Spring.") == _told(review)
+
+
+def test_made_lead_waits_for_somebody_whose_home_is_another_room(smith_game):
+    """The engine keeps such a person once, at home; the step names the room where the party meets them."""
+    import json
+    game = smith_game
+    game.steps["M1"].update(completion=dict(version=1, resolved=[dict(locationId="S02", occupant="old_hob")]))
+    declared = Path("modules/Cold_Forges/module_declaration.json")
+    declared.write_text(json.dumps(dict(beings=[dict(name="Old Hob", home="S01", appearances=["S01", "S02"])])))
+    hob = dict(id="occ:Cold_Forges/S01/old_hob", count=1, location="loc:Cold_Forges/S01")
+    game.live["occupants"] = [hob, dict(id="occ:Cold_Forges/H01/frost_spirit", count=1)]
+    game.status["M1"], game.began["M1"] = "started", 1
+    game.moves = [("S00", "S02", 2), ("S02", "S00", 5)]
+    assert game.ask() == [FORGES + " Head to Deepvein Smithy."]
+    hob["count"] = 0
+    onward = [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
+    assert game.ask() == onward
+    # Without the author's word nobody of that name is on record in that room.
+    hob["count"] = 1
+    declared.write_text(json.dumps(dict(beings=[])))
+    assert game.ask() == onward
+
+
+def test_made_lead_counts_only_visits_since_the_step_before_was_over(smith_game):
+    game = smith_game
+    game.steps["M2"]["completion"] = game.visit("S02", "S01")
+    game.status, game.ended = dict(M1="completed"), dict(M1=35)
+    game.moves = [("S00", "S02", 10), ("S02", "S00", 20), ("S00", "S03", 30)]
+    deepvein, ashhand = (SPRING + " Head toward %s Smithy via Gather Hall." % name for name in ("Deepvein", "Ashhand"))
+    assert game.ask() == [deepvein]  # the party has been there, but for the step before
+    game.ended["M1"] = 15  # that step ended while the party stood there: the visit counts
+    assert game.ask() == [ashhand]
+    game.ended["M1"], game.status["M2"], game.began["M2"] = 35, "started", 15  # begun early: from then on
+    assert game.ask() == [ashhand]
+    game.began["M2"] = 36
+    game.moves += [("S03", "S00", 40), ("S00", "S02", 50)]
+    assert game.ask() == [ashhand]
+    game.moves += [("S02", "S00", 60), ("S00", "S01", 70), ("S01", "S00", 80)]
+    assert game.ask() == [SPRING + " Head to Ashhand Smithy."]  # the last step, nothing left: back to where it ends
+    game.again["M2"] = 90  # reopened: it starts anew
+    assert game.ask() == [SPRING + " Head to Deepvein Smithy."]
+
+
+def test_made_lead_takes_a_step_that_nobody_closed_as_over_since_it_was_left(smith_game):
+    game = smith_game
+    game.steps["M2"]["completion"] = game.visit("S02", "S01")
+    game.status["M1"], game.began["M1"] = "started", 5
+    ways = ["S00", "S01", "S00", "S02", "S00", "S03", "S00"]
+    game.moves = [(start, end, 10 * n) for n, (start, end) in enumerate(zip(ways, ways[1:]), 1)]
+    assert game.ask() == [SPRING + " Head to Deepvein Smithy."]  # both seen, but for the first step
+
+
+def test_made_lead_returns_to_a_typed_enemy_that_still_stands(smith_game):
+    game = smith_game
+    game.status, game.ended = dict(M1="completed", M2="started"), dict(M1=5)
+    game.moves = [("S00", "S03", 10), ("S03", "H01", 20), ("H01", "S03", 30)]
+    game.steps["M3"] = dict(title="The Frost Cellar", location="H001", completion=game.visit("H02"))
+    assert game.ask() == [SPRING + " Head to Frozen Spring."]
+    game.gone.add("frost_spirit")
+    assert game.ask() == ["Main quest: The Frost Cellar. Head toward Frost Cellar via Frozen Spring."]
+
+
+def test_made_lead_leads_on_through_a_place_that_was_left_before(smith_game):
+    game = smith_game  # the step is nobody's yet: neither the engine nor the storyteller has begun it
+    game.steps["M2"]["completion"] = game.visit("H01", "H02")
+    game.status, game.ended = dict(M1="completed"), dict(M1=5)
+    game.moves = [("S00", "S03", 10), ("S03", "H01", 20)]
+    assert game.ask() == [SPRING + " You're at Frozen Spring."]
+    game.moves.append(("H01", "S03", 30))
+    assert game.ask() == [SPRING + " Head toward Frost Cellar via Frozen Spring."]
+    game.moves.append(("S03", "H01", 40))
+    assert game.ask() == [SPRING + " Head to Frost Cellar."]
+
+
+def test_the_authors_lead_goes_first_and_the_made_one_follows_when_it_is_used_up(smith_game):
+    game = smith_game
+    game.steps["M1"]["publicLead"] = dict(version=1, waypoints=[
+        _way("Warm your hands at the third forge", "S03", activation="ready", until=dict(visited=["S03"]))])
+    assert game.ask() == ["Main quest: Warm your hands at the third forge. Head to Stonebrow Smithy."]
+    game.status["M1"], game.moves = "started", [("S00", "S03", 10), ("S03", "S00", 20)]
+    assert game.ask() == [FORGES + " Head to Ashhand Smithy."]
+
+
+@pytest.mark.parametrize("live", [dict(occupants=["frost"]), dict(occupants=None), dict(occupants=[{}])])
+def test_a_fault_in_the_made_lead_never_takes_the_authors_down(smith_game, live):
+    game = smith_game
+    game.live = live
+    game.steps["M1"]["publicLead"] = dict(version=1, waypoints=[_way("Warm your hands at the third forge", "S03", activation="ready")])
+    assert game.ask() == ["Main quest: Warm your hands at the third forge. Head to Stonebrow Smithy."]
+
+
+def test_made_lead_never_names_a_place_behind_a_secret_door(smith_game):
+    game = smith_game
+    game.steps["M1"]["completion"] = game.visit("S02", "S03")
+    game.rooms["S02"]["doors"] = [dict(name="Panel", type="secret", locked=False)]
+    assert game.ask() == [FORGES + " Head to Stonebrow Smithy."]
+    game.steps["M1"]["completion"] = game.visit("S02")
+    assert "Deepvein" not in str(game.ask())
+
+
+def test_made_lead_warns_only_where_the_ground_gets_harder(smith_game):
+    game = smith_game
+    Path("characters").mkdir()
+    Path("characters/hilda.json").write_text('{"level": 1}')
+    game.status, game.ended = dict(M1="completed"), dict(M1=5)
+    game.areas["H001"]["recommendedLevel"] = 3
+    line = SPRING + " Head toward Frozen Spring via Stonebrow Smithy."
+    assert game.ask() == [line + " " + game.module.TOO_HARD]
+    game.areas["V001"]["recommendedLevel"] = 3
+    assert game.ask() == [line]
+
+
+def test_two_places_of_one_name_get_their_area_in_the_made_lead_alone(smith_game):
+    game = smith_game
+    game.rooms["H01"]["name"] = "Stonebrow Smithy"
+    game.status, game.ended = dict(M1="completed"), dict(M1=5)
+    assert game.ask() == [SPRING + " Head toward Stonebrow Smithy in High Moor via Stonebrow Smithy in Forge Vale."]
+    # The list of ways is as it was: it leaves such a place out.
+    assert game.ask(lambda module, plot: game.module.ways(module)) == "Ashhand Smithy (5 minutes) and Deepvein Smithy (5 minutes)"
+
+
 def test_waypoints_run_in_order_and_retire(waypoint_game):
     game = waypoint_game
     seen = game.live["map"]["visited"]
