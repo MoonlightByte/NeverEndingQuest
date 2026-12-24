@@ -5753,18 +5753,18 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
     from core.nql import event_xp
 
     # Pre-validate JSON structure
-    movement, settled_first, unpaid = None, False, False
+    movement, settled_first, tidied = None, False, False
     if event_origin is None and any(word in str(primary_response) for word in ('"resolveOccupant"', '"standDown"')):
         event_origin = event_xp.freeze(party_tracker_data)
 
     def project_move(actions, *, repaired):
-        nonlocal movement, settled_first, unpaid
+        nonlocal movement, settled_first, tidied
         before = list(actions)
-        # Someone who is no threat and leaves in peace just leaves, before
-        # anything below asks what is a settlement.
+        # Someone who is no threat and leaves in peace just leaves, and whoever
+        # runs just runs, before anything below asks what is a settlement.
         # What the record already holds is not entered again.
         actions[:] = event_xp.without_repeats(event_xp.plain_departures(actions, event_origin), event_origin)
-        unpaid = actions != before
+        tidied = actions != before
         # Who is settled here is settled before the party leaves, wherever
         # the reply lists it; the rest is the move as any other.
         settled = event_xp.departure_settlements(
@@ -5799,7 +5799,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         return (False, f"JSON structure error: {structure_message}. Response must be valid JSON with 'narration' and 'actions' fields.")
     
     # Reconciliation is not a JSON repair. Review only the retained turn.
-    if movement or settled_first or unpaid:
+    if movement or settled_first or tidied:
         primary_response = fixed_response
 
     # Use fixed response if structure was auto-corrected
@@ -5846,7 +5846,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         "original_response": primary_response,
         "fixed_response": fixed_response,
         "structure_message": structure_message,
-        "unpaid": unpaid,
+        "tidied": tidied,
     }
 
 
@@ -14715,7 +14715,7 @@ def _review_fresh_membership_candidate(
         actions = json.loads(record["candidate"]).get("actions", [])
         requires_origin = any(event_xp.needs_origin(action) for action in actions)
         origin = event_xp.freeze(party) if requires_origin else None
-        require_full_review = record["unpaid"] or bool(event_xp.problem(actions, None)) or any(
+        require_full_review = record["tidied"] or bool(event_xp.problem(actions, None)) or any(
             event_xp.is_settlement(action, origin) for action in actions
         )
     if not require_full_review and normalized and not membership_proposals(
