@@ -22,7 +22,11 @@ from ..contracts import (
     StorySeed,
     mutable_copy,
 )
-from ..compilers import normalize_ascii_typography, project_side_threads_to_locations
+from ..compilers import (
+    normalize_ascii_typography,
+    place_treasure,
+    project_side_threads_to_locations,
+)
 from ..validators import (
     validate_side_thread_location_projection,
     validate_story_first_location_result,
@@ -37,8 +41,13 @@ def context_header(
     outline: AcceptedOutline,
     area: Mapping[str, Any],
     beat_to_plot: Mapping[str, str],
+    beat_locations: Mapping[str, str],
 ) -> str:
-    """Return the authoritative accepted-story slice prepended to T026."""
+    """Return the authoritative accepted-story slice prepended to T026.
+
+    A side thread goes only to the area of its host: told to every area, each one
+    put its people and things into its own places (#2577)."""
+    here = {location["locationId"] for location in area["locations"]}
     assigned = {
         beat for location in area["locations"] for beat in location.get("beatIds", [])
     }
@@ -60,7 +69,11 @@ def context_header(
         ),
         "beats": mutable_copy(beats),
         "plotPointIdsByBeat": {beat["id"]: beat_to_plot[beat["id"]] for beat in beats},
-        "sideThreads": mutable_copy(outline.value["sideThreads"]),
+        "sideThreads": [
+            mutable_copy(thread)
+            for thread in outline.value["sideThreads"]
+            if beat_locations[thread["anchorBeatId"]] in here
+        ],
         "creatureBriefs": mutable_copy(outline.value["creatureBriefs"]),
     }
     return (
@@ -149,7 +162,9 @@ def run(
             module_data=module,
             location_stubs=copy.deepcopy(area["locations"]),
             excluded_names=list(seed.campaign_context.get("partyNames", ())),
-            context_header=context_header(outline, frozen_area, beat_to_plot),
+            context_header=context_header(
+                outline, frozen_area, beat_to_plot, world.beat_locations
+            ),
             **finale_options,
         )
         choice = result.pop("finale_choice", None)
@@ -187,6 +202,9 @@ def run(
         outline_value,
         mutable_copy(world.beat_locations),
         thread_to_quest,
+    )
+    generated_areas = place_treasure(
+        generated_areas, world.beat_locations[outline.value["beats"][0]["id"]]
     )
     for area in generated_areas:
         jsonschema.validate({"locations": area["locations"]}, mutable_copy(loca_schema))

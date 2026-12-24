@@ -8365,6 +8365,179 @@ def test_a_quest_with_a_new_text_gets_a_title_that_fits_it(forge_writer, text, t
     assert first["title"] == written and first["description"] == (text or "All three smithies stand cold.")
 
 
+# The story-first creator on the same three smithies: side quests and treasure -----------------------------------------
+
+def _forge_outline(threads=3, **last):
+    """An outline of three beats in two areas, as T098 gives it."""
+    def beat(number, area, before, **more):
+        return dict(dict(id="B%03d" % number, title="Beat %d" % number, purpose="The party finds out why a smithy is cold.", areaRoleId=area, prerequisites=before,
+                         playerApproaches=["Ask the smiths."], discoveries=[], consequences=["A hearth burns again."], isCrescendo=False, optionalTerminal=False, sceneScale="site"), **more)
+
+    return dict(
+        moduleTitle="Three Cold Smithies", conceptSummary="Three smithies stand cold, and the town cannot live without them.", storyPromise="The hearths burn again.",
+        truthLog=[dict(id="T001", fact="A hound of slag keeps the last smithy.", visibleAtStart=False)],
+        opposition=dict(name="Slag Hound", nature="A beast of slag", goal="To keep the old hearth.", method="It lies upon it.", whyNow="The hearth went out."),
+        areas=[dict(roleId="AR%03d" % n, name="Area %d" % n, storyPurpose="Here stand the cold smithies of the town.", environment="town", dangerBand="Low") for n in (1, 2)],
+        beats=[beat(1, "AR001", []), beat(2, "AR001", ["B001"], isCrescendo=not last), beat(3, "AR002", ["B002"], **last)],
+        sideThreads=[dict(id="S%03d" % n, title="Thread %d" % n, hook="Smith %d has lost a hammer and asks for it." % n, mainStoryPayoff="He lends the party his cart.", anchorBeatId="B%03d" % n) for n in range(1, threads + 1)],
+        creatureBriefs=[], continuityTreatment=[], openingWeather="Clear", openingPoliticalClimate="Calm")
+
+
+def _forge_story(*answers, places=3):
+    """(the accepted outline, the requests) when T098 gives these answers one after the other."""
+    import json
+
+    from core.generators.story_first.contracts import StorySeed
+    from core.generators.story_first.execution import CompletionPayload
+    from core.generators.story_first.stages import outline
+
+    sent, left = [], [json.dumps(answer) for answer in answers]
+
+    def gateway(request):
+        sent.append(request.user_prompt)
+        return CompletionPayload(raw=left.pop(0), finish_reason="stop")
+
+    seed = StorySeed(seed_id="forge", concept="Three cold smithies.", module_controls=dict(numAreas=2, locationsPerArea=places, levelMin=1, levelMax=2), campaign_context={})
+    return outline.run(seed=seed, blocklist=(), provider="openai", model="stub", model_options={}, gateway=gateway), sent
+
+
+def test_too_few_side_quests_are_asked_for_once_and_cost_no_outline():
+    accepted, sent = _forge_story(_forge_outline())
+    assert len(sent) == 1 and "\nWrite 3 side threads. " in sent[0] and accepted.metrics["sideThreadCount"] == 3
+    accepted, sent = _forge_story(_forge_outline(1), _forge_outline())
+    assert len(sent) == 2 and "write 3 side threads and keep everything else" in sent[1] and accepted.metrics["sideThreadCount"] == 3
+    accepted, sent = _forge_story(_forge_outline(1), _forge_outline(2))  # asked once, not twice
+    assert len(sent) == 2 and accepted.metrics["sideThreadCount"] == 2
+    accepted, sent = _forge_story(_forge_outline(1), {}, {})  # what follows cannot be read: the first one is good enough
+    assert len(sent) == 3 and accepted.metrics["sideThreadCount"] == 1 and accepted.evidence.result == "accepted"
+    from core.generators.story_first.execution import StageExecutionError
+    with pytest.raises(StageExecutionError):
+        _forge_story({}, {}, {})
+
+
+@pytest.mark.parametrize("areas, places, count", [(1, 1, 1), (1, 3, 1), (1, 5, 2), (2, 3, 3), (2, 7, 3), (3, 3, 4), (10, 30, 4)])
+def test_how_many_side_quests_an_adventure_gets(areas, places, count):
+    from core.generators.story_first.stages.outline import side_thread_count
+
+    assert side_thread_count(dict(numAreas=areas, locationsPerArea=places)) == count
+
+
+def test_a_beat_that_may_be_left_out_is_a_side_quest():
+    """As a main step it would have to be done before the adventure is over."""
+    accepted, sent = _forge_story(_forge_outline(2, optionalTerminal=True) | dict(
+        beats=[dict(beat, isCrescendo=beat["id"] == "B002") for beat in _forge_outline(2, optionalTerminal=True)["beats"]]))
+    assert len(sent) == 1 and [beat["id"] for beat in accepted.value["beats"]] == ["B001", "B002"]
+    assert dict(accepted.value["sideThreads"][2]) == dict(id="S003", title="Beat 3", hook="The party finds out why a smithy is cold.", mainStoryPayoff="A hearth burns again.", anchorBeatId="B002")
+    # The only climax is never a thing to leave out.
+    accepted, _ = _forge_story(_forge_outline(3, optionalTerminal=True, isCrescendo=True))
+    assert len(accepted.value["beats"]) == 3 and len(accepted.value["sideThreads"]) == 3
+
+
+def test_a_side_quest_belongs_to_one_area_and_its_use_is_the_storytellers():
+    from core.generators.story_first.compilers import compile_side_thread_projection
+    from core.generators.story_first.stages.location_fill import context_header
+
+    accepted, _ = _forge_story(_forge_outline())
+    hosts = dict(B001="A01", B002="A02", B003="B01")
+    plots = dict(B001="PP001", B002="PP002", B003="PP003")
+    town = context_header(accepted, dict(areaId="AR001", locations=[dict(locationId="A01"), dict(locationId="A02")]), plots, hosts)
+    road = context_header(accepted, dict(areaId="AR002", locations=[dict(locationId="B01")]), plots, hosts)
+    assert [("Smith %d has lost" % n in town, "Smith %d has lost" % n in road) for n in (1, 2, 3)] == [(True, False), (True, False), (False, True)]
+    quest = compile_side_thread_projection(accepted.value["sideThreads"][0], "SQ001")
+    assert quest["description"] == "Smith 1 has lost a hammer and asks for it."
+    assert quest["plotHook"] == "[SQ001] Thread 1: Smith 1 has lost a hammer and asks for it. Main-story payoff: He lends the party his cart."
+
+
+def _forge_treasure(change=lambda rooms: None, levels=(1, 2)):
+    """{place: what it was given} on the three smithies."""
+    import copy
+
+    from core.generators.story_first.compilers import place_treasure
+
+    areas = [dict(areaId=ident, areaName=name, recommendedLevel=level, locations=copy.deepcopy(rooms)) for (ident, (name, rooms)), level in zip(_FORGE_ROOMS.items(), levels)]
+    change({room["locationId"]: room for area in areas for room in area["locations"]})
+    before = copy.deepcopy(areas)
+    placed = place_treasure(areas, "A01")
+    assert areas == before
+    given = {}
+    for old, new in zip(before, placed):
+        for was, room in zip(old["locations"], new["locations"]):
+            assert room["lootTable"][:len(was["lootTable"])] == was["lootTable"] and dict(room, lootTable=0) == dict(was, lootTable=0)
+            if len(room["lootTable"]) > len(was["lootTable"]):
+                given[room["locationId"]] = room["lootTable"][len(was["lootTable"]):]
+    return given
+
+
+_POTION = "Potion of Healing (restores 2d4 + 2 hit points)"
+
+
+def test_each_area_has_coins_and_potions_and_no_smith_is_robbed():
+    # Both smithies of the town belong to friendly smiths: its coins go to the hound's.
+    given = _forge_treasure()
+    assert given["A02"] == given["A03"] == [_POTION]
+    assert sorted(given["B01"]) == sorted(["Purse with %d gold pieces" % gold for gold in (10, 15, 10, 20)] + [_POTION] * 2)
+    given = _forge_treasure(lambda rooms: rooms["A03"].update(npcs=[]))
+    assert given["A03"] == ["Purse with 15 gold pieces", "Purse with 10 gold pieces"] and given["A02"] == [_POTION] * 2
+    assert given["B01"] == ["Purse with 20 gold pieces", "Purse with 10 gold pieces"] + [_POTION] * 2
+    # Where the party begins there is none, and an adventure without a place for it is made all the same.
+    assert "A01" not in _forge_treasure(lambda rooms: rooms["A01"].update(npcs=[], monsters=[dict(name="Rat", quantity=dict(min=1, max=1))]))
+    friends = [dict(name="Tolm Ash", disposition="friendly")]
+    given = _forge_treasure(lambda rooms: rooms["B01"].update(npcs=friends, monsters=[]))
+    assert not [line for lines in given.values() for line in lines if line.startswith("Purse")] and len(given) == 3
+
+
+def test_the_rooms_of_a_story_come_with_their_side_quests_and_treasure(monkeypatch):
+    """The stage as it runs in a build, but for the model's own answer."""
+    import copy
+    import dataclasses
+    import json
+
+    from core.generators.story_first import validators
+    from core.generators.story_first.contracts import AcceptedPlot, CompiledWorld, StageEvidence, StorySeed, mutable_copy
+    from core.generators.story_first.stages import location_fill, plot_derivation
+    from utils import build_inputs
+
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "openai")
+    outline = mutable_copy(_forge_story(_forge_outline())[0].value)
+    outline["creatureBriefs"] = [dict(name="Slag Hound", concept="A hound made of slag and heat.", storyRole="It keeps the last smithy.", targetCR=1, requiresSubmergedMovement=False, requiresUnsupportedSense=False)]
+    accepted = dataclasses.replace(_forge_story(_forge_outline())[0], value=outline)
+    schemas = Path(__file__).resolve().parents[1] / "schemas"
+    room_schema, file_schema = (json.loads((schemas / name).read_text()) for name in ("loca_schema.json", "locationfile_schema.json"))
+    hosts, stubs, asked = dict(B001="A01", B002="A02", B003="B01"), [], []
+    for ident, (name, rooms) in zip(("AR001", "AR002"), _FORGE_ROOMS.values()):
+        stubs.append(dict(areaName=name, areaId=ident, areaDescription="Cold smithies.", areaType="town", dangerLevel="Low", recommendedLevel=1, locations=[
+            dict(locationId=room["locationId"], name=room["name"], type="smithy", coordinates="X1Y1", connectivity=room["connectivity"], areaConnectivity=[], areaConnectivityId=room["areaConnectivityId"], dangerLevel="Low",
+                 beatIds=[beat for beat, host in hosts.items() if host == room["locationId"]]) for room in rooms]))
+
+    def batch(area_data, location_stubs, context_header, **_):
+        asked.append(context_header)
+        rooms = {room["locationId"]: room for _, rooms in _FORGE_ROOMS.values() for room in rooms}
+        return dict(locations=[dict(
+            {key: value for key, value in stub.items() if key != "beatIds"}, accessibility="Open", encounters=[], adventureSummary="", traps=[], doors=[], explorationState=dict(status="unvisited"),
+            **{key: copy.deepcopy(rooms[stub["locationId"]][key]) for key in ("description", "dmInstructions", "dcChecks", "plotHooks", "lootTable", "features")},
+            npcs=[dict(npc, description="A smith.", attitude="worried") for npc in rooms[stub["locationId"]]["npcs"]], monsters=copy.deepcopy(rooms[stub["locationId"]]["monsters"])) for stub in location_stubs])
+
+    world = CompiledWorld(areas=tuple(stubs), maps=(), beat_locations=hosts)
+    seed = StorySeed(seed_id="forge", concept="Three cold smithies.", module_controls=dict(numAreas=2, locationsPerArea=3, levelMin=1, levelMax=2), campaign_context={})
+    evidence = StageEvidence(stage="plot_derivation", attempts=1, result="accepted")
+    plot = AcceptedPlot(value=plot_derivation.compile_plot_skeleton(accepted, world), evidence=evidence, metrics={})
+    done = location_fill.run(seed=seed, outline=accepted, world=world, plot=plot, provider="openai", loca_schema=room_schema, locationfile_schema=file_schema, generate_batch=batch)
+    rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}
+    assert [["Smith %d has lost" % n in header for n in (1, 2, 3)] for header in asked] == [[True, True, False], [False, False, True]]
+    assert [hook for hook in rooms["B01"]["plotHooks"] if hook.startswith("[SQ003] Thread 3: ")] and "Purse with 15 gold pieces" in rooms["B01"]["lootTable"]
+    assert rooms["A02"]["lootTable"] == ("a bent poker", "a brass bellows valve", "3 sp", _POTION) and not rooms["A01"]["lootTable"]
+    quests = [quest for point in plot.value["plotPoints"] for quest in point["sideQuests"]]
+    assert [(quest["id"], quest["description"], quest["involvedLocations"]) for quest in quests] == [
+        ("SQ%03d" % n, "Smith %d has lost a hammer and asks for it." % n, (hosts["B%03d" % n],)) for n in (1, 2, 3)]
+    assert validators.validate_side_thread_location_projection(done.areas, plot.value, outline, hosts, dict(S001="SQ001", S002="SQ002", S003="SQ003"))["sideThreadHostMismatchCount"] == 0
+
+
+def test_the_amounts_are_those_of_the_shipped_adventures():
+    from core.generators.story_first.compilers import treasure_of
+
+    assert [treasure_of(level) for level in (0, 1, 2, 3, 5, 20)] == [([10, 15], 2), ([10, 15], 2), ([10, 20], 2), ([15, 20], 1), ([20, 25], 1), ([50, 70], 1)]
+
+
 def test_each_area_is_told_its_part_of_the_one_story():
     from core.generators.plot_generator import part_of_story
 
