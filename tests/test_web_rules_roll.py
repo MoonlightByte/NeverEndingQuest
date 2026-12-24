@@ -7519,3 +7519,10 @@ def test_the_record_and_the_engine_share_one_table():
     assert reached == set(checks.STATS) | {"bonus:checks", "bonus:saves"}
     for stat in ("armorClass", "speed", "damageRolls", "spellSaveDC", "abilities.strength", "luck", None):
         assert engine_stats(stat) == ()
+
+
+def test_the_reviewer_reads_the_die_of_an_effect():
+    from core.validation.compact_evidence import modifier_amount
+
+    assert [modifier_amount(m) for m in ({"stat": "abilityCheck.strength", "die": "1d4"}, {"stat": "speed", "value": 10},
+                                         {"stat": "armorClass", "atLeast": 17})] == ["1d4", "+10", "at least 17"]

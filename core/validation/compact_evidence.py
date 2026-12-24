@@ -68,13 +68,15 @@ def signed(value):
 
 def modifier_amount(modifier):
     """A modifier's amount; a #1322 set rule as typed (armorClass set 13+dexterity) and a #1434 floor
-    (armorClass at least 17), never null."""
+    (armorClass at least 17), never null. An added die is named as typed (1d4)."""
     rule = modifier.get("set")
     if isinstance(rule, dict):
         ability = rule.get("plusAbility")
         return "set %s%s" % (val(rule.get("base")), "+" + val(ability) if ability else "")
     if "atLeast" in modifier:
         return "at least %s" % val(modifier.get("atLeast"))
+    if isinstance(modifier.get("die"), str):
+        return val(modifier["die"])
     return signed(modifier.get("value"))
 
 
