@@ -634,13 +634,15 @@ def test_stitch_line_last_or_missing(line, down):
         # A manner in the player's line ("greatsword ready") is not a committed fact.
         assert ("Do not state gear, position or condition beyond the committed facts, "
                 "including any the player's line describes.") in text
-        # One closing: on a trip stop the later step follows the road onward.
-        assert ("When the invitation also offers the road on, name that choice after "
-                "the road onward, in the same closing, and ask only one question.") in text
+        # One closing: on a trip stop the later step follows the road onward. Where the trip
+        # has ended there is no road on to offer: a hero sent on that way walked back.
+        road_on = ("do not repeat the line. When the invitation also offers the road on, name that "
+                   "choice after the road onward, in the same closing, and ask only one question.\n")
+        assert "do not repeat the line. Ask only one question.\n" in text and "road on" not in text
         goal = {"name": "Corn", "stop_reason": "unvisited"}
         stop = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact, onward_goal=goal)
         assert stop.count(line_rule) == 1
-        assert stop.count(stop_rule) == 1
+        assert stop.count(stop_rule) == stop.count(road_on) == 1 and "Ask only one question" not in stop
         for reason in ("hostile_presence", "route_halt"):
             other = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact,
                                      onward_goal=dict(goal, stop_reason=reason))

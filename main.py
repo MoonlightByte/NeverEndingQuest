@@ -3120,9 +3120,14 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
             " The player's line for this turn is given last. If it asks for something "
             "beyond the move, name that choice and its condition in the story's voice, "
             "politely leave the decision to the player next turn, then ask what they "
-            "do. Never carry it out, and do not repeat the line. When the invitation "
-            "also offers the road on, name that choice after the road onward, in the "
-            "same closing, and ask only one question."
+            "do. Never carry it out, and do not repeat the line."
+        )
+        # #2577: only a trip that goes on has a road on to offer. At its end these words
+        # made the closing send the player away from the place they had just reached.
+        closing += (
+            " When the invitation also offers the road on, name that choice after the road "
+            "onward, in the same closing, and ask only one question."
+            if onward_goal else " Ask only one question."
         )
 
     stitching_prompt = f"""
