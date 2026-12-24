@@ -13,9 +13,11 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, 
 
 import jsonschema
 
+from core.combat.boss_budget import high_budget
 from core.generators.combat_finale import STORY_FIRST_ROSTERS, surviving_choice
 from utils.enhanced_logger import warning
 from utils.status_words import name_without_status_words, status_word_refusal
+from utils.xp import get_xp_for_cr
 
 from ..contracts import (
     AcceptedAreas,
@@ -27,6 +29,7 @@ from ..contracts import (
     mutable_copy,
 )
 from ..compilers import (
+    foe_places,
     normalize_ascii_typography,
     place_treasure,
     project_side_threads_to_locations,
@@ -85,10 +88,16 @@ def _not_plain(value: Any, path: str = "") -> Iterable[Tuple[str, str]]:
 class RoomRules:
     """What this creator asks of a room beyond T026's own form (#2577). It had been checked only when T026 was done, and
     one slip cost the whole adventure. Now T026 is told `issues` with the one repair that it has anyway; what the game
-    knows by itself is put right without a word (`settle`), and what is still wrong at the end is left out (`drop`)."""
+    knows by itself is put right without a word (`settle`), and what is still wrong at the end is left out (`drop`).
 
-    def __init__(self, outline: Mapping[str, Any], seed: Mapping[str, Any]):
+    foes: {locationId: the creature that must be there}. level: that of the area, for the numbers of its creatures."""
+
+    def __init__(self, outline: Mapping[str, Any], seed: Mapping[str, Any], level: Optional[int] = None, foes: Optional[Mapping[str, str]] = None):
         self.briefed = [brief["name"].strip() for brief in outline["creatureBriefs"]]
+        self.foes = dict(foes or {})
+        self.xp = {brief["name"].strip().casefold(): get_xp_for_cr(brief["targetCR"]) for brief in outline["creatureBriefs"] if "targetCR" in brief}
+        heroes = max(1, len(seed.get("campaignContext", {}).get("partyNames", ())))
+        self.budget = high_budget([level] * heroes)
         self.party = {_plain(str(name)).strip().casefold() for name in seed.get("campaignContext", {}).get("partyNames", ())}
 
     @staticmethod
@@ -103,6 +112,34 @@ class RoomRules:
     def _of_the_party(self, row: Mapping[str, Any]) -> bool:
         return row["name"].strip().casefold() in self.party
 
+    def _missing_foe(self, location: Mapping[str, Any]) -> Optional[str]:
+        """The foe of this room when neither its creatures nor its people name it."""
+        foe = self.foes.get(location.get("locationId"))
+        here = {row["name"].strip().casefold() for field in ("monsters", "npcs") for _, row in self._rows(location, field)}
+        return foe if foe and foe.casefold() not in here else None
+
+    def _within_the_budget(self, location: Dict[str, Any]) -> None:
+        """No more creatures at one place than the High budget of the party allows (SRD 5.2.1, p. 202), by the challenge
+        ratings of the outline. One of each kind stays, whatever it costs: the story put it there."""
+        rows = []
+        for _, row in self._rows(location, "monsters"):
+            number, xp = row.get("quantity"), self.xp.get(row["name"].strip().casefold())
+            if xp and isinstance(number, dict) and all(type(number.get(key)) is int for key in ("min", "max")):
+                rows.append((number, xp))
+        if not self.budget or not rows:
+            return
+        before = [dict(number) for number, _ in rows]
+        for number, xp in rows:
+            number["max"] = min(number["max"], max(1, self.budget // xp))
+        while sum(number["max"] * xp for number, xp in rows) > self.budget and any(number["max"] > 1 for number, _ in rows):
+            most, _ = max((pair for pair in rows if pair[0]["max"] > 1), key=lambda pair: pair[0]["max"] * pair[1])
+            most["max"] -= 1
+        for number, _ in rows:
+            number["min"] = min(number["min"], number["max"])
+        if before != [number for number, _ in rows]:
+            warning(f"T026: {location.get('locationId')} has fewer creatures, for a budget of {self.budget} XP: "
+                    f"{before} -> {[number for number, _ in rows]}", category="module_generation")
+
     def issues(self, location: Mapping[str, Any]) -> List[Tuple[str, str]]:
         """[(path in the room, what is wrong)]"""
         known = "use only these names: " + ", ".join(self.briefed) if self.briefed else "creatureBriefs is empty, so monsters must be []"
@@ -111,6 +148,9 @@ class RoomRules:
                      for index, row in self._rows(location, "monsters") if self._stranger(row))
         found.update(("npcs[%d].name" % index, "%r is a member of the party; give this person another name" % row["name"])
                      for index, row in self._rows(location, "npcs") if self._of_the_party(row))
+        foe = self._missing_foe(location)
+        if foe:
+            found["monsters"] = "%r is the foe of this place; list it here" % foe
         return list(found.items())
 
     def settle(self, locations: List[Dict[str, Any]], stubs: Iterable[Mapping[str, Any]]) -> None:
@@ -121,9 +161,10 @@ class RoomRules:
             for _, row in self._rows(location, "npcs"):
                 if status_word_refusal(row["name"]):
                     row["name"] = name_without_status_words(row["name"]) or row["name"]
+            self._within_the_budget(location)
 
     def drop(self, locations: List[Dict[str, Any]]) -> Set[str]:
-        """The ids of the rooms that lost somebody."""
+        """The ids of the rooms that lost somebody. A place that T026 left without its foe twice gets it here."""
         poorer = set()
         for location in locations:
             for field, wrong in (("monsters", self._stranger),
@@ -134,7 +175,27 @@ class RoomRules:
                     warning(f"T026: {location['locationId']} goes on without these {field}: {names}", category="module_generation")
                     location[field] = [row for index, row in enumerate(location[field]) if index not in gone]
                     poorer.add(location["locationId"])
+            foe = self._missing_foe(location)
+            # Where somebody else is to be fought, the place has its foe; the choice of the last fight stays as it is.
+            fight = location.get("monsters") or any(row.get("disposition") == "hostile" for _, row in self._rows(location, "npcs"))
+            if foe and not fight:
+                warning(f"T026: {location['locationId']} gets its foe from the outline: {foe}", category="module_generation")
+                location["monsters"] = [{"name": foe, "quantity": {"min": 1, "max": 1}}]
         return poorer
+
+
+def _foe_words(foes: Mapping[str, Mapping[str, Any]], area: Mapping[str, Any], finale_id: Optional[str]) -> str:
+    """What T026 is told of the foe of this area, as a sentence and not as one more field."""
+    here = [location["locationId"] for location in area["locations"]]
+    mine = [place for place in here if place in foes]
+    if not mine:
+        return ""
+    foe, most = foes[mine[0]], max(len(here) // 3, len({*mine, finale_id} & set(here)))
+    return (
+        f"THE FOE OF THIS AREA: {foe['creature']} is met at {mine[0]}; list it in monsters there. "
+        f"{foe['guards'].strip().rstrip('.')}. The dmInstructions of that location say how the foe can be fought and "
+        f"how the party gets past it without a fight. At most {most} of the {len(here)} locations of this area have monsters.\n\n"
+    )
 
 
 def context_header(
@@ -142,6 +203,8 @@ def context_header(
     area: Mapping[str, Any],
     beat_to_plot: Mapping[str, str],
     beat_locations: Mapping[str, str],
+    foes: Mapping[str, Mapping[str, Any]] = {},
+    finale_id: Optional[str] = None,
 ) -> str:
     """Return the authoritative accepted-story slice prepended to T026.
 
@@ -160,13 +223,15 @@ def context_header(
         "storyPromise": outline.value["storyPromise"],
         "truthLog": mutable_copy(outline.value["truthLog"]),
         "opposition": mutable_copy(outline.value["opposition"]),
-        "area": mutable_copy(
-            next(
+        "area": {
+            key: mutable_copy(value)
+            for key, value in next(
                 item
                 for item in outline.value["areas"]
                 if item["roleId"] == area["areaId"]
-            )
-        ),
+            ).items()
+            if key != "foe"  # told in words, with its place
+        },
         "beats": mutable_copy(beats),
         "plotPointIdsByBeat": {beat["id"]: beat_to_plot[beat["id"]] for beat in beats},
         "sideThreads": [
@@ -205,6 +270,7 @@ def context_header(
         "PPxxx or SQxxx IDs. Canonical SQxxx hooks are installed by code.\n"
         + json.dumps(story_slice, indent=2, ensure_ascii=True)
         + "\n\n"
+        + _foe_words(foes, area, finale_id)
     )
 
 
@@ -250,6 +316,7 @@ def run(
     metrics = []
     finale_id = world.beat_locations[next(beat["id"] for beat in outline.value["beats"] if beat["isCrescendo"])]
     finale_choice = None
+    foes = foe_places(outline_value, world.areas, world.beat_locations)
     for frozen_area in world.areas:
         if get_provider() != provider:
             raise ValueError("T026 provider snapshot changed during location fill")
@@ -263,9 +330,9 @@ def run(
             location_stubs=copy.deepcopy(area["locations"]),
             excluded_names=list(seed.campaign_context.get("partyNames", ())),
             context_header=context_header(
-                outline, frozen_area, beat_to_plot, world.beat_locations
+                outline, frozen_area, beat_to_plot, world.beat_locations, foes, finale_id
             ),
-            room_rules=RoomRules(outline_value, seed_value),
+            room_rules=RoomRules(outline_value, seed_value, area["recommendedLevel"], {place: foe["creature"] for place, foe in foes.items()}),
             **finale_options,
         )
         choice = result.pop("finale_choice", None)

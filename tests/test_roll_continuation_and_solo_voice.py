@@ -9009,6 +9009,8 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
     outline = outline or _forge_outline(3, isCrescendo=True)
     known = {room["locationId"]: copy.deepcopy(room) for _, rows in _FORGE_ROOMS.values() for room in rows}
     known["B01"]["npcs"] = [dict(name="Slag Hound", disposition="hostile")]
+    if answers is not None:
+        known["A02"]["monsters"] = [dict(name="Slag Hound", quantity=dict(min=1, max=1))]  # the foe of the first area, as T026 is told
     rooms(known)
     empty = dict(description="Ash and cinders.", dmInstructions="Nobody is here.", dcChecks=[], plotHooks=[], lootTable=[], features=[], npcs=[], monsters=[])
     links = ways or dict(L01=["L02", "L03"], L02=["L01"], L03=["L01"])
@@ -9532,7 +9534,7 @@ def _forge_rooms(done):
     gate = rooms["A01"]
     assert (gate["name"], gate["dangerLevel"], gate["adventureSummary"]) == ("Town Gate", "Low", "")
     assert gate["description"] == "Cafe of Jorn by the weisse Gate." and [npc["name"] for npc in gate["npcs"]] == ["Wena Holt"]
-    assert not rooms["A02"]["monsters"] and [npc["name"] for npc in rooms["A02"]["npcs"]] == ["Tolm Ash"]
+    assert [row["name"] for row in rooms["A02"]["monsters"]] == ["Slag Hound"] and [npc["name"] for npc in rooms["A02"]["npcs"]] == ["Tolm Ash"]
     return [packet["row"]["id"] for packets in done.location_declarations.values() for packet in packets if packet["kind"] == "puzzles"]
 
 
@@ -9546,7 +9548,7 @@ def test_a_room_with_a_stranger_is_asked_for_once_more_and_told_why(tmp_path, mo
     first, again, last = sent["T026"]
     payload = again[again.index("Invalid locations and deterministic validation paths:"):]
     assert payload.count('"expectedLocationId"') == 1 and '"expectedLocationId": "A02"' in payload
-    assert '"message": "\'Rust Rat\' is not in creatureBriefs; use only these names: Slag Hound"' in payload and '"path": "locations[1].monsters[0].name"' in payload
+    assert '"message": "\'Rust Rat\' is not in creatureBriefs; use only these names: Slag Hound"' in payload and '"path": "locations[1].monsters[1].name"' in payload
     assert '"message": "\'Mira Vale\' is a member of the party; give this person another name"' in payload and '"path": "locations[1].npcs[1].name"' in payload
     assert "Repair invalid" not in first + last
 
@@ -9630,6 +9632,90 @@ def test_who_is_left_out_of_a_room_is_in_the_log(monkeypatch):
     assert said == ["T026: A01 goes on without these monsters: ['Marsh Wolves']", "T026: A01 goes on without these npcs: ['Zoe']"]
     said.clear()
     assert rules.drop([room]) == set() and not said
+
+
+def test_the_rooms_are_told_of_the_foe_and_one_without_it_is_asked_for_once(tmp_path, monkeypatch):
+    def nobody(answer):
+        answer["locations"][-1 if len(answer["locations"]) == 1 else 1]["monsters"] = []
+
+    for number, (again, told) in enumerate(((None, 3), (nobody, 3))):  # mended, or as bad: the game puts it in
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        done, sent = _forge_pipeline(folder, monkeypatch, _forge_advice(1, 2), answers=[nobody, again], rooms=lambda rooms: rooms["B01"].update(monsters=[dict(name="Slag Hound", quantity=dict(min=2, max=5))]))
+        rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}
+        assert [(row["name"], dict(row["quantity"])) for row in rooms["A02"]["monsters"]] == [("Slag Hound", dict(min=1, max=1))] and len(sent["T026"]) == told
+        assert not rooms["A01"]["monsters"] and not rooms["A03"]["monsters"] and len(done.monsters) == 1
+        assert [dict(row["quantity"]) for row in rooms["B01"]["monsters"]] == [dict(min=1, max=1)]  # 200 each, and 200 for one hero of level 2
+    first, again, last = sent["T026"]
+    assert "\n\nTHE FOE OF THIS AREA: Slag Hound is met at A02; list it in monsters there. It keeps the warmth of the hearth for itself. The dmInstructions of that location say how" in first
+    assert "At most 1 of the 3 locations of this area have monsters.\n\nGenerate detailed" in first and "Slag Hound is met at B01" in last and "THE FOE OF THIS AREA" in again
+    assert '"foe"' not in first and '"message": "\'Slag Hound\' is the foe of this place; list it here"' in again and '"path": "locations[1].monsters"' in again
+
+
+@pytest.mark.parametrize("places, foe, finale, most", [(3, 1, 9, 1), (5, 1, 9, 1), (5, 1, 4, 2), (5, 4, 4, 1), (6, 1, 9, 2), (6, 1, 4, 2), (9, 1, 4, 3), (2, 1, 9, 1)])
+def test_the_rooms_are_told_how_many_of_them_have_creatures(places, foe, finale, most):
+    from core.generators.story_first.stages.location_fill import _foe_words
+
+    area = dict(locations=[dict(locationId="A%02d" % n) for n in range(places)])
+    words = lambda foes: _foe_words(foes, area, "A%02d" % finale)
+    assert "At most %d of the %d locations of this area have monsters.\n\n" % (most, places) in words({"A%02d" % foe: dict(creature="Slag Hound", guards="It sleeps. ")})
+    assert words({}) == words({"B01": dict(creature="Slag Hound", guards="It sleeps.")}) == ""
+
+
+def test_the_foe_stands_at_its_beat_or_where_many_ways_meet_and_never_at_the_start():
+    from core.generators.story_first.compilers import foe_places
+
+    outline = dict(beats=[dict(id="B001"), dict(id="B002"), dict(id="B003")], areas=[dict(roleId="AR001", foe=dict(creature="Slag Hound", beatId="B002", guards="")), dict(roleId="AR002", foe=dict(creature="Soot Rat", beatId="", guards=""))])
+    room = lambda ident, ways, *beats: dict(locationId=ident, connectivity=["x"] * ways, beatIds=list(beats))
+    areas = [dict(areaId="AR001", locations=[room("A01", 4, "B001"), room("A02", 1, "B002"), room("A03", 2)]),
+             dict(areaId="AR002", locations=[room("B01", 3, "B003"), room("B02", 1), room("B03", 2), room("B04", 2)])]
+    placed = lambda **at: {place: foe["creature"] for place, foe in foe_places(outline, areas, dict(dict(B001="A01", B002="A02", B003="B01"), **at)).items()}
+    assert placed() == {"A02": "Slag Hound", "B03": "Soot Rat"}
+    assert placed(B002="A01") == {"A03": "Slag Hound", "B03": "Soot Rat"}  # that beat is played where the party begins
+    areas[1]["locations"] = [room("B01", 3, "B003")]
+    assert placed() == {"A02": "Slag Hound", "B01": "Soot Rat"}  # every place has a beat
+    areas[0]["locations"] = [room("A01", 4, "B001")]
+    assert placed() == {"B01": "Soot Rat"}  # an area that is only the start
+    outline["areas"][1].pop("foe")  # an outline that was written before there were foes
+    assert placed() == {}
+
+
+@pytest.mark.parametrize("level, party, rows, kept", [
+    (1, 1, [("Rat", 2, 9)], [(2, 4)]),  # 25 each, and 100 for one hero of level 1
+    (1, 0, [("Rat", 1, 9)], [(1, 4)]),  # a party that is not known yet is one hero
+    (1, 2, [("Rat", 6, 9)], [(6, 8)]), (3, 1, [("Rat", 1, 9)], [(1, 9)]),
+    (1, 1, [("Rat", 9, 9)], [(4, 4)]), (1, 1, [("Ogre", 2, 3)], [(1, 1)]),  # one stays, though it is above the budget
+    (1, 1, [("Ogre", 1, 1), ("Rat", 3, 9)], [(1, 1), (1, 1)]), (2, 1, [("Wolf", 2, 4), ("Rat", 1, 6)], [(2, 2), (1, 4)]),
+    (1, 1, [("Rat", 0, 10 ** 9)], [(0, 4)]), (1, 1, [("Stranger", 5, 9)], [(5, 9)]), (None, 1, [("Rat", 5, 9)], [(5, 9)]), (99, 1, [("Rat", 5, 9)], [(5, 9)])])
+def test_a_place_never_has_more_foes_than_the_high_budget_allows(level, party, rows, kept, monkeypatch):
+    from core.generators.story_first.stages import location_fill
+
+    said = []
+    monkeypatch.setattr(location_fill, "warning", lambda text, **_: said.append(text))
+    briefs = [dict(name=name, targetCR=rating) for name, rating in (("Rat", 0.125), ("Wolf", 0.25), ("Ogre", 2))]
+    rules = location_fill.RoomRules(dict(creatureBriefs=briefs), dict(campaignContext=dict(partyNames=["Hero %d" % n for n in range(party)])), level)
+    room = dict(locationId="A01", npcs=[], monsters=[dict(name=name, quantity=dict(min=low, max=high)) for name, low, high in rows])
+    for _ in range(2):
+        rules.settle([room], [{}])
+        assert [(row["quantity"]["min"], row["quantity"]["max"]) for row in room["monsters"]] == kept
+    assert len(said) == (kept != [(low, high) for _, low, high in rows])
+    odd = dict(locationId="A01", npcs=[], monsters=[dict(name="Rat"), dict(name="Rat", quantity="many"), dict(name="Rat", quantity=dict(min="1", max=9)), "Rat"])
+    rules.settle([odd], [{}])  # not in the form: that is for the form's own check
+    assert odd["monsters"][2]["quantity"]["max"] == 9
+
+
+def test_where_somebody_else_is_to_be_fought_no_foe_is_added():
+    from core.generators.story_first.stages.location_fill import RoomRules
+
+    rules = RoomRules(dict(creatureBriefs=[dict(name="Soot Rat"), dict(name="Slag Hound")]), {}, 1, dict(A01="Slag Hound"))
+    rat = dict(name="Soot Rat", quantity=dict(min=1, max=1))
+    person = lambda name, how: dict(name=name, disposition=how)
+    for npcs, monsters, asked, added in (([], [rat], True, False), ([person("Vask", "hostile")], [], True, False), ([person("Vask", "friendly")], [], True, True),
+                                         ([], [], True, True), ([person("slag hound", "indifferent")], [], False, False), ([], [dict(rat, name="Slag Hound")], False, False)):
+        room = dict(locationId="A01", npcs=npcs, monsters=list(monsters))
+        assert bool(rules.issues(room)) == asked and rules.drop([room]) == set()
+        assert room["monsters"] == ([dict(name="Slag Hound", quantity=dict(min=1, max=1))] if added else monsters)
+    assert rules.issues(dict(locationId="A02", npcs=[], monsters=[])) == []
 
 
 def test_a_lost_line_at_the_second_request_for_a_good_room_stops_no_build(tmp_path, monkeypatch):

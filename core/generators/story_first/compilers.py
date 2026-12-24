@@ -521,6 +521,24 @@ def settle_foes(outline: Dict[str, Any], level: int) -> None:
             foe["beatId"] = ""
 
 
+def foe_places(outline: Mapping[str, Any], areas: Iterable[Mapping[str, Any]], beat_locations: Mapping[str, str]) -> Dict[str, Dict[str, Any]]:
+    """{locationId: the foe that is met there}, one for each area: where its beat is played, else at a place of the area
+    without a beat, rather where many ways meet. Never where the party begins (#2577)."""
+    entry = beat_locations[outline["beats"][0]["id"]]
+    foe_of = {area["roleId"]: area.get("foe") for area in outline["areas"]}
+    places = {}
+    for area in areas:
+        foe = foe_of.get(area["areaId"])
+        rooms = [room for room in area["locations"] if room["locationId"] != entry]
+        if not foe or not rooms:
+            continue
+        place = beat_locations.get(foe["beatId"])
+        if place not in {room["locationId"] for room in rooms}:
+            place = min(rooms, key=lambda room: (bool(room.get("beatIds")), -len(room["connectivity"])))["locationId"]
+        places[place] = dict(foe)
+    return places
+
+
 def _may_be_left_out(beat: Mapping[str, Any]) -> bool:
     return bool(beat["optionalTerminal"] and beat["prerequisites"] and not beat["isCrescendo"])
 
