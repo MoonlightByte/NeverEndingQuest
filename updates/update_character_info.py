@@ -1443,21 +1443,32 @@ def _bind_equipment_rows(character_data, updates):
     return bound, None
 
 
+def _words(text):
+    return "".join(c if c.isalnum() else " " for c in str(text).casefold()).split()
+
+
 def _plain_name(text):
-    """A name, or a text that may hold one, without capitals, marks and the s of a plural (berries, berry)."""
-    words = "".join(c if c.isalnum() else " " for c in str(text).casefold()).split()
-    return ' '.join(re.sub('i$', 'y', w.rstrip('es')) or w for w in words)
+    """A name without capitals, marks and the s of a plural (berries, berry)."""
+    return ' '.join(re.sub('i$', 'y', w.rstrip('es')) or w for w in _words(text))
+
+
+def _counted_words(text):
+    """The words of a text, each also as what it may be the plural of (axes: axe; berries: berry);
+    not of, the, and, nor a number."""
+    found = set()
+    for word in _words(text):
+        if not word.isdigit() and word not in ('of', 'the', 'and', 's'):
+            found.add(word)
+            found.update(word[:-len(end)] + one for end, one in (('s', ''), ('es', ''), ('ies', 'y'))
+                         if word.endswith(end) and word != end)
+    return found
 
 
 def _name_words(name):
-    """The words by which a change can name an item: not of, the, and, nor a number. An owner's
-    name counts only when there is no other word ("Sila's Key" is a key)."""
+    """The words by which a change can name an item. An owner's name counts only
+    when there is no other word ("Sila's Key" is a key)."""
     name = str(name or '').casefold()
-    for text in (re.sub(r"\w+['\u2019]s\b", ' ', name), name):
-        words = {w for w in _plain_name(text).split() if not w.isdigit()} - set(_plain_name('of the and s').split())
-        if words:
-            return words
-    return set()
+    return _counted_words(re.sub(r"\w+['\u2019]s\b", ' ', name)) or _counted_words(name)
 
 
 def _row_names(row):
@@ -1473,21 +1484,24 @@ def _drop_removals_not_asked(character_data, updates, changes, last_try):
     An entry that lowers a stack finds its row by its id, else by its name. No
     such row: it stays in, is refused and asked for again; on the last try it
     goes, so that the rest is written. A row the change names by no word and not
-    by its id goes on any try: told to use a name that is on the sheet, the
-    model picks another item. Returns the names taken out."""
+    by its id goes on any try: it was picked in place of another. The end of a
+    word is enough (sword for Longsword). Two or more such rows are no wrong
+    pick but a change about everything ("all weapons and gear"), and stay in.
+    Returns the names taken out."""
     entries = updates.get('equipment')
     if not isinstance(entries, list):
         return []
     rows = [row for row in character_data.get('equipment') or [] if isinstance(row, dict)]
     ids = {row['nql_id']: row for row in rows if isinstance(row.get('nql_id'), str)}
-    said = set(_plain_name(changes).split())
+    said = _counted_words(changes)
 
     def asked(row):
         words = _name_words(row.get('item_name'))
-        return not words or not words.isdisjoint(said) or (
+        return not words or not words.isdisjoint(said) or any(
+            len(end) > 2 and word.endswith(end) for end in said for word in words) or (
             bool(row.get('nql_id')) and str(row['nql_id']) in str(changes))
 
-    rest, dropped = [], []
+    unknown, unasked = [], []
     for entry in entries:
         if isinstance(entry, dict) and entry.get('item_name') and (
                 entry.get('_remove') or any(type(entry.get(key)) is int and entry[key] < least
@@ -1500,17 +1514,19 @@ def _drop_removals_not_asked(character_data, updates, changes, last_try):
                 name, ambiguous = like.pop() if len(like) == 1 else None, len(like) > 1
             if name is not None:
                 entry['item_name'] = name
-            elif not ambiguous and not last_try and 'quantityDelta' not in entry:
+                if not any(asked(row) for row in rows if row.get('item_name') == name):
+                    unasked.append(entry)
+            elif not ambiguous and last_try:
+                unknown.append(entry)
+            elif not ambiguous and 'quantityDelta' not in entry:
                 entry.pop('quantity', None)        # "0 left" of an unknown item: refused like a loss
                 entry['quantityDelta'] = -1
-            if not ambiguous and (last_try if name is None else not any(
-                    asked(row) for row in rows if row.get('item_name') == name)):
-                dropped.append(str(entry['item_name']))
-                continue
-        rest.append(entry)
-    if dropped:
-        updates['equipment'] = rest
-    return dropped
+    if len({entry['item_name'] for entry in unasked}) > 1:
+        unasked = []
+    out = [entry for entry in entries if any(entry is one for one in unknown + unasked)]
+    if out:
+        updates['equipment'] = [entry for entry in entries if not any(entry is one for one in out)]
+    return [str(entry['item_name']) for entry in out]
 
 
 def _bound_stock_rows(sheet, pending, bound):
