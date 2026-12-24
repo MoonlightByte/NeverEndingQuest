@@ -1086,14 +1086,17 @@ def _played_blocks(plot, module, root) -> List[Tuple[str, Dict[str, Any]]]:
     completes (without that, walking in is not doing it), and whom the engine keeps at
     another place, their home, or by a longer name than the entry says (`home`: their id).
     When a later main step meets them in the same room once more, what became of them there
-    the first time is not its deed: it has no `home`, and stays the storyteller's."""
+    the first time is not its deed: it has no `home`, and stays the storyteller's. A side quest
+    is judged as the main step it hangs on."""
     homes, out, met = declared_people(module, root=root), [], set()
-    main = {ident for ident, parent, _ in entries(plot) if parent is None}
+    parents, before = {ident: parent for ident, parent, _ in entries(plot)}, {}
     for ident, block in _typed_blocks(plot, module, _declared(root, module, ARRIVALS)):
         rows = [{**row, "home": homes.get((row.get("locationId"), row.get("occupant")))} for row in block.get("resolved") or []]
-        if ident in main:
-            theirs = {(row.get("locationId"), row["home"]) for row in rows}
-            rows = [{**row, "home": None if (row.get("locationId"), row["home"]) in met else row["home"]} for row in rows]
+        step = parents.get(ident) or ident
+        seen = before.setdefault(step, set(met))  # whom the main steps before this one met
+        theirs = {(row.get("locationId"), row["home"]) for row in rows}
+        rows = [{**row, "home": None if (row.get("locationId"), row["home"]) in seen else row["home"]} for row in rows]
+        if step == ident:
             met |= theirs
         out.append((ident, {**block, "resolved": rows} if rows else block))
     return out
@@ -1208,10 +1211,10 @@ def _party_at(module, root) -> set:
 
 
 def _deed(ident, blocks, module, root) -> str:
-    """What the engine can see of the deed of this step: "done", "undone" (who fled or went
-    elsewhere is not dealt with; no answer counts as undone), "gone": all whom it names have
-    ended somewhere else, so that nobody can deal with them there any more, or "untold": it
-    has no typed deed, or names somebody the engine has no record of."""
+    """What the engine can see of the deed of this step: "done", "undone" (somebody whom it
+    names still stands, here or elsewhere, or fled from here; no answer counts as undone),
+    "gone": all whom it names have ended somewhere else, in whatever way, or "untold": it has
+    no typed deed, or names somebody the engine has no record of."""
     from core.nql import occupants
 
     block = blocks.get(ident)

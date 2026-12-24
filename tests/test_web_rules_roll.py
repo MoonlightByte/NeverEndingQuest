@@ -4130,17 +4130,34 @@ def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
     assert game.look() == ["PP001"] and game.look() == [] and game.step(2)["status"] == "not started" and game.ready() == ["2"]
     # In another room it is another meeting; and a side quest may ask for the same one as the main line.
     game.begin(steps[0], (None, ("RO01", "osk")), ("RO05", None))
-    side = dict(id="SQ001", title="The Lamp", description="", involvedLocations=[], status="not started", plotImpact="",
-                completion={"version": 1, "resolved": [{"locationId": "RO01", "occupant": "osk"}], "impact": "It is lit."})
-    for name in ("module_plot_BU.json", "module_plot.json"):
-        plot = json.loads((folder / name).read_text())
-        plot["plotPoints"][1]["sideQuests"] = [side]
-        (folder / name).write_text(json.dumps(plot))
-    (game.root / "live_state.json").unlink()
-    quest_record._VIEW_CACHE.clear()
-    assert game.occupants.request(view=(game.place,))["ok"] and quest_record.quest_view(game.module, create=True)
+
+    def side_quest(step, room):
+        row = dict(id="SQ001", title="The Lamp", description="", involvedLocations=[], status="not started", plotImpact="",
+                   completion={"version": 1, "resolved": [{"locationId": room, "occupant": "osk"}], "impact": "It is lit."})
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            plot = json.loads((folder / name).read_text())
+            plot["plotPoints"][step - 1]["sideQuests"] = [row]
+            (folder / name).write_text(json.dumps(plot))
+        (game.root / "live_state.json").unlink()
+        quest_record._VIEW_CACHE.clear()
+        assert game.occupants.request(view=(game.place,))["ok"] and quest_record.quest_view(game.module, create=True)
+
+    side_quest(2, "RO01")
     game.tell(1), game.tell(1, "completed"), tell_engine("resolve occupant %s as surrendered;" % home)
     assert game.look() == ["PP002", "SQ001"]
+    # Such a side quest goes with the main step it hangs on: one of a later step is not over, nor paid, by the first meeting.
+    # It is the same whether that step names the warden too, or nobody at all.
+    for step, last, closed in ((1, ("RO05", None), ["PP001", "SQ001"]), (3, ("RO05", None), ["PP001"]),
+                               (3, (["RO04"], ("RO04", "osk")), ["PP001"]), (3, ("RO001", None), ["PP001"])):
+        game.begin(steps[0], steps[1], last)
+        side_quest(step, "RO04")
+        tell_engine(bring % "RO04"), tell_engine("resolve occupant %s as surrendered;" % home)
+        assert game.look() == closed and game.look() == [], (step, last)
+    # Nor does a side quest take the deed from a later main step.
+    game.begin(steps[1], steps[0], ("RO05", None))
+    side_quest(1, "RO04")
+    game.tell(1), game.tell(1, "completed"), tell_engine(bring % "RO04"), tell_engine("resolve occupant %s as died;" % home)
+    assert game.look() == ["SQ001", "PP002"]
     # A step that names nobody's place but theirs.
     game.begin((None, ("RO04", "osk")), ("RO05", None))
     tell_engine("resolve occupant %s as died;" % home)
