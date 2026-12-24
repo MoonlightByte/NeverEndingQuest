@@ -3371,10 +3371,56 @@ def test_a_quest_written_out_with_its_module_is_that_quest(quest_game, lead):
     assert status("SQ005") == "completed" and game.quests.settle() and game.xp_of() == [100, 100]
     for ident in ("SQ005", own + "SQ005"):
         assert quest_record.repeats_status({"plotPointId": ident, "newStatus": "completed"}, game.module)
-        assert update(ident, "completed")["outcome"] == "no_change"
-        again = update(ident, "in progress")
-        assert again["outcome"] == "refused" and "updatePlot for SQ005 was refused: it is completed" in again["correction"]
+        assert update(ident, "completed")["outcome"] == update(ident, "in progress")["outcome"] == "no_change"
     assert not game.quests.settle() and game.xp_of() == [100, 100]
+
+
+def test_what_is_told_of_a_quest_that_the_game_closed_is_kept(quest_game):
+    """The third smith is found, and the game closes the quest; then somebody tells where the smith had been.
+    The engine's log takes no more of it, so the words stand beside it, and the reply goes on."""
+    from core.managers import checks_state
+    from utils import quest_record
+
+    game, module, numbers = quest_game, quest_game.module, iter(range(99))
+    folder = game.root / "modules" / module
+    (folder / "module_plot.json").write_bytes((folder / "module_plot_BU.json").read_bytes())
+
+    def tell(ident, newStatus, impact):
+        return quest_record.apply_update(dict(plotPointId=ident, newStatus=newStatus, plotImpact=impact),
+                                         "late:%d" % next(numbers), module)["outcome"]
+
+    def log(ident):
+        plot = quest_record.module_plot(module)
+        record = next(entry for key, _, entry in quest_record.entries(plot) if key == ident)
+        assert record["status"] in ("completed", "failed") and record["plotImpact"] == record["log"][-1]["text"]
+        return [(row["kind"], row["text"]) for row in record["log"]]
+
+    game.quests.settle()
+    staged = [quest_record.prepare_travel_update(dict(plotPointId="SQ005", newStatus=word, plotImpact=text), "way:" + word, module)
+              for word, text in (("in progress", "The mill is dark."), ("completed", "The mill is lit."))]
+    assert tell("SQ005", "in progress", "You ask for the smith.") == "applied"
+    digests = [quest_record.plot_digest(quest_record.module_plot(module))]
+    assert tell("SQ005", "completed", "The third smith is found.") == "applied" and game.quests.settle() and game.xp_of() == [100, 100]
+    said = ["Bram told you that the smith hid in the mill.", "The smith had fled from the wardens."]
+    assert tell("SQ005", "in progress", said[0]) == "applied" == tell("SQ005", "completed", said[1])
+    assert tell("SQ005", "in progress", said[0]) == "no_change" == tell("SQ005", "completed", "The third smith is found.")
+    head = [("started", "You ask for the smith."), ("completed", "The third smith is found.")]
+    assert log("SQ005") == head + [("note", text) for text in said]
+    # What was staged before a move that then closed it is kept as well, once.
+    assert [quest_record.apply_travel_receipt(receipt) for receipt in staged] == ["committed"] * 2
+    assert log("SQ005") == head + [("note", text) for text in said + ["The mill is dark.", "The mill is lit."]]
+    late = quest_record.prepare_travel_update(dict(plotPointId="SQ005", newStatus="in progress", plotImpact="The mill is empty."), "way:3", module)
+    assert late["line"] == "" and quest_record.apply_travel_receipt(late) == "committed"
+    assert log("SQ005") == head + [("note", text) for text in [said[1], "The mill is dark.", "The mill is lit.", "The mill is empty."]]
+    digests += [quest_record.plot_digest(quest_record.module_plot(module))]
+    assert len(set(digests)) == 2 and not game.quests.settle() and game.xp_of() == [100, 100]
+    # Taken up again, it goes on behind them. A lost quest takes no such words: it is not over by the game.
+    assert tell("SQ005", "reopened", "The smith is gone again.") == "applied" == tell("SQ005", "failed", "The smith is dead.")
+    assert log("SQ005")[-3:] == [("note", "The mill is empty."), ("reopened", ""), ("failed", "The smith is dead.")]
+    assert tell("SQ005", "in progress", "The smith waves.") == "refused"
+    # One with parts still to do is not closed: what is told of it as done is not kept.
+    assert tell("SQ001", "completed", "Every bell rings.") == "no_change"
+    assert {row["quest"] for row in checks_state.load_checks_state()["questTold"]} == {"quest:%s/SQ005" % module}
 
 
 GROVE = pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
