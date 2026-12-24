@@ -3859,6 +3859,258 @@ def test_a_deed_done_there_ends_the_begun_step_before_it(salt_road):
     assert quest_record.apply_typed_completions("No_Such_Module") == []
 
 
+def _journal_page():
+    """What the browser gets for its journal: {id: (status, description)}."""
+    import ast
+    import json
+    import os
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / "web/web_interface.py"
+    node = next(n for n in ast.parse(source.read_text(encoding="utf-8")).body
+                if isinstance(n, ast.FunctionDef) and n.name == "handle_plot_data_request")
+    node.decorator_list, sent = [], []
+    env = dict(os=os, json=json, debug=lambda *a, **kw: None, _ui_response=lambda data, body: body,
+               emit=lambda name, body: sent.append(body["data"]))
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), env)
+    env["handle_plot_data_request"]()
+    rows = [row for point in sent[0]["plotPoints"] for row in (point, *point.get("sideQuests", []))]
+    return {row["id"]: (row["status"], row["description"]) for row in rows if row["status"] != "not started"}
+
+
+@pytest.fixture
+def written_road(salt_road, monkeypatch):
+    """The Salt Road as its author wrote it, solutions and all, and a T090 whose calls are counted."""
+    import json
+    from utils import quest_player_formatter
+
+    game = salt_road
+    game.calls, game.meanwhile = [], lambda: None
+    monkeypatch.undo()
+    monkeypatch.chdir(game.root)
+    begin = game.begin
+
+    def write(quests):
+        game.calls.append(sorted(quests))
+        game.meanwhile()
+        return {ident: "You walk on: %s, %d." % (ident, len(game.calls)) for ident in quests}
+
+    def author(*steps):
+        begin(*steps)
+        folder = game.root / "modules" / game.module
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            plot = json.loads((folder / name).read_text())
+            for point in plot["plotPoints"]:
+                point["description"] = "%s: they can fight it, bait it, or slip by with Stealth DC 13." % point["id"]
+            plot["plotPoints"][0]["sideQuests"] = [dict(
+                id="SQ001", title="The Lamp", description="The lamp is under the floor.", involvedLocations=["RO03"],
+                status="not started", plotImpact="")]
+            (folder / name).write_text(json.dumps(plot))
+        stored = folder / ("player_quests_%s.json" % game.module)
+        if stored.exists():
+            stored.unlink()
+
+    monkeypatch.setattr(quest_player_formatter, "format_quest_batch", write)
+    game.begin = author
+    return game
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road", "The_Thornwood_Watch"], indirect=True)
+def test_the_journal_keeps_the_players_words_wherever_the_party_stands(written_road):
+    """Seat 39, screens 69 and 84: at the place of the next step the journal told the author's solutions."""
+    import hashlib
+    import json
+    from utils import quest_record
+
+    game = written_road
+    game.begin((["RO06"], None), (["RO02"], None), (["RO03"], None))
+    assert _journal_page() == {}  # nothing is begun
+    assert game.tell(1) == "applied"
+    quest_record.journal_after_change(game.module)
+    calls, page = len(game.calls), _journal_page()
+    assert page == {"PP001": ("in progress", "You walk on: PP001, %d." % calls)}
+    digest = lambda: quest_record.plot_digest(quest_record.module_plot(game.module))  # noqa: E731
+    here, offers = digest(), []
+    # Without an offer it is the digest that the versions before the offer stored.
+    seen = quest_record.module_plot(game.module)
+    assert [p["ready"] for p in seen["plotPoints"]] == [True, False, False]
+    assert here == hashlib.sha256(json.dumps(seen, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+    for room in ("RO05", "RO02", "RO05", "RO02", "RO06"):
+        game.go(room)
+        offers.append(game.ready())
+        assert digest() == here and _journal_page() == page
+        assert game.module != "The_Salt_Road" or game.look() == []  # the shipped one closes its first step on arrival
+    assert offers == [[], ["2"], [], ["2"], []] and len(game.calls) == calls
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_a_party_that_moves_does_not_cost_the_journal_its_text(written_road):
+    """T090 is still writing when the party walks into the place of the next step: one call, and its text is kept."""
+    from utils import quest_player_formatter, quest_record
+
+    game = written_road
+    game.begin((["RO06"], None), (["RO02"], None))
+    game.tell(1)
+    game.meanwhile, before = lambda: game.go("RO02"), len(game.calls)
+    assert quest_player_formatter.format_quests_for_player(game.module) is True and len(game.calls) == before + 1
+    assert game.ready() == ["2"] and _journal_page()["PP001"][1] == "You walk on: PP001, %d." % (before + 1)
+    # What happened meanwhile is told: that text is out of date.
+    again = iter([lambda: game.tell(1, "completed"), lambda: None, lambda: None])
+    game.meanwhile, before = lambda: next(again)(), len(game.calls)
+    assert quest_player_formatter.format_quests_for_player(game.module) is True and len(game.calls) > before + 1
+    assert _journal_page()["PP001"][0] == "completed" and quest_record.quest_view(game.module)["PP001"]["status"] == "completed"
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_an_older_journal_tells_its_own_words_and_the_state_of_now(written_road, monkeypatch):
+    """The record went on and no new text was written. What the player has read of a quest stays; only one that was never
+    written of shows the author's."""
+    import json
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+    from utils import quest_player_formatter as formatter, quest_record
+
+    game = written_road
+    game.begin((["RO06"], None), (["RO02"], None), (["RO03"], None))
+    game.tell(1)
+    assert formatter.format_quests_for_player(game.module) is True
+    first, calls = _journal_page()["PP001"][1], len(game.calls)
+    monkeypatch.setattr(formatter, "format_quests_for_player", lambda module: False)  # from here on nothing is written
+    author = "PP002: they can fight it, bait it, or slip by with Stealth DC 13."
+    game.tell(1, "completed"), game.tell(2)
+    assert _journal_page() == {"PP001": ("completed", first), "PP002": ("in progress", author)}
+    assert quest_record.apply_update(dict(plotPointId="SQ001", newStatus="in progress", plotImpact="They asked."),
+                                     "lamp", game.module)["outcome"] == "applied"
+    assert _journal_page()["SQ001"] == ("in progress", "The lamp is under the floor.")
+    path = game.root / "modules" / game.module / ("player_quests_%s.json" % game.module)
+    stored = json.loads(path.read_text())
+    assert stored["quests"]["PP001"]["status"] == "in progress" and len(game.calls) == calls  # a reader writes nothing
+
+    # The plot is busy, or cannot be read just now: the same page.
+    page = _journal_page()
+
+    @contextmanager
+    def busy():
+        yield False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(formatter, "module_refresh_lock", busy)
+        assert _journal_page() == page
+    with monkeypatch.context() as patch:
+        patch.setattr(formatter, "_capture_plot_source", Mock(side_effect=formatter._QuestSourceDriftError("changed")))
+        assert _journal_page() == page
+    # The engine cannot answer: as it was last written.
+    with monkeypatch.context() as patch:
+        patch.setattr(quest_record, "quest_view", lambda *a, **kw: None)
+        assert _journal_page() == {"PP001": ("in progress", first)}
+    # A side quest that was written of keeps its words as well.
+    stored["quests"]["PP001"]["sideQuests"]["SQ001"] = {"id": "SQ001", "playerDescription": "Find the lamp."}
+    path.write_text(json.dumps(stored))
+    assert _journal_page()["SQ001"] == ("in progress", "Find the lamp.")
+    # An empty text is none, and a file that holds no quests is no journal.
+    stored["quests"]["PP001"]["playerDescription"] = " "
+    path.write_text(json.dumps(stored))
+    assert _journal_page()["PP001"] == ("completed", author.replace("PP002", "PP001"))
+    for broken in ({"nql_refresh_owed": True}, [], {"quests": []}):
+        path.write_text(json.dumps(broken))
+        assert formatter.load_current_player_quests(game.module) is None
+    # A new game has no journal yet, whatever an older one left behind.
+    path.write_text(json.dumps(stored))
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert formatter.load_current_player_quests(game.module) is None and _journal_page() == {}
+
+
+@pytest.mark.parametrize("travelling", [False, True])
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_a_journal_that_could_not_be_written_keeps_the_players_words(written_road, monkeypatch, travelling):
+    """T090 fails: what the player has read stays, and the next turn's upkeep writes it, once more and not at every turn."""
+    import json
+    from utils import quest_player_formatter as formatter, quest_record
+
+    game = written_road
+    game.begin((["RO06"], None), (["RO02"], None), (["RO03"], None))
+    path = game.root / "modules" / game.module / ("player_quests_%s.json" % game.module)
+    owed = lambda: quest_record._journal_file_owed(game.module)  # noqa: E731
+    works, refresh = formatter.format_quest_batch, formatter.format_quests_for_player
+    fails = lambda answer=None: lambda quests: game.calls.append("failed") or answer  # noqa: E731
+
+    def write():
+        if not travelling:
+            return refresh(game.module)
+        staged = formatter.prepare_player_quests(game.module)
+        return formatter.apply_staged_player_quests(staged) == "committed"
+
+    def change(*args):
+        """A change of the record, with the journal still to be written."""
+        with monkeypatch.context() as patch:
+            patch.setattr(formatter, "format_quests_for_player", lambda module: True)
+            assert game.tell(*args) == "applied"
+
+    # The very first text cannot be written: there is only the author's, and the next turn writes it.
+    change(1)
+    monkeypatch.setattr(formatter, "format_quest_batch", fails())
+    assert write() is True and owed() and _journal_page()["PP001"][1].startswith("PP001: they can fight it")
+    monkeypatch.setattr(formatter, "format_quest_batch", works)
+    game.look()
+    first = _journal_page()["PP001"]
+    assert first[0] == "in progress" and first[1].startswith("You walk on: PP001") and not owed()
+
+    # A later one cannot: the old words, the state of now; only the quest that was never written of has the author's.
+    change(1, "completed"), change(2)
+    monkeypatch.setattr(formatter, "format_quest_batch", fails(formatter.BATCH_WALL_CUT))
+    before = len(game.calls)
+    assert write() is True and owed() and len(game.calls) == before + 1
+    page = _journal_page()
+    assert page["PP001"] == ("completed", first[1]) and page["PP002"][1].startswith("PP002: they can fight it")
+    if travelling:  # on the road there is a single try: the turn's own is still to come
+        assert write() is True and owed()
+        before += 1
+    # The next turn tries again, and fails: that was the last time until a quest changes.
+    game.look()
+    assert len(game.calls) == before + 2 and not owed() and _journal_page() == page
+    game.look(), game.look()
+    assert len(game.calls) == before + 2
+    monkeypatch.setattr(formatter, "format_quest_batch", works)
+    change(2, "completed")
+    assert write() is True and not owed()
+    assert [text.startswith("You walk on: ") for _, text in _journal_page().values()] == [True, True]
+
+    # A stored file that is damaged hinders nothing.
+    monkeypatch.setattr(formatter, "format_quest_batch", fails())
+    for odd in ({"quests": []}, {"quests": {"PP001": "x", "PP002": {"sideQuests": [], "playerDescription": 7}}}, []):
+        path.write_text(json.dumps(odd))
+        assert write() is True and _journal_page()["PP001"][1].startswith("PP001: they can fight it")
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_a_new_game_starts_without_the_journal_of_the_last_one(written_road, monkeypatch):
+    from utils import quest_player_formatter as formatter, reset_campaign
+
+    game = written_road
+    game.begin((["RO06"], None), (["RO02"], None))
+    game.tell(1)
+    path = game.root / "modules" / game.module / ("player_quests_%s.json" % game.module)
+    kept = game.root / "modules" / "backups" / "campaign_backup_1" / game.module / path.name
+    kept.parent.mkdir(parents=True)
+    assert formatter.format_quests_for_player(game.module) is formatter.format_quests_for_player(game.module) is True
+    assert path.exists() and path.with_name(path.name + ".bak").exists()
+    kept.write_bytes(path.read_bytes())
+    real = reset_campaign.os.remove
+
+    def busy(name):
+        if str(name).endswith(path.name):
+            raise PermissionError("a reader has it open")
+        real(name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reset_campaign.os, "remove", busy)
+        reset_campaign._reset_global_state_locked(reset_prepared=True)  # the Reset goes on without it
+    assert path.exists() and not (game.root / "live_state.json").exists()
+    reset_campaign._reset_global_state_locked(reset_prepared=True)
+    assert not path.exists() and not path.with_name(path.name + ".bak").exists() and kept.exists()
+
+
 def test_open_points_of_an_area_count_its_rooms():
     from utils.plot_formatting import plot_points_here
 

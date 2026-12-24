@@ -16,6 +16,7 @@ and the complete fresh campaign startup process.
 """
 
 import errno
+import glob
 import os
 import json
 import shutil
@@ -365,6 +366,16 @@ def _reset_global_state_locked(*, reset_prepared=False, keep_tracker=False):
             os.remove(live_state_file)
             print(f"  [OK] Removed {live_state_file} (will be created fresh)")
     
+    # The player's journal of each adventure: a fresh game writes its own. A
+    # reader that holds one open cannot veto the Reset.
+    journal_files = os.path.join("modules", "*", "player_quests_*.json")
+    for journal_file in glob.glob(journal_files) + glob.glob(journal_files + ".bak"):
+        try:
+            os.remove(journal_file)
+            print(f"  [OK] Removed {journal_file} (will be created fresh)")
+        except OSError as exc:
+            print(f"  [WARNING] {journal_file} stays ({type(exc).__name__})")
+
     # Delete campaign state and its transactional metadata under the same
     # lifecycle boundary used by completion/save/restore.
     if os.path.exists(campaign_file):
