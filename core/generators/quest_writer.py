@@ -177,6 +177,10 @@ class Adventure:
             out.append((slot, row["name"], kind))
         return out
 
+    def friends(self, ident):
+        """The occupant ids of those in one place whom the adventure declares as friendly."""
+        return {slot for slot, _, kind in self.people(ident) if kind == "person (friendly)"}
+
     def checks(self, ident):
         """{check id: its line} of a place, those that can mark a deed. Two alike cannot be told apart."""
         from core.managers.checks_state import lasts
@@ -652,16 +656,21 @@ def faults(adv, answer, only=None):
 # What is kept when no repair is left --------------------------------------------
 
 def _lean(adv, answer):
-    """A deed that takes a thing is done by taking it, and by no way beside that. A deed that only does what marks a deed
-    of another quest already goes, and so does one of a main step outside its areas: each only if its quest keeps a deed
-    that is more than a visit. A deed without any way is done by a search, in its own words: nearly always it is a thing
-    to find that the answer forgot to add (17 of 18 in 749 recorded deeds)."""
+    """A deed that takes a thing is done by taking it, and by no way beside that. The end of a friendly person is no way
+    beside another one, unless T037 typed it for this quest: a safe road is not made by losing the guide. A deed that
+    only does what marks a deed of another quest already goes, and so does one of a main step outside its areas: each
+    only if its quest keeps a deed that is more than a visit. A deed without any way is done by a search, in its own
+    words: nearly always it is a thing to find that the answer forgot to add (17 of 18 in 749 recorded deeds)."""
     out = copy.deepcopy(answer)
     none = {"checks": [], "newCheck": None, "handedOver": [], "gone": [], "solved": [], "beingThere": False}
     for quest in out["quests"]:
         for deed in quest["deeds"]:
             if {kind for kind, _ in ways(deed)} > {"thing"}:
                 deed.update({field: copy.copy(empty) for field, empty in none.items() if field in deed})
+            foes = [key for key in deed.get("gone") or [] if key.split("/", 1)[1] not in adv.friends(key.split("/", 1)[0])
+                    or _subject(adv, "gone", key) in adv.wished[quest["id"]]]
+            if ways(dict(deed, gone=foes)):
+                deed["gone"] = foes
     first = _claims(adv, out["quests"])
 
     def theirs(own, kind, key):

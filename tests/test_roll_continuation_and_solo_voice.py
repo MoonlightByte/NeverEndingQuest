@@ -8000,6 +8000,27 @@ def test_a_deed_whose_way_was_forgotten_is_done_by_a_search(forge_writer):
     assert w.usable(_forge_adventure(forge_writer.root), plan)["quests"] == plan["quests"]  # it is done once
 
 
+def test_the_end_of_a_friend_is_no_way_beside_another(tmp_path):
+    """A flue is not cleared because its smith is dead. Seeing a friend off stays a deed, alone or where T037 typed it."""
+    from core.generators import quest_writer as w
+
+    def left(number, typed=None, **deed):
+        plot = lambda points: (points[0].update(completion=typed), points[1].pop("completion"))
+        adv, answer = _forge_adventure(tmp_path / str(number), plot=plot), _forge_answer()
+        answer["PP001"]["deeds"][0].update(deed)
+        answer["PP002"]["deeds"][0]["newCheck"] = dict(stat="skill:stealth", dc=12, does="Slip past the hound.")
+        good = w.usable(adv, w.joined(adv, [(list(answer), list(answer.values()))]))["quests"]
+        assert [quest["id"] for quest in good] == ["PP001", "SQ001", "PP002"]
+        assert good[2]["deeds"][0]["gone"] == ["B01/slag_hound"]  # a foe's end is one, beside a check too
+        return good[0]["deeds"][0]["checks"], good[0]["deeds"][0]["gone"]
+
+    check, smith = ["A02/skill:athletics/12"], ["A02/tolm_ash"]
+    assert left(1, checks=check, gone=smith) == (check, [])
+    assert left(2, checks=[], gone=smith) == ([], smith)
+    typed = dict(version=1, impact="He is safe.", resolved=[dict(locationId="A02", occupant="tolm_ash")])
+    assert left(3, typed, checks=check, gone=smith) == (check, smith)
+
+
 def test_two_quests_end_with_the_same_one_only_when_the_story_says_so(tmp_path):
     from core.generators import quest_writer as w
     from utils import quest_parts
