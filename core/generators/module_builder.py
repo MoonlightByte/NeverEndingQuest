@@ -1416,15 +1416,20 @@ MODULE INDEPENDENCE RULES:
             start_area_id=entry["entryAreaId"],
             start_location_id=entry["entryLocationId"],
         )
-        self.create_module_summary(
-            story_first_data={
-                "outline": mutable_copy(result.outline),
-                "plot": plot,
-                "areas": areas,
-                "monsters": monsters,
-                "entry": entry,
-            }
-        )
+        # Once the rooms stand, no late step ends the build without an adventure (#2577).
+        try:
+            self.create_module_summary(
+                story_first_data={
+                    "outline": mutable_copy(result.outline),
+                    "plot": plot,
+                    "areas": areas,
+                    "monsters": monsters,
+                    "entry": entry,
+                }
+            )
+        except Exception as exc:
+            warning(f"Module summary generation failed (non-fatal): {exc}",
+                    category="module_generation")
         expected_context = expected_context_projection(
             module_name=self.config.module_name.replace("_", " "),
             module_id=self.config.module_name,
@@ -1433,7 +1438,11 @@ MODULE INDEPENDENCE RULES:
         )
         self._reconcile_and_validate_context(expected_context=expected_context)
         self.create_bu_backups()
-        pipeline.cleanup_workspace()
+        try:
+            pipeline.cleanup_workspace()
+        except (OSError, ValueError) as exc:
+            warning(f"Story-first work folder was not cleared (non-fatal): {exc}",
+                    category="module_generation")
         self.log("Story-first module generation complete!")
         self.log(f"Output saved to: {self.config.output_directory}")
     
@@ -2839,17 +2848,27 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
                         )
 
             self.log("Step 6.5: Reconciling NPC names for consistency...")
-            if not reconciler.reconcile_all_areas(refresh_lock=refresh_lock):
-                raise OSError("NPC identity reconciliation did not commit")
+            reconciled = reconciler.reconcile_all_areas(refresh_lock=refresh_lock)
             with refresh_lock():
                 with path_transaction_lock(context_path):
-                    self.context = ModuleContext.load(context_path)
+                    if reconciled:
+                        self.context = ModuleContext.load(context_path)
+                    else:
+                        warning("NPC identity reconciliation did not commit (non-fatal): "
+                                "every name stays as it was written", category="module_generation")
+                        self._undo_half_written_names(reconciler._transaction_path(), context_path)
                     self.log("Step 7: Validating module consistency...")
                     self.validate_module()
-                    validate_reconciled_context(
-                        expected_context,
-                        self.context.to_dict(),
-                    )
+                    try:
+                        validate_reconciled_context(
+                            expected_context,
+                            self.context.to_dict(),
+                        )
+                    except ValueError as exc:
+                        warning(f"Module context differs from the finished files (non-fatal): {exc}; "
+                                "it is made anew from them", category="module_generation")
+                        self.context = self._context_of_finished_files()
+                        self.validate_module()
             return
 
         # Lock order MUST be module_refresh -> context, matching the story-first
@@ -2906,6 +2925,44 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
         # failure leaves the reconciled module intact and NEVER aborts the build
         # (heal-forward -- a module is always produced).
         self._apply_npc_coherence(context_path)
+
+    def _undo_half_written_names(self, marker, context_path):
+        """T088 did not commit. It takes back its own writes; where it could not, it leaves its marker, and the
+        accepted areas and the context are written once more. A write that fails here is a fault of the disk."""
+        if os.path.exists(marker):
+            for area_id, area in self.areas_data.items():
+                self._atomic_save_json(f"areas/{area_id}.json", area)
+            os.remove(marker)
+        if not safe_write_json(context_path, self.context.to_dict()):
+            raise OSError("Could not write the module context")
+
+    def _context_of_finished_files(self):
+        """The context anew from the files that the game plays with. A name that T088 has merged into another
+        one stays an alias of it."""
+        from utils.file_operations import safe_read_json
+
+        out, known = self.config.output_directory, self.context
+        context = ModuleContext.from_artifacts(out, base_context=known)
+        context.npcs = {}
+        for area_id in list(context.areas):
+            for room in safe_read_json(os.path.join(out, "areas", f"{area_id}.json"))["locations"]:
+                own = context.locations[room["locationId"]]
+                own["connections"] = [*room.get("connectivity", []), *room.get("areaConnectivityId", [])]
+                for npc in room.get("npcs", []):
+                    name = context.add_npc(npc["name"], area_id, room["locationId"], description=npc.get("description", ""))
+                    if name not in own["npcs"]:
+                        own["npcs"].append(name)
+        by_name = {npc["name"].casefold(): npc for npc in context.npcs.values()}
+        for npc in known.npcs.values():
+            labels = [npc["name"], *npc.get("aliases", [])]
+            kept = next((by_name[label.casefold()] for label in labels if label.casefold() in by_name), None)
+            if kept is not None:
+                kept["aliases"] = sorted({*kept["aliases"], *(label for label in labels if label.casefold() not in by_name)})
+        context.references = {
+            key: value for key, value in context.references.items()
+            if not key.startswith("npc:") or key[4:].casefold() in by_name
+        }
+        return context
 
     def _refresh_wait_reporter(self):
         """``on_wait`` for this builder's own (status, message) progress callback."""

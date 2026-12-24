@@ -8746,6 +8746,131 @@ def test_two_creatures_never_share_a_file():
     assert without_a_file_of_their_own(["Slag Hound", "Soot Rat", "Slag-Hound", "???"]) == ["Slag-Hound", "???"]
 
 
+def _forge_late(tmp_path, monkeypatch, *, merge=(), **broken):
+    """The whole build from the creator's entry point, with a finished story of the three smithies and T088 that finds ``merge``;
+    ``broken`` = {late step: what stands in for it}. (the published folder, its rooms, its context)"""
+    import json
+    import shutil
+    from types import SimpleNamespace
+
+    from core.generators import module_builder, module_declaration, module_stitcher
+    from core.generators.module_generator import CreatorCasting
+    from core.generators.story_first import compatibility, pipeline
+    from utils import build_inputs, npc_reconciler
+
+    (tmp_path / "story").mkdir()
+    done, _ = _forge_pipeline(tmp_path / "story", monkeypatch, _forge_advice(1, 2))
+
+    class Finished:
+        def __init__(self, candidate_dir, **_):
+            self.work = candidate_dir / ".story_first"
+            self.work.mkdir()
+            (self.work / "strange.txt").write_text("Who wrote this?")
+
+        def accept_outline(self, _):
+            return SimpleNamespace(value=done.outline)
+
+        def run(self, _):
+            return done
+
+        def cleanup_workspace(self):
+            if "cleanup" in broken:
+                raise ValueError("story-first workspace contains an unexpected entry")
+            (self.work / "strange.txt").unlink()
+            self.work.rmdir()
+
+    game = tmp_path / "game"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "schemas", game / "schemas")
+    (game / "modules").mkdir()
+    (game / "modules/world_registry.json").write_text(json.dumps(dict(modules={}, areas={})))
+    monkeypatch.chdir(game)
+    monkeypatch.setattr(pipeline, "StoryFirstPipeline", Finished)
+    monkeypatch.setattr(build_inputs, "build_story_first", lambda: True)
+    monkeypatch.setattr(CreatorCasting, "choose", lambda self, *a, **k: None)
+    monkeypatch.setattr(module_declaration, "type_routes", lambda *a, **k: None)
+    monkeypatch.setattr(module_declaration, "side_by_side", lambda task, name, jobs, **_: [None for _ in jobs])
+    monkeypatch.setattr(module_stitcher.ModuleStitcher, "_ai_validate_content_safety",
+                        lambda self, data: module_stitcher.ModuleSafetyResult(module_stitcher.ModuleSafetyStatus.SAFE, "fine"))
+    monkeypatch.setattr(npc_reconciler.NpcReconciler, "_ai_duplicate_groups", lambda self, _: list(merge))
+    if "summary" in broken:
+        monkeypatch.setattr(compatibility, "build_story_first_summary", broken["summary"])
+    if "context" in broken:
+        monkeypatch.setattr(compatibility, "validate_reconciled_context", broken["context"])
+    if "write" in broken:
+        monkeypatch.setattr(npc_reconciler.NpcReconciler, "_write_transaction_target", staticmethod(broken["write"]))
+    ok, name = module_builder.ai_driven_module_creation(
+        dict(narrative="Cold smithies.", module_name="Late Forges", num_areas=2, locations_per_area=3, level_range=dict(min=1, max=2), adventure_type="mixed", plot_themes="fire"),
+        policy="toolkit", prepare_candidate=module_stitcher.ModuleStitcher().build_publication_registry_bytes)
+    assert ok
+    folder = game / "modules" / name
+    areas = [json.loads(path.read_text()) for path in sorted((folder / "areas").glob("*.json"))]
+    rooms = {room["locationId"]: room for area in areas for room in area["locations"]}
+    start = _forge_read(folder, "party_tracker.json")["worldConditions"]
+    plot = _forge_read(folder, "module_plot.json")
+    # It can be played: its start, the place of every step and the creature of the last smithy are there.
+    assert len(rooms) == 6 and start["currentLocationId"] in rooms and rooms[start["currentLocationId"]]["name"] == "Town Gate"
+    assert [rooms[point["location"]]["name"] for point in plot["plotPoints"]] == ["Town Gate", "North Smithy", "Old Smithy"] and (folder / "monsters/slag_hound.json").exists()
+    context = _forge_read(folder, "module_context.json")
+    # The files say the same as one another: each person of a room is one record, found by every name.
+    for ident, room in rooms.items():
+        names = [npc["name"] for npc in room["npcs"]]
+        assert context["locations"][ident]["npcs"] == list(dict.fromkeys(names))
+        for name in names:
+            record, = [npc for npc in context["npcs"].values() if npc["name"] == name]
+            assert any(place["location"] == ident for place in record["appears_in"])
+    assert not [path for path in folder.rglob("*") if path.name.endswith(".pending")]
+    return folder, rooms, context
+
+
+def _refuses(*_, **__):
+    raise ValueError("it does not fit")
+
+
+def test_a_late_step_that_goes_well_is_as_before(tmp_path, monkeypatch):
+    folder, _, context = _forge_late(tmp_path, monkeypatch, merge=[["Tolm Ash", "Bram Oke"]])
+    assert (folder / "MODULE_SUMMARY.md").exists() and not (folder / ".story_first").exists()
+    assert "Bram Oke" in next(npc for npc in context["npcs"].values() if npc["name"] == "Tolm Ash")["aliases"]
+
+
+@pytest.mark.parametrize("step", ["summary", "cleanup"])
+def test_no_file_beside_the_adventure_costs_the_adventure(tmp_path, monkeypatch, step):
+    """The page for people cannot be written, or a strange file lies in the work folder."""
+    folder, _, _ = _forge_late(tmp_path, monkeypatch, **{step: _refuses})
+    assert (folder / "MODULE_SUMMARY.md").exists() == (step != "summary")
+
+
+def test_a_context_that_differs_is_made_anew_from_the_finished_files(tmp_path, monkeypatch):
+    """T088 has taken two smiths for one. Both names are still found, and nothing half is left."""
+    def differs(_, actual):
+        for row in actual["locations"].values():
+            row["connections"].clear()
+        raise ValueError("reconciled context NPC identities drifted")
+
+    _, rooms, context = _forge_late(tmp_path, monkeypatch, merge=[["Tolm Ash", "Bram Oke"]], context=differs)
+    assert sorted(npc["name"] for room in rooms.values() for npc in room["npcs"]) == ["Slag Hound", "Tolm Ash", "Tolm Ash", "Wena Holt"]
+    smith, = [npc for npc in context["npcs"].values() if npc["name"] == "Tolm Ash"]
+    assert smith["aliases"] == ["Bram Oke", "Tolm Ash"] and len(smith["appears_in"]) == 2 and len(context["npcs"]) == 3
+    assert all(set(row["connections"]) == {*rooms[ident]["connectivity"], *rooms[ident]["areaConnectivityId"]} for ident, row in context["locations"].items())
+
+
+@pytest.mark.parametrize("good", [0, 1])
+def test_names_that_could_not_be_written_stay_as_they_were(tmp_path, monkeypatch, good):
+    """The disk takes ``good`` of T088's writes and none after it, not even the one that takes the first back."""
+    from utils import npc_reconciler
+
+    real, count = npc_reconciler.NpcReconciler._write_transaction_target, []
+
+    def write(path, payload):
+        count.append(path)
+        if len(count) > good:
+            raise OSError("no")
+        return real(path, payload)
+
+    _, rooms, context = _forge_late(tmp_path, monkeypatch, merge=[["Tolm Ash", "Bram Oke"]], write=write)
+    assert len(count) > good
+    assert sorted(npc["name"] for room in rooms.values() for npc in room["npcs"]) == ["Bram Oke", "Slag Hound", "Tolm Ash", "Wena Holt"] and len(context["npcs"]) == 4
+
+
 def test_the_rooms_of_a_story_come_with_their_side_quests_and_treasure(tmp_path, monkeypatch):
     done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2))
     rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}
