@@ -982,20 +982,21 @@ def without_stand_downs(candidate):
 def plain_departures(actions, origin):
     """The reply's rows, where a parley with someone who is no threat and goes in
     peace is the ordinary departure it is: it pays nothing, so it needs no
-    method. So is what becomes later of a single creature that surrendered here:
-    it leaves, or dies; and of members that lie beaten here: they are killed, or
-    set free. A flight never needs a method: the storyteller has no word for it,
+    method. So is what becomes later of a single creature that surrendered here,
+    or of a person who gave up or was beaten here: they leave, or die; and of
+    members that lie beaten here: they are killed, or set free. A flight never needs a method: the storyteller has no word for it,
     and each reviewer asked for another one (#2577). Every other row stays as it
     stands, for `problem` to judge."""
-    yielded = {oid for oid, _, stands, kind in (origin.settled if origin is not None else ())
-               if (stands, kind) == ("surrendered", "creatures")}
+    held = {oid: stands for oid, _, stands, kind in (origin.settled if origin is not None else ())
+            if stands == "surrendered" or kind == "person" and stands in occupants.RETURNABLE_OUTCOMES}
     lying = dict(origin.beaten) if origin is not None else {}
 
     def later(oid, outcome, count):
         if oid in lying:
             return outcome in occupants.AFTER_DEFEAT and (
                 count is None or type(count) is int and 1 <= count <= lying[oid])
-        return oid in yielded and outcome in occupants.AFTER_SURRENDER and (count is None or count == 1)
+        return (oid in held and outcome in occupants.AFTER_SURRENDER and outcome != held[oid]
+                and (count is None or count == 1))
 
     def plain(action):
         params = action.get("parameters")
@@ -1018,13 +1019,15 @@ def plain_departures(actions, origin):
 
 def without_repeats(actions, origin):
     """The reply's rows without those that state again what the record already holds: a solved puzzle, or the one
-    outcome of somebody settled here, or of a whole group of which nobody is left. Such a row would pay nothing and
-    change nothing, so the reply goes on without it. It stays where another row names the same occupant, or an open
-    puzzle hangs on them. A person's outcome without a method stays too: the record takes it, with its new reason."""
+    outcome of somebody settled here, or of a whole group of which nobody is left. Whoever lies beaten here and is
+    tied up is said to surrender: that is no news either. Such a row would pay nothing and change nothing, so the
+    reply goes on without it, and what it says beside becomes of them is judged alone. It stays where the same reply
+    brings them back, or an open puzzle hangs on them. A person's outcome without a method stays too: the record
+    takes it, with its new reason."""
     if origin is None:
         return list(actions)
     fates = {oid: (outcome, kind) for oid, _, outcome, kind in origin.settled}
-    cleared = dict(origin.cleared)
+    cleared, lying = dict(origin.cleared), dict(origin.beaten)
     solved = {puzzle.puzzle_id for puzzle in origin.puzzles if puzzle.solved}
     busy = {puzzle.linked_id for puzzle in origin.puzzles if not puzzle.solved}
 
@@ -1038,19 +1041,22 @@ def without_repeats(actions, origin):
         if action.get("action") != "resolveOccupant" or not isinstance(oid, str):
             return False
         count = params.get("count", 1)
-        if oid in cleared:
-            # However many are said to go, nobody of them is here any more.
-            return outcome == cleared[oid] and type(count) is int and count > 0
-        if oid not in fates:
+        if type(count) is not int or count < 1:
             return False
-        stands, kind = fates[oid]
-        return (outcome == stands and ("resolutionMethod" in params or kind == "creatures")
-                and type(count) is int and count == 1)
+        # However many are said to be tied up or to go, nobody of them stands here any more.
+        if oid in lying and outcome == "surrendered":
+            return True
+        if oid in cleared:
+            return outcome == cleared[oid]
+        stands, kind = fates.get(oid, (None, None))
+        if kind == "person" and "resolutionMethod" not in params:
+            return False
+        return stands is not None and count == 1 and (outcome == stands or (stands, outcome) == ("defeated", "surrendered"))
 
     again = [repeats(action) for action in actions]
-    for action, repeat in zip(actions, again):
+    for action in actions:
         params = action.get("parameters")
-        if not repeat and isinstance(params, dict) and isinstance(params.get("occupantId"), str):
+        if action.get("action") == "returnOccupant" and isinstance(params, dict) and isinstance(params.get("occupantId"), str):
             busy.add(params["occupantId"].strip())
     return [action for action, repeat in zip(actions, again)
             if not repeat or not is_puzzle(action) and _resolution(action["parameters"])[0] in busy]
