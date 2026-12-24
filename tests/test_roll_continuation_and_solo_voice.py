@@ -9355,6 +9355,18 @@ def test_a_line_lost_after_the_rooms_costs_no_adventure(tmp_path, monkeypatch, s
     assert _forge_read(folder, "module_declaration.json")
 
 
+@pytest.mark.parametrize("how, sends", [("gone", 3), ("cut", 2)])
+def test_the_other_creatures_do_not_wait_for_a_line_that_is_lost(tmp_path, monkeypatch, how, sends):
+    """A dead line costs one creature its tries; an answer that was cut costs that creature alone."""
+    outline = _forge_outline(3, isCrescendo=True)
+    outline["creatureBriefs"] = [_slag_hound(), _slag_hound(name="Soot Rat")]
+    late, sent = _forge_line(monkeypatch, "story_first_module_creature", how)
+    done, _ = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), outline=outline, late=late,
+                              rooms=lambda rooms: rooms["A03"].update(monsters=[dict(name="Soot Rat", quantity=dict(min=1, max=2))]))
+    assert sent.count("story_first_module_creature") == sends and not done.monsters
+    assert any(row["name"] == "Soot Rat" for area in done.areas for room in area["locations"] for row in room["monsters"])
+
+
 @pytest.mark.parametrize("task, ends", [("T098", True), ("T099", True), ("T100", True), ("T101", False), ("T102", False), ("T103", False)])
 def test_only_a_line_lost_before_the_rooms_stand_ends_the_build(monkeypatch, task, ends):
     from core.generators.story_first import execution

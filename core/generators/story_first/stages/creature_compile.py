@@ -389,8 +389,9 @@ def run(
             )
         )
 
+    line_lost = False
     for name in references:
-        if name in fileless:
+        if name in fileless or line_lost:
             leave_out(name)
             continue
         brief = briefs[name.casefold()]
@@ -456,6 +457,7 @@ JSON."""
             # The adventure is finished by now. The fight makes a missing sheet itself when it begins, as in
             # every classic adventure (combat_builder.load_or_create_monster) (#2577).
             leave_out(name, exc.evidence)
+            line_lost = exc.evidence.failure_class == "line_lost"  # the others would only wait for the same
             continue
         normalized, metrics, guidance = _validate_creature(
             execution.value, brief, production_schema

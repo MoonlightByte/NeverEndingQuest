@@ -52,6 +52,8 @@ _ALLOWED_FAILURE_CLASSES = frozenset(
         # the build fails (no fallback to the legacy generator); a stage
         # after them (T101 to T103) goes on without its answer (#2577).
         "provider_declined",
+        # The same for a stage after the rooms, when the line itself is lost.
+        "line_lost",
     }
 )
 
@@ -289,7 +291,7 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
 
             if connection_class(exc):
                 # The line is lost and the call's own tries are spent: the step goes on without its answer.
-                raise GatewayFailure("provider_declined") from None
+                raise GatewayFailure("line_lost") from None
         raise GatewayFailure(_provider_failure_class(exc)) from None
     try:
         choice = response.choices[0]
@@ -465,15 +467,15 @@ def execute_structured_stage(
                 if isinstance(exc, SemanticCorrectionError)
                 else ()
             )
-            if failures[-1] == "provider_declined":
+            if failures[-1] in ("provider_declined", "line_lost"):
                 # #2046: the send layer already made its one quiet retry; the
-                # stage is not sent again.
+                # stage is not sent again. A lost line has had its tries too.
                 raise StageExecutionError(
                     StageEvidence(
                         stage=stage,
                         attempts=attempt,
                         result="rejected",
-                        failure_class="provider_declined",
+                        failure_class=failures[-1],
                         failure_classes=tuple(failures),
                     ),
                 ) from None
