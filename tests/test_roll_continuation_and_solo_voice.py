@@ -4219,6 +4219,81 @@ def test_ways_are_the_replayed_texts_for_the_replayed_states(shipped_ways):
     assert quest_leads.companion_ways("Scout Kira", listed) == _WAYS_KIRA
 
 
+def _on_the_way(here, goal, **other):
+    """The party's last move ended `here`, short of its goal, as the game keeps it."""
+    import json
+
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["lastMoveEscorts"] = dict(module=party["module"], locationId=here, occupantIds=[], goal=goal, **other)
+    Path("party_tracker.json").write_text(json.dumps(party))
+
+
+def _going(text, name, goal):
+    """The storyteller's ways as replayed while a trip is under way (replay135)."""
+    asked = "When the player looks for a way, asks about one, or keeps going without choosing or naming a place, name them and ask which."
+    assert text.count(asked) == 1
+    return text.replace(asked, (
+        "The party is on its way to %s (%s). When the player goes on without naming another place, newLocation is %s. "
+        "When the player looks for a way or asks about one, name them and ask which.") % (name, goal, goal))
+
+
+def test_a_trip_under_way_names_its_goal_to_the_storyteller_alone(shipped_ways, monkeypatch):
+    import json
+    import main
+    from utils import quest_leads, quest_parts, quest_record
+
+    game, monkey = shipped_ways, monkeypatch.setattr
+    game.load("The_Thornwood_Watch")
+    listed = game.stand("NC02", [("NC01", "NC02")])
+    assert listed == _GROVE and quest_leads.trip(game.module) is None  # a save from before the record, or no trip
+    _on_the_way("NC02", "RO01")
+    going = quest_leads.trip(game.module)
+    assert going == ("Rangers' Command Post", "RO01")
+    assert quest_leads.with_ways(None, listed, going) == (_going(_WAYS_STORY, *going), _WAYS_REVIEW)
+    assert quest_leads.with_ways(("S", "R"), listed, going) == ("S " + _going(_WAYS_STORY, *going), "R " + _WAYS_REVIEW)
+    assert quest_leads.with_ways(("S", "R"), None, going) == ("S", "R")
+
+    # The turn's notes: with the ways and never without them.
+    monkey(quest_record, "module_plot", lambda m, **kw: {})
+    monkey(quest_parts, "notes", lambda m: None)
+    party = json.loads(Path("party_tracker.json").read_text())
+    turn = lambda **kw: main._turn_lead_notes(party, **dict(dict(settles_roll=False, check_failed=False, campaign_end=False), **kw))
+    assert turn() == turn(settles_roll=True) == (_going(_WAYS_STORY, *going), _WAYS_REVIEW)
+    assert turn(check_failed=True) is turn(campaign_end=True) is None
+
+    # The trip is over, or stands on another place's record, or its goal is no place here: the note of every other turn.
+    for record in (dict(goal="NC02"), dict(goal=""), dict(goal="ZZ09"), dict(goal=None), dict(goal="RO01", locationId="NC01"),
+                   dict(goal="RO01", module="Keep_of_Doom")):
+        party["lastMoveEscorts"] = dict(dict(module=game.module, locationId="NC02", occupantIds=[]), **record)
+        Path("party_tracker.json").write_text(json.dumps(party))
+        assert quest_leads.trip(game.module) is None, record
+        assert turn() == (_WAYS_STORY, _WAYS_REVIEW)
+    _on_the_way("NC02", "RO01")
+    monkey(quest_leads, "_under_way", lambda *a: 1 / 0)
+    assert turn() is not None and "on its way" not in turn()[0]  # a fault costs the sentence, not the ways
+
+
+def test_a_trip_goes_on_in_an_invented_adventure_with_three_smithies(three_forges):
+    import json
+    from utils import quest_leads
+
+    game = three_forges
+    listed = game.stand("V02", [("V01", "V02")])
+    assert listed == "Ashhand Smithy (5 minutes, the way the party came) and Stonebrow Smithy (5 minutes)"
+    _on_the_way("V02", "M01")
+    going = quest_leads.trip(game.module)
+    assert going == ("Mine Mouth", "M01")
+    story, review = quest_leads.with_ways(None, listed, going)
+    assert "The party is on its way to Mine Mouth (M01). When the player goes on without naming another place, newLocation is M01. " in story
+    assert "Mine Mouth" not in review
+    # Two mines of one name: the goal is told with its area.
+    path = game.folder / "areas/V001.json"
+    area = json.loads(path.read_text())
+    area["locations"][0]["name"] = "Mine Mouth"
+    path.write_text(json.dumps(area))
+    assert quest_leads.trip(game.module) == ("Mine Mouth in M001", "M01")
+
+
 def test_ways_warn_and_name_the_way_back_from_the_records(shipped_ways):
     game = shipped_ways
     game.load("The_Thornwood_Watch")

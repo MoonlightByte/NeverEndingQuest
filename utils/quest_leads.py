@@ -32,13 +32,16 @@ walked it. Where only a door hints at one, nothing is listed. The same holds,
 until it is walked, for a place whose secret way is marked `quiet`: somebody
 there shows it, and a list without it would speak against them.
 
+``trip`` names the goal of a trip that has stopped on its way, so that a player who
+just goes on is taken there and not asked again.
+
 ``who`` tells the storyteller and its reviewer who is at the party's place, at
 the places an author marks with `whoIsHere`: without it a player who asks there
 for somebody who is elsewhere waits for an answer that nobody can bring.
 
 ``leads`` returns None when the records are busy, missing or disagree: the
-journal is then shown as before. ``notes``, ``ways`` and ``who`` return None in
-the same cases, and the requests are then sent as before.
+journal is then shown as before. ``notes``, ``ways``, ``trip`` and ``who`` return None
+in the same cases, and the requests are then sent as before.
 """
 import heapq
 import json
@@ -77,10 +80,16 @@ _HARD_TOLD = (" The storyteller was also told this is beyond the hero's strength
               "may be too hard for them yet.")
 # The ways on, for its three readers. %s is the one list; %s before it is the companion's name.
 _WAYS_STORYTELLER = (
-    "Engine note: the ways on from here, by the game's map: %s. When the player looks for a way, asks about one, "
-    "or keeps going without choosing or naming a place, name them and ask which. When the player picks one, turns back "
+    "Engine note: the ways on from here, by the game's map: %s. %s When the player picks one, turns back "
     "the way they came or names a place further away, move the party there and do not ask. Name no other "
     "way unless the party has found it. On any other turn, leave these ways out.")
+_NO_TRIP = (
+    "When the player looks for a way, asks about one, or keeps going without choosing or naming a place, name them and "
+    "ask which.")
+# While a trip has stopped short of its goal: the goal's name, its id twice.
+_TRIP = (
+    "The party is on its way to %s (%s). When the player goes on without naming another place, newLocation is %s. When "
+    "the player looks for a way or asks about one, name them and ask which.")
 _WAYS_REVIEWER = (
     "Engine note for this review. The storyteller was given the ways on from here, by the game's map: %s. A character "
     "may name any of them, with these minutes, without a check and without having been shown learning them. Do not "
@@ -158,9 +167,26 @@ def _hard_arrival(module, _, party, live, folder, authored, root):
     return TOO_HARD if needed > max(level, atlas.area_level(came)) and not told else None
 
 
-def with_ways(notes, listed):
-    """(the storyteller's note, its reviewer's note) with the ways on after the leads."""
-    return _joined(notes, listed and (_WAYS_STORYTELLER % listed, _WAYS_REVIEWER % listed))
+def trip(module: str, *, root: str = ".") -> Optional[Tuple[str, str]]:
+    """(name, place id) of the goal that the party's last move stopped short of, while the
+    party still stands where that move ended (action_handler.last_move), or None."""
+    return _read(module, None, root, _under_way)
+
+
+def _under_way(module, _, party, live, folder, authored, root):
+    from core.ai.action_handler import last_move
+
+    goal = (last_move(party) or {}).get("goal")
+    atlas = _Atlas(module, party, live, folder) if goal else None
+    name = atlas.with_area.get(goal) if atlas and atlas.ready else None
+    return (name, goal) if name else None
+
+
+def with_ways(notes, listed, going=None):
+    """(the storyteller's note, its reviewer's note) with the ways on after the leads. `going`
+    is trip's answer: the storyteller alone is told where a trip under way goes on to."""
+    asked = _TRIP % (*going, going[1]) if going else _NO_TRIP
+    return _joined(notes, listed and (_WAYS_STORYTELLER % (listed, asked), _WAYS_REVIEWER % listed))
 
 
 def who(module: str, *, root: str = ".") -> Optional[Tuple[str, str]]:
