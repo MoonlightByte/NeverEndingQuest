@@ -1319,8 +1319,11 @@ def test_a_camp_stands_down_together(group_game, order):
     assert before == [("hostile", 1), ("hostile", None), ("hostile", None)]
     acts = [stand_down(ids[i]) for i in order]
     for bad in (acts + [acts[0]], acts + [stand_down("occ:nobody")], acts + [stand_down(ids[0], method=None)],
-                acts + [{"action": "rollCheck", "parameters": {}}]):
+                acts + [{"action": "rest", "parameters": {}}]):
         assert commit_all(game, bad) == game.xp.INVALID
+    assert commit_all(game, acts + [{"action": "rollCheck", "parameters": {}}]).startswith(
+        "setOccupantAttitude cannot share a reply with: rollCheck. Ask for the check, ")
+    assert game.each() == [0, 0] and camp(game)[1] == before
     assert commit_all(game, acts) is None
     assert camp(game)[1] == [("indifferent", 1), ("indifferent", 2), ("indifferent", 2)]
     assert game.each() == [225, 225]  # (200 + 2 x 25 + 2 x 100), shared by two
@@ -2341,11 +2344,13 @@ def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_ga
     game = group_game
     origin, settle = game.xp.freeze(game.party), game.action(2)
     join = {"action": "updatePartyNPCs", "parameters": {"operation": "add", "npc": {"name": "Ranger Marcus"}}}
-    move, roll = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "rollCheck", "parameters": {}}
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
     told = ("resolveOccupant cannot share a reply with: %s. Keep resolveOccupant as it is. Leave the other action and its "
             "result out of the narration, and let the player take it up next turn.")
+    look = _check("skill:investigation")
     for actions, names in (([settle, join], "updatePartyNPCs"), ([settle, move, join], "updatePartyNPCs"),
-                           ([roll, settle, join, join], "rollCheck, updatePartyNPCs"), ([settle, roll, move], "rollCheck")):
+                           ([look, settle, join, join], "updatePartyNPCs"), ([settle, look, move], "rollCheck"),
+                           ([settle, look, move, join], "rollCheck, updatePartyNPCs")):
         text = game.xp.problem(actions, origin)
         assert text == told % names and game.xp.is_correction(text)
     # Where the settlement itself is wrong, or only stands on the wrong side of the move, or is a
@@ -2361,6 +2366,30 @@ def _check(stat, name="Mara", **more):
 
 
 @CAMP
+def test_a_check_that_may_decide_is_asked_before_anybody_is_settled(group_game):
+    """The old words kept the settlement and dropped the die that it hangs on: told so, the storyteller let the
+    band go without a roll (#2577)."""
+    game = group_game
+    origin, ids = game.xp.freeze(game.party), camp(game)[0]
+    band, peace = [_parley(oid) for oid in ids], [stand_down(oid) for oid in ids]
+    move, look = {"action": "transitionLocation", "parameters": {"newLocation": "TW02"}}, _check("skill:investigation")
+    rest = {"action": "updatePartyNPCs", "parameters": {"operation": "add", "npc": {"name": "Ranger Marcus"}}}
+    one = "%s cannot share a reply with: rollCheck. Ask for the check, and leave %s and its result out until it is scored."
+    both = ("%s and %s cannot share a reply with: rollCheck. Ask for the check, and leave both and their results out "
+            "until it is scored.")
+    away, stay = "resolveOccupant", "setOccupantAttitude"
+    for roll in (_check("skill:persuasion"), _check("skill:investigation", hazardId="pit")):
+        for acts, want in ((band, one % (away, away)), (peace, one % (stay, stay)), ([band[0], peace[1]], both % (away, stay)),
+                           ([peace[0], *band[1:]], both % (stay, away))):
+            # Wherever the check stands and whatever else is there, the die is what the reply is told about.
+            for actions in ([*acts, roll], [roll, *acts], [*acts, roll, move], [*acts, look, roll], [rest, *acts, roll]):
+                text = game.xp.problem(actions, origin)
+                assert text == want and game.xp.is_correction(text)
+    # A settlement that is wrong in itself is still told so first.
+    assert game.xp.problem([band[0], band[0], _check("skill:persuasion")], origin) == game.xp.INVALID
+
+
+@CAMP
 def test_a_search_may_wait_beside_a_settlement_and_no_other_check_may(group_game, tmp_path):
     """Seat 41, calls 837 to 850: the reviewer asked for the band's departure and for an Investigation check in one reply,
     the engine refused exactly that, two turns were lost and the band was never recorded as gone (#2577)."""
@@ -2372,9 +2401,11 @@ def test_a_search_may_wait_beside_a_settlement_and_no_other_check_may(group_game
         "action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Adds 5 silver."}}
     told = ("resolveOccupant cannot share a reply with: %s. Keep resolveOccupant as it is. Leave the other action and its "
             "result out of the narration, and let the player take it up next turn.")
+    first = ("resolveOccupant cannot share a reply with: rollCheck. Ask for the check, and leave resolveOccupant and its "
+             "result out until it is scored.")
     searches = {"skill:investigation", "skill:perception"}
     for stat in checks.STATS:
-        want = None if stat in searches else told % "rollCheck"
+        want = None if stat in searches else first
         for roll in (_check(stat), _check(stat, roller="engine")):
             assert game.xp.problem([*band, clock, roll], origin) == want, stat
     look = _check("skill:investigation")
@@ -2389,7 +2420,7 @@ def test_a_search_may_wait_beside_a_settlement_and_no_other_check_may(group_game
     # A hazard's own check brings damage, an unreadable one says nothing, and a trip goes on without either.
     for roll in (_check("skill:investigation", hazardId="pit"), _check(["skill:investigation"]), _check("Investigation"),
                  _check(None), {"action": "rollCheck"}, {"action": "rollCheck", "parameters": []}):
-        assert game.xp.problem([*band, roll], origin) == told % "rollCheck"
+        assert game.xp.problem([*band, roll], origin) == first
     decides = _check("skill:persuasion")
     assert _tidied(game, decides, band[0], origin=origin) == [decides, band[0]]
     move = {"action": "transitionLocation", "parameters": {"newLocation": "TW02"}}

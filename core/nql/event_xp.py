@@ -25,8 +25,10 @@ LEDGER_PATH = "modules/event_xp.json"
 INVALID = "Use an eligible occupant ID and matching resolutionMethod."
 SETTLED = "%s is already settled in the game's records: %s."
 NOTHING_LEFT = " Nothing is left to record. Leave resolveOccupant out and tell the scene."
-BESIDE = "resolveOccupant cannot share a reply with: "
-BESIDE_PUZZLE = "resolvePuzzle cannot share a reply with: "
+CANNOT_SHARE = " cannot share a reply with: "
+BESIDE = "resolveOccupant" + CANNOT_SHARE
+BESIDE_PUZZLE = "resolvePuzzle" + CANNOT_SHARE
+UNTIL_SCORED = " out until it is scored."
 STALE = "The event changed. Use its current state."
 REFUSE_AWARD = "Remove awardExperience. The engine awards XP."
 PUZZLE_ID = "Use a listed local puzzle ID."
@@ -1273,6 +1275,13 @@ def _beside(names):
             "out of the narration, and let the player take it up next turn.")
 
 
+def _after_the_check(names):
+    """The correction for a settlement beside a check that it may hang on: the die comes first. It names the
+    actions which this reply settles with."""
+    left = names[0] + " and its result" if len(names) == 1 else "both and their results"
+    return " and ".join(names) + CANNOT_SHARE + "rollCheck. Ask for the check, and leave " + left + UNTIL_SCORED
+
+
 def _beside_puzzle(names):
     """The same for a puzzle. Only its ID is known to be right here: whether it is solved is for the
     reviewer to say, and a check beside it may be what solves it."""
@@ -1290,7 +1299,7 @@ def _beside_puzzle(names):
 def is_correction(text):
     """Whether this is one of the engine's own corrections, sent as it stands."""
     return text in (INVALID, STALE, REFUSE_AWARD, PUZZLE_ID, PUZZLE_LINK) or (
-        isinstance(text, str) and (text.startswith((BESIDE, BESIDE_PUZZLE)) or text.endswith(NOTHING_LEFT)))
+        isinstance(text, str) and (text.startswith((BESIDE, BESIDE_PUZZLE)) or text.endswith((NOTHING_LEFT, UNTIL_SCORED))))
 
 
 def problem(actions, origin):
@@ -1352,6 +1361,8 @@ def problem(actions, origin):
             if isinstance(oid, str) and oid in targets:
                 return INVALID
     if refused:
+        if any(action.get("action") == "rollCheck" and not is_search(action) for action in actions):
+            return _after_the_check(list(dict.fromkeys(action["action"] for action in selected)))
         # A move that is refused stands in the wrong place, which these words do not say.
         named = [name for name in dict.fromkeys(refused) if name != "transitionLocation"]
         return _beside(named) if named and not any(map(is_stand_down, selected)) else INVALID
