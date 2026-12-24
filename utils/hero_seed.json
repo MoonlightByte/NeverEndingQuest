@@ -925,7 +925,7 @@
   "prompts/validation/validation_prompt.txt": "d95e8165d3a0363477d5cfb49b41ffe8a988c91da5eefc1a23bec5b291f4fc3e",
   "prompts/validation/validation_prompt_compressed.txt": "239f86105ff27b3313e6d7a7fb9e7293654e806a105fcc014c4ae82d1d84cde1",
   "schemas/char_schema.json": "48f49fed48c47b173367b5312cd218bc110de212e9b7444562028ea7f9347ca8",
-  "schemas/encounter_schema.json": "eaacb25753ebe7fbc1d5787bbf20cdc7bdd8814d551308eaafd0fc198ae9b83e",
+  "schemas/encounter_schema.json": "f6c751b9fdfdbcab60a40bce38a52a8dce52ee4a59c6f19d278168ef260fdf40",
   "schemas/episode_ledger_schema.json": "a550fcc5a921e51b27966347288ff8486d9b978f800a31a0409d9f7fdd59a0f1",
   "schemas/journal_schema.json": "6b36cf6bea27c5ab6e98125c3edb6244f654c96f7d7cc486f3a3ae6dd258d5f4",
   "schemas/loca_generation_schema.json": "3d2f6aa28511ee66c36a385b9149570682ef29ce939adce71c4a49e222878c8c",

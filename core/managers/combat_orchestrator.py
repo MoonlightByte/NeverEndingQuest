@@ -32,6 +32,7 @@ from core.combat.bonus_actions import (
     bonus_cast,
     hit_spell_bonus,
     hit_spell_can_follow,
+    hit_spell_line,
     hit_spell_rider,
     item_bonus_owner,
     second_wind_pool,
@@ -4024,6 +4025,11 @@ def _finish_weapon_roll(encounter, characters, record, entry, phase):
         if not isinstance(record.get("spell"), dict):
             record["greatWeapon"] = player_great_weapon(encounter, characters, record, entry)
         _weapon_attack_prompt(record, entry)
+        line = hit_spell_line(encounter, characters, record)
+        if line:
+            # For the player's eyes only: the card and the ask the models read stay as they are.
+            record["cardShown"] = "%s. %s" % (record["cardShown"].rstrip("."), line)
+            record["hitSpellTold"] = True
         return True
     record["ready"] = True
     for key in ("prompt", "dice", "lead", "card", "cardShown", "cardId"):

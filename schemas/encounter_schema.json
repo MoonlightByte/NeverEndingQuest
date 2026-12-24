@@ -488,6 +488,7 @@
           "uniqueItems": true
         },
         "turnCursor": {"type": "integer", "minimum": 0},
+        "hitSpellTold": {"type": "boolean"},
         "actedThisRound": {
           "type": "array",
           "items": {"type": "string"},

@@ -3545,19 +3545,23 @@ def player_spell_attack_entry(encounter, characters, intent):
 SPELL_ATTACK_APPLY_ON = ("always", "hit")
 
 
-def _sheet_lists_spell(casting, name):
-    """True when the caster's spellcasting lists the spell (a spells level
-    list or preparedSpells), compared by the roll contracts' canonical key."""
+def _listed_spell(casting, name):
+    """The spell as the caster's spellcasting writes it (a spells level list
+    or preparedSpells), compared by the roll contracts' canonical key; None
+    when it is not listed."""
     from core.ai import srd_roll_contracts
 
     key = srd_roll_contracts._canonical_key(name)
     spells = casting.get("spells") if isinstance(casting.get("spells"), dict) else {}
     lists = [value for value in spells.values() if isinstance(value, list)]
     lists.append(casting.get("preparedSpells") if isinstance(casting.get("preparedSpells"), list) else [])
-    return any(
-        isinstance(entry, str) and srd_roll_contracts._canonical_key(entry) == key
-        for listed in lists for entry in listed
-    )
+    return next((entry for listed in lists for entry in listed
+                 if isinstance(entry, str) and srd_roll_contracts._canonical_key(entry) == key), None)
+
+
+def _sheet_lists_spell(casting, name):
+    """True when the caster's spellcasting lists the spell."""
+    return _listed_spell(casting, name) is not None
 
 
 def _agonizing_blast(sheet, casting, name):

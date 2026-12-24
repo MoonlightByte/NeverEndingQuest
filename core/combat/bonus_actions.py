@@ -307,6 +307,23 @@ def hit_spell_can_follow(encounter: Dict[str, Any], characters: Dict[str, Any], 
                            {"bonusAction": {"spellName": caster[2]["label"]}})
 
 
+def hit_spell_line(encounter: Dict[str, Any], characters: Dict[str, Any], record: Dict[str, Any]) -> Optional[str]:
+    """What the player's dice card adds when a spell can still follow the hit
+    whose damage it asks for: the spell as their sheet writes it, and the words
+    to say. Once a fight (combatState.hitSpellTold), and not when they cast one
+    in this fight or when the turn's Bonus Action is taken. No model reads it."""
+    from core.combat.resolver import _listed_spell
+
+    intent = ((record.get("batch") or {}).get("intents") or [{}])[0]
+    if (encounter.get("combatState") or {}).get("hitSpellTold") or intent.get("bonusAction"):
+        return None
+    if hit_spell_can_follow(encounter, characters, record) is None:
+        return None
+    _actor, sheet, row = _caster_of_hit_spell(encounter, characters, record["actorId"])
+    name = _listed_spell(sheet["spellcasting"], row["label"])
+    return '%s can still join this hit: say "I cast %s" before you roll the damage.' % (name, name)
+
+
 def hit_spell_note(encounter: Dict[str, Any], characters: Dict[str, Any], pending: Dict[str, Any],
                    correction: Any = None) -> Optional[str]:
     """What T096 is told of the spell the acting player can cast right after a
