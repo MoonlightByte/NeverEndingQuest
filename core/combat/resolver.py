@@ -5457,8 +5457,11 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
         try:
             weapon = _weapon_damage(encounter, characters, proposal, target, rolls, event, hp_delta < 0)
             if weapon is not None:
-                damage, hit, critical = weapon
+                damage, hit, critical, scored = weapon
                 hp_delta = -damage
+                if scored and len(targets) == 1:
+                    # The dice decided it, not the ruling: the event says so, as a scored attack's does.
+                    event["outcome"].update(hit=hit, critical=critical)
                 if hit and critical:
                     riders_for_hit = attack_damage_riders(encounter, characters, proposal["actorId"], target)
                     hit_riders = [critical_rider(r) for r in riders_for_hit]
@@ -6156,14 +6159,15 @@ def _swing_sneak(sheet, record, proposal, native, damage):
 
 
 def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated_hit):
-    """None means there is no weapon formula. A scored miss is zero damage."""
+    """(damage, hit, critical, scored), or None without a weapon formula. A scored
+    miss is zero damage; ``scored`` is False when only the ruling states the hit."""
     if proposal.get("action") != "attack" or not proposal.get("abilityRow"):
         return None
     actor_id = proposal["actorId"]
     actor = combatant_by_id(encounter, actor_id)
     sheet = _raw_combatant_sheet(encounter, characters, actor)
     traits = _raw_combatant_sheet(encounter, characters, target)
-    amount, hit, critical = 0, False, False
+    amount, hit, critical, scored = 0, False, False, True
     for attack, damage in _weapon_answers(proposal, target):
         record = adjudicated_weapon(encounter, characters, proposal, target, attack, rolls if attack else None)
         if record is None:
@@ -6181,6 +6185,7 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
         else:
             native = {}
         event["rolls"].extend(record["faces"].get("bonusDice") or [])
+        scored = scored and "hit" in record
         if not record.get("hit", stated_hit or damage is not None):
             continue
         hit = True
@@ -6220,7 +6225,7 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
                 event["rolls"].append({"die": "%d%s" % (dice, die), "value": sum(extra), "faces": extra,
                                        "purpose": "damage", "combatantId": target["combatantId"],
                                        "onHit": row.get("name"), "damageType": component["damageType"]})
-    return amount, hit, critical
+    return amount, hit, critical, scored
 
 
 def _hit_with_attack_roll(proposal, target, hp_delta, attack_hits):

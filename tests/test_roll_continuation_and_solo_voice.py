@@ -1120,6 +1120,90 @@ def test_adjudicated_native_miss_cannot_become_a_declared_hit(tmp_path):
     assert result["creatureDeltas"]["b"]["currentHitPoints"] == 40
 
 
+@pytest.mark.parametrize("dice, hit, critical, end", [
+    ("bound 5", False, False, 19), ("bound 14", True, False, 13), ("bound 20", True, True, 13),
+    ("typed 5", False, False, 19), ("typed 14", True, False, 13), ("none", None, None, 13)])
+def test_a_blow_the_dice_decided_keeps_its_verdict_when_the_turn_was_corrected(tmp_path, dice, hit, critical, end):
+    """The corrected plan comes back as a ruling with hpDelta 0: the event and the storyteller's fact still say miss."""
+    from core.ai import combat_narration
+    from core.combat import resolver
+    from core.managers import combat_orchestrator as co, combat_transaction as ct
+
+    hook = {"name": "Billhook", "type": "melee", "damageDice": "1d10", "damageType": "slashing", "damageBonus": 3,
+            "attackBonus": 5}
+    enc = {"creatures": [
+        {"combatantId": _ACTOR, "name": "Ysolde Karr", "type": "player", "currentHitPoints": 12, "faction": "party"},
+        {"combatantId": "eel", "name": "Pan Eel", "type": "enemy", "armorClass": 12, "currentHitPoints": 19,
+         "maxHitPoints": 19, "faction": "hostile"}]}
+    sheets = {"Ysolde Karr": {"attacksAndSpellcasting": [hook]}}
+    intent = {"mode": "adjudicated", "action": "attack", "actorId": _ACTOR, "targetId": "eel", "ability": "Billhook",
+              "abilityRow": {"family": "attacksAndSpellcasting", "index": 0, "combatantId": _ACTOR},
+              "targets": [{"combatantId": "eel", "hpDelta": 0 if hit is False else -6}]}
+    how, _, face = dice.partition(" ")
+    rolls = resolver.DeterministicRollSource({"d10": [3] if how != "bound" else []})
+    if how == "bound":  # the engine's own swing, finished before the plan was corrected
+        row = sheets["Ysolde Karr"]["attacksAndSpellcasting"][0]
+        record = resolver.open_player_weapon_attack(enc, sheets, intent, row)
+        record["faces"]["attack"] = [int(face)]
+        path = _pending_file(tmp_path, [{"playerInput": "I strike the eel", "dmRequest": "Roll",
+                                         "requestedPhase": "damage" if hit else "attack", "requestedDie": "1d20"}])
+        if co._finish_weapon_roll(enc, sheets, record, row, "attack"):
+            record.update(phase="damage", ready=True, sources={"damage": "game"})
+            record["faces"].update(damageFaces=[1, 2] if critical else [3], damage=3)
+        assert (record["hit"], record["critical"]) == (hit, critical)
+        ct.write_weapon_attack(str(path), "t", record, answer=face)
+        pending = ct.write_weapon_attack(str(path), "t", None, keep_damage_receipt=True)
+        co._attach_answered_rolls({"intents": [intent]}, enc, pending)
+        assert intent["codeWeaponDamage"]["hit"] is hit
+    elif how == "typed":
+        intent["answeredRolls"] = [{"purpose": "attack", "terms": [[1, 20]], "faces": [[int(face)]]}]
+    result = resolver.resolve_adjudicated(enc, sheets, intent, rolls, "turn")
+    assert not result["violations"] and result["creatureDeltas"]["eel"]["currentHitPoints"] == end
+    event = resolver.resolution_from_event(enc, sheets, result["event"])["event"]  # as the journal gives it back
+    assert (event["outcome"].get("hit"), event["outcome"].get("critical")) == (hit, critical)
+    fact = combat_narration._fact_event(event, combat_narration._creature_map(enc))
+    assert fact["kind"] == "adjudicated" and (fact.get("hit"), fact.get("critical")) == (hit, critical)
+    told = {None: "Ysolde Karr uses Billhook on Pan Eel.", True: "Ysolde Karr attacks Pan Eel with Billhook and hits.",
+            False: "Ysolde Karr attacks Pan Eel with Billhook and misses."}
+    assert combat_narration.render_committed_events(enc, [event]) == told[hit]
+
+
+@pytest.mark.parametrize("face, hit", [(5, False), (14, True)])
+def test_the_stand_in_sentence_tells_a_spell_attacks_verdict_too(face, hit):
+    """A spell attack resolves as a ruling whose event has always carried hit; the sentence now says it."""
+    from core.ai import combat_narration
+    from core.combat import resolver
+
+    enc = {"creatures": [
+        {"combatantId": _ACTOR, "name": "Ysolde Karr", "type": "player", "currentHitPoints": 12, "faction": "party"},
+        {"combatantId": "eel", "name": "Pan Eel", "type": "enemy", "armorClass": 12, "currentHitPoints": 19,
+         "maxHitPoints": 19, "faction": "hostile"}]}
+    sheets = {"Ysolde Karr": {"level": 1, "spellcasting": {
+        "ability": "Intelligence", "spellAttackBonus": 5, "spells": {"cantrips": ["Ray of Frost"]}}}}
+    intent = {"mode": "adjudicated", "action": "cast", "actorId": _ACTOR, "targetId": "eel", "ability": "Ray of Frost",
+              "targets": [{"combatantId": "eel", "hpDelta": 0}]}
+    spell = resolver.player_spell_attack_entry(enc, sheets, intent)
+    record = resolver.open_player_spell_attack(enc, sheets, intent, spell)
+    record["faces"].update(attack=[face], **({"damage": 6} if hit else {}))
+    event = resolver.resolve_player_spell_attack(
+        enc, sheets, intent, record, "turn", resolver.DeterministicRollSource({}))["event"]
+    fact = combat_narration._fact_event(event, combat_narration._creature_map(enc))
+    assert (fact["kind"], fact["hit"], fact["targets"][0]["hpAfter"]) == ("adjudicated", hit, 13 if hit else 19)
+    assert combat_narration.render_committed_events(enc, [event]) == (
+        "Ysolde Karr attacks Pan Eel with Ray of Frost and %s." % ("hits" if hit else "misses"))
+
+
+def test_a_ruled_blow_at_two_targets_names_no_single_verdict():
+    from core.combat import resolver
+
+    enc, sheets, intent = _dagger_window()
+    enc["creatures"].append(dict(enc["creatures"][1], combatantId="c", name="Lookout"))
+    intent.update(targets=[{"combatantId": "b", "hpDelta": 0}, {"combatantId": "c", "hpDelta": 0}],
+                  answeredRolls=[{"purpose": "attack", "terms": [[1, 20]], "faces": [[1]]}])
+    result = resolver.resolve_adjudicated(enc, sheets, intent, resolver.DeterministicRollSource({}), "turn")
+    assert not result["violations"] and "hit" not in result["event"]["outcome"]
+
+
 @pytest.mark.parametrize("duplicate", [False, True])
 def test_adjudicated_unknown_or_ambiguous_weapon_needs_a_row(duplicate):
     from core.combat import resolver
