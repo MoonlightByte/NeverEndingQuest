@@ -8580,6 +8580,18 @@ def test_the_storytellers_advice_names_the_climax_and_a_refusal_its_reason(tmp_p
     assert "so never instantiate both. Switch representations when: The fight begins." in advice and advice.endswith("\n\nLEVEL GUIDANCE:\nLevel 1: Use 1 hound.\nLevel 2: Use 2 hound.")
 
 
+def test_only_the_climax_has_advice_for_each_level(tmp_path, monkeypatch):
+    """A second room is asked about because its hound is a person as well: it gets its guard, and a level there is refused."""
+    def tame(rooms):
+        rooms["A03"].update(npcs=[dict(name="Slag Hound", disposition="friendly")], monsters=[dict(name="Slag Hound", quantity=dict(min=1, max=1), disposition="neutral")])
+        rooms["B01"].update(npcs=[])
+
+    both = lambda *levels: dict(repairs=_forge_advice(*levels, place="A03")["repairs"] + _forge_advice(1, 2, guards=())["repairs"])
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, both(1, 2), both(), rooms=tame)
+    assert len(sent["T102"]) == 2 and '[{"expectation":"no entries","invariant":"levelGuidance at A03","offending":"entries for 1, 2"}]' in sent["T102"][1]
+    assert "LEVEL GUIDANCE" not in done.areas[0]["locations"][2]["dmInstructions"] and "Switch representations when" in done.areas[0]["locations"][2]["dmInstructions"]
+
+
 @pytest.mark.parametrize("both", [True, False])
 def test_an_adventure_is_never_lost_over_missing_advice(tmp_path, monkeypatch, both):
     """All three tries fail: the build goes on with the rooms as they were accepted, and the game says by itself that the hound is one."""
