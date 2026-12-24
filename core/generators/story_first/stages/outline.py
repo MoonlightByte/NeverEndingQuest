@@ -87,8 +87,7 @@ these overused priors unless the seed explicitly contains them:
             "story of its own: somebody or something that no beat is about, and something at stake that "
             "is not the main task again. Everything that a thread needs is in the area of its "
             "anchorBeatId, and it can be finished there. Anchor them at different beats, never more than "
-            "two at the same one. The hook is what the player reads: whom it troubles and what is asked "
-            "for, and nothing of what it means for the main story."
+            "two at the same one. The hook is what the player reads: whom it troubles and what is asked for."
         )
     )
     return system, user
