@@ -2957,7 +2957,7 @@ def smith_game(tmp_path, monkeypatch):
                  M2=dict(title="What Sleeps Under the Spring", location="H001",
                          completion=dict(version=1, resolved=[dict(locationId="H01", occupant="frost_spirit")])))
     game = SimpleNamespace(rooms=rooms, areas=areas, steps=steps, status={}, began={}, ended={}, again={}, moves=[], start="S00", visit=visit,
-                           gone=set(), live={}, module=quest_leads)
+                           gone=set(), live={}, parts={}, module=quest_leads)
     words = dict(unstarted="not started", started="in progress", completed="completed")
 
     def log(key):
@@ -2979,7 +2979,8 @@ def smith_game(tmp_path, monkeypatch):
         Path("live_state.json").write_text(json.dumps(dict(dict(
             format="nql-live-state", characters=[dict(id="char:hilda", location=place(here))],
             occupants=[dict(id="occ:Cold_Forges/H01/frost_spirit", count=1)] if "frost_spirit" not in game.gone else [],
-            quests=[dict(id="quest:Cold_Forges/" + key, status=word, log=log(key)) for key, word in dict(state, Q1="unstarted").items()],
+            quests=[dict(id="quest:Cold_Forges/" + key, status=word, log=log(key))
+                    for key, word in dict(state, Q1="unstarted", **game.parts).items()],
             journal=dict(entries=[dict(id="journal:Cold_Forges/%d/%s" % (n, kind), kind=kind, place=place(end), tick=tick, seq=2 * n + k)
                                   for n, (start, to, tick) in enumerate(game.moves)
                                   for k, (kind, end) in enumerate((("departure", start), ("arrival", to)))]),
@@ -3201,6 +3202,32 @@ def test_made_lead_returns_to_a_typed_enemy_that_still_stands(smith_game):
     assert game.ask() == [SPRING + " Head to Frozen Spring."]
     game.gone.add("frost_spirit")
     assert game.ask() == ["Main quest: The Frost Cellar. Head toward Frost Cellar via Frozen Spring."]
+
+
+def test_made_lead_goes_to_the_open_parts_of_a_step(smith_game):
+    """Being in a smithy mends nothing: the way leads to what is open, what it needs first, and not on to the next step."""
+    game = smith_game
+    game.status, game.began = dict(M1="started"), dict(M1=1)
+    mend = lambda room: dict(checks=[dict(locationId=room, stat="skill:athletics", dc=12)])  # noqa: E731
+    game.parts = {"M1.ash": "unstarted", "M1.deep": "unstarted", "M1.ore": "unstarted"}
+    game.steps["M1"]["parts"] = [dict(id="deep", label="Mend the Deepvein forge", after=["ore"], done=mend("S02")),
+                                 dict(id="ore", label="Fetch the ore", done=dict(visited=["S03"])),
+                                 dict(id="ash", label="Mend the Ashhand forge", done=mend("S01"))]
+    game.moves = [("S00", "S02", 10), ("S02", "S00", 20)]
+    assert game.ask() == [FORGES + " Head to Stonebrow Smithy."]
+    game.moves += [("S00", "S01", 30)]
+    assert game.ask() == [FORGES + " You're at Ashhand Smithy."]  # something is open here as well
+    game.moves += [("S01", "S00", 40), ("S00", "S03", 50)]
+    game.parts["M1.ore"] = "completed"
+    assert game.ask() == [FORGES + " Head toward Deepvein Smithy via Gather Hall."]
+    game.parts["M1.deep"] = "completed"
+    assert game.ask() == [FORGES + " Head toward Ashhand Smithy via Gather Hall."]
+    # What is left is a part that no typed place tells of: the step stays, and the signpost with it.
+    game.steps["M1"]["parts"][2]["done"] = {}
+    game.moves += [("S03", "S00", 60)]
+    assert game.ask() == [FORGES + " Head to Stonebrow Smithy."]
+    game.status["M1"], game.ended["M1"], game.parts["M1.ash"] = "completed", 70, "completed"
+    assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
 
 
 def test_made_lead_leads_on_through_a_place_that_was_left_before(smith_game):
