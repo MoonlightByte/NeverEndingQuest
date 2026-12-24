@@ -7926,13 +7926,18 @@ def same_ids(forge_writer, monkeypatch):
     import shutil
     import types
 
-    from core.generators import module_declaration, module_stitcher
+    from core.generators import module_builder, module_declaration, module_stitcher
     from utils import module_publish
     from utils.module_refresh_lock import module_refresh_lock
 
     assert forge_writer.plan(_forge_answer())
     source, written = forge_writer.publish()
     assert written == ["PP001", "SQ001", "PP002"] and (source / "module_items.json").exists()
+    for path in (source / "areas").glob("R001*.json"):
+        area = json.loads(path.read_text())
+        area["locations"][0].update(dmInstructions="Upper Town (R001): on to B01, back by A02/A03. Not B011, xB01 or B01_x.", note="hoist-B01",
+                                    seen="occ:Three_Cold_Forges/A02/tolm_ash")
+        path.write_text(json.dumps(area))
     (forge_writer.root / "schemas").symlink_to(Path(__file__).resolve().parents[1] / "schemas")
     monkeypatch.setattr(module_declaration, "type_joining_module", lambda *a, **k: None)
     monkeypatch.setattr(module_stitcher.ModuleStitcher, "_validate_module_safety",
@@ -7958,6 +7963,9 @@ def same_ids(forge_writer, monkeypatch):
         new = dict(zip(rooms_made, rooms(name)))
         want = {}
         for path, text in made.items():
+            for before, after in (("to B01,", "to @B01,"), ("(R001)", "(@R001)"), ("A02/A03.", "@A02/@A03."), ("/A02/", "/@A02/")):
+                assert before in text or not path.startswith("areas/R001")
+                text = text.replace(before, after)
             for old in new:
                 text, path = text.replace('"%s"' % old, '"@%s"' % old), path.replace("areas/%s" % old, "areas/@%s" % old)
             for old in new:
@@ -7967,11 +7975,13 @@ def same_ids(forge_writer, monkeypatch):
         assert have == want
 
     def play(name):
+        builder = types.SimpleNamespace(creator_casting=object(), emit_module_declaration=lambda: False, report_undeclared_repeats=lambda *_: None)
         with module_refresh_lock() as held:
             assert held
             return module_publish.publish_module_atomic(
                 name, lambda candidate, final: shutil.copytree(source, candidate, dirs_exist_ok=True), modules_dir=it.modules,
-                prepare_registry_fn=module_stitcher.ModuleStitcher().build_publication_registry_bytes).module_name
+                prepare_registry_fn=module_builder._publication_step(
+                    module_stitcher.ModuleStitcher().build_publication_registry_bytes, dict(builder=builder))).module_name
 
     def start():
         stitcher = module_stitcher.ModuleStitcher()
@@ -8041,6 +8051,43 @@ def test_rooms_are_avoided_too_where_all_the_areas_of_a_waiting_adventure_are_kn
     assert clash and others == ("Two",) and "C01" in why
     assert same_ids.play("Three") == "Three"
     assert not set(same_ids.rooms("Three")) & {*two, *same_ids.rooms("One")}
+
+
+def test_quests_find_their_things_before_the_texts_get_the_new_ids(forge_writer, same_ids):
+    """The real step of an adventure made in play: what the quests quote is compared with the room as it was written."""
+    import json
+    import shutil
+
+    from core.generators import module_builder
+    from utils.module_refresh_lock import module_refresh_lock
+
+    source = _forge_files(forge_writer.root / "again" / "Three_Cold_Forges")
+    for path in (source / "areas").glob("R001*.json"):
+        path.write_text(path.read_text().replace("a brass bellows valve", "a valve for the forge in B01"))
+    forge_writer.folder, builder = source, forge_writer.builder
+    del forge_writer.sent[:]
+    assert forge_writer.plan(_forge_answer())
+
+    def declare():
+        folder = next(same_ids.modules.glob(".module_build_*/Three_Cold_Forges"))
+        (folder / "module_declaration.json").write_text(json.dumps(builder.declared_facts(folder)))
+        return True
+
+    builder.emit_module_declaration, builder._location_declarations = declare, {"R001": []}
+    builder.record_engine_verdict = builder.report_undeclared_repeats = lambda *_: None
+    same_ids.install("One")
+    (same_ids.modules / "One/module_items.json").unlink()  # the list of things of an adventure with this one's name
+    with module_refresh_lock():
+        same_ids.publishing.publish_module_atomic(
+            "Three_Cold_Forges", lambda candidate, final: shutil.copytree(source, candidate, dirs_exist_ok=True), modules_dir=same_ids.modules,
+            prepare_registry_fn=module_builder._publication_step(
+                same_ids.stitcher.ModuleStitcher().build_publication_registry_bytes, dict(builder=builder)))
+    ids = same_ids.rooms("Three_Cold_Forges")
+    assert not set(ids) & set(same_ids.rooms("One"))
+    room = _forge_read(same_ids.modules / "Three_Cold_Forges", "areas/%s.json" % ids[0])["locations"][1]
+    assert room["locationId"] == ids[2] and [row["itemKey"] for row in room["lootItems"]]
+    assert "a valve for the forge in" not in str(room["lootTable"])  # the thing took the place of its line
+    assert "B01" not in json.dumps(_forge_read(same_ids.modules / "Three_Cold_Forges", "module_plot.json"))
 
 
 @pytest.mark.parametrize("stop", ["before the first move", "between the two moves", "before the registry"])

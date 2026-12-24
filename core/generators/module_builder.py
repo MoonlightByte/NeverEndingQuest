@@ -297,6 +297,9 @@ def _publication_step(prepare_candidate, builder_holder):
         for diagnostic in hazard_diagnostics:
             warning(f"MODULE_DECLARATION: {final_name}: {diagnostic}; hazard unavailable",
                     category="module_creation")
+        if normalization:
+            # Last: the steps above compare the texts with what the model wrote.
+            prepare_candidate.__self__.rename_ids_in_texts(candidate_path, normalization)
         return registry_bytes
 
     return step

@@ -3911,6 +3911,46 @@ Create atmospheric travel narration that leads into this adventure."""
 
         return conflicts_resolved
     
+    def rename_ids_in_texts(self, module_path, normalization) -> None:
+        """The texts of a candidate name its places by their new ids too.
+
+        The creator writes guidance such as "the trail goes on to B04". The
+        steps before this one rename only values that are an id as a whole.
+        Runs last on the hidden candidate, since they still compare its texts
+        with what was written. Only this adventure's own ids are replaced, as
+        whole words, in values with a space in them (a text, never a key or an
+        id made of another one) and in occupant ids. A text that cannot be
+        rewritten stays as it is: no adventure is lost over it.
+        """
+        renames = [
+            (re.compile(r"\b(?:%s)\b" % "|".join(map(re.escape, sorted(ids)))), ids)
+            for ids in normalization or () if ids
+        ]
+
+        def renamed(value):
+            if isinstance(value, dict):
+                return {key: renamed(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [renamed(item) for item in value]
+            if isinstance(value, str) and (" " in value or value.startswith("occ:")):
+                for pattern, ids in renames:
+                    value = pattern.sub(lambda match: ids[match.group()], value)
+            return value
+
+        from utils.transient_filesystem import ReadOnlySaveStop
+
+        for path in sorted(Path(module_path).rglob("*.json")) if renames else ():
+            try:
+                before = safe_json_load(str(path))
+                after = renamed(before)
+                if after != before and safe_write_json(str(path), after, create_backup=False) is not True:
+                    raise OSError("not written")
+            except ReadOnlySaveStop:
+                raise
+            except (OSError, ValueError) as exc:
+                warning(f"The texts of {path.name} keep their old place ids: {exc}",
+                        category="module_integration")
+
     def _recursively_update_ids_in_json(
         self, data: Any, id_mapping: Dict[str, str], exclude_keys: List[str] = None, *, declaration: bool = False,
     ) -> Any:
@@ -4543,9 +4583,11 @@ Respond with JSON:
                 for filename in filenames
             }
             before = self._area_location_ids(str(candidate))
+            normalization = []
             registry_bytes = self.build_publication_registry_bytes(
-                candidate, module_name, replacing_live=True
+                candidate, module_name, replacing_live=True, normalization=normalization
             )
+            self.rename_ids_in_texts(candidate, normalization)
             after = self._area_location_ids(str(candidate))
             # The rewrite's own .bak copies hold intermediate ids; the
             # original stays in the workspace until the swap, so they are
