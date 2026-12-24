@@ -4719,6 +4719,18 @@ def _move_words_unread(actions, event_origin):
     return not event_xp.settled_before_travel(actions, event_origin) and not check_damage.untold()
 
 
+def _move_steps(actions):
+    """What a draft of a move does, whatever it says: its typed actions without the fields
+    that hold prose, in any order."""
+    def step(action):
+        fields = action.get("parameters")
+        if isinstance(fields, dict):
+            fields = {key: value for key, value in fields.items() if key not in ("plotImpact", "changes")}
+        return json.dumps(dict(action, parameters=fields), sort_keys=True)
+
+    return tuple(sorted(map(step, actions)))
+
+
 def _outside_move_scope(category, facts):
     """On this projection missing bookkeeping is travel, never missing_action.
 
@@ -8420,7 +8432,7 @@ def process_ai_response(
     json_content = normalized_content
     parsed_response = json.loads(json_content)
     if (review_context or {}).get("words_unread"):
-        # #2577: no reviewer read the words of this move and no player will. They are
+        # #2577: no player will read the words of this move. They are
         # not kept either when the move fails; a draft that goes back keeps them.
         parsed_response["narration"] = ""
         response = json.dumps(parsed_response)
@@ -15573,6 +15585,9 @@ def _review_dm_candidate_body(
     # #2577: kept on the turn's scope, so a second review of the same turn still knows them.
     named_ends = getattr(scope, "named_ends", set())
     trip_judged = getattr(scope, "trip_judged", set())
+    refused_moves = getattr(scope, "refused_moves", set())
+    # What the reviewer has read of a move and sent back in this review: its answer, once.
+    refused_reads = {}
 
     def require_current():
         if scope is not None and scope.is_superseded():
@@ -16717,15 +16732,29 @@ def _review_dm_candidate_body(
             # on a later draft via planner_projection or its retry feedback.
             review_facts = planner_projection
             words_unread = False
+            move_steps = move_read = None
+            read_before = False
             if player_turn and approved_transition_plan is not None:
                 review_facts = {**planner_projection, "narrationStage": "after_commit"}
-                words_unread = _move_words_unread(
-                    json.loads(ai_response_content)["actions"], event_origin)
+                move_draft = json.loads(ai_response_content)
+                words_unread = _move_words_unread(move_draft["actions"], event_origin)
                 if normalization.get("movement"):
                     review_facts["movementOnly"] = normalization["movement"]
             retry_stage = "validator"
             stop_note = _beside_the_way(approved_transition_plan, planner_projection)
-            validation_result = validate_ai_response(
+            if words_unread:
+                # #2577: once these steps came back, what the reviewer missed may stand in the
+                # draft's own words, which it had not seen: from then on it reads them.
+                move_steps = _move_steps(move_draft["actions"])
+                read_before = move_steps in refused_moves
+                move_read = json.dumps([
+                    move_draft if read_before else dict(move_draft, narration=_MOVE_WORDS_LINE),
+                    review_facts, stop_note], sort_keys=True)
+                if read_before:
+                    info("VALIDATION: the same steps as in a refused draft; %s" % (
+                        "the same words too, so it goes back unread" if move_read in refused_reads
+                        else "the reviewer reads the draft's own words"), category="ai_validation")
+            validation_result = refused_reads.get(move_read) or validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,
                 npc_voice_batch=npc_voice_batch, transition_facts=review_facts,
@@ -16741,7 +16770,7 @@ def _review_dm_candidate_body(
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": reviewer_leads} if reviewer_leads else {}),
-                **({"words_unread": True} if words_unread else {}),
+                **({"words_unread": True} if words_unread and not read_before else {}),
                 **({"stop_note": stop_note} if stop_note else {}),
             )
             require_current()
@@ -16792,6 +16821,9 @@ def _review_dm_candidate_body(
                 last_verdict_category = (
                     validation_result[2] if isinstance(validation_result, tuple) and len(validation_result) > 2 else None)
                 if validation_reason:
+                    if move_steps is not None:
+                        refused_moves.add(move_steps)
+                        refused_reads[move_read] = validation_result
                     if validation_reason == previous_semantic_rejection:
                         consecutive_semantic_rejections += 1
                     else:

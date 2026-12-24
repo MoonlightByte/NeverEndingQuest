@@ -570,6 +570,9 @@ class LiveTurnScope:
     # #2577: who came along and which goal a reviewer has already seen in a draft of this
     # turn, so the engine does not put them in again when the storyteller leaves them out.
     trip_judged: set = field(default_factory=set)
+    # #2577: the steps of the moves a reviewer sent back in this turn without having seen
+    # the words beside them (main._move_steps).
+    refused_moves: set = field(default_factory=set)
 
     def count_turn_resend(self):
         """The owner (2026-12-13): count one more resend in this player turn
