@@ -146,7 +146,7 @@ import copy, json, os, sys, threading, time
 from pathlib import Path
 import model_config
 from core.ai import api_client
-from utils.capture import multi_model_capture as capture, live_provider_call as live
+from utils.capture import multi_model_capture as capture, live_provider_call as live, waiting_child
 from utils import openai_usage_tracker as usage
 scenario=json.loads(Path('scenario.json').read_text())
 statuses=[];envelopes=[];children=[]
@@ -173,9 +173,19 @@ def spawn(*a,**k):
     if scenario.get('change_settings') and not children:
         Path('user_settings.json').write_text(json.dumps({'model_provider':'openai','local_base_url':'https://unavailable.invalid/v1','local_model':'wrong/model','local_api_key':'wrong-fixture-token'}))
         model_config.set_provider('openai')
-    p=original_popen(*a,**k);children.append(p)
+    p=original_popen(*a,**k)
+    # A child started for the next call counts only when a call takes it.
+    (ahead if '--load-ahead' in a[0] else children).append(p)
     return p
 live.subprocess.Popen=spawn
+ahead=[]
+def take(provider):
+    child=original_take(provider)
+    if child is not None:
+        children.append(child.process)
+    return child
+original_take=waiting_child.take
+waiting_child.take=take
 live._interruptible_wait=lambda seconds,*a,**k:original_wait(min(seconds,0.02),*a,**k)
 if scenario.get('authority')=='before':
     authority=lambda:False
@@ -257,6 +267,8 @@ try:
             result={'kind':'success','model':response.model,'provider':response.provider,'content':response.choices[0].message.content,'usage':response.usage.model_dump()}
 except Exception as exc:
     result={'kind':type(exc).__name__, 'error':str(exc)}
+waiting_child.drop()
+assert all(p.poll() is not None for p in ahead), 'A waiting child was left behind'
 result.update(envelopes=envelopes,statuses=statuses,children_reaped=all(p.poll() is not None for p in children),children=len(children),global_scope_untouched=live.get_live_turn_scope() is None,
     usage_rows=[json.loads(line) for line in Path('fixture-usage.jsonl').read_text().splitlines()] if Path('fixture-usage.jsonl').exists() else [])
 result['capture_records']=[json.loads(p.read_text()) for p in Path('model_captures').glob('T*.json')]

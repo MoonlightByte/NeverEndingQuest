@@ -94,12 +94,26 @@ def _upload_progress_hook(request):
     request.stream = _PiecewiseBody()
 
 
+# The certificates a provider child loaded before its request arrived
+# (utils/capture/waiting_child.py); None everywhere else. The same defaults as
+# httpx's own, so only the moment of loading differs.
+_LOADED_CERTIFICATES = None
+
+
+def set_loaded_certificates(context):
+    """Use this TLS context for the provider client (a provider child only)."""
+    global _LOADED_CERTIFICATES
+    _LOADED_CERTIFICATES = context
+
+
 def _provider_http_client():
     """One httpx client shape for every OpenAI-compatible provider."""
     import httpx
 
     return httpx.Client(
-        transport=httpx.HTTPTransport(socket_options=list(PROVIDER_SOCKET_OPTIONS)),
+        transport=httpx.HTTPTransport(
+            verify=True if _LOADED_CERTIFICATES is None else _LOADED_CERTIFICATES,
+            socket_options=list(PROVIDER_SOCKET_OPTIONS)),
         event_hooks={"request": [_upload_progress_hook]},
     )
 

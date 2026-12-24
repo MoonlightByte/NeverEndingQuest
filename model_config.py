@@ -1090,6 +1090,9 @@ def set_provider(provider_name):
     global MODEL_PROVIDER
     if provider_name not in PROVIDER_MODELS:
         raise ValueError(f"Unknown provider: {provider_name}. Valid: {list(PROVIDER_MODELS.keys())}")
+    if provider_name != MODEL_PROVIDER:
+        from utils.secret_store import drop_waiting_child
+        drop_waiting_child()
     MODEL_PROVIDER = provider_name
     models = PROVIDER_MODELS[provider_name]
     for var_name, tier in MODEL_TIER_MAP.items():
@@ -1180,6 +1183,8 @@ def _save_user_settings(settings):
     with os.fdopen(fd, 'w') as f:
         json.dump(settings, f, indent=2)
     os.replace(tmp_path, _USER_SETTINGS_FILE)
+    from utils.secret_store import drop_waiting_child
+    drop_waiting_child()
     try:
         os.chmod(_USER_SETTINGS_FILE, 0o600)
     except OSError:
