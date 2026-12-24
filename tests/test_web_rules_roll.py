@@ -3861,12 +3861,14 @@ def test_a_deed_done_there_ends_the_begun_step_before_it(salt_road):
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
-def test_a_step_of_three_smithies_ends_when_the_last_one_is_left(salt_road):
+def test_a_step_of_three_smithies_ends_when_the_last_one_is_left(salt_road, monkeypatch):
     """Seat 39 found no way on: a main step that names only rooms, and a storyteller who reports nothing at all.
     Each stay is the storyteller's; the step ends when the party walks out of the last smithy."""
     from core.managers import checks_state
+    from utils import quest_record
 
-    game = salt_road
+    game, refused = salt_road, []
+    monkeypatch.setattr(quest_record, "warning", lambda text, **kw: refused.append(text))
     states = lambda: [game.step(number)["status"] for number in (1, 2, 3)]  # noqa: E731
     game.begin((["RO02", "RO03", "RO04"], None), (["RO05"], None), (["RO06"], None))
     assert game.look() == [] and not game.journals and states() == ["not started"] * 3
@@ -3890,6 +3892,7 @@ def test_a_step_of_three_smithies_ends_when_the_last_one_is_left(salt_road):
     assert game.look() == [] and states()[2] == "in progress" and game.done() == (2, 3, False)
     game.go("RO02")
     assert game.look() == ["PP003"] and game.done() == (3, 3, True) and game.look() == []
+    assert refused == []  # the engine was asked for nothing that it does not grant
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
@@ -3943,6 +3946,11 @@ def test_a_visit_counts_from_when_the_step_is_open_to_the_party(salt_road):
     view = {"PP001": {"log": [{"kind": "completed"}]}}
     assert quest_record.open_since({"requires": ["quest:M/PP001"], "open": []}, view) is None
     assert quest_record.open_since({"requires": [], "open": []}, view) == 0
+    # It waits for all of them, and is open from the last one on.
+    view = {"PP001": {"log": [{"kind": "completed", "tick": 5}]}, "PP002": {"log": [{"kind": "completed", "tick": 9}]}}
+    waits = {"requires": ["quest:M/PP001", "quest:M/PP002"]}
+    assert quest_record.open_since(dict(waits, open=[]), view) == 9
+    assert quest_record.open_since(dict(waits, open=["quest:M/PP002"]), view) is None
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
@@ -3968,6 +3976,9 @@ def test_only_a_step_of_visits_and_nothing_else_ends_by_leaving(salt_road):
     # Whom the step names has to be dealt with; and the next step waits.
     game.begin((["RO02"], ("RO06", "bandit")), (["RO03"], None))
     assert walk() == ([], []) and [game.step(n)["status"] for n in (1, 2)] == ["not started"] * 2
+    # But nobody can deal with one of whom the engine has no record.
+    game.begin((["RO02"], ("RO04", "nobody")), (["RO03"], None))
+    assert walk() == ([], ["PP001"]) and [game.step(n)["status"] for n in (1, 2)] == ["completed", "in progress"]
     # A side quest pays, and is the storyteller's; a step with parts ends with them; a later version is not read.
     side = dict(id="SQ001", title="The Lamp", description="", involvedLocations=[], status="not started", plotImpact="",
                 completion={"version": 1, "visited": ["RO02"], "impact": "It is done."})
@@ -3987,6 +3998,9 @@ def test_only_a_step_of_visits_and_nothing_else_ends_by_leaving(salt_road):
     declared = json.loads((folder() / "module_declaration.json").read_text())
     (folder() / "module_declaration.json").write_text(json.dumps(dict(declared, arrivals=["PP001"])))
     assert game.look() == ["PP001"] and game.step(1)["plotImpact"] == "The author's words."
+    assert game.tell(1, "reopened") == "applied"  # and once only: now it is the storyteller's
+    game.go("RO02"), game.go("RO06"), game.go("RO02")
+    assert game.look() == [] and game.step(1)["status"] == "in progress"
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)

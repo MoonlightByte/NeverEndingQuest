@@ -1345,20 +1345,24 @@ def _go_on(module, root, blocks) -> List[str]:
     return over
 
 
+# A step of visits (#2577) ----------------------------------------------------
+# A main step that names only rooms, or whom nobody can deal with, has no deed the game
+# could see, and a storyteller who never says that it is done leaves the party without a
+# way on. The party's own ways end it: it was in all the rooms since the step was open to
+# it, and it has gone on. Being there ends nothing (see _typed_blocks).
+
 # Read in the plot as what came of a step that nobody had told anything of.
 BEEN_THERE = "the party was there and went on"
 
 
-def _visit_steps(plot, arrivals) -> Dict[str, List[str]]:
-    """{main step: its rooms}, for each whose `completion` names rooms and nothing else, so
-    that the game sees no deed. What the author lists in `arrivals` ends by being there,
-    and a step that has parts ends with them."""
+def _visit_steps(plot) -> Dict[str, List[str]]:
+    """{main step: its rooms}, for each whose `completion` names rooms. A step that has parts
+    ends with them."""
     out = {}
     for ident, parent, record in entries(plot):
         block = record.get("completion")
-        if (parent is None and isinstance(ident, str) and ident not in arrivals and isinstance(block, dict)
-                and block.get("version") == COMPLETION_VERSION and block.get("visited")
-                and not block.get("resolved") and not record.get("parts")):
+        if (parent is None and isinstance(ident, str) and isinstance(block, dict)
+                and block.get("version") == COMPLETION_VERSION and block.get("visited") and not record.get("parts")):
             out[ident] = list(dict.fromkeys(block["visited"]))
     return out
 
@@ -1401,11 +1405,13 @@ def _left_last(rooms, since, ways, here, now) -> bool:
     return bool(came) and came[0]["place"].rsplit("/", 1)[-1] not in here and now is not None and now > came[-1]["tick"]
 
 
-def _visit_pass(module, root, steps) -> List[str]:
+def _visit_pass(module, root, steps, blocks) -> List[str]:
     """In authored order: end every step of visits (``steps``) that the party has seen and
     left since it was open to it, never while it stands in the last place: the whole stay is
-    the storyteller's to play it. Begin the one that is open where the party stands. Returns
-    the ended ids."""
+    the storyteller's to play it. Begin the one that is open where the party stands. A step
+    that names an enemy or a person as well waits for that deed, unless the engine has no
+    record of any of them: nobody can do it. One of the author's `arrivals` has its typed
+    deed: being there. Returns the ended ids."""
     from core.nql import game_clock, occupants
 
     ended, here = [], _party_at(module, root) if steps else set()
@@ -1421,13 +1427,13 @@ def _visit_pass(module, root, steps) -> List[str]:
                 ident in map(_short, e.get("ahead") or []) for other in view.values() for e in other.get("log") or []):
             continue  # it waits, is over, or a later one was completed ahead of it: the story is past it
         over = not places_owed(rooms, since, ways, here) and _left_last(rooms, since, ways, here, now)
+        if not over and (status != "unstarted" or not here.intersection(rooms)) or _deed(ident, blocks, module, root) != "untold":
+            continue
         if over:
             told = any(e.get("text") for e in log)  # then its journal keeps what was told
             line = "complete quest %s%s;" % (q(quest_id(module, ident)), "" if told else " impact %s" % q(BEEN_THERE))
-        elif status == "unstarted" and here.intersection(rooms):
-            line = "start quest %s;" % q(quest_id(module, ident))
         else:
-            continue
+            line = "start quest %s;" % q(quest_id(module, ident))
         request_id = "%s:%s:%s:%d" % ("been-there" if over else "begun", module, ident, len(log))
         answer = occupants.request(line, request_id, root=root, bounded=True)
         if not answer or not answer.get("ok"):
@@ -1506,14 +1512,13 @@ def apply_typed_completions(module, *, root=".", journal=True) -> List[str]:
     closed: List[str] = []
     try:
         plot = played_plot(root, module)
-        arrivals = _arrivals(root, module)
-        blocks, steps, visits = _typed_blocks(plot, module, arrivals), _step_places(plot), _visit_steps(plot, arrivals)
+        blocks, steps = _typed_blocks(plot, module, _arrivals(root, module)), _step_places(plot)
         # The typed closing comes first and so is spent: what the DM reopens stays open.
         closed += _typed_pass(module, root, blocks, steps)
         passed = _go_on(module, root, dict(blocks))
         closed += passed + (_typed_pass(module, root, blocks, steps) if passed else [])
         while True:  # the next step may be over by its typed deed, and one after it open here
-            seen = _visit_pass(module, root, visits)
+            seen = _visit_pass(module, root, _visit_steps(plot), dict(blocks))
             typed = _typed_pass(module, root, blocks, steps) if seen else []
             closed += seen + typed
             if not typed:
