@@ -7321,6 +7321,11 @@
                 locationDetails.textContent = '';
                 return;
             }
+            if (!data.currentLocation) {
+                locationName.textContent = 'Location Unknown';
+                locationDetails.textContent = '';
+                return;
+            }
             locationName.textContent = `${data.currentLocation} (${data.currentArea})`;
             const timeStr = data.time ? `${data.day} ${data.month} ${data.year} - ${data.time}` : 'Time Unknown';
             const idStr = data.currentLocationId ? `[${data.currentAreaId}:${data.currentLocationId}]` : '';

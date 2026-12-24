@@ -113,10 +113,11 @@ def notice_start(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     tree = ast.parse((ROOT / "main.py").read_bytes())
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-                 and n.name in {"_show_module_refusals", "_module_not_joined_line", "_module_label"}]
+                 and n.name in {"_show_module_refusals", "_module_not_joined_line", "_module_label",
+                                "_module_display_title"}]
     notices = []
 
-    def start(rows, accepting=True):
+    def start(rows, accepting=True, playing=""):
         def show(line, **kwargs):
             if accepting:
                 notices.append((line, kwargs))
@@ -124,7 +125,7 @@ def notice_start(tmp_path, monkeypatch):
 
         ns = dict(show_player_notice=show, safe_read_json=safe_read_json, os=os)
         exec(compile(ast.Module(functions, []), "main.py", "exec"), ns)
-        ns["_show_module_refusals"](rows)
+        ns["_show_module_refusals"](rows, playing)
 
     return start, notices
 
@@ -139,6 +140,23 @@ def test_unavailable_check_delivered_once_per_adventure_across_starts(notice_sta
     assert len(notices) == 2
     start([dict(row, cause="check_refused")])
     assert len(notices) == 3 and not notices[-1][1]
+
+
+def test_an_unchecked_adventure_being_played_needs_no_line(notice_start):
+    # #2577: the check only opens the way into an adventure from another one.
+    start, notices = notice_start
+    folder = Path("modules/The_Three_Forges")
+    folder.mkdir(parents=True)
+    (folder / "module_context.json").write_text(json.dumps({"module_name": "The Smith's Three Forges"}))
+    rows = [dict(module=name, cause="check_unavailable") for name in ("The_Salt_Road", "The_Three_Forges")]
+    start(rows, playing="The_Salt_Road")
+    assert [line for line, _ in notices] == [
+        "The way to The Smith's Three Forges isn\u2019t open yet. We\u2019ll try again next time you start."]
+    # Nothing was told of the one being played, so it is told once the party plays another.
+    start(rows, playing="The_Three_Forges")
+    assert len(notices) == 2 and "The Salt Road" in notices[-1][0]
+    start([dict(rows[0], cause="check_refused")], playing="The_Salt_Road")
+    assert len(notices) == 3
 
 
 @pytest.mark.parametrize("winerror", [5, 32])

@@ -1925,8 +1925,9 @@ def _wait_for_opening_scene():
     waited on too, and pumps the welcome on the input poll's own 0.5 s cadence,
     so the kickoff lease keeps being renewed. The wait is bounded by the
     worker's own generation kill; a Load unwinds out of the pump as at the
-    input poll.
+    input poll. Returns the opening it saw settle, or None.
     """
+    settled = None
     while True:
         lifecycle = _welcome_lifecycle
         if (
@@ -1934,7 +1935,8 @@ def _wait_for_opening_scene():
             or lifecycle.kind != "opening_scene"
             or lifecycle.is_terminal()
         ):
-            return
+            return settled
+        settled = lifecycle
         lifecycle.player_waiting = True
         service_welcome_lifecycle()
         if lifecycle.is_terminal():
@@ -1943,6 +1945,33 @@ def _wait_for_opening_scene():
             time.sleep(0.5)  # a handback retry (lock contention), at the poll's cadence
         else:
             lifecycle.provider_complete.wait(0.5)
+
+
+def _opening_before_player_turn(history, main_rulebook):
+    """#2577: a new game's opening scene comes before the player's first turn,
+    also when it failed earlier: then it is asked for again here, once per line.
+    False when the provider could not be reached for it: the notice is shown,
+    the line goes back unplayed (a turn now would only wait for the same
+    provider a second time), and the next line asks for the opening again."""
+    from utils.narration_prompt import is_opening_scene
+
+    if not opening_scene_pending():
+        # A terminal (no queue) keeps its one synchronous kickoff.
+        if not hasattr(sys.stdin, "queue") or not is_opening_scene(history):
+            return True
+        if hasattr(sys.stdin, "player_queued"):
+            sys.stdin.player_queued = True  # as for a line sent during the opening
+        party_tracker_data = load_json_file("party_tracker.json")
+        # The kickoff lease refuses an opening that was already told.
+        _spawn_welcome_worker(
+            history, None, party_tracker_data,
+            get_location_data_from_party_tracker(party_tracker_data),
+            recovery=True, main_rulebook=main_rulebook,
+        )
+    settled = _wait_for_opening_scene()
+    return not (settled is not None and settled.disposition == "FAILED"
+                and settled.review_failure_status == "provider_error"
+                and settled.refusal_class is not None)
 
 
 def finalize_welcome_before_player_turn():
@@ -7502,8 +7531,9 @@ def _module_join_refusal_line(refusal):
     )
 
 
-def _show_module_refusals(refusals):
-    """Remember delivered check notices per installed adventure in this game root."""
+def _show_module_refusals(refusals, playing=""):
+    """Remember delivered check notices per installed adventure in this game root.
+    A check without a verdict only keeps the way in shut: no line for the one being played."""
     from utils.player_notice import MODULE_CHECK_NOTICES, remember_module_notices
 
     changed = False
@@ -7512,6 +7542,8 @@ def _show_module_refusals(refusals):
         module = refusal.get("module")
         if refusal.get("cause") != "check_unavailable" or not isinstance(module, str) or not module:
             show_player_notice(_module_not_joined_line(refusal))
+            continue
+        if module == playing:
             continue
         if delivered is None:
             record = (safe_read_json(MODULE_CHECK_NOTICES, quiet=True)
@@ -7541,8 +7573,8 @@ def _module_not_joined_line(refusal):
         )
     if cause == "check_unavailable":
         return (
-            "We couldn\u2019t check %s. You can keep playing. We\u2019ll try again next time you start."
-            % _module_label(refusal.get("module"))
+            "The way to %s isn\u2019t open yet. We\u2019ll try again next time you start."
+            % _module_display_title(refusal.get("module"))
         )
     if cause == "unproven":
         # Publication was indeterminate (issue #608): the files could not be
@@ -13151,7 +13183,8 @@ def _main_game_loop(startup_authority, turn_authority):
                 _queue_library_notice(_module_joined_line(imported))
             for refusal in refresh_result.get("import_required", []):
                 show_player_notice(_module_join_refusal_line(refusal))
-            _show_module_refusals(refresh_result.get("not_joined", []))
+            _show_module_refusals(refresh_result.get("not_joined", []),
+                                  str(party_tracker_data.get("module") or "").replace(" ", "_"))
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception as refresh_exc:
@@ -13604,6 +13637,9 @@ def _main_game_loop(startup_authority, turn_authority):
         # input is processed, so two assistant turns can never interleave.
         # #2306: this turn's memory lock tries share one 5 s budget.
         memory_wait_budget.begin_turn()
+        if not _opening_before_player_turn(conversation_history, main_rulebook):
+            held_offer = user_input_text if _offer_lost_words(user_input_text) else None
+            continue
         conversation_history = _settle_before_player_turn(conversation_history, companion_advancement)
 
         party_tracker_data = load_json_file("party_tracker.json")

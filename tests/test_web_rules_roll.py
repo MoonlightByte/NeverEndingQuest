@@ -535,6 +535,26 @@ def test_panel_nearby_uses_welcome_membership_and_keeps_hostiles(game, monkeypat
         client.disconnect()
 
 
+def test_a_game_without_a_hero_sends_no_invented_place(game, tmp_path):
+    import json
+
+    # #2577: after a Reset the tracker is empty; the page showed "UNKNOWN / Unknown" as its title.
+    web, _ = game
+    client = web.socketio.test_client(web.app)
+
+    def place(tracker):
+        (tmp_path / "party_tracker.json").write_text(json.dumps(tracker))
+        client.emit("request_location_data", {})
+        data = received(client, "location_data_response")["data"]
+        return data["currentLocation"], data["currentArea"]
+
+    try:
+        assert place({}) == ("", "")
+        assert place({"worldConditions": {"currentLocation": "Cold Forge", "currentArea": "Three Forges"}}) == ("Cold Forge", "Three Forges")
+    finally:
+        client.disconnect()
+
+
 def test_nearby_namesakes_never_inherit_sheet_stats(game, monkeypatch, tmp_path):
     import json
     from core.nql import occupants
@@ -5832,3 +5852,87 @@ def test_open_points_of_an_area_count_its_rooms():
                            {"id": "PP003", "location": "C01", "status": "in progress", "ready": True}]}
     assert plot_points_here(plot, "FD001", ["B01", "B02"]) == ["PP001 (active)", "PP002 (next objective, not started)"]
     assert plot_points_here(plot, "FD001") == ["PP002 (next objective, not started)"]
+
+
+@pytest.fixture
+def new_forges_game(tmp_path, monkeypatch):
+    """A new game in an adventure nobody has written, its opening scene not told yet. The storyteller answers from
+    `steps`: the envelope of a failed answer, or the words of an accepted one."""
+    import json
+    from types import SimpleNamespace as Box
+    import main
+    from utils import startup_handoff_state as handoff
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+    from utils.narration_prompt import with_opening_scene
+
+    game = Box(steps=[], asked=[], told=[], history=[{"role": "system", "content": "The rules."}])
+    monkeypatch.chdir(tmp_path)
+    tracker = {"module": "The_Three_Forges", "worldConditions": {
+        "currentLocation": "The Cold Smithy", "currentLocationId": "TF01", "currentArea": "Forge Lane"}}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(tracker))
+    handoff.save_state(dict(handoff.load_state(), status="wizard_complete"))
+
+    def answer(history, **kw):
+        game.asked.append(with_opening_scene(history, tracker)[-1]["content"])
+        step = game.steps.pop(0)
+        if isinstance(step, dict):
+            raise LiveProviderCompletedError("T067", step)
+        return step
+
+    def apply(content, party, location, history, **kw):
+        history.append({"role": "assistant", "content": content})
+        return {"status": "done"}
+
+    monkeypatch.setattr(main, "_get_ai_response_impl", answer)
+    monkeypatch.setattr(main, "_review_fresh_membership_candidate", lambda content, *a, **kw: dict(
+        status="accepted", candidate=content, approved_transition_plan=None))
+    monkeypatch.setattr(main, "_dm_review_context", lambda *a, **kw: {})
+    monkeypatch.setattr(main, "process_ai_response", apply)
+    monkeypatch.setattr(main, "resolve_retryable_ai_result", lambda result, party, place, history, **kw: (
+        result, party, place, history))
+    monkeypatch.setattr(main, "get_location_data_from_party_tracker", lambda party: {"locationId": "TF01"})
+    monkeypatch.setattr(main, "save_conversation_history", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "show_player_notice", lambda text, **kw: game.told.append(text))
+    monkeypatch.setattr(main.sys, "stdin", Box(queue=None, player_queued=False))
+    game.start = lambda: main._spawn_welcome_worker(game.history, None, tracker, {}, main_rulebook=None)
+    game.line = lambda: main._opening_before_player_turn(game.history, None)
+    game.idle = lambda: (main._welcome_lifecycle.provider_complete.wait(20), main.service_welcome_lifecycle())
+    game.story = lambda: [m["content"] for m in game.history if m["role"] == "assistant"]
+    yield game
+    main.shutdown_welcome_lifecycle()
+
+
+_SILENT = dict(disposition="reissue_limit", error_code="reissue_limit", provider="openai", connection_class="no_answer")
+
+
+def test_a_failed_opening_scene_is_told_before_the_players_next_line(new_forges_game):
+    game = new_forges_game
+    game.steps = [_SILENT, "The forge is cold."]
+    game.start()
+    game.idle()
+    assert len(game.told) == 1 and game.story() == []
+    assert game.line() is True and game.story() == ["The forge is cold."]
+    # The same request as at the start, with the place the hero stands at; told once, it is never asked for again.
+    assert game.asked[0] == game.asked[1] and "The Cold Smithy (TF01) in Forge Lane" in game.asked[0]
+    assert game.line() is True and not game.steps and len(game.asked) == 2
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_a_line_goes_back_while_the_opening_scene_cannot_be_reached(new_forges_game, waiting):
+    game = new_forges_game
+    game.steps = [_SILENT] * (1 if waiting else 2) + ["The forge is cold."]
+    game.start()
+    if not waiting:
+        game.idle()
+    assert game.line() is False and game.story() == [] and len(game.told) == (1 if waiting else 2)
+    assert game.line() is True and game.story() == ["The forge is cold."] and not game.steps
+
+
+def test_an_opening_scene_the_provider_declines_never_holds_the_player(new_forges_game):
+    game = new_forges_game
+    declined = dict(disposition="completed", http_status=400, error_code="content_filter", provider="openai")
+    game.steps = [declined] * 9
+    game.start()
+    assert game.line() is True
+    asked = len(game.asked)
+    assert game.line() is True and len(game.asked) == asked + 1  # one more request with a line, and its turn goes on

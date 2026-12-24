@@ -19,7 +19,8 @@ import { RulesRollPanel } from '../log/RulesRollPanel'
 import { useEffect, useId, useRef, useState } from 'react'
 import { emitC } from '../../services/socket'
 import { PhoneActivity } from '../mobile/PhoneActivity'
-import { useSession } from '../../stores'
+import { useSession, useWorld } from '../../stores'
+import { useConnectionNotice } from '../../stores/connectionNotices'
 import { useTurnStatus } from './turnStatus'
 import { ThinkingMist, useDmBusy } from './ThinkingMist'
 import { useComposerGating } from '../../modes/useComposerGating'
@@ -38,6 +39,7 @@ const RECEIPT_MS = 350
 function WaitingLines() {
   const waiting = useUnsentLine((s) => s.waiting)
   const connected = useSession((s) => s.connected)
+  const noteClosed = useConnectionNotice((s) => s.closed)
   const some = waiting.length > 0
   const [late, setLate] = useState(false)
   useEffect(() => {
@@ -45,6 +47,7 @@ function WaitingLines() {
     const timer = window.setTimeout(() => setLate(true), RECEIPT_MS)
     return () => { window.clearTimeout(timer); setLate(false) }
   }, [some])
+  if (!some && noteClosed && !connected) return <p className="neq-turn-status" role="status">Waiting for the connection</p>
   if (!some || !late) return null
   return <div className="neq-input-waiting" role="status">
     {waiting.map(({ id, input }) => <p key={id} className="neq-turn-status">{`${connected ? 'Sending' : 'Waiting for the connection'}: ${input}`}</p>)}
@@ -73,6 +76,9 @@ export function InputBar() {
   const dmBusy = useDmBusy()
   const gating = useComposerGating()
   const playing = useSession(s => s.mode === 'play')
+  // A started game that stands nowhere yet: its hero is being made, and the guide asks.
+  const nowhere = useWorld(s => !s.location?.currentLocation)
+  const making = useSession(s => s.mode === 'starting' && s.startupStatus === 'in_progress') && nowhere
   const rulesRoll = useRulesRoll((s) => s.prompt)
   const combatRoll = useRulesRoll((s) => s.combat)
   // #214: background welcome liveness - presentational, never locks input.
@@ -201,7 +207,7 @@ export function InputBar() {
         mobile ? <PhoneActivity busy={dmBusy} status={turnStatus}/> : turnStatus && <p className={dmBusy ? 'neq-turn-status neq-turn-status--busy' : 'neq-turn-status'} role="status"><ThinkingMist />{turnStatus}</p>}
       <div className="flex items-center">
         {mobile ? <textarea rows={1} ref={areaRef} aria-label="Player input" aria-describedby={returned ? hintId : undefined}
-          value={draft} disabled={gating.locked} placeholder="What do you do?"
+          value={draft} disabled={gating.locked} placeholder={making ? 'Type your answer...' : 'What do you do?'}
           onChange={e => edit(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
         /> : <input
@@ -213,7 +219,7 @@ export function InputBar() {
             if (e.key === 'Enter') send()
           }}
           disabled={gating.locked}
-          placeholder={rulesRoll ? `${rulesRoll.faces === 2 ? 'Your rolls' : 'Your roll'}, or what you do next...` : playing ? 'What do you say or do?' : 'Enter your command...'}
+          placeholder={rulesRoll ? `${rulesRoll.faces === 2 ? 'Your rolls' : 'Your roll'}, or what you do next...` : making ? 'Type your answer...' : playing ? 'What do you say or do?' : 'Enter your command...'}
           aria-label="Player input"
           aria-describedby={returned ? hintId : undefined}
           className="neq-input-field min-w-0 flex-1 rounded border border-card bg-page px-3 py-2 font-log text-sm text-primary"

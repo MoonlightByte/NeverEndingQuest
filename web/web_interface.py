@@ -4862,8 +4862,9 @@ def handle_location_data_request(data=None):
             
             world_conditions = party_tracker.get('worldConditions', {})
             location_info = {
-                'currentLocation': world_conditions.get('currentLocation', 'Unknown'),
-                'currentArea': world_conditions.get('currentArea', 'Unknown'),
+                # A game without a hero stands nowhere yet; the page has its own words for that.
+                'currentLocation': world_conditions.get('currentLocation', ''),
+                'currentArea': world_conditions.get('currentArea', ''),
                 'currentLocationId': world_conditions.get('currentLocationId', ''),
                 'currentAreaId': world_conditions.get('currentAreaId', ''),
                 'time': world_conditions.get('time', ''),
