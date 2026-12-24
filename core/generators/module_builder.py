@@ -1436,7 +1436,14 @@ MODULE INDEPENDENCE RULES:
             areas=areas,
             plot=plot,
         )
-        self._reconcile_and_validate_context(expected_context=expected_context)
+        lair = {
+            f"PP{index:03d}" for index, beat in enumerate(result.outline["beats"], 1) if beat["isCrescendo"]
+        }
+        self._reconcile_and_validate_context(
+            expected_context=expected_context,
+            villain=(result.outline["opposition"]["name"],
+                     next((point["location"] for point in plot["plotPoints"] if point["id"] in lair), None)),
+        )
         self.create_bu_backups()
         try:
             pipeline.cleanup_workspace()
@@ -2805,8 +2812,8 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
         
         # Note: Faction NPCs removed - location-generated NPCs are sufficient
 
-    def _reconcile_and_validate_context(self, expected_context=None):
-        """Publish, reconcile, reload, and validate one coherent context."""
+    def _reconcile_and_validate_context(self, expected_context=None, villain=("", None)):
+        """Publish, reconcile, reload, and validate one coherent context. ``villain``: story-first's, (name, place)."""
         context_path = os.path.join(
             self.config.output_directory,
             "module_context.json",
@@ -2848,11 +2855,13 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
                         )
 
             self.log("Step 6.5: Reconciling NPC names for consistency...")
+            people = {npc["name"] for npc in self.context.npcs.values()}
             reconciled = reconciler.reconcile_all_areas(refresh_lock=refresh_lock)
             with refresh_lock():
                 with path_transaction_lock(context_path):
                     if reconciled:
                         self.context = ModuleContext.load(context_path)
+                        self.npc_identity_decisions = self._people_made_one(people, *villain)
                     else:
                         warning("NPC identity reconciliation did not commit (non-fatal): "
                                 "every name stays as it was written", category="module_generation")
@@ -2935,6 +2944,33 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
             os.remove(marker)
         if not safe_write_json(context_path, self.context.to_dict()):
             raise OSError("Could not write the module context")
+
+    def _people_made_one(self, before, villain, lair):
+        """Whom T088 took for one person, held as T104's decisions are (story-first has no T104), so that the
+        declaration keeps them once. ``before``: the names until then. Their home is the first of their places;
+        the villain's is the climax, as T101 has it."""
+        where = {
+            location["locationId"]: (area_id, index)
+            for area_id, area in self.locations_data.items()
+            for index, location in enumerate(area["locations"])
+        }
+        decisions = []
+        for person in self.context.npcs.values():
+            names = {person["name"], *person.get("aliases", [])}
+            places = [row["location"] for row in person["appears_in"] if row["location"] in where]
+            if len(names & before) < 2 or len(places) < 2:
+                continue
+            leads = villain.strip().casefold() in {name.strip().casefold() for name in names}
+            decisions.append({
+                "classification": "same_mobile_person",
+                "primaryOccurrenceId": lair if leads and lair in places else places[0],
+                "occurrences": [
+                    {"occurrenceId": place, "areaId": where[place][0], "locationIndex": where[place][1],
+                     "name": person["name"].strip()}
+                    for place in places
+                ],
+            })
+        return decisions
 
     def _context_of_finished_files(self):
         """The context anew from the files that the game plays with. A name that T088 has merged into another

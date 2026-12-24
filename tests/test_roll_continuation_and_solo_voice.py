@@ -8832,6 +8832,45 @@ def test_a_late_step_that_goes_well_is_as_before(tmp_path, monkeypatch):
     assert "Bram Oke" in next(npc for npc in context["npcs"].values() if npc["name"] == "Tolm Ash")["aliases"]
 
 
+@pytest.mark.parametrize("merge, name, home, places, aliases", [
+    (["Tolm Ash", "Bram Oke"], "Tolm Ash", "North Smithy", ["North Smithy", "South Smithy"], ["Bram Oke"]),
+    (["Slag Hound", "Tolm Ash"], "Tolm Ash", "Old Smithy", ["North Smithy", "Old Smithy"], ["Slag Hound"]),  # the villain is at home in the climax
+    (None, None, None, None, None)])
+def test_whom_the_creator_takes_for_one_person_the_game_keeps_once(tmp_path, monkeypatch, merge, name, home, places, aliases):
+    from utils.roster_conversion import declared_homes, slug
+
+    folder, rooms, _ = _forge_late(tmp_path, monkeypatch, merge=[merge] if merge else [])
+    beings = _forge_read(folder, "module_declaration.json")["beings"]
+    if not merge:
+        assert beings == []
+        return
+    ids = {room["name"]: ident for ident, room in rooms.items()}
+    assert beings == [dict(name=name, home=ids[home], appearances=[ids[place] for place in places], aliases=aliases, identity="same_mobile_person")]
+    one = "occ:%s/%s/%s" % (folder.name, ids[home], slug(name))
+    assert declared_homes(beings, folder.name) == {(ids[place], slug(known)): one for place in places for known in [name, *aliases]}
+
+
+@pytest.mark.parametrize("villain, lair, home", [("tolm ash ", "B01", "B01"), ("Tolm Ash", "A03", "A02"), ("Tolm Ash", None, "A02"), ("Slag Hound", "B01", "A02")])
+def test_only_the_villain_is_at_home_in_the_climax_and_only_if_there(villain, lair, home):
+    from types import SimpleNamespace as Box
+
+    from core.generators.module_builder import ModuleBuilder
+
+    seen = lambda *places: [dict(area="R001", location=place) for place in places]
+    people = [dict(name="Tolm Ash", aliases=["T. Ash", "Tolm Ash"], appears_in=seen("A02", "B01")), dict(name="Bram Oke", aliases=["Old Bram"], appears_in=seen("A03")),
+              dict(name="Wena Holt", aliases=["wena holt"], appears_in=seen("A02", "A03"))]
+    rooms = {area: dict(locations=[dict(locationId=ident) for ident in own]) for area, own in dict(R001=["A02", "A03"], R002=["B01"]).items()}
+    builder = Box(locations_data=rooms, context=Box(npcs=dict(enumerate(people))))
+    one, = ModuleBuilder._people_made_one(builder, {"Tolm Ash", "T. Ash", "Bram Oke", "Old Bram", "Wena Holt"}, villain, lair)
+    assert one["primaryOccurrenceId"] == home
+    assert [(row["areaId"], row["locationIndex"], row["name"]) for row in one["occurrences"]] == [("R001", 0, "Tolm Ash"), ("R002", 0, "Tolm Ash")]
+
+
+def test_people_who_could_not_be_made_one_are_not_declared_one(tmp_path, monkeypatch):
+    folder, _, _ = _forge_late(tmp_path, monkeypatch, merge=[["Tolm Ash", "Bram Oke"]], write=_refuses)
+    assert _forge_read(folder, "module_declaration.json")["beings"] == []
+
+
 @pytest.mark.parametrize("step", ["summary", "cleanup"])
 def test_no_file_beside_the_adventure_costs_the_adventure(tmp_path, monkeypatch, step):
     """The page for people cannot be written, or a strange file lies in the work folder."""
