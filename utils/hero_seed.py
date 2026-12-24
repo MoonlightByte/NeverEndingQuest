@@ -30,7 +30,7 @@ def _entries():
     # Pin the complete release inventory, including both shipped adventures.
     # Update the pin after independently checking a regenerated clean release.
     raw = _MANIFEST.read_bytes().replace(b"\r\n", b"\n")
-    if hashlib.sha256(raw).hexdigest() != "5267223f9f57f91a970cf03a43442eb3ab9af0b9c0024a1e440c58e3d6403bc1":
+    if hashlib.sha256(raw).hexdigest() != "abed343b1b9471402fc047961b85a55ef1acc4acaec10fa24aaeec4e87f8e43b":
         raise ValueError("incomplete release manifest")
     entries = json.loads(raw)
     for name in entries:

@@ -20,12 +20,14 @@ vi.mock('socket.io-client', () => ({
 }))
 
 import { createElement } from 'react'
-import { act, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { InputBar } from '../components/log/InputBar'
+import { ConnectionNotice } from '../components/layout/ConnectionNotice'
 import { emitC } from './socket'
 import { useDialogs, useLog, useSession, useSettings } from '../stores'
 import { useRulesRoll } from '../stores/rulesRoll'
 import { useSceneImages } from '../stores/sceneImages'
+import { useConnectionNotice } from '../stores/connectionNotices'
 
 const initialSession = useSession.getState()
 
@@ -412,5 +414,95 @@ describe('tray handback through the composer', () => {
     view.unmount()
     socketMock.connected = false
     fire('disconnect')
+  })
+})
+
+// #2577: a phone without signal. The page notices only at the next heartbeat.
+describe('a line sent without a connection', () => {
+  const down = 'Disconnected from the game server. Reconnecting...'
+  const fire = (event: string, payload?: unknown) => act(() => { socketMock.handlers.get(event)!(payload) })
+  function attach(receipts = true, queued: string[] = []) {
+    socketMock.connected = true
+    fire('connected', { server_instance_id: 'signal', queued_submissions: queued,
+      capabilities: { roll_generations_and_receipts: receipts } })
+    fire('connect')
+    fire('cached_messages', [])
+    act(() => useSession.setState({ ...initialSession, connected: true, mode: 'play', inputAuthorized: true, startupStatus: 'ready' }))
+  }
+  function drop() {
+    socketMock.connected = false
+    fire('disconnect')
+  }
+  function open(receipts?: boolean) {
+    socketMock.emit.mockClear()
+    attach(receipts)
+    const view = render(createElement('div', null, createElement(ConnectionNotice), createElement(InputBar)))
+    const box = view.getByLabelText('Player input') as HTMLInputElement
+    return { view, box,
+      say(text: string) {
+        fireEvent.change(box, { target: { value: text } })
+        fireEvent.click(view.getByLabelText('Send'))
+        const [, line, ack] = socketMock.emit.mock.calls.filter(([event]) => event === 'user_input').at(-1)!
+        return { line, ack: (...reply: unknown[]) => act(() => ack(...reply)) }
+      },
+      waiting: () => [...view.container.querySelectorAll('.neq-input-waiting p')].map(row => row.textContent) }
+  }
+  const later = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+  beforeEach(() => {
+    vi.useFakeTimers()
+    return () => { cleanup(); drop(); useConnectionNotice.getState().clear(); useDialogs.setState({ actionResult: null }); vi.useRealTimers() }
+  })
+
+  it.each([true, false])('keeps every line on the screen until the game has taken it (receipts=%s)', (receipts) => {
+    const page = open(receipts)
+    const first = page.say('I mend the first forge.')
+    expect(page.box.value).toBe('')
+    expect(page.waiting()).toEqual([]) // an ordinary receipt shows nothing
+    later(400)
+    const second = page.say('Then the second.')
+    expect(page.waiting()).toEqual(['Sending: I mend the first forge.', 'Sending: Then the second.'])
+    first.ack(null, receipts ? 'queued' : undefined)
+    expect(page.waiting()).toEqual(['Sending: Then the second.'])
+    second.ack(null, receipts ? 'queued' : undefined)
+    expect(page.waiting()).toEqual([])
+    expect(page.box.value).toBe('')
+  })
+
+  it('says that the line waits for the connection, then hands it back or drops it when it was received', () => {
+    const page = open()
+    const lost = page.say('I mend the first forge.')
+    const taken = page.say('Then the second.')
+    later(400)
+    drop()
+    lost.ack(new Error('disconnect'))
+    taken.ack(new Error('disconnect'))
+    expect(page.waiting()).toEqual(['Waiting for the connection: I mend the first forge.', 'Waiting for the connection: Then the second.'])
+    attach(true, [taken.line.submission])
+    expect(page.waiting()).toEqual([])
+    expect(page.box.value).toBe('I mend the first forge.')
+  })
+
+  it('keeps the reconnecting note until the connection is back', () => {
+    const page = open()
+    drop()
+    later(60_000)
+    expect(page.view.queryByText(down)).not.toBeNull()
+    attach()
+    expect(page.view.queryByText(down)).toBeNull()
+    drop()
+    fireEvent.click(page.view.getByLabelText('Dismiss notification'))
+    expect(page.view.queryByText(down)).toBeNull()
+  })
+
+  it('still takes other notes away after eight seconds, and this one after Exit', () => {
+    const page = open()
+    fire('system_message', { content: 'Reconnected to your game in progress.' })
+    fire('system_message', { content: down }) // replayed while connected
+    later(8000)
+    expect(page.view.queryByRole('button', { name: 'Dismiss notification' })).toBeNull()
+    act(() => useDialogs.setState({ actionResult: { kind: 'exit', message: '' } }))
+    drop()
+    later(8000)
+    expect(page.view.queryByText(down)).toBeNull()
   })
 })

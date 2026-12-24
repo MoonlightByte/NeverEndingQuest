@@ -14,6 +14,7 @@ import { RulesRollPanel } from '../log/RulesRollPanel'
  * progress presented above the input, leaving its prompt and draft stable.
  * #1732: a line the server never acknowledged comes back to the box with a
  * note (stores/unsentLine); it is not sent again by itself.
+ * #2577: until then its words stand above the box, so a line never vanishes.
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { emitC } from '../../services/socket'
@@ -30,6 +31,25 @@ export const RETURNED_WORDS_HINT = 'Your last action is back here; press Send to
 
 const CONNECTION_NOTICE = 'Not sent: the connection to the game dropped. Your line is back in the box; press Send to try again.'
 const UNSENT_NOTICE = 'Your line is back in the box. Check the question before sending it again.'
+
+// An ordinary receipt lands well within this time, and the line is in the story.
+const RECEIPT_MS = 350
+
+function WaitingLines() {
+  const waiting = useUnsentLine((s) => s.waiting)
+  const connected = useSession((s) => s.connected)
+  const some = waiting.length > 0
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (!some) return
+    const timer = window.setTimeout(() => setLate(true), RECEIPT_MS)
+    return () => { window.clearTimeout(timer); setLate(false) }
+  }, [some])
+  if (!some || !late) return null
+  return <div className="neq-input-waiting" role="status">
+    {waiting.map(({ id, input }) => <p key={id} className="neq-turn-status">{`${connected ? 'Sending' : 'Waiting for the connection'}: ${input}`}</p>)}
+  </div>
+}
 
 // Restore the generated suffix separately even when several receipts were
 // lost together. A later card submission invalidates only generated text.
@@ -174,6 +194,7 @@ export function InputBar() {
     {combatRoll && <RulesRollPanel key={combatRoll.id} prompt={combatRoll} />}
     {rulesRoll && (mobile ? <MobileCheck key={rulesRoll.id} prompt={rulesRoll} /> : <RulesRollPanel key={rulesRoll.id} prompt={rulesRoll} />)}
     <div className="neq-input-container shrink-0 border-t border-card bg-[#333] p-[10px]">
+      <WaitingLines />
       {unsent && <p className="neq-turn-status neq-input-unsent" role="alert">{unsent}</p>}
       {gating.allowanceLine && <p className="neq-turn-status neq-allowance-line" role="status" data-testid="allowance-line">{gating.allowanceLine}</p>}
       {retryingTurn ? <p className="neq-turn-status" role="status">{turnStatus}</p> :

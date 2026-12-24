@@ -362,15 +362,24 @@ def with_live_receipt(messages, task, carrier=None):
 
 def publication_receipt_ids():
     packet = live_packet()
-    if packet and packet.get("T067") and packet.get("T065"):
+    if packet and packet.get("T067") and packet.get("T065") and not packet.get("told"):
         return tuple(row["checkId"] for row in packet["rows"])
     return ()
+
+
+def untold():
+    """Whether the storyteller was handed damage that this turn's words are to tell.
+    publication_receipt_ids() is empty until the reviewer has read it too."""
+    packet = live_packet()
+    return bool(packet and packet.get("T067") and not packet.get("told"))
 
 
 def acknowledge_publication():
     check_ids = publication_receipt_ids()
     if check_ids:
         checks_state.acknowledge_damage_ids(check_ids)
+        # A later draft of the same turn does not tell it again.
+        live_packet()["told"] = True
 
 
 def with_receipt(messages, packet, *, carrier=None):

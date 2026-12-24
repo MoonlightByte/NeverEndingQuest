@@ -526,6 +526,16 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
     minutes = "; five minutes beside a talk or a short look are never by themselves a reason to reject\n"
     clock = "updateTime: activities >=5min" if suffix else '"updateTime": For activities taking 5+ minutes'
     assert text.count(note) == 1 and text.count(clock + minutes) == 1
+    # replay103 (rows PLAN and STAIR; NOW, UNASKED and WHICH stay refused): the answer to "how?" is a plan, "we go now" is not.
+    plan = (
+        "A line that says the party goes now is the move, also when it answers a question and also when it "
+        "tells the plan. So is a line that picks where or which way to go. Otherwise, when somebody present "
+        "has just asked how the party means to do something, the line that tells them is a plan, also when it"
+        " says \"I will\": the party stays and the talk goes on."
+    )
+    move = ("not for discussion/questions/plans/quotes/negation. " if suffix else
+            "Discussion, questions, plans, quotations, and negated movement do not require it. ")
+    assert text.count(plan) == 1 and text.count(move + plan + " ") == 1
     assert "moveDeferred" not in text
     finding = (
         "A failed search leaves the clue undiscovered and proves no absence. Seeing a trail does not "
@@ -624,13 +634,15 @@ def test_stitch_line_last_or_missing(line, down):
         # A manner in the player's line ("greatsword ready") is not a committed fact.
         assert ("Do not state gear, position or condition beyond the committed facts, "
                 "including any the player's line describes.") in text
-        # One closing: on a trip stop the later step follows the road onward.
-        assert ("When the invitation also offers the road on, name that choice after "
-                "the road onward, in the same closing, and ask only one question.") in text
+        # One closing: on a trip stop the later step follows the road onward. Where the trip
+        # has ended there is no road on to offer: a hero sent on that way walked back.
+        road_on = ("do not repeat the line. When the invitation also offers the road on, name that "
+                   "choice after the road onward, in the same closing, and ask only one question.\n")
+        assert "do not repeat the line. Ask only one question.\n" in text and "road on" not in text
         goal = {"name": "Corn", "stop_reason": "unvisited"}
         stop = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact, onward_goal=goal)
         assert stop.count(line_rule) == 1
-        assert stop.count(stop_rule) == 1
+        assert stop.count(stop_rule) == stop.count(road_on) == 1 and "Ask only one question" not in stop
         for reason in ("hostile_presence", "route_halt"):
             other = env[stitch.name]("Walk.", "Gate.", player_line=line, move_fact=fact,
                                      onward_goal=dict(goal, stop_reason=reason))
@@ -691,7 +703,7 @@ def travel_clock():
     ([60, 90], True, "none", 4, 2),
     ([4, 4], False, "none", 4, 1),
     ([], True, "missing_action", 4, 0),
-    ([12], False, "none", 12, 0),
+    ([12], False, "none", 4, 0),  # #2577: a longer one gives way too
     ([2], False, "none", 4, 0),
 ])
 def test_one_committed_travel_clock(project_move, travel_clock, estimates, rest, verdict,
@@ -716,8 +728,8 @@ def test_one_committed_travel_clock(project_move, travel_clock, estimates, rest,
     assert verdict == "none" or outside(verdict, facts)
     assert applied == minutes
     arrival = calculate_world_time_fields({"time": "14:32:00", "day": 7}, applied)
-    assert arrival["time"] == ("14:44:00" if minutes == 12 else "14:36:00")
-    assert outside("missing_action", facts) == (applied == 4 and bool(movement["droppedActionTypes"]))
+    assert arrival["time"] == "14:36:00"
+    assert outside("missing_action", facts) == bool(movement["droppedActionTypes"])
 
 
 def test_clock_ownership_and_sibling_boundaries(project_move, travel_clock):
@@ -769,7 +781,7 @@ def test_stacked_clock_is_stripped_and_repair_is_independent(path, project_move,
         if path == "overshoot":
             actions[0]["parameters"] = {"newLocation": "C05", "toward": "C07"}
         elif path != "cross":
-            actions.append(hour)  # Fresh clean estimate, even at the same number.
+            actions.append(hour)  # A fresh estimate, however long, prices nothing either.
         movement = project_move(actions)
         assert travel_clock["_clean_move"](actions, movement)
 
@@ -787,7 +799,7 @@ def test_stacked_clock_is_stripped_and_repair_is_independent(path, project_move,
         applied = travel.clock_minutes(bound[1])
     else:
         _, applied = travel_clock["_engine_timed_candidate"](json.dumps({"actions": bound}), duration)
-    assert applied == (60 if path in ("redraft", "late") else duration)
+    assert applied == duration
     facts = {"reason_code": "approved", "narrationStage": "after_commit", "movementOnly": movement,
              "travel_minutes": duration, "travel_time": {"owner": "engine", "minutes_applied": 60}}
     assert not travel_clock["_outside_move_scope"]("missing_action", facts)
@@ -801,7 +813,7 @@ def test_stacked_clock_is_stripped_and_repair_is_independent(path, project_move,
     if path == "reload":
         checkpoint = json.loads(json.dumps(checkpoint))
     assert travel_clock["_transition_trip_minutes"](checkpoint) == applied
-    assert after["time"] == ("15:32:00" if applied == 60 else "14:36:00")
+    assert after["time"] == "14:36:00"
 
 
 @pytest.mark.parametrize("initial", ["rest", "omit", "plot", "dirty", "double"])
@@ -836,21 +848,24 @@ def test_first_crossing_accepts_clean_correction(project_move, travel_clock, mon
         assert travel.crossing("A", "C03", "B", "C05", row)["join"] is None
 
 
-def test_clean_careful_move_at_dusk(project_move, travel_clock):
+def test_only_a_known_way_between_modules_keeps_a_longer_time(project_move, travel_clock):
+    """#2577: inside a module the time of a move is the engine's, however long the draft makes it."""
     import json
-    from core.effects.clock import day_night
-    from updates.update_world_time import calculate_world_time_fields
+    from core.nql.travel import timed_deferred
 
     actions = [_row("transitionLocation", newLocation="C05"), _row("updateTime", timeEstimate=12)]
-    movement = project_move(actions)
+    movement, engine = project_move(actions), _row("updateTime", timeEstimate=4)
     bind = travel_clock["_bind_move_clock"]
-    assert bind(actions, movement, None) is actions
-    assert bind(actions, movement, 4) is actions
-    raw = json.dumps({"actions": actions})
-    assert travel_clock["_engine_timed_candidate"](raw, 4) == (raw, 12)
-    end = calculate_world_time_fields({"time": "18:52:00", "day": 7}, 12)
-    assert end["time"] == "19:04:00" and day_night(end["time"]) == "Night"
-    assert bind(actions, movement, 4, hosted_removed=True)[1] == _row("updateTime", timeEstimate=4)
+    assert bind(actions, movement, None) is actions  # the engine gave no time
+    assert bind(actions, movement, 4) == [actions[0], engine]
+    assert bind(actions, movement, 4, longer_stands=True) is actions
+    assert bind(actions, movement, 4, hosted_removed=True)[1] == engine
+    raw, applied = travel_clock["_engine_timed_candidate"](json.dumps({"actions": actions}), 4)
+    assert (json.loads(raw)["actions"], applied) == ([actions[0], engine], 4)
+    # One move has one clock.
+    note = _row("updatePlot", plotId="PP001")
+    assert timed_deferred([actions[1], note, engine, actions[1]], 4) == [engine, note]
+    assert timed_deferred([note], 4) == [engine, note] and timed_deferred([actions[1], note], None) == [actions[1], note]
 
 
 @pytest.mark.parametrize("route", ["local", "known", "first"])
@@ -909,7 +924,9 @@ def test_original_travel_shape(project_move, travel_clock, monkeypatch, route, s
             assert json.loads(repair)["actions"] == [move]
             return
         assert trip["join"]["minutes"] == duration
-    bound = travel_clock["_bind_move_clock"](actions, movement, duration)
+    bound = travel_clock["_bind_move_clock"](actions, movement, duration, longer_stands=route != "local")
+    if route == "local":
+        expected = 4  # #2577: the engine's time, however long the draft makes it
     assert bound == [move, _row("updateTime", timeEstimate=expected)]
     if not clean:
         dropped = movement["droppedActionTypes"]
@@ -1876,7 +1893,7 @@ def test_spell_save_owner_correction_cannot_switch_target(save_window, face, ask
     with pytest.raises(co.CombatTurnPaused) as pause:
         play("Sacred Flame", premature, changed, face=face, second=True)
     assert len(calls) == 2 and calls[1]["details"]["nonPlayerCombatantId"] == "b"
-    assert pause.value.player_message == "I need one more detail before resolving that action. What do you do?"
+    assert pause.value.player_message == "Do you mean Bandit or Guard?"
     saved = json.loads(path.read_text())
     assert co.open_roll_request(saved["combatState"]["pendingTurn"]) is None
     assert not saved["preroll_cache"].get("consumed", {}).get("saves")
@@ -1909,6 +1926,17 @@ def test_spell_save_owner_target_bound_before_other_actor_correction(save_window
     with pytest.raises(co.CombatTurnPaused) as pause:
         play("Sacred Flame", incomplete, dict(cast, targetId="c"), second=True)
     assert len(calls) == 2 and calls[1]["actorId"] == "c"
+    assert pause.value.player_message == "Do you mean Bandit or Guard?"
+
+
+def test_spell_save_owner_correction_cannot_switch_the_spell(save_window):
+    from core.managers import combat_orchestrator as co
+
+    play, calls, _, cast, _ = save_window
+    incomplete = [cast, dict(actorId="b", mode="known", action="defend")]
+    with pytest.raises(co.CombatTurnPaused) as pause:
+        play("Sacred Flame", incomplete, dict(cast, ability="Vicious Mockery"), second=True)
+    assert len(calls) == 2
     assert pause.value.player_message == "I need one more detail before resolving that action. What do you do?"
 
 
@@ -2904,6 +2932,336 @@ def test_the_authors_road_decides_between_two_that_are_as_quick(waypoint_game):
     assert game.lines() == [row + " Head to Old Gate."]
 
 
+@pytest.fixture
+def smith_game(tmp_path, monkeypatch):
+    """An adventure nobody has written: three smithies round a hall, a spring behind the
+    third. No step has a publicLead; every step has a typed deed."""
+    import json
+    from types import SimpleNamespace
+    from utils import quest_leads
+
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "modules/Cold_Forges"
+    (folder / "areas").mkdir(parents=True)
+
+    def room(key, name, links, area=()):
+        return dict(locationId=key, name=name, connectivity=links, areaConnectivity=[], areaConnectivityId=list(area), doors=[])
+
+    rooms = {r["locationId"]: r for r in (
+        room("S00", "Gather Hall", ["S01", "S02", "S03"]), room("S01", "Ashhand Smithy", ["S00"]),
+        room("S02", "Deepvein Smithy", ["S00"]), room("S03", "Stonebrow Smithy", ["S00"], ["H01"]),
+        room("H01", "Frozen Spring", ["H02"], ["S03"]), room("H02", "Frost Cellar", ["H01"]))}
+    areas = dict(V001=dict(areaName="Forge Vale", recommendedLevel=1), H001=dict(areaName="High Moor", recommendedLevel=1))
+    visit = lambda *keys: dict(version=1, visited=list(keys))
+    steps = dict(M1=dict(title="Light the Cold Forges", location="V001", completion=visit("S01", "S02", "S03")),
+                 M2=dict(title="What Sleeps Under the Spring", location="H001",
+                         completion=dict(version=1, resolved=[dict(locationId="H01", occupant="frost_spirit")])))
+    game = SimpleNamespace(rooms=rooms, areas=areas, steps=steps, status={}, began={}, ended={}, again={}, moves=[], start="S00", visit=visit,
+                           gone=set(), live={}, module=quest_leads)
+    words = dict(unstarted="not started", started="in progress", completed="completed")
+
+    def log(key):
+        kinds = dict(started=game.began, completed=game.ended, reopened=game.again)
+        return [dict(kind=kind, tick=ticks[key]) for kind, ticks in kinds.items() if key in ticks]
+
+    def ask(read=None):
+        place = "loc:Cold_Forges/%s".__mod__
+        here = game.moves[-1][1] if game.moves else game.start
+        seen = {game.start, *(end for move in game.moves for end in move[:2])}
+        for area, more in areas.items():
+            locations = [dict(r, explorationState=dict(status="visited" if key in seen else "unvisited"))
+                         for key, r in rooms.items() if (key[0] == "H") == (area == "H001")]
+            (folder / "areas" / (area + ".json")).write_text(json.dumps(dict(areaId=area, locations=locations, **more)))
+        side = dict(id="Q1", title="The Lost Hammer", completion=visit("S02"))
+        points = [dict(dict(id=key, sideQuests=[side] if key == "M1" else []), **step) for key, step in steps.items()]
+        (folder / "module_plot.json").write_text(json.dumps(dict(plotPoints=points)))
+        state = {key: game.status.get(key, "unstarted") for key in steps}
+        Path("live_state.json").write_text(json.dumps(dict(dict(
+            format="nql-live-state", characters=[dict(id="char:hilda", location=place(here))],
+            occupants=[dict(id="occ:Cold_Forges/H01/frost_spirit", count=1)] if "frost_spirit" not in game.gone else [],
+            quests=[dict(id="quest:Cold_Forges/" + key, status=word, log=log(key)) for key, word in dict(state, Q1="unstarted").items()],
+            journal=dict(entries=[dict(id="journal:Cold_Forges/%d/%s" % (n, kind), kind=kind, place=place(end), tick=tick, seq=2 * n + k)
+                                  for n, (start, to, tick) in enumerate(game.moves)
+                                  for k, (kind, end) in enumerate((("departure", start), ("arrival", to)))]),
+            map=dict(party=["char:hilda"], visited=sorted(map(place, seen)), closed=[], hazards=[])), **game.live)))
+        Path("party_tracker.json").write_text(json.dumps(dict(module="Cold Forges", partyMembers=["Hilda"], worldConditions=dict(
+            currentLocationId=here, currentAreaId="H001" if here[0] == "H" else "V001"))))
+        plot, before = dict(plotPoints=[]), None
+        for key, step in steps.items():
+            waits = [before] if before and state[before] != "completed" else []
+            plot["plotPoints"].append(dict(id=key, title=step["title"], location=step["location"], status=words[state[key]],
+                                           ready=state[key] == "unstarted" and not waits, open=waits, bypassed=False,
+                                           requires=[before] if before else [], description="SECRET", sideQuests=[dict(
+                                               id="Q1", title="The Lost Hammer", status="not started", ready=True, open=[],
+                                               bypassed=False)] if key == "M1" else []))
+            before = key
+        answer = (read or quest_leads.leads)("Cold Forges", plot)
+        assert "SECRET" not in str(answer) and "Hammer" not in str(answer)  # a side quest is the author's to tell
+        return answer
+
+    game.ask = ask
+    return game
+
+
+FORGES, SPRING = "Main quest: Light the Cold Forges.", "Main quest: What Sleeps Under the Spring."
+
+
+@pytest.fixture
+def step_line(smith_game, monkeypatch):
+    """game -> the engine's line for the screen, as the turn loop asks for it."""
+    def look():
+        def read(module, plot):
+            monkeypatch.setattr(smith_game.module.quests, "module_plot", lambda *_args, **_more: plot)
+            return smith_game.module.step_done(module)
+        return smith_game.ask(read)
+    return look
+
+
+def test_the_screen_line_tells_an_ended_main_step_once_and_the_next(smith_game, step_line):
+    game, line = smith_game, 'Your journal: "Light the Cold Forges" is done. Next: "What Sleeps Under the Spring", at Frozen Spring.'
+    assert step_line() is None  # the first look only takes note
+    game.status["M1"], game.began["M1"] = "started", 1
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() == line
+    assert step_line() is None  # once
+    game.status["M1"], game.again["M1"] = "started", 10
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 12
+    assert step_line() == line  # ended again
+    game.status["M2"], game.ended["M2"] = "completed", 20
+    assert step_line() is None  # the adventure is over: it has its own words
+
+
+def test_the_screen_line_is_silent_after_a_load_and_names_several_steps(smith_game, step_line):
+    game = smith_game
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() is None  # an old deed
+    game.steps["M3"] = dict(title="Home to the Hall", location="S00", completion=game.visit("S00"))
+    game.status["M1"] = "started"
+    assert step_line() is None
+    game.status.update(M1="completed", M2="completed")
+    game.ended["M2"] = 12
+    assert step_line() == (
+        'Your journal: "Light the Cold Forges" and "What Sleeps Under the Spring" are done. '
+        'Next: "Home to the Hall", at Gather Hall.')
+
+
+@pytest.mark.parametrize("waits", ["a check", "a rest"])
+def test_the_screen_line_does_not_come_between_a_question_for_a_roll_and_the_roll(smith_game, step_line, monkeypatch, waits):
+    from core.managers import checks_state
+    game = smith_game
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    with monkeypatch.context() as held:
+        held.setattr(checks_state, *(("pending_checks", lambda: [dict(checkId="check-1")]) if waits == "a check"
+                                     else ("pending_rest", lambda: dict(kind="long"))))
+        assert step_line() is None and step_line() is None
+    assert step_line().startswith('Your journal: "Light the Cold Forges" is done.')  # told once the roll is over
+
+
+def test_the_screen_line_forgets_what_it_told_when_the_game_loop_starts(smith_game, step_line):
+    """A Load in the terminal stays in the same process: an early save, then a later one."""
+    game = smith_game
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() is not None
+    game.status.clear(), game.ended.clear()
+    game.module.forget_steps_done()
+    assert step_line() is None
+    game.module.forget_steps_done()
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() is None
+    # The loop forgets before it takes its first turn.
+    loop = next(n for n in ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")).body
+                if isinstance(n, ast.FunctionDef) and n.name == "_main_game_loop")
+    texts = [ast.unparse(n) for n in loop.body]
+    assert texts.index("forget_steps_done()") < next(i for i, text in enumerate(texts) if "quest_leads.step_done(" in text)
+
+
+def test_the_screen_line_waits_for_the_end_of_a_fight(smith_game, step_line, monkeypatch):
+    import json
+    from pathlib import Path
+
+    game = smith_game
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    write = Path.write_text
+
+    def fight(self, text, *args, **more):
+        if self.name == "party_tracker.json":
+            party = json.loads(text)
+            party["worldConditions"]["activeCombatEncounter"] = "S03-E1"
+            text = json.dumps(party)
+        return write(self, text, *args, **more)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", fight)
+        assert step_line() is None
+    assert step_line().startswith('Your journal: "Light the Cold Forges" is done.')
+
+
+def test_the_screen_line_names_no_hidden_place_and_keeps_the_authors_words(smith_game, step_line, monkeypatch):
+    game = smith_game
+    game.rooms["S03"]["doors"] = [dict(name="Slab", type="secret")]
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() is None  # nothing that may be named is open
+    game.status["M2"] = "started"
+    assert step_line() == 'Your journal: "Light the Cold Forges" is done. Next: "What Sleeps Under the Spring".'
+    assert step_line() is None
+    game.status["M1"] = "started"
+    assert step_line() is None
+    game.steps["M2"]["publicLead"] = dict(version=1, waypoints=[dict(
+        label="Ask the smiths about the spring", destinationLocationId="S00", recommendedLevel=3)])
+    game.status.update(M1="completed", M2="unstarted")
+    assert step_line() is None  # this author's lead waits until its step has begun, and so does the line
+    game.status["M2"] = "started"
+    assert step_line() == 'Your journal: "Light the Cold Forges" is done. Next: "Ask the smiths about the spring", at Gather Hall.'
+    game.status["M1"] = "started"
+    assert step_line() is None
+    monkeypatch.setattr(game.module, "_hero_level", lambda *_args: 1)
+    game.status["M1"] = "completed"
+    assert step_line() == ('Your journal: "Light the Cold Forges" is done. Next: "Ask the smiths about the spring", '
+                           'at Gather Hall. This may be too hard for you yet.')
+
+
+def test_made_lead_follows_the_open_places_where_the_author_wrote_none(smith_game):
+    game = smith_game
+    assert game.ask() == [FORGES + " Head to Ashhand Smithy."]  # not begun yet: this is the next step
+    game.status["M1"] = "started"
+    game.moves = [("S00", "S01", 10), ("S01", "S00", 20)]
+    assert game.ask() == [FORGES + " Head to Deepvein Smithy."]
+    game.moves += [("S00", "S02", 30)]
+    assert game.ask() == [FORGES + " Head toward Stonebrow Smithy via Gather Hall."]
+    game.moves += [("S02", "S00", 40), ("S00", "S03", 50)]
+    assert game.ask() == [FORGES + " You're at Stonebrow Smithy."]  # the whole stay belongs to the step
+    game.moves += [("S03", "S00", 60)]  # nobody has closed the step, and nothing is left of it
+    assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
+    story, review = game.ask(game.module.notes)
+    assert _told(story) == ("(1) What Sleeps Under the Spring at Frozen Spring. The road from here: Stonebrow Smithy, then "
+                            "Frozen Spring.") == _told(review)
+
+
+def test_made_lead_waits_for_somebody_whose_home_is_another_room(smith_game):
+    """The engine keeps such a person once, at home; the step names the room where the party meets them."""
+    import json
+    game = smith_game
+    game.steps["M1"].update(completion=dict(version=1, resolved=[dict(locationId="S02", occupant="old_hob")]))
+    declared = Path("modules/Cold_Forges/module_declaration.json")
+    declared.write_text(json.dumps(dict(beings=[dict(name="Old Hob", home="S01", appearances=["S01", "S02"])])))
+    hob = dict(id="occ:Cold_Forges/S01/old_hob", count=1, location="loc:Cold_Forges/S01")
+    game.live["occupants"] = [hob, dict(id="occ:Cold_Forges/H01/frost_spirit", count=1)]
+    game.status["M1"], game.began["M1"] = "started", 1
+    game.moves = [("S00", "S02", 2), ("S02", "S00", 5)]
+    assert game.ask() == [FORGES + " Head to Deepvein Smithy."]
+    hob["count"] = 0
+    onward = [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
+    assert game.ask() == onward
+    # Without the author's word nobody of that name is on record in that room.
+    hob["count"] = 1
+    declared.write_text(json.dumps(dict(beings=[])))
+    assert game.ask() == onward
+
+
+def test_made_lead_counts_only_visits_since_the_step_before_was_over(smith_game):
+    game = smith_game
+    game.steps["M2"]["completion"] = game.visit("S02", "S01")
+    game.status, game.ended = dict(M1="completed"), dict(M1=35)
+    game.moves = [("S00", "S02", 10), ("S02", "S00", 20), ("S00", "S03", 30)]
+    deepvein, ashhand = (SPRING + " Head toward %s Smithy via Gather Hall." % name for name in ("Deepvein", "Ashhand"))
+    assert game.ask() == [deepvein]  # the party has been there, but for the step before
+    game.ended["M1"] = 15  # that step ended while the party stood there: the visit counts
+    assert game.ask() == [ashhand]
+    game.ended["M1"], game.status["M2"], game.began["M2"] = 35, "started", 15  # begun early: from then on
+    assert game.ask() == [ashhand]
+    game.began["M2"] = 36
+    game.moves += [("S03", "S00", 40), ("S00", "S02", 50)]
+    assert game.ask() == [ashhand]
+    game.moves += [("S02", "S00", 60), ("S00", "S01", 70), ("S01", "S00", 80)]
+    assert game.ask() == [SPRING + " Head to Ashhand Smithy."]  # the last step, nothing left: back to where it ends
+    game.again["M2"] = 90  # reopened: it starts anew
+    assert game.ask() == [SPRING + " Head to Deepvein Smithy."]
+
+
+def test_made_lead_takes_a_step_that_nobody_closed_as_over_since_it_was_left(smith_game):
+    game = smith_game
+    game.steps["M2"]["completion"] = game.visit("S02", "S01")
+    game.status["M1"], game.began["M1"] = "started", 5
+    ways = ["S00", "S01", "S00", "S02", "S00", "S03", "S00"]
+    game.moves = [(start, end, 10 * n) for n, (start, end) in enumerate(zip(ways, ways[1:]), 1)]
+    assert game.ask() == [SPRING + " Head to Deepvein Smithy."]  # both seen, but for the first step
+
+
+def test_made_lead_returns_to_a_typed_enemy_that_still_stands(smith_game):
+    game = smith_game
+    game.status, game.ended = dict(M1="completed", M2="started"), dict(M1=5)
+    game.moves = [("S00", "S03", 10), ("S03", "H01", 20), ("H01", "S03", 30)]
+    game.steps["M3"] = dict(title="The Frost Cellar", location="H001", completion=game.visit("H02"))
+    assert game.ask() == [SPRING + " Head to Frozen Spring."]
+    game.gone.add("frost_spirit")
+    assert game.ask() == ["Main quest: The Frost Cellar. Head toward Frost Cellar via Frozen Spring."]
+
+
+def test_made_lead_leads_on_through_a_place_that_was_left_before(smith_game):
+    game = smith_game  # the step is nobody's yet: neither the engine nor the storyteller has begun it
+    game.steps["M2"]["completion"] = game.visit("H01", "H02")
+    game.status, game.ended = dict(M1="completed"), dict(M1=5)
+    game.moves = [("S00", "S03", 10), ("S03", "H01", 20)]
+    assert game.ask() == [SPRING + " You're at Frozen Spring."]
+    game.moves.append(("H01", "S03", 30))
+    assert game.ask() == [SPRING + " Head toward Frost Cellar via Frozen Spring."]
+    game.moves.append(("S03", "H01", 40))
+    assert game.ask() == [SPRING + " Head to Frost Cellar."]
+
+
+def test_the_authors_lead_goes_first_and_the_made_one_follows_when_it_is_used_up(smith_game):
+    game = smith_game
+    game.steps["M1"]["publicLead"] = dict(version=1, waypoints=[
+        _way("Warm your hands at the third forge", "S03", activation="ready", until=dict(visited=["S03"]))])
+    assert game.ask() == ["Main quest: Warm your hands at the third forge. Head to Stonebrow Smithy."]
+    game.status["M1"], game.moves = "started", [("S00", "S03", 10), ("S03", "S00", 20)]
+    assert game.ask() == [FORGES + " Head to Ashhand Smithy."]
+
+
+@pytest.mark.parametrize("live", [dict(occupants=["frost"]), dict(occupants=None), dict(occupants=[{}])])
+def test_a_fault_in_the_made_lead_never_takes_the_authors_down(smith_game, live):
+    game = smith_game
+    game.live = live
+    game.steps["M1"]["publicLead"] = dict(version=1, waypoints=[_way("Warm your hands at the third forge", "S03", activation="ready")])
+    assert game.ask() == ["Main quest: Warm your hands at the third forge. Head to Stonebrow Smithy."]
+
+
+def test_made_lead_never_names_a_place_behind_a_secret_door(smith_game):
+    game = smith_game
+    game.steps["M1"]["completion"] = game.visit("S02", "S03")
+    game.rooms["S02"]["doors"] = [dict(name="Panel", type="secret", locked=False)]
+    assert game.ask() == [FORGES + " Head to Stonebrow Smithy."]
+    game.steps["M1"]["completion"] = game.visit("S02")
+    assert "Deepvein" not in str(game.ask())
+
+
+def test_made_lead_warns_only_where_the_ground_gets_harder(smith_game):
+    game = smith_game
+    Path("characters").mkdir()
+    Path("characters/hilda.json").write_text('{"level": 1}')
+    game.status, game.ended = dict(M1="completed"), dict(M1=5)
+    game.areas["H001"]["recommendedLevel"] = 3
+    line = SPRING + " Head toward Frozen Spring via Stonebrow Smithy."
+    assert game.ask() == [line + " " + game.module.TOO_HARD]
+    game.areas["V001"]["recommendedLevel"] = 3
+    assert game.ask() == [line]
+
+
+def test_two_places_of_one_name_get_their_area_in_the_made_lead_alone(smith_game):
+    game = smith_game
+    game.rooms["H01"]["name"] = "Stonebrow Smithy"
+    game.status, game.ended = dict(M1="completed"), dict(M1=5)
+    assert game.ask() == [SPRING + " Head toward Stonebrow Smithy in High Moor via Stonebrow Smithy in Forge Vale."]
+    # The list of ways is as it was: it leaves such a place out.
+    assert game.ask(lambda module, plot: game.module.ways(module)) == "Ashhand Smithy (5 minutes) and Deepvein Smithy (5 minutes)"
+
+
 def test_waypoints_run_in_order_and_retire(waypoint_game):
     game = waypoint_game
     seen = game.live["map"]["visited"]
@@ -3741,8 +4099,8 @@ def shipped_ways(tmp_path, monkeypatch):
     Path("characters").mkdir()
     game = SimpleNamespace(module=None, folder=None, areas={}, live=None)
 
-    def load(module):
-        shipped = Path(__file__).resolve().parents[1] / "modules" / module
+    def load(module, shipped=None):
+        shipped = shipped or Path(__file__).resolve().parents[1] / "modules" / module
         game.module, game.folder = module, tmp_path / "modules" / module
         (game.folder / "areas").mkdir(parents=True)
         for source in (shipped / "areas").glob("*_BU.json"):
@@ -4119,17 +4477,18 @@ def test_the_last_move_keeps_its_goal_while_the_trip_goes_on(tmp_path, monkeypat
     goal = dict(trip_goal=dict(location_id="RO01", name="Rangers' Command Post"))
     under_way = after(**goal)
     assert under_way["lastMoveEscorts"] == dict(plain, goal="RO01")
-    assert handler.trip_under_way(under_way) == dict(goal="RO01", occupantIds=["occ:gareth"])
+    assert handler.last_move(under_way) == dict(goal="RO01", occupantIds=["occ:gareth"])
     # At the goal, without one, and on a move into another module the record is what it was.
     assert after()["lastMoveEscorts"] == after(trip_goal=dict(location_id="TW02"))["lastMoveEscorts"] == plain
     crossed = after(**goal, module_handoff=dict(target_projection=dict(module="Keep_of_Doom")))["lastMoveEscorts"]
     assert crossed == dict(plain, module="Keep_of_Doom")
-    # A trip is under way only from the very place where its last move ended.
+    # The record counts only at the very place where that move ended; without a goal beyond it the trip has ended.
     record = under_way["lastMoveEscorts"]
     for other in (dict(under_way, module="Keep_of_Doom"), dict(under_way, worldConditions=dict(currentLocationId="TW01")),
-                  dict(under_way, lastMoveEscorts=plain), dict(under_way, lastMoveEscorts=dict(record, goal="TW02")),
-                  dict(under_way, lastMoveEscorts=dict(record, goal=None)), dict(party), {}, None):
-        assert handler.trip_under_way(other) is None
+                  dict(party), {}, None):
+        assert handler.last_move(other) is None
+    for ended in (plain, dict(record, goal="TW02"), dict(record, goal=None)):
+        assert handler.last_move(dict(under_way, lastMoveEscorts=ended)) == dict(goal="", occupantIds=["occ:gareth"])
 
 
 @pytest.mark.parametrize("before,accepted,kept", [
@@ -4288,15 +4647,16 @@ def test_nobody_is_brought_along_who_stays_is_named_or_cannot_go(under_way):
     assert game.fill(*alone) == alone
 
 
-@pytest.mark.parametrize("record", ["no goal", "elsewhere", "none"])
-def test_without_a_trip_under_way_only_surplus_entries_go(under_way, record):
+@pytest.mark.parametrize("record", ["nobody", "elsewhere", "none"])
+def test_when_nobody_came_along_only_surplus_entries_go(under_way, record):
     """A member of the party needs no entry, and `toward` names nothing when it is the stop itself."""
     game = under_way
     move, escort, clock = game.move, game.escort, game.clock
     if record == "none":
         del game.party["lastMoveEscorts"]
-    elif record == "no goal":
+    elif record == "nobody":
         del game.record["goal"]
+        game.record["occupantIds"] = []
     else:
         game.record["locationId"] = "TW05"
     plain = [move("TW01"), clock]
@@ -4316,10 +4676,13 @@ def reviewed(under_way, monkeypatch):
 
     game = under_way
     outcome = game.handler.TransitionPrevalidationOutcome
-    game.routes = {}
+    game.routes, game.astray, game.unread, game.stop_notes, game.facts = {}, set(), [], [], []
+    game.engine_check = game.handler.pre_validate_transition
 
     def check(parameters, *args, **options):
         new, goal = parameters["newLocation"], parameters.get("toward", "")
+        if (new, goal) in game.astray:
+            return outcome(False, "not_toward_goal", facts=dict(goal_name=goal))
         if new in game.routes:
             return outcome(False, "intermediate_stop", facts=dict(player_goal_id=goal or new),
                            intermediate_destination_id=game.routes[new])
@@ -4340,6 +4703,9 @@ def reviewed(under_way, monkeypatch):
 
         def judge(text, *args, **kw):
             seen.append(json.loads(text)["actions"])
+            game.unread.append(kw.get("words_unread", False))
+            game.stop_notes.append(kw.get("stop_note"))
+            game.facts.append(kw.get("transition_facts"))
             return (True, text) if answers.pop(0) else (False, "Something is wrong.", category)
 
         monkeypatch.setattr(main, "_get_live_ai_response", lambda *a, **kw: left.pop(0))
@@ -4353,6 +4719,22 @@ def reviewed(under_way, monkeypatch):
 
     game.run = run
     return game
+
+
+def test_the_reviewer_sees_a_standard_item_by_its_name(reviewed):
+    """replay93: with its id the reviewer refused the gift 3 of 3 times."""
+    import shutil
+    items = Path("modules/The_Thornwood_Watch/module_items.json")
+    shutil.copy(Path(__file__).resolve().parents[1] / items, items)
+    none = dict(gold=0, silver=0, copper=0)
+    take = lambda **item: dict(action="acquireItem", parameters=dict(characterName="Pip", quantity=1, price=none, **item))
+    potion = take(itemName="Potion of Healing", kind="consumable")
+    horn = take(catalogId="itemdef:module/thornwood_watch/signal_horn")
+    result, accepted, seen = reviewed.run(None, [[take(catalogId="itemdef:srd/potion_of_healing"), horn]], [True])
+    assert result["status"] == "accepted" and accepted == [potion, horn] and seen == [accepted]
+    # An unknown id never reaches the reviewer; the draft that follows it does.
+    unknown = take(catalogId="itemdef:srd/potion_of_mending")
+    assert reviewed.run(None, [[unknown], [potion]], [True])[1:] == ([potion], [[potion]])
 
 
 def test_the_reviewer_sees_the_whole_move_and_leaving_somebody_out_then_means_it(reviewed, monkeypatch):
@@ -4378,12 +4760,15 @@ def test_the_reviewer_sees_the_whole_move_and_leaving_somebody_out_then_means_it
     assert game.run(LiveTurnScope(), [[move("TW01"), clock], kael], [True])[1][2:] == [escort("kael", "TW01")]
 
 
+_NOTE = dict(action="updatePlot", parameters=dict(plotPointId="PP002", newStatus="in progress", plotImpact="They reach Elen."))
+
+
 def test_a_draft_no_reviewer_saw_does_not_leave_anybody_behind(reviewed):
     from utils.capture.live_provider_call import LiveTurnScope
     game = reviewed
     move, escort, clock = game.move, game.escort, game.clock
     game.routes["RO01"] = "TW01"  # the engine stops the way to the Command Post at the Ambush Site
-    _, accepted, seen = game.run(LiveTurnScope(), [[move("RO01"), clock], [move("TW01", "RO01"), clock]], [True])
+    _, accepted, seen = game.run(LiveTurnScope(), [[move("RO01"), clock, _NOTE], [move("TW01", "RO01"), clock]], [True])
     assert accepted == seen[0] == [move("TW01", "RO01"), clock, escort("gareth", "TW01"), escort("kael", "TW01")]
 
 
@@ -4415,6 +4800,88 @@ def test_a_reply_that_changes_the_party_cancels_its_move_and_brings_nobody(revie
     monkeypatch.setattr(main, "_party_change_refusal", lambda *a: None)
     monkeypatch.setattr(party_guardian, "review_party_membership", lambda *a, **kw: (True, ""))
     assert game.run(LiveTurnScope(), [[game.move("TW01"), part]], [True], player_turn=False)[1] == [part]
+
+
+@pytest.fixture
+def smithy(reviewed, monkeypatch):
+    """The first of three cold forges, in an adventure nobody ships: Brunna and Odrik stand here, Hild at the second."""
+    from core.npc import party_guardian
+    from core.nql import occupants
+    game = reviewed
+    module, place = "The_Three_Cold_Forges", "loc:The_Three_Cold_Forges/%s"
+    game.party.update(module=module, partyNPCs=[], lastMoveEscorts=None,
+                      worldConditions=dict(currentLocationId="KD01", currentAreaId="KD001"))
+    game.ident = lambda who, at="KD01": "occ:%s/%s/%s" % (module, at, who.lower())
+    person = lambda who, at, **more: dict(dict(id=game.ident(who, at), name=who, kind="person", count=1, location=place % at), **more)
+    game.world = dict(occupants=[person("Brunna", "KD01"), person("Odrik", "KD01"), person("Hild", "KD02"),
+                                 person("Anvil hound", "KD01", kind="monster")])
+    game.recorded = lambda *a, **kw: game.world
+    monkeypatch.setattr(occupants, "party_world", lambda *a, **kw: game.recorded(*a, **kw))
+    monkeypatch.setattr(party_guardian, "review_party_membership", lambda *a, **kw: (True, ""))
+    game.join = lambda who, at="KD01", **more: dict(action="updatePartyNPCs", parameters=dict(dict(
+        operation="add", occupantId=game.ident(who, at), npc=dict(name=who, **{"class": "Smith"})), **more))
+    return game
+
+
+def test_who_joins_joins_on_a_turn_without_a_trip(smithy):
+    """Seat 37: "I take the trail to Trader's Rest, and may Kira come along?" She said yes, the party had not left yet,
+    and the reviewer demanded the trip; she was lost. Here: "On to the second forge. Brunna, come with me." """
+    from utils.capture.live_provider_call import LiveTurnScope
+    game, join = smithy, smithy.join
+    for draft in ([join("Brunna")], [join("Brunna"), join("Odrik")]):
+        result, accepted, seen = game.run(LiveTurnScope(), [draft], [False], "travel")
+        assert result["status"] == "accepted" and accepted == draft and seen == [draft]
+    # Every other refusal of the same draft stands.
+    again = [[join("Brunna")], [join("Brunna")]]
+    for category in ("order", "action_order", "party", "missing_action", "other", None):
+        assert len(game.run(LiveTurnScope(), again, [False, True], category)[2]) == 2
+    assert len(game.run(None, again, [False, True], "travel", player_turn=False)[2]) == 2
+    # So does one beside an action that the reviewer has to judge.
+    check = dict(action="rollCheck", parameters=dict(characterName="Pip", stat="skill:persuasion", dc=12, reason="asking"))
+    assert game.run(LiveTurnScope(), [[join("Brunna"), check], [join("Brunna")]], [False, True], "travel")[2][1] == [join("Brunna")]
+
+
+@pytest.mark.parametrize("case", ["a check", "the clock", "a quest", "an item", "nothing", "somebody leaves", "not here",
+                                  "nobody we know", "a creature", "gone", "new", "twice", "no record", "a broken record"])
+def test_the_demand_for_the_trip_stands_beside_anything_else(smithy, case):
+    import json
+    import main
+    from core.combat.invocation import InvocationSupersededError
+    game, join = smithy, smithy.join
+    other = lambda kind, **parameters: dict(action=kind, parameters=parameters)
+    draft = {
+        "a check": [join("Brunna"), other("rollCheck", stat="skill:persuasion", dc=12)],
+        "the clock": [join("Brunna"), other("updateTime", timeEstimate=5)],
+        "a quest": [join("Brunna"), other("updatePlot", plotPointId="SQ001", newStatus="completed")],
+        "an item": [join("Brunna"), other("acquireItem", characterName="Tamsin", itemName="Torch")],
+        "nothing": [], "somebody leaves": [join("Brunna", operation="remove")], "not here": [join("Hild", "KD02")],
+        "nobody we know": [join("Ketil")], "a creature": [join("Anvil hound")], "new": [join("Ketil", occupantId="new")],
+        "twice": [join("Brunna"), join("Brunna")],
+    }.get(case, [join("Brunna")])
+    if case == "gone":
+        game.world["occupants"][0]["count"] = 0
+    if case == "no record":
+        game.world = None
+    if case == "a broken record":
+        game.recorded = Mock(side_effect=ValueError("record"))
+    assert main._joins_and_stays(json.loads(json.dumps(draft)), game.party, {}) is False
+    game.recorded = Mock(side_effect=InvocationSupersededError("gone"))
+    with pytest.raises(InvocationSupersededError):
+        main._joins_and_stays([join("Brunna")], game.party, {})
+
+
+def test_joining_and_moving_in_one_draft_is_what_it_was(smithy):
+    """The player's own move keeps the move; a join before it is sent back; off the player's turn O1 cancels the move,
+    the reviewer is told, and its refusal stands."""
+    from utils.capture.live_provider_call import LiveTurnScope
+    game, join, move, clock = smithy, smithy.join("Brunna"), smithy.move("KD02"), smithy.clock
+    result, accepted, seen = game.run(LiveTurnScope(), [[move, clock, join]], [True])
+    assert accepted == [move, clock] == seen[0] and result["movement"] == dict(droppedActionTypes=["updatePartyNPCs"])
+    assert game.run(LiveTurnScope(), [[join, move, clock], [join]], [True])[2] == [[join]]
+    seen = game.run(None, [[move, join], [join]], [False, True], "travel", player_turn=False)[2]
+    assert seen == [[join], [join]]
+    # A move to where the party stands is none.
+    assert game.run(LiveTurnScope(), [[smithy.move("KD01"), join]], [False], "travel")[1] == [join]
 
 
 def test_the_trip_that_cannot_be_read_leaves_the_draft_as_it_was(reviewed, monkeypatch):
@@ -4463,6 +4930,392 @@ def test_a_move_to_where_the_party_stands_goes_on_along_the_trip(reviewed, monke
         assert game.run(LiveTurnScope(), [[move("TW02", "RO01"), clock]], [True])[1] == [clock]
 
 
+def _seen(game, *drafts):
+    """These moves as engine_stop_of_move leaves them, each as (stop, toward, whom it takes along)."""
+    out = []
+    for draft in drafts:
+        staged = game.handler.engine_stop_of_move(draft, game.party, game.snapshot)
+        assert [row["action"] for row in staged] == [row["action"] for row in draft]
+        out.append((staged[0]["parameters"]["newLocation"], staged[0]["parameters"].get("toward"),
+                    [row["parameters"]["occupantId"] for row in staged if row["action"] == "moveOccupant"
+                     and row["parameters"]["locationId"] == staged[0]["parameters"]["newLocation"]]))
+    return out
+
+
+def test_the_engine_finds_the_stop_for_the_place_a_draft_names(under_way):
+    import copy
+    game = under_way
+    move, escort, clock = game.move, game.escort, game.clock
+    far = [move("NC05"), escort("elen", "NC05"), clock]
+    before = copy.deepcopy(far)
+    # The Stronghold comes first on the way to the Nexus; a hop beyond it that leads there is no better.
+    assert _seen(game, far, [move("NC02", "NC05")], [move("NC05", "NC05")]) == [
+        ("TW05", "NC05", ["occ:elen"]), ("TW05", "NC05", []), ("TW05", "NC05", [])] and far == before
+    # What the engine already lets the party do is the very same draft, and so is what it cannot answer.
+    for plain in ([move("TW05"), clock], [move("TW05", "NC05")], [move("TW05", "TW05")], [move("TW02", "NC05")], [move("XX")],
+                  [move(None)], [move("XX", "NC05")]):
+        assert game.handler.engine_stop_of_move(plain, game.party, game.snapshot) is plain
+    # A quest note may tell of the place named: the route check answers that draft.
+    noted = [move("NC05"), _NOTE]
+    assert game.handler.engine_stop_of_move(noted, game.party, game.snapshot) is noted
+
+
+def test_a_stop_beside_the_way_stays_as_the_storyteller_wrote_it(under_way):
+    """Seat 40: "first go to the East Tower and fix its bell, then we head out to the ambush site". The engine put its own
+    stop in the place of the East Tower, and the turn was lost. Only the reviewer can tell that from a wrong guess."""
+    game = under_way
+    move, escort = game.move, game.escort
+    assert _seen(game, [move("TW05", "RO01"), escort("gareth", "TW05")], [move("TW05", "TW03")]) == [
+        ("TW05", "RO01", ["occ:gareth"]), ("TW05", "TW03", [])]
+    # The engine stops the party on the way to that stop: this turn it is on its way there.
+    assert _seen(game, [move("NC02", "RO01"), escort("gareth", "NC02")]) == [("TW05", "NC02", ["occ:gareth"])]
+    # No place, no place the party can go to, and where it stands: the trip ends at the place the draft names.
+    assert _seen(game, [move("TW05", "the mill")], [move("TW05", 7)], [move("TW05", "TW02")]) == [("TW05", "TW05", [])] * 3
+    # Older history and saves may hold any `toward`: it is read, and it never sends a draft back.
+    for old in ("RO01", "XX", "", None, 7):
+        moved = game.handler.carry_trip_into_draft(game.handler.engine_stop_of_move(
+            [dict(action="transitionLocation", parameters=dict(newLocation="TW05", toward=old))], game.party, game.snapshot),
+            game.party, game.snapshot)
+        assert game.handler.pre_validate_transition(
+            moved[0]["parameters"], game.party, [], None, None, return_plan=True, engine_only=True, own_stop=True).approved
+
+
+@pytest.mark.parametrize("said,time", [(40, 40), (3, 25)])
+def test_a_journey_to_another_module_keeps_its_longer_time_in_the_review(reviewed, monkeypatch, said, time):
+    """Between two modules the engine's time is the least; only inside one it is the only one."""
+    import main
+    from core.nql import travel
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    facts = dict(party_now_module="The_Thornwood_Watch", party_now_location_id="TW02", destination_location_id="A01")
+    monkeypatch.setattr(game.handler, "resolve_cross_module_target_projection", lambda *a, **kw: {})
+    monkeypatch.setattr(main, "_module_switch_facts", lambda *a: dict(facts))
+    monkeypatch.setattr(travel, "crossing", lambda *a: dict(minutes=25, join="j", clock_action=None))
+    draft = [dict(action="updatePartyTracker", parameters=dict(module="Keep_of_Doom")),
+             dict(action="updateTime", parameters=dict(timeEstimate=said))]
+    _, accepted, seen = game.run(LiveTurnScope(), [draft], [True])
+    assert seen == [accepted] == [[draft[0], dict(action="updateTime", parameters=dict(timeEstimate=time))]]
+
+
+def test_first_there_then_on_a_whole_round(reviewed, shipped_ways, monkeypatch):
+    """The first draft is shown as written with one note; refused as a wrong guess, the next one goes the engine's way.
+    The next turn goes on to the goal."""
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, escort, clock = game.move, game.escort, game.clock
+    monkeypatch.setattr(game.handler, "pre_validate_transition", game.engine_check)
+    along = lambda place: [escort("gareth", place), escort("kael", place)]
+    result, accepted, seen = game.run(LiveTurnScope(), [[move("TW05", "RO01"), clock]], [True])
+    assert accepted == seen[0] and accepted[0] == move("TW05", "RO01") and accepted[2:] == along("TW05")
+    assert game.stop_notes == [
+        "Engine note for this review. Bandit Stronghold does not lie on the way to Rangers' Command Post, the place in "
+        "`toward`: the way there leads to North Tower Overlook first. The game can go to Bandit Stronghold now and keep "
+        "Rangers' Command Post as the goal of the trip. This is right when the player's line asks for Bandit Stronghold "
+        "first, or for the way by Bandit Stronghold: then the move is complete as it stands. When the player's line only "
+        "asks for Rangers' Command Post, the stop is a wrong guess: reject the draft and name North Tower Overlook as the stop."]
+    plan = result["approved_transition_plan"]
+    assert (plan.destination_location_id, plan.goal_location_id, plan.goal_location_name) == ("TW05", "RO01", "Rangers' Command Post")
+    assert "on_shortest_path_to_goal" not in game.facts[0] and game.facts[0]["goal_location_id"] == "RO01"
+    # Nothing carries the party on past the place it asked for.
+    assert plan.named_stop and game.handler.carry_on_past_known_stop(plan, accepted, game.party) == (plan, accepted)
+    # The storyteller had guessed: its next draft lies on the way, so there is no note on it.
+    game.stop_notes.clear()
+    drafts = [[move("TW05", "RO01"), clock], [move("RO06", "RO01"), clock, *along("RO06")]]
+    result, accepted, seen = game.run(LiveTurnScope(), drafts, [False, True], "travel")
+    assert accepted[0] == move("RO06", "RO01") and [bool(note) for note in game.stop_notes] == [True, False]
+    assert result["approved_transition_plan"].leads_first == ""
+    # The next turn, at the first place: "We go on." names nothing, and the goal is still the goal.
+    _after(shipped_ways, "TW05", _TO_GATE)
+    game.party["worldConditions"].update(currentLocationId="TW05", currentLocation="Bandit Stronghold")
+    game.record.update(locationId="TW05", goal=plan.goal_location_id)
+    game.stop_notes.clear()
+    _, accepted, _ = game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])
+    assert accepted[0] == move("TW02", "RO01") and game.stop_notes == [None]
+
+
+def test_the_goal_of_a_trip_is_not_filled_in_beyond_a_stop_beside_the_way(under_way):
+    """The player turns off to another place: that ends the trip, unless the storyteller says that it goes on."""
+    assert under_way.fill(under_way.move("TW05"))[0] == under_way.move("TW05")
+
+
+@pytest.fixture
+def forge_vale(tmp_path):
+    """The folder of an adventure nobody ships: a hall, an old well house and a first smithy beside it, the third
+    smithy behind the crossroads."""
+    import json
+    folder = tmp_path / "written" / "The_Three_Cold_Forges"
+    (folder / "areas").mkdir(parents=True)
+    rooms = [("KH01", "Gather Hall", ["KW01", "KS01", "KX01"]), ("KW01", "Old Well House", ["KH01"]),
+             ("KS01", "Ashhand Smithy", ["KH01"]), ("KX01", "Snowy Crossroads", ["KH01", "KS03"]),
+             ("KS03", "Stonebrow Smithy", ["KX01"])]
+    (folder / "areas/KV001_BU.json").write_text(json.dumps(dict(
+        areaId="KV001", areaName="Forge Vale", recommendedLevel=1, locations=[
+            dict(locationId=key, name=name, type="place", description="", connectivity=ways, areaConnectivity=[],
+                 areaConnectivityId=[], doors=[], monsters=[], npcs=[]) for key, name, ways in rooms])))
+    (folder / "module_plot_BU.json").write_text(json.dumps(dict(plotPoints=[])))
+    (folder / "module_declaration.json").write_text("{}")
+    return folder
+
+
+@pytest.mark.parametrize("goal,first", [("KS03", "Snowy Crossroads"), ("KS01", "Ashhand Smithy")])
+def test_first_the_well_house_then_a_smithy(reviewed, shipped_ways, forge_vale, monkeypatch, goal, first):
+    from utils.capture.live_provider_call import LiveTurnScope
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+    game = reviewed
+    monkeypatch.setattr(game.handler, "pre_validate_transition", game.engine_check)
+    shipped_ways.load("The_Three_Cold_Forges", forge_vale)
+    _after(shipped_ways, "KH01", [(place, "KH01") for place in ("KW01", "KS01", "KX01")])
+    game.snapshot = build_active_module_snapshot("The_Three_Cold_Forges", roster=False)
+    game.party.update(module="The_Three_Cold_Forges", partyNPCs=[], lastMoveEscorts=None, worldConditions=dict(
+        currentLocationId="KH01", currentLocation="Gather Hall", currentAreaId="KV001", currentArea="Forge Vale"))
+    draft = [game.move("KW01", goal), game.clock]
+    result, accepted, seen = game.run(LiveTurnScope(), [draft], [True])
+    assert accepted == seen[0] and accepted[0] == draft[0] and result["approved_transition_plan"].goal_location_id == goal
+    note = game.stop_notes[0]
+    assert "Old Well House does not lie on the way to" in note and note.endswith(
+        "reject the draft and name %s as the stop." % first)
+
+
+@pytest.mark.parametrize("closed,stop", [(["road:C01:C08"], "B07"), ([], "C08")])
+def test_the_engine_own_stop_is_always_on_the_way(shipped_ways, monkeypatch, closed, stop):
+    """Seat 36 at the Outer Courtyard: the fewest steps to the Secret Forest Path lead through a passage nobody has
+    found. The game named the Keeper's Cottage as the stop and then refused that very move."""
+    import json
+    from core.ai import action_handler as handler
+    from core.nql import travel
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+
+    game = shipped_ways
+    game.load("Keep_of_Doom")
+    _after(game, "C01", [("B07", "C01")])
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["worldConditions"].update(currentLocation="Outer Courtyard", currentArea="Keep")
+    route = travel.engine_route
+    halt = lambda module, origin, destination, path, **kw: (
+        dict(verdict="approved", stops=1, ticks=60, minutes=1) if destination == stop else
+        dict(verdict="halt", stop=stop, hostiles=[]) if destination == "B08" else route(module, origin, destination, path, **kw))
+    monkeypatch.setattr(travel, "engine_route", halt)
+    snapshot = build_active_module_snapshot("Keep_of_Doom", roster=False)
+    ask = lambda **q: handler.pre_validate_transition(q, party, [], None, None, return_plan=True, engine_only=True, module_snapshot=snapshot)
+    far = ask(newLocation="B08")
+    assert (far.reason_code, far.intermediate_destination_id) == ("intermediate_stop", stop)
+    there = ask(newLocation=stop, toward="B08")
+    assert there.approved and there.plan.goal_location_id == "B08"
+    draft = [dict(action="transitionLocation", parameters=dict(newLocation="B08"))]
+    assert handler.engine_stop_of_move(draft, party, snapshot)[0]["parameters"] == dict(newLocation=stop, toward="B08")
+    # Any other place that does not lead there still does not.
+    assert ask(newLocation="C02", toward="B08").reason_code == "not_toward_goal"
+    # Shown as written, only that other place gets the reviewer's note: it names the engine's own stop.
+    shown = lambda place: handler.pre_validate_transition(
+        dict(newLocation=place, toward="B08"), party, [], None, None, return_plan=True, module_snapshot=snapshot, own_stop=True).plan
+    assert shown(stop).leads_first == "" and not shown(stop).named_stop
+    assert shown("C02").leads_first == snapshot["nodes"][stop]["location_name"] and shown("C02").named_stop
+
+
+def test_a_trip_in_an_adventure_nobody_wrote_yet(shipped_ways, tmp_path, monkeypatch):
+    """The rule reads ids and typed fields only: a made-up module, one line of four places, one keeper at a post."""
+    import json
+    from types import SimpleNamespace
+    from core.ai import action_handler as handler
+    from core.nql import occupants
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+
+    module, source = "The_Salt_Road", tmp_path / "written"
+    (source / "areas").mkdir(parents=True)
+    names = dict(SR01="Pan House", SR02="Causeway", SR03="Toll Gate", SR04="Lamp Tower")
+    keys, people = list(names), dict(SR01=["Maren the Salter"], SR03=["Keeper Odo"])
+    ways = {key: [keys[n] for n in (at - 1, at + 1) if 0 <= n < 4] for at, key in enumerate(keys)}
+    rooms = [dict(locationId=key, name=name, type="road", description=name, connectivity=ways[key], areaConnectivity=[],
+                  areaConnectivityId=[], monsters=[], npcs=[dict(name=who, disposition="friendly") for who in people.get(key, [])],
+                  coordinates="X%dY1" % at) for at, (key, name) in enumerate(names.items(), 1)]
+    (source / "areas" / "SR001_BU.json").write_text(json.dumps(dict(
+        areaId="SR001", areaName="Salt Road", areaType="wilderness", locations=rooms, map=dict(
+            mapId="M", mapName="Salt Road", totalRooms=4, rooms=[
+                dict(id=room["locationId"], type="road", connections=room["connectivity"], coordinates=room["coordinates"],
+                     name=room["name"]) for room in rooms]))))
+    (source / "module_plot_BU.json").write_text(json.dumps(dict(plotTitle="Salt", mainObjective="Light the lamp.", plotPoints=[])))
+    declared = [dict(name=who, home=key, appearances=[key], aliases=[], identity="same_mobile_person",
+                     **(dict(recruitable=False) if key == "SR03" else {})) for key, row in people.items() for who in row]
+    (source / "module_declaration.json").write_text(json.dumps(dict(
+        format="neq-module-declaration", version=1, module=module, beings=declared)))
+    shipped_ways.load(module, source)
+    maren, odo = "occ:%s/SR01/maren_the_salter" % module, "occ:%s/SR03/keeper_odo" % module
+    here = [dict(id=maren, name="Maren the Salter", kind="person", attitude="friendly"),
+            dict(id=odo, name="Keeper Odo", kind="person", attitude="friendly")]
+    monkeypatch.setattr(occupants, "present_people", lambda party, **kw: here)
+
+    def go(at, moves, came, place, **more):
+        _after(shipped_ways, at, moves)
+        party = dict(json.loads(Path("party_tracker.json").read_text()), partyNPCs=[],
+                     lastMoveEscorts=dict(module=module, locationId=at, occupantIds=came))
+        party["worldConditions"].update(currentLocation=names[at], currentArea="Salt Road")
+        game = SimpleNamespace(party=party, snapshot=build_active_module_snapshot(module, roster=False))
+        draft = [dict(action="transitionLocation", parameters=dict(newLocation=place, **more))]
+        staged = handler.engine_stop_of_move(draft, game.party, game.snapshot)
+        world = dict(occupants=[dict(who, count=1, location="loc:%s/%s" % (module, at)) for who in here])
+        return handler.carry_trip_into_draft(staged, game.party, game.snapshot), handler.last_move_escort_sentence(party, world)
+
+    def moved(stop, goal, *who):
+        return [dict(action="transitionLocation", parameters=dict(newLocation=stop, **(dict(toward=goal) if goal else {})))] + [
+            dict(action="moveOccupant", parameters=dict(occupantId=one, locationId=stop)) for one in who]
+
+    line = " With you since your last move, not party members: "
+    # Far away: the engine's first stop, the goal, and Maren, who came along to the Causeway without a trip under way.
+    assert go("SR02", [("SR01", "SR02")], [maren], "SR04") == (moved("SR03", "SR04", maren), line + "%s (Maren the Salter)." % maren)
+    assert occupants.own_posts() == {odo: "loc:%s/SR03" % module}
+    # At the Toll Gate the keeper is home and stays; from anywhere else they come along like everybody.
+    walked = [("SR01", "SR02"), ("SR02", "SR03")]
+    assert go("SR03", walked, [maren, odo], "SR04") == (moved("SR04", None, maren), line + "%s (Maren the Salter)." % maren)
+    assert go("SR03", walked, [odo], "SR04") == (moved("SR04", None), "")
+    assert go("SR02", [*walked, ("SR03", "SR02")], [odo], "SR01") == (moved("SR01", None, odo), line + "%s (Keeper Odo)." % odo)
+
+
+@pytest.mark.parametrize("here,moves,place,came,named,along", [
+    # Screen 240, "Ask the Hart to lead us to the Nexus by its hidden way.": the draft took only the Hart.
+    ("NC03", _TO_HOLLOW, "NC05", ["thane", "hart"], ["hart"], ["hart", "thane"]),
+    # Screen 249, "Go to the Blighted Thornbriar Grove to look for easier fights.": it took nobody.
+    ("NC05", [*_TO_HOLLOW, ("NC03", "NC05")], "NC02", ["hart"], [], ["hart"]),
+])
+def test_nobody_is_forgotten_on_a_move_without_a_goal_beyond_it(under_way, shipped_ways, here, moves, place, came, named, along):
+    """Seat 37, #1072 and #1099: both were listed as "with you since your last move" and stayed behind without a word."""
+    game = under_way
+    _after(shipped_ways, here, [*_TO_GATE, *moves])
+    game.people = {who: dict(id="occ:" + who, name=who.title(), kind="person", attitude="friendly") for who in ("thane", "hart")}
+    game.party["worldConditions"]["currentLocationId"] = here
+    game.party["lastMoveEscorts"] = dict(module="The_Thornwood_Watch", locationId=here, occupantIds=["occ:" + who for who in came])
+    draft = [game.move(place), game.clock, *(game.escort(who, place) for who in named)]
+    filled = game.fill(*draft, named={"occ:" + who for who in named})
+    assert filled == [game.move(place), game.clock, *(game.escort(who, place) for who in along)]
+
+
+def test_who_is_left_behind_stays_behind_on_the_next_move(under_way):
+    """The record names only who came along on the last move, so nobody left at a place is fetched from there later."""
+    import json
+    game = under_way
+    move, escort, handler = game.move, game.escort, game.handler
+    # "Gareth, you wait here": an entry that leaves somebody where they stand says so and is done with it.
+    stays = game.draft(move("TW01"), escort("gareth", "TW02"), game.clock)
+    left = game.fill(*json.loads(stays)["actions"], named=handler.named_occupants(stays))
+    assert left == [move("TW01", "RO01"), game.clock, escort("kael", "TW01")]
+    receipt = dict(escort=True, status="committed", occupant_id="occ:kael")
+    Path("party_tracker.json").write_text(json.dumps(game.party))
+    handler._record_last_move_escorts(dict(
+        module_name="The_Thornwood_Watch", destination_location_id="TW01",
+        deferred_actions=dict(actions=[dict(family="moveOccupant", receipt=receipt)])))
+    game.party = json.loads(Path("party_tracker.json").read_text())
+    assert game.party["lastMoveEscorts"]["occupantIds"] == ["occ:kael"]
+    game.party["worldConditions"]["currentLocationId"] = "TW01"
+    # Gareth is present in this list, and still nobody who came along on the last move.
+    assert game.fill(move("TW02")) == [move("TW02"), escort("kael", "TW02")]
+    # Somebody who is not here is not told to stay: that entry is left for the order check.
+    absent = [move("TW02"), escort("sila", "TW01"), escort("kael", "TW02")]
+    assert game.handler.carry_trip_into_draft(absent, game.party, game.snapshot, named={"occ:kael"}) is absent
+
+
+def test_posts_that_cannot_be_read_keep_nobody_home(under_way, monkeypatch):
+    from core.nql import occupants
+    game = under_way
+    monkeypatch.setattr(occupants, "own_posts", Mock(side_effect=OSError("gone")))
+    assert game.fill(game.move("TW01"))[1:] == [game.escort("gareth", "TW01"), game.escort("kael", "TW01")]
+    monkeypatch.setattr(occupants, "own_posts", lambda: {"occ:gareth": "loc:The_Thornwood_Watch/TW02", "occ:kael": "loc:The_Thornwood_Watch/RO01"})
+    assert game.fill(game.move("TW01"))[1:] == [game.escort("kael", "TW01")]
+
+
+@pytest.mark.parametrize("shown", ["nothing", "damage from a check", "something settled first"])
+def test_words_shown_before_the_move_are_sent_back_with_a_wrong_stop(reviewed, monkeypatch, shown):
+    """The player reads such a draft as it is; every other draft is held back and the arrival is told after the move."""
+    from core.managers import check_damage
+    from core.nql import event_xp
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, clock = game.move, game.clock
+    game.people.clear()
+    game.routes["RO01"] = "TW01"
+    peace, first = dict(action="setOccupantAttitude", parameters={}), []
+    if shown == "damage from a check":
+        # The storyteller has read of the damage, the reviewer not yet.
+        monkeypatch.setattr(check_damage, "live_packet", lambda: {"rows": [{"checkId": "check-1"}], "T067": True})
+    elif shown == "something settled first":
+        first = [peace]
+        monkeypatch.setattr(event_xp, "settled_before_travel", lambda actions, origin: int(actions[0] == peace))
+    drafts = [[*first, move("RO01"), clock]] + [[*first, move("TW01", "RO01"), clock]] * (shown != "nothing")
+    _, accepted, seen = game.run(LiveTurnScope(), drafts, [True], player_turn=shown != "something settled first")
+    assert accepted == [*first, move("TW01", "RO01"), clock] and seen == [accepted]
+
+
+@pytest.mark.parametrize("case", ["a plain move", "damage from a check", "something settled first", "not the player's turn", "no move"])
+def test_the_reviewer_is_told_when_nobody_reads_the_words_of_a_move(reviewed, monkeypatch, case):
+    """T013, T063 and T064 tell a plain move; the words of every other draft are shown, so they are judged."""
+    import main
+    from core.managers import check_damage
+    from core.nql import event_xp
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    game.people.clear()
+    peace = dict(action="setOccupantAttitude", parameters={})
+    draft = [game.move("TW01", "RO01"), game.clock]
+    if case == "damage from a check":
+        # The storyteller has read of the damage, the reviewer not yet.
+        monkeypatch.setattr(check_damage, "live_packet", lambda: {"rows": [{"checkId": "check-1"}], "T067": True})
+    elif case == "something settled first":
+        draft = [peace, *draft]
+        monkeypatch.setattr(event_xp, "settled_before_travel", lambda actions, origin: int(actions[0] == peace))
+    elif case == "no move":
+        draft = [game.clock]
+    unread = case == "a plain move"
+    result, accepted, _ = game.run(LiveTurnScope(), [draft, draft], [False, True], player_turn=case != "not the player's turn")
+    assert accepted == draft and game.unread == [unread, unread] and result["words_unread"] is unread
+    context = main._dm_review_context(result, [], "We go on.", party_snapshot={}, campaign_end=False)
+    assert context["words_unread"] is unread and context["candidate"] == result["candidate"]
+
+
+@pytest.mark.parametrize("provider", ["openai", "lmstudio"])
+def test_the_reviewer_reads_one_line_in_place_of_the_words_of_a_move(tmp_path, monkeypatch, restored_scene, provider):
+    """Only the reviewer's copy of the draft changes: the accepted draft keeps its words, and so does one that goes back."""
+    import json
+    from types import SimpleNamespace
+    import main
+    import model_config
+
+    assemble = main._assemble_validation_messages
+    _scene_inputs(restored_scene[0], "Old_World", "R", monkeypatch)
+    monkeypatch.setattr(main, "_assemble_validation_messages", assemble)
+    monkeypatch.setattr(model_config, "MODEL_PROVIDER", provider)
+    sent, verdict = [], dict(valid=True, reason="Good.", category="none")
+
+    def answer(task, *args, **kw):
+        assert task == "T065"
+        sent.append(kw["messages"])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(verdict)))])
+
+    monkeypatch.setattr(main, "capture_and_fanout", answer)
+    rows = [dict(action="transitionLocation", parameters=dict(newLocation="R02", toward="R09")),
+            dict(action="moveOccupant", parameters=dict(occupantId="occ:Old_World/R01/smith", locationId="R02"))]
+    draft = json.dumps(dict(narration="You pass the ford and reach the mill.", actions=rows))
+    normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+    party = dict(module="Old_World", partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="R", currentLocationId=restored_scene[0]["locationId"]))
+
+    def review(**told):
+        return main.validate_ai_response(draft, "To the mill.", "Validate", [], party, normalization=normal,
+                                         module_snapshot=dict(module_name="Old_World", nodes={}), campaign_end=False, **told)
+
+    assert review() == review(words_unread=True) == (True, draft)
+    verdict.update(valid=False, reason="The smith stays.", category="travel")
+    assert review(words_unread=True)[:2] == (False, "The smith stays.")
+    plain, lined, _ = sent
+    at = -2 if provider == "lmstudio" else -1
+    assert plain[at] == dict(role="assistant", content=draft) and lined[at]["role"] == "assistant"
+    assert json.loads(lined[at]["content"]) == dict(narration="You set out.", actions=rows)
+    lined[at] = plain[at]
+    assert lined == plain and "reach the mill" not in json.dumps(sent[2])
+    # The note on a stop beside the way stands directly before the player's line, after every other one.
+    review(lead_note="LEADS", stop_note="NOTE")
+    noted = [message["content"] for message in sent[3]]
+    end = noted.index("NOTE")
+    assert sent[3][end]["role"] == "system" and noted[end - 1] == "LEADS" and noted[end + 1] == "To the mill." and noted[end + 2] == draft
+
+
 def test_a_draft_that_ends_the_trip_at_its_stop_is_believed(reviewed):
     """NQL's case A: "we go only as far as the Ambush Site", and the same draft again after a refusal."""
     from utils.capture.live_provider_call import LiveTurnScope
@@ -4490,9 +5343,12 @@ def test_a_move_the_engine_stops_earlier_keeps_its_own_goal(reviewed):
     told = []
     build = game.reads
     game.reads = lambda history, *a, **kw: told.append(str(a[:2])) or build(history)
-    accepted = game.run(LiveTurnScope(), [[move("RO01"), clock], [move("TW01", "RO01"), clock]], [True])[1]
+    accepted = game.run(LiveTurnScope(), [[move("RO01"), clock, _NOTE], [move("TW01", "RO01"), clock]], [True])[1]
     assert accepted == [move("TW01", "RO01"), clock]
     assert "toward = RO01" in told[-1] and "RO03" not in told[-1]
+    # Without a quest note nothing is sent back: the engine's stop goes into the draft.
+    told.clear()
+    assert game.run(LiveTurnScope(), [[move("RO01"), clock]], [True])[1] == accepted and "toward = RO01" not in str(told)
 
 
 def test_who_leaves_the_party_at_a_stop_is_not_taken_along_again(helper_game):
