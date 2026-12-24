@@ -9,12 +9,13 @@ actor with a character sheet, the hero included:
 
 - a rulebook spell that stands nowhere on the sheet goes back to the planner;
 - a levelled spell without a payment is paid from the lowest slot that fits,
-  and goes back only when there is none.
+  and goes back only when there is none. A spell that lasts is paid only as
+  the plan says: its later strikes are free, and nothing tells them apart.
 
 And what a companion or a foe attacks with is scored by code: a cast or an
 attack that states no outcome, aims at one opponent and names exactly one row
 of the actor's own attack list becomes that row's attack, as the planner may
-declare it itself. A levelled spell among those rows costs its slot there too.
+declare it itself; a spell only when the rulebook gives it an attack roll. A levelled spell among those rows costs its slot there too.
 
 It speaks only where the sheet is sure. A name the rulebook does not know, a
 cast that an item, its charges or a feature pays for, a row of a stat block, a
@@ -99,19 +100,39 @@ def _initiate_could_hold(sheet: Dict[str, Any], entry: Dict[str, Any], index) ->
     return False
 
 
-def _known(sheet: Dict[str, Any], key: str, index) -> bool:
-    """True when the sheet, or the rulebook for this sheet, gives the spell."""
-    from core.ai.srd_reference import _sheet_spell_names
+def _listed(name: Any, key: str, index) -> bool:
+    """True when a name of the spell lists is the spell, also with an addition
+    ("Cure Wounds (1st level)") or without its apostrophe ("Hunters Mark")."""
+    from core.ai.srd_reference import normalize_rule_name
+
+    own = index.resolve_key(name)
+    if own:
+        return own == key
+    return (_names({"name": name}, key)
+            or normalize_rule_name(name).replace("_", "") == key.replace("_", ""))
+
+
+def _lasts(spell: Dict[str, Any]) -> bool:
+    return spell["duration"] not in ("Instantaneous", "1 round")
+
+
+def _always_prepared(sheet: Dict[str, Any]) -> List[str]:
     from core.leveling.choices import always_prepared_spells
     from core.leveling.tables import class_key
 
-    if any(index.resolve_key(name) == key for name in _sheet_spell_names(sheet)):
+    level = sheet.get("level") if type(sheet.get("level")) is int else 1
+    return [row["key"] for row in always_prepared_spells(sheet, class_key(sheet) or "", level, None)]
+
+
+def _known(sheet: Dict[str, Any], key: str, index) -> bool:
+    """True when the sheet, or the rulebook for this sheet, gives the spell."""
+    from core.ai.srd_reference import _sheet_spell_names
+
+    if any(_listed(name, key, index) for name in _sheet_spell_names(sheet)):
         return True
     if any(_names(row, key) for _field, row in _rows(sheet)):
         return True
-    level = sheet.get("level") if type(sheet.get("level")) is int else 1
-    given = [row["key"] for row in always_prepared_spells(sheet, class_key(sheet) or "", level, None)]
-    return (key in given or key in {index.resolve_key(name) for name in _subclass_spells(sheet)}
+    return (key in _always_prepared(sheet) or key in {index.resolve_key(name) for name in _subclass_spells(sheet)}
             or _initiate_could_hold(sheet, index.entries[key], index))
 
 
@@ -143,7 +164,8 @@ def _runs(encounter: Dict[str, Any], characters: Dict[str, Any], key: str, index
 
 def ready_spells(sheet: Dict[str, Any]) -> List[str]:
     """The cantrips and the prepared spells (without a prepared list, every
-    spell the sheet lists), then a spell that stands only among the attacks."""
+    spell the sheet lists), then a spell that stands only among the attacks,
+    one bound to a feat and one the class always has prepared."""
     from core.ai.srd_reference import _sheet_spell_names, load_srd_reference_index
 
     casting = sheet.get("spellcasting") if isinstance(sheet.get("spellcasting"), dict) else {}
@@ -157,6 +179,11 @@ def ready_spells(sheet: Dict[str, Any]) -> List[str]:
         key = index.resolve_key(row.get("name")) if isinstance(row, dict) else None
         if key:
             ready.setdefault(key, str(row["name"]))
+    bound = [grant.get("spell") for feat in sheet.get("feats") or [] if isinstance(feat, dict)
+             for grant in feat.get("grantedSpells") or [] if isinstance(grant, dict)]
+    for key in [*bound, *(_always_prepared(sheet) if casting else [])]:
+        if key in index.entries:
+            ready.setdefault(key, index.entries[key]["name"])
     return list(ready.values())
 
 
@@ -189,6 +216,7 @@ def score_own_row(encounter: Dict[str, Any], characters: Dict[str, Any], intent:
     """Turn a companion's or a foe's cast or attack without an outcome into
     the attack of its one row of that name, on ``intent`` itself."""
     from core.ai.srd_reference import normalize_rule_name
+    from core.ai.srd_roll_contracts import is_spell_attack
     from core.combat.resolver import (
         _living_opponent_ids, _raw_combatant_sheet, attack_row, attack_row_refs, is_executable_attack, is_save_row,
         player_attack_view)
@@ -220,7 +248,12 @@ def score_own_row(encounter: Dict[str, Any], characters: Dict[str, Any], intent:
     if len(found) != 1:
         return False
     slot = any(row["kind"] == "spellSlot" for row in intent.get("resources") or [])
-    if intent["action"] == "attack" and slot and not _rulebook_spell(found[0]["name"]):
+    if _rulebook_spell(found[0]["name"]):
+        if not is_spell_attack({"ability": found[0]["name"]}, on_cast=True):
+            return False  # a save, or no roll at all: the row does not say so
+    elif actor.get("type") == "npc" and attack_row(sheet, found[0]["rowRef"], actor_id).get("type") == "spell":
+        return False  # no field of a companion's sheet says how this one strikes
+    elif intent["action"] == "attack" and slot:
         return False  # a weapon with a slot spent on it: what that slot does is not on the row
     if intent["action"] == "cast":
         intent["oneSwing"] = True
@@ -266,7 +299,7 @@ def settle_row_spell(encounter: Dict[str, Any], characters: Dict[str, Any],
         return None
     stated = _own_slot(intent, owner)
     if stated not in slots:
-        if _free(sheet, key) or index.entries[key]["duration"] not in ("Instantaneous", "1 round"):
+        if _free(sheet, key) or _lasts(index.entries[key]):
             return None
         stated = next((level for level, (left, _most) in slots.items() if left > 0), min(slots))
     if slots[stated][0] <= 0:
@@ -326,11 +359,9 @@ def settle_cast(encounter: Dict[str, Any], characters: Dict[str, Any], intent: D
         return message, {"violations": [message], "castRefused": "notListed", "retryable": True}
 
     base = spell["level"]
-    if request or not base or "spellSlot" in kinds or _free(sheet, key):
+    if request or not base or "spellSlot" in kinds or _free(sheet, key) or _lasts(spell):
         return None
     typed = _typed_slot_level(intent, None)
-    if typed is not None and asked_level is None and spell["duration"] != "Instantaneous":
-        return None  # a later turn of a spell that lasts is declared by its slotLevel and spends nothing
     slots = _slots(sheet)
     lowest = max(base, typed or 0)
     level = asked_level if asked_level is not None else next(

@@ -3897,13 +3897,36 @@ def test_a_levelled_spell_without_a_payment_is_paid_from_the_lowest_slot_that_fi
     told = {"classFeatures": [{"name": "Spellcasting", "description": "Cure Wounds and Bless are prepared."}]}
     assert _settled_cast(_caster(**told), "Cure Wounds") == slot(1)
     feat = {"name": "Magic Initiate (Cleric)", "grantedSpells": [{"spell": "bless"}], "usage": {"current": 1, "max": 1}}
-    assert _settled_cast(_caster(feats=[feat]), "Bless") == (None, [])
-    assert _settled_cast(_caster(feats=[dict(feat, usage={"current": 0, "max": 1})]), "Bless") == slot(1)
-    # A lasting spell that already runs, or is declared by the level it was cast at, is not paid again.
-    later = {"casting": {"spells": {"level2": ["Spiritual Weapon"]}}}
-    assert _settled_cast(_caster(**later), "Spiritual Weapon", slotLevel=2) == (None, [])
-    running = {"temporaryEffects": [{"name": "Bless", "concentration": True}]}
-    assert _settled_cast(_caster(**running), "Bless") == (None, [])
+    feat["grantedSpells"] = [{"spell": "cure_wounds"}]
+    assert _settled_cast(_caster(feats=[feat]), "Cure Wounds") == (None, [])
+    assert _settled_cast(_caster(feats=[dict(feat, usage={"current": 0, "max": 1})]), "Cure Wounds") == slot(1)
+
+
+@pytest.mark.parametrize("left", [0, 1, 2])
+@pytest.mark.parametrize("ability,asked,intent", [
+    ("Spiritual Weapon", None, {"slotLevel": 2}),
+    ("Spiritual Weapon", None, {}),
+    ("Flame Blade", 2, {"slotLevel": 2}),  # the planner asked for the d20 itself
+    ("Flame Blade", None, {}),
+    ("Bless", None, {}),
+])
+@pytest.mark.parametrize("human,kind", [(True, "player"), (False, "npc")])
+def test_a_later_strike_of_a_spell_that_lasts_is_never_paid_again(left, ability, asked, intent, human, kind):
+    sheet = _caster(casting={"spells": {"level1": ["Bless"], "level2": ["Spiritual Weapon", "Flame Blade"]},
+                             "preparedSpells": [], "spellSlots": {"level2": {"current": left, "max": 2}}})
+    assert _settled_cast(sheet, ability, human, asked, kind, **intent) == (None, [])
+
+
+def test_a_name_with_an_addition_is_the_spell_and_the_ready_list_is_whole():
+    sheet = _caster(casting={"spells": {"level1": ["Cure Wounds (1st level)", "Hunters Mark"]}, "preparedSpells": []},
+                    feats=[{"name": "Magic Initiate (Wizard)", "grantedSpells": [{"spell": "sleep"}]}])
+    for name in ("Cure Wounds", "Hunter's Mark", "Sleep"):
+        assert _settled_cast(sheet, name)[0] is None
+    problem = _settled_cast(sheet, "Healing Word")[0][0]
+    assert "are: Cure Wounds (1st level), Hunters Mark, Sleep;" in problem
+    # A longer spell's name is not the shorter spell.
+    assert _settled_cast(_caster(casting={"spells": {"level1": ["Mass Healing Word"]}, "preparedSpells": []}),
+                         "Healing Word")[0]
 
 
 def test_without_a_slot_it_goes_back_as_an_overspend():
@@ -4082,6 +4105,23 @@ def test_a_levelled_row_spell_without_a_slot_goes_back_once_and_then_they_defend
     told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt"}], slots=0)
     assert len(told) == 2 and "overspend rejected: Orrin Vashti spellSlot level1 (0-1)" in told[1]
     assert (event["intent"]["action"], event["resources"]) == ("defend", [])
+
+
+@pytest.mark.parametrize("kind", ["npc", "enemy"])
+@pytest.mark.parametrize("name", ["Vicious Mockery", "Sacred Flame", "Magic Missile", "Burning Hands", "Cure Wounds"])
+def test_a_spell_without_an_attack_roll_is_never_rolled_as_one(tmp_path, monkeypatch, kind, name):
+    rows = [{"name": name, "type": "spell", "attackBonus": 5, "damageDice": "1d6", "damageType": "force"}]
+    stated = [{"owner": "Orrin Vashti", "kind": "spellSlot", "name": "level1", "delta": -1}]
+    _told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": name, "resources": stated}], kind=kind, rows=rows)
+    assert (event["intent"]["action"], event["outcome"].get("swings")) == ("cast", None)
+
+
+def test_a_companions_own_wonder_stays_with_the_planner(tmp_path, monkeypatch):
+    rows = [{"name": "Salt Orchard's Mercy", "type": "spell", "attackBonus": 5, "damageDice": "2d6", "damageType": "necrotic"}]
+    _told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": "Salt Orchard's Mercy"}], rows=rows)
+    assert (event["intent"]["action"], event["outcome"].get("swings")) == ("cast", None)
 
 
 def test_a_creature_without_any_slots_has_the_spell_as_its_own_ability(tmp_path, monkeypatch):
