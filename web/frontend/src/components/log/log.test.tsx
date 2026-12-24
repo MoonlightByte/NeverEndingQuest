@@ -196,6 +196,13 @@ describe('InputBar', () => {
     render(<PhoneInput />)
     expect(screen.getByRole('button', { name: 'Send' }).textContent).toBe('Send')
     expect(screen.getByPlaceholderText('What do you do?')).toBeTruthy()
+
+    // While the hero is made there is nothing to do yet: the guide asks (#2577).
+    act(() => useSession.setState({ mode: 'starting' }))
+    expect(screen.queryByPlaceholderText('What do you do?')).toBeNull()
+    expect(screen.getByPlaceholderText('Type your answer...')).toBeTruthy()
+    act(() => useWorld.setState({ location: { currentLocation: 'Cold Forge', currentArea: 'Three Forges', currentLocationId: 'A01', currentAreaId: 'TF001', time: '', day: '', month: '', year: '' } as never }))
+    expect(screen.getByPlaceholderText('What do you do?')).toBeTruthy()
   })
 
   it('emits user_input with the trimmed draft and clears the field', () => {

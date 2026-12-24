@@ -19,7 +19,7 @@ import { RulesRollPanel } from '../log/RulesRollPanel'
 import { useEffect, useId, useRef, useState } from 'react'
 import { emitC } from '../../services/socket'
 import { PhoneActivity } from '../mobile/PhoneActivity'
-import { useSession } from '../../stores'
+import { useSession, useWorld } from '../../stores'
 import { useConnectionNotice } from '../../stores/connectionNotices'
 import { useTurnStatus } from './turnStatus'
 import { ThinkingMist, useDmBusy } from './ThinkingMist'
@@ -76,6 +76,9 @@ export function InputBar() {
   const dmBusy = useDmBusy()
   const gating = useComposerGating()
   const playing = useSession(s => s.mode === 'play')
+  // A started game that stands nowhere yet: its hero is being made, and the guide asks.
+  const nowhere = useWorld(s => !s.location?.currentLocation)
+  const making = useSession(s => s.mode === 'starting') && nowhere
   const rulesRoll = useRulesRoll((s) => s.prompt)
   const combatRoll = useRulesRoll((s) => s.combat)
   // #214: background welcome liveness - presentational, never locks input.
@@ -204,7 +207,7 @@ export function InputBar() {
         mobile ? <PhoneActivity busy={dmBusy} status={turnStatus}/> : turnStatus && <p className={dmBusy ? 'neq-turn-status neq-turn-status--busy' : 'neq-turn-status'} role="status"><ThinkingMist />{turnStatus}</p>}
       <div className="flex items-center">
         {mobile ? <textarea rows={1} ref={areaRef} aria-label="Player input" aria-describedby={returned ? hintId : undefined}
-          value={draft} disabled={gating.locked} placeholder="What do you do?"
+          value={draft} disabled={gating.locked} placeholder={making ? 'Type your answer...' : 'What do you do?'}
           onChange={e => edit(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
         /> : <input

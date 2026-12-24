@@ -535,6 +535,26 @@ def test_panel_nearby_uses_welcome_membership_and_keeps_hostiles(game, monkeypat
         client.disconnect()
 
 
+def test_a_game_without_a_hero_sends_no_invented_place(game, tmp_path):
+    import json
+
+    # #2577: after a Reset the tracker is empty; the page showed "UNKNOWN / Unknown" as its title.
+    web, _ = game
+    client = web.socketio.test_client(web.app)
+
+    def place(tracker):
+        (tmp_path / "party_tracker.json").write_text(json.dumps(tracker))
+        client.emit("request_location_data", {})
+        data = received(client, "location_data_response")["data"]
+        return data["currentLocation"], data["currentArea"]
+
+    try:
+        assert place({}) == ("", "")
+        assert place({"worldConditions": {"currentLocation": "Cold Forge", "currentArea": "Three Forges"}}) == ("Cold Forge", "Three Forges")
+    finally:
+        client.disconnect()
+
+
 def test_nearby_namesakes_never_inherit_sheet_stats(game, monkeypatch, tmp_path):
     import json
     from core.nql import occupants

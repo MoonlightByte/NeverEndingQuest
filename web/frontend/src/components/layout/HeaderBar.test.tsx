@@ -101,6 +101,15 @@ describe('startup parity', () => {
     expect(screen.getByText('Getting your adventure ready…')).toBeTruthy()
   })
 
+  it('shows no invented place while a new game stands nowhere yet', () => {
+    useWorld.setState({ location: { currentLocation: '', currentArea: '', currentLocationId: '', currentAreaId: '', time: '', day: '', month: '', year: '' } as never })
+    render(<HeaderBar />)
+
+    expect(screen.getByText('Location Unknown')).toBeTruthy()
+    expect(screen.queryByText('()')).toBeNull()
+    expect(screen.queryByText('Time Unknown')).toBeNull()
+  })
+
   it('shows the legacy terminal location fallback after hydration fails', () => {
     useWorld.setState({ location: null, locationError: 'unavailable' })
     render(<HeaderBar />)

@@ -177,10 +177,10 @@ export function HeaderBar() {
       </div>
 
       <div className="neq-header-location min-w-0 flex-1 text-center">
-        {preparing ? (ember ? null : <div className="neq-location-name">Getting your adventure ready…</div>) : location ? (
+        {preparing ? (ember ? null : <div className="neq-location-name">Getting your adventure ready…</div>) : location?.currentLocation ? (
           <><div className="neq-location-name truncate font-log text-sm font-bold text-accent">{ember && moduleTitle ? moduleTitle : locationName}</div><div className="neq-location-details truncate font-log text-xs text-secondary" title={location.currentLocationId ? `${location.currentAreaId}:${location.currentLocationId}` : undefined}>{locationDetails}</div></>
-        ) : locationError ? (
-          <div className="neq-location-name truncate font-log text-sm font-bold">Location Unknown</div>
+        ) : location || locationError ? (
+          ember ? null : <div className="neq-location-name truncate font-log text-sm font-bold">Location Unknown</div>
         ) : (
           <div className="neq-location-name truncate font-log text-sm font-bold">Loading location...</div>
         )}
