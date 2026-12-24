@@ -2308,6 +2308,16 @@ class _GenerationReader(threading.Thread):
         self.peer = {}
         self.output = None
         self.finished = False
+        self._ended = threading.Event()
+
+    def wait_ended(self, process, seconds):
+        """Wait up to ``seconds``, or only until the answer is in and the child
+        has exited: the pause between two looks must not add to every call."""
+        if self._ended.wait(seconds) and process.poll() is None:
+            try:
+                process.wait(timeout=seconds)
+            except subprocess.TimeoutExpired:
+                pass
 
     def _record(self, line):
         import json
@@ -2397,6 +2407,7 @@ class _GenerationReader(threading.Thread):
             pass
         finally:
             self.finished = True
+            self._ended.set()
 
 
 WAIT_PURPOSES = frozenset({
@@ -3922,7 +3933,7 @@ def _call_live_provider(
                 if background_capture:
                     scope.sealed.wait(max(0, min(0.025, remaining)))
                 else:
-                    time.sleep(max(0, min(0.25, remaining)))
+                    reader.wait_ended(process, max(0, min(0.25, remaining)))
                 if time.monotonic() >= next_heartbeat and not creator_check:
                     emit_status(
                         wizard_heartbeat() if setup_line else (
@@ -4510,4 +4521,9 @@ def _call_live_provider(*args, **kwargs):
 
 
 if __name__ == "__main__":
-    sys.exit(_child_main())
+    # The answer is framed and flushed, and this process holds nothing else to
+    # save. Taking the interpreter apart (over a thousand SDK modules) only
+    # keeps the player waiting: the parent goes on once this process is gone.
+    child_status = _child_main()
+    logging.shutdown()
+    os._exit(child_status)

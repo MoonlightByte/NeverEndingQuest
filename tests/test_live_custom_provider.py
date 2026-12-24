@@ -133,6 +133,9 @@ def handler(request):
         while len(list(Path('overlap').iterdir()))<2 and time.monotonic()<deadline:
             time.sleep(0.01)
         assert len(list(Path('overlap').iterdir()))==2, 'Provider calls were serialized'
+    if plan.get("slow_teardown"):
+        import atexit
+        atexit.register(lambda: (__import__("time").sleep(2), Path("teardown-ran").touch()))
     if plan.get("block"):
         import time
         time.sleep(30)
@@ -800,6 +803,33 @@ def test_creator_mark_preserves_stops(run_case, case, cancel_after_response, kin
     assert result["kind"] == kind, result
     assert len(result["http_requests"]) == sends
     assert result["stop"] == ("bad_key" if case == "latched" else None)
+
+
+def test_an_answered_child_does_not_make_the_player_wait_for_its_teardown(run_case):
+    result = run_case({"provider": "openai"}, {"slow_teardown": True})
+    assert result["kind"] == "success", result
+    assert not (Path(result["fixture_dir"]) / "teardown-ran").exists()
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "silent"])
+def test_the_wait_for_a_child_ends_with_the_child(answered):
+    from utils.capture import live_provider_call as live
+
+    script = "print('E 2');print('ok',end='',flush=True)" if answered else "import time;time.sleep(60)"
+    with subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE) as child:
+        reader = live._GenerationReader(child.stdout, time.monotonic())
+        reader.start()
+        try:
+            started = time.monotonic()
+            reader.wait_ended(child, 30 if answered else 0.1)
+            assert time.monotonic() - started < 25
+            assert reader.finished is answered
+            assert (child.poll() is not None) is answered
+            assert reader.output == (b"ok" if answered else None)
+        finally:
+            child.kill()
+            child.wait(timeout=5)
+            reader.join(timeout=5)
 
 
 @pytest.mark.parametrize("status", [429, None], ids=["http_429", "error_event_in_the_stream"])
