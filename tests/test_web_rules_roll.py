@@ -3400,7 +3400,7 @@ def test_what_is_told_of_a_quest_that_the_game_closed_is_kept(quest_game, monkey
     """The third smith is found, and the game closes the quest; then somebody tells where the smith had been.
     The engine's log takes no more of it, so the words stand beside it, and the reply goes on."""
     from core.managers import checks_state
-    from utils import quest_record
+    from utils import quest_player_formatter, quest_record
     from utils.capture.live_provider_call import LiveProviderSuperseded
 
     game, module, numbers = quest_game, quest_game.module, iter(range(99))
@@ -3412,16 +3412,23 @@ def test_what_is_told_of_a_quest_that_the_game_closed_is_kept(quest_game, monkey
                                          "late:%d" % next(numbers), module)["outcome"]
 
     def log(ident):
-        plot = quest_record.module_plot(module)
-        record = next(entry for key, _, entry in quest_record.entries(plot) if key == ident)
-        assert record["status"] in ("completed", "failed") and record["plotImpact"] == record["log"][-1]["text"]
-        return [(row["kind"], row["text"]) for row in record["log"]]
+        """For the journal writer. Every other reader has the engine's own log, and both the engine's last words."""
+        mine, theirs = (next(entry for key, _, entry in quest_record.entries(quest_record.module_plot(module, told=told))
+                             if key == ident) for told in (True, False))
+        words = [(row["kind"], row["text"]) for row in mine["log"]]
+        engine = [(row["kind"], row.get("text") or "") for row in quest_record.quest_view(module)[ident]["log"]]
+        assert [(row["kind"], row["text"]) for row in theirs.pop("log")] == engine == [row for row in words if row in engine]
+        assert mine.pop("log") and mine == theirs and mine["status"] in ("completed", "failed")
+        assert mine["plotImpact"] == engine[-1][1]
+        return words
+
+    journal = lambda: quest_record.plot_digest(quest_record.module_plot(module, told=True))  # noqa: E731
 
     game.quests.settle()
     staged = [quest_record.prepare_travel_update(dict(plotPointId="SQ005", newStatus=word, plotImpact=text), "way:" + word, module)
               for word, text in (("in progress", "The mill is dark."), ("completed", "The mill is lit."))]
     assert tell("SQ005", "in progress", "You ask for the smith.") == "applied"
-    digests = [quest_record.plot_digest(quest_record.module_plot(module))]
+    digests = [journal()]
     assert tell("SQ005", "completed", "The third smith is found.") == "applied" and game.quests.settle() and game.xp_of() == [100, 100]
     said = ["Bram told you that the smith hid in the mill.", "The smith had fled from the wardens."]
     assert tell("SQ005", "in progress", said[0]) == "applied" == tell("SQ005", "completed", said[1])
@@ -3444,8 +3451,10 @@ def test_what_is_told_of_a_quest_that_the_game_closed_is_kept(quest_game, monkey
         full.setattr(checks_state, "write_checks_state", Mock(side_effect=LiveProviderSuperseded("a newer turn")))
         with pytest.raises(LiveProviderSuperseded):  # that is no fault of the file: the turn ends
             tell("SQ005", "in progress", "Hail.")
-    digests += [quest_record.plot_digest(quest_record.module_plot(module))]
-    assert len(set(digests)) == 2 and not game.quests.settle() and game.xp_of() == [100, 100]
+    digests += [journal(), quest_player_formatter._capture_plot_source(str(folder), str(folder / "module_plot.json"))["digest"]]
+    monkeypatch.setattr(quest_player_formatter, "format_quest_batch", lambda quests: {key: "Told." for key in quests})
+    assert quest_player_formatter.apply_staged_player_quests(quest_player_formatter.prepare_player_quests(module)) == "committed"
+    assert len(set(digests)) == 2 and digests[1] == digests[2] and not game.quests.settle() and game.xp_of() == [100, 100]
     # Taken up again, it goes on behind them. A lost quest takes no such words: it is not over by the game.
     assert tell("SQ005", "reopened", "The smith is gone again.") == "applied" == tell("SQ005", "failed", "The smith is dead.")
     assert log("SQ005")[-3:] == [("note", "The mill is empty."), ("reopened", ""), ("failed", "The smith is dead.")]

@@ -132,7 +132,7 @@ def _capture_plot_source(module_dir, plot_path, busy_raises=None):
     # journal tracks the engine's record, not the file's bytes.
     from utils import quest_record
     engine_payload = quest_record.module_plot(os.path.basename(canonical_module),
-                                              busy_raises=busy_raises)
+                                              busy_raises=busy_raises, told=True)
     if isinstance(engine_payload, dict):
         payload = engine_payload
     return {
@@ -710,7 +710,7 @@ def apply_staged_player_quests(receipt):
             raise RuntimeError("module refresh is busy during T090 commit")
         with _quest_file_lock(receipt["target_path"]):
             from utils import quest_record
-            plot = quest_record.module_plot(receipt["module"])
+            plot = quest_record.module_plot(receipt["module"], told=True)
             if _quest_source_projection(plot or {}) != receipt["source_plot"]:
                 return "blocked_conflict"
             exists = os.path.exists(receipt["target_path"])

@@ -567,10 +567,9 @@ def open_quest_impacts(module, live, *, include_progress):
 def _overlay(record, view_record, authored_impact, own=(), told=()):
     """The plot entry with the engine's status and the newest impact. Its `own`
     parts are no requirements for a reader: with only them open it can begin.
-    `told`: what the storyteller told once the game had closed it (keep_told)."""
+    `told`: what the storyteller told once the game had closed it (keep_told); it joins
+    the log alone, and the impact stays the engine's."""
     log = [e for e in view_record.get("log") or [] if isinstance(e, dict)]
-    for row in reversed(told):  # each behind the entries that stood when it was told
-        log.insert(row["after"], {"kind": "note", "text": row["text"]})
     record["status"] = ENGINE_STATUS.get(str(view_record.get("status")), str(view_record.get("status")))
     texts = [e.get("text") for e in log if isinstance(e.get("text"), str) and e.get("text")]
     if texts:
@@ -584,6 +583,8 @@ def _overlay(record, view_record, authored_impact, own=(), told=()):
     record["open"] = [r for r in waits if r not in own]
     record["ready"] = bool(view_record.get("ready")) or bool(
         waits and not record["open"] and view_record.get("status") in ("unstarted", "started"))
+    for row in reversed(told):  # each behind the entries that stood when it was told
+        log.insert(row["after"], {"kind": "note", "text": row["text"]})
     # The engine's log, as it happened (#544: the journal summarizes this,
     # not the authored description).
     record["log"] = [
@@ -664,12 +665,14 @@ def module_complete(plot):
     return closed, len(main_plots), closed == len(main_plots) and len(main_plots) > 0
 
 
-def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any]]:
+def module_plot(module, *, root=".", busy_raises=None, told=False) -> Optional[Dict[str, Any]]:
     """The module_plot.json shape for readers: authored text from the file,
     status and impact from the engine's quests view (plus requires, open,
     ready, aheadOf, aheadReason). Without a document or engine: the file as
     it is, logged once per process. S8 R7: ``busy_raises`` bounds the view's
-    read and raises that class on a busy fence (never the file's statuses)."""
+    read and raises that class on a busy fence (never the file's statuses).
+    ``told``: with what was told of a closed quest in its log, for the writer of the
+    player's journal alone; no request of the storyteller or the reviewer has it."""
     module = (module or "").replace(" ", "_")
     data = played_plot(root, module)
     if not data:
@@ -693,16 +696,16 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
             warning("QUESTS: the engine's quest record for %s could not be read; plot status "
                     "read from module_plot.json" % module, category="plot_updates")
         return data
-    parts, told = played_parts(root, module), _told(module)
+    parts, late = played_parts(root, module), _told(module) if told else {}
     for point in data.get("plotPoints") or []:
         if not isinstance(point, dict):
             continue
         record = view.get(point.get("id"))
         if record is not None:
-            _overlay(point, record, point.get("plotImpact"), parts.get(point.get("id"), ()), told.get(point.get("id"), ()))
+            _overlay(point, record, point.get("plotImpact"), parts.get(point.get("id"), ()), late.get(point.get("id"), ()))
         for sq in point.get("sideQuests") or []:
             if isinstance(sq, dict) and view.get(sq.get("id")) is not None:
-                _overlay(sq, view[sq.get("id")], sq.get("plotImpact"), parts.get(sq.get("id"), ()), told.get(sq.get("id"), ()))
+                _overlay(sq, view[sq.get("id")], sq.get("plotImpact"), parts.get(sq.get("id"), ()), late.get(sq.get("id"), ()))
     _mark_bypassed(data)
     _offer_next(data, module, root, _deeds(played, parts), places, view)
     return data
