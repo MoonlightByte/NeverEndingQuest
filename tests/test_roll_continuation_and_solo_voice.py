@@ -8257,6 +8257,26 @@ def _forge_adventure(tmp_path, **changed):
     return Adventure(folder)
 
 
+def test_a_way_in_another_place_costs_a_deed_nothing_that_has_one_of_its_own(tmp_path):
+    from core.generators import quest_writer as w
+
+    rat = dict(name="Soot Rat", quantity=dict(min=1, max=1), disposition="hostile")
+    adv = _forge_adventure(tmp_path, ring=True, rooms=lambda rooms: "A01" in rooms and rooms["A01"].update(monsters=[rat]))
+
+    def kept(**more):
+        answer = _forge_answer()
+        answer["PP001"]["deeds"][0].update(more)
+        whole = w.joined(adv, [(list(answer), list(answer.values()))])
+        assert [text for ident, text in w.faults(adv, whole) if ident == "PP001" and "is not at A02" in text]  # the editor is told first
+        return {quest["id"]: quest["deeds"][0] for quest in w.usable(adv, whole)["quests"]}.get("PP001")
+
+    own = _forge_answer()["PP001"]["deeds"][0]["checks"]
+    deed = kept(checks=own + ["A01/skill:perception/12"], gone=["A01/soot_rat"])
+    assert deed["checks"] == own and deed["gone"] == []
+    assert kept(checks=["A01/skill:perception/12"], newCheck=None) is None
+    assert kept(checks=["A01/skill:perception/12"], newCheck=None, beingThere=True) is None  # to be there is not the deed
+
+
 @pytest.mark.parametrize("quest, change, said", [
     ("PP001", lambda q: q.update(deeds=[]), "has no deed"),
     ("PP001", lambda q: q.update(deeds=q["deeds"] * 5), "has more than 12 deeds"),
