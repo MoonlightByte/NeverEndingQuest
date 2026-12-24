@@ -1028,8 +1028,9 @@ def plain_departures(actions, origin):
         if not in_peace and not runs and not after and not misfit:
             return action
         rest = {key: value for key, value in params.items() if key != "resolutionMethod"}
-        if misfit and not after and outcome == "departed" and (oid in origin.unaware or leaving):
-            # Without a method these would count as passed by; the reply says that they were dealt with.
+        if (misfit and not after and outcome == "departed" and (oid in origin.unaware or leaving)
+                and isinstance(method, str) and method in OUTCOMES):
+            # Without a method these would count as passed by; one of the engine's own says that they were dealt with.
             rest["resolutionMethod"] = DERIVED_METHODS[outcome]
         if after and occupants.dm_action_line("resolveOccupant", rest, origin.module)[1]:
             return action

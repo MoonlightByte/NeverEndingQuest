@@ -2383,6 +2383,23 @@ def test_a_misfit_still_says_that_the_foes_were_dealt_with(bargain, said):
     assert game.each() == [25, 25]
 
 
+@pytest.mark.parametrize("said", ["", None, "none", "hid", 5, ["parley"]], ids=str)
+def test_a_method_that_is_none_of_the_engines_says_nothing_of_the_foes(bargain, said):
+    """An empty or invented method names no way of dealing with them: where the party hides or leaves they only passed by."""
+    game = bargain
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    draft = game.action(2, "departed", "x")
+    draft["parameters"]["resolutionMethod"] = said
+    bare = game.action(2, "departed", None)
+    acts, origin = _tidied(game, draft, move), game.xp.freeze(game.party)
+    assert bare in acts and game.xp.left_behind(bare, acts) and game.xp.problem(acts, origin) is None
+    _roll(game, "hides")
+    act, = _tidied(game, draft)
+    assert act == bare and not game.xp.is_settlement(act, game.xp.freeze(game.party))
+    game.play(act)
+    assert game.each() == [0, 0] and game.row()["count"] == 0
+
+
 @POST
 def test_a_misfit_for_somebody_who_is_no_foe_goes_back_as_before(group_game):
     game = group_game
