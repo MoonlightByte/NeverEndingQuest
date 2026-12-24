@@ -9128,6 +9128,24 @@ def test_a_new_hero_is_offered_an_adventure_made_in_play_once_it_is_joined(forge
     assert _offered_to_a_new_hero() == others + ["Three_Forges"]
 
 
+def test_a_later_start_offers_an_adventure_whose_mark_could_not_be_taken(forge_makers, forge_wish, monkeypatch):
+    forge_wish()
+    forge_makers.check = '{"safe": true, "reason": ""}'
+    unlink = Path.unlink
+
+    def held(path, *args, **kwargs):
+        if path.name == ".check-pending":
+            raise PermissionError(13, "held open")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", held)
+        assert forge_makers.start() == (["Three_Forges"], {})
+    assert forge_makers.joined("Three_Forges") and _offered_to_a_new_hero() == []
+    assert forge_makers.start() == ([], {})
+    assert _offered_to_a_new_hero() == ["Three_Forges"]
+
+
 def test_the_toolkit_and_the_headless_build_say_when_the_adventure_opens(forge_makers, monkeypatch, capsys):
     """Both make an adventure without the check; the start of the game asks for it."""
     import json

@@ -4650,6 +4650,19 @@ Respond with JSON:
                 )
             finally:
                 _SCAN_CHECK.reset(scan)
+                self._offer_joined_modules()
+
+    def _offer_joined_modules(self) -> None:
+        """Take the mark of a check without an answer from every joined adventure, also from one
+        that an earlier start joined and could not take it from."""
+        registry, _reason = self._read_registry_snapshot()
+        for mark in sorted(Path(self.modules_dir).glob("*/" + CHECK_PENDING)):
+            if registry and self.is_joined_registry_module(registry, mark.parent.name):
+                try:
+                    mark.unlink()
+                except OSError as exc:
+                    warning(f"Module {mark.parent.name} is joined, but a new hero is not offered it: {exc}",
+                            category="module_integration")
 
     def _note_lifecycle_blocked(self, reason) -> None:
         """List the modules a lifecycle-blocked scan left waiting.
@@ -4785,15 +4798,6 @@ Respond with JSON:
                     print(f"Failed to integrate module {module_name}: {e}")
                     continue
             
-            for module_name in integrated_modules:
-                try:
-                    (Path(self.modules_dir) / module_name / CHECK_PENDING).unlink()
-                except FileNotFoundError:
-                    pass
-                except OSError as exc:
-                    warning(f"Module {module_name} is joined, but a new hero is not offered it: {exc}",
-                            category="module_integration")
-
             if integrated_modules:
                 print(f"Successfully integrated {len(integrated_modules)} modules: {', '.join(integrated_modules)}")
             
