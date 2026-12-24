@@ -1416,24 +1416,40 @@ MODULE INDEPENDENCE RULES:
             start_area_id=entry["entryAreaId"],
             start_location_id=entry["entryLocationId"],
         )
-        self.create_module_summary(
-            story_first_data={
-                "outline": mutable_copy(result.outline),
-                "plot": plot,
-                "areas": areas,
-                "monsters": monsters,
-                "entry": entry,
-            }
-        )
+        # Once the rooms stand, no late step ends the build without an adventure (#2577).
+        try:
+            self.create_module_summary(
+                story_first_data={
+                    "outline": mutable_copy(result.outline),
+                    "plot": plot,
+                    "areas": areas,
+                    "monsters": monsters,
+                    "entry": entry,
+                }
+            )
+        except Exception as exc:
+            warning(f"Module summary generation failed (non-fatal): {exc}",
+                    category="module_generation")
         expected_context = expected_context_projection(
             module_name=self.config.module_name.replace("_", " "),
             module_id=self.config.module_name,
             areas=areas,
             plot=plot,
         )
-        self._reconcile_and_validate_context(expected_context=expected_context)
+        lair = {
+            f"PP{index:03d}" for index, beat in enumerate(result.outline["beats"], 1) if beat["isCrescendo"]
+        }
+        self._reconcile_and_validate_context(
+            expected_context=expected_context,
+            villain=(result.outline["opposition"]["name"],
+                     next((point["location"] for point in plot["plotPoints"] if point["id"] in lair), None)),
+        )
         self.create_bu_backups()
-        pipeline.cleanup_workspace()
+        try:
+            pipeline.cleanup_workspace()
+        except (OSError, ValueError) as exc:
+            warning(f"Story-first work folder was not cleared (non-fatal): {exc}",
+                    category="module_generation")
         self.log("Story-first module generation complete!")
         self.log(f"Output saved to: {self.config.output_directory}")
     
@@ -1947,12 +1963,18 @@ MODULE INDEPENDENCE RULES:
                 if str(location.get("locationId") or "").strip()
             }
         )
+        from core.generators.plot_generator import part_of_story
 
-        for area_id in self.areas_data:
+        names = [area["areaName"] for area in self.areas_data.values()]
+
+        for here, area_id in enumerate(self.areas_data):
             self.log(f"Generating plot for area {area_id}...")
             
             area_data = self.areas_data[area_id]
             location_data = self.locations_data[area_id]
+            part = part_of_story(names, here, [
+                (self.areas_data[done]["areaName"], plot.get("plotPoints") or [])
+                for done, plot in self.plots_data.items()])
             
             # Create area-specific context for plot generation
             area_specific_context = f"""
@@ -1991,6 +2013,7 @@ The area ID {area_id} is not a location ID and must never be used in those field
                         context_header=area_specific_context,
                         valid_location_ids=valid_location_ids,
                         repair=repair,
+                        part=part,
                     )
                 except ValueError as exc:
                     # An unparseable reply leaves nothing to repair.
@@ -2789,8 +2812,8 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
         
         # Note: Faction NPCs removed - location-generated NPCs are sufficient
 
-    def _reconcile_and_validate_context(self, expected_context=None):
-        """Publish, reconcile, reload, and validate one coherent context."""
+    def _reconcile_and_validate_context(self, expected_context=None, villain=("", None)):
+        """Publish, reconcile, reload, and validate one coherent context. ``villain``: story-first's, (name, place)."""
         context_path = os.path.join(
             self.config.output_directory,
             "module_context.json",
@@ -2832,17 +2855,29 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
                         )
 
             self.log("Step 6.5: Reconciling NPC names for consistency...")
-            if not reconciler.reconcile_all_areas(refresh_lock=refresh_lock):
-                raise OSError("NPC identity reconciliation did not commit")
+            people = {npc["name"] for npc in self.context.npcs.values()}
+            reconciled = reconciler.reconcile_all_areas(refresh_lock=refresh_lock)
             with refresh_lock():
                 with path_transaction_lock(context_path):
-                    self.context = ModuleContext.load(context_path)
+                    if reconciled:
+                        self.context = ModuleContext.load(context_path)
+                        self.npc_identity_decisions = self._people_made_one(people, *villain)
+                    else:
+                        warning("NPC identity reconciliation did not commit (non-fatal): "
+                                "every name stays as it was written", category="module_generation")
+                        self._undo_half_written_names(reconciler._transaction_path(), context_path)
                     self.log("Step 7: Validating module consistency...")
                     self.validate_module()
-                    validate_reconciled_context(
-                        expected_context,
-                        self.context.to_dict(),
-                    )
+                    try:
+                        validate_reconciled_context(
+                            expected_context,
+                            self.context.to_dict(),
+                        )
+                    except ValueError as exc:
+                        warning(f"Module context differs from the finished files (non-fatal): {exc}; "
+                                "it is made anew from them", category="module_generation")
+                        self.context = self._context_of_finished_files()
+                        self.validate_module()
             return
 
         # Lock order MUST be module_refresh -> context, matching the story-first
@@ -2899,6 +2934,71 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
         # failure leaves the reconciled module intact and NEVER aborts the build
         # (heal-forward -- a module is always produced).
         self._apply_npc_coherence(context_path)
+
+    def _undo_half_written_names(self, marker, context_path):
+        """T088 did not commit. It takes back its own writes; where it could not, it leaves its marker, and the
+        accepted areas and the context are written once more. A write that fails here is a fault of the disk."""
+        if os.path.exists(marker):
+            for area_id, area in self.areas_data.items():
+                self._atomic_save_json(f"areas/{area_id}.json", area)
+            os.remove(marker)
+        if not safe_write_json(context_path, self.context.to_dict()):
+            raise OSError("Could not write the module context")
+
+    def _people_made_one(self, before, villain, lair):
+        """Whom T088 took for one person, held as T104's decisions are (story-first has no T104), so that the
+        declaration keeps them once. ``before``: the names until then. Their home is the first of their places;
+        the villain's is the climax, as T101 has it."""
+        where = {
+            location["locationId"]: (area_id, index)
+            for area_id, area in self.locations_data.items()
+            for index, location in enumerate(area["locations"])
+        }
+        decisions = []
+        for person in self.context.npcs.values():
+            names = {person["name"], *person.get("aliases", [])}
+            places = [row["location"] for row in person["appears_in"] if row["location"] in where]
+            if len(names & before) < 2 or len(places) < 2:
+                continue
+            leads = villain.strip().casefold() in {name.strip().casefold() for name in names}
+            decisions.append({
+                "classification": "same_mobile_person",
+                "primaryOccurrenceId": lair if leads and lair in places else places[0],
+                "occurrences": [
+                    {"occurrenceId": place, "areaId": where[place][0], "locationIndex": where[place][1],
+                     "name": person["name"].strip()}
+                    for place in places
+                ],
+            })
+        return decisions
+
+    def _context_of_finished_files(self):
+        """The context anew from the files that the game plays with. A name that T088 has merged into another
+        one stays an alias of it."""
+        from utils.file_operations import safe_read_json
+
+        out, known = self.config.output_directory, self.context
+        context = ModuleContext.from_artifacts(out, base_context=known)
+        context.npcs = {}
+        for area_id in list(context.areas):
+            for room in safe_read_json(os.path.join(out, "areas", f"{area_id}.json"))["locations"]:
+                own = context.locations[room["locationId"]]
+                own["connections"] = [*room.get("connectivity", []), *room.get("areaConnectivityId", [])]
+                for npc in room.get("npcs", []):
+                    name = context.add_npc(npc["name"], area_id, room["locationId"], description=npc.get("description", ""))
+                    if name not in own["npcs"]:
+                        own["npcs"].append(name)
+        by_name = {npc["name"].casefold(): npc for npc in context.npcs.values()}
+        for npc in known.npcs.values():
+            labels = [npc["name"], *npc.get("aliases", [])]
+            kept = next((by_name[label.casefold()] for label in labels if label.casefold() in by_name), None)
+            if kept is not None:
+                kept["aliases"] = sorted({*kept["aliases"], *(label for label in labels if label.casefold() not in by_name)})
+        context.references = {
+            key: value for key, value in context.references.items()
+            if not key.startswith("npc:") or key[4:].casefold() in by_name
+        }
+        return context
 
     def _refresh_wait_reporter(self):
         """``on_wait`` for this builder's own (status, message) progress callback."""
@@ -3829,9 +3929,16 @@ def _ai_driven_module_creation_impl(
                 raise ModuleCreationContractError(
                     "per_area_locations must contain one valid integer per area"
                 )
-            if use_story_first:
-                raise ModuleCreationContractError(
-                    "per_area_locations is not supported by the story-first path yet"
+
+        # The story-first path gives every area the same number of places: numbers
+        # per area are a wish, and it takes their average (half goes up).
+        story_locations = locations_per_area
+        if per_area_locations:
+            story_locations = (2 * sum(per_area_locations) + num_areas) // (2 * num_areas)
+            if use_story_first and len(set(per_area_locations)) > 1:
+                info(
+                    f"Story-first: {story_locations} places in every area, for the wished {per_area_locations}",
+                    category="module_creation",
                 )
 
         # Enhance the concept with AI-provided context
@@ -3937,7 +4044,7 @@ def _ai_driven_module_creation_impl(
                     concept=narrative,
                     module_controls={
                         "numAreas": num_areas,
-                        "locationsPerArea": locations_per_area,
+                        "locationsPerArea": story_locations,
                         "levelMin": level_range.get("min", 3),
                         "levelMax": level_range.get("max", 5),
                         "adventureType": adventure_type,

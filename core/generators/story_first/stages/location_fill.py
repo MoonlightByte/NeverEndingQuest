@@ -7,11 +7,15 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import Any, Callable, Dict, Mapping, Optional
+import re
+import unicodedata
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 import jsonschema
 
 from core.generators.combat_finale import STORY_FIRST_ROSTERS, surviving_choice
+from utils.enhanced_logger import warning
+from utils.status_words import name_without_status_words, status_word_refusal
 
 from ..contracts import (
     AcceptedAreas,
@@ -22,8 +26,13 @@ from ..contracts import (
     StorySeed,
     mutable_copy,
 )
-from ..compilers import normalize_ascii_typography, project_side_threads_to_locations
+from ..compilers import (
+    normalize_ascii_typography,
+    place_treasure,
+    project_side_threads_to_locations,
+)
 from ..validators import (
+    TRUSTED_LOCATION_FIELDS,
     validate_side_thread_location_projection,
     validate_story_first_location_result,
 )
@@ -33,12 +42,112 @@ from .plot_derivation import trusted_mappings
 TASK_ID = "T026"
 
 
+# Latin letters whose names do not say which plain letter they are.
+_LATIN = str.maketrans({"\u0131": "i", "\u00f0": "d", "\u00d0": "D", "\u00fe": "th", "\u00de": "Th"})
+
+
+def _plain(value: Any) -> Any:
+    """The value with every text in ASCII: an accent goes, its letter stays. A text that would lose a letter stays
+    as it was written, for `issues` to name (#2577)."""
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    if not isinstance(value, str) or value.isascii():
+        return value
+    out = []
+    for char in unicodedata.normalize("NFKD", normalize_ascii_typography(value)[0].translate(_LATIN)):
+        letter = None if char.isascii() else re.match(r"LATIN (SMALL|CAPITAL) (?:LETTER|LIGATURE) ([A-Z]{1,2})\b", unicodedata.name(char, ""))
+        if letter:
+            out.append(letter[2].lower() if letter[1] == "SMALL" else letter[2].capitalize())
+        elif char.isascii() or char.casefold().isascii():
+            out.append(char if char.isascii() else char.casefold())
+        elif char.isalnum():
+            return value
+        elif not unicodedata.combining(char):
+            out.append("/" if char == "\u2044" else " ")  # the stroke of a fraction; any other sign
+    text = "".join(out)
+    return text if text.strip() else value
+
+
+def _not_plain(value: Any, path: str = "") -> Iterable[Tuple[str, str]]:
+    """(path, text) of each text that is not ASCII."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from _not_plain(item, f"{path}.{key}" if path else str(key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _not_plain(item, f"{path}[{index}]")
+    elif isinstance(value, str) and not value.isascii():
+        yield path, value
+
+
+class RoomRules:
+    """What this creator asks of a room beyond T026's own form (#2577). It had been checked only when T026 was done, and
+    one slip cost the whole adventure. Now T026 is told `issues` with the one repair that it has anyway; what the game
+    knows by itself is put right without a word (`settle`), and what is still wrong at the end is left out (`drop`)."""
+
+    def __init__(self, outline: Mapping[str, Any], seed: Mapping[str, Any]):
+        self.briefed = [brief["name"].strip() for brief in outline["creatureBriefs"]]
+        self.party = {_plain(str(name)).strip().casefold() for name in seed.get("campaignContext", {}).get("partyNames", ())}
+
+    @staticmethod
+    def _rows(location: Mapping[str, Any], field: str) -> List[Tuple[int, Dict[str, Any]]]:
+        rows = location.get(field)
+        return [(index, row) for index, row in enumerate(rows if isinstance(rows, list) else [])
+                if isinstance(row, dict) and isinstance(row.get("name"), str)]
+
+    def _stranger(self, row: Mapping[str, Any]) -> bool:
+        return row["name"].strip().casefold() not in {name.casefold() for name in self.briefed}
+
+    def _of_the_party(self, row: Mapping[str, Any]) -> bool:
+        return row["name"].strip().casefold() in self.party
+
+    def issues(self, location: Mapping[str, Any]) -> List[Tuple[str, str]]:
+        """[(path in the room, what is wrong)]"""
+        known = "use only these names: " + ", ".join(self.briefed) if self.briefed else "creatureBriefs is empty, so monsters must be []"
+        found = {path: "use ASCII letters only, not %r" % text for path, text in _not_plain(location)}
+        found.update(("monsters[%d].name" % index, "%r is not in creatureBriefs; %s" % (row["name"], known))
+                     for index, row in self._rows(location, "monsters") if self._stranger(row))
+        found.update(("npcs[%d].name" % index, "%r is a member of the party; give this person another name" % row["name"])
+                     for index, row in self._rows(location, "npcs") if self._of_the_party(row))
+        return list(found.items())
+
+    def settle(self, locations: List[Dict[str, Any]], stubs: Iterable[Mapping[str, Any]]) -> None:
+        """Nothing that T026 made up is lost by this."""
+        for location, stub in zip(locations, stubs):
+            location.update({key: _plain(value) for key, value in location.items()})
+            location.update({field: copy.deepcopy(stub[field]) for field in TRUSTED_LOCATION_FIELDS if field in stub})
+            for _, row in self._rows(location, "npcs"):
+                if status_word_refusal(row["name"]):
+                    row["name"] = name_without_status_words(row["name"]) or row["name"]
+
+    def drop(self, locations: List[Dict[str, Any]]) -> Set[str]:
+        """The ids of the rooms that lost somebody."""
+        poorer = set()
+        for location in locations:
+            for field, wrong in (("monsters", self._stranger),
+                                 ("npcs", lambda row: self._of_the_party(row) or bool(status_word_refusal(row["name"])))):
+                gone = {index for index, row in self._rows(location, field) if wrong(row)}
+                if gone:
+                    names = [row["name"] for index, row in self._rows(location, field) if index in gone]
+                    warning(f"T026: {location['locationId']} goes on without these {field}: {names}", category="module_generation")
+                    location[field] = [row for index, row in enumerate(location[field]) if index not in gone]
+                    poorer.add(location["locationId"])
+        return poorer
+
+
 def context_header(
     outline: AcceptedOutline,
     area: Mapping[str, Any],
     beat_to_plot: Mapping[str, str],
+    beat_locations: Mapping[str, str],
 ) -> str:
-    """Return the authoritative accepted-story slice prepended to T026."""
+    """Return the authoritative accepted-story slice prepended to T026.
+
+    A side thread goes only to the area of its host: told to every area, each one
+    put its people and things into its own places (#2577)."""
+    here = {location["locationId"] for location in area["locations"]}
     assigned = {
         beat for location in area["locations"] for beat in location.get("beatIds", [])
     }
@@ -60,7 +169,11 @@ def context_header(
         ),
         "beats": mutable_copy(beats),
         "plotPointIdsByBeat": {beat["id"]: beat_to_plot[beat["id"]] for beat in beats},
-        "sideThreads": mutable_copy(outline.value["sideThreads"]),
+        "sideThreads": [
+            mutable_copy(thread)
+            for thread in outline.value["sideThreads"]
+            if beat_locations[thread["anchorBeatId"]] in here
+        ],
         "creatureBriefs": mutable_copy(outline.value["creatureBriefs"]),
     }
     return (
@@ -106,7 +219,7 @@ def run(
     locationfile_schema: Mapping[str, Any],
     generate_batch: Optional[Callable[..., Dict[str, Any]]] = None,
 ) -> AcceptedAreas:
-    """Fill each trusted area stub through T026, without changing T026 mechanics."""
+    """Fill each trusted area stub through T026, which is told this creator's own rules for a room."""
     # #2018: compared with the provider the build started on
     from utils.build_inputs import build_provider as get_provider
 
@@ -149,7 +262,10 @@ def run(
             module_data=module,
             location_stubs=copy.deepcopy(area["locations"]),
             excluded_names=list(seed.campaign_context.get("partyNames", ())),
-            context_header=context_header(outline, frozen_area, beat_to_plot),
+            context_header=context_header(
+                outline, frozen_area, beat_to_plot, world.beat_locations
+            ),
+            room_rules=RoomRules(outline_value, seed_value),
             **finale_options,
         )
         choice = result.pop("finale_choice", None)
@@ -187,6 +303,9 @@ def run(
         outline_value,
         mutable_copy(world.beat_locations),
         thread_to_quest,
+    )
+    generated_areas = place_treasure(
+        generated_areas, world.beat_locations[outline.value["beats"][0]["id"]]
     )
     for area in generated_areas:
         jsonschema.validate({"locations": area["locations"]}, mutable_copy(loca_schema))

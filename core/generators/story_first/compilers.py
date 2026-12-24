@@ -411,13 +411,153 @@ def compile_side_thread_projection(
     thread: Mapping[str, Any], quest_id: str
 ) -> Dict[str, str]:
     """Project one accepted creative thread into exact runtime prose fields."""
-    title = str(thread["title"])
-    description = f"{thread['hook']} Main-story payoff: {thread['mainStoryPayoff']}"
+    title, hook = str(thread["title"]), str(thread["hook"])
+    # The player reads the description in the journal: what the thread is good for in
+    # the main story is told to the DM alone (#2577).
     return {
         "title": title,
-        "description": description,
-        "plotHook": f"[{quest_id}] {title}: {description}",
+        "description": hook,
+        "plotHook": f"[{quest_id}] {title}: {hook} Main-story payoff: {thread['mainStoryPayoff']}",
     }
+
+
+def side_story_count(outline: Mapping[str, Any]) -> int:
+    """The side threads, and the beats that become side quests in the end."""
+    return len(outline["sideThreads"]) + sum(_may_be_left_out(beat) for beat in outline["beats"])
+
+
+def _may_be_left_out(beat: Mapping[str, Any]) -> bool:
+    return bool(beat["optionalTerminal"] and beat["prerequisites"] and not beat["isCrescendo"])
+
+
+def threads_off_the_last_step(outline: Dict[str, Any]) -> int:
+    """A side thread at the last main beat is found when the story is over: it goes to an earlier beat of the same
+    area, else to the beat before the last (#2577). In place; returns how many went."""
+    main = [beat for beat in outline["beats"] if not _may_be_left_out(beat)]
+    *earlier, last = main
+    choices = [beat["id"] for beat in earlier if beat["areaRoleId"] == last["areaRoleId"]] or [
+        beat["id"] for beat in earlier if beat["id"] in last["prerequisites"]
+    ]
+    anchored = [thread["anchorBeatId"] for thread in outline["sideThreads"]]
+    moved = 0
+    for thread in outline["sideThreads"] if choices else ():
+        if thread["anchorBeatId"] == last["id"]:
+            # The one with the fewest threads, and of those the latest.
+            thread["anchorBeatId"] = min(reversed(choices), key=anchored.count)
+            anchored.append(thread["anchorBeatId"])
+            moved += 1
+    return moved
+
+
+def optional_steps_to_side_quests(
+    plot: Mapping[str, Any],
+    areas: Iterable[Mapping[str, Any]],
+    outline: Mapping[str, Any],
+    beat_to_plot: Mapping[str, str],
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """A beat that may be left out ends as a side quest: as a main step it would have to be done before the module is
+    complete (#2577). Done last of all, on the finished plot: the step has its own place by then, its area was told of
+    it, and T100 has written its text for the player. A step that does not fit stays a main step."""
+    plot, areas = copy.deepcopy(plot), copy.deepcopy(list(areas))
+    rooms = {room["locationId"]: room for area in areas for room in area["locations"]}
+    points = plot["plotPoints"]
+    taken = {quest["id"] for point in points for quest in point["sideQuests"]}
+    free = (ident for ident in (f"SQ{number:03d}" for number in range(1, 1000)) if ident not in taken)
+    left_out = {beat_to_plot[beat["id"]]: beat for beat in outline["beats"] if _may_be_left_out(beat)}
+    left_out = {row["id"]: left_out[row["id"]] for row in points if row["id"] in left_out and not row["nextPoints"]}
+    *_, last = [None, *(row for row in points if row["id"] not in left_out)]
+    if last is None or set(last["nextPoints"]) - set(left_out):
+        return plot, areas  # the last step leads on
+    for ident, beat in left_out.items():
+        point = next(row for row in points if row["id"] == ident)
+        before = [row for row in points if ident in row["nextPoints"]]
+        if not before or any(row is not last and row["nextPoints"] == [ident] for row in before):
+            continue  # nothing leads to it, or a main step would lead nowhere
+        # Beside the last step it would be found when the story is over.
+        host = next((row for row in reversed(before) if row is not last),
+                    next((row for row in reversed(points) if last["id"] in row["nextPoints"]), last))
+        for row in before:
+            row["nextPoints"].remove(ident)
+        quest_id = next(free)
+        payoff = " ".join(beat["consequences"]) or beat["purpose"]
+        told = compile_side_thread_projection(
+            {"title": point["title"], "hook": point["description"], "mainStoryPayoff": payoff}, quest_id
+        )
+        host["sideQuests"] += [
+            {
+                "id": quest_id,
+                "title": told["title"],
+                "description": told["description"],
+                "involvedLocations": [point["location"]],
+                "status": "not started",
+                "plotImpact": "",
+            },
+            *point["sideQuests"],
+        ]
+        rooms[point["location"]]["plotHooks"].append(told["plotHook"])
+        points.remove(point)
+    return plot, areas
+
+
+def treasure_of(level: int) -> Tuple[List[int], int]:
+    """(the gold of each purse, the number of healing potions) for one area (#2577).
+
+    Counted in the shipped adventures: 24 gold pieces for each area of level 1 to 2
+    and 39 for each of level 3 to 5, coins and goods together; with the potions that
+    each hero is given, about two potions for each area in the first and one in the second."""
+    gold = 20 + 5 * max(1, level)
+    small = 5 * round(gold * 0.4 / 5)
+    return [small, gold - small], 2 if level <= 2 else 1
+
+
+def _is_foe(being: Mapping[str, Any], default: str) -> bool:
+    return str(being.get("disposition") or default).casefold() == "hostile"
+
+
+def place_treasure(
+    areas: List[Dict[str, Any]], entry_location_id: str
+) -> List[Dict[str, Any]]:
+    """Give each area its coins and potions as loot lines, in the words of the shipped
+    adventures. Coins lie where a foe is, with or without a friend beside it (a guarded
+    prisoner), else where nobody lives; what lies among friendly people alone is theirs. Potions lie where nobody is, else with a foe or a friend, and
+    rather in the first places than in the last; coins the other way round.
+    An area without such a place leaves its coins to the others. Never where the party
+    begins. Only typed facts choose; nothing here can fail a build."""
+    placed = copy.deepcopy(areas)
+    rooms = []
+    for number, area in enumerate(placed):
+        for room in area["locations"]:
+            if room["locationId"] == entry_location_id:
+                continue
+            foe = any(_is_foe(being, "hostile") for being in room["monsters"]) or any(
+                _is_foe(being, "indifferent") for being in room["npcs"]
+            )
+            friend = any(not _is_foe(being, "indifferent") for being in room["npcs"])
+            rooms.append((number, room, foe, friend))
+    given: Dict[str, int] = {}
+
+    def put(area_number: int, line: str, choices: List[Tuple[int, Dict[str, Any], int]]) -> None:
+        """``choices``: (area, room, how well it fits; lowest first), the best place first among equals."""
+        if not choices:
+            return
+        _, room, _ = min(
+            choices,
+            key=lambda choice: (
+                choice[0] != area_number, given.get(choice[1]["locationId"], 0), choice[2],
+            ),
+        )
+        given[room["locationId"]] = given.get(room["locationId"], 0) + 1
+        room["lootTable"].append(line)
+
+    for number, area in enumerate(placed):
+        purses, potions = treasure_of(area["recommendedLevel"])
+        for gold in reversed(purses):  # the larger one first: it goes to the better place
+            put(number, f"Purse with {gold} gold pieces",
+                [(at, room, 0 if foe else 1) for at, room, foe, friend in reversed(rooms) if foe or not friend])
+        for _ in range(potions):
+            put(number, "Potion of Healing (restores 2d4 + 2 hit points)",
+                [(at, room, 1 if foe else 2 if friend else 0) for at, room, foe, friend in rooms])
+    return placed
 
 
 def project_side_threads_to_locations(

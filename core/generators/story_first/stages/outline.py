@@ -5,19 +5,32 @@
 
 from __future__ import annotations
 
+import copy
 import json
 
 from utils.xp import normalize_authored_cr
 from typing import Any, Iterable, Mapping, Tuple
 
-from ..contracts import AcceptedOutline, StorySeed, outline_schema
-from ..execution import CompletionGateway, execute_structured_stage
+from ..compilers import side_story_count, threads_off_the_last_step
+from ..contracts import AcceptedOutline, StageEvidence, StorySeed, outline_schema
+from ..execution import (
+    CompletionGateway,
+    SemanticCorrectionError,
+    StageExecutionError,
+    execute_structured_stage,
+)
 from ..settings import STAGE_POLICIES, StagePolicy
 from ..validators import semantic_outline_checks
 
 
 TASK_ID = "T098"
 SCHEMA_NAME = "story_first_outline"
+
+
+def side_thread_count(controls: Mapping[str, Any]) -> int:
+    """Three side quests, four from three areas on; fewer where there are few places."""
+    areas = controls["numAreas"]
+    return min(3 if areas < 3 else 4, max(1, areas * controls["locationsPerArea"] // 2))
 
 
 def prompts(
@@ -70,6 +83,11 @@ these overused priors unless the seed explicitly contains them:
         + (
             f"\nUse exactly {seed_value['moduleControls']['numAreas']} abstract area roles. "
             "Choose the number of beats the specific story needs."
+            f"\nWrite {side_thread_count(seed_value['moduleControls'])} side threads. Each is a small "
+            "story of its own: somebody or something that no beat is about, and something at stake that "
+            "is not the main task again. Everything that a thread needs is in the area of its "
+            "anchorBeatId, and it can be finished there. Anchor them at different beats, never more than "
+            "two at the same one. The hook is what the player reads: whom it troubles and what is asked for."
         )
     )
     return system, user
@@ -89,28 +107,55 @@ def run(
     blocked_terms = tuple(blocklist)
     system_prompt, user_prompt = prompts(seed, blocked_terms)
     schema = outline_schema()
+    wanted = side_thread_count(seed.module_controls)
+    short = []  # the first good outline with too few side threads, and its metrics
 
     def gate(value):
         metrics = semantic_outline_checks(value, seed.to_prompt_value())
         for brief in value["creatureBriefs"]:
             brief["targetCR"] = normalize_authored_cr(brief["targetCR"])
+        threads_off_the_last_step(value)
+        written = side_story_count(value)
+        # Asked for once more, and never a reason to lose the outline.
+        if written < wanted and not short:
+            short.append((copy.deepcopy(value), metrics))
+            raise SemanticCorrectionError([{
+                "invariant": "side_thread_count",
+                "offending": f"{written} side threads",
+                "expectation": f"write {wanted} side threads",
+            }])
         return metrics
 
-    result = execute_structured_stage(
-        stage="outline",
-        task_id=TASK_ID,
-        schema_name=SCHEMA_NAME,
-        provider=provider,
-        model=model,
-        model_options=model_options,
-        temperature=policy.temperature,
-        schema=schema,
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        max_attempts=policy.max_attempts,
-        semantic_gate=gate,
-        gateway=gateway,
-    )
+    try:
+        result = execute_structured_stage(
+            stage="outline",
+            task_id=TASK_ID,
+            schema_name=SCHEMA_NAME,
+            provider=provider,
+            model=model,
+            model_options=model_options,
+            temperature=policy.temperature,
+            schema=schema,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            max_attempts=policy.max_attempts,
+            semantic_gate=gate,
+            gateway=gateway,
+        )
+    except StageExecutionError as exc:
+        if not short:
+            raise
+        value, metrics = short[0]
+        return AcceptedOutline(
+            value=value,
+            evidence=StageEvidence(
+                stage="outline",
+                attempts=exc.evidence.attempts,
+                result="accepted",
+                failure_classes=exc.evidence.failure_classes,
+            ),
+            metrics=metrics,
+        )
     return AcceptedOutline(
         value=result.value, evidence=result.evidence, metrics=result.metrics
     )
