@@ -318,7 +318,7 @@
             "locationId": "NC05",
             "description": "Atop this windswept hill stand crumbling ruins. The Voidstone is dead: dull grey splinters lie in the cradle of the old altar, and the veins that ran from it into the ground have gone dark. The air is clear, and the wind smells of rain and leaves.",
             "omit": {"features": [0, 1, 3], "dcChecks": [0, 1, 2], "plotHooks": [0, 2]},
-            "dmInstructions": "The Voidstone is destroyed: nothing is left to do for it. Malarok and any defenders that the occupants list still shows are still here, and beating him is still to do. The Void Energy Discharge and the Reality Distortion Field are over, and the altar holds only dead splinters. The souls that the crystal at the altar held have gone free; none of the captives the bandits sent north survived, and the party can carry that word home. The northern forest begins to heal."
+            "dmInstructions": "The Voidstone is destroyed: nothing is left to do for it. Malarok and any defenders that the occupants list still shows are still here. If that list still shows Malarok, beating him is still to do. The Void Energy Discharge and the Reality Distortion Field are over, and the altar holds only dead splinters. The souls that the crystal at the altar held have gone free; none of the captives the bandits sent north survived, and the party can carry that word home. The northern forest begins to heal."
           }
         ]}
       ],
