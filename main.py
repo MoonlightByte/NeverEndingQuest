@@ -7531,8 +7531,9 @@ def _module_join_refusal_line(refusal):
     )
 
 
-def _show_module_refusals(refusals):
-    """Remember delivered check notices per installed adventure in this game root."""
+def _show_module_refusals(refusals, playing=""):
+    """Remember delivered check notices per installed adventure in this game root.
+    A check without a verdict only keeps the way in shut: no line for the one being played."""
     from utils.player_notice import MODULE_CHECK_NOTICES, remember_module_notices
 
     changed = False
@@ -7541,6 +7542,8 @@ def _show_module_refusals(refusals):
         module = refusal.get("module")
         if refusal.get("cause") != "check_unavailable" or not isinstance(module, str) or not module:
             show_player_notice(_module_not_joined_line(refusal))
+            continue
+        if module == playing:
             continue
         if delivered is None:
             record = (safe_read_json(MODULE_CHECK_NOTICES, quiet=True)
@@ -7570,8 +7573,8 @@ def _module_not_joined_line(refusal):
         )
     if cause == "check_unavailable":
         return (
-            "We couldn\u2019t check %s. You can keep playing. We\u2019ll try again next time you start."
-            % _module_label(refusal.get("module"))
+            "The way to %s isn\u2019t open yet. We\u2019ll try again next time you start."
+            % _module_display_title(refusal.get("module"))
         )
     if cause == "unproven":
         # Publication was indeterminate (issue #608): the files could not be
@@ -13180,7 +13183,8 @@ def _main_game_loop(startup_authority, turn_authority):
                 _queue_library_notice(_module_joined_line(imported))
             for refusal in refresh_result.get("import_required", []):
                 show_player_notice(_module_join_refusal_line(refusal))
-            _show_module_refusals(refresh_result.get("not_joined", []))
+            _show_module_refusals(refresh_result.get("not_joined", []),
+                                  str(party_tracker_data.get("module") or "").replace(" ", "_"))
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception as refresh_exc:
