@@ -2451,6 +2451,15 @@ def read_sheet_waiting(path, name=None, scope=None, load=None):
                             _sheet_wait_line(path, name))
 
 
+def _nothing_to_count(operation):
+    """Whether an added effect has nothing the engine counts: no modifier, no change on apply or remove,
+    not invisible. It only says in words that the spell runs."""
+    effect = operation.get("effect") if isinstance(operation, dict) and operation.get("op") == "add" else None
+    return isinstance(effect, dict) and not (
+        effect.get("modifiers") or effect.get("onApply") or effect.get("onRemove")
+        or "invisible" in (effect.get("conditions") or []))
+
+
 def _effect_operations(operation):
     """A managed effect operation as a list: one dict, a list of dicts, or none."""
     if isinstance(operation, dict):
@@ -3472,9 +3481,11 @@ Character Role: {character_role}
             if opening_hold is not None:
                 # #1827: a declared opening cast pays at the cast, by its own
                 # turn's resource row, as any in-fight cast does. Held only when
-                # the payment bought nothing yet: no other change, no effect.
+                # the payment bought nothing yet: no other change, and no effect
+                # or (#2577) only effects the engine has nothing to count in.
+                early = managed_effect_operation or []
                 opening_hold["held"] = (bool(casting_resource.get("spell")) and updates == payment
-                                        and not managed_effect_operation)
+                                        and all(_nothing_to_count(item) for item in early))
                 if opening_hold["held"]:
                     # A payment the pool cannot cover still stops the fight (#1731).
                     refusal = prepare_character_delta(
@@ -3483,7 +3494,12 @@ Character Role: {character_role}
                     )[2].get("engine_refusal")
                     if refusal:
                         raise EngineRefusedChange(refusal)
+                    info("OPENING_HOLD: %s: %s is not paid before the fight; held for the cast: %s%s" % (
+                        character_name, casting_resource["spell"], json.dumps(payment),
+                        "; effect left out: %s" % ", ".join(str(item["effect"].get("name")) for item in early)
+                        if early else ""), category="character_updates")
                     updates = {}
+                    managed_effect_operation = None
 
             # Update debug data with parsed updates
             debug_data["parsed_updates"] = updates

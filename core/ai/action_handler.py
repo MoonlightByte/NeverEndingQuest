@@ -6354,7 +6354,8 @@ def stage_encounter_payments(actions):
     with a castingResource object before the reply's first createEncounter;
     the turn loop skips them and the encounter runs them after its fight is
     built, before play, so a failed setup spends nothing. ``committed``:
-    every other earlier action, which runs in order as before.
+    every other earlier action, which runs in order as before. ``concentration``:
+    what each staged payer concentrates on now, before any of them has run.
     """
     if not isinstance(actions, list):
         return None
@@ -6372,11 +6373,32 @@ def stage_encounter_payments(actions):
     return {
         "actions": copy.deepcopy(actions),
         "encounter_index": encounter_index,
+        "concentration": {index: _payer_concentration(actions[index]) for index in staged},
         "staged": staged,
         "committed": [index for index in range(encounter_index) if index not in staged],
         "held": [],
         "paid": False,
     }
+
+
+def _payer_concentration(action):
+    """The concentration record on the sheet of a staged payment's caster, or None."""
+    from core.managers.concentration_runtime import current_record
+
+    return current_record((action.get("parameters") or {}).get("characterName"))
+
+
+def _cast_by_this_reply(payments, index):
+    """Whether an earlier action of this reply already cast the spell that this
+    payment pays for: an effect it laid on a friend wrote the caster's
+    concentration record. A record from before the reply is an older cast."""
+    from core.nql.resources import SPELL_KEYS_BY_NAME
+
+    action = payments["actions"][index]
+    record = _payer_concentration(action)
+    if not record or record == payments["concentration"].get(index):
+        return False
+    return SPELL_KEYS_BY_NAME.get(record.get("name")) == action["parameters"]["castingResource"].get("spell")
 
 
 def _payment_label(action):
@@ -6431,13 +6453,14 @@ def _pay_encounter(payments, party_tracker_data, location_data, conversation_his
 
     #1827: a payment for a declared opening cast that bought nothing yet is
     held, not spent: the cast pays when it happens, as any in-fight cast does.
+    A spell this reply has already laid on a friend was cast, and is paid.
 
     Returns None once all are paid, else the first payment's own result (a
     Rules Error or a failure), which ends the turn before the fight starts.
     """
     offers_opening = _offers_opening_action(payments)
     for index in payments["staged"]:
-        opening_hold = {} if offers_opening else None
+        opening_hold = {} if offers_opening and not _cast_by_this_reply(payments, index) else None
         result = process_action(
             payments["actions"][index], party_tracker_data, location_data, conversation_history,
             invocation_claim=invocation_claim,
