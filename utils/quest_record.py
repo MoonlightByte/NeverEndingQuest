@@ -1187,14 +1187,20 @@ def _journal_file_owed(module, root=".") -> bool:
 ARRIVALS = "arrivals"
 
 
-def _declared(root, module, field):
-    """One list of the author's declaration, or nothing."""
+def _declared(root, module, field, unread=()):
+    """One list of the author's declaration; () where the author says nothing, or has no such
+    file. ``unread``: the answer where there is one that cannot be read, or not just now, for a
+    caller that must not take this for silence."""
     from utils.completed_scenes import authored_field
     try:
         named = authored_field(root, module, field)
-    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+    except FileNotFoundError:
         return ()
-    return named if isinstance(named, list) else ()
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return unread
+    if named is None:
+        return ()
+    return named if isinstance(named, list) else unread
 
 
 def _played_blocks(plot, module, root) -> List[Tuple[str, Dict[str, Any]]]:
@@ -1233,6 +1239,25 @@ def on_record(row, module, known, people=None) -> Optional[Dict[str, Any]]:
     own = known.get("occ:%s/%s/%s" % (module, row.get("locationId"), row.get("occupant")))
     return own if own is not None else known.get(
         row.get("home") or (people or {}).get((row.get("locationId"), row.get("occupant"))))
+
+
+def lets_pass(deed, module, known, root) -> bool:
+    """Whether all whom this typed deed names, and whom nobody has dealt with, are creatures, or
+    people whom the engine has as friendly: a party that got past them and went on is past the
+    step. Never another person or the declared boss, nor somebody the engine has no record of;
+    and never where the author has written which steps end by coming there (`arrivals`), for then
+    the others do not. A declaration that cannot be read may say either, so nobody is passed
+    until it can. ``known``: as in on_record."""
+    rows = (deed or {}).get("resolved") or []
+    arrivals = _declared(root, module, ARRIVALS, unread=None)
+    great = _declared(root, module, "bossEncounters", unread=None)
+    if not rows or arrivals or arrivals is None or great is None:
+        return False
+    bosses = {"occ:%s/%s/%s" % (module, row.get("locationId"), row.get("occupant"))
+              for row in great if isinstance(row, dict)}
+    named = [on_record(row, module, known) for row in rows]
+    return all(who is not None and (who.get("count") == 0 or who["id"] not in bosses and (
+        who.get("kind") == "creatures" or who.get("attitude") == "friendly")) for who in named)
 
 
 def _typed_blocks(plot, module, arrivals=()) -> List[Tuple[str, Dict[str, Any]]]:
@@ -1656,7 +1681,10 @@ def _go_on(module, root, deeds) -> List[str]:
 # never says that it is done leaves the party without a way on. The party's own ways end it:
 # it was in all the rooms since the step was open to it, and it has gone on. Being there ends
 # nothing (see _typed_blocks). So it is with a step that names somebody who has come to
-# their end somewhere else since the author wrote it: that deed cannot be done any more. Nor
+# their end somewhere else since the author wrote it: that deed cannot be done any more. And a
+# beast that the party got past, or a friendly person it left, holds up no story (lets_pass):
+# the engine has them where they were, and the party's ways show that it has been there and
+# stands where the next step is. Nor
 # does this end the story: a step that no other one waits for keeps nobody from going on, and
 # is the storyteller's to end.
 
@@ -1720,15 +1748,17 @@ def _visit_pass(module, root, plot, deeds) -> List[str]:
     was open to it, never while it stands in the last place: the whole stay is the
     storyteller's to play it. Never one that no other main step waits for. Begin the one that
     is open where the party stands. Whom a step names has to be dealt with, unless they ended
-    elsewhere. One of the author's `arrivals` has its typed deed: being there. Returns the
-    ended ids."""
+    elsewhere, or let the party pass and it stands where the next step is (lets_pass). One of
+    the author's `arrivals` has its typed deed: being there. Returns the ended ids."""
     from core.nql import game_clock, occupants
 
-    steps, main = _visit_steps(plot), [ident for ident, parent, _ in entries(plot) if parent is None]
+    steps, places = _visit_steps(plot), _step_places(plot)
     ended, here = [], _party_at(module, root) if steps else set()
     if not here:
         return ended
-    ways, now = party_ways(occupants._load(root), module), game_clock.clock_tick(root)
+    live = occupants._load(root) or {}
+    ways, now = party_ways(live, module), game_clock.clock_tick(root)
+    known = {row.get("id"): row for row in live.get("occupants") or []}
     for ident, rooms in steps.items():
         view = quest_view(module, root=root) or {}
         record = view.get(ident) or {}
@@ -1737,10 +1767,12 @@ def _visit_pass(module, root, plot, deeds) -> List[str]:
         if since is None or status == "unstarted" and any(
                 ident in map(_short, e.get("ahead") or []) for other in view.values() for e in other.get("log") or []):
             continue  # it waits, is over, or a later one was completed ahead of it: the story is past it
-        followed = any(ident in map(_short, (view.get(key) or {}).get("requires") or []) for key in main)
-        over = followed and not places_owed(rooms, since, ways, here) and _left_last(rooms, since, ways, here, now)
-        if not over and (status != "unstarted" or not here.intersection(rooms)) or _deed(
-                ident, deeds, view, module, root) != ("gone" if (deeds.get(ident) or {}).get("resolved") else "untold"):
+        after = [places[key] for key in places if ident in map(_short, (view.get(key) or {}).get("requires") or [])]
+        over = after and not places_owed(rooms, since, ways, here) and _left_last(rooms, since, ways, here, now)
+        # Past them: at a place that the next step names, and this one does not.
+        past = over and here & set().union(*after) - set(rooms) and lets_pass(deeds.get(ident), module, known, root)
+        if not past and (not over and (status != "unstarted" or not here.intersection(rooms)) or _deed(
+                ident, deeds, view, module, root) != ("gone" if (deeds.get(ident) or {}).get("resolved") else "untold")):
             continue
         if over:
             told = any(e.get("text") for e in log)  # then its journal keeps what was told

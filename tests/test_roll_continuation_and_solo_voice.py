@@ -3321,13 +3321,36 @@ def test_made_lead_takes_a_step_that_nobody_closed_as_over_since_it_was_left(smi
 
 
 def test_made_lead_returns_to_a_typed_enemy_that_still_stands(smith_game):
+    import json
     game = smith_game
     game.status, game.ended = dict(M1="completed", M2="started"), dict(M1=5)
     game.moves = [("S00", "S03", 10), ("S03", "H01", 20), ("H01", "S03", 30)]
     game.steps["M3"] = dict(title="The Frost Cellar", location="H001", completion=game.visit("H02"))
     assert game.ask() == [SPRING + " Head to Frozen Spring."]
+    onward = ["Main quest: The Frost Cellar. Head toward Frost Cellar via Frozen Spring."]
     game.gone.add("frost_spirit")
-    assert game.ask() == ["Main quest: The Frost Cellar. Head toward Frost Cellar via Frozen Spring."]
+    assert game.ask() == onward
+    # A beast that the party may get past does not call it back, unless that is where the story ends.
+    beast = dict(id="occ:Cold_Forges/H01/frost_spirit", kind="creatures", count=1)
+    game.live["occupants"] = [beast]
+    assert game.ask() == onward
+    game.status["M2"] = "unstarted"  # nor when the storyteller has not told that it began
+    assert game.ask() == onward
+    beast["kind"] = "person"
+    assert game.ask() == [SPRING + " Head to Frozen Spring."]
+    beast["kind"] = "creatures"
+    declared = Path("modules/Cold_Forges/module_declaration.json")
+    for fields in (dict(arrivals=["M1"]), dict(bossEncounters=[dict(locationId="H01", occupant="frost_spirit")])):
+        declared.write_text(json.dumps(fields))
+        assert game.ask() == [SPRING + " Head to Frozen Spring."]
+    declared.write_text("{")  # it may say so; it cannot be read just now
+    assert game.ask() == [SPRING + " Head to Frozen Spring."]
+    declared.unlink()
+    del game.steps["M3"]
+    game.steps["M2"]["completion"]["resolved"].append(dict(locationId="H02", occupant="ice_rat"))
+    game.live["occupants"].append(dict(id="occ:Cold_Forges/H02/ice_rat", kind="creatures", count=0))
+    game.moves[2:] = [("H01", "H02", 30), ("H02", "H01", 40), ("H01", "S03", 50)]
+    assert game.ask() == [SPRING + " Head to Frozen Spring."]  # to the one that is left
 
 
 def test_made_lead_goes_to_the_open_parts_of_a_step(smith_game):
