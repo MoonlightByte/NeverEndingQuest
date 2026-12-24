@@ -1024,7 +1024,8 @@ def refused(parameters, module, *, root=".") -> bool:
         if not line:
             return line is None
         live = occupants._load(root)
-        world, _, _ = occupants._world(root, probe_live=live)
+        world, places, _ = occupants._world(root, probe_live=live)
+        world = occupants._with_held_places(world, places, live)
         reply = occupants._call(world, live, line, "quest-probe:" + uuid.uuid4().hex, [])
         return not reply.get("ok") and (reply.get("fault") or {}).get("code") != "E_NO_CHANGE"
     except Exception as exc:  # fail forward

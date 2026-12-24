@@ -119,6 +119,30 @@ def _world(root: str, joins: Tuple[Tuple[str, str, int], ...] = (), *, posts=Non
     return world, places, game
 
 
+def _with_held_places(world: str, places: List[str], live: Optional[Dict[str, Any]]) -> str:
+    """The world with every place the document holds and the world does not
+    declare (a module removed, given other place ids, not published, or seeded
+    before #572) declared bare. Without it the engine refuses the document,
+    whatever is asked of it, so each caller that sends `_world` and a document
+    to the engine needs it. A bare place has no seeds and no routes. The
+    document keeps its record and learns nothing about the place, so a module
+    that comes back is declared in full at the next call. An area file that is
+    there but cannot be read never comes this far: `_world` raises."""
+    declared = {p[0] if isinstance(p, tuple) else p for p in places}
+    held = [p for p in (live or {}).get("places") or [] if isinstance(p, str) and p not in declared]
+    if not held:
+        return world
+    by_module: Dict[str, int] = {}
+    for place in held:
+        module = place.partition(":")[2].split("/", 1)[0]
+        by_module[module] = by_module.get(module, 0) + 1
+    info("OCCUPANTS: the document holds %d places the world does not declare (%s); "
+         "declared bare, their record kept" % (
+             len(held), ", ".join("%s %d" % kv for kv in sorted(by_module.items()))),
+         category="location_transitions")
+    return world + "".join('location "%s" named "%s";\n' % (p, p) for p in held)
+
+
 def own_posts(root: str = ".") -> Dict[str, str]:
     """{occupant id: place id} for everybody whom a module declares at a post of
     their own (a being with `recruitable: false`, at its home)."""
@@ -385,22 +409,8 @@ def _request_locked(actions, request_id, *, view, quests, root, create,
                 return None
             _write(root, live)
             created = True
-        # Places the document holds that the world does not declare (a module
-        # not published, or seeded before #572): declared bare in one pass,
-        # as the refusal ladder below would one call at a time. A bare place
-        # has no seeds and no routes; the document keeps its record.
-        declared = {p[0] if isinstance(p, tuple) else p for p in places}
-        held = [p for p in live.get("places") or [] if isinstance(p, str) and p not in declared]
-        if held:
-            by_module: Dict[str, int] = {}
-            for place in held:
-                module = place.partition(":")[2].split("/", 1)[0]
-                by_module[module] = by_module.get(module, 0) + 1
-            info("OCCUPANTS: the document holds %d places the world does not declare (%s); "
-                 "declared bare, their record kept" % (
-                     len(held), ", ".join("%s %d" % kv for kv in sorted(by_module.items()))),
-                 category="location_transitions")
-            world += "".join('location "%s" named "%s";\n' % (p, p) for p in held)
+        # In one pass, as the refusal ladder below would one call at a time.
+        world = _with_held_places(world, places, live)
         if created or "quests" not in live:
             # QS: the switch. A new document, or one from before the quest
             # record (v2), takes the played plot once, before this turn's call.
