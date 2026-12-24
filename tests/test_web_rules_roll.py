@@ -1319,8 +1319,11 @@ def test_a_camp_stands_down_together(group_game, order):
     assert before == [("hostile", 1), ("hostile", None), ("hostile", None)]
     acts = [stand_down(ids[i]) for i in order]
     for bad in (acts + [acts[0]], acts + [stand_down("occ:nobody")], acts + [stand_down(ids[0], method=None)],
-                acts + [{"action": "rollCheck", "parameters": {}}]):
+                acts + [{"action": "rest", "parameters": {}}]):
         assert commit_all(game, bad) == game.xp.INVALID
+    assert commit_all(game, acts + [{"action": "rollCheck", "parameters": {}}]).startswith(
+        "setOccupantAttitude cannot share a reply with: rollCheck. Ask for the check, ")
+    assert game.each() == [0, 0] and camp(game)[1] == before
     assert commit_all(game, acts) is None
     assert camp(game)[1] == [("indifferent", 1), ("indifferent", 2), ("indifferent", 2)]
     assert game.each() == [225, 225]  # (200 + 2 x 25 + 2 x 100), shared by two
@@ -1467,7 +1470,7 @@ def test_a_stand_down_never_costs_the_turn(group_game, monkeypatch, tmp_path):
 
     game, drafts, told = group_game, [], []
     acts = [stand_down(oid) for oid in camp(game)[0]]
-    roll = {"action": "rollCheck", "parameters": {"characterName": "Mara", "stat": "skill:perception", "dc": 12}}
+    roll = {"action": "rollCheck", "parameters": {"characterName": "Mara", "stat": "skill:persuasion", "dc": 12}}
 
     def write(*args, **kwargs):
         drafts.append(1)
@@ -1487,12 +1490,18 @@ def test_a_stand_down_never_costs_the_turn(group_game, monkeypatch, tmp_path):
             json.dumps({"narration": "Peace.", "actions": actions}), game.party, [], player_input="Peace.",
             require_full_review=True)
 
-    # Beside a roll it is asked again; the last draft keeps the peace, unpaid.
+    # Beside a roll that may decide it, it is asked again; the last draft keeps the peace, unpaid.
     kept = review([*acts, roll])
     assert kept["status"] == "accepted" and len(drafts) == main._DM_REVIEW_REJECTION_LIMIT - 1
     assert json.loads(kept["candidate"])["actions"] == [
         *(stand_down(act["parameters"]["occupantId"], method=None) for act in acts), roll]
     assert "event_xp_approval" not in kept
+    # A search beside it decides nothing: the first draft stands, and it is paid.
+    look = {"action": "rollCheck", "parameters": dict(roll["parameters"], stat="skill:perception")}
+    for actions in ([*acts, look], [look, *acts]):
+        both = review(actions)
+        assert both["status"] == "accepted" and not drafts and json.loads(both["candidate"])["actions"] == [*acts, look]
+        assert both["event_xp_approval"].origin.eligible
     paid = review(acts)
     assert paid["status"] == "accepted" and not drafts and paid["event_xp_approval"].origin.eligible
     # Nobody here has a price: an attitude like any other, and the reviewer's check knows the place.
@@ -2004,6 +2013,42 @@ def test_a_settlement_of_someone_whose_fate_stands_is_told_so(group_game):
     assert game.xp.problem([_parley(game.oid, "fled")], game.xp.freeze(game.party)) == game.xp.INVALID
 
 
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch", ("My_Own_Module", "RO06", ("Smith", 3, 5))], indirect=True)
+def test_a_group_that_is_gone_is_not_reported_gone_again(group_game):
+    """The reply after the die tells once more who left: that is on the record, pays nothing and costs no draft."""
+    game, clock = group_game, {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    game.engine('count occupant "%s" as 4;')
+    two, rest = game.action(2), game.action()
+    cleared = lambda: game.xp.freeze(game.party).cleared
+    game.settle(2)
+    # While some of them are still here, every row is judged as before.
+    assert game.row()["count"] == 2 and cleared() == ()
+    assert _tidied(game, two) == [two] and _tidied(game, rest) == [rest]
+    game.settle()
+    paid = game.each()
+    assert game.row()["count"] == 0 and paid == [50, 50] and cleared() == ((game.oid, "departed"),)
+    for again in (two, rest, game.action(4), game.action(9), _parley(game.oid)):
+        assert _tidied(game, clock, again) == [clock]
+    # Another fate, a count that is none, or a second row about them goes back as before.
+    for odd in (game.action(1, "surrendered", "submission"), game.action(0), game.action(True), game.action("2")):
+        assert _tidied(game, odd) == [odd] and game.xp.problem([odd], game.xp.freeze(game.party)) == game.xp.INVALID
+    back = {"action": "returnOccupant", "parameters": {"occupantId": game.oid, "outcome": "departed", "reason": "goes home"}}
+    assert _tidied(game, rest, back) == [rest, back] and game.each() == paid
+
+
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch", ("My_Own_Module", "RO06", ("Smith", 3, 5))], indirect=True)
+def test_a_group_that_went_two_ways_has_no_one_fate_to_repeat(group_game):
+    """Two left and two gave up. A row that says "departed" now may mean those who gave up, so it is judged as before."""
+    game = group_game
+    game.engine('count occupant "%s" as 4;')
+    game.settle(2)
+    game.settle(2, "surrendered", "submission")
+    assert [(entry["outcome"], entry["count"]) for entry in game.row()["tally"]] == [("departed", 2), ("surrendered", 2)]
+    assert game.row()["count"] == 0 and game.xp.freeze(game.party).cleared == ()
+    for row in (game.action(2), game.action(2, "surrendered", "submission")):
+        assert _tidied(game, row) == [row]
+
+
 @CAMP
 @pytest.mark.parametrize("claim", [("departed", "parley"), ("departed", None), ("died", "takedown")])
 def test_a_single_creature_that_surrendered_may_still_leave(group_game, claim):
@@ -2299,11 +2344,13 @@ def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_ga
     game = group_game
     origin, settle = game.xp.freeze(game.party), game.action(2)
     join = {"action": "updatePartyNPCs", "parameters": {"operation": "add", "npc": {"name": "Ranger Marcus"}}}
-    move, roll = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "rollCheck", "parameters": {}}
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
     told = ("resolveOccupant cannot share a reply with: %s. Keep resolveOccupant as it is. Leave the other action and its "
             "result out of the narration, and let the player take it up next turn.")
+    look = _check("skill:investigation")
     for actions, names in (([settle, join], "updatePartyNPCs"), ([settle, move, join], "updatePartyNPCs"),
-                           ([roll, settle, join, join], "rollCheck, updatePartyNPCs"), ([settle, roll, move], "rollCheck")):
+                           ([look, settle, join, join], "updatePartyNPCs"), ([settle, look, move], "rollCheck"),
+                           ([settle, look, move, join], "rollCheck, updatePartyNPCs")):
         text = game.xp.problem(actions, origin)
         assert text == told % names and game.xp.is_correction(text)
     # Where the settlement itself is wrong, or only stands on the wrong side of the move, or is a
@@ -2312,6 +2359,77 @@ def test_a_settlement_beside_an_action_that_must_wait_is_told_which_one(group_ga
         assert game.xp.problem(actions, origin) == game.xp.INVALID
     assert game.xp.is_correction(game.xp.STALE) and not game.xp.is_correction("Something else.")
     assert not game.xp.is_correction(None)
+
+
+def _check(stat, name="Mara", **more):
+    return {"action": "rollCheck", "parameters": {"characterName": name, "stat": stat, "dc": 12, "reason": "looking around", **more}}
+
+
+@CAMP
+def test_a_check_that_may_decide_is_asked_before_anybody_is_settled(group_game):
+    """The old words kept the settlement and dropped the die that it hangs on: told so, the storyteller let the
+    band go without a roll (#2577)."""
+    game = group_game
+    origin, ids = game.xp.freeze(game.party), camp(game)[0]
+    band, peace = [_parley(oid) for oid in ids], [stand_down(oid) for oid in ids]
+    move, look = {"action": "transitionLocation", "parameters": {"newLocation": "TW02"}}, _check("skill:investigation")
+    rest = {"action": "updatePartyNPCs", "parameters": {"operation": "add", "npc": {"name": "Ranger Marcus"}}}
+    one = "%s cannot share a reply with: rollCheck. Ask for the check, and leave %s and its result out until it is scored."
+    both = ("%s and %s cannot share a reply with: rollCheck. Ask for the check, and leave both and their results out "
+            "until it is scored.")
+    away, stay = "resolveOccupant", "setOccupantAttitude"
+    for roll in (_check("skill:persuasion"), _check("skill:investigation", hazardId="pit")):
+        for acts, want in ((band, one % (away, away)), (peace, one % (stay, stay)), ([band[0], peace[1]], both % (away, stay)),
+                           ([peace[0], *band[1:]], both % (stay, away))):
+            # Wherever the check stands and whatever else is there, the die is what the reply is told about.
+            for actions in ([*acts, roll], [roll, *acts], [*acts, roll, move], [*acts, look, roll], [rest, *acts, roll]):
+                text = game.xp.problem(actions, origin)
+                assert text == want and game.xp.is_correction(text)
+    # A settlement that is wrong in itself is still told so first.
+    assert game.xp.problem([band[0], band[0], _check("skill:persuasion")], origin) == game.xp.INVALID
+
+
+@CAMP
+def test_a_search_may_wait_beside_a_settlement_and_no_other_check_may(group_game, tmp_path):
+    """Seat 41, calls 837 to 850: the reviewer asked for the band's departure and for an Investigation check in one reply,
+    the engine refused exactly that, two turns were lost and the band was never recorded as gone (#2577)."""
+    from core.nql import checks
+
+    game = group_game
+    origin, band = game.xp.freeze(game.party), [_parley(oid) for oid in camp(game)[0]]
+    clock, coins = {"action": "updateTime", "parameters": {"timeEstimate": 10}}, {
+        "action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Adds 5 silver."}}
+    told = ("resolveOccupant cannot share a reply with: %s. Keep resolveOccupant as it is. Leave the other action and its "
+            "result out of the narration, and let the player take it up next turn.")
+    first = ("resolveOccupant cannot share a reply with: rollCheck. Ask for the check, and leave resolveOccupant and its "
+             "result out until it is scored.")
+    searches = {"skill:investigation", "skill:perception"}
+    for stat in checks.STATS:
+        want = None if stat in searches else first
+        for roll in (_check(stat), _check(stat, roller="engine")):
+            assert game.xp.problem([*band, clock, roll], origin) == want, stat
+    look = _check("skill:investigation")
+    # Wherever the reply lists it, whoever is settled is settled first; what the settlement carries stays with it.
+    for actions in ([*band, look], [look, *band], [band[0], look, *band[1:]], [clock, look, *band]):
+        acts = _tidied(game, *actions, origin=origin)
+        assert acts[:3] == band and look in acts[3:] and game.xp.problem(acts, origin) is None
+    assert _tidied(game, *band, coins, look, origin=origin) == [*band, coins, look]
+    assert game.xp.problem([*band, coins, look], origin) is None
+    peace = [stand_down(oid) for oid in camp(game)[0]]
+    assert game.xp.problem([*peace, look], origin) is None and _tidied(game, look, *peace, origin=origin) == [*peace, look]
+    # A hazard's own check brings damage, an unreadable one says nothing, and a trip goes on without either.
+    for roll in (_check("skill:investigation", hazardId="pit"), _check(["skill:investigation"]), _check("Investigation"),
+                 _check(None), {"action": "rollCheck"}, {"action": "rollCheck", "parameters": []}):
+        assert game.xp.problem([*band, roll], origin) == first
+    decides = _check("skill:persuasion")
+    assert _tidied(game, decides, band[0], origin=origin) == [decides, band[0]]
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "TW02"}}
+    assert game.xp.problem([*band, look, move], origin) == told % "rollCheck"
+    assert game.xp.problem([*band, look, {"action": "rest", "parameters": {}}], origin) == told % "rest"
+    # The search does not make a wrong settlement right, and a solved puzzle still waits for every check.
+    assert game.xp.problem([_parley(game.oid, "fled"), look], origin) == game.xp.INVALID
+    origin, solve, yields, _ = _with_puzzles(game, tmp_path)
+    assert game.xp.problem([solve["lock"], look], origin).startswith("resolvePuzzle cannot share a reply with: rollCheck. Ask")
 
 
 def _with_puzzles(game, tmp_path):
@@ -2478,6 +2596,30 @@ def test_what_changes_hands_in_a_bargain_is_written_with_its_payment(bargain, tm
     # Each is worked out once, before anything is paid.
     assert game.order == [("worked out", 1, 5), ("worked out", 2, 5), ("worked out", 3, 5), "paid", "paid"]
     assert len(json.loads(result["content"])["actions"]) == 5
+
+
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch", ("My_Own_Module", "RO06", ("Smith", 3, 5))], indirect=True)
+def test_who_leaves_is_paid_once_before_the_search_is_rolled(bargain):
+    """The die comes a line later: a save, a load and a failed roll in between change nothing for those who left."""
+    from core.managers import checks_runtime, checks_state
+    from updates.save_game_manager import SaveGameManager
+
+    game, look, saves = bargain, _check("skill:investigation", dc=30), SaveGameManager()
+    everyone = game.row()["range"]["min"]
+    result, _ = game.play(game.action(everyone), look)
+    paid = game.each()
+    assert paid == [everyone * 25 // 2] * 2 and game.row()["count"] == 0 and game.shown == ["They go."]
+    waits = lambda: [(row["stat"], row["dc"]) for row in checks_state.pending_checks()]
+    assert waits() == [("skill:investigation", 30)] and "rollCheck" in result["content"]
+    made, said = saves.create_save_game("The band is gone, the die lies on the table.")
+    assert made, said
+    for _ in range(2):  # rolled, then loaded and rolled again
+        checks_runtime.settle_pending_rolls("roll", [])
+        assert waits() == [] and "fails" in checks_runtime.check_results_note()
+        assert game.each() == paid and game.row()["count"] == 0
+        loaded, said = saves.restore_save_game(saves.list_save_games()[0]["save_folder"])
+        assert loaded, said
+        assert waits() == [("skill:investigation", 30)] and game.each() == paid and game.row()["count"] == 0
 
 
 @pytest.mark.parametrize("plan_ok", [True, False])
