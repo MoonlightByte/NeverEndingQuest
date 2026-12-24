@@ -536,6 +536,15 @@ def test_reviewer_names_order_and_no_engine_deferral(suffix):
     move = ("not for discussion/questions/plans/quotes/negation. " if suffix else
             "Discussion, questions, plans, quotations, and negated movement do not require it. ")
     assert text.count(plan) == 1 and text.count(move + plan + " ") == 1
+    # replay127 (17 of 17 right kinds accepted, 0 of 15 wrong ones; an invented smithy's frozen doors among both): the place
+    # names a kind of damage that works on a thing, and a spell of that kind works on it.
+    kind = (
+        "When the place's own record says that a kind of damage works on a thing there, a spell, breath or "
+        "flame that deals that kind of damage and that the character has works on that thing, also when its "
+        "rule text speaks only of creatures; what it costs is still paid."
+    )
+    assert text.count(kind) == 1
+    assert text.count("it needs no attack result or invented opponent. " + kind + " When no check is required") == 1
     assert "moveDeferred" not in text
     finding = (
         "A failed search leaves the clue undiscovered and proves no absence. Seeing a trail does not "
