@@ -968,14 +968,15 @@ def test_task_helper_leaving_at_cave(game, monkeypatch, case):
 
 @pytest.fixture(params=["The_Thornwood_Watch", "My_Own_Module"])
 def group_game(tmp_path, monkeypatch, request):
-    """The real rules engine on a shipped module, and on the same files as a creator's module."""
+    """The real rules engine on a shipped module, and on the same files as a creator's module. A third
+    value puts a group of one's own there: its name, and the least and most of them that are written."""
     import json
     import pathlib
     import shutil
     from types import SimpleNamespace
     from core.nql import event_xp as xp, occupants
 
-    module, spot = request.param if isinstance(request.param, tuple) else (request.param, "RO06")
+    module, spot, *own = request.param if isinstance(request.param, tuple) else (request.param, "RO06")
     source = pathlib.Path(__file__).resolve().parents[1] / "modules" / "The_Thornwood_Watch"
     folder = tmp_path / "modules" / module
     shutil.copytree(source, folder, ignore=shutil.ignore_patterns("media", "saved_games", "*.png", "*.jpg"))
@@ -983,6 +984,16 @@ def group_game(tmp_path, monkeypatch, request):
         path = folder / name
         if path.exists():
             path.write_text(path.read_text(encoding="utf-8").replace("The_Thornwood_Watch", module), encoding="utf-8")
+    kind = "bandit" if spot == "RO06" else "bandit_warrior"
+    for name, low, high in own:
+        path = folder / "areas" / "RO001_BU.json"
+        area = json.loads(path.read_text(encoding="utf-8"))
+        group, = [room["monsters"][0] for room in area["locations"] if room["locationId"] == spot]
+        group.update(name=name, quantity={"min": low, "max": high})
+        path.write_text(json.dumps(area), encoding="utf-8")
+        block = json.loads((folder / "monsters" / "bandit.json").read_text(encoding="utf-8"))
+        kind = name.lower()
+        (folder / "monsters" / (kind + ".json")).write_text(json.dumps(dict(block, name=name)), encoding="utf-8")
     (tmp_path / "characters").mkdir()
     for name in ("Mara", "Hilda"):
         (tmp_path / "characters" / (name.lower() + ".json")).write_text(json.dumps(
@@ -994,7 +1005,7 @@ def group_game(tmp_path, monkeypatch, request):
     (tmp_path / "modules" / "world_registry.json").write_text(json.dumps({"modules": {module: {}}}))
     monkeypatch.chdir(tmp_path)
     place = "loc:%s/%s" % (module, spot)
-    oid = "occ:%s/%s/%s" % (module, spot, "bandit" if spot == "RO06" else "bandit_warrior")
+    oid = "occ:%s/%s/%s" % (module, spot, kind)
     assert occupants.request(view=(place,))["ok"]
     requests = iter(range(100))
 
@@ -1026,7 +1037,7 @@ def group_game(tmp_path, monkeypatch, request):
         """What the finished fight pays each member, and its record on the roster."""
         encounter = {"encounterId": "RO06-E%d" % number, "encounterSummary": "", "creatures": [
             {"type": "player", "name": "Mara", "status": "alive"}] + [
-            {"type": "enemy", "name": "Bandit_%d" % i, "monsterType": "bandit", "status": "dead",
+            {"type": "enemy", "name": "Bandit_%d" % i, "monsterType": kind if own else "bandit", "status": "dead",
              "currentHitPoints": 0, **({"occupantId": oid} if bind else {})} for i in range(beaten)]}
         (tmp_path / "modules" / "encounters").mkdir(exist_ok=True)
         path = tmp_path / "modules" / "encounters" / ("encounter_RO06-E%d.json" % number)
@@ -1804,7 +1815,7 @@ def test_a_solved_puzzle_and_its_guardian_standing_down_pay_once(group_game, mon
 def test_uncounted_group_is_counted_settled_and_paid_once(group_game, count, outcome, method, members):
     game = group_game
     assert "count" not in game.row() and game.row()["range"] == {"min": 2, "max": 4}
-    for outside in (1, 5, True, "2"):
+    for outside in (0, -1, 5, True, "2", 2.0):
         assert game.settle(outside, outcome, method) == game.xp.INVALID
     assert game.settle(count, "died" if method == "parley" else "fled", method) == game.xp.INVALID
     assert game.settle(count, outcome, method) is None
@@ -1813,6 +1824,56 @@ def test_uncounted_group_is_counted_settled_and_paid_once(group_game, count, out
     assert game.each() == [members * 25 // 2] * 2
     assert game.settle(count, outcome, method) == game.xp.INVALID
     assert game.each() == [members * 25 // 2] * 2
+
+
+SMITHS = pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Smith", 3, 5))], indirect=True)
+
+
+@SMITHS
+def test_one_of_a_group_that_nobody_counted_may_go(bargain, tmp_path):
+    """Seat 38, calls 316 to 331: eight right drafts let one bandit of "2 to 4" go, and three turns were lost (#2577).
+    In an adventure nobody ships: one smith goes, then one more, then the rest, with a save and a load between."""
+    import json
+    from updates.save_game_manager import SaveGameManager
+
+    game = bargain
+    seen = lambda: game.occupants.present_roster(game.occupants.request(view=(game.place,))["locations"][0])[0]
+    assert (seen()["count"], seen()["attitude"]) == ("3 to 5", "hostile")
+    game.play(game.action(1))
+    assert (seen()["count"], seen()["attitude"], game.each()) == (2, "hostile", [12, 12])
+    assert game.shown and [(t["outcome"], t["count"]) for t in game.row()["tally"]] == [("departed", 1)]
+    saves = SaveGameManager()
+    made, said = saves.create_save_game("One smith gone.")
+    assert made, said
+    for turn in range(2):  # played on, then loaded and played on again
+        game.play(game.action(1, "surrendered", "submission"))
+        assert seen()["count"] == 1 and game.each() == [24, 24]
+        game.play(game.action())
+        assert game.row()["count"] == 0 and game.each() == [36, 36]  # three smiths, each paid once
+        assert game.settle() == game.settle(1) == game.xp.INVALID and game.each() == [36, 36]
+        loaded, said = saves.restore_save_game(saves.list_save_games()[0]["save_folder"])
+        assert loaded, said
+        assert (seen()["count"], seen()["attitude"], game.each()) == (2, "hostile", [12, 12])
+    paid = json.loads((tmp_path / "modules" / "event_xp.json").read_text())["subjects"]
+    assert paid.keys() == {game.oid + "#1-1"}
+    # A fight with the rest has the right number in it, and pays for those two alone.
+    assert game.settle(3) == game.xp.INVALID
+    assert game.fight(1, 2) == 50 // 2 and game.row()["count"] == 0
+
+
+@SMITHS
+@pytest.mark.parametrize("gone, left", [(1, 2), (2, 1), (3, 0), (4, 0), (5, 0), (None, 0)])
+@pytest.mark.parametrize("paid", [True, False])
+def test_a_group_is_counted_as_the_least_written_or_as_many_as_go(group_game, gone, left, paid):
+    game = group_game
+    if paid:
+        assert game.settle(gone, "defeated", "takedown") is None
+        assert game.each() == [(gone or 3) * 25 // 2] * 2
+    else:  # without a method nobody is paid, and they are counted by the same rule
+        assert game.occupants.apply_dm_action(
+            "resolveOccupant", game.action(gone, method=None)["parameters"], "dm:1", game.module, "RO06")["ok"]
+        assert game.each() == [0, 0]
+    assert game.row()["count"] == left and sum(t["count"] for t in game.row()["tally"]) == (gone or 3)
 
 
 def test_group_settled_in_part_pays_each_member_once_even_after_a_return(group_game):

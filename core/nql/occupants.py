@@ -1439,8 +1439,8 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
                 line = return_line(oid, entry) + line
             elif (isinstance(occupant, dict) and occupant.get("kind") == "creatures" and occupant.get("location") == place
                     and "count" not in occupant and isinstance(occupant.get("range"), dict)):
-                # Counted first, by the DM's number, else the least authored.
-                line = count_line(oid, _members(parameters.get("count"))[0] or occupant["range"]["min"]) + line
+                # Counted first: as the least authored, but never as fewer than the DM's number that goes.
+                line = count_line(oid, max(_members(parameters.get("count"))[0] or 0, occupant["range"]["min"])) + line
         if action_type == "moveOccupant":
             current = request(view=(place,), root=root)
             if not current or not current.get("ok"):
