@@ -1,5 +1,5 @@
 import { heroes } from './heroes'
-import { isTransientNotice, useConnectionNotice } from '../stores/connectionNotices'
+import { DISCONNECTED, isTransientNotice, useConnectionNotice } from '../stores/connectionNotices'
 import { useRulesRoll, type TrayOrigin } from '../stores/rulesRoll'
 import { useInputSuggestion } from '../stores/inputSuggestion'
 import { useUnsentLine } from '../stores/unsentLine'
@@ -92,6 +92,7 @@ function settleLine(submission: string, handBack?: 'lost' | 'stale' | 'allowance
   const pending = pendingLines.get(submission)
   if (!pending) return
   pendingLines.delete(submission)
+  useUnsentLine.getState().release(submission)
   clearTimeout(pending.disconnected)
   if (handBack === 'allowance') useAllowance.setState({ refused: { input: pending.input, origin: pending.origin } })
   else if (handBack) useUnsentLine.getState().report(pending.input, handBack === 'stale', pending.origin)
@@ -105,15 +106,17 @@ function sendPlayerLine(payload: ClientEvents['user_input'], origin?: TrayOrigin
     return
   }
   const prompt = useSession.getState().inputPermission?.setup_prompt
+  const submission = `${tabToken}-${++requestSequence}`
+  useUnsentLine.getState().hold(submission, payload.input)
   if (!hydration.supportsRollGenerationsAndReceipts()) {
     // Release servers acknowledge with an empty ACK and have no queue receipts.
-    const line = prompt ? { ...payload, setup_prompt: prompt, submission: `${tabToken}-${++requestSequence}` } : payload
+    const line = prompt ? { ...payload, setup_prompt: prompt, submission } : payload
     socket.timeout(10_000).emit('user_input', line, (err: Error | null, result?: string) => {
+      useUnsentLine.getState().release(submission)
       if (err || result === 'return_draft') useUnsentLine.getState().report(payload.input, result === 'return_draft', origin)
     })
     return
   }
-  const submission = `${tabToken}-${++requestSequence}`
   const line = { ...payload, ...(prompt ? { setup_prompt: prompt } : {}), submission }
   pendingLines.set(submission, {
     input: payload.input, origin, instance: hydration.activeServerInstance(), epoch: hydration.currentEpoch(),
@@ -286,7 +289,7 @@ socket.on('disconnect', () => {
   // #214 F10: a welcome clear emitted while disconnected is lost; drop the
   // placeholder now - a still-active welcome's next heartbeat restores it.
   useSession.getState().setWelcome('')
-  useConnectionNotice.getState().show('Disconnected from the game server. Reconnecting...')
+  useConnectionNotice.getState().show(DISCONNECTED)
 })
 
 // ---------- session / startup ----------
