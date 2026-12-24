@@ -2460,6 +2460,23 @@ def _nothing_to_count(operation):
         or "invisible" in (effect.get("conditions") or []))
 
 
+def _only_a_feature_use(sheet, updates, operations):
+    """The stored name of the one feature this change uses, when nothing on the
+    sheet would show that it was used, or None: no other change, no effect the
+    engine counts, and not a feature whose effect the engine owns. Such an
+    effect starts at once: while it runs the fight cannot charge it again."""
+    from core.effects.features import owned
+    from core.nql.resources import USE_DELTA, resolve_feature
+
+    uses = updates.get(USE_DELTA)
+    if set(updates) != {USE_DELTA} or not isinstance(uses, dict) or not all(map(_nothing_to_count, operations)):
+        return None
+    used = {resolve_feature(sheet, name)[0] if type(amount) is int and amount < 0 else None
+            for name, amount in uses.items()}
+    name = used.pop() if len(used) == 1 else None
+    return None if name is None or owned(sheet, name) else name
+
+
 def _effect_operations(operation):
     """A managed effect operation as a list: one dict, a list of dicts, or none."""
     if isinstance(operation, dict):
@@ -2684,7 +2701,7 @@ def _update_character_info_unlocked(
             pass
     debug(f"STATE_CHANGE: Updating character info for: {character_name}", category="character_updates")
     
-    payment = None
+    payment = feature_used = None
     if casting_resource is not None:
         from core.nql.resources import casting_resource_delta
         try:
@@ -2733,6 +2750,9 @@ def _update_character_info_unlocked(
             casting_resource_delta(casting_resource, character_data)
         except ValueError as exc:
             raise EngineRefusedChange(str(exc)) from exc
+        from core.nql.resources import feature_use_delta, feature_use_paid
+
+        feature_used = feature_use_paid(casting_resource, character_data)
     
     # A sheet whose armor projection is already outside the frozen schema would
     # be refused by the whole-sheet gate below on every ordinary update that
@@ -3165,7 +3185,7 @@ Character Role: {character_role}
         {"role": "user", "content": f"Changes to make: {changes}"}
     ]
     
-    if payment is not None:
+    if payment is not None and not feature_used:  # a feature's use reads as one stated in words
         messages.insert(-1, {"role": "user", "content":
             "Typed castingResource: " + json.dumps(casting_resource) +
             ". The host owns this payment" + (" and the spell slots it regains" if "regainsSlots" in casting_resource
@@ -3429,10 +3449,15 @@ Character Role: {character_role}
 
             if payment is not None:
                 # The accepted typed choice owns payment, never the updater's prose interpretation.
-                updates.pop("spellSlotDelta", None)
+                if feature_used:
+                    payment = feature_use_delta(
+                        character_data, feature_used, casting_resource, updates.get("featureUseDelta"))
+                else:
+                    updates.pop("spellSlotDelta", None)
                 updates.pop("featureUseDelta", None)
                 updates.update(payment)
-            elif isinstance(updates.get("spellSlotDelta"), dict) and any(
+            # A feature's use reads as one stated in words: a slot that the change spends stays spent.
+            if (payment is None or feature_used) and isinstance(updates.get("spellSlotDelta"), dict) and any(
                     type(amount) is int and amount > 0 for amount in updates["spellSlotDelta"].values()):
                 # #1680: outside a rest a slot comes back only through what
                 # regains it, typed: a feature use or an item charge.
@@ -3483,19 +3508,27 @@ Character Role: {character_role}
                 # turn's resource row, as any in-fight cast does. Held only when
                 # the payment bought nothing yet: no other change, and no effect
                 # or (#2577) only effects the engine has nothing to count in.
-                early = managed_effect_operation or []
-                opening_hold["held"] = (bool(casting_resource.get("spell")) and updates == payment
-                                        and all(_nothing_to_count(item) for item in early))
-                if opening_hold["held"]:
+                # The use of a class feature waits in the same way, typed or in words.
+                early = _effect_operations(managed_effect_operation)
+                held = waits = None
+                if payment is not None and not feature_used:
+                    if casting_resource.get("spell") and updates == payment and all(map(_nothing_to_count, early)):
+                        held, waits = casting_resource["spell"], payment
+                elif opening_hold.get("feature"):
+                    held = _only_a_feature_use(character_data, updates, early)
+                    waits = updates
+                opening_hold["held"] = bool(held)
+                opening_hold["name"] = held
+                if held:
                     # A payment the pool cannot cover still stops the fight (#1731).
                     refusal = prepare_character_delta(
-                        character_data, updates, character_role, schema, character_name,
+                        character_data, waits, character_role, schema, character_name,
                         model_authored=True, reserved_ids=reserved_ids,
                     )[2].get("engine_refusal")
                     if refusal:
                         raise EngineRefusedChange(refusal)
                     info("OPENING_HOLD: %s: %s is not paid before the fight; held for the cast: %s%s" % (
-                        character_name, casting_resource["spell"], json.dumps(payment),
+                        character_name, held, json.dumps(waits),
                         "; effect left out: %s" % ", ".join(str(item["effect"].get("name")) for item in early)
                         if early else ""), category="character_updates")
                     updates = {}

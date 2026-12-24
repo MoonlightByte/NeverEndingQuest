@@ -9571,6 +9571,7 @@ def process_ai_response(
                         if encounter_payments and action_index == encounter_payments["encounter_index"]
                         else None
                     ),
+                    opening_hold=action_handler.declared_use_hold(encounter_payments, action_index, party_tracker_data),
                 )
             except (LiveProviderSuperseded, InvocationSupersededError):
                 return {

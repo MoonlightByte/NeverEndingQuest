@@ -312,6 +312,192 @@ def test_an_opening_spell_without_a_slot_still_stops_the_fight(tmp_path, monkeyp
     assert (end.slots, end.running, end.concentration, end.held) == (0, [], None, [])
 
 
+# The use of a class feature: an invented one with a pool, and Rage, whose effect the engine owns.
+_KILN = {"name": "Kiln Breath", "description": "You breathe out the heat of the kiln.", "usage": {
+    "current": 2, "max": 2, "refreshOn": "longRest"}}
+_RAGE = {"name": "Rage", "description": "You fly into a rage.", "usage": {"current": 2, "max": 2, "refreshOn": "shortRest"}}
+_TYPED = {"kind": "feature", "featureName": "Kiln Breath"}
+
+
+def _use_feature(tmp_path, monkeypatch, feature, pays, said, offered="I breathe on the eel and strike it.", others=(),
+                 who="Ysolde Karr", **fields):
+    """A reply whose hero uses a class feature and starts a fight, from the turn loop's staging to the payment step;
+    real sheet files, only T079 is scripted (said). pays: the reply's castingResource, or None for words alone."""
+    from core.ai import action_handler
+    from core.managers import concentration_runtime, effects_runtime, effects_state
+    updater = importlib.import_module("updates.update_character_info")
+    sheet = json.loads((ROOT / "tests/fixtures/startup-authored-alden.json").read_text(encoding="utf-8"))["character"]
+    sheet.update(name="Ysolde Karr", temporaryEffects=[], hitPoints=5, equipment=[], **fields)
+    sheet["classFeatures"] = [json.loads(json.dumps(feature))]
+    sheet["spellcasting"]["spellSlots"]["level1"] = {"current": 2, "max": 2}
+    paths = {name: tmp_path / file for name, file in (("Ysolde Karr", "hero.json"), ("Bero Vint", "friend.json"))}
+    for name, path in paths.items():
+        path.write_text(json.dumps({**sheet, "name": name}), encoding="utf-8")
+    tracker = {"module": "The_Salt_Pans", "partyMembers": ["Ysolde Karr"], "partyNPCs": [
+        {"name": "Bero Vint", "role": "guide"}], "worldConditions": {
+        "year": 1492, "month": "Springmonth", "day": 1, "time": "09:00:00"}}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(tracker), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for module in (updater, effects_runtime, concentration_runtime):
+        monkeypatch.setattr(module, "get_character_path", lambda name, *args: str(paths[name]), raising=False)
+    for module in (effects_runtime, effects_state):
+        monkeypatch.setattr(module, "campaign_effects_migrated", lambda: True)
+    monkeypatch.setattr(updater, "load_conversation_history", lambda: [])
+    asked, history = [], []
+
+    def updater_model(*args, **kwargs):
+        asked.append(json.dumps(kwargs["messages"]))
+        mine = '"name\\\\\\": \\\\\\"Bero' not in asked[-1]
+        return SimpleNamespace(model="offline-script", choices=[SimpleNamespace(message=SimpleNamespace(
+            content=json.dumps(said if len(asked) == 1 or mine else {})))])
+
+    monkeypatch.setattr(updater, "capture_and_fanout", updater_model)
+    actions = [{"action": "updateCharacterInfo", "parameters": dict(
+        {"characterName": who, "changes": "Uses the feature."}, **({"castingResource": pays} if pays else {}))},
+        *others, {"action": "createEncounter", "parameters": {
+            "openingAction": offered, "openingActionSource": "latest_player_message"}}]
+    payments = action_handler.stage_encounter_payments(actions)
+    result = None
+    for index in list(payments["committed"]):  # as the turn loop runs them
+        result = action_handler.process_action(
+            actions[index], tracker, {}, history, action_context={"actions": actions, "current_index": index},
+            opening_hold=action_handler.declared_use_hold(payments, index, tracker))
+        assert result["status"] in ("continue", "needs_response")
+    if payments["staged"]:
+        result = action_handler._pay_encounter(payments, tracker, {}, history, None, None)
+    saved = json.loads(paths[who].read_text(encoding="utf-8"))
+    return SimpleNamespace(sheet=saved, left=(saved["classFeatures"][0].get("usage") or {}).get("current"),
+                           slots=saved["spellcasting"]["spellSlots"]["level1"]["current"], asked=asked, history=history,
+                           running=[row["name"] for row in saved["temporaryEffects"]], payments=payments,
+                           stopped=(result or {}).get("status") == "needs_response",
+                           lines=action_handler._encounter_payment_lines(payments))
+
+
+_FORMS = {"typed": _TYPED, "typed-with-a-made-up-spell": dict(_TYPED, spell="kiln_breath"), "in-words": None}
+
+
+@pytest.mark.parametrize("pays", _FORMS.values(), ids=_FORMS)
+@pytest.mark.parametrize("effect", [None, {"name": "Kiln Breath"}], ids=["none", "in-words"])
+def test_a_feature_declared_for_the_fight_is_left_to_the_fight(tmp_path, monkeypatch, pays, effect):
+    said = {"featureUseDelta": {"Kiln Breath": -1}, **({"effectChange": {
+        "operation": "add", "effect": dict(_EARLY, concentration=False, **effect), "remove": {}}} if effect else {})}
+    end = _use_feature(tmp_path, monkeypatch, _KILN, pays, said)
+    assert (end.left, end.running, end.stopped) == (2, [], False)
+    assert end.lines.startswith("Not spent: Ysolde Karr's Kiln Breath use") and end.lines.endswith("in this reply: none.")
+    assert "Typed castingResource" not in end.asked[0]
+
+
+@pytest.mark.parametrize("pays", _FORMS.values(), ids=_FORMS)
+@pytest.mark.parametrize("offered", ["I rage and strike the eel.", "I strike the eel."])
+def test_a_feature_whose_effect_runs_is_paid_once_before_the_fight(tmp_path, monkeypatch, pays, offered):
+    from core.effects.features import startable, start
+    end = _use_feature(tmp_path, monkeypatch, _RAGE, pays and dict(pays, featureName="Rage"),
+                       {"featureUseDelta": {"Rage": -1}}, offered=offered)
+    assert (end.left, end.running, end.stopped) == (1, ["Rage"], False)
+    # The fight has no second one to sell, and would charge nothing for it.
+    assert startable(end.sheet) == [] and start(end.sheet, {"featureUseDelta": {"Rage": -1}}, [], None) == ({}, [], None)
+
+
+@pytest.mark.parametrize("pays", _FORMS.values(), ids=_FORMS)
+@pytest.mark.parametrize("feature,running", [(_KILN, []), (_RAGE, ["Rage"])], ids=["invented", "rage"])
+@pytest.mark.parametrize("why", ["no-first-act", "a-friend-is-changed-too"])
+def test_a_feature_used_before_the_fight_is_paid_once(tmp_path, monkeypatch, feature, running, pays, why):
+    name = feature["name"]
+    pays = pays and dict(pays, featureName=name)
+    friend = [{"action": "updateCharacterInfo", "parameters": {"characterName": "Bero Vint", "changes": "Takes heart."}}]
+    end = _use_feature(tmp_path, monkeypatch, feature, pays, {"featureUseDelta": {name: -1}},
+                       **({"offered": None} if why == "no-first-act" else {"others": friend}))
+    assert (end.left, end.running, end.stopped) == (1, running, False)
+    assert "Not spent" not in end.lines
+
+
+@pytest.mark.parametrize("said,left", [
+    ({"featureUseDelta": {"Kiln Breath": -1}, "hpDelta": 3}, 1),  # it did something already
+    ({"effectChange": {"operation": "add", "effect": dict(_EARLY, name="Kiln Breath", modifiers=[
+        {"stat": "attackRolls", "value": 1}]), "remove": {}}}, 1),
+], ids=["healed", "counts"])
+def test_a_feature_that_already_did_something_is_paid_before_the_fight(tmp_path, monkeypatch, said, left):
+    assert _use_feature(tmp_path, monkeypatch, _KILN, _TYPED, said).left == left
+
+
+_CAST = {"name": "Spellcasting", "description": "You cast spells."}
+
+
+@pytest.mark.parametrize("name", ["cure_wounds", "Cure Wounds", "cure wounds", "CURE_WOUNDS", "Cure Wounds [cure_wounds]"])
+@pytest.mark.parametrize("feature", [_CAST, _KILN], ids=["spellcasting", "a-feature-with-uses"])
+def test_a_real_spell_is_never_paid_as_a_feature(tmp_path, monkeypatch, feature, name):
+    pays = {"kind": "feature", "featureName": feature["name"], "spell": name}
+    end = _use_feature(tmp_path, monkeypatch, feature, pays, {"spellSlotDelta": {"level1": -1}}, offered=None)
+    assert end.stopped and (end.left, end.slots) == (2 if feature is _KILN else None, 2)
+
+
+@pytest.mark.parametrize("feature,said,left,slots", [
+    (_CAST, {"spellSlotDelta": {"level1": -1}}, None, 1),  # no uses of its own, and the change spends a slot
+    (_KILN, {"spellSlotDelta": {"level1": -1}}, 1, 1),
+    (_KILN, {"spellSlotDelta": {"level1": 1}}, 2, 2),  # a slot comes back only through regainsSlots, as in words
+], ids=["spellcasting", "a-feature-with-uses", "regained"])
+def test_a_slot_that_the_change_of_a_feature_spends_stays_spent(tmp_path, monkeypatch, feature, said, left, slots):
+    for offered in (None, "I breathe on the eel."):
+        end = _use_feature(tmp_path, monkeypatch, feature, {"kind": "feature", "featureName": feature["name"]}, said,
+                           offered=offered)
+        assert (end.left, end.slots, end.stopped) == (left, slots, said["spellSlotDelta"]["level1"] > 0)
+
+
+@pytest.mark.parametrize("pays", [_TYPED, None], ids=["typed", "in-words"])
+@pytest.mark.parametrize("feature", [_KILN, _RAGE], ids=["invented", "rage"])
+def test_a_feature_without_a_use_still_stops_the_fight(tmp_path, monkeypatch, feature, pays):
+    name, spent = feature["name"], dict(feature, usage=dict(feature["usage"], current=0))
+    end = _use_feature(tmp_path, monkeypatch, spent, pays and dict(pays, featureName=name), {"featureUseDelta": {name: -1}})
+    assert end.stopped and (end.left, end.running) == (0, []) and end.history[-1]["content"].startswith("Rules Error: ")
+
+
+@pytest.mark.parametrize("choice,said,left", [
+    (_TYPED, {"featureUseDelta": {"kiln breath": -5}}, 5),  # points of a pool, as the change states them
+    (dict(_TYPED, uses=3), {}, 7), (_TYPED, {}, 9), (_TYPED, {"featureUseDelta": {"Kiln Breath": 4}}, 9),
+])
+def test_a_typed_feature_payment_takes_the_stated_amount(tmp_path, monkeypatch, choice, said, left):
+    pool = dict(_KILN, usage={"current": 10, "max": 10, "refreshOn": "longRest"})
+    assert _use_feature(tmp_path, monkeypatch, pool, choice, said, offered=None).left == left
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["first-draft", "last-draft"])
+def test_the_gate_lets_a_feature_payment_through(monkeypatch, last):
+    import main
+    updater = importlib.import_module("updates.update_character_info")
+    monkeypatch.setattr(updater, "resolve_character_target", lambda name, role=None: (name, "player"))
+    monkeypatch.setattr(updater, "get_character_path", lambda *args: "hero.json")
+    monkeypatch.setattr(main, "safe_json_load", lambda path: {"classFeatures": [_KILN]})
+    gate = lambda **choice: main._casting_resource_refusal([{"action": "updateCharacterInfo", "parameters": {
+        "characterName": "Ysolde Karr", "castingResource": dict({"kind": "feature"}, **choice)}}], last)
+    for pays in filter(None, _FORMS.values()):
+        assert gate(**pays) is None
+    unknown = "feature 'Unknown Art' is not on the sheet"
+    assert gate(featureName="Unknown Art", spell="unknown_art") == unknown
+    assert gate(featureName="Unknown Art") == (None if last else unknown)
+
+
+def test_which_feature_payments_need_a_spell():
+    from core.nql import resources
+
+    feat = {"name": "Magic Initiate (Cleric)", "usage": {"current": 1, "max": 1}, "grantedSpells": [
+        {"spell": "bless", "resource": "Magic Initiate (Cleric)"}]}
+    sheet = {"classFeatures": [_KILN, {"name": "Old Lore"}], "feats": [feat],
+             "racialTraits": [{"name": "Tide Song"}]}
+    problem = lambda **choice: (resources.casting_resource_problem(dict({"kind": "feature"}, **choice), sheet) or [None])
+    assert problem(featureName="Kiln Breath") == problem(featureName="kiln breath", spell="kiln_breath") == [None]
+    assert problem(featureName=feat["name"], spell="bless") == [None]
+    assert problem(featureName=feat["name"])[1].startswith("castingResource needs spell")
+    assert problem(featureName="Kiln Breath", spell="bless")[0] == "feature_not_bound"
+    # Nothing counts the uses of these: taken, and free.
+    for name in ("Old Lore", "Tide Song"):
+        assert problem(featureName=name) == [None] and resources.feature_use_delta(sheet, name, {}, None) == {}
+    # An option without uses of its own is paid by the pool the change names.
+    assert resources.feature_use_delta(sheet, "Tide Song", {}, {"Kiln Breath": -1}) == {
+        "featureUseDelta": {"Kiln Breath": -1}}
+    assert problem(featureName="Unknown Art") == ("missing_spell", "feature 'Unknown Art' is not on the sheet")
+    assert resources.feature_use_paid(_TYPED, None) is None
+
+
 def test_goodberry_cast_and_short_rest_do_not_heal_the_caster():
     from core.nql import resources
 
@@ -809,6 +995,21 @@ def test_automatic_reply_after_a_fight_starts_no_second_fight(after_fight, captu
     after_fight.turn(captured, json.dumps({"narration": "Quiet.", "actions": []}))
     assert after_fight.ran == reply["actions"]
     assert after_fight.shown == [FIGHT_ENDS, "Quiet."]
+
+
+def test_the_turn_loop_offers_the_hold_of_a_declared_feature(after_fight, monkeypatch):
+    from core.ai import action_handler
+    play, holds = action_handler.process_action, []
+    monkeypatch.setattr(action_handler, "process_action", lambda action, *args, **kwargs: (
+        holds.append((action["action"], kwargs.get("opening_hold"))) or play(action, *args, **kwargs)))
+    use = {"action": "updateCharacterInfo", "parameters": {"characterName": "Hilda", "changes": "Uses Kiln Breath."}}
+    for offered, hold in (("I breathe on the eel.", {"feature": True}), (None, None)):
+        holds.clear()
+        fight = {"action": "createEncounter", "parameters": {"monsters": ["Reed Eel"], "openingAction": offered}}
+        monkeypatch.setattr(after_fight.main, "get_ai_response", lambda *args, **kwargs: json.dumps(
+            {"narration": "Quiet.", "actions": []}))
+        after_fight.turn(json.dumps({"narration": "", "actions": [use, fight]}))
+        assert holds[0] == ("updateCharacterInfo", hold)
 
 
 def test_automatic_reply_after_a_fight_keeps_its_other_actions(after_fight):
