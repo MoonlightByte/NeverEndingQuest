@@ -1947,12 +1947,18 @@ MODULE INDEPENDENCE RULES:
                 if str(location.get("locationId") or "").strip()
             }
         )
+        from core.generators.plot_generator import part_of_story
 
-        for area_id in self.areas_data:
+        names = [area["areaName"] for area in self.areas_data.values()]
+
+        for here, area_id in enumerate(self.areas_data):
             self.log(f"Generating plot for area {area_id}...")
             
             area_data = self.areas_data[area_id]
             location_data = self.locations_data[area_id]
+            part = part_of_story(names, here, [
+                (self.areas_data[done]["areaName"], plot.get("plotPoints") or [])
+                for done, plot in self.plots_data.items()])
             
             # Create area-specific context for plot generation
             area_specific_context = f"""
@@ -1991,6 +1997,7 @@ The area ID {area_id} is not a location ID and must never be used in those field
                         context_header=area_specific_context,
                         valid_location_ids=valid_location_ids,
                         repair=repair,
+                        part=part,
                     )
                 except ValueError as exc:
                     # An unparseable reply leaves nothing to repair.

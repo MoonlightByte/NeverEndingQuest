@@ -55,6 +55,68 @@ T036_ATTEMPTS = 2
 T037_ATTEMPTS = 1
 T036_FIELDS = ("plotTitle", "mainObjective")
 
+# What T037 is told at the end of its request (#2577): that the places are finished, and which
+# part of the one story this area is. Without that it invented what no place holds, and told
+# the whole story again in every area.
+PLACES = """
+WHAT STANDS IN THE PLACES
+The places of this area are finished. availableLocations tells what the party finds in each: who is there, what lies there and what there is to do. Make your plot points and side quests out of that. Do not invent a person, a creature, a thing or a danger of which these places know nothing.
+"""
+
+
+def _sentence(text):
+    text = " ".join(str(text or "").split())
+    return text if text.endswith((".", "!", "?", '"')) else text + "."
+
+
+def part_of_story(names, here, written):
+    """Which part of the story one area tells. ``names``: the areas' names in the order of the story; ``here``: the
+    number of this one, from 0; ``written``: [(area name, its plot points)] of those before it. Nothing for an
+    adventure with a single area."""
+    if len(names) < 2:
+        return ""
+    me, last = names[here], here == len(names) - 1
+    which = "the last one" if last else "the first one" if not here else f"number {here + 1} of {len(names)}"
+    out = [f"\nONE STORY, TOLD ONCE\nThis adventure has {len(names)} areas, and the party goes through them in this order: "
+           f"{', '.join(names)}. Together they tell one story. You write only what happens in {me}, {which}.\n"]
+    if written:
+        out.append(f"\nThis is written already. All of it has happened when the party comes to {me}:\n")
+        for area, points in written:
+            for point in points:
+                titles = [" ".join(str(side.get("title") or "").split()) for side in point.get("sideQuests") or []]
+                sides = f" Side quests there: {'; '.join(titles)}." if titles else ""
+                out.append(f"- {area}: {_sentence(point.get('title'))} {_sentence(point.get('description'))}{sides}\n")
+        out.append("Go on from there. What the party has found, won, learned or settled there is not found, won, "
+                   "learned or settled again.\n")
+    if last:
+        out.append(f"\nHere the party reaches the main objective above. The climactic encounter of the whole adventure is "
+                   f"here, and only your last plot point tells the end. Your plot points happen in the places of {me}, "
+                   "which are listed under availableLocations; the last one may lead back to a place of an earlier area "
+                   "if the story ends there.\n")
+    else:
+        out.append(f"\nThe main objective above is the goal of the whole adventure. It is reached only in {names[-1]}, so do "
+                   "not let the party reach it here, and do not tell how the adventure ends. Whoever stands against the "
+                   "party in the whole adventure is not beaten, driven off or won over here. Give this area a smaller goal "
+                   "of its own, which the party does reach here; the climactic encounter here is about that goal. Your plot "
+                   f"points happen in the places of {me}, which are listed under availableLocations. The last one gives the "
+                   f"party its reason to go on to {names[here + 1]}, and its nextPoints stays empty.\n")
+    out.append("\nThe player reads your texts. Tell only what is there and what happens: no word about parts of the "
+               "adventure, about this request, or about what is not told again.\n")
+    return "".join(out)
+
+
+def what_stands_here(location):
+    """What the party finds in a finished place, for T037."""
+    found = {
+        "text": location.get("description"),
+        "instructions": location.get("dmInstructions"),
+        "features": [f"{row.get('name')}: {row.get('description')}" for row in location.get("features") or []
+                     if isinstance(row, dict)],
+        "checks": location.get("dcChecks"),
+        "loot": location.get("lootTable"),
+    }
+    return {key: value for key, value in found.items() if value}
+
 # issue #128: pre-load + convert plot_schema for Gemini response_schema so flash
 # models emit the plot structure JSON, not DM narration. Loaded once at import; if
 # it fails, _PLOT_SCHEMA_GEMINI stays None and the Gemini branch raises rather than
@@ -541,11 +603,13 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
                                 context: Dict[str, Any],
                                 context_header: str = "",
                                 valid_location_ids: Optional[List[str]] = None,
-                                repair: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                                repair: Optional[Dict[str, Any]] = None,
+                                told: str = "") -> Dict[str, Any]:
         """Generate the complete plot structure.
 
         ``repair`` ({"previous": plot, "errors": [...]}) asks for a targeted
-        correction of a plot that failed validation (D-COST-5)."""
+        correction of a plot that failed validation (D-COST-5). ``told``: the
+        sentences that come last, before a repair (PLACES, part_of_story)."""
         
         # Generate a full plot structure in one go for better coherence
         prompt = f"""{context_header}Create a complete plot structure for a 5e adventure with {num_plot_points} main plot points.
@@ -590,7 +654,7 @@ Return a JSON object with this structure:
 
 IMPORTANT: Each plot point should have its sideQuests array (can be empty). Side quests are nested within plot points, not at the root level.
 Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode symbols.
-"""
+{told}"""
         if repair:
             from utils.quest_record import entries
             previous = copy.deepcopy(repair["previous"])
@@ -688,11 +752,13 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
                      context=None,
                      context_header: str = "",
                      valid_location_ids: Optional[List[str]] = None,
-                     repair: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                     repair: Optional[Dict[str, Any]] = None,
+                     part: str = "") -> Dict[str, Any]:
         """Generate a complete plot file for an area.
 
         With ``repair`` the previous plot's title and objective are kept and
-        only the plot structure is corrected (D-COST-5)."""
+        only the plot structure is corrected (D-COST-5). ``part``: which part
+        of the story this area tells (part_of_story)."""
         
         # Build generation context from existing data
         generation_context = {
@@ -763,6 +829,7 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
                 "name": loc.get("name"),
                 "type": loc.get("type"),
                 "occupants": occupant_ids(loc),
+                **what_stands_here(loc),
             }
             for loc in location_data.get("locations", [])
         ]
@@ -772,7 +839,8 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
 
         plot_structure = self.generate_plot_structure(
             num_plot_points, field_context, context_header,
-            valid_location_ids=valid_location_ids, repair=repair)
+            valid_location_ids=valid_location_ids, repair=repair,
+            told=PLACES + part)
         
         plot_data["plotPoints"] = plot_structure["plotPoints"]
         if self.dropped_completions:

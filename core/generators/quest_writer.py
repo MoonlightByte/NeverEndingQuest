@@ -52,6 +52,7 @@ FOR EVERY QUEST THAT YOU WRITE, by its id:
    - A thing that the quest needs and that lies nowhere: put it where the story would have it, as a newThing. A piece of work that no check of the place covers: add a newCheck.
    - A person or creature that stands nowhere: write the quest about somebody who is there, with the same thing at stake.
    If the old text fits the places and your deeds and tells nothing as done that is still to do, give null. Else write a new one of 40 to 120 words: what is wrong, whom it troubles, and what is asked for. The player reads it, and it is the story that speaks. It never speaks of the adventure as something written: not of what a place does not contain, not of what is not needed, not of what was changed or stands for something else. Lines like "nothing of the kind lies here", "without needing repairs" or "this replaces the missing one" must not occur.
+   title: null if you give no new text. With a new text, two to six words that name what it is about; the old title again if it still does.
 2. deeds. One to five, in the order in which they are usually done. Together they do what the title and the text promise. Never end a quest with some other small act because the game can see it. A deed is one thing to do in one place. Three things to mend are three deeds. A thing to find and bring to somebody is two deeds.
    - id: a short name for the deed, used only in "after".
    - label: the deed in plain words, 8 to 64 characters, beginning with a verb. The player reads it in the journal, so it gives away nothing that the quest's text does not tell.
@@ -60,7 +61,8 @@ FOR EVERY QUEST THAT YOU WRITE, by its id:
    - Give the ordinary way first. Where the deed is to get past a person or creature, it is also done when that one is gone: give that way too.
    - A deed that takes a thing is done by taking it and by nothing else. Beating, persuading or finding out something does not put the thing into the party's hands.
    - A check, thing, puzzle, person or creature marks one deed only in the whole adventure. Where one of them plainly belongs to another quest, leave it to that quest and give yours a way of its own.
-   - A main step needs at least one deed that is more than being there. So does the last one.
+   - A main step needs at least one deed that is more than being there.
+   - The last main step ends the story. Its text, its deeds and its doneWhen bring about the GOAL OF THE ADVENTURE itself, so that nothing of the goal is left to do afterwards. It is never only the way on to something else. Its deeds are done in its "areas"; only the end itself may lie in another one if the story needs it, and then it is a thing handed over there, or a check with an "after". In "ending" give the id of the deed by which the goal is reached, more than being there, and let no other deed come after it. Where the step has "endsWith", the end of one of those is a deed of this step.
    - A main step is open only when the step before it is done. No deed may need something that comes later in the story. Where a main step names its "areas", its deeds are done there; what the later steps tell is left to them.
 3. doneWhen. One plain sentence for the storyteller that begins with "Done when".
 4. search. true only when nobody can know at the beginning where somebody or something is, so that the party first has to ask its way. Then the text does not name the place. If the text names the place, search is false.
@@ -74,7 +76,8 @@ REPAIR. The quests have been answered already. The game has held the whole answe
 # For a local model only: the others are given the form itself (answer_schema).
 FORM = '''
 Return ONLY one JSON object of this form, with the ids of the places, checks, people, things and puzzles as they stand above:
-{"quests": [{"id": "PP001", "text": null, "deeds": [{"id": "first", "label": "...", "locationId": "A01", "after": [], "checks": [], "newCheck": null, "found": [], "newThing": null, "handedOver": [], "gone": [], "solved": [], "beingThere": false}], "doneWhen": "Done when ...", "search": false, "tells": [{"locationId": "A01", "line": "..."}]}]}
+{"quests": [{"id": "PP001", "text": null, "title": null, "deeds": [{"id": "first", "label": "...", "locationId": "A01", "after": [], "checks": [], "newCheck": null, "found": [], "newThing": null, "handedOver": [], "gone": [], "solved": [], "beingThere": false}], "doneWhen": "Done when ...", "search": false, "tells": [{"locationId": "A01", "line": "..."}]}]}
+The last main step also has "ending": "...", the id of one of its deeds.
 A newCheck that is not null: {"stat": "skill:athletics", "dc": 12, "does": "..."}, its stat one of %s.
 A newThing that is not null: {"itemKey": "...", "name": "...", "description": "...", "lies": "...", "loot": null}.'''
 
@@ -153,13 +156,15 @@ class Adventure:
     def _read_endings(self):
         """`home`: the areas that T037 names for each main step whose ending it typed, those of the ending and the
         step's own. A step without a typed ending has none: its place says only where it begins. `wished`: the
-        people whose end T037 itself typed as the ending of a quest."""
+        people whose end T037 itself typed as the ending of a quest; `ends_at`: where, for the last main step."""
         self.home, self.wished = {}, {}
         for quest, parent in self.quests:
             ending = quest.get("completion") if isinstance(quest.get("completion"), dict) else {}
             rows = [row for row in ending.get("resolved") or [] if isinstance(row, dict)
                     and row.get("locationId") in self.rooms and isinstance(row.get("occupant"), str)]
             self.wished[quest["id"]] = {self.being(row["locationId"], row["occupant"]) for row in rows}
+            if quest["id"] == self.last:
+                self.ends_at = {row["locationId"] for row in rows}
             if parent is None:
                 places = [*(ending.get("visited") or []), *(row["locationId"] for row in rows)]
                 named = [place for place in [*places, quest.get("location")] if isinstance(place, str)]
@@ -180,6 +185,13 @@ class Adventure:
     def friends(self, ident):
         """The occupant ids of those in one place whom the adventure declares as friendly."""
         return {slot for slot, _, kind in self.people(ident) if kind == "person (friendly)"}
+
+    def ends_with(self):
+        """["<place>/<occupant id>"] of those whose end T037 typed as the end of the whole story, where it named them
+        if they stand there. A friend is none of them: T037 types the end of one whom the party only meets, too."""
+        everywhere = [ident + "/" + slot for ident in self.rooms for slot, _, _ in self.people(ident)
+                if self.being(ident, slot) in self.wished[self.last] and slot not in self.friends(ident)]
+        return [key for key in everywhere if key.split("/", 1)[0] in self.ends_at] or everywhere
 
     def checks(self, ident):
         """{check id: its line} of a place, those that can mark a deed. Two alike cannot be told apart."""
@@ -247,7 +259,10 @@ def _data(adv):
     quests = []
     for step in adv.steps:
         areas = [name for area, name in adv.area_name.items() if area in adv.home[step["id"]]]
-        quests.append({"id": step["id"], "kind": "main step", **({"areas": areas} if areas else {}),
+        last = step["id"] == adv.last
+        foes = adv.ends_with() if last else []
+        quests.append({"id": step["id"], "kind": "the last main step" if last else "main step",
+                       **({"areas": areas} if areas else {}), **({"endsWith": foes} if foes else {}),
                        "title": step["title"], "text": _text(step["description"])})
         quests += [{"id": side["id"], "kind": "side quest of " + step["id"], "title": side["title"],
                     "text": _text(side["description"])} for side in step.get("sideQuests") or []]
@@ -323,8 +338,9 @@ def answer_schema(adv, only):
     if adv.puzzles:
         deed["solved"] = _list(_one_of(adv.puzzles))
     deed["beingThere"] = {"type": "boolean"}
-    quest = _object(id=_one_of(only), text=_or_null(text), deeds=_list(_object(**deed)), doneWhen=text,
-                    search={"type": "boolean"}, tells=_list(_object(locationId=places, line=text)))
+    ending = {"ending": _or_null(text)} if adv.last in only else {}  # null for the others in the same call
+    quest = _object(id=_one_of(only), text=_or_null(text), title=_or_null(text), deeds=_list(_object(**deed)), **ending,
+                    doneWhen=text, search={"type": "boolean"}, tells=_list(_object(locationId=places, line=text)))
     return _object(quests=_list(quest))
 
 
@@ -441,6 +457,8 @@ class _Tidy:
                 keys[wished] = self.new_thing(deed, deed["newThing"])
             if deed.get("beingThere") and len(ways(deed)) > 1:
                 deed["beingThere"] = False  # the visit alone would do the deed
+        if "ending" in quest:
+            quest["ending"] = names.get(quest["ending"], quest["ending"])
         for deed in quest["deeds"]:
             deed["handedOver"] = [keys.get(key, key) for key in deed.get("handedOver") or []]
         goals = {deed["locationId"] for deed in quest["deeds"]}
@@ -569,9 +587,11 @@ def _deed_faults(adv, quest, deed, reached, new):
         yield (": it takes a thing, and another way beside it would do the deed without the thing; "
                "give it the thing alone, or one check alone")
     if _astray(adv, quest["id"], deed):
-        yield (": it lies in %s, and this step of the story belongs to %s; find its deed there, and leave to the later "
-               "steps what they tell" % (adv.area_name[adv.area_id[where]], " and ".join(
-                   name for area, name in adv.area_name.items() if area in adv.home[quest["id"]])))
+        yield (": it lies in %s, and this step of the story belongs to %s; find its deed there, and %s" % (
+            adv.area_name[adv.area_id[where]],
+            " and ".join(name for area, name in adv.area_name.items() if area in adv.home[quest["id"]]),
+            "leave to the later steps what they tell" if quest["id"] != adv.last else
+            "end the story elsewhere only with a thing handed over or with a check after another deed"))
     if "visit" in kinds and len(own) > 1:
         yield ": beingThere stands beside another way, so the visit alone would do the deed"
     yield from (": " + text for text in _way_faults(adv, quest["id"], deed, new, reached))
@@ -585,10 +605,13 @@ def _deed_faults(adv, quest, deed, reached, new):
 
 
 def _astray(adv, quest_id, deed):
-    """A deed of a main step, more than a visit, outside the areas that T037 names for the step."""
-    home = adv.home.get(quest_id)
-    return (bool(home) and any(kind != "visit" for kind, _ in ways(deed))
-            and adv.area_id[deed["locationId"]] not in home)
+    """A deed of a main step, more than a visit, outside the areas that T037 names for the step. The story may end in
+    one where the party was long before: there a thing is handed over, or a check counts only `after` another deed.
+    Whatever else the party did there on its first day would end the story then."""
+    home, kinds = adv.home.get(quest_id), {kind for kind, _ in ways(deed)} - {"visit"}
+    if not home or not kinds or adv.area_id[deed["locationId"]] in home:
+        return False
+    return quest_id != adv.last or not (kinds == {"handing over"} or kinds == {"check"} and deed["after"])
 
 
 def _quest_faults(adv, quest, reached, new):
@@ -608,12 +631,30 @@ def _quest_faults(adv, quest, reached, new):
     if quest["id"] in adv.main and deeds and all(
             ways(deed) and all(kind == "visit" for kind, _ in ways(deed)) for deed in deeds):
         yield "a step of the main story cannot be done by visits alone"
+    if quest["id"] == adv.last and deeds:
+        yield from _ending_faults(adv, quest)
     if quest["search"] and len({row["locationId"] for row in tells} - {deed["locationId"] for deed in deeds}) < 2:
         yield "it is a search, and fewer than two places other than its own tell the way"
     if any(not row["line"].strip() or len(row["line"]) > 300 for row in tells):
         yield "a line in tells is empty or too long"
     if any(re.search(r"\b%s\b" % re.escape(ident), row["line"]) for row in tells for ident in adv.rooms):
         yield "a line in tells names a place by its id instead of its name"
+
+
+def _ending_faults(adv, quest):
+    """What is wrong with the last main step as the end of the story."""
+    end = next((deed for deed in quest["deeds"] if deed["id"] == quest.get("ending")), None)
+    if end is None:
+        yield "ending names none of its deeds: give the id of the deed by which the goal of the adventure is reached"
+    elif all(kind == "visit" for kind, _ in ways(end)):
+        yield "the story cannot end by being somewhere: ending needs a deed that is more than that"
+    for deed in quest["deeds"]:
+        if end and end["id"] in deed["after"]:
+            yield 'deed "%s" comes after the deed that ends the story' % deed["id"]
+    foes = adv.ends_with()
+    ended = {adv.being(*key.split("/", 1)) for deed in quest["deeds"] for key in deed.get("gone") or [] if "/" in key}
+    if foes and not ended.intersection(adv.being(*key.split("/", 1)) for key in foes):
+        yield "the story ends with %s, and none of its deeds is the end of that one (gone)" % " or ".join(foes)
 
 
 def _double_faults(adv, quests):
@@ -689,12 +730,24 @@ def _lean(adv, answer):
             for deed in keep:
                 deed["after"] = [ident for ident in deed["after"] if ident in ids]
             quest["deeds"] = keep
+        if quest["id"] == adv.last:
+            _mend_ending(quest)
     bare = [deed for deed in _deeds(out) if not ways(deed)]
     for deed in bare:
         deed["newCheck"] = {"stat": SEARCH, "dc": 12, "does": deed["label"].strip().rstrip(".") + "."}
     if bare:
         _Tidy(adv, out["quests"])  # each with a DC of its own
     return out
+
+
+def _mend_ending(quest):
+    """An ending that is only named wrongly costs the step nothing: then its last deed that is more than a visit is
+    the end, and what was to come after it may be done before."""
+    able = [deed for deed in quest["deeds"] if not ways(deed) or any(kind != "visit" for kind, _ in ways(deed))]
+    if able and quest.get("ending") not in {deed["id"] for deed in able}:
+        quest["ending"] = able[-1]["id"]
+    for deed in quest["deeds"]:
+        deed["after"] = [ident for ident in deed["after"] if ident != quest.get("ending")]
 
 
 def usable(adv, answer):
@@ -927,6 +980,9 @@ def _write_plot(plot, answer):
             quest = written[ident]
             if quest["text"]:
                 entry["description"] = _text(quest["text"])
+                title = _text(quest.get("title"))
+                if 3 <= len(title) <= 80:
+                    entry["title"] = title
             entry["doneWhen"] = _text(quest["doneWhen"])
             entry["parts"] = [_part(deed) for deed in quest["deeds"]]
         elif ident in answer.get("said", {}):
