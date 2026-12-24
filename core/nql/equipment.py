@@ -39,6 +39,7 @@ class EquipmentOutcome:
     reason: str = ""
     fault: Optional[Dict[str, Any]] = None
     gaps: List[str] = field(default_factory=list)
+    short: Optional[Dict[str, Any]] = None  # a stock used or lost beyond what is held: itemName, held
 
 
 def _q(value: str) -> str:
@@ -248,11 +249,15 @@ def reconcile(before: Dict[str, Any], after: Dict[str, Any], *, location: str = 
         fault = response.get("fault")
         detail = response.get("diagnostics") or fault or response.get("error")
         reason = f"engine refused at {response.get('phase')}: {detail}"
+        short = None
         if isinstance(fault, dict) and fault.get("code") == "E_QUANTITY":
             reason = _refusal_reason(before, old, new, fault) or reason
+            iid = str(fault.get("subject") or "")
+            if iid in old and iid in new and _stock(new[iid]) < _stock(old[iid]):
+                short = {"itemName": old[iid].get("item_name"), "held": _stock(old[iid])}
         elif isinstance(fault, dict) and fault.get("code") == "E_EQUIPMENT":
             reason = _capacity_reason(before, fault, world) or reason
-        return EquipmentOutcome(False, operations=ops, fault=fault, reason=reason, gaps=gaps)
+        return EquipmentOutcome(False, operations=ops, fault=fault, reason=reason, gaps=gaps, short=short)
 
     views = {v["at"]["id"]: v["items"] for v in response.get("items_at", [])}
     result: List[Dict[str, Any]] = []

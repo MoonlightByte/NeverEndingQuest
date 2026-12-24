@@ -1699,14 +1699,17 @@ def _split_ammunition_quantity_deltas(character_data, updates, model_authored):
 def _engine_ammunition_stock(character_data, pending, character_name):
     """AM-b: each pending ammunition change through the engine on the before sheet.
 
-    Returns ({stored name: engine quantity}, refusal reason or None). A short
+    Returns ({stored name: engine quantity}, typed refusal or None). A short
     stock (E_QUANTITY) is the refusal; an unavailable engine keeps today's
     addition with a warning so play never stops.
     """
+    from core.managers.refusal_lines import NOT_ENOUGH
     from core.nql import ammunition as nql_ammunition
 
     stock = {}
     for name, delta in pending.items():
+        row = nql_ammunition.row_of(character_data, name)
+        before = row.get('quantity', 0) if isinstance(row, dict) and type(row.get('quantity')) is int else 0
         if delta < 0:
             outcome = nql_ammunition.spend(character_data, name, -delta, recoverable=False)
         else:
@@ -1716,9 +1719,7 @@ def _engine_ammunition_stock(character_data, pending, character_name):
             info(f"AM: {character_name} {name} {delta:+d} -> {stock[name]} [engine]", category="character_updates")
             continue
         if (outcome.fault or {}).get('code') == 'E_QUANTITY':
-            return stock, outcome.reason
-        row = nql_ammunition.row_of(character_data, name)
-        before = row.get('quantity', 0) if isinstance(row, dict) and type(row.get('quantity')) is int else 0
+            return stock, {'reason': outcome.reason, 'code': NOT_ENOUGH, 'itemName': name, 'held': before}
         stock[name] = max(0, before + delta)
         warning(f"AM: {character_name} {name} {delta:+d} -> {stock[name]} by arithmetic; engine unavailable ({outcome.reason})",
                 category="character_updates")
@@ -1840,8 +1841,9 @@ def prepare_character_delta(character_data, updates, character_role, schema,
         if ammo_refusal:
             return updates, character_data, {
                 'critical_warnings': [], 'removed_fields': [], 'schema_valid': False,
-                'error_message': f"the ammunition change was refused by the rules engine: {ammo_refusal}",
-                'engine_refusal': ammo_refusal,
+                'error_message': f"the ammunition change was refused by the rules engine: {ammo_refusal['reason']}",
+                'engine_refusal': ammo_refusal['reason'],
+                'refusal': dict(ammo_refusal, character=character_data.get('name')),
             }
     if 'hitPoints' in updates and updates['hitPoints'] < 0:
         updates['hitPoints'] = 0
@@ -1868,6 +1870,8 @@ def prepare_character_delta(character_data, updates, character_role, schema,
                 'critical_warnings': [], 'removed_fields': [], 'schema_valid': False,
                 'error_message': f"the currency change was refused by the rules engine: {outcome.reason}",
                 'engine_refusal': outcome.reason,
+                'refusal': {'code': 'cannot_pay', 'character': character_data.get('name')}
+                if (outcome.fault or {}).get('code') == 'E_INSUFFICIENT_RESOURCE' else {},
             }
         updates['currency'] = dict(outcome.sheets[0]['currency'])
         for gap in outcome.gaps:
@@ -1992,6 +1996,8 @@ def prepare_character_delta(character_data, updates, character_role, schema,
                 # Not enough stock, or no free hand or slot: a restated delta
                 # cannot fix it, the DM must (#1135).
                 checks['engine_refusal'] = outcome.reason
+                if outcome.short:
+                    checks['refusal'] = {'code': 'not_enough', 'character': character_data.get('name'), **outcome.short}
             return updates, updated_data, checks
         updated_data['equipment'] = outcome.equipment
         for gap in outcome.gaps:
@@ -2020,9 +2026,10 @@ class EngineRefusedChange(Exception):
     """The rules engine refused the requested change and the model could not
     restate it (E6): the update did not happen and the caller reports why."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, typed=None):
         super().__init__(reason)
         self.reason = reason
+        self.typed = typed or {}  # the player's line is made from it (core/managers/refusal_lines.py)
 
 
 class PostCombatReplayRefused(EngineRefusedChange):
@@ -3246,7 +3253,7 @@ Character Role: {character_role}
     # An engine refusal that the model then abandons with {} (or that outlasts
     # the attempt bound) is reported to the caller as a refusal, not accepted
     # as "no change".
-    last_engine_refusal = None
+    last_engine_refusal = last_refusal = None
     # A required travel proposal (structural_reissue) gets the same bounded
     # tries; its caller then drops it and the travel goes on (#855).
     while bounded_failure_count < bounded_failure_limit:
@@ -3384,7 +3391,7 @@ Character Role: {character_role}
                 )
             if updates == {}:
                 if last_engine_refusal:
-                    raise EngineRefusedChange(last_engine_refusal)
+                    raise EngineRefusedChange(last_engine_refusal, last_refusal)
                 if not engine_owned_change:
                     # D-COST-6 (#193): the first {} is the typed "no change" answer; it is no
                     # longer re-asked for confirmation.
@@ -3587,6 +3594,7 @@ Character Role: {character_role}
             is_valid = preparation_checks['schema_valid']
             error_msg = preparation_checks['error_message']
             last_engine_refusal = preparation_checks.get('engine_refusal') if not is_valid else None
+            last_refusal = preparation_checks.get('refusal')
             # print(f"[DEBUG] Schema validation completed. Valid: {is_valid}, Error: {error_msg}")
             
             # Update debug data with validation results
@@ -3604,7 +3612,7 @@ Character Role: {character_role}
                     # reinterpret the amount: a retry that sees the refusal
                     # clamps it to what the sheet holds (observed live). The
                     # DM decides what happens instead; nothing was written.
-                    raise EngineRefusedChange(last_engine_refusal)
+                    raise EngineRefusedChange(last_engine_refusal, last_refusal)
                 bounded_failure_count += 1
                 
                 # Add validation error feedback to the prompt for next attempt
@@ -3925,7 +3933,7 @@ Character Role: {character_role}
         time.sleep(1)
     
     if last_engine_refusal:
-        raise EngineRefusedChange(last_engine_refusal)
+        raise EngineRefusedChange(last_engine_refusal, last_refusal)
 
     # Log failure state
     if 'debug_data' in locals():

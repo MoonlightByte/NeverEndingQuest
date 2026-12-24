@@ -6,6 +6,7 @@ by the existing wizard fixture. Resource subtraction uses the real NQL binary.
 import copy
 import importlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -791,3 +792,158 @@ def test_request_after_a_fight_drops_only_the_settled_check_note(after_fight, tm
     # Only the request leaves it out: the history the game keeps still has the turn as it was.
     assert history[1]["content"] == told + note + " Player: roll"
     assert history[-1] == {"role": "assistant", "content": quiet}
+
+
+SOLD = {"narration": "Smith Oda counts your nine javelins and pays you.", "actions": [
+    {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Sold 9 javelins for 2 gold"}}]}
+KEPT = "What already happened in your game is kept. Just continue when you're ready."
+
+
+@pytest.fixture
+def smithy(tmp_path, monkeypatch):
+    """The first of three smithies in an adventure nobody has written. The sheet change and its refusal are the
+    game's own; `delta` is what the sheet's model reads out of the storyteller's words."""
+    import main
+    from core.managers import effects_runtime
+    from core.nql import game_clock
+    from updates import update_character_info as updater
+    from web import shared_state
+
+    for name in ("schemas", "data", "prompts", "bin"):
+        if not (tmp_path / name).exists():
+            (tmp_path / name).symlink_to(ROOT / name)
+    (tmp_path / "modules/conversation_history").mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "characters/mara.json"
+    path.parent.mkdir(exist_ok=True)
+    sheet = json.loads((ROOT / "tests/fixtures/startup-authored-alden.json").read_text(encoding="utf-8"))["character"]
+    sheet.update(name="Mara", currency=dict(gold=1, silver=0, copper=0),
+                 ammunition=[dict(name="Arrow", quantity=3, description="x")],
+                 equipment=[dict(item_name="Javelin", item_type="weapon", description="x", quantity=1, equipped=False)])
+    path.write_text(json.dumps(sheet))
+    party = {"partyMembers": ["Mara"], "partyNPCs": [], "module": "Three_Cold_Forges",
+             "worldConditions": dict(game_clock.START, currentLocationId="V01", currentLocation="Ashhand Smithy")}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    monkeypatch.chdir(tmp_path)
+    game = SimpleNamespace(main=main, asked=[], shown=[], replies=[], delta={}, party=party,
+                           sheet=lambda: json.loads(path.read_text()), before=sheet)
+    for owner in (updater, effects_runtime):
+        monkeypatch.setattr(owner, "get_character_path", lambda *args: str(path))
+    monkeypatch.setattr(effects_runtime, "campaign_effects_migrated", lambda: True)
+    monkeypatch.setattr(updater, "load_conversation_history", lambda: [])
+    monkeypatch.setattr(updater, "USAGE_TRACKING_AVAILABLE", False)
+    monkeypatch.setattr(updater, "capture_and_fanout", lambda *args, **kwargs: SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content=json.dumps(game.delta)))], model="offline-script"))
+    monkeypatch.setattr(updater.AICharacterValidator, "validate_and_correct_character_smart_with_result",
+                        lambda self, candidate, **kwargs: SimpleNamespace(data=candidate, changed=False, success=True))
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda row, **kw: game.shown.append(row["content"]) or True)
+    monkeypatch.setattr(main, "show_player_notice", lambda text, **kw: game.shown.append(text))
+    monkeypatch.setattr(main, "_prepare_rebuilt_history_for_t067", lambda history, *a: (history, None))
+    monkeypatch.setattr(main, "rebuild_conversation_for_current_party", lambda history, return_party=False: (history, party))
+
+    def storyteller(history, **kwargs):
+        game.asked.append(copy.deepcopy(history))
+        return json.dumps(game.replies.pop(0) if len(game.replies) > 1 else game.replies[0])
+
+    def turn(first, *after):
+        game.replies[:], line = after, "I sell 9 javelins."
+        result = main.process_ai_response(json.dumps(first), party, {}, [{"role": "user", "content": "Player: " + line}],
+                                          player_input=line)
+        if isinstance(result, dict) and result.get("status") == "review_exhausted":
+            main._show_committed_followup_failure(result)
+        return result
+
+    monkeypatch.setattr(main, "get_ai_response", storyteller)
+    game.turn = turn
+    return game
+
+
+@pytest.mark.parametrize("delta, line", [
+    ({"equipment": [{"item_name": "Javelin", "quantityDelta": -9}], "currencyDelta": {"gold": 2}},
+     "Javelin: Mara has only 1, so nothing was taken from the pack."),
+    ({"ammunition": [{"name": "Arrow", "quantityDelta": -9}]},
+     "Arrow: Mara has only 3, so nothing was taken from the pack."),
+    ({"currencyDelta": {"gold": -5}}, "Mara doesn't have enough coins for that."),
+    ({"spellSlotDelta": {"level1": -1}}, "That change to the character sheet was not made. " + KEPT),
+])
+def test_a_storyteller_who_repeats_a_refused_step_is_asked_again_once(smithy, delta, line):
+    """The server's walk: "I sell 9 javelins" with one in the pack was asked again until the game was restarted, and
+    each time the player read of the sale."""
+    smithy.delta = delta
+    smithy.turn(SOLD, SOLD)
+    assert len(smithy.asked) == 1 and smithy.shown == [SOLD["narration"], line]
+    assert smithy.sheet() == smithy.before
+    # The history keeps both replies, the second without the words nobody read, and ends on the refusal.
+    history = json.loads(Path(smithy.main.json_file).read_text(encoding="utf-8"))
+    told = [json.loads(m["content"]) for m in history if m["role"] == "assistant"]
+    assert told == [SOLD, dict(SOLD, narration="")]
+    assert history[-1]["role"] == "user" and "already been shown" not in history[-1]["content"]
+
+
+@pytest.mark.parametrize("sells", [False, True])
+def test_a_storyteller_who_corrects_a_refused_step_is_told_as_before(smithy, monkeypatch, sells):
+    from core.ai import action_handler
+
+    smithy.delta = {"equipment": [{"item_name": "Javelin", "quantityDelta": -9}]}
+    right = {"narration": "Oda takes the one you have.", "actions": []}
+    if sells:  # the words come once the engine took the step
+        right["actions"] = [{"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "Sold 1"}}]
+        real = action_handler.process_action
+
+        def process(action, *args, **kwargs):
+            if action == right["actions"][0]:
+                assert smithy.shown == [SOLD["narration"]]
+                smithy.delta = {"equipment": [{"item_name": "Javelin", "quantityDelta": -1}], "currencyDelta": {"silver": 5}}
+            return real(action, *args, **kwargs)
+        monkeypatch.setattr(action_handler, "process_action", process)
+    result = smithy.turn(SOLD, right)
+    assert smithy.shown == [SOLD["narration"], right["narration"]] and json.loads(result["content"]) == right
+    assert "already been shown to the player" in smithy.asked[0][-1]["content"]
+    assert smithy.sheet()["currency"]["silver"] == (5 if sells else 0)
+
+
+@pytest.mark.parametrize("name, typed, line", [
+    ("updatePlot", None, "That change to the quest log was not made. " + KEPT),
+    ("storageInteraction", None, "Nothing was put away or taken out by that. " + KEPT),
+    ("moveOccupant", None, "The last step of that did not happen. " + KEPT),
+    ("rest", None, "That rest did not happen. " + KEPT),
+    ("rest", {"code": "hit_dice_kept"}, "The rest counts, but not every Hit Die could be spent. " + KEPT),
+    ("transferItem", {"code": "not_carrying", "character": "Mara"}, "Mara isn't carrying that."),
+    ("transitionLocation", None, "You have not left this place. " + KEPT),
+])
+def test_every_kind_of_refused_step_ends_the_turn_the_second_time(smithy, monkeypatch, name, typed, line):
+    from core.ai import action_handler
+
+    ran = []
+
+    def refuse(action, party, location, history, **kwargs):
+        ran.append(action["action"])
+        if action["action"] == "updateTime":
+            return {"status": "continue", "needs_update": True}
+        history.append({"role": "user", "content": "Refused."})
+        smithy.main.save_conversation_history(history)
+        return {"status": "needs_response", "needs_update": True, "response_data": {"refusal": typed} if typed else {}}
+
+    monkeypatch.setattr(action_handler, "process_action", refuse)
+    monkeypatch.setattr(smithy.main, "_process_fresh_dm_response", lambda reply, party, location, history, **kwargs: (
+        kwargs.pop("require_full_review", None), smithy.main.process_ai_response(reply, party, location, history, **kwargs))[1])
+    travels = name == "transitionLocation"
+    step = {"action": name, "parameters": {"newLocation": "V02"} if travels else {}}
+    first = {"narration": "First.", "actions": [step]}
+    again = {"narration": "Second.", "actions": [step] if travels else [{"action": "updateTime", "parameters": {}}, step]}
+    smithy.turn(first, again)
+    assert len(smithy.asked) == 1 and ran == [name] + ([] if travels else ["updateTime"]) + [name]
+    assert smithy.shown == ([] if travels else ["First."]) + [line]
+
+
+@pytest.mark.parametrize("status", ["error", "exit", "needs_post_combat_narration"])
+def test_the_words_held_after_a_refusal_come_before_whatever_ends_the_reply(smithy, monkeypatch, status):
+    from core.ai import action_handler
+
+    results = [{"status": "needs_response"}, {"status": status}]
+    monkeypatch.setattr(action_handler, "process_action", lambda action, party, location, history, **kwargs: (
+        history.append({"role": "user", "content": "Refused."}), results.pop(0))[1])
+    step = {"action": "updatePlot", "parameters": {}}
+    smithy.turn({"narration": "First.", "actions": [step]}, {"narration": "Second.", "actions": [step]},
+                {"narration": "Third.", "actions": []})
+    assert smithy.shown[:2] == ["First.", "Second."]
+    assert smithy.shown[2:] == {"error": smithy.shown[2:3], "exit": [], "needs_post_combat_narration": ["Third."]}[status]

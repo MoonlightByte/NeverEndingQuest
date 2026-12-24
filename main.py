@@ -8403,7 +8403,9 @@ def process_ai_response(
     detached_context=None,
     turn_roster=None,
     main_rulebook=None,
+    sent_back=False,
 ):
+    """Apply a reviewed reply. `sent_back`: it answers a refusal of this same player line."""
     global needs_conversation_history_update
     from contextlib import ExitStack
     from utils.transient_filesystem import ReadOnlySaveStop
@@ -9235,6 +9237,8 @@ def process_ai_response(
                             party_tracker_data
                         )
                         if result_status == "needs_response":
+                            if sent_back:
+                                return _refused_again(action, result)
                             followup_history, main_rulebook = _prepare_rebuilt_history_for_t067(
                                 followup_history
                             )
@@ -9254,6 +9258,7 @@ def process_ai_response(
                             detached_context=detached_context,
                             turn_roster=turn_roster,
                             main_rulebook=main_rulebook,
+                            sent_back=result_status == "needs_response",
                         )
                     # Check if we need to generate a DM response (e.g., after module creation)
                     if result.get("needs_dm_response"):
@@ -9346,6 +9351,17 @@ def process_ai_response(
         narration = parsed_response.get("narration", "")
         sanitized_narration = sanitize_text(narration)
         narration_shown = False
+        untold = False
+
+        def tell():
+            nonlocal narration_shown, untold
+            untold = False
+            display_dm_narration(sanitized_narration)
+            narration_shown = bool(str(sanitized_narration or "").strip())
+            if narration_shown:
+                from core.managers.check_damage import acknowledge_publication
+                acknowledge_publication()
+
         # A reply whose only action is createNewModule narrates a module that
         # does not exist yet, so its narration is held, as a transition holds
         # its departure narration (#182). #2021 J1b-2: the build's result
@@ -9376,12 +9392,12 @@ def process_ai_response(
             held_reply = dict(parsed_response, actions=playable_actions)
             held_reply["narration"] = ""
             response = json.dumps(held_reply)
+        elif sent_back and playable_actions:
+            # The answer to a refusal is told once its actions have run: refused
+            # again, it would be the second account of something that never was.
+            untold = True
         else:
-            display_dm_narration(sanitized_narration)
-            narration_shown = bool(str(sanitized_narration or "").strip())
-            if narration_shown:
-                from core.managers.check_damage import acknowledge_publication
-                acknowledge_publication()
+            tell()
 
         actions_processed = False
         
@@ -9510,11 +9526,7 @@ def process_ai_response(
                     response = held_event_reply(action_index + 1)
                 else:
                     response = party_helpers.without_helper_action(unheld_response)
-                    display_dm_narration(sanitized_narration)
-                    narration_shown = bool(str(sanitized_narration or "").strip())
-                    if narration_shown:
-                        from core.managers.check_damage import acknowledge_publication
-                        acknowledge_publication()
+                    tell()
                 finish_taken(prepared)
                 continue
             # Snapshot the history length BEFORE the handler runs: needs_response
@@ -9560,6 +9572,8 @@ def process_ai_response(
                     "retryable": False,
                 }
             except ResponseFenceBusy as busy:
+                if untold:
+                    tell()
                 # S8 class 4 (H5): the reply's last action finished and
                 # nothing after it needs the fence, so the turn ends as a
                 # finished one, with no failure line.
@@ -9602,6 +9616,10 @@ def process_ai_response(
             if _is_restore_request(result):
                 return result
             status = result.get("status") if isinstance(result, dict) else None
+            if untold and status != "restart" and status != "needs_response" and (
+                    status != "continue" or result.get("needs_dm_response")
+                    or (result.get("response_data") or {}).get("pending_archive")):
+                tell()  # what follows ends this reply, or tells more
             if isinstance(result, dict):
                 response_data = result.get("response_data") or {}
                 removed_helpers.extend(response_data.get("removed_helpers", ()))
@@ -9802,6 +9820,8 @@ def process_ai_response(
                     # turn makes strict-alternation local templates (Gemma via
                     # LM Studio) emit an immediate empty end-of-turn, killing
                     # the follow-up T067 call (issue #168 class).
+                    if untold:  # stored without the words nobody read, as every held reply is
+                        response = json.dumps(dict(json.loads(response), narration=""))
                     current_response = {"role": "assistant", "content": response}
                     insert_at = min(pre_action_len, len(conversation_history))
                     conversation_history.insert(insert_at, current_response)
@@ -9816,24 +9836,9 @@ def process_ai_response(
                         note["content"] += _SHOWN_NARRATION_FACT
                     save_conversation_history(conversation_history)
 
-                    # #2394 D2/D3 (fail fast): a second take or give the engine refused
-                    # in this turn ends the turn; no further follow-up is asked for. The
-                    # line is the refusal's approved one (D2), else today's fail-forward
-                    # line, the one a follow-up's review exhaustion shows (D3). The
-                    # refusal note stays in the history.
-                    if isinstance(action, dict) and action.get("action") in (
-                        action_handler.ACTION_ACQUIRE_ITEM, action_handler.ACTION_TRANSFER_ITEM,
-                    ) and action_handler.TurnRefusal.repeats(action_handler.turn_key(invocation_claim)):
-                        warning("A take or give was refused twice in one turn; the turn ends.",
-                                category="ai_validation")
-                        repeated_line = action_handler.TurnRefusal.repeated_line(
-                            action_handler.turn_key(invocation_claim)
-                        )
-                        if repeated_line:
-                            return {"status": "review_exhausted", "player_message": repeated_line,
-                                    "refusal_line": repeated_line, "refusal_stop": True}
-                        return {"status": "review_exhausted", "player_message": _dm_fail_forward_line(),
-                                "generic_rejection": True, "refusal_stop": True}
+                    # The refusal note stays in the history.
+                    if sent_back:
+                        return _refused_again(action, result)
 
                     # Now reload and get the new AI response
                     conversation_history = load_json_file("modules/conversation_history/conversation_history.json") or []
@@ -9862,12 +9867,15 @@ def process_ai_response(
                         ),
                         turn_roster=turn_roster,
                         main_rulebook=main_rulebook,
+                        sent_back=True,
                     )
                 if result.get("needs_update"): needs_conversation_history_update = True
             elif result == "exit": return "exit"
             elif isinstance(result, bool) and result: needs_conversation_history_update = True
             if has_settlement and remaining_settlements:
                 response = held_event_reply(action_index + 1)
+        if untold:
+            tell()
 
         if actions_processed:
             party_tracker_data = load_json_file("party_tracker.json")
@@ -14736,11 +14744,28 @@ def _review_fresh_membership_candidate(
     )
 
 
+def _refused_again(action, result):
+    """One player line asks the storyteller again once. What the engine refuses
+    after that ends the turn (#2394 D2/D3, for every refusal): what was booked
+    stays, and one line says what was not, from the refused action and the
+    engine's typed refusal, never from the reply's words."""
+    from core.managers import refusal_lines
+
+    refusal = (result.get("response_data") or {}).get("refusal")
+    warning("%s was refused, and again in the answer to a refusal; the turn ends."
+            % action.get("action"), category="ai_validation")
+    line = refusal_lines.player_line(refusal)
+    if line:
+        return {"status": "review_exhausted", "player_message": line, "refusal_line": line, "refusal_stop": True}
+    return {"status": "review_exhausted", "generic_rejection": True, "refusal_stop": True,
+            "player_message": "%s %s" % (refusal_lines.not_done(action.get("action"), refusal), _KEEP_PLAYING)}
+
+
 def _process_fresh_dm_response(
     response, party_tracker_data, location_data, conversation_history, *,
     invocation_claim=None, player_input=None, detached_context=None,
     authority_check=None, require_full_review=False, turn_roster=None, main_rulebook=None,
-    resume_request: bool = False,
+    resume_request: bool = False, sent_back=False,
 ):
     """Internal handoff after its producer releases the response fence.
 
@@ -14777,6 +14802,7 @@ def _process_fresh_dm_response(
         detached_context=detached_context,
         turn_roster=turn_roster,
         main_rulebook=main_rulebook,
+        sent_back=sent_back,
     )
 
 
@@ -14995,7 +15021,7 @@ def _show_turn_review_failure(status, line, *, no_verdict, replayable, generic_r
 
 def _show_committed_followup_failure(result):
     if result.get("status") == "review_exhausted" and result.get("generic_rejection"):
-        show_player_notice(_KEEP_PLAYING)
+        show_player_notice(result["player_message"] if result.get("refusal_stop") else _KEEP_PLAYING)
     else:
         _show_followup_failure(_followup_failure_message(result), result)
 
