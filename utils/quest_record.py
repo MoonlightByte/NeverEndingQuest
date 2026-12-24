@@ -640,7 +640,7 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
     data = played_plot(root, module)
     if not data:
         return None
-    played, places = _typed_blocks(data, module, _arrivals(root, module)), _step_places(data)
+    played, places = _played_blocks(data, module, root), _step_places(data)
     for _, _, record in entries(data):
         record.pop("completedScenes", None)
         record.pop("completion", None)  # #1733: the engine's input, not a reader's
@@ -1071,14 +1071,49 @@ def _journal_file_owed(module, root=".") -> bool:
 ARRIVALS = "arrivals"
 
 
-def _arrivals(root, module):
-    """The author's list, or nothing: without it, walking in is not doing it."""
+def _declared(root, module, field):
+    """One list of the author's declaration, or nothing."""
     from utils.completed_scenes import authored_field
     try:
-        named = authored_field(root, module, ARRIVALS)
+        named = authored_field(root, module, field)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
         return ()
     return named if isinstance(named, list) else ()
+
+
+def _played_blocks(plot, module, root) -> List[Tuple[str, Dict[str, Any]]]:
+    """The typed blocks with what the author's declaration says: which entries being there
+    completes (without that, walking in is not doing it), and whom the engine keeps at
+    another place, their home, or by a longer name than the entry says (`home`: their id).
+    When a later main step meets them in the same room once more, what became of them there
+    the first time is not its deed: it has no `home`, and stays the storyteller's."""
+    homes, out, met = declared_people(module, root=root), [], set()
+    main = {ident for ident, parent, _ in entries(plot) if parent is None}
+    for ident, block in _typed_blocks(plot, module, _declared(root, module, ARRIVALS)):
+        rows = [{**row, "home": homes.get((row.get("locationId"), row.get("occupant")))} for row in block.get("resolved") or []]
+        if ident in main:
+            theirs = {(row.get("locationId"), row["home"]) for row in rows}
+            rows = [{**row, "home": None if (row.get("locationId"), row["home"]) in met else row["home"]} for row in rows]
+            met |= theirs
+        out.append((ident, {**block, "resolved": rows} if rows else block))
+    return out
+
+
+def declared_people(module, *, root=".") -> Dict[Tuple[str, str], str]:
+    """{(place, name slug): occupant id} by the author's declaration, for on_record; read once
+    for many rows."""
+    from utils.roster_conversion import declared_homes
+
+    return declared_homes(_declared(root, module, "beings"), module)
+
+
+def on_record(row, module, known, people=None) -> Optional[Dict[str, Any]]:
+    """The engine's record of whom a typed `resolved` row names ({"locationId", "occupant"}),
+    out of ``known``, the occupants of its document by id; or None. It has them by the row's
+    own place and name, or once, at home (``people``: declared_people)."""
+    own = known.get("occ:%s/%s/%s" % (module, row.get("locationId"), row.get("occupant")))
+    return own if own is not None else known.get(
+        row.get("home") or (people or {}).get((row.get("locationId"), row.get("occupant"))))
 
 
 def _typed_blocks(plot, module, arrivals=()) -> List[Tuple[str, Dict[str, Any]]]:
@@ -1105,7 +1140,7 @@ def _typed_blocks(plot, module, arrivals=()) -> List[Tuple[str, Dict[str, Any]]]
 def typed_open_ids(module, *, root=".") -> List[str]:
     """The typed entries the engine has not closed yet (T065 is told of them)."""
     module = (module or "").replace(" ", "_")
-    blocks = _typed_blocks(played_plot(root, module), module, _arrivals(root, module))
+    blocks = _played_blocks(played_plot(root, module), module, root)
     if not blocks:
         return []
     records = {ident: record for ident, _, record in entries(module_plot(module, root=root) or {})}
@@ -1123,7 +1158,7 @@ def _completion_places(blocks, module) -> Tuple[str, ...]:
 
 def _completion_met(block, module, places) -> bool:
     """True when any visited place is on the engine's map as visited, or any
-    named occupant has ended, none of it left, by an outcome other than
+    named occupant has ended there, none of it left, by an outcome other than
     fleeing (who fled can come back)."""
     from core.nql import occupants
     for location_id in block.get("visited") or []:
@@ -1131,12 +1166,12 @@ def _completion_met(block, module, places) -> bool:
             return True
     for item in block.get("resolved") or []:
         place = places.get(occupants.place_id(module, item.get("locationId"))) or {}
-        ident = "occ:%s/%s/%s" % (module, item.get("locationId"), item.get("occupant"))
-        if any(o.get("id") == ident for o in place.get("present") or []):
+        ids = {"occ:%s/%s/%s" % (module, item.get("locationId"), item.get("occupant")), item.get("home")}
+        if any(o.get("id") in ids for o in place.get("present") or []):
             continue
         for occupant in place.get("resolved") or []:
             tally = occupant.get("tally") or []
-            if occupant.get("id") == ident and any(t.get("outcome") != "fled" for t in tally):
+            if occupant.get("id") in ids and any(t.get("outcome") != "fled" for t in tally):
                 return True
     return False
 
@@ -1175,7 +1210,8 @@ def _party_at(module, root) -> set:
 def _deed(ident, blocks, module, root) -> str:
     """What the engine can see of the deed of this step: "done", "undone" (who fled or went
     elsewhere is not dealt with; no answer counts as undone), or "untold": it has no typed
-    deed, or names only such as the engine has no record of, whom nobody can deal with."""
+    deed, or names only such as the engine has no record of, or keeps at another place and who
+    ended elsewhere: nobody can deal with them there."""
     from core.nql import occupants
 
     block = blocks.get(ident)
@@ -1186,10 +1222,14 @@ def _deed(ident, blocks, module, root) -> str:
         return "undone"
     if _completion_met(block, module, _by_place(answer)):
         return "done"
-    known = {o.get("id") for o in (answer.get("live_state") or {}).get("occupants") or []}
-    return "undone" if block.get("visited") or any(
-        "occ:%s/%s/%s" % (module, x.get("locationId"), x.get("occupant")) in known
-        for x in block.get("resolved") or []) else "untold"
+    known = {o.get("id"): o for o in (answer.get("live_state") or {}).get("occupants") or []}
+
+    def waits(row):
+        person = on_record(row, module, known)
+        return person is not None and (person["id"] != row.get("home") or person.get("count") != 0
+                                       or person.get("location") == occupants.place_id(module, row.get("locationId")))
+
+    return "undone" if block.get("visited") or any(map(waits, block.get("resolved") or [])) else "untold"
 
 
 def _by_place(response) -> Dict[Any, Dict[str, Any]]:
@@ -1346,23 +1386,25 @@ def _go_on(module, root, blocks) -> List[str]:
 
 
 # A step of visits (#2577) ----------------------------------------------------
-# A main step that names only rooms, or whom nobody can deal with, has no deed the game
-# could see, and a storyteller who never says that it is done leaves the party without a
-# way on. The party's own ways end it: it was in all the rooms since the step was open to
-# it, and it has gone on. Being there ends nothing (see _typed_blocks).
+# A main step that names only rooms has no deed the game could see, and a storyteller who
+# never says that it is done leaves the party without a way on. The party's own ways end it:
+# it was in all the rooms since the step was open to it, and it has gone on. Being there ends
+# nothing (see _typed_blocks). Nor does this end the story: a step that no other one waits
+# for keeps nobody from going on, and is the storyteller's to end.
 
 # Read in the plot as what came of a step that nobody had told anything of.
 BEEN_THERE = "the party was there and went on"
 
 
 def _visit_steps(plot) -> Dict[str, List[str]]:
-    """{main step: its rooms}, for each whose `completion` names rooms. A step that has parts
-    ends with them."""
+    """{main step: its rooms}, for each whose `completion` names rooms and nobody to deal
+    with. A step that has parts ends with them."""
     out = {}
     for ident, parent, record in entries(plot):
         block = record.get("completion")
         if (parent is None and isinstance(ident, str) and isinstance(block, dict)
-                and block.get("version") == COMPLETION_VERSION and block.get("visited") and not record.get("parts")):
+                and block.get("version") == COMPLETION_VERSION and block.get("visited")
+                and not block.get("resolved") and not record.get("parts")):
             out[ident] = list(dict.fromkeys(block["visited"]))
     return out
 
@@ -1405,15 +1447,15 @@ def _left_last(rooms, since, ways, here, now) -> bool:
     return bool(came) and came[0]["place"].rsplit("/", 1)[-1] not in here and now is not None and now > came[-1]["tick"]
 
 
-def _visit_pass(module, root, steps, blocks) -> List[str]:
-    """In authored order: end every step of visits (``steps``) that the party has seen and
-    left since it was open to it, never while it stands in the last place: the whole stay is
-    the storyteller's to play it. Begin the one that is open where the party stands. A step
-    that names an enemy or a person as well waits for that deed, unless the engine has no
-    record of any of them: nobody can do it. One of the author's `arrivals` has its typed
-    deed: being there. Returns the ended ids."""
+def _visit_pass(module, root, plot, blocks) -> List[str]:
+    """In authored order: end every step of visits that the party has seen and left since it
+    was open to it, never while it stands in the last place: the whole stay is the
+    storyteller's to play it. Never one that no other main step waits for. Begin the one that
+    is open where the party stands. One of the author's `arrivals` has its typed deed: being
+    there. Returns the ended ids."""
     from core.nql import game_clock, occupants
 
+    steps, main = _visit_steps(plot), [ident for ident, parent, _ in entries(plot) if parent is None]
     ended, here = [], _party_at(module, root) if steps else set()
     if not here:
         return ended
@@ -1426,7 +1468,8 @@ def _visit_pass(module, root, steps, blocks) -> List[str]:
         if since is None or status == "unstarted" and any(
                 ident in map(_short, e.get("ahead") or []) for other in view.values() for e in other.get("log") or []):
             continue  # it waits, is over, or a later one was completed ahead of it: the story is past it
-        over = not places_owed(rooms, since, ways, here) and _left_last(rooms, since, ways, here, now)
+        followed = any(ident in map(_short, (view.get(key) or {}).get("requires") or []) for key in main)
+        over = followed and not places_owed(rooms, since, ways, here) and _left_last(rooms, since, ways, here, now)
         if not over and (status != "unstarted" or not here.intersection(rooms)) or _deed(ident, blocks, module, root) != "untold":
             continue
         if over:
@@ -1512,13 +1555,13 @@ def apply_typed_completions(module, *, root=".", journal=True) -> List[str]:
     closed: List[str] = []
     try:
         plot = played_plot(root, module)
-        blocks, steps = _typed_blocks(plot, module, _arrivals(root, module)), _step_places(plot)
+        blocks, steps = _played_blocks(plot, module, root), _step_places(plot)
         # The typed closing comes first and so is spent: what the DM reopens stays open.
         closed += _typed_pass(module, root, blocks, steps)
         passed = _go_on(module, root, dict(blocks))
         closed += passed + (_typed_pass(module, root, blocks, steps) if passed else [])
         while True:  # the next step may be over by its typed deed, and one after it open here
-            seen = _visit_pass(module, root, _visit_steps(plot), dict(blocks))
+            seen = _visit_pass(module, root, plot, dict(blocks))
             typed = _typed_pass(module, root, blocks, steps) if seen else []
             closed += seen + typed
             if not typed:
