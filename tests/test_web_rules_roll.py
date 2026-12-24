@@ -1798,9 +1798,9 @@ def test_a_peace_with_sylara_pays_once(group_game, monkeypatch, tmp_path, how, t
 
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
 @pytest.mark.parametrize("hostile, outcome, each", [
-    (False, "departed", 0), (True, "departed", 100), (False, "fled", 100), (True, "fled", 100)])
+    (False, "departed", 0), (True, "departed", 100), (False, "fled", 0), (True, "fled", 100)])
 def test_sylara_may_just_go_until_she_is_a_foe(group_game, tmp_path, hostile, outcome, each):
-    """The module rates her and calls her indifferent. Only a foe that goes is taken for one who was talked away."""
+    """The module rates her and calls her indifferent. Only a foe that goes is taken for one who was talked away or driven off."""
     import json
 
     game, oid = group_game, "occ:%s/NC02/thorn_touched_dryad_sylara" % group_game.module

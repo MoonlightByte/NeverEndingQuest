@@ -1080,10 +1080,10 @@ def is_settlement(action, origin=None):
         return False
     oid, outcome = _resolution(params)
     group = dict(origin.groups).get(oid)
-    # Whoever is no foe may just go: that is worth something only as the parley the reply says it was.
+    # Whoever is no foe may just go or run: that is worth something only as the parley the reply says it was.
     # A number or a reason that does not fit is for the engine to name: it says what is wrong.
     return (any(oid == payable for payable, _ in origin.eligible)
-            and (outcome != "departed" or oid in origin.foes)
+            and (outcome not in ("departed", "fled") or oid in origin.foes)
             and (group is None or group.members(params.get("count")) is not None)
             and not occupants.dm_action_line("resolveOccupant", params, origin.module)[1])
 
