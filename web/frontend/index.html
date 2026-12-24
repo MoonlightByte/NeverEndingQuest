@@ -10,7 +10,8 @@
     <title>NeverEndingQuest</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Stands until the page draws itself in here. Its own style, because it is shown before any style file has come. -->
+    <div id="root"><p role="status" style="position:fixed;inset:0;margin:0;display:grid;place-items:center;background:#031620;color:#fff0d8;font:1.125rem/1.5 system-ui,sans-serif">Loading your game...</p></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
