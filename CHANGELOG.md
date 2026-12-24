@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.51] - 2026-12-23
+
+### Fixed
+- Adventures the game creates can be finished again. In 1.2.50 the main quest of a created adventure stopped after its first steps, because a step nobody had closed held up all the later ones. Now the story goes on when your hero does what the next step asks, and the step before is closed behind you. An enemy who still stands in the way is not skipped. Games already begun go on from where they are (#2621).
+- The journal offers the next step of the main quest when you stand at its place, also while the one before is still open (#2621).
+
 ## [1.2.50] - 2026-12-23
 
 ### Added
