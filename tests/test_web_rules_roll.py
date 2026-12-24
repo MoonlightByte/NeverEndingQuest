@@ -3785,18 +3785,48 @@ def test_the_main_line_goes_on_only_past_what_is_over(salt_road):
     assert game.tell(2, "reopened") == "applied" and game.look() == [] and status()[1] == "in progress"
     game.wait(), game.tell(3, "completed", aheadReason="They left it.")
     assert game.look() == ["PP002"]
-    # Steps at one and the same place: the next one waits until some time has gone by.
-    game.begin((["RO06"], None), (["RO06"], None), (["RO06"], None))
+    # Steps at one and the same place: the next one may be taken up at once, and ends nothing before time has gone by.
+    game.begin((["RO06"], None), (["RO06"], None), (["RO06"], None), (["RO02"], None))
     game.tell(1)
-    assert game.ready() == [] and game.look() == []
-    game.tell(2)  # begun all the same, in the same minute
-    assert game.look() == [] and game.ready() == []
+    assert game.ready() == ["2"] and game.look() == []
+    game.tell(2), game.tell(3)
+    assert game.look() == [] and status() == ["in progress", "in progress"]
     game.wait()
     assert game.look() == []
-    game.begin((["RO06"], None), (["RO06"], None), (["RO06"], None))
-    game.tell(1), game.wait()
-    assert game.ready() == ["2"] and game.tell(2) == "applied"
-    assert game.look() == ["PP001"] and game.ready() == [] and status() == ["completed", "in progress"]
+    game.go("RO02")
+    assert game.ready() == ["4"] and game.tell(4) == "applied"
+    assert game.look() == ["PP001", "PP002", "PP003"]
+    # A deed done in the room where the step before it began, in the same minute: both end once the party has left.
+    game.begin((["RO06"], None), (None, ("RO06", "bandit")), (["RO03"], None))
+    game.tell(1), game.end("defeated")
+    assert game.look() == [] and status() == ["in progress", "not started"]
+    game.go("RO03")
+    assert game.look() == ["PP001", "PP002"] and game.ready() == ["3"]
+    # And at once when that step was begun as well: the last room of an adventure has no way on.
+    game.begin((["RO06"], None), (None, ("RO06", "bandit")))
+    game.tell(1), game.tell(2)
+    assert game.look() == [] and status() == ["in progress", "in progress"]
+    game.end("defeated")
+    assert game.look() == ["PP001", "PP002"]
+    # While the enemy of the step before still stands neither the deed there nor leaving ends anything.
+    game.begin((None, ("RO01", "ranger_elen")), (None, ("RO06", "bandit")), (["RO02"], None))
+    game.tell(1), game.end("defeated")
+    assert game.look() == [] and game.tell(2) == "applied" and game.look() == []
+    game.go("RO02")
+    assert game.look() == [] and status() == ["in progress", "in progress"]
+    # Only the third step does, begun on new ground; and the second ends in the author's words.
+    assert game.tell(3) == "applied" and game.look() == ["PP001", "PP002"]
+    assert game.step(1)["plotImpact"] == "Told 1." and game.step(2)["plotImpact"] == "The author's words."
+    # What failed is not over because the next deed was done.
+    game.begin((["RO06"], None), (None, ("RO06", "bandit")))
+    game.tell(1), game.tell(1, "failed"), game.wait(), game.end("defeated")
+    assert game.look() == [] and status() == ["failed", "not started"]
+    # Left before the step began: that is not leaving it behind. Coming by again later is.
+    game.begin((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None))
+    game.end("defeated"), game.go("RO02"), game.tell(1), game.go("RO03")
+    assert game.look() == [] and status() == ["in progress", "not started"]
+    game.go("RO06")
+    assert game.look() == ["PP001", "PP002"]
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)

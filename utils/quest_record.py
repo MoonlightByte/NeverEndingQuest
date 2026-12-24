@@ -1208,13 +1208,22 @@ def _new_ground(rooms, since, module, root) -> bool:
 
 
 def _may_pass(ident, rooms, view, blocks, module, root) -> bool:
-    """Whether a party at the place of a later step (``rooms``) leaves this begun one behind.
-    Some time must have gone by since it began: steps at one place do not chase each other."""
-    from core.nql import game_clock
+    """Whether a party at the place of a later step (``rooms``) leaves this begun one behind."""
+    return bool(rooms) and (_deed(ident, blocks, module, root) != "undone"
+                            or _new_ground(rooms, _last(view[ident], "started", "reopened"), module, root))
 
-    since, now = _last(view[ident], "started", "reopened"), game_clock.clock_tick(root)
-    return bool(rooms) and not (since is not None and now is not None and now <= since) and (
-        _deed(ident, blocks, module, root) != "undone" or _new_ground(rooms, since, module, root))
+
+def _left_since(rooms, since, module, root) -> bool:
+    """Whether the party set out from one of these rooms at this tick or later: the clock
+    often stands still from an arrival to the next departure."""
+    from core.nql import occupants
+
+    for room in rooms if since is not None else ():
+        answer = occupants.request(journal_view={"place": occupants.place_id(module, room), "kind": ["departure"]},
+                                   root=root, create=False, bounded=True)
+        if any(e["tick"] >= since for e in ((answer or {}).get("journal") or {}).get("entries") or []):
+            return True
+    return False
 
 
 def _offer_next(plot, module, root, blocks, places, view) -> None:
@@ -1237,14 +1246,26 @@ def _offer_next(plot, module, root, blocks, places, view) -> None:
 
 
 def _begun_before(record, records, steps, block, blocks, module, root) -> Optional[List[str]]:
-    """What a step whose typed deed is done still waits for, when that is begun and the party
-    stands where the deed was done and may pass it; else None: then the step waits."""
-    rooms = {x.get("locationId") for x in block.get("resolved") or []} & _party_at(module, root)
+    """What a step whose typed deed is done still waits for, when that is begun and may be passed,
+    and the party stood where the deed was done: it is there, and this step is begun as well or
+    some time has gone by since that began, or it has left from there since. Else None: then
+    the step waits."""
+    from core.nql import game_clock
+
+    rooms = {x.get("locationId") for x in block.get("resolved") or []}
     if not rooms or any(key not in steps or (records.get(key) or {}).get("status") != IN_PROGRESS for key in record["open"]):
         return None
-    view = quest_view(module, root=root) or {}
-    passed = all(key in view and _may_pass(key, rooms, view, blocks, module, root) for key in record["open"])
-    return list(record["open"]) if passed else None
+    view, here, now = quest_view(module, root=root) or {}, rooms & _party_at(module, root), game_clock.clock_tick(root)
+    for key in record["open"]:
+        since = _last(view.get(key) or {}, "started", "reopened")
+        if key not in view or since is None:
+            return None
+        if here and (record.get("status") == IN_PROGRESS or now is not None and now > since):
+            if not _may_pass(key, here, view, blocks, module, root):
+                return None
+        elif here or _deed(key, blocks, module, root) == "undone" or not _left_since(rooms, since, module, root):
+            return None
+    return list(record["open"])
 
 
 def _last(record, *kinds) -> Optional[int]:
