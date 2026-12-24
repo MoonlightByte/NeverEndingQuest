@@ -852,6 +852,9 @@ class StoryFirstPipeline:
                 model=self._model_for("npc_repair")[0],
                 model_options=self._model_for("npc_repair")[1],
                 gateway=self.gateway,
+                climax_location_id=world.beat_locations[next(
+                    beat["id"] for beat in accepted_outline.value["beats"] if beat["isCrescendo"]
+                )],
             ),
             _accepted_areas_value,
             restore_repaired,

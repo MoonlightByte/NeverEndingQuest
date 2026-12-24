@@ -8664,6 +8664,32 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
     return pipeline.run(seed), sent
 
 
+def test_a_person_in_two_places_stays_in_one_and_no_adventure_is_lost(tmp_path, monkeypatch):
+    """All three tries of T101 fail: the first place keeps the smith, the climax the villain, and the other places say who it is."""
+    def twice(rooms):
+        rooms["A02"].update(npcs=[dict(name="Tolm Ash", disposition="friendly"), dict(name="Slag Hound", disposition="hostile")])
+        rooms["A03"].update(npcs=[dict(name="tolm ash", disposition="friendly"), dict(name="Ilse Coal", disposition="friendly")])
+
+    outline = _forge_outline(3, isCrescendo=True)
+    outline["opposition"]["name"] = "Slag Hound"
+    make = lambda: _forge_pipeline(tmp_path, monkeypatch, {}, {}, {}, _forge_advice(1, 2), rooms=twice, outline=outline)
+    done, sent = make()
+    rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}
+    assert len(sent["T101"]) == 3 and {place: [npc["name"] for npc in room["npcs"]] for place, room in rooms.items() if room["npcs"]} == dict(A01=["Wena Holt"], A02=["Tolm Ash"], A03=["Ilse Coal"], B01=["Slag Hound"])
+    said = "ONE PERSON: %s is listed in %s. If this place speaks of %s, it is the same person, never a second one."
+    assert said % ("Slag Hound", "Old Smithy", "Slag Hound") in rooms["A02"]["dmInstructions"] and said % ("Tolm Ash", "North Smithy", "Tolm Ash") in rooms["A03"]["dmInstructions"]
+    assert sum("ONE PERSON" in room["dmInstructions"] for room in rooms.values()) == 2
+    again, sent = make()  # what was kept is taken up as it is
+    assert not sent and again.areas == done.areas
+
+
+def test_a_person_twice_in_the_same_place_is_there_once(tmp_path, monkeypatch):
+    twice = lambda rooms: rooms["A02"].update(npcs=[dict(name="Tolm Ash", disposition="friendly")] * 2)
+    done, _ = _forge_pipeline(tmp_path, monkeypatch, {}, {}, {}, _forge_advice(1, 2), rooms=twice)
+    room = done.areas[0]["locations"][1]
+    assert [npc["name"] for npc in room["npcs"]] == ["Tolm Ash"] and "ONE PERSON" not in room["dmInstructions"]
+
+
 def test_the_rooms_of_a_story_come_with_their_side_quests_and_treasure(tmp_path, monkeypatch):
     done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2))
     rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}

@@ -22,7 +22,7 @@ from ..contracts import (
     npc_repair_schema,
     strict_internal_contract,
 )
-from ..execution import CompletionGateway, execute_structured_stage
+from ..execution import CompletionGateway, StageExecutionError, execute_structured_stage
 from ..settings import STAGE_POLICIES, StagePolicy
 from ..validators import (
     duplicate_npc_placements,
@@ -70,6 +70,29 @@ def _apply_repairs(
     return result
 
 
+def _each_in_one_place(areas, duplicates, villain, climax_id):
+    """Without the model: a person listed twice stays in the first place, the villain in the climax if listed
+    there. The other places say that it is the same person, for their text may still speak of them."""
+    result = copy.deepcopy(areas)
+    rooms = {room["locationId"]: room for area in result for room in area["locations"]}
+    for name, places in duplicates.items():
+        key = name.strip().casefold()
+        home = climax_id if key == villain and climax_id in places else places[0]
+        for place in dict.fromkeys(places):
+            room = rooms[place]
+            own = [npc for npc in room["npcs"] if npc["name"].strip().casefold() == key]
+            room["npcs"] = [
+                npc for npc in room["npcs"] if not any(npc is row for row in own) or (place == home and npc is own[0])
+            ]
+            if place != home:
+                room["dmInstructions"] = merge_room_instructions(
+                    room["dmInstructions"],
+                    f"ONE PERSON: {name} is listed in {rooms[home]['name']}. If this place speaks of {name}, "
+                    "it is the same person, never a second one.",
+                )
+    return result
+
+
 def run(
     *,
     seed: StorySeed,
@@ -82,6 +105,7 @@ def run(
     model_options: Mapping[str, Any],
     gateway: CompletionGateway,
     policy: StagePolicy = STAGE_POLICIES["npc_repair"],
+    climax_location_id: str = "",
 ) -> AcceptedAreas:
     """Remove duplicate placements without changing the accepted NPC identity set."""
     areas = mutable_copy(filled.areas)
@@ -146,21 +170,43 @@ return description, dmInstructions, and npcs for the requested locations. Use AS
             "affectedLocationIds": target_ids,
         }
 
-    execution = execute_structured_stage(
-        stage="npc_repair",
-        task_id=TASK_ID,
-        schema_name=SCHEMA_NAME,
-        provider=provider,
-        model=model,
-        model_options=model_options,
-        temperature=policy.temperature,
-        schema=contract,
-        system_prompt=system,
-        user_prompt=user,
-        max_attempts=policy.max_attempts,
-        semantic_gate=gate,
-        gateway=gateway,
-    )
+    try:
+        execution = execute_structured_stage(
+            stage="npc_repair",
+            task_id=TASK_ID,
+            schema_name=SCHEMA_NAME,
+            provider=provider,
+            model=model,
+            model_options=model_options,
+            temperature=policy.temperature,
+            schema=contract,
+            system_prompt=system,
+            user_prompt=user,
+            max_attempts=policy.max_attempts,
+            semantic_gate=gate,
+            gateway=gateway,
+        )
+    except StageExecutionError as exc:
+        # Every room is accepted by now: a person placed twice is no reason to throw them away (#2577).
+        return AcceptedAreas(
+            areas=tuple(_each_in_one_place(
+                areas, duplicates, outline.value["opposition"]["name"].strip().casefold(), climax_location_id
+            )),
+            evidence=(
+                StageEvidence(
+                    stage="npc_repair",
+                    attempts=exc.evidence.attempts,
+                    result="accepted",
+                    failure_classes=exc.evidence.failure_classes,
+                ),
+            ),
+            metrics={
+                "duplicatesBefore": duplicates,
+                "duplicatesAfter": {},
+                "affectedLocationIds": target_ids,
+                "settledByCode": True,
+            },
+        )
     repaired = _apply_repairs(
         areas,
         mutable_copy(execution.value["repairs"]),
