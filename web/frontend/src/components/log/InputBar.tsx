@@ -104,10 +104,12 @@ export function InputBar() {
   useEffect(() => heroes.draftReader(() => draftRef.current), [])
   // #1990: the returned words this box took; the hint shows only while the box holds exactly them.
   const [offered, setOffered] = useState<string | null>(null)
-  // #2577: the box holds words the game gave back; the tab keeps them until they are sent or cleared.
-  const [given, setGiven] = useState(false)
+  // #2577: the box holds words the game gave back to this owner; the tab keeps them until they are sent or cleared.
+  const [given, setGiven] = useState<string>()
   const connected = useSession(s => s.connected)
+  const server = useSession(s => s.inputServerInstance)
   const hero = useSyncExternalStore(heroes.subscribe, heroId)
+  const owner = hero ?? (heroes.managed() ? '' : server)
   const hintId = useId()
   const forgotten = useInputSuggestion((s) => s.forgotten)
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -133,7 +135,7 @@ export function InputBar() {
     if (!taken?.text || draftRef.current.trim()) return
     setDraft(taken.text)
     setOffered(taken.reason === 'lost_words' ? taken.text : null)
-    setGiven(taken.reason === 'lost_words')
+    setGiven(taken.reason === 'lost_words' ? owner : undefined)
   }, [suggestion])
   // #1990: Load, Reset or a new game drops the hint; the box text stays.
   const seenForgotten = useRef(forgotten)
@@ -141,24 +143,24 @@ export function InputBar() {
     if (seenForgotten.current === forgotten) return
     seenForgotten.current = forgotten
     setOffered(null)
-    setGiven(false)
+    setGiven(undefined)
     returnedWords.drop()
   }, [forgotten])
   useEffect(() => {
-    const kept = connected ? returnedWords.read(hero) : null
+    const kept = connected && owner !== undefined ? returnedWords.read(owner) : null
     if (!kept || draftRef.current.trim()) return
     setDraft(kept.text)
     setOffered(kept.last ? kept.text : null)
-    setGiven(true)
-  }, [connected, hero])
+    setGiven(owner)
+  }, [connected, owner])
   useEffect(() => {
-    if (!given) return
-    if (typed.trim()) returnedWords.keep(hero, { text: typed, last: typed === offered })
+    if (given === undefined) return
+    if (typed.trim()) returnedWords.keep(given, { text: typed, last: typed === offered })
     else {
       returnedWords.drop()
-      setGiven(false)
+      setGiven(undefined)
     }
-  }, [given, typed, offered, hero])
+  }, [given, typed, offered])
 
   // #2072 (a1 c): a line the server refused for the play allowance comes back only into an empty box;
   // anything typed since is never overwritten.
@@ -170,7 +172,7 @@ export function InputBar() {
     const text = recover([line])
     if (text === null) return
     setDraft(text)
-    setGiven(true)
+    setGiven(owner)
   }, [refusedLine])
 
   // #1732: the unacknowledged line goes back in front of anything typed since.
@@ -181,7 +183,7 @@ export function InputBar() {
     const text = recover(lines)
     if (text === null) return
     if (text) setDraft((typed) => typed.trim() ? `${text} ${typed.trimStart()}` : text)
-    setGiven(true)
+    setGiven(owner)
     setUnsent(useUnsentLine.getState().stale ? UNSENT_NOTICE : CONNECTION_NOTICE)
   }, [unsentLines])
 

@@ -4694,9 +4694,11 @@ def _offer_lost_words(text):
     """#1960 (OWNER D-1960-1): give back the words of a player turn the game
     could not carry out, exactly as the game received them, by #882's route.
     A frontend (web, headless) gets an input_suggestion: the web composer takes
-    it into an empty draft only, it is never cached (a reload never replays it)
-    and never sent by itself. A terminal has no box: one printed line, and the
-    caller holds the words for the next read only. True when held."""
+    it into an empty draft only and never sends it by itself. The server never
+    caches it; the page's own tab keeps it over a reload until it is sent or
+    cleared, or until a Load, a Reset or a new game (#2577). A terminal has no
+    box: one printed line, and the caller holds the words for the next read
+    only. True when held."""
     from web.shared_state import emit_player_output, has_player_output_sink
 
     if not has_player_output_sink():

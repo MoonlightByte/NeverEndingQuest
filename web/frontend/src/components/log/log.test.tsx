@@ -218,12 +218,13 @@ describe('InputBar', () => {
     const line = 'I light the third forge'
     const box = () => screen.getByLabelText('Player input') as HTMLInputElement
     const hint = () => screen.queryByText('Your last action is back here; press Send to try again.') !== null
-    const enter = () => {
+    const enter = (server = 'one') => {
+      useSession.getState().bindInputServer(server, false)
       useSession.getState().setConnected(true)
       useSession.getState().gameStarted('ready')
       render(<InputBar />)
     }
-    const again = () => { cleanup(); enter() }
+    const again = (server?: string) => { cleanup(); enter(server) }
     const offer = () => act(() => useInputSuggestion.getState().offer(line, 'lost_words'))
 
     it.each([
@@ -269,6 +270,36 @@ describe('InputBar', () => {
       act(() => useSession.getState().setConnected(true))
       expect(box().value).toBe(line)
       binding.mockRestore()
+    })
+
+    it('belong to the server where the page is told no hero: never into another game at the same address', () => {
+      enter('one')
+      offer()
+      again('two')
+      expect([box().value, hint()]).toEqual(['', false])
+      again('one')
+      expect([box().value, hint()]).toEqual([line, true])
+      // Not read before the page knows whose game this is.
+      cleanup()
+      useSession.setState({ inputServerInstance: undefined })
+      render(<InputBar />)
+      expect(box().value).toBe('')
+      act(() => useSession.getState().bindInputServer('one', false))
+      expect(box().value).toBe(line)
+      // Another server on the same page takes nothing over.
+      act(() => useSession.getState().bindInputServer('two', false))
+      fireEvent.change(box(), { target: { value: `${line} again` } })
+      again('two')
+      expect(box().value).toBe('')
+    })
+
+    it('stay over a restart of a local game with its one hero', () => {
+      const managed = vi.spyOn(heroes, 'managed').mockReturnValue(true)
+      enter('one')
+      offer()
+      again('two')
+      expect([box().value, hint()]).toEqual([line, true])
+      managed.mockRestore()
     })
 
     it('leave words of the player\'s own alone: only what the game gave back is kept', () => {

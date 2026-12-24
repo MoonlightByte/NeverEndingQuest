@@ -1050,7 +1050,8 @@ def _queue_safe_player_output(message, *, commit_guard=None):
                 game_output_queue.put_nowait(payload)
                 return True
         if payload.get("type") == "input_suggestion" or payload.get("session_only") is True:
-            # #882: offered live once; never cached, so a reload never replays it.
+            # #882: offered live once; never cached, so the server never replays it.
+            # Words given back are kept by the page's own tab (#2577, stores/returnedWords.ts).
             status = "paused" if _web_gameplay_paused() else "live"
         else:
             status = _cache_message(payload, commit_guard=commit_guard)
