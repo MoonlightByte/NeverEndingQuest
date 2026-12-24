@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2024 MoonlightByte
 # SPDX-License-Identifier: Fair-Source-1.0
 # License: See LICENSE file in the repository root
-"""Return posted people after a fresh, committed departure (#2165)."""
+"""Return posted people after a fresh, committed departure (#2165), and have the people
+whom a quest names in the room that the party comes into (#2577)."""
 import json
 import time
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ from uuid import uuid4
 from core.effects.lifecycle import INCAPACITATING_CONDITIONS, effect_incapacitates
 from core.nql import apply, occupants, travel
 from utils.capture.live_provider_call import _check_live_authority
+from utils.enhanced_logger import warning
 from utils.file_operations import safe_write_json
 from utils.module_path_manager import character_sheet_path
 from utils.roster_conversion import slug
@@ -320,6 +322,44 @@ def _publish_checked(path, before, after, authority):
         yield
 
     return safe_write_json(str(path), after, create_backup=False, commit_guard=unchanged, on_read_only="raise")
+
+
+def come_to_deeds(checkpoint, tracker):
+    """The party has just come into a room, and its arrival is not told yet. A person whom the author shows in
+    several rooms has one record, at home. When a typed deed of a quest that is not over names them in this room,
+    the engine moves them here, so that the arrival, the storyteller and a join have the same person; and back,
+    when the party comes to their home. Nobody is moved who travels with the party, is fighting or cannot walk, whom
+    somebody has dealt with, or whom the story took to a place that is not one of theirs. In doubt everybody stays."""
+    from utils import quest_record
+
+    root = Path(".")
+    try:
+        module, world = tracker["module"].replace(" ", "_"), tracker["worldConditions"]
+        here = world["currentLocationId"]
+        live = occupants._load(str(root))
+        if live is None or world.get("activeCombatEncounter"):
+            return
+        called = quest_record.called_people(module, live, here)
+        rows = [(row, room) for row in live["occupants"] for room in called.get(row.get("id"), ())
+                if _present_at(row, occupants.place_id(module, room))]
+        if not rows:
+            return
+        companions = _companion_ids(live, tracker, root)
+        escorts = _uncertain_escorts(checkpoint) if checkpoint.get("deferred_actions") else set()
+        if companions is None or escorts is None:
+            return
+        for row, room in rows:
+            ident = row["id"]
+            fights = _fight_blockers(root, live, world, module, room, row["location"])
+            if fights is None or ident in companions | escorts | fights or not _travel_sheet(row, root)[1]:
+                continue
+            line, problem = occupants.dm_action_line("moveOccupant", {"occupantId": ident, "locationId": here}, module)
+            answer = None if problem else occupants.request(line, "called:%s:%s" % (checkpoint["operation_id"], ident))
+            if not (answer and answer.get("ok")):
+                warning("OCCUPANTS: %s could not be brought to %s; the party goes on" % (ident, here),
+                        category="location_transitions")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, apply.EngineUnavailable) as exc:
+        warning("OCCUPANTS: nobody was brought to the party's room (%r)" % (exc,), category="location_transitions")
 
 
 def after_departure(operation_id, *, scope=None):

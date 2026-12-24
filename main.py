@@ -3822,6 +3822,9 @@ def _transition_arrival_facts(party, checkpoint=None):
 def _run_transition_chain(checkpoint, party, history):
     """One travel turn's three narration layers from the committed checkpoint
     and the party after the move. Only T064 receives the saved player line."""
+    from core.nql.posted_return import come_to_deeds
+
+    come_to_deeds(checkpoint, party)
     narration = checkpoint.get("narration") or {}
     # #1637: while a party member is down, every layer gets the down-scene rules.
     down_rules = _transition_down_rules(party)
