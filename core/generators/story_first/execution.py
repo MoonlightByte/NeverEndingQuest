@@ -342,6 +342,22 @@ def _failure_class(exc: BaseException, phase: str) -> str:
     return "provider"
 
 
+def _correction_of(exc: BaseException, phase: str) -> str:
+    """The reason the next try is told, or "" where there is none in the game's own
+    words: a refusal without its reason is refused again (#2577)."""
+    if phase == "semantic" and type(exc) is ValueError:
+        said = " ".join(str(exc).split())
+        try:
+            exc = SemanticCorrectionError([{
+                "invariant": "check by the game",
+                "offending": said if len(said) <= 240 else said[:237] + "...",
+                "expectation": "mend this and keep everything else",
+            }])
+        except ValueError:
+            return ""
+    return exc.prompt_fragment() if isinstance(exc, SemanticCorrectionError) else ""
+
+
 def execute_structured_stage(
     *,
     stage: str,
@@ -429,11 +445,7 @@ def execute_structured_stage(
             if is_module_build_stop(exc):
                 raise
             failures.append(_failure_class(exc, phase))
-            focused_issues.append(
-                exc.prompt_fragment()
-                if isinstance(exc, SemanticCorrectionError)
-                else ""
-            )
+            focused_issues.append(_correction_of(exc, phase))
             typed_issues.append(
                 tuple(dict(issue) for issue in exc.issues)
                 if isinstance(exc, SemanticCorrectionError)

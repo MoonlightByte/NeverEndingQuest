@@ -8486,50 +8486,150 @@ def test_each_area_has_coins_and_potions_and_no_smith_is_robbed():
     assert not [line for lines in given.values() for line in lines if line.startswith("Purse")] and len(given) == 3
 
 
-def test_the_rooms_of_a_story_come_with_their_side_quests_and_treasure(monkeypatch):
-    """The stage as it runs in a build, but for the model's own answer."""
+def _form(schema):
+    """The smallest value that a strict schema takes."""
+    if "anyOf" in schema:
+        return None
+    if "enum" in schema:
+        return schema["enum"][0]
+    kind = schema.get("type")
+    if kind == "object":
+        return {key: _form(schema["properties"][key]) for key in schema.get("required", ())}
+    return {"array": [], "string": "Slag", "integer": 10, "number": 1, "boolean": False}[kind]
+
+
+def _forge_advice(*levels, guards=("Slag Hound",), place="B01"):
+    """An answer to T102 for the last smithy, where the hound is both a person and a creature."""
+    return dict(repairs=[dict(locationId=place, dmInstructions="The hound guards it.", sameEntityGuards=[dict(name=name, switchWhen="The fight begins.") for name in guards],
+                              levelGuidance=[dict(level=level, guidance="Use %d hound." % level) for level in levels])])
+
+
+def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None):
+    """(the finished build, {task: its requests}): the whole story-first pipeline on the three smithies; T102 gives ``advice``, one after the other."""
     import copy
-    import dataclasses
     import json
 
-    from core.generators.story_first import validators
-    from core.generators.story_first.contracts import AcceptedPlot, CompiledWorld, StageEvidence, StorySeed, mutable_copy
-    from core.generators.story_first.stages import location_fill, plot_derivation
+    from core.generators.story_first.contracts import StorySeed
+    from core.generators.story_first.execution import CompletionPayload
+    from core.generators.story_first.pipeline import StoryFirstPipeline
     from utils import build_inputs
 
     monkeypatch.setattr(build_inputs, "build_provider", lambda: "openai")
-    outline = mutable_copy(_forge_story(_forge_outline())[0].value)
+    files = Path(__file__).resolve().parents[1] / "schemas"
+    schemas = {key: json.loads((files / name).read_text()) for key, name in dict(
+        map="map_schema.json", plot="plot_schema.json", location="loca_schema.json", locationfile="locationfile_schema.json", monster="mon_schema.json").items()}
+    outline = _forge_outline(3, isCrescendo=True)
     outline["creatureBriefs"] = [dict(name="Slag Hound", concept="A hound made of slag and heat.", storyRole="It keeps the last smithy.", targetCR=1, requiresSubmergedMovement=False, requiresUnsupportedSense=False)]
-    accepted = dataclasses.replace(_forge_story(_forge_outline())[0], value=outline)
-    schemas = Path(__file__).resolve().parents[1] / "schemas"
-    room_schema, file_schema = (json.loads((schemas / name).read_text()) for name in ("loca_schema.json", "locationfile_schema.json"))
-    hosts, stubs, asked = dict(B001="A01", B002="A02", B003="B01"), [], []
-    for ident, (name, rooms) in zip(("AR001", "AR002"), _FORGE_ROOMS.values()):
-        stubs.append(dict(areaName=name, areaId=ident, areaDescription="Cold smithies.", areaType="town", dangerLevel="Low", recommendedLevel=1, locations=[
-            dict(locationId=room["locationId"], name=room["name"], type="smithy", coordinates="X1Y1", connectivity=room["connectivity"], areaConnectivity=[], areaConnectivityId=room["areaConnectivityId"], dangerLevel="Low",
-                 beatIds=[beat for beat, host in hosts.items() if host == room["locationId"]]) for room in rooms]))
+    known = {room["locationId"]: copy.deepcopy(room) for _, rows in _FORGE_ROOMS.values() for room in rows}
+    known["B01"]["npcs"] = [dict(name="Slag Hound", disposition="hostile")]
+    rooms(known)
+    empty = dict(description="Ash and cinders.", dmInstructions="Nobody is here.", dcChecks=[], plotHooks=[], lootTable=[], features=[], npcs=[], monsters=[])
+    links = dict(L01=["L02", "L03"], L02=["L01"], L03=["L01"])
+    beats = dict(AR001=dict(L01=["B001"], L02=["B002"]), AR002=dict(L01=["B003"]))
+    binding = dict(
+        areas=[dict(areaRoleId=area, areaName=name, areaDescription="Here stand the cold smithies of the town.", areaType="town", dangerLevel="Low", recommendedLevel=level, locationRoles=[
+            dict(roleKey=key, name=place, type="smithy", storyPurpose="A smithy that stands cold.", connections=links[key], beatIds=beats[area].get(key, []), sceneScale="site") for key, place in zip(links, places)])
+            for area, name, level, places in (("AR001", "Upper Town", 1, ("Town Gate", "North Smithy", "South Smithy")), ("AR002", "Low Road", 2, ("Old Smithy", "Slag Heap", "Ash Yard")))],
+        crossAreaLinks=[dict(fromAreaRoleId="AR001", fromRoleKey="L03", toAreaRoleId="AR002", toRoleKey="L01", narrativeReason="The road leads down to it.")],
+        beatAnchors=[dict(beatId=beat, areaRoleId=area, roleKey=key) for area, row in beats.items() for key, own in row.items() for beat in own])
+    story = dict(plotTitle="Three Cold Smithies", mainObjective="Light the hearths again.", plotPoints=[dict(title="Step %d" % n, description="A smithy waits for help.", plotImpact="") for n in (1, 2, 3)])
+    left, sent = list(advice), {}
+
+    def gateway(request):
+        sent.setdefault(request.task_id, []).append(request.user_prompt)
+        if request.task_id == "T103":
+            answer = _form(request.schema_copy())
+            blow = _form(request.schema_copy()["properties"]["actions"]["items"])
+            answer.update(name="Slag Hound", challengeRating=1, condition="Alive", dmGuidance="", actions=[dict(blow, name="Bite", damageDice="1d6", damageType="fire")])
+        else:
+            answer = dict(T098=outline, T099=binding, T100=story).get(request.task_id) or left.pop(0)
+        return CompletionPayload(raw=json.dumps(answer), finish_reason="stop")
 
     def batch(area_data, location_stubs, context_header, **_):
-        asked.append(context_header)
-        rooms = {room["locationId"]: room for _, rooms in _FORGE_ROOMS.values() for room in rooms}
+        sent.setdefault("T026", []).append(context_header)
         return dict(locations=[dict(
-            {key: value for key, value in stub.items() if key != "beatIds"}, accessibility="Open", encounters=[], adventureSummary="", traps=[], doors=[], explorationState=dict(status="unvisited"),
-            **{key: copy.deepcopy(rooms[stub["locationId"]][key]) for key in ("description", "dmInstructions", "dcChecks", "plotHooks", "lootTable", "features")},
-            npcs=[dict(npc, description="A smith.", attitude="worried") for npc in rooms[stub["locationId"]]["npcs"]], monsters=copy.deepcopy(rooms[stub["locationId"]]["monsters"])) for stub in location_stubs])
+            {key: value for key, value in stub.items() if key not in ("beatIds", "storyPurpose")}, accessibility="Open", encounters=[], adventureSummary="", traps=[], doors=[], explorationState=dict(status="unvisited"),
+            **{key: known.get(stub["locationId"], empty)[key] for key in ("description", "dmInstructions", "dcChecks", "plotHooks", "lootTable", "features", "monsters")},
+            npcs=[dict(npc, description="Somebody of the forge.", attitude="worried") for npc in known.get(stub["locationId"], empty)["npcs"]]) for stub in location_stubs])
 
-    world = CompiledWorld(areas=tuple(stubs), maps=(), beat_locations=hosts)
+    pipeline = StoryFirstPipeline(candidate_dir=tmp_path, provider="openai", model="stub", schemas=schemas, blocklist=(), gateway=gateway, generate_batch=batch)
     seed = StorySeed(seed_id="forge", concept="Three cold smithies.", module_controls=dict(numAreas=2, locationsPerArea=3, levelMin=1, levelMax=2), campaign_context={})
-    evidence = StageEvidence(stage="plot_derivation", attempts=1, result="accepted")
-    plot = AcceptedPlot(value=plot_derivation.compile_plot_skeleton(accepted, world), evidence=evidence, metrics={})
-    done = location_fill.run(seed=seed, outline=accepted, world=world, plot=plot, provider="openai", loca_schema=room_schema, locationfile_schema=file_schema, generate_batch=batch)
+    return pipeline.run(seed), sent
+
+
+def test_the_rooms_of_a_story_come_with_their_side_quests_and_treasure(tmp_path, monkeypatch):
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2))
     rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}
-    assert [["Smith %d has lost" % n in header for n in (1, 2, 3)] for header in asked] == [[True, True, False], [False, False, True]]
+    assert [["Smith %d has lost" % n in header for n in (1, 2, 3)] for header in sent["T026"]] == [[True, True, False], [False, False, True]]
     assert [hook for hook in rooms["B01"]["plotHooks"] if hook.startswith("[SQ003] Thread 3: ")] and "Purse with 15 gold pieces" in rooms["B01"]["lootTable"]
+    assert sorted(line for room in rooms.values() for line in room["lootTable"] if line.startswith("Purse")) == ["Purse with %d gold pieces" % gold for gold in (10, 10, 15, 20)]
     assert rooms["A02"]["lootTable"] == ("a bent poker", "a brass bellows valve", "3 sp", _POTION) and not rooms["A01"]["lootTable"]
-    quests = [quest for point in plot.value["plotPoints"] for quest in point["sideQuests"]]
+    quests = [quest for point in done.plot["plotPoints"] for quest in point["sideQuests"]]
     assert [(quest["id"], quest["description"], quest["involvedLocations"]) for quest in quests] == [
-        ("SQ%03d" % n, "Smith %d has lost a hammer and asks for it." % n, (hosts["B%03d" % n],)) for n in (1, 2, 3)]
-    assert validators.validate_side_thread_location_projection(done.areas, plot.value, outline, hosts, dict(S001="SQ001", S002="SQ002", S003="SQ003"))["sideThreadHostMismatchCount"] == 0
+        ("SQ%03d" % n, "Smith %d has lost a hammer and asks for it." % n, (host,)) for n, host in ((1, "A01"), (2, "A02"), (3, "B01"))]
+
+
+def test_the_storytellers_advice_names_the_climax_and_a_refusal_its_reason(tmp_path, monkeypatch):
+    """Three of seven builds lost a finished adventure because neither was said."""
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(), _forge_advice(1, 1, guards=()), _forge_advice(2, 1))
+    first, second, third = sent["T102"]
+    assert first.startswith('LEVEL RANGE:\n{"min": 1, "max": 2}\nCLIMAX LOCATION:\n"B01"\nOVERLAPS:\n') and "FOCUSED CORRECTION" not in first
+    assert '{"expectation":"exactly one entry for each level: 1, 2","invariant":"levelGuidance at B01, the climax location","offending":"no entries"}' in second and "sameEntityGuards at" not in second
+    assert '"expectation":"exactly one entry for each name: Slag Hound","invariant":"sameEntityGuards at B01, the climax location","offending":"no entries"' in third and '"offending":"entries for 1, 1"' in third
+    advice = done.areas[1]["locations"][0]["dmInstructions"]
+    assert "so never instantiate both. Switch representations when: The fight begins." in advice and advice.endswith("\n\nLEVEL GUIDANCE:\nLevel 1: Use 1 hound.\nLevel 2: Use 2 hound.")
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_an_adventure_is_never_lost_over_missing_advice(tmp_path, monkeypatch, both):
+    """All three tries fail: the build goes on with the rooms as they were accepted, and the game says by itself that the hound is one."""
+    rooms = (lambda rooms: None) if both else (lambda rooms: rooms["B01"].update(npcs=[]))
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(), {}, _forge_advice(1), rooms=rooms)
+    assert len(sent["T102"]) == 3 and len(sent["T103"]) == 1 and done.monsters[0]["name"] == "Slag Hound"
+    says = "\n\nSAME ENTITY: Slag Hound has both an NPC record and a creature record here; they are one entity, so never instantiate both."
+    assert done.areas[1]["locations"][0]["dmInstructions"] == "The hound guards it." + (says if both else "")
+    assert [room["dmInstructions"] for room in done.areas[0]["locations"]] == ["The party arrives here.", "The flue is blocked.", "The bellows are torn."]
+    kept = next(item for item in done.evidence if item.stage == "candidate_hardening")
+    assert (kept.result, kept.attempts, kept.failure_classes) == ("accepted", 3, ("semantic", "schema", "semantic"))
+
+
+def test_the_games_own_rule_stands_before_the_scene_that_is_told():
+    from core.generators.story_first.stages.candidate_hardening import SCENE_MARKER, _without_advice
+
+    scene = SCENE_MARKER + "\nThe hound may leap. " + SCENE_MARKER
+    room = lambda text: [dict(locations=[dict(locationId="B01", dmInstructions=text)])]
+    read = lambda text, names: _without_advice(room(text), dict(B01=names))[0]["locations"][0]["dmInstructions"]
+    assert read("It is hot.\n\n" + scene, []) == "It is hot.\n\n" + scene
+    said = read("It is hot.\n\n" + scene, ["Slag Hound", "Vask"])
+    assert said.startswith("It is hot.\n\nSAME ENTITY: Slag Hound") and "both.\n\nSAME ENTITY: Vask" in said and said.endswith("instantiate both.\n\n" + scene)
+    assert read("", ["Vask"]).startswith("SAME ENTITY: Vask")
+
+
+@pytest.mark.parametrize("wrong, reason", [
+    (ValueError("NPC identity set\n changed"), '[{"expectation":"mend this and keep everything else","invariant":"check by the game","offending":"NPC identity set changed"}]'),
+    (ValueError("x" * 500), None), (ValueError(""), ""), (ValueError("key sk-abc"), ""), (ValueError("caf\u00e9"), ""), (KeyError("roleKey"), "")])
+def test_a_refused_answer_is_told_why(wrong, reason):
+    """In every stage of the creator; what is not in the game's own plain words is left out."""
+    from core.generators.story_first.execution import CompletionPayload, StageExecutionError, execute_structured_stage
+
+    sent = []
+
+    def gate(value):
+        raise wrong
+
+    def gateway(request):
+        sent.append(request.user_prompt)
+        return CompletionPayload(raw="{}", finish_reason="stop")
+
+    with pytest.raises(StageExecutionError) as caught:
+        execute_structured_stage(stage="npc_repair", task_id="T101", schema_name="x", provider="openai", model="stub", model_options={}, temperature=0.3, schema=dict(type="object"),
+                                 system_prompt="", user_prompt="ASK", max_attempts=2, semantic_gate=gate, gateway=gateway)
+    told = sent[1].removeprefix("ASK\n\nFOCUSED CORRECTION: The previous response failed the semantic gate. Return the complete object again and preserve all trusted input IDs and facts.")
+    assert sent[0] == "ASK" and not caught.value.semantic_issues
+    if reason is None:
+        assert "x" * 237 + "..." in told and "x" * 238 not in told
+    else:
+        assert told == (" Deterministic validator issues (fix every listed invariant): " + reason if reason else "")
 
 
 def test_the_amounts_are_those_of_the_shipped_adventures():

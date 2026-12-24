@@ -924,6 +924,7 @@ class StoryFirstPipeline:
             climax_source = migrated_by_id[climax_id]["dmInstructions"]
             if (
                 "POTENTIAL SCENE GUIDANCE (not completed history):" in climax_source
+                and candidate_hardening.LEVEL_MARKER.casefold() in climax_text
                 and "level-specific roster limits above override" not in climax_text
             ):
                 raise ValueError("accepted climax scaling precedence is missing")
