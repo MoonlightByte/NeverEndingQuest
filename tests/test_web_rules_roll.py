@@ -5835,7 +5835,8 @@ _CALLED = {  # the party comes to RO04, where a deed names the smith, who lives 
     "the step is over": False, "no deed names them here": False, "the module keeps nobody once": False, "an unreadable declaration": False,
     "the room has its own record": False, "joined": False, "died": False, "surrendered": False, "departed": False,
     "the story took them elsewhere": False, "cannot walk": False, "in an open fight": False, "a fight here is open": False,
-    "sent somewhere with this very move": False, "a companion has their name": False}
+    "sent somewhere with this very move": False, "joins with this very move": False, "a companion has their name": False,
+    "a join that was dropped": True}
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
@@ -5924,6 +5925,10 @@ def test_whom_a_deed_names_is_in_the_room_when_the_party_comes(salt_road, monkey
         game.tracker(world={"activeCombatEncounter": "RO04-E1"})
     elif case == "sent somewhere with this very move":
         actions = [dict(family="moveOccupant", status="pending", receipt=dict(occupant_id=home))]
+    elif case == "joins with this very move":
+        actions = [dict(family="updatePartyNPCs", status="staged", receipt=dict(operation="add", occupant_id=home, outcome_kind="join"))]
+    elif case == "a join that was dropped":
+        actions = [dict(family="updatePartyNPCs", status="staged", receipt=dict(operation="add", npc_status="dropped", owner=who))]
     elif case == "a companion has their name":
         game.tracker(partyNPCs=[dict(name=who, occupantId=home)])
     elif case == "a refusal of the engine":

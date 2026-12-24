@@ -329,7 +329,8 @@ def come_to_deeds(checkpoint, tracker):
     several rooms has one record, at home. When a typed deed of a quest that is not over names them in this room,
     the engine moves them here, so that the arrival, the storyteller and a join have the same person; and back,
     when the party comes to their home. Nobody is moved who travels with the party, is fighting or cannot walk, whom
-    somebody has dealt with, or whom the story took to a place that is not one of theirs. In doubt everybody stays."""
+    somebody has dealt with, whom the story took to a place that is not one of theirs, or who joins or leaves the
+    party in this very reply. In doubt everybody stays."""
     from utils import quest_record
 
     root = Path(".")
@@ -345,13 +346,17 @@ def come_to_deeds(checkpoint, tracker):
         if not rows:
             return
         companions = _companion_ids(live, tracker, root)
-        escorts = _uncertain_escorts(checkpoint) if checkpoint.get("deferred_actions") else set()
+        deferred = checkpoint.get("deferred_actions")
+        escorts = _uncertain_escorts(checkpoint) if deferred else set()
+        # A join is staged and comes after the arrival: until then they are not on the party's list.
+        changing = {(record.get("receipt") or {}).get("occupant_id") for record in deferred["actions"]
+                    if record.get("family") == "updatePartyNPCs"} if deferred else set()
         if companions is None or escorts is None:
             return
         for row, room in rows:
             ident = row["id"]
             fights = _fight_blockers(root, live, world, module, room, row["location"])
-            if fights is None or ident in companions | escorts | fights or not _travel_sheet(row, root)[1]:
+            if fights is None or ident in companions | escorts | changing | fights or not _travel_sheet(row, root)[1]:
                 continue
             line, problem = occupants.dm_action_line("moveOccupant", {"occupantId": ident, "locationId": here}, module)
             answer = None if problem else occupants.request(line, "called:%s:%s" % (checkpoint["operation_id"], ident))
