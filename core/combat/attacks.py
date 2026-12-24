@@ -50,6 +50,14 @@ def is_flat_attack(entry):
     return isinstance(entry, dict) and str(entry.get("damageDice") or "").strip() == FLAT_DAMAGE_DICE
 
 
+def damage_text(entry):
+    """A row's damage as a player reads it: "1d8+3", "1d6-1", "1d6", and a flat row's number alone."""
+    bonus = entry.get("damageBonus") if type(entry.get("damageBonus")) is int else 0
+    if is_flat_attack(entry):
+        return str(max(0, bonus))
+    return "%s%s" % (entry.get("damageDice") or "1d4", "%+d" % bonus if bonus else "")
+
+
 def executable_attack_names(sheet):
     return [
         entry.get("name")

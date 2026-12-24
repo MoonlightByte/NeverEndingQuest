@@ -12,7 +12,10 @@ import { emitC } from '../../services/socket'
 import { GameLog } from './GameLog'
 import { MessageCard } from './MessageCard'
 import { InputBar } from './InputBar'
+import { useInputSuggestion } from '../../stores/inputSuggestion'
 import { useUnsentLine } from '../../stores/unsentLine'
+import { useAllowance } from '../../stores/allowance'
+import { heroes } from '../../services/heroes'
 import { DiceStrip, rollDie } from './DiceStrip'
 import { TtsButton } from './TtsButton'
 import { GenerateImageButton, IMAGE_LATE_MESSAGE, IMAGE_WAIT_MS } from './GenerateImageButton'
@@ -27,6 +30,7 @@ const initialSettings = useSettings.getState()
 const initialSceneImages = useSceneImages.getState()
 
 beforeEach(() => {
+  sessionStorage.clear()
   useWorld.setState(initialWorld, true)
   useLog.setState(initialLog, true)
   useSession.setState(initialSession, true)
@@ -190,6 +194,125 @@ describe('InputBar', () => {
     fireEvent.change(input, { target: { value: 'Wait' } })
     expect(screen.queryByRole('alert')).toBeNull()
     expect(emitC).not.toHaveBeenCalled()
+  })
+
+  it('asks for Send only while Send can be pressed', () => {
+    useSession.getState().setConnected(true)
+    useSession.getState().gameStarted('ready')
+    render(<InputBar />)
+    const input = screen.getByLabelText('Player input') as HTMLInputElement
+    const send = screen.getByText('Send') as HTMLButtonElement
+    const busy = (is_processing: boolean) => act(() => useSession.getState().setStatus({ message: '', is_processing }))
+    const asks = () => screen.queryByText(/press Send to try again/) !== null
+    act(() => useInputSuggestion.getState().offer('I light the third forge', 'lost_words'))
+    for (const grey of [false, true, false]) {
+      busy(grey)
+      expect(input.value).toBe('I light the third forge')
+      expect([send.disabled, asks()]).toEqual([grey, !grey])
+    }
+    fireEvent.change(input, { target: { value: '' } })
+    act(() => useUnsentLine.getState().report('I ask the smith'))
+    expect(asks()).toBe(true)
+    busy(true)
+    expect(asks()).toBe(false)
+    expect(screen.getByRole('alert').textContent).toBe('Not sent: the connection to the game dropped. Your line is back in the box.')
+  })
+
+  describe('words the game gave back', () => {
+    const line = 'I light the third forge'
+    const box = () => screen.getByLabelText('Player input') as HTMLInputElement
+    const hint = () => screen.queryByText('Your last action is back here; press Send to try again.') !== null
+    const enter = (server = 'one') => {
+      useSession.getState().bindInputServer(server, false)
+      useSession.getState().setConnected(true)
+      useSession.getState().gameStarted('ready')
+      render(<InputBar />)
+    }
+    const again = (server?: string) => { cleanup(); enter(server) }
+    const offer = () => act(() => useInputSuggestion.getState().offer(line, 'lost_words'))
+
+    it.each([
+      ['a turn given up', () => useInputSuggestion.getState().offer(line, 'lost_words'), true],
+      ['a lost connection', () => useUnsentLine.getState().report(line), false],
+      ['free play used up', () => useAllowance.setState({ refused: { input: line } }), false],
+    ])('are in the box again after a way out: %s', (_name, giveBack, says) => {
+      enter()
+      act(giveBack)
+      again()
+      expect([box().value, hint()]).toEqual([line, says])
+      expect(emitC).not.toHaveBeenCalled()
+      // An edited line stays too; it is no longer the last action.
+      fireEvent.change(box(), { target: { value: `${line} again` } })
+      again()
+      expect([box().value, hint()]).toEqual([`${line} again`, false])
+    })
+
+    it.each([
+      ['sent', () => fireEvent.click(screen.getByText('Send'))],
+      ['cleared', () => fireEvent.change(box(), { target: { value: '' } })],
+      ['left behind by a Load, a Reset or a new game', () => act(() => useInputSuggestion.getState().forget())],
+    ])('are gone once they are %s', (_name, end) => {
+      enter()
+      offer()
+      end()
+      again()
+      expect(box().value).toBe('')
+    })
+
+    it('never go into the box of another hero', () => {
+      const binding = vi.spyOn(heroes, 'binding').mockReturnValue({ active: 'mara', generation: 1 })
+      enter()
+      offer()
+      binding.mockReturnValue({ active: 'oda', generation: 2 })
+      again()
+      expect(box().value).toBe('')
+      binding.mockReturnValue({ active: 'mara', generation: 3 })
+      cleanup()
+      useSession.setState({ connected: false })
+      render(<InputBar />)
+      expect(box().value).toBe('')
+      act(() => useSession.getState().setConnected(true))
+      expect(box().value).toBe(line)
+      binding.mockRestore()
+    })
+
+    it('belong to the server where the page is told no hero: never into another game at the same address', () => {
+      enter('one')
+      offer()
+      again('two')
+      expect([box().value, hint()]).toEqual(['', false])
+      again('one')
+      expect([box().value, hint()]).toEqual([line, true])
+      // Not read before the page knows whose game this is.
+      cleanup()
+      useSession.setState({ inputServerInstance: undefined })
+      render(<InputBar />)
+      expect(box().value).toBe('')
+      act(() => useSession.getState().bindInputServer('one', false))
+      expect(box().value).toBe(line)
+      // Another server on the same page takes nothing over.
+      act(() => useSession.getState().bindInputServer('two', false))
+      fireEvent.change(box(), { target: { value: `${line} again` } })
+      again('two')
+      expect(box().value).toBe('')
+    })
+
+    it('stay over a restart of a local game with its one hero', () => {
+      const managed = vi.spyOn(heroes, 'managed').mockReturnValue(true)
+      enter('one')
+      offer()
+      again('two')
+      expect([box().value, hint()]).toEqual([line, true])
+      managed.mockRestore()
+    })
+
+    it('leave words of the player\'s own alone: only what the game gave back is kept', () => {
+      enter()
+      fireEvent.change(box(), { target: { value: 'I think it over' } })
+      act(() => useInputSuggestion.getState().offer('ignored', 'lost_words'))
+      again()
+      expect(box().value).toBe('')
+    })
   })
 
   it('shows Send on the phone and keeps its short prompt', () => {

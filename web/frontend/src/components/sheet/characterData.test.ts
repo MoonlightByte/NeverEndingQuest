@@ -8,6 +8,7 @@ import {
   abilityScores,
   capitalizeWords,
   currencyOf,
+  damageText,
   equipmentFromArray,
   equipmentList,
   filterEquipment,
@@ -126,6 +127,15 @@ describe('skills', () => {
   })
 })
 
+describe('attacks', () => {
+  it.each([
+    ['1d8', 3, '1d8+3'], ['1d6', -1, '1d6-1'], ['1d6', 0, '1d6'], ['1d6', undefined, '1d6'],
+    ['flat', 4, '4'], ['flat', 0, '0'], ['flat', -1, '0'],
+  ])('writes the damage %s with %s as %s', (damageDice, damageBonus, text) => {
+    expect(damageText({ damageDice, damageBonus })).toBe(text)
+  })
+})
+
 describe('saving throws', () => {
   it('marks proficient saves and adds the proficiency bonus', () => {
     const rows = saveRows(CHARACTER)
@@ -134,6 +144,21 @@ describe('saving throws', () => {
     const str = rows.find((r) => r.name === 'Strength')
     expect(dex).toEqual({ name: 'Dexterity', proficient: true, bonus: 5 })
     expect(str).toEqual({ name: 'Strength', proficient: false, bonus: 0 })
+  })
+
+  it('reads the names of a ready-made hero, written without capitals', () => {
+    const names = (CHARACTER['savingThrows'] as string[]).map((name) => name.toLowerCase())
+    expect(saveRows({ ...CHARACTER, savingThrows: names })).toEqual(saveRows(CHARACTER))
+  })
+
+  it("shows the engine's finished totals, and calculates only what the sheet does not have", () => {
+    // One level of exhaustion: the dice add 2 less, the ability and the training stay.
+    const totals = { strength: -2, dexterity: 3, constitution: 0, intelligence: 1, wisdom: -1, charisma: 0 }
+    const bonuses = (sheet: Record<string, unknown>) => saveRows({ ...CHARACTER, ...sheet }).map((row) => row.bonus)
+    expect(bonuses({ savingThrowBonuses: totals })).toEqual(Object.values(totals))
+    expect(saveRows({ ...CHARACTER, savingThrowBonuses: totals }).map((row) => row.proficient)).toEqual(saveRows(CHARACTER).map((row) => row.proficient))
+    const own = saveRows(CHARACTER).map((row) => row.bonus)
+    for (const none of [undefined, null, {}, 'x']) expect(bonuses({ savingThrowBonuses: none })).toEqual(own)
   })
 })
 

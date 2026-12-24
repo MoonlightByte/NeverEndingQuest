@@ -99,6 +99,9 @@ def test_captured_author_replays_through_real_normalization(wizard, authored):
     from core.nql import stats
     totals = stats.totals(engine["status"])
     assert totals["save:constitution"] == candidate["character"]["savingThrowBonuses"]["constitution"]
+    # The page of a companion gets the same finished totals (#2577).
+    from web.npc_projection import npc_sheet_projection
+    assert npc_sheet_projection(candidate["character"])["savingThrowBonuses"] == candidate["character"]["savingThrowBonuses"]
     # #704: the captured Second Wind "usage": null gets its level-1 pool.
     assert _usage(candidate["character"], "Second Wind") == {"current": 2, "max": 2, "refreshOn": "shortRest",
                                                               "shortRestRegain": 1}
@@ -758,6 +761,28 @@ def test_a_level_up_ends_in_plain_words(wizard, authored, monkeypatch, tmp_path,
         f"Magical Cunning. {who} learned the invocations Agonizing Blast and Armor of Shadows. {who} prepared Hex, "
         "Charm Person and Hellish Rebuke.")
     assert any("not typed: species grants at level 2" in line for line in log)  # for the log, not for the player
+
+
+@pytest.mark.parametrize("level, subclass", [(1, None), (4, "Evoker")])
+def test_a_wizards_new_spells_stand_in_the_book_and_not_among_the_class_features(wizard, authored, monkeypatch, tmp_path,
+                                                                                 level, subclass):
+    # The page listed "Spellcasting: Alarm, Burning Hands" as a class feature after a wizard's level-up.
+    sheet = _caster(authored, "Wizard", level, ["Charm Person", "Sleep"])
+    sheet.update(name="Alden", hitPoints=8, maxHitPoints=8, classFeatures=[{"name": "Spellcasting", "description": "x"}])
+    if subclass:
+        sheet["subclass"] = subclass
+    session, _, _, written = _guided(sheet, level + 1, monkeypatch, tmp_path)
+    session._choices = {"spellbook": ["Alarm", "Burning Hands"], "hit_points": {"method": "fixed"}}
+    if subclass:
+        session._choices.update(evocation_savant=["Fireball"])
+    turn = session._commit("")
+    assert turn.kind == "complete" and "You added Alarm and Burning Hands to the spellbook." in turn.narration
+    after, = written
+    assert {"Alarm", "Burning Hands"} <= set(after["spellcasting"]["spells"]["level1"])
+    names = [f["name"] for f in after["classFeatures"]]
+    assert [name for name in names if name.startswith("Spellcasting")] == ["Spellcasting"]
+    # A subclass feature keeps its record: nothing else on the sheet says that this spell came with it.
+    assert ("Evocation Savant: Fireball" in names) == bool(subclass)
 
 
 def test_the_end_of_a_level_up_tells_what_the_sheet_gained(wizard, authored, monkeypatch, tmp_path):

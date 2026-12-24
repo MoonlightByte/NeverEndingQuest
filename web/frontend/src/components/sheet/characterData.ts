@@ -149,20 +149,34 @@ export interface SaveRow {
   bonus: number
 }
 
-/** Six saving-throw rows (legacy: savingThrows lists proficient save names). */
+/**
+ * Six saving-throw rows (legacy: savingThrows lists proficient save names). The bonus is the engine's
+ * finished total, the one the dice add; it is calculated only for a sheet that has none yet.
+ */
 export function saveRows(data: Record<string, unknown>): SaveRow[] {
-  const proficiencies = strings(data['savingThrows'])
+  // A sheet writes them with or without a capital ("dexterity"); the engine reads both.
+  const proficiencies = strings(data['savingThrows']).map((name) => name.trim().toLowerCase())
   const scores = abilityScores(data)
+  const totals = rec(data['savingThrowBonuses'])
   return ABILITIES.map((ability) => {
     const name = capitalize(ability)
-    const proficient = proficiencies.includes(name)
+    const proficient = proficiencies.includes(ability)
     const mod = abilityModifier(scores[ability])
     return {
       name,
       proficient,
-      bonus: proficient ? mod + num(data['proficiencyBonus'], 2) : mod,
+      bonus: num(totals?.[ability], proficient ? mod + num(data['proficiencyBonus'], 2) : mod),
     }
   })
+}
+
+// ---------- attacks ----------
+
+/** A weapon row's damage: "1d8+3", "1d6-1", "1d6"; a flat row (an unarmed strike) is its number alone. */
+export function damageText(row: Record<string, unknown>): string {
+  const bonus = num(row['damageBonus'])
+  if (str(row['damageDice']).trim() === 'flat') return String(Math.max(0, bonus))
+  return `${str(row['damageDice']) || '1d4'}${bonus ? formatModifier(bonus) : ''}`
 }
 
 // ---------- skills list (NPC detail modal) ----------
