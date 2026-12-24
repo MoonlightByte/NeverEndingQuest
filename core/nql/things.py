@@ -15,9 +15,10 @@ module_items.json that is somewhere is an item of the engine, by its catalog id,
 - none, or the container "before:" of a place: the party had it, and where it is now is open. A deed that was done by
   leaving it there has been taken back, or nobody can say where it went.
 
-The game tells the engine what the sheets show, by typed ids only, at the start of each turn (keep), and the engine
-moves the things. Nothing here ever stops a turn, a save or a load: a book that is missing, damaged, of another version
-or refused is built anew from what it still tells, or else from the sheets, the chests and the take receipts."""
+The game tells the engine what the sheets show, by typed ids only, at the start of each turn and when the party leaves a
+place (keep), and the engine moves the things. Nothing here ever stops a turn, a save or a load: a book that is missing,
+damaged, of another version or refused is built anew from what it still tells, or else from the sheets, the chests and
+the take receipts."""
 from __future__ import annotations
 
 import json
@@ -348,10 +349,11 @@ def _stops():
 
 # For the game ---------------------------------------------------------------
 
-def keep(module, asked, *, root=".") -> None:
+def keep(module, asked, *, root=".", place=None) -> None:
     """Bring every book up to what the sheets show, before the game looks for deeds that are done. ``asked``: a quest
-    of this adventure asks for a thing, so it needs a book. For the game's own thread only: it takes no lock, and a late
-    write from a thread beside the game would bring back a book that a Load or Start over has removed."""
+    of this adventure asks for a thing, so it needs a book. ``place``: where the party was when the sheets changed, if it
+    has left there since. For the game's own thread only: it takes no lock, and a late write from a thread beside the
+    game would bring back a book that a Load or Start over has removed."""
     from core.managers import checks_state
     from core.managers.item_acquisition import held_things
 
@@ -363,7 +365,8 @@ def keep(module, asked, *, root=".") -> None:
         held = held_things(party)
         if not held:
             return  # a sheet cannot be read now: what was known stays known
-        new = {name: _settled(name, books.get(name), held, _here(name, party), root) for name in {*books, *([module] if asked else [])}}
+        new = {name: _settled(name, books.get(name), held, place if place and name == module else _here(name, party), root)
+               for name in {*books, *([module] if asked else [])}}
         new = {name: book for name, book in new.items() if book is not None and book is not books.get(name)}
         if new and not _write(root, books, new):
             return

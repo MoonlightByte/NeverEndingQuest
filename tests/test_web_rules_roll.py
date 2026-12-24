@@ -4844,6 +4844,37 @@ def test_only_the_last_one_is_handed_over(smithies, begun):
     assert game.done() == ["fire"]
 
 
+@pytest.mark.parametrize("beside", [False, True])
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_what_is_handed_over_on_leaving_was_left_there(smithies, monkeypatch, beside):
+    """The coke is given to the gate smithy, and the party is in the next one before the game looks again. The sheet
+    changed in a reply before the one that moves the party, or beside the move, where it is written on arrival."""
+    import json
+    from core.ai import action_handler
+    from core.managers import effects_runtime, location_manager
+
+    game = smithies
+    game.begin(SMITHIES)
+    game.tell("SQ001", "in progress")
+    game.go("RO04"), game.take("Mara", "coke"), game.go("RO06")
+    game.tracker(world=dict(season="Spring", moonPhase="New Moon", majorEventsUnderway=[]))
+    world = json.loads((game.root / "party_tracker.json").read_text())["worldConditions"]
+    if not beside:
+        game.lose("Mara", "coke")
+    assert location_manager.handle_location_transition(
+        world["currentLocation"], "RO05", world.get("currentArea", ""), world["currentAreaId"])
+    assert json.loads((game.root / "party_tracker.json").read_text())["worldConditions"]["currentLocationId"] == "RO05"
+    if beside:
+        record = dict(index=0, family="updateCharacterInfo", operation_id="trip:0", receipt=dict(kind="updateCharacterInfo"))
+        trip = dict(module_name=game.module, origin_location_id="RO06", deferred_actions=dict(actions=[record], receipts=[]))
+        monkeypatch.setattr(action_handler, "load_current_transition_checkpoint", lambda ident: trip)
+        monkeypatch.setattr(action_handler, "_write_location_transition_checkpoint", lambda checkpoint: None)
+        monkeypatch.setattr(effects_runtime, "apply_staged_character_update", lambda receipt: game.lose("Mara", "coke"))
+        assert action_handler.apply_current_transition_action("trip", 0) == "committed"
+    game.look()
+    assert game.where("coke") == {("lies", "RO04"), ("last", "RO06")} and game.done() == ["fire"]
+
+
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
 def test_an_older_save_goes_on_without_a_book(smithies):
     """What was done or handed over before the update stands; a thing that was with the party then, and went, counts."""
