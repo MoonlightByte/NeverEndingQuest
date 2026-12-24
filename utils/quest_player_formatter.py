@@ -393,6 +393,7 @@ def format_quests_for_player(module_name):
     from core.combat.invocation import InvocationSupersededError
     from core.managers.campaign_manager import TransitionFenceBusy
     from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.quest_record import JOURNAL_OWED_FIELD
     from utils.transient_filesystem import ReadOnlySaveStop
 
     try:
@@ -425,6 +426,7 @@ def format_quests_for_player(module_name):
                         plot_path,
                         busy_raises=TransitionFenceBusy,
                     )
+                    stored = safe_read_json(player_quests_path) if os.path.isfile(player_quests_path) else None
                 except TransitionFenceBusy:
                     # S8 class 4 (H3): the engine stayed busy; no T090, and
                     # never the file's statuses. The refresh is owed.
@@ -445,9 +447,14 @@ def format_quests_for_player(module_name):
                 module_name,
                 source["payload"],
                 source["digest"],
+                stored=stored,
             )
             if candidate is None:
                 return False
+            if isinstance(stored, dict) and stored.get(JOURNAL_OWED_FIELD) is True:
+                # This was the owed try. What it could not write waits for the next
+                # change of a quest: no turn after it pays for another call.
+                candidate.pop(JOURNAL_OWED_FIELD, None)
 
             # The T090 call is spent: busy means wait, never a dropped result (#1108, #193 B2-ii).
             # Load, Reset or Quit still end the wait.
@@ -501,6 +508,7 @@ def _format_quests_for_player_unlocked(
             module_name,
             source["payload"],
             source["digest"],
+            stored=safe_read_json(player_quests_path),
         )
         if candidate is None or not _plot_source_matches(source):
             return False
@@ -570,8 +578,27 @@ def _player_entries(plot_data, texts):
     return quests
 
 
-def _build_player_quests(module_name, plot_data, source_digest, *, max_attempts=MAX_RETRIES):
-    """Build a complete derived candidate without performing filesystem writes."""
+def _stored_texts(derived):
+    """{id: the text for the player that this stored journal has of it}."""
+    texts = {}
+    quests = derived.get("quests") if isinstance(derived, dict) else None
+    for quest_id, quest in (quests if isinstance(quests, dict) else {}).items():
+        sides = quest.get("sideQuests") if isinstance(quest, dict) else None
+        for key, entry in ((quest_id, quest), *(sides if isinstance(sides, dict) else {}).items()):
+            text = entry.get("playerDescription") if isinstance(entry, dict) else None
+            if isinstance(text, str) and text.strip():
+                texts[key] = text
+    return texts
+
+
+def _build_player_quests(module_name, plot_data, source_digest, *, stored=None, max_attempts=MAX_RETRIES):
+    """Build a complete derived candidate without performing filesystem writes.
+
+    A quest that could not be written now keeps its text from the ``stored``
+    journal; only one without any has the author's. The refresh is then owed.
+    """
+    from utils.quest_record import JOURNAL_OWED_FIELD
+
     try:
         info(f"STATE_CHANGE: Starting quest formatting for module {module_name}", category="quest_formatting")
 
@@ -618,9 +645,11 @@ def _build_player_quests(module_name, plot_data, source_digest, *, max_attempts=
                     warning(f"RETRY: Attempt {attempt + 1} failed, retrying...", category="quest_formatting")
             if not reformatted:
                 error(f"FAILURE: Could not reformat batch after {max_attempts} attempts", category="quest_formatting")
-                # Use original descriptions as fallback
+                # What the player has read stays; the original description only without it
+                older = _stored_texts(stored)
                 for qid in batch_ids:
-                    all_reformatted[qid] = quests_to_format[qid].get('description', '')
+                    all_reformatted[qid] = older.get(qid) or quests_to_format[qid].get('description', '')
+                player_quests[JOURNAL_OWED_FIELD] = True
         
         # Build the final player quests structure
         player_quests["quests"] = _player_entries(plot_data, all_reformatted)
@@ -649,6 +678,7 @@ def prepare_player_quests(module_name):
         module_name,
         source["payload"],
         source["digest"],
+        stored=before,
         max_attempts=1,
     )
     if candidate is None:
@@ -718,11 +748,7 @@ def _as_of_now(module_name, derived):
     plot = quest_record.module_plot(module_name)
     if quest_record.quest_view(module_name) is None or not isinstance(plot, dict):
         return derived  # the engine cannot say: as it was last written
-    texts = {}
-    for quest_id, quest in derived["quests"].items():
-        for key, entry in ((quest_id, quest), *quest.get("sideQuests", {}).items()):
-            if str(entry.get("playerDescription") or "").strip():
-                texts[key] = entry["playerDescription"]
+    texts = _stored_texts(derived)
     return {**derived, "quests": _player_entries(plot, {
         key: texts.get(key, entry.get("description", "")) for key, entry in _begun(plot).items()})}
 
