@@ -4142,12 +4142,15 @@ def test_what_is_told_of_the_parts(forges):
 @pytest.mark.parametrize("begun", [True, False], ids=["begun", "nobody said so"])
 @pytest.mark.parametrize("ending", ["a blow", "a life"])
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC05"), ("My_Own_Module", "NC05")], indirect=True)
-def test_the_fall_of_the_villain_does_not_end_what_he_began(quest_game, ending, begun):
+def test_the_fall_of_the_villain_does_not_end_what_he_began(quest_game, monkeypatch, ending, begun):
     """Seat 38, screens 307-327: the sorcerer fell, the main step closed, and the stone that made him still stood. Both are
     the step now. What is left is told there, and the journal shows where to go for it. The storyteller of seat 38 never
     began the step: his fall does."""
     import json
+    import main
     import shutil
+    from pathlib import Path
+    from core.ai import conversation_utils
     from core.managers import checks_state
     from utils import completed_scenes, quest_parts, quest_record
 
@@ -4164,8 +4167,26 @@ def test_the_fall_of_the_villain_does_not_end_what_he_began(quest_game, ending, 
         game.record("start", "PP004")
         assert "Destroy the Voidstone" in quest_parts.notes(module)[0]
     assert see() is room and (status("PP004") == "started") is begun
+    # What the last turn left for the storyteller: the room and the plot status, from before the fall.
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["worldConditions"]["currentAreaId"] = "NCW001"
+    Path("party_tracker.json").write_text(json.dumps(party))
+    shutil.copy(folder / "areas/NCW001_BU.json", folder / "areas/NCW001.json")
+    told = lambda: "\n".join(m["content"] for m in history)  # noqa: E731
+    place = conversation_utils._location_context_message(party, "NCW001", "NC05")
+    plot = {"role": "system", "content": conversation_utils.format_plot_for_ai(quest_record.module_plot(module))}
+    history = [{"role": "system", "content": "The rules."}, plot, place, {"role": "user", "content": "I look around."}]
+    assert main._close_met_quests(module, history) == [] and history[1:3] == [plot, place]  # nothing has changed
     assert game.occupants.request('resolve occupant "occ:%s/NC05/malarok_the_corruptor" as defeated;' % module, "falls")["ok"]
-    assert quest_record.apply_typed_completions(module) == []
+    journals = []
+    with monkeypatch.context() as patch:
+        patch.setattr(quest_record, "journal_after_change", journals.append)
+        assert main._close_met_quests(module, history) == [] and journals == [module] * (not begun)
+    assert "Malarok is beaten; the Voidstone is not." not in told()
+    assert conversation_utils.refresh_stale_context(history) is True and len(history) == 4
+    assert "Malarok is beaten; the Voidstone is not." in told() and "Until Malarok is beaten" not in told()
+    assert "[ACTIVE]: Confronting the Corruptor (PP004)" in told() and history[0]["content"] == "The rules."
+    assert conversation_utils.refresh_stale_context(history) is False
     assert [status(key) for key in ("PP004.malarok", "PP004.stone", "PP004", "PP005")] == [
         "completed", "unstarted", "started", "unstarted"]
     story, review = quest_parts.notes(module)

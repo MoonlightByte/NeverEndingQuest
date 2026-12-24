@@ -145,6 +145,7 @@ from core.ai.conversation_utils import (
     _effect_note,
     _effects_runtime_view,
     _format_temporary_effects,
+    mark_quest_context,
     update_conversation_history,
     update_character_data,
 )
@@ -7562,6 +7563,17 @@ def _show_read_only_save_stop(path):
 
 
 
+def _close_met_quests(module, conversation_history):
+    """The typed closing at the start of a turn; returns the closed ids. The room and
+    the plot status were written at the end of the last turn: when the record is
+    another one now, they are written anew before the storyteller reads them."""
+    before = quest_record.quest_view(module)
+    closed = quest_record.apply_typed_completions(module)
+    if quest_record.quest_view(module) != before:
+        mark_quest_context(conversation_history)
+    return closed
+
+
 def prepare_conversation_for_ai_request(conversation_history, bounded=False):
     """Close queued transitions and rebuild context before any DM request.
 
@@ -13632,7 +13644,7 @@ def _main_game_loop(startup_authority, turn_authority):
         quest_xp.settle()
         helper_close_first = bool(party_helpers.tagged(party_tracker_data.get("partyNPCs")))
         if helper_close_first:
-            if quest_record.apply_typed_completions(party_tracker_data.get("module", "").replace(" ", "_")):
+            if _close_met_quests(party_tracker_data.get("module", "").replace(" ", "_"), conversation_history):
                 quest_xp.settle()
             party_helpers.release(party_tracker_data)
 
@@ -13677,7 +13689,7 @@ def _main_game_loop(startup_authority, turn_authority):
             current_plot_manager = ModulePathManager(current_module_for_plot)
             # #1733: a typed plot condition met since the last turn closes here,
             # so this turn's note and quest log already show it.
-            if (not helper_close_first and quest_record.apply_typed_completions(current_module_for_plot)
+            if (not helper_close_first and _close_met_quests(current_module_for_plot, conversation_history)
                     and quest_xp.settle()):
                 # The note below shows the XP just paid.
                 party_members_stats, _ = _party_members_stats(party_tracker_data, path_manager)

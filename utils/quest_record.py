@@ -1213,6 +1213,7 @@ def _begin_with_parts(module, root) -> None:
             line = "start quest %s;" % q(quest_id(module, point["id"]))
             answer = occupants.request(line, request_id, root=root, bounded=True)
             if answer and answer.get("ok"):
+                owe_journal(module, root=root)  # the player's journal tells of it now
                 info("QUESTS: %s begun with its first part" % request_id, category="plot_updates")
             else:
                 warning("QUESTS: %s not begun (%s)" % (point["id"], (answer or {}).get("fault")), category="plot_updates")
