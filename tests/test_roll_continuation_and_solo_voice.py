@@ -8855,8 +8855,62 @@ def test_no_adventure_is_lost_over_a_strangers_name(tmp_path, monkeypatch):
             _forge_pipeline(folder, monkeypatch, answers=[_slips, fails(error)], party=["Mira Vale"])
 
 
-def test_only_the_request_that_may_fail_is_free_to_fail(tmp_path, monkeypatch):
-    """A lost line at the second request for a good room must not stop the build; at every other request it does as before."""
+_SMITH = "\u041a\u0443\u0437\u043d\u0435\u0446"
+
+
+@pytest.mark.parametrize("field, words", [("name", "Wena " + _SMITH), ("room", _SMITH + ".")])
+def test_a_room_in_other_letters_is_asked_for_once_more_and_never_emptied(tmp_path, monkeypatch, field, words):
+    """Those letters had been dropped without a word: people called "?" and descriptions of dots."""
+    import json
+
+    from core.generators.story_first.pipeline import StoryFirstPipelineError
+
+    def other(answer):
+        gate = answer["locations"][0]
+        gate["npcs"] = [dict(name=words if field == "name" else _SMITH, description="Somebody." if field == "name" else words, disposition="friendly", attitude="worried")]
+        if field == "room":
+            gate.update(description=words, dmInstructions=words)
+
+    (tmp_path / "mended").mkdir()
+    done, sent = _forge_pipeline(tmp_path / "mended", monkeypatch, _forge_advice(1, 2), answers=[other])
+    gate = done.areas[0]["locations"][0]
+    assert [npc["name"] for npc in gate["npcs"]] == ["Wena Holt"] and gate["description"].isascii() and len(sent["T026"]) == 3
+    told = sent["T026"][1].split("Invalid locations and deterministic validation paths:")[1]
+    assert json.dumps(f"use ASCII letters only, not {(words if field == 'name' else _SMITH)!r}") in told and '"path": "locations[0].npcs[0].name"' in told
+    assert ('"path": "locations[0].description"' in told) == ('"path": "locations[0].dmInstructions"' in told) == (field == "room")
+    (tmp_path / "left").mkdir()
+    with pytest.raises(StoryFirstPipelineError):  # as it was before: the classic creator takes over
+        _forge_pipeline(tmp_path / "left", monkeypatch, _forge_advice(1, 2), answers=[other, other])
+
+
+@pytest.mark.parametrize("text, plain", [
+    ("The hound\u2014big\u2014waits", "The hound-big-waits"), ("Jorn\u2019s \u201cinn\u201d\u2026", "Jorn's \"inn\"..."), ("a \u00bd mile", "a 1/2 mile"), ("2\u00d74 beams", "2 4 beams"),
+    ("\u00de\u00f3rr Y\u0131lmaz of \u0141\u00f3d\u017a", "Thorr Yilmaz of Lodz"), ("Stra\u00dfe", "Strasse"), ("", ""), ("Wena " + _SMITH, None), ("\u4e09", None), ("\u0663 coins", None), ("\u2605", None)])
+def test_a_text_is_made_plain_only_where_nothing_is_lost(text, plain):
+    from core.generators.story_first.stages.location_fill import RoomRules, _plain
+
+    assert _plain(dict(a=[text])) == dict(a=[text if plain is None else plain])
+    rules = RoomRules(dict(creatureBriefs=[]), {})
+    room = dict(locationId="A01", features=[dict(description=_plain(text))], npcs=[], monsters=[])
+    assert rules.issues(room) == ([] if plain is not None else [("features[0].description", "use ASCII letters only, not %r" % text)])
+
+
+def test_who_is_left_out_of_a_room_is_in_the_log(monkeypatch):
+    from core.generators.story_first.stages import location_fill
+
+    said = []
+    monkeypatch.setattr(location_fill, "warning", lambda text, **_: said.append(text))
+    rules = location_fill.RoomRules(dict(creatureBriefs=[dict(name="Marsh Wolf")]), dict(campaignContext=dict(partyNames=["Zo\u00eb"])))
+    room = dict(locationId="A01", monsters=[dict(name="Marsh Wolves"), dict(name="marsh wolf")], npcs=[dict(name="Zoe"), dict(name="Oda")])
+    assert [path for path, _ in rules.issues(room)] == ["monsters[0].name", "npcs[0].name"]
+    assert rules.drop([room]) == {"A01"} and [row["name"] for row in room["monsters"] + room["npcs"]] == ["marsh wolf", "Oda"]
+    assert said == ["T026: A01 goes on without these monsters: ['Marsh Wolves']", "T026: A01 goes on without these npcs: ['Zoe']"]
+    said.clear()
+    assert rules.drop([room]) == set() and not said
+
+
+def test_a_lost_line_at_the_second_request_for_a_good_room_stops_no_build(tmp_path, monkeypatch):
+    """That request is free to fail, as the first one of each area is."""
     from contextlib import contextmanager
 
     from core.generators import location_generator
@@ -8872,7 +8926,7 @@ def test_only_the_request_that_may_fail_is_free_to_fail(tmp_path, monkeypatch):
     monkeypatch.setattr(location_generator, "provisional_module_request", provisional)
     look = lambda change=lambda answer: None: lambda answer: seen.append(len(free)) or change(answer)
     _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), answers=[look(_slips), look(), look()], party=["Mira Vale"])
-    assert seen == [0, 1, 0]
+    assert seen == [1, 1, 1]
 
 
 def test_the_games_own_rule_stands_before_the_scene_that_is_told():

@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, 
 import jsonschema
 
 from core.generators.combat_finale import STORY_FIRST_ROSTERS, surviving_choice
+from utils.enhanced_logger import warning
 from utils.status_words import name_without_status_words, status_word_refusal
 
 from ..contracts import (
@@ -41,8 +42,13 @@ from .plot_derivation import trusted_mappings
 TASK_ID = "T026"
 
 
+# Latin letters whose names do not say which plain letter they are.
+_LATIN = str.maketrans({"\u0131": "i", "\u00f0": "d", "\u00d0": "D", "\u00fe": "th", "\u00de": "Th"})
+
+
 def _plain(value: Any) -> Any:
-    """The value with every text in ASCII: an accent goes, its letter stays."""
+    """The value with every text in ASCII: an accent goes, its letter stays. A text that would lose a letter stays
+    as it was written, for `issues` to name (#2577)."""
     if isinstance(value, dict):
         return {key: _plain(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -50,13 +56,30 @@ def _plain(value: Any) -> Any:
     if not isinstance(value, str) or value.isascii():
         return value
     out = []
-    for char in unicodedata.normalize("NFKD", value):
-        letter = re.match(r"LATIN (SMALL|CAPITAL) (?:LETTER|LIGATURE) ([A-Z]{1,2})\b", unicodedata.name(char, ""))
+    for char in unicodedata.normalize("NFKD", normalize_ascii_typography(value)[0].translate(_LATIN)):
+        letter = None if char.isascii() else re.match(r"LATIN (SMALL|CAPITAL) (?:LETTER|LIGATURE) ([A-Z]{1,2})\b", unicodedata.name(char, ""))
         if letter:
             out.append(letter[2].lower() if letter[1] == "SMALL" else letter[2].capitalize())
-        else:
-            out.append(char.casefold() if not char.isascii() and char.casefold().isascii() else char)
-    return "".join(out).encode("ascii", "ignore").decode("ascii") or "?"
+        elif char.isascii() or char.casefold().isascii():
+            out.append(char if char.isascii() else char.casefold())
+        elif char.isalnum():
+            return value
+        elif not unicodedata.combining(char):
+            out.append("/" if char == "\u2044" else " ")  # the stroke of a fraction; any other sign
+    text = "".join(out)
+    return text if text.strip() else value
+
+
+def _not_plain(value: Any, path: str = "") -> Iterable[Tuple[str, str]]:
+    """(path, text) of each text that is not ASCII."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from _not_plain(item, f"{path}.{key}" if path else str(key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _not_plain(item, f"{path}[{index}]")
+    elif isinstance(value, str) and not value.isascii():
+        yield path, value
 
 
 class RoomRules:
@@ -66,7 +89,7 @@ class RoomRules:
 
     def __init__(self, outline: Mapping[str, Any], seed: Mapping[str, Any]):
         self.briefed = [brief["name"].strip() for brief in outline["creatureBriefs"]]
-        self.party = {str(name).strip().casefold() for name in seed.get("campaignContext", {}).get("partyNames", ())}
+        self.party = {_plain(str(name)).strip().casefold() for name in seed.get("campaignContext", {}).get("partyNames", ())}
 
     @staticmethod
     def _rows(location: Mapping[str, Any], field: str) -> List[Tuple[int, Dict[str, Any]]]:
@@ -83,10 +106,12 @@ class RoomRules:
     def issues(self, location: Mapping[str, Any]) -> List[Tuple[str, str]]:
         """[(path in the room, what is wrong)]"""
         known = "use only these names: " + ", ".join(self.briefed) if self.briefed else "creatureBriefs is empty, so monsters must be []"
-        return [("monsters[%d].name" % index, "%r is not in creatureBriefs; %s" % (row["name"], known))
-                for index, row in self._rows(location, "monsters") if self._stranger(row)
-                ] + [("npcs[%d].name" % index, "%r is a member of the party; give this person another name" % row["name"])
-                     for index, row in self._rows(location, "npcs") if self._of_the_party(row)]
+        found = {path: "use ASCII letters only, not %r" % text for path, text in _not_plain(location)}
+        found.update(("monsters[%d].name" % index, "%r is not in creatureBriefs; %s" % (row["name"], known))
+                     for index, row in self._rows(location, "monsters") if self._stranger(row))
+        found.update(("npcs[%d].name" % index, "%r is a member of the party; give this person another name" % row["name"])
+                     for index, row in self._rows(location, "npcs") if self._of_the_party(row))
+        return list(found.items())
 
     def settle(self, locations: List[Dict[str, Any]], stubs: Iterable[Mapping[str, Any]]) -> None:
         """Nothing that T026 made up is lost by this."""
@@ -105,6 +130,8 @@ class RoomRules:
                                  ("npcs", lambda row: self._of_the_party(row) or bool(status_word_refusal(row["name"])))):
                 gone = {index for index, row in self._rows(location, field) if wrong(row)}
                 if gone:
+                    names = [row["name"] for index, row in self._rows(location, field) if index in gone]
+                    warning(f"T026: {location['locationId']} goes on without these {field}: {names}", category="module_generation")
                     location[field] = [row for index, row in enumerate(location[field]) if index not in gone]
                     poorer.add(location["locationId"])
         return poorer
