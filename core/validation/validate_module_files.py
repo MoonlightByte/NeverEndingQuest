@@ -111,6 +111,7 @@ class ModuleValidator:
                 for _, _, entry in entries(data):
                     entry.pop("completedScenes", None)
                     entry.pop("publicLead", None)
+                    entry.pop("parts", None)
             if schema_type == "character" and isinstance(data, dict):
                 data, _ = repair_required_ammunition_field(data)
                 
@@ -988,9 +989,30 @@ class ModuleValidator:
                 elif item.get("occupant") not in occupants_at(location):
                     errors.append("%s: %r is not an occupant of %s"
                                   % (ident, item.get("occupant"), item.get("locationId")))
+        from utils import quest_parts
+        if any(isinstance(record, dict) and quest_parts.FIELD in record for record in records):
+            blocks += 1
+            errors += quest_parts.faults(plot, locations, occupants_at, *self._own_ids())
         if blocks:
             self.results["typed_facts"]["passed" if not errors else "failed"] = 1
             self.results["typed_facts"]["errors"] = errors
+
+    def _own_ids(self):
+        """(item keys, puzzle ids) of this module that the game can use: an item
+        that the catalog refuses is in nobody's hands."""
+        from core.nql.item_catalog import _module_entries
+
+        def read(name):
+            try:
+                return json.loads((self.module_path / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+
+        items = _module_entries(read("module_items.json"), "module_items.json", None)
+        declaration = read("module_declaration.json")
+        puzzles = declaration.get("puzzles") if isinstance(declaration, dict) else None
+        return ({item["itemKey"] for item in items[2]} if items[0] == "ok" else set(),
+                {row.get("id") for row in puzzles if isinstance(row, dict)} if isinstance(puzzles, list) else set())
 
     def validate_declaration_continues(self):
         """#2127: each `continues` entry of the module declaration names a

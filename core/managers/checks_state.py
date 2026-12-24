@@ -107,14 +107,37 @@ def _add_won(state: Dict[str, Any], won: Any) -> None:
     Won again for the same words, the newer one stays; a place keeps its newest."""
     if not isinstance(won, dict):
         return
-    state["wonResults"] = [*(state.get("wonResults") or []), won]
-    if won["stat"] in _MOMENT_STATS or won["stat"].startswith("save:"):
+    if won.get("missed"):
+        # Only utils/quest_parts.py reads these: a part may be done by a missed check too.
+        _keep_for_place(state, "placeMissed", won)
         return
-    kept = [r for r in state.get("placeWon") or [] if (r["place"], r["reason"]) != (won["place"], won["reason"])]
-    here = [r for r in kept if r["place"] == won["place"]]
+    state["wonResults"] = [*(state.get("wonResults") or []), won]
+    _keep_for_place(state, "placeWon", won)
+
+
+def lasts(stat: str) -> bool:
+    """Whether a check with this stat changes something that stays: such a one is kept for its place."""
+    return stat not in _MOMENT_STATS and not stat.startswith("save:")
+
+
+def _keep_for_place(state: Dict[str, Any], key: str, scored: Dict[str, Any]) -> None:
+    if not lasts(scored["stat"]):
+        return
+    kept = [r for r in state.get(key) or [] if (r["place"], r["reason"]) != (scored["place"], scored["reason"])]
+    here = [r for r in kept if r["place"] == scored["place"]]
     if len(here) >= _WON_PER_PLACE:
         kept.remove(here[0])
-    state["placeWon"] = [*kept, won]
+    state[key] = [*kept, scored]
+
+
+@_locked
+def keep_quest_held(items: List[str]) -> None:
+    """#2577: the catalog ids of the things a quest's part wants handed over that
+    are in the party's packs now (optional key; utils/quest_parts.py)."""
+    state = load_checks_state()
+    if items != (state.get("questHeld") or []):
+        state["questHeld"] = items
+        write_checks_state(state)
 
 
 @_locked

@@ -3,7 +3,7 @@
 from collections import Counter
 from pathlib import Path
 
-from utils import quest_record
+from utils import quest_parts, quest_record
 
 
 def _text(value):
@@ -27,7 +27,7 @@ def _valid_scene(row):
 
 def clean_scenes(plot, locations):
     """Filter an author's detached plot in place. Never choose between competing rows."""
-    entries = quest_record.entries(plot)
+    entries = quest_parts.with_entries(plot)
     ids = Counter(key for key, _, _ in entries if _text(key))
     rooms = Counter(room for room in locations if _text(room))
     candidates = []
@@ -164,7 +164,7 @@ def _scene(module, room):
 
     def has_scene(plot):
         return any(isinstance(row, dict) and row.get("locationId") == room
-                   for _, _, entry in quest_record.entries(plot)
+                   for _, _, entry in quest_parts.with_entries(plot)
                    if isinstance(entry.get("completedScenes"), list) for row in entry["completedScenes"])
 
     plot = matching_plot(root, module, has_scene)
@@ -177,9 +177,12 @@ def _scene(module, room):
         return None
     prefix = "loc:%s/" % module
     clean_scenes(plot, [p[len(prefix):] for p in live["places"] if p.startswith(prefix)])
-    for key, _, entry in quest_record.entries(plot):
+    parts = quest_record.played_parts(root, module)
+    for key, parent, entry in quest_parts.with_entries(plot):
         for row in entry.get("completedScenes", []):
             if row["locationId"] == room:
+                if entry.get("id") != key and not quest_parts.owner(parts, key):
+                    key = parent  # a game begun before the quest had parts: the whole quest counts
                 qid = quest_record.quest_id(module, key)
                 states = [q["status"] for q in live["quests"] if q["id"] == qid]
                 if states == [quest_record.COMPLETED]:
@@ -191,6 +194,30 @@ def project(module, location):
     """Leave historical messages and the played room intact, including on Load."""
     if not isinstance(location, dict) or not _text(location.get("locationId")):
         return location
+    return _without_spent_checks(module, _with_scene(module, location))
+
+
+def _without_spent_checks(module, location):
+    """#2577: a check whose part of a quest is over is not offered again."""
+    try:
+        return quest_parts.without_spent(location, spent_checks(module, location["locationId"]))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        return location
+
+
+def spent_checks(module, room):
+    """quest_parts.spent_checks by the engine document alone, as the scenes are."""
+    module = module.replace(" ", "_")
+    root = Path.cwd().resolve(strict=True)
+    if not quest_record.played_parts(root, module):
+        return {}
+    live = quest_record.load(_direct(root, "live_state.json"))
+    prefix = quest_record.quest_id(module, "")
+    states = {q["id"][len(prefix):]: q["status"] for q in live["quests"] if q["id"].startswith(prefix)}
+    return quest_parts.spent_checks(module, room, states, root=root)
+
+
+def _with_scene(module, location):
     try:
         scene = _scene(module, location["locationId"])
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):

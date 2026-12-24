@@ -670,6 +670,13 @@ def _puzzle_key(module, puzzle_id):
     return f"puzzle:{module}/{puzzle_id}"
 
 
+def solved_puzzles(module, root="."):
+    """The ids of the module's puzzles that are on record as solved."""
+    prefix = _puzzle_key(module, "")
+    return {key[len(prefix):] for key, row in _ledger(_coordinator(root), root)[1]["subjects"].items()
+            if key.startswith(prefix) and row.get("source") == "puzzle"}
+
+
 def _puzzle_members(tracker, members):
     from core.nql.party_helpers import tagged
 

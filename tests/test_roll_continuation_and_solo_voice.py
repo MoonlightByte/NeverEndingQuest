@@ -2788,7 +2788,7 @@ def test_leads_unavailable_leaves_the_ordinary_journal(leads_game, monkeypatch, 
 @pytest.mark.parametrize("answer", [["Main quest: X."], None, [], OSError("busy")])
 def test_journal_answer_carries_leads_only_when_available(tmp_path, monkeypatch, answer):
     import ast
-    from utils import quest_leads, quest_player_formatter, quest_record
+    from utils import quest_leads, quest_parts, quest_player_formatter, quest_record
 
     source = Path(__file__).resolve().parents[1] / "web/web_interface.py"
     node = next(n for n in ast.parse(source.read_text(encoding="utf-8")).body
@@ -2806,6 +2806,11 @@ def test_journal_answer_carries_leads_only_when_available(tmp_path, monkeypatch,
         return answer
 
     monkeypatch.setattr(quest_leads, "leads", fake)
+    # The rows of a quest's parts come the same way, and a fault there costs only them.
+    rows = [dict(label="Mend the upper forge", state="done"), dict(label="Mend the gate forge", state="open")]
+    monkeypatch.setattr(quest_player_formatter, "load_current_player_quests", lambda m: {"quests": {
+        "PP001": {"id": "PP001", "sideQuests": {"SQ001": {"id": "SQ001"}, "SQ002": {"id": "SQ002"}}}}})
+    monkeypatch.setattr(quest_parts, "journal", fake if isinstance(answer, Exception) else lambda module: {"SQ001": rows})
     sent = []
     env = dict(os=__import__("os"), json=__import__("json"), debug=lambda *a, **kw: None,
                _ui_response=lambda data, body: body, emit=lambda name, body: sent.append((name, body)))
@@ -2814,7 +2819,9 @@ def test_journal_answer_carries_leads_only_when_available(tmp_path, monkeypatch,
     (name, body), = sent
     assert name == "plot_data_response" and "error" not in body
     assert body["data"].get("leads", "absent") == (answer if isinstance(answer, list) and answer else "absent")
-    assert body["data"]["plotPoints"] == []
+    (point,) = body["data"]["plotPoints"]
+    assert "parts" not in point and [side.get("parts") for side in point["sideQuests"]] == [
+        None if isinstance(answer, Exception) else rows, None]
 
 
 def _way(label="Cross the ford to the old gate", to="B01", **more):
@@ -3123,7 +3130,7 @@ def test_creator_keeps_waypoints_true_when_rooms_are_renumbered():
                    for odd in (None, "A01", {}, dict(locationId=["A01"])))
 
 
-@pytest.mark.parametrize("field, odd", [("rewardOccupant", "somebody"), ("xpTier", "huge"), ("publicLead", 3)])
+@pytest.mark.parametrize("field, odd", [("rewardOccupant", "somebody"), ("xpTier", "huge"), ("publicLead", 3), ("parts", 3)])
 def test_an_odd_author_only_field_does_not_stop_publication(tmp_path, field, odd):
     import json
     from core.generators.module_stitcher import ModuleStitcher
@@ -3151,7 +3158,8 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
     for path in files:
         plot = json.loads(path.read_text())
         for _, parent, entry in quest_record.entries(plot):
-            entry.update(publicLead=lead, status="in progress")
+            entry.update(publicLead=lead, status="in progress", parts=[
+                dict(id=key, label="Sentinel part %s" % key, done=dict(visited=["R01"])) for key in ("one", "two")])
             if parent is not None:
                 entry["xpTier"] = "milestone"  # D-XP-9: both read by core/nql/quest_xp.py alone
                 entry["rewardOccupant"] = dict(locationId="R01", occupant="sentinel_guard")
@@ -3188,8 +3196,9 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
         with pytest.raises(Sent):
             send()
     assert [b[:4] for b in bodies[-4:]] == ["T090", "T093", "T059", "T037"]
-    assert all("xpTier" in path.read_text() for path in files)
+    assert all("xpTier" in path.read_text() and '"parts"' in path.read_text() for path in files)
     assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b or "xpTier" in b or "milestone" in b
+                or '"parts"' in b.replace("\\", "")
                 or "rewardOccupant" in b or "sentinel_guard" in b]
 
 
@@ -4224,6 +4233,25 @@ def test_a_draft_no_reviewer_saw_does_not_leave_anybody_behind(reviewed):
     assert accepted == seen[0] == [move("TW01", "RO01"), clock, escort("gareth", "TW01"), escort("kael", "TW01")]
 
 
+def test_the_check_of_a_finished_part_goes_back_once_before_any_review(reviewed, monkeypatch):
+    import main
+    from utils import completed_scenes
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    asked = []
+    monkeypatch.setattr(completed_scenes, "spent_checks", lambda *a: asked.append(a) or {("skill:athletics", 12): "Mend the mill"})
+    roll = lambda dc: dict(action="rollCheck", parameters=dict(characterName="Pip", stat="skill:athletics", dc=dc))  # noqa: E731
+    # The reviewer never sees the first draft; without the check, the next one stands.
+    _, accepted, seen = game.run(LiveTurnScope(), [[roll(12)], [game.clock]], [True])
+    assert accepted == [game.clock] and seen == [[game.clock]] and asked == [("The Thornwood Watch", "TW02")]
+    # Asked again, the storyteller means another deed. A check of any other number is not touched.
+    assert game.run(LiveTurnScope(), [[roll(12)], [roll(12)]], [True])[2] == [[roll(12)]]
+    assert game.run(LiveTurnScope(), [[roll(13)]], [True])[1] == [roll(13)]
+    # The turn never fails on it: the last draft goes to the reviewer as it is.
+    last = main._DM_REVIEW_REJECTION_LIMIT - 1
+    assert game.run(LiveTurnScope(), [[game.clock]] * last + [[roll(12)]], [False] * last + [True])[1] == [roll(12)]
+
+
 def test_a_reply_that_changes_the_party_cancels_its_move_and_brings_nobody(reviewed, monkeypatch):
     import main
     from core.npc import party_guardian
@@ -4510,7 +4538,7 @@ def test_ways_of_an_adventure_without_the_list_follow_its_doors(waypoint_game):
 
 def test_turn_notes_keep_the_ways_on_a_roll_unless_a_check_failed(monkeypatch):
     import main
-    from utils import quest_leads, quest_record
+    from utils import quest_leads, quest_parts, quest_record
     from utils.capture.live_provider_call import LiveProviderSuperseded
 
     asked = []
@@ -4537,9 +4565,14 @@ def test_turn_notes_keep_the_ways_on_a_roll_unless_a_check_failed(monkeypatch):
     for roll, start in ((False, ("S ", "R ")), (True, ("", ""))):
         assert main._turn_lead_notes(party, settles_roll=roll, check_failed=False, campaign_end=False) == (
             start[0] + _WAYS_STORY + " WOld_World", start[1] + _WAYS_REVIEW + " V")
+    # The parts of quests come after that, on the same turns.
+    monkeypatch.setattr(quest_parts, "notes", lambda m: ("P" + m, "Q"))
+    assert main._turn_lead_notes(party, settles_roll=True, check_failed=False, campaign_end=False) == (
+        _WAYS_STORY + " WOld_World POld_World", _WAYS_REVIEW + " V Q")
     assert main._turn_lead_notes(party, settles_roll=True, check_failed=True, campaign_end=False) is None
     assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=True) is None
     monkeypatch.setattr(quest_leads, "who", lambda m: None)
+    monkeypatch.setattr(quest_parts, "notes", lambda m: None)
 
     fail(IndexError("x"))
     assert main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False) == ("S", "R")
@@ -5623,3 +5656,77 @@ def test_a_retry_notice_promises_only_the_try_that_runs():
 
     line = player_exits_notice()
     assert line.startswith("Your turn is safe and the game is trying again.") and "keep retrying" not in line
+
+
+def test_a_mended_part_shows_in_its_own_room(restored_scene):
+    """Of three bridges the first is mended: its room says so while the quest goes on. In a game that began before
+    the quest had parts, the finished quest shows it."""
+    import json
+    from utils import completed_scenes
+    room, live, folder, plot = restored_scene
+    side = plot["plotPoints"][0]["sideQuests"][0]
+    scenes = side.pop("completedScenes")
+    side["parts"] = [dict(id="old", label="Mend the old bridge", completedScenes=scenes), dict(id="new", label="Mend the new bridge")]
+    (folder / "module_plot_BU.json").write_text(json.dumps(plot))
+    shown = lambda: completed_scenes.project("Old World", room) is not room  # noqa: E731
+    record = lambda **states: Path("live_state.json").write_text(json.dumps(dict(live, quests=[  # noqa: E731
+        dict(id="quest:Old_World/SQ001" + ("." + key if key != "all" else ""), status=status) for key, status in states.items()])))
+    for whole, expected in (("completed", True), ("started", False)):
+        record(all=whole)
+        assert shown() is expected
+    played = Path("modules/Old_World/module_plot.json")
+    played.write_text(json.dumps(plot))
+    for states, expected in ((dict(all="started", old="completed", new="unstarted"), True),
+                             (dict(all="started", old="unstarted", new="completed"), False),
+                             (dict(all="completed", old="failed", new="completed"), False)):
+        record(**states)
+        assert shown() is expected
+
+
+def test_a_part_that_names_nothing_real_is_reported(tmp_path):
+    import json
+    from core.validation.validate_module_files import ModuleValidator
+    from utils import quest_parts
+    root = Path(__file__).resolve().parents[1]
+    good = [dict(id="upper", label="Mend the upper forge", done=dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12)])),
+            dict(id="hide", label="Hand over the hide", done=dict(handedOver=[dict(itemKey="hide", locationId="R01")], found=["hide"])),
+            dict(id="thief", label="Deal with the thief", done=dict(resolved=[dict(locationId="R01", occupant="thief")])),
+            dict(id="lock", label="Open the coke store", done=dict(solved=["coke"], visited=["R01"])),
+            dict(id="gate", label="Mend the gate forge")]
+    folder = tmp_path / "Three_Cold_Forges"
+    (folder / "areas").mkdir(parents=True)
+    room = dict(locationId="R01", npcs=[dict(name="Thief")])
+    (folder / "areas/R001_BU.json").write_text(json.dumps(dict(areaId="R001", locations=[room])))
+    (folder / "module_items.json").write_text(json.dumps(dict(
+        format="neq-module-items", version=1, namespace="three_cold_forges", items=[
+            dict(itemKey=key, name=key, description="", kind=kind, magical=False, consumable=False, equipment=None)
+            for key, kind in (("hide", "miscellaneous"), ("coal", "gear"))])))
+    (folder / "module_declaration.json").write_text(json.dumps(dict(puzzles=[dict(id="coke")])))
+
+    def errors(parts):
+        side = dict(id="SQ001", title="Three", description="x", involvedLocations=["R01"], status="not started", plotImpact="", parts=parts)
+        (folder / "module_plot_BU.json").write_text(json.dumps(dict(plotTitle="A", mainObjective="B", plotPoints=[dict(
+            id="PP001", title="One", description="x", location="R001", nextPoints=[], status="not started", plotImpact="",
+            sideQuests=[side])])))
+        validator = ModuleValidator(folder, root / "schemas")
+        validator.load_schemas()
+        assert validator.validate_file(folder / "module_plot_BU.json", "plot") == (True, None)
+        validator.validate_typed_facts()
+        return validator.results["typed_facts"]["errors"]
+
+    assert errors(good) == []
+    for index, done, word in ((0, dict(checks=[dict(locationId="R09", stat="skill:athletics", dc=12)]), "'R09'"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:perception", dc=12)]), "checks"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc="12")]), "checks"),
+                              (1, dict(found=["coat"]), "'coat'"), (1, dict(found=["coal"]), "'coal'"), (1, dict(handedOver=[dict(itemKey="coat", locationId="R01")]), "'coat'"),
+                              (2, dict(resolved=[dict(locationId="R01", occupant="nobody")]), "'nobody'"),
+                              (3, dict(solved=["other"]), "'other'"), (3, dict(visited="R01"), "visited"),
+                              (3, dict(heard=["x"]), "heard"), (4, [], "nothing"), (4, None, "nothing")):
+        (fault,) = errors([dict(row, done=done) if at == index else row for at, row in enumerate(good)])
+        assert fault.startswith("SQ001.%s: " % good[index]["id"]) and word in fault
+    assert errors(good[:1]) == ["SQ001: parts are not usable"]
+    schema = json.loads((root / "schemas/plot_schema.json").read_text())["properties"]["plotPoints"]["items"]["properties"]
+    assert schema["parts"] == schema["sideQuests"]["items"]["properties"]["parts"]
+    from jsonschema import Draft7Validator
+    Draft7Validator(schema["parts"]).validate(good)
+    assert quest_parts.read(dict(parts=good)) == good

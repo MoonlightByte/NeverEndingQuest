@@ -43,7 +43,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from utils import quest_record as quests
+from utils import quest_parts, quest_record as quests
 
 MAX_SIDE = 2
 MAX_LABEL = 160
@@ -136,6 +136,11 @@ def with_who(notes, told):
     return _joined(notes, told)
 
 
+def with_parts(notes, told):
+    """The same two notes with the parts of quests (quest_parts.notes) as the last words."""
+    return _joined(notes, told)
+
+
 def _joined(notes, own):
     return tuple("%s %s" % pair for pair in zip(notes, own)) if notes and own else notes or own or None
 
@@ -164,9 +169,11 @@ def strip(plot):
         for point in plot["plotPoints"]:
             if isinstance(point, dict):
                 point.pop(FIELD, None)
+                point.pop(quest_parts.FIELD, None)
                 for side in point["sideQuests"] if isinstance(point.get("sideQuests"), list) else ():
                     if isinstance(side, dict):
                         side.pop(FIELD, None)
+                        side.pop(quest_parts.FIELD, None)
                         side.pop("xpTier", None)  # D-XP-9: both read by core/nql/quest_xp.py alone
                         side.pop("rewardOccupant", None)
     return plot

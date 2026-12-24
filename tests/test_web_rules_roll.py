@@ -3595,10 +3595,381 @@ def test_the_engine_rolls_for_a_single_creature_that_is_here(group_game, monkeyp
     assert refused(gorvek)  # the engine cannot be asked
 
 
+def _forges(parts, **side):
+    """The plot of an adventure nobody has written yet: three forges, one quest, `parts` as given."""
+    return {"plotTitle": "Three Cold Forges", "mainObjective": "Mend them.", "plotPoints": [{
+        "id": "PP001", "title": "The road to the forges", "description": "", "location": "RO001", "nextPoints": [],
+        "status": "not started", "plotImpact": "", "sideQuests": [dict({
+            "id": "SQ001", "title": "Mend three forges", "description": "", "involvedLocations": ["RO04", "RO05", "RO06"],
+            "status": "not started", "plotImpact": "", "xpTier": "standard", "parts": parts}, **side)]}]}
+
+
+def _won(module, room, stat="skill:athletics", dc=12, **more):
+    return dict(stat=stat, total=15, dc=dc, reason="%s %s" % (stat, dc), place=[module, room], placeName=room,
+                logged={}, **more)
+
+
+@pytest.fixture
+def forges(quest_game, monkeypatch):
+    """The game above, begun in that adventure."""
+    import json
+    from utils import quest_player_formatter, quest_record
+
+    game = quest_game
+    game.journals = []
+    monkeypatch.setattr(quest_player_formatter, "format_quests_for_player", lambda module: game.journals.append(module) or True)
+
+    def begin(parts, played=True, **side):
+        for name in ("module_plot_BU.json",) + (("module_plot.json",) if played else ()):
+            (game.root / "modules" / game.module / name).write_text(json.dumps(_forges(parts, **side)))
+        game.quests.settle()
+
+    game.begin = begin
+    game.tell = lambda ident, status, **more: quest_record.apply_update(  # noqa: E731
+        dict(plotPointId=ident, newStatus=status, plotImpact=more.pop("impact", "It happened."), **more),
+        "forges:%s" % len(game.told), game.module) if game.told.append(ident) is None else None
+    game.told = []
+    game.look = lambda: quest_record.apply_typed_completions(game.module)
+    game.row = lambda: next(e for i, _, e in quest_record.entries(quest_record.module_plot(game.module)) if i == "SQ001")
+    game.states = lambda: {k.partition(".")[2]: v["status"] for k, v in quest_record.quest_view(game.module).items() if "." in k}
+    return game
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_quest_with_parts_closes_with_its_last_one(forges):
+    """Three forges to mend. The engine keeps one entry for each; the quest is completed, and paid once, when the
+    last is done, and a word too early changes nothing and costs no new draft."""
+    from core.managers import checks_state
+    from utils import quest_parts, quest_record
+
+    game = forges
+    game.begin([{"id": "upper", "label": "Mend the upper forge", "done": {"checks": [
+                    {"locationId": "RO04", "stat": "skill:athletics", "dc": 12}]}},
+                {"id": "river", "label": "Mend the river forge", "done": {"checks": [
+                    {"locationId": "RO05", "stat": "skill:arcana", "dc": 12},
+                    {"locationId": "RO05", "stat": "skill:religion", "dc": 12, "missedToo": True}]}},
+                {"id": "gate", "label": "Mend the gate forge"}])
+    # A reader of the plot sees the quest as before: no parts, none of them a requirement, ready to begin.
+    row = game.row()
+    assert "parts" not in row and row["requires"] == row["open"] == [] and row["ready"] is True
+    assert game.states() == dict.fromkeys(("upper", "river", "gate"), "unstarted")
+    assert game.look() == [] and quest_parts.journal(game.module) == {}
+    # What is told of a part that is not done belongs to the quest.
+    assert game.tell("SQ001.gate", "in progress", impact="The smith asked for help.")["outcome"] == "applied"
+    assert game.row()["status"] == "in progress" and game.row()["ready"] is True
+    assert game.states()["gate"] == "unstarted"
+
+    early = game.tell("SQ001", "completed", impact="All three burn.")
+    assert early == {"ok": True, "outcome": "no_change", "ident": "SQ001", "correction": None}
+    assert game.tell("SQ001", "completed", aheadReason="They say so.")["outcome"] == "no_change"
+    assert not quest_record.refused({"plotPointId": "SQ001", "newStatus": "completed"}, game.module)
+    assert game.row()["status"] == "in progress" and "All three burn." not in str(game.row()["log"])
+
+    # Another place, skill or DC is another deed; the right one closes the part and nothing else.
+    for other in (_won(game.module, "RO05"), _won(game.module, "RO04", dc=10), _won(game.module, "RO04", "skill:arcana"),
+                  _won("Some_Other_Module", "RO04"), _won(game.module, "RO04", missed=True)):
+        checks_state.add_result("a roll", won=other)
+    assert game.look() == [] and set(game.states().values()) == {"unstarted"}
+    checks_state.add_result("a roll", won=_won(game.module, "RO04"))
+    assert game.look() == [] and game.states() == {"upper": "completed", "river": "unstarted", "gate": "unstarted"}
+    assert game.journals == []
+    rows = quest_parts.journal(game.module)["SQ001"]
+    assert rows == [{"label": "Mend the upper forge", "state": "done"}, {"label": "Mend the river forge", "state": "open"},
+                    {"label": "Mend the gate forge", "state": "open"}]
+    # The storyteller reports the one that only they can see, and says it twice.
+    assert game.tell("SQ001.gate", "completed")["outcome"] == "applied"
+    assert game.tell("SQ001.gate", "completed")["outcome"] == "no_change"
+    assert game.row()["status"] == "in progress" and game.xp_of() == [0, 0]
+    # A missed check does the last one here, at a price; the quest closes in the same pass and is paid once.
+    checks_state.add_result("a roll", won=_won(game.module, "RO05", "skill:religion", missed=True))
+    assert game.look() == ["SQ001"] and game.journals == [game.module]
+    game.quests.settle()
+    assert game.row()["status"] == "completed" and game.xp_of() == [100, 100]
+    (note,) = checks_state.consume_quest_notes(1)
+    assert note.startswith("QUEST: SQ001 is complete in the quest record")
+    assert game.tell("SQ001", "completed")["outcome"] == "no_change"
+    assert game.look() == [] and quest_parts.journal(game.module) == {}
+    game.quests.settle()
+    assert game.xp_of() == [100, 100]
+
+
+@pytest.mark.parametrize("order", [("SQ001.gate", "SQ001"), ("SQ001", "SQ001.gate")])
+@pytest.mark.parametrize("leaving", [False, True])
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_last_part_and_its_quest_in_one_reply(forges, order, leaving):
+    """Whichever comes first, at the place or with the move away: both are completed, one payment, nothing refused."""
+    from core.managers import checks_state
+    from utils import quest_record
+
+    game = forges
+    game.begin([{"id": "upper", "label": "Mend the upper forge"}, {"id": "gate", "label": "Mend the gate forge"}])
+    assert game.tell("SQ001.upper", "completed")["outcome"] == "applied"
+    if leaving:
+        staged = [quest_record.prepare_travel_update({"plotPointId": ident, "newStatus": "completed", "plotImpact": "It burns."},
+                                                     "leave:" + ident, game.module) for ident in order]
+        for receipt in staged:
+            game.look()  # the arrival's own pass runs before each
+            assert quest_record.apply_travel_receipt(receipt) == "committed"
+    else:
+        assert all(game.tell(ident, "completed")["ok"] for ident in order)
+    game.look(), game.quests.settle()
+    assert game.row()["status"] == "completed" and set(game.states().values()) == {"completed"}
+    assert game.xp_of() == [100, 100] and not [note for note in checks_state.consume_quest_notes(1) if "refused" in note]
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_part_is_done_by_what_the_game_has_on_record(forges):
+    """A thing handed over, a thing taken, a foe gone and a puzzle solved each close their part, where they happened."""
+    import json
+    from core.managers import checks_state
+    from core.nql.item_catalog import module_catalog_id
+    from utils import quest_parts
+
+    game = forges
+    crystal, charm = (module_catalog_id(game.module, key) for key in ("harmonic_crystal", "iron_charm"))
+    assert crystal and charm
+    game.begin([{"id": "hide", "label": "Hand over the hide", "done": {"handedOver": [
+                    {"itemKey": "harmonic_crystal", "locationId": "RO06"}]}},
+                {"id": "charm", "label": "Find the charm", "done": {"found": ["iron_charm"]}},
+                {"id": "thief", "label": "Deal with the thief", "done": {"resolved": [{"locationId": "RO06", "occupant": "bandit"}]}},
+                {"id": "lock", "label": "Open the coke store", "done": {"solved": ["coke-store"]}},
+                {"id": "walk", "label": "Reach the shaft", "done": {"visited": ["RO04"]}}])
+    packs = lambda name, **rows: (game.root / "characters" / (name + ".json")).write_text(json.dumps(dict(  # noqa: E731
+        name=name.title(), level=1, experience_points=0, hitPoints=10, maxHitPoints=10, **rows)))
+    held = lambda: checks_state.load_checks_state().get("questHeld")  # noqa: E731
+    row = {"item_name": "Hide", "quantity": 1, "catalog_id": crystal}
+    done = lambda: [key for key, status in game.states().items() if status == "completed"]  # noqa: E731
+    game.tell("SQ001", "in progress")
+    game.look()
+    assert done() == [] and held() is None
+    # Never had it: standing there without it hands nothing over. Sold on the road: not handed over either.
+    packs("hilda", equipment=[row])
+    game.look()
+    assert held() == [crystal] and done() == []
+    game.tracker(world={"currentLocationId": "RO05"})
+    packs("hilda", equipment=[])
+    game.look()
+    game.tracker(world={"currentLocationId": "RO06"})
+    game.look()
+    assert held() == [] and done() == []
+    packs("mara", equipment=[row]), game.look()
+    # In the party's own chest it is still the party's.
+    chest = game.root / "player_storage.json"
+    chest.write_text(json.dumps({"playerStorage": [{"locationId": "RO06", "contents": [row]}]}))
+    packs("mara", equipment=[]), game.look()
+    assert held() == [crystal] and done() == []
+    # A file that cannot be read now is no hand-over.
+    chest.write_text("{"), game.look()
+    assert held() == [crystal] and done() == []
+    chest.write_text("{}"), packs("mara", equipment=[row]), game.look()
+    packs("mara", equipment=[{**row, "quantity": 0}]), game.look()
+    assert done() == ["hide"]
+    # Taken once is found, whatever became of it since.
+    packs("mara", acquisitions=[{"catalogId": charm, "quantity": 1, "source": {"locationId": "RO05"}}]), game.look()
+    assert done() == ["hide", "charm"]
+    assert game.settle() is None
+    game.look()
+    assert done() == ["hide", "charm", "thief"]
+    book = game.ledger()
+    book["subjects"]["puzzle:%s/coke-store" % game.module] = {"source": "puzzle", "xp": 25}
+    (game.root / "modules" / "event_xp.json").write_text(json.dumps(book))
+    game.look()
+    assert done() == ["hide", "charm", "thief", "lock"] and held() == []
+    assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["done"] * 4 + ["open"]
+    assert game.tell("SQ001.walk", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_parts_never_lock_a_game(forges):
+    """A game that began before the quest had parts plays as before; so does one whose list cannot be used. A failed
+    part keeps the quest from being completed, and the storyteller may end it as failed."""
+    import json
+    from core.nql import occupants
+    from utils import quest_parts, quest_record
+
+    game = forges
+    parts = [{"id": "upper", "label": "Mend the upper forge"}, {"id": "gate", "label": "Mend the gate forge"}]
+    folder = game.root / "modules" / game.module
+    for listed in (None, 7, parts[:1], [parts[0]] * 2, [parts[0], {"id": "Gate", "label": "x"}], [parts[0], {"id": "gate"}],
+                   [parts[0], {"id": "gate", "label": " "}], parts * 7):
+        (folder / "module_plot_BU.json").write_text(json.dumps(_forges(parts)))
+        (folder / "module_plot.json").write_text(json.dumps(_forges(listed)))
+        assert quest_record.played_parts(".", game.module) == {} and not game.states()
+        assert quest_parts.faults(_forges(listed), {}, None, (), ())
+    old = _forges(parts)
+    del old["plotPoints"][0]["sideQuests"][0]["parts"]
+    (folder / "module_plot.json").write_text(json.dumps(old))
+    game.quests.settle()
+    refused = game.tell("SQ001.gate", "completed")
+    assert refused["outcome"] == "refused" and "not a quest of" in refused["correction"]
+    assert game.look() == [] and game.tell("SQ001", "completed")["outcome"] == "applied"
+    assert game.row()["status"] == "completed"
+    game.quests.settle()
+    assert game.xp_of() == [100, 100]
+
+    # The same adventure, begun with the parts: a new record.
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert occupants.request(view=("loc:%s/RO06" % game.module,))["ok"]
+    game.begin(parts)
+    game.tell("SQ001", "in progress"), game.tell("SQ001.gate", "completed")
+    assert game.tell("SQ001.upper", "failed")["outcome"] == "applied"
+    assert game.tell("SQ001", "completed")["outcome"] == "no_change" and game.look() == []
+    assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["failed", "done"]
+    # A record made anew from the old one's log has the parts before the quest.
+    assert game.tell("SQ001.upper", "reopened")["outcome"] == "applied"
+    assert game.tell("SQ001.upper", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
+    live = json.loads((game.root / "live_state.json").read_text())
+    lines = quest_record.carry_actions(live)
+    at = [next(i for i, line in enumerate(lines) if line.startswith('complete quest "quest:%s/%s"' % (game.module, key)))
+          for key in ("SQ001.gate", "SQ001.upper", "SQ001")]
+    assert at[2] == max(at)
+    saved = (game.root / "live_state.json").read_bytes()
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert occupants.request("\n".join(lines), "carried")["ok"] and game.row()["status"] == "completed"
+    (game.root / "live_state.json").write_bytes(saved)
+    # Reopened, it stays open until the storyteller says so.
+    game.tell("SQ001", "reopened")
+    assert game.look() == [] and game.row()["status"] == "in progress"
+    assert game.tell("SQ001", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_check_of_a_finished_part_is_not_offered_again(forges):
+    """The room of the mended forge lists its check no more, and a draft that asks for it goes back, once."""
+    import main
+    from utils import completed_scenes, quest_parts
+
+    game = forges
+    game.begin([{"id": "upper", "label": "Mend the upper forge", "done": {"checks": [
+                    {"locationId": "RO04", "stat": "skill:athletics", "dc": 12}]}},
+                {"id": "river", "label": "Mend the river forge", "done": {"checks": [
+                    {"locationId": "RO04", "stat": "skill:arcana", "dc": 12}, {"locationId": "RO04", "stat": "check:strength", "dc": 14}]}}])
+    lines = ["Strength (Athletics) DC 12: Heave out the stone", "Athletics DC 13: Lift the anvil", "Arcana DC 12: Read the runes",
+             "Strength DC 14: Turn the wheel", "Investigation DC 12: See Athletics DC 12: in the soot"]
+    room = dict(locationId="RO04", description="Cold.", dcChecks=lines)
+    party = {"module": game.module.replace("_", " "), "worldConditions": {"currentLocationId": "RO04"}}
+    shown = lambda **more: completed_scenes.project(game.module.replace("_", " "), dict(room, **more))["dcChecks"]  # noqa: E731
+    draft = lambda stat="skill:athletics", dc=12, **more: [  # noqa: E731
+        "odd", {"action": "rollCheck", "parameters": dict(characterName="Hilda", stat=stat, dc=dc, **more)}]
+    back = lambda told, *a, last=False, **kw: main._spent_check_refusal(draft(*a, **kw), party, told, last)  # noqa: E731
+    game.tell("SQ001", "in progress")
+    assert shown() == lines and back(set()) is None
+    game.tell("SQ001.upper", "completed")
+    assert shown() == lines[1:] and room["dcChecks"] is lines
+    assert shown(dcChecks=["Athletics DC 12: Heave out the stone"]) == [] and shown(locationId="RO05") == lines
+    assert shown(dcChecks=lines + ["Athletics DC 12: Pull out the cart"]) == lines + ["Athletics DC 12: Pull out the cart"]
+    assert shown(dcChecks=None) is None
+    told = set()
+    assert back(told, last=True) is None and not told
+    assert back(told) == ('rollCheck skill:athletics DC 12 is the check for "Mend the upper forge", and that is over. Nobody '
+                          "does it a second time: leave the check out and tell what the character finds. If the player tries "
+                          "something else here, keep the check.")
+    assert back(told) is None  # the storyteller may know of another deed
+    for odd in (dict(dc=13), dict(stat="skill:arcana"), dict(hazardId="H01"), dict(stat=["skill:athletics"]), dict(dc="12"), dict(dc=[12])):
+        assert back(set(), **odd) is None
+    party["worldConditions"]["currentLocationId"] = "RO05"
+    assert back(set()) is None
+    party["worldConditions"]["currentLocationId"] = "RO04"
+    # Failed for good is over too; a check that an open part shares stays.
+    game.tell("SQ001.river", "failed")
+    assert shown() == [lines[1], lines[4]] and "Mend the river forge" in back(set(), "check:strength", 14)
+    game.begin([{"id": "upper", "label": "A", "done": {"checks": [{"locationId": "RO04", "stat": "skill:athletics", "dc": 12}]}},
+                {"id": "gate", "label": "B", "done": {"checks": [{"locationId": "RO04", "stat": "skill:athletics", "dc": 12}]}}])
+    assert shown() == lines and back(set()) is None
+    (game.root / "live_state.json").write_text("{")
+    assert shown() == lines and back(set()) is None
+    assert quest_parts.deed("skill:sleight-of-hand") == "Sleight of Hand"
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_what_is_told_of_the_parts(forges):
+    """The words that were replayed, from the engine's record, for the quests of this place."""
+    import json
+    from core.nql import occupants
+    from core.nql.item_catalog import module_catalog_id
+    from utils import quest_parts, quest_record
+
+    game = forges
+    begin = lambda **side: game.begin([  # noqa: E731
+        {"id": "upper", "label": "Mend the  upper forge", "done": {"checks": [
+            {"locationId": "RO04", "stat": "skill:athletics", "dc": 12}, {"locationId": "RO04", "stat": "check:strength", "dc": 14},
+            {"locationId": "RO05", "stat": "skill:arcana", "dc": 9}]}},
+        {"id": "river", "label": "Mend the river forge", "done": {"handedOver": [{"itemKey": "harmonic_crystal", "locationId": "RO06"}]}},
+        {"id": "gate", "label": "Mend the gate forge"}], **side)
+    begin()
+    at = lambda place: game.tracker(world={"currentLocationId": place}) or quest_parts.notes(game.module)  # noqa: E731
+    assert at("RO04") is None  # not begun
+    game.tell("SQ001", "in progress")
+    title = quest_parts.standing(game.module)[0][1]
+    only = lambda ident, label: (' Only you can tell when "%s" is done: send updatePlot with plotPointId "SQ001.%s" and '  # noqa: E731
+                                 '"completed" in the reply that tells it.' % (label, ident))
+    head = 'he quest "%s" (SQ001) has parts, and the game keeps them.' % title
+    stays = (" A part that is done stays done: the people there know it, and nobody does it a second time. An open part is not "
+             "done, whatever was said before.")
+    leave = (' The game marks a part when it happens and closes the quest with the last one: send no updatePlot with '
+             '"completed" for SQ001.')
+    all_open = (' Still open: "Mend the upper forge" (SQ001.upper), "Mend the river forge" (SQ001.river), "Mend the gate '
+                'forge" (SQ001.gate).')
+    told, review = at("RO04")
+    assert told == ("Engine note: t" + head + all_open + stays + leave
+                    + ' Here "Mend the upper forge" is done by a won check: Athletics DC 12 or Strength DC 14. When the party does '
+                    'it in another good way that needs no such check, send updatePlot with plotPointId "SQ001.upper" and '
+                    '"completed" in the reply that tells it.' + only("gate", "Mend the gate forge"))
+    judged = (" A done part may be told, shown and used, without a check. A draft that says an open part is done is wrong, unless "
+              "the party does it in this turn; it then sends updatePlot with that part's id and \"completed\", and if only that "
+              "is missing, ask for it.")
+    closes = (' The game closes the quest itself: ask for no updatePlot with "completed" for SQ001, and never reject a draft only '
+              "because it sends one.")
+    assert review == ("Engine note for this review. T" + head + all_open + judged + ' Here "Mend the upper forge" needs a won '
+                      "check first: Athletics DC 12 or Strength DC 14. Only another good way, one that needs no such check, goes "
+                      "without it." + closes)
+    # A thing that only the story knows cannot be seen by the game; the real one can.
+    assert at("RO06")[0].endswith(leave + only("river", "Mend the river forge") + only("gate", "Mend the gate forge"))
+    row = {"item_name": "Hide", "quantity": 1, "catalog_id": module_catalog_id(game.module, "harmonic_crystal")}
+    (game.root / "characters/hilda.json").write_text(json.dumps(dict(name="Hilda", level=1, equipment=[row])))
+    told, review = at("RO06")
+    assert ' Here "Mend the river forge" is done when the party hands over the ' in told and only("river", "Mend the river forge") not in told
+    assert "the game sees that itself, so ask for no updatePlot then." in review
+    game.tell("SQ001.upper", "completed"), game.tell("SQ001.gate", "failed")
+    told, review = at("RO04")
+    assert ' Done: "Mend the upper forge". Failed: "Mend the gate forge". Still open: "Mend the river forge" (SQ001.river).' in told
+    assert told.endswith(' A failed part can never be done, so the quest cannot be completed any more: when its story is over, '
+                         'send updatePlot with "failed" for SQ001.') and leave not in told and closes not in review
+    assert at("RO02") is None
+    begin(involvedLocations=["RO05"])
+    assert at("RO02") is None and at("RO05") and at("RO04")
+
+    # Two such quests at one place: the one with a deed here stands first; the other goes before a name is cut.
+    def two(label):
+        plot = _forges([{"id": "a", "label": "Ask the reeve"}, {"id": "b", "label": label}])
+        side = plot["plotPoints"][0]["sideQuests"]
+        side.append(dict(_forges([{"id": "c", "label": "Clear the well", "done": {"visited": ["RO05"], "checks": [
+            {"locationId": "RO04", "stat": "skill:nature", "dc": 11}]}}, {"id": "d", "label": "Fill the trough"}])
+            ["plotPoints"][0]["sideQuests"][0], id="SQ002", title="The well"))
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            (game.root / "modules" / game.module / name).write_text(json.dumps(plot))
+        (game.root / "live_state.json").unlink()
+        quest_record._VIEW_CACHE.clear()
+        assert occupants.request(view=("loc:%s/RO04" % game.module,))["ok"]
+        game.quests.settle()
+        game.tell("SQ001", "in progress"), game.tell("SQ002", "in progress")
+        return at("RO04")
+
+    told, review = two("Ask the smith")
+    for text in (told, review):
+        assert 0 < text.index('he quest "The well" (SQ002)') < text.index(' The quest "%s" (SQ001)' % title)
+    assert told.startswith("Engine note: the quest") and review.startswith("Engine note for this review. The quest")
+    told, review = two("Ask " + "o" * 400)
+    assert "(SQ002)" in told and "(SQ002)" in review and "SQ001" not in told + review
+
+
 @pytest.fixture
 def salt_road(quest_game, monkeypatch):
     """An adventure nobody has written yet, the main steps of which are given as (rooms, whom to beat there or None)."""
     import json
+    from core.managers import checks_state
     from utils import quest_player_formatter, quest_record
 
     game = quest_game
@@ -3606,14 +3977,15 @@ def salt_road(quest_game, monkeypatch):
     monkeypatch.setattr(quest_player_formatter, "format_quests_for_player", lambda module: game.journals.append(module) or True)
     game.at = "RO06"
 
-    def begin(*steps):
+    def begin(*steps, parts={}):
         points = []
         for number, (rooms, foe) in enumerate(steps, 1):
             block = {"version": 1, "impact": "The author's words."}
             block.update({"visited": rooms} if rooms else {}, **({"resolved": [{"locationId": foe[0], "occupant": foe[1]}]} if foe else {}))
             points.append({"id": "PP00%d" % number, "title": "Step %d" % number, "description": "", "location": "RO001",
                            "nextPoints": ["PP00%d" % (number + 1)] if number < len(steps) else [], "status": "not started",
-                           "plotImpact": "", "sideQuests": [], "completion": block})
+                           "plotImpact": "", "sideQuests": [], "completion": block,
+                           **({"parts": parts[number]} if number in parts else {})})
         folder = game.root / "modules" / game.module
         for name in ("module_plot_BU.json", "module_plot.json"):
             (folder / name).write_text(json.dumps({"plotTitle": "The Salt Road", "mainObjective": "Walk it.", "plotPoints": points}))
@@ -3621,6 +3993,7 @@ def salt_road(quest_game, monkeypatch):
         declared.pop("arrivals", None)
         (folder / "module_declaration.json").write_text(json.dumps(declared))
         (game.root / "live_state.json").unlink()
+        checks_state.write_checks_state(checks_state._empty())
         quest_record._VIEW_CACHE.clear()
         game.at = "RO06"
         game.tracker(world={"currentLocationId": "RO06", "currentAreaId": "RO001"})
@@ -3817,16 +4190,37 @@ def test_the_main_line_goes_on_only_past_what_is_over(salt_road):
     # Only the third step does, begun on new ground; and the second ends in the author's words.
     assert game.tell(3) == "applied" and game.look() == ["PP001", "PP002"]
     assert game.step(1)["plotImpact"] == "Told 1." and game.step(2)["plotImpact"] == "The author's words."
-    # What failed is not over because the next deed was done.
+    # What failed stays failed, and is in nobody's way: the next step is offered, and its deed counts.
+    game.begin((["RO06"], None), (["RO02"], None), (["RO03"], ("RO06", "bandit")))
+    game.tell(1), game.tell(1, "failed")
+    assert game.ready() == []
+    game.go("RO02")
+    assert game.ready() == ["2"] and game.tell(2) == "applied" and game.look() == [] and status() == ["failed", "in progress"]
+    game.go("RO06"), game.end("defeated")
+    assert game.look() == ["PP002", "PP003"] and status() == ["failed", "completed"]
     game.begin((["RO06"], None), (None, ("RO06", "bandit")))
-    game.tell(1), game.tell(1, "failed"), game.wait(), game.end("defeated")
-    assert game.look() == [] and status() == ["failed", "not started"]
+    game.tell(1), game.tell(1, "failed"), game.end("defeated")
+    assert game.look() == ["PP002"] and status() == ["failed", "completed"] and game.step(2)["aheadOf"] == ["PP001"]
+    assert game.step(2)["plotImpact"] == "The author's words." and game.step(2)["aheadReason"] == "the story went on to Step 2"
     # Left before the step began: that is not leaving it behind. Coming by again later is.
-    game.begin((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None))
-    game.end("defeated"), game.go("RO02"), game.tell(1), game.go("RO03")
+    early = ((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None))
+    game.begin(*early)
+    game.end("defeated"), game.go("RO02"), game.tell(1), game.go("RO04")
     assert game.look() == [] and status() == ["in progress", "not started"]
     game.go("RO06")
     assert game.look() == ["PP001", "PP002"]
+    # So is going on: the deed of the second step was done early, so the third one is offered.
+    game.begin(*early)
+    game.end("defeated"), game.go("RO02")
+    assert game.ready() == ["1"]
+    game.go("RO03")
+    assert game.ready() == ["1"]  # nobody ever took up the first
+    game.go("RO02"), game.tell(1), game.go("RO03")
+    assert game.look() == [] and game.ready() == ["3"] and game.tell(3) == "applied"
+    assert game.look() == ["PP001", "PP002"] and game.step(2)["plotImpact"] == "The author's words."
+    game.begin((None, ("RO01", "ranger_elen")), *early[1:])
+    game.end("defeated"), game.go("RO03"), game.go("RO02"), game.tell(1), game.go("RO03")
+    assert game.ready() == []  # the enemy of the first still stands, and this is no new ground
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
@@ -3857,6 +4251,55 @@ def test_a_deed_done_there_ends_the_begun_step_before_it(salt_road):
     assert game.look() == ["PP002"] and game.done() == (3, 3, True)
     assert game.step(2)["aheadOf"] == ["PP001"] and game.step(2)["aheadReason"] == "the story went on to Step 3"
     assert quest_record.apply_typed_completions("No_Such_Module") == []
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_a_step_with_two_deeds_is_over_when_both_are_done(salt_road):
+    """The foe has fallen and the furnace still burns: the step does not end, whoever says that the next one began."""
+    from core.managers import checks_state
+    from utils import quest_parts, quest_record
+
+    game = salt_road
+    foe = {"id": "foe", "label": "Beat the salt baron", "done": {"resolved": [{"locationId": "RO06", "occupant": "bandit"}]}}
+    fire = {"id": "fire", "label": "Put out the furnace", "done": {"checks": [
+        {"locationId": "RO06", "stat": "skill:arcana", "dc": 13}]}}
+    status = lambda: [game.step(number)["status"] for number in (1, 2)]  # noqa: E731
+    put_out = lambda: checks_state.add_result("a roll", won=_won(game.module, "RO06", "skill:arcana", 13))  # noqa: E731
+    parts = lambda: [r["state"] for r in quest_parts.journal(game.module)["PP001"]]  # noqa: E731
+    home = (["RO05"], ("RO06", "bandit")), (["RO02"], None), (["RO03"], None)
+    game.begin(*home, parts={1: [foe, fire]})
+    game.go("RO02"), game.go("RO06"), game.tell(1), game.end("defeated")
+    assert game.look() == [] and parts() == ["done", "open"]  # the step's own typed deed waits for its parts
+    game.go("RO02")
+    assert game.ready() == [] and game.tell(2) == "applied" and game.look() == [] and status() == ["in progress"] * 2
+    game.go("RO06"), put_out()
+    assert game.look() == ["PP001"] and status() == ["completed", "in progress"]
+    assert game.step(1)["plotImpact"] == "Put out the furnace" and "aheadOf" not in game.step(1)
+    # On new ground the next step is offered; that it began ends nothing here, only that it is over.
+    game.begin((["RO06"], ("RO06", "bandit")), (["RO02"], None), parts={1: [foe, fire]})
+    game.tell(1), game.end("defeated"), game.go("RO02")
+    assert game.ready() == ["2"] and game.tell(2) == "applied" and game.look() == [] and status()[0] == "in progress"
+    game.wait(), game.tell(2, "completed", aheadReason="They walled the furnace in.")
+    assert game.look() == ["PP001"] and game.done() == (2, 2, True)
+    assert game.step(1)["aheadOf"] == ["PP001.fire"] and game.step(1)["aheadReason"] == "the story went on to Step 2"
+    # Once a part is lost for good the step can never be done: the story goes on without it.
+    game.begin((["RO06"], ("RO06", "bandit")), (["RO02"], None), parts={1: [foe, fire]})
+    game.tell(1), game.go("RO02")
+    assert quest_record.apply_update(dict(plotPointId="PP001.fire", newStatus="failed", plotImpact="The mine fell in."),
+                                     "lost", game.module)["outcome"] == "applied"
+    assert game.tell(2) == "applied" and game.look() == ["PP001"]
+
+    # The last part of a step is done there, and the step before it was begun and never closed: both are over.
+    game.begin((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None), parts={2: [foe, fire]})
+    game.go("RO02"), game.tell(1), game.go("RO06"), game.end("defeated")
+    assert game.look() == [] and status() == ["in progress", "not started"]
+    put_out()
+    assert game.look() == ["PP001", "PP002"] and game.step(1)["plotImpact"] == "Told 1."
+    assert game.ready() == ["3"] and game.look() == []
+    # Not begun: then the step waits, as one with a typed deed does; it closes with the one before it.
+    game.begin((None, ("RO06", "bandit")), (["RO06"], None), parts={2: [foe, fire]})
+    put_out(), game.end("defeated")
+    assert game.look() == ["PP001", "PP002"] and game.done() == (2, 2, True)
 
 
 def test_open_points_of_an_area_count_its_rooms():

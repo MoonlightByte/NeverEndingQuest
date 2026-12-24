@@ -15285,7 +15285,41 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
         party, check_failed=check_failed, campaign_end=campaign_end))
     if check_failed or campaign_end:
         return told
-    return quest_leads.with_who(told, _optional_turn_note("Who is here", lambda: quest_leads.who(module)))
+    told = quest_leads.with_who(told, _optional_turn_note("Who is here", lambda: quest_leads.who(module)))
+    from utils import quest_parts
+
+    return quest_leads.with_parts(told, _optional_turn_note("Quest parts", lambda: quest_parts.notes(module)))
+
+
+def _spent_check_refusal(actions, party, told, last_attempt):
+    """#2577: why a draft's rollCheck is sent back before anything is shown, or None: at
+    this place that skill and DC belong to a part of a quest that is over. Said once in
+    a turn for each check (``told``): the storyteller may know of another deed. On the
+    last attempt the draft passes, so the turn never fails on it."""
+    from core.nql import checks
+
+    if last_attempt:
+        return None
+    spent = None
+    for action in actions:
+        parameters = action.get("parameters") if isinstance(action, dict) and action.get("action") == "rollCheck" else None
+        if not isinstance(parameters, dict) or parameters.get("hazardId"):
+            continue
+        check = (checks.stat_id(parameters.get("stat")), parameters.get("dc"))
+        if check[0] is None or type(check[1]) is not int or check in told:
+            continue
+        if spent is None:
+            from utils import completed_scenes
+
+            module = str(party.get("module") or "")
+            place = str((party.get("worldConditions") or {}).get("currentLocationId") or "")
+            spent = _optional_turn_note("Checks done", lambda: completed_scenes.spent_checks(module, place)) or {}
+        if check in spent:
+            from utils.quest_parts import SPENT_CHECK
+
+            told.add(check)
+            return SPENT_CHECK % (check + (spent[check],))
+    return None
 
 
 def _turn_ways(party, *, check_failed, campaign_end):
@@ -15511,6 +15545,8 @@ def _review_dm_candidate_body(
     counted_retry_count = 0
     # potion1: each useItem the engine scored or refused in this review.
     item_scores = {}
+    # #2577: the checks of finished quest parts that this review sent back.
+    spent_checks_told = set()
     counted_provider_failures = 0
     # #729: unusable T114 verdicts in this review; never reset before the
     # return, whichever draft drew them.
@@ -15906,6 +15942,27 @@ def _review_dm_candidate_body(
                     )
                     info(
                         f"VALIDATION: useItem sent back before review; retry {retry_count}",
+                        category="ai_validation",
+                    )
+                    review_retry_status(retry_count)
+
+                spent_refusal = (
+                    _spent_check_refusal(
+                        actions, party, spent_checks_told,
+                        rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1)
+                    if transition_check_passed else None
+                )
+                if spent_refusal:
+                    retry_count += 1
+                    transition_check_passed = False
+                    rejected_candidate = ai_response_content
+                    retry_correction = (
+                        "The previous structured response was rejected before "
+                        "anything was shown: " + spent_refusal
+                        + " Return the complete corrected JSON."
+                    )
+                    info(
+                        f"VALIDATION: rollCheck of a finished quest part sent back; retry {retry_count}",
                         category="ai_validation",
                     )
                     review_retry_status(retry_count)
