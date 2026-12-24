@@ -3888,9 +3888,16 @@ def _ai_driven_module_creation_impl(
                 raise ModuleCreationContractError(
                     "per_area_locations must contain one valid integer per area"
                 )
-            if use_story_first:
-                raise ModuleCreationContractError(
-                    "per_area_locations is not supported by the story-first path yet"
+
+        # The story-first path gives every area the same number of places: numbers
+        # per area are a wish, and it takes their average (half goes up).
+        story_locations = locations_per_area
+        if per_area_locations:
+            story_locations = (2 * sum(per_area_locations) + num_areas) // (2 * num_areas)
+            if use_story_first and len(set(per_area_locations)) > 1:
+                info(
+                    f"Story-first: {story_locations} places in every area, for the wished {per_area_locations}",
+                    category="module_creation",
                 )
 
         # Enhance the concept with AI-provided context
@@ -3996,7 +4003,7 @@ def _ai_driven_module_creation_impl(
                     concept=narrative,
                     module_controls={
                         "numAreas": num_areas,
-                        "locationsPerArea": locations_per_area,
+                        "locationsPerArea": story_locations,
                         "levelMin": level_range.get("min", 3),
                         "levelMax": level_range.get("max", 5),
                         "adventureType": adventure_type,

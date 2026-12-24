@@ -8929,6 +8929,54 @@ def _slips(answer):
     answer["puzzles"] = [dict(id=ident, locationId=place, label="A " + ident, xpTier="minor") for ident, place in (("gate_lock", "A01"), ("flue_wheel", "A02"))]
 
 
+@pytest.mark.parametrize("wished,every", [([5, 5, 5], 5), ([4, 4], 4), ([3, 7], 5), ([2, 3], 3), ([1, 1, 2], 1), ([1], 1), ([30] * 10, 30)])
+def test_the_toolkit_page_makes_an_adventure_on_either_path(tmp_path, monkeypatch, wished, every):
+    import ast
+    import json
+    import re
+    import shutil
+    import threading
+    from types import SimpleNamespace
+
+    from core.ai.module_creation_contract import TOOLKIT_MODULE_POLICY, ModuleCreationFailedError
+    from core.generators import module_builder
+    from utils import build_inputs
+
+    root = Path(__file__).resolve().parents[1]
+    page = (root / "web/templates/module_toolkit.html").read_text(encoding="utf-8")
+    boxes = re.findall(r'min="(\d+)" max="(\d+)"', "".join(re.findall(r'<input[^>]*id="(?:locations-per-area|area-\$\{i\}-locations)"[^>]*>', page)))
+    assert boxes == [(str(TOOLKIT_MODULE_POLICY.min_locations_per_area), str(TOOLKIT_MODULE_POLICY.max_locations_per_area))] * 2
+    # What the page sends, through the page's own handler; the number for all areas stays at the page's 5.
+    sent = dict(module_name="Page Forges", num_areas=len(wished), locations_per_area=5, per_area_locations=wished, narrative="Three cold smithies.")
+    assert all(re.search(rf"heroWrite\('start_build', \{{[^;]*\b{key}: ", page) for key in sent)
+    handler = next(node for node in ast.parse((root / "web/web_interface.py").read_text(encoding="utf-8")).body if getattr(node, "name", "") == "simulate_build_process")
+    told, built = [], []
+    game = dict(cancel_build_flag=threading.Event(), socketio=SimpleNamespace(emit=lambda name, data: told.append((name, data))), info=lambda *_: None, file_only=lambda *_, **__: None)
+    exec(compile(ast.Module([handler], []), "web_interface", "exec"), game)
+
+    def story(self, _, seed, provider):
+        built.append(("story", seed.module_controls["numAreas"], seed.module_controls["locationsPerArea"]))
+        raise ModuleCreationFailedError("far enough")
+
+    def classic(self, _):
+        built.append(("classic", self.config.num_areas, self.per_area_locations))
+        raise ModuleCreationFailedError("far enough")
+
+    shutil.copytree(root / "schemas", tmp_path / "schemas")
+    (tmp_path / "modules").mkdir()
+    (tmp_path / "modules/world_registry.json").write_text(json.dumps(dict(modules={}, areas={})))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(module_builder.ModuleBuilder, "_build_story_first_module", story)
+    monkeypatch.setattr(module_builder.ModuleBuilder, "build_module", classic)
+    monkeypatch.setattr(module_builder, "parse_narrative_to_module_params", lambda *_: dict(
+        module_name="Other", num_areas=1, locations_per_area=1, level_range=dict(min=1, max=2), adventure_type="mixed", plot_themes="fire"))
+    for story_first in (True, False):
+        monkeypatch.setattr(build_inputs, "build_story_first", lambda: story_first)
+        game["simulate_build_process"](dict(sent))
+    assert built == [("story", len(wished), every), ("classic", len(wished), wished)]
+    assert [data["error"] for name, data in told if name == "module_error"] == ["far enough"] * 2
+
+
 def _forge_rooms(done):
     rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}
     gate = rooms["A01"]
