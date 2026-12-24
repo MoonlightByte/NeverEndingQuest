@@ -8884,6 +8884,41 @@ def test_a_side_story_that_is_told_twice_stays_once(change, threads, gone, at):
     assert out["sideThreads"][1]["anchorBeatId"] == at and (gone or out == before)
 
 
+@pytest.mark.parametrize("rows, gone, end", [
+    # (beat, its area, what it follows, H: the height, ?: may be left out, ?H: both)
+    ([(1, 1, "", ""), (2, 1, "1", ""), (3, 2, "2", "H"), (4, 1, "1", ""), (5, 1, "4", "?")], "", 3),  # 4 would lead nowhere
+    ([(1, 1, "", ""), (2, 1, "1", ""), (3, 2, "24", "H"), (4, 1, "1", ""), (5, 1, "4", "?")], "5", 3),
+    ([(1, 1, "", ""), (2, 2, "1", "H"), (3, 2, "2", "?")], "3", 2),  # only the end led to it
+    ([(1, 1, "", ""), (2, 2, "1", "H"), (3, 2, "2", "?"), (4, 1, "1", "")], "", 2),  # without 3 there would be two ends
+    ([(1, 1, "", ""), (2, 1, "1", ""), (3, 2, "2", "H"), (4, 1, "1", "?"), (5, 1, "2", "?")], "45", 3),  # two at once
+    ([(1, 1, "", ""), (3, 2, "2", "H"), (2, 1, "1", "")], "", 3),  # the height is listed before a step that leads to it
+    ([(1, 1, "", ""), (4, 1, "1", "?H"), (2, 1, "1", "H"), (3, 2, "2", "")], "", 3),  # a side scene that is called a height is not the end
+])
+def test_no_form_of_a_right_outline_is_refused_for_its_side_scenes(rows, gone, end):
+    import copy
+
+    from core.generators.story_first.compilers import drop_spare_beats, the_end
+
+    out = _forge_outline()
+    form = out["beats"][0]
+    out["beats"] = [dict(form, id="B00%d" % n, areaRoleId="AR00%d" % area, prerequisites=["B00" + to for to in follows], isCrescendo="H" in kind, optionalTerminal="?" in kind,
+                         discoveries=["It is cold.", "Found at %d." % n]) for n, area, follows, kind in rows]
+    for area in out["areas"]:
+        area["foe"]["beatId"] = ""
+    for number, thread in enumerate(out["sideThreads"]):
+        thread["anchorBeatId"] = "B00%d" % (end if number == 2 else 1)
+    assert the_end(beat for beat in out["beats"] if not beat["optionalTerminal"]) == "B00%d" % end
+    kept = copy.deepcopy(out)
+    assert drop_spare_beats(kept, 3) == ["B00" + n for n in gone]
+    found = {beat["id"]: beat["discoveries"] for beat in kept["beats"]}
+    for n, _, follows, _ in rows:
+        if str(n) in gone:
+            assert found["B00" + follows] == ["It is cold.", "Found at %s." % follows, "Found at %d." % n]
+    accepted, sent = _forge_story(out)
+    assert len(sent) == 1 and len(accepted.value["beats"]) == len(rows) - len(gone)
+    assert all(thread["anchorBeatId"] != "B00%d" % end for thread in accepted.value["sideThreads"])
+
+
 def test_the_outline_goes_on_without_the_side_story_told_twice():
     out = _forge_outline()
     out["beats"].append(dict(out["beats"][1], id="B004", prerequisites=["B001"], isCrescendo=False, optionalTerminal=True))

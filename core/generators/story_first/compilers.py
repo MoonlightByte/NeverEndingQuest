@@ -548,29 +548,48 @@ def _may_be_left_out(beat: Mapping[str, Any]) -> bool:
     return bool(beat["optionalTerminal"] and beat["prerequisites"] and not beat["isCrescendo"])
 
 
+def the_end(beats: Iterable[Mapping[str, Any]]) -> str:
+    """The beat that ends the story: the height that none of these beats follows, wherever it is listed, else the last
+    of them. What may be left out was often listed after the height, and a right story was refused (#2577)."""
+    beats = list(beats)
+    leads_on = {before for beat in beats for before in beat["prerequisites"]}
+    heights = [beat for beat in beats if beat["isCrescendo"] and not beat["optionalTerminal"] and beat["id"] not in leads_on]
+    return (heights or beats)[-1]["id"]
+
+
+def loose_ends(beats: Iterable[Mapping[str, Any]]) -> Set[str]:
+    """The beats that lead nowhere, though they are not the end and may not be left out."""
+    beats = list(beats)
+    leads_on = {before for beat in beats for before in beat["prerequisites"]}
+    return {beat["id"] for beat in beats if not beat["optionalTerminal"] and beat["id"] not in leads_on} - {the_end(beats)}
+
+
 def drop_spare_beats(outline: Dict[str, Any], wanted: int) -> List[str]:
     """A beat that may be left out ends as a side quest. Where the side threads asked for are all there, it is one too
     many: in 10 of 12 recorded cases it told one of those threads again, and the player would have had the same quest
-    twice (#2577). It stays where its area's foe is met, and where its area has no beat that leads to it. In place;
-    returns the ids that went."""
+    twice (#2577). It stays where its area's foe is met, where its area has no beat that leads to it, and where a
+    beat would lead nowhere without it. What it finds out goes to the beat before it. In place; returns the ids that went."""
     foes, gone = {area["foe"]["beatId"] for area in outline["areas"]}, []
     for beat in list(outline["beats"]) if len(outline["sideThreads"]) >= wanted else ():
-        before = [row["id"] for row in outline["beats"] if row["id"] in beat["prerequisites"] and row["areaRoleId"] == beat["areaRoleId"]]
-        if not _may_be_left_out(beat) or beat["id"] in foes or not before:
+        rest = [row for row in outline["beats"] if row is not beat]
+        before = [row for row in rest if row["id"] in beat["prerequisites"] and row["areaRoleId"] == beat["areaRoleId"]]
+        if not _may_be_left_out(beat) or beat["id"] in foes or not before or loose_ends(rest):
             continue
+        before[-1]["discoveries"] += [found for found in beat["discoveries"] if found not in before[-1]["discoveries"]]
         for thread in outline["sideThreads"]:
             if thread["anchorBeatId"] == beat["id"]:
-                thread["anchorBeatId"] = before[-1]
+                thread["anchorBeatId"] = before[-1]["id"]
         outline["beats"].remove(beat)
         gone.append(beat["id"])
     return gone
 
 
 def threads_off_the_last_step(outline: Dict[str, Any]) -> int:
-    """A side thread at the last main beat is found when the story is over: it goes to an earlier beat of the same
-    area, else to the beat before the last (#2577). In place; returns how many went."""
+    """A side thread at the beat that ends the story is found when it is over: it goes to another main beat of the same
+    area, else to the beat before the end (#2577). In place; returns how many went."""
     main = [beat for beat in outline["beats"] if not _may_be_left_out(beat)]
-    *earlier, last = main
+    last = next(beat for beat in main if beat["id"] == the_end(main))
+    earlier = [beat for beat in main if beat is not last]
     choices = [beat["id"] for beat in earlier if beat["areaRoleId"] == last["areaRoleId"]] or [
         beat["id"] for beat in earlier if beat["id"] in last["prerequisites"]
     ]
