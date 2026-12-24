@@ -5562,6 +5562,16 @@ def handle_plot_data_request(data=None):
                     plot_data["leads"] = lead_lines
             except Exception:
                 debug("WEB_INTERFACE: Leads note unavailable", category="web_interface")
+            # #2577: what each part of a quest stands at, by the engine's record; left out where there are none.
+            try:
+                from utils.quest_parts import journal as _journal_parts
+                part_rows = _journal_parts(current_module)
+                for point in plot_data.get("plotPoints") or []:
+                    for entry in [point, *(point.get("sideQuests") or [])]:
+                        if entry.get("id") in part_rows:
+                            entry["parts"] = part_rows[entry["id"]]
+            except Exception:
+                debug("WEB_INTERFACE: Quest parts unavailable", category="web_interface")
         # The 'emit' function sends the data over the web socket connection to the player's browser.
         emit('plot_data_response', _ui_response(data, {'data': plot_data}))
 

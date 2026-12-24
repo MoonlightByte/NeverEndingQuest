@@ -40,8 +40,8 @@ def _stealth_record(name: Any, stat: Any, result: Any) -> Optional[Dict[str, Any
 def _won_record(name: Any, role: Any, result: Any, reason: Any) -> Optional[Dict[str, Any]]:
     """#2577: the typed record of a check won against a DC, for won_before_line,
     won_here_line and the journal; None for any other check, and for anyone who is
-    not in the party."""
-    if (getattr(result, "success", None) is not True or not reason
+    not in the party. A missed one is marked "missed" and is kept for the quests' parts only."""
+    if (type(getattr(result, "success", None)) is not bool or not reason
             or type(result.total) is not int or type(result.dc) is not int):
         return None
     if not _is_player(role):
@@ -56,7 +56,7 @@ def _won_record(name: Any, role: Any, result: Any, reason: Any) -> Optional[Dict
 
     # The place's name and how long each quest's log is now: for the journal's note (won_notes).
     return {"stat": result.stat, "total": result.total, "dc": result.dc, "reason": reason, "place": list(place),
-            "placeName": _place_now()[2], "logged": logged(place[0])}
+            "placeName": _place_now()[2], "logged": logged(place[0]), **({} if result.success else {"missed": True})}
 
 
 def current_place() -> Optional[tuple]:

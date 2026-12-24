@@ -7,6 +7,8 @@
 data/srd_damage_riders.json types the spells whose marked target takes an extra
 die from the caster's hits. Code stamps that rider on the effect; the model
 never writes it. A spell is found by the repository's canonical key.
+Its ``hitSpells`` are cast right after the caster's own melee hit (Divine
+Smite): no effect stays, the dice join that one damage roll.
 """
 
 import json
@@ -33,8 +35,28 @@ def _table():
 def free_uses():
     """{label: the class feature whose use casts the spell without a slot}."""
     with open(TABLE, encoding="utf-8") as handle:
-        riders = json.load(handle)["riders"]
-    return {entry["label"]: entry["freeUse"] for entry in riders.values() if entry.get("freeUse")}
+        table = json.load(handle)
+    return {entry["label"]: entry["freeUse"] for entry in [*table["riders"].values(), *table["hitSpells"].values()]
+            if entry.get("freeUse")}
+
+
+@lru_cache(maxsize=1)
+def hit_spells():
+    """{label: the typed row of a spell cast right after the caster's own melee hit}."""
+    with open(TABLE, encoding="utf-8") as handle:
+        return {entry["label"]: dict(entry, key=key) for key, entry in json.load(handle)["hitSpells"].items()}
+
+
+def hit_spell_named(name):
+    """The hit spell a typed name means, by the repository's canonical key or
+    by the class feature that casts it free, or None."""
+    from core.ai.srd_reference import load_srd_reference_index
+
+    if not isinstance(name, str) or not name.strip():
+        return None
+    reference = load_srd_reference_index().reference(name) or {}
+    key = reference.get("key") if reference.get("kind") == "spell" else None
+    return next((row for row in hit_spells().values() if row["key"] == key or row["freeUse"] == name), None)
 
 
 @lru_cache(maxsize=1)

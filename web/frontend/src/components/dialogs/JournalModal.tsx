@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom'
 import { emitC } from '../../services/socket'
 import { useDialogs, useWorld } from '../../stores'
 import type { PlotData } from '../../stores'
+import type { QuestPart } from '../../contract/events'
 import { useId, useRef } from 'react'
 import './dialog-parity.css'
 import { useModalLayer } from './useModalLayer'
@@ -19,6 +20,7 @@ interface SideQuest {
   title: string
   description: string
   status: string
+  parts?: QuestPart[]
 }
 
 function toSideQuests(raw: unknown[] | undefined): SideQuest[] {
@@ -31,9 +33,28 @@ function toSideQuests(raw: unknown[] | undefined): SideQuest[] {
         title: typeof r['title'] === 'string' ? r['title'] : 'Unknown quest',
         description: typeof r['description'] === 'string' ? r['description'] : '',
         status: typeof r['status'] === 'string' ? r['status'] : 'unknown',
+        parts: Array.isArray(r['parts']) ? r['parts'] as QuestPart[] : undefined,
       },
     ]
   })
+}
+
+/** #2577: the deeds one quest needs, each as the engine has it on record. */
+function QuestParts({ parts }: { parts?: QuestPart[] }) {
+  if (!parts?.length) return null
+  return (
+    <div className="neq-journal-parts">
+      <p className="neq-journal-description">{`${parts.filter((part) => part.state === 'done').length} of ${parts.length} done`}</p>
+      <ul>
+        {parts.map((part) => (
+          <li key={part.label} data-state={part.state}>
+            {part.label}
+            {part.state === 'done' ? <span className="sr-only"> (done)</span> : part.state === 'failed' ? ' (failed)' : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
 function QuestItem({ quest }: { quest: PlotPoint }) {
@@ -44,6 +65,7 @@ function QuestItem({ quest }: { quest: PlotPoint }) {
     <article className={`neq-journal-quest ${completed ? 'completed' : ''}`}>
       <h3 className="neq-journal-quest-title">{quest.title}</h3>
       <p className="neq-journal-description">{quest.description}</p>
+      <QuestParts parts={quest.parts} />
       {sideQuests.map((sq) => (
         <div
           key={sq.title}
@@ -51,6 +73,7 @@ function QuestItem({ quest }: { quest: PlotPoint }) {
         >
           <h4 className="neq-journal-quest-title">{sq.title}</h4>
           <p className="neq-journal-description">{sq.description}</p>
+          <QuestParts parts={sq.parts} />
         </div>
       ))}
     </article>

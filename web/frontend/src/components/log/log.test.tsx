@@ -141,6 +141,41 @@ describe('GameLog', () => {
   })
 })
 
+describe('GameLog when the keyboard opens (#2577)', () => {
+  it('keeps the newest words in view at the end, and never moves a player who reads further up', () => {
+    let resized = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(run: () => void) { resized = run }
+      observe() {} disconnect() {} unobserve() {}
+    })
+    useLog.setState({ messages: [{ type: 'narration', content: 'Three cold forges wait.' }] })
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900)
+    const to = (pixels: number) => { height.mockReturnValue(pixels); resized() }
+    render(<GameLog />)
+    const log = screen.getByRole('log')
+    const read = (top: number) => { log.scrollTop = top; fireEvent.scroll(log) }
+
+    read(300)
+    to(260)
+    expect(log.scrollTop).toBe(900) // a browser stops at the end
+    height.mockReturnValue(200) // it shrinks in two steps: the scroll of the first one is told after the second
+    read(640)
+    to(200)
+    expect(log.scrollTop).toBe(900)
+    read(300)
+    to(600) // the keyboard closes
+    expect(log.scrollTop).toBe(300)
+    to(0) // another page of the phone, and back
+    to(600)
+    expect(log.scrollTop).toBe(300)
+    read(100)
+    to(260)
+    expect(log.scrollTop).toBe(100)
+    vi.restoreAllMocks()
+  })
+})
+
 describe('InputBar', () => {
   it.each([true, false])('retires the returned-line alert when the draft is cleared (stale=%s)', (stale) => {
     useSession.getState().setConnected(true)

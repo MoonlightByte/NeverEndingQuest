@@ -1443,6 +1443,92 @@ def _bind_equipment_rows(character_data, updates):
     return bound, None
 
 
+def _words(text):
+    return "".join(c if c.isalnum() else " " for c in str(text).casefold()).split()
+
+
+def _plain_name(text):
+    """A name without capitals, marks and the s of a plural (berries, berry)."""
+    return ' '.join(re.sub('i$', 'y', w.rstrip('es')) or w for w in _words(text))
+
+
+def _counted_words(text):
+    """The words of a text, each also as what it may be the plural of (axes: axe; berries: berry);
+    not of, the, and, nor a number."""
+    found = set()
+    for word in _words(text):
+        if not word.isdigit() and word not in ('of', 'the', 'and', 's'):
+            found.add(word)
+            found.update(word[:-len(end)] + one for end, one in (('s', ''), ('es', ''), ('ies', 'y'))
+                         if word.endswith(end) and word != end)
+    return found
+
+
+def _name_words(name):
+    """The words by which a change can name an item. An owner's name counts only
+    when there is no other word ("Sila's Key" is a key)."""
+    name = str(name or '').casefold()
+    return _counted_words(re.sub(r"\w+['\u2019]s\b", ' ', name)) or _counted_words(name)
+
+
+def _row_names(row):
+    """A row's name to look up, whole and without an end in brackets ("Rations (1 day)" is also "Rations")."""
+    name = str(row.get('item_name') or '').strip()
+    short = name[:name.rindex('(')].strip() if name.endswith(')') and '(' in name else ''
+    return {_plain_name(part) for part in (name, short) if part}
+
+
+def _drop_removals_not_asked(character_data, updates, changes, last_try):
+    """Take out of a delta what would remove an item the change did not ask for.
+
+    An entry that lowers a stack finds its row by its id, else by its name. No
+    such row: it stays in, is refused and asked for again; on the last try it
+    goes, so that the rest is written. A row the change names by no word and not
+    by its id goes on any try: it was picked in place of another. The end of a
+    word is enough (sword for Longsword). Two or more such rows are no wrong
+    pick but a change about everything ("all weapons and gear"), and stay in.
+    Returns the names taken out."""
+    entries = updates.get('equipment')
+    if not isinstance(entries, list):
+        return []
+    rows = [row for row in character_data.get('equipment') or [] if isinstance(row, dict)]
+    ids = {row['nql_id']: row for row in rows if isinstance(row.get('nql_id'), str)}
+    said = _counted_words(changes)
+
+    def asked(row):
+        words = _name_words(row.get('item_name'))
+        return not words or not words.isdisjoint(said) or any(
+            len(end) > 2 and word.endswith(end) for end in said for word in words) or (
+            bool(row.get('nql_id')) and str(row['nql_id']) in str(changes))
+
+    unknown, unasked = [], []
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get('item_name') and (
+                entry.get('_remove') or any(type(entry.get(key)) is int and entry[key] < least
+                                            for key, least in (('quantityDelta', 0), ('quantity', 1)))):
+            held = ids.get(entry['nql_id']) if isinstance(entry.get('nql_id'), str) else None
+            name, ambiguous = (held.get('item_name'), None) if held \
+                else _stored_item_name(character_data, entry['item_name'])
+            if name is None and not ambiguous:
+                like = {row['item_name'] for row in rows if _plain_name(entry['item_name']) in _row_names(row)}
+                name, ambiguous = like.pop() if len(like) == 1 else None, len(like) > 1
+            if name is not None:
+                entry['item_name'] = name
+                if not any(asked(row) for row in rows if row.get('item_name') == name):
+                    unasked.append(entry)
+            elif not ambiguous and last_try:
+                unknown.append(entry)
+            elif not ambiguous and 'quantityDelta' not in entry:
+                entry.pop('quantity', None)        # "0 left" of an unknown item: refused like a loss
+                entry['quantityDelta'] = -1
+    if len({entry['item_name'] for entry in unasked}) > 1:
+        unasked = []
+    out = [entry for entry in entries if any(entry is one for one in unknown + unasked)]
+    if out:
+        updates['equipment'] = [entry for entry in entries if not any(entry is one for one in out)]
+    return [str(entry['item_name']) for entry in out]
+
+
 def _bound_stock_rows(sheet, pending, bound):
     """The merged row each pending stock change applies to, with its delta
     (#1135): the row a bound entry merged into, else the first of its name."""
@@ -3442,6 +3528,10 @@ Character Role: {character_role}
                     character_data, updates, _effect_operations(managed_effect_operation), _world_scalar)
                 if refused:
                     raise EngineRefusedChange(refused)
+            not_removed = []
+            if prepare_only or isinstance(action_context, dict):   # a change of the storyteller's reply
+                not_removed = _drop_removals_not_asked(
+                    character_data, updates, changes, bounded_failure_count == bounded_failure_limit - 1)
             updates, updated_data, preparation_checks = prepare_character_delta(
                 character_data, updates, character_role, schema, character_name,
                 managed_effect_operation if declarative_effects else None,
@@ -3535,6 +3625,9 @@ Character Role: {character_role}
                 continue
             
             # Final repair is included in the shared preparation result.
+            if not_removed:
+                info(f"STOCK: not removed from {character_name}'s sheet, because it is not there or the "
+                     f"change does not name it: {', '.join(not_removed)}", category="character_updates")
             
             condition_refusal = {"conditionRefusal": {
                 "characterName": character_name, "hpAfter": updated_data["hitPoints"],

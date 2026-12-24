@@ -256,6 +256,18 @@ def is_spell_attack(intent, on_cast=False):
     return False
 
 
+def lists_damage(intent):
+    """True when the spell's roll contract has a damage phase, also one with
+    neither an attack roll nor a save (Magic Missile)."""
+    try:
+        contracts = load_spell_roll_contracts().get("contracts") or {}
+    except (OSError, TypeError, ValueError, SpellRollContractError) as exc:
+        log_unavailable("srd_spell_roll_contracts", exc)
+        return False
+    contract = contracts.get(_canonical_key(intent.get("ability"))) or contracts.get(_canonical_key(intent.get("spellName")))
+    return any(phase.get("purpose") == "damage" for phase in (contract or {}).get("phases") or [])
+
+
 def slot_below_spell_level(intent, owner):
     """#942: the correction when the own slot a cast spends is below the
     spell's level (spell_base_level), or None. An unknown spell is never

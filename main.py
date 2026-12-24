@@ -145,6 +145,7 @@ from core.ai.conversation_utils import (
     _effect_note,
     _effects_runtime_view,
     _format_temporary_effects,
+    mark_quest_context,
     update_conversation_history,
     update_character_data,
 )
@@ -3120,9 +3121,14 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
             " The player's line for this turn is given last. If it asks for something "
             "beyond the move, name that choice and its condition in the story's voice, "
             "politely leave the decision to the player next turn, then ask what they "
-            "do. Never carry it out, and do not repeat the line. When the invitation "
-            "also offers the road on, name that choice after the road onward, in the "
-            "same closing, and ask only one question."
+            "do. Never carry it out, and do not repeat the line."
+        )
+        # #2577: only a trip that goes on has a road on to offer. At its end these words
+        # made the closing send the player away from the place they had just reached.
+        closing += (
+            " When the invitation also offers the road on, name that choice after the road "
+            "onward, in the same closing, and ask only one question."
+            if onward_goal else " Ask only one question."
         )
 
     stitching_prompt = f"""
@@ -3426,6 +3432,16 @@ def _transition_previous_visit(checkpoint, party):
             visit["minutesSinceLeaving"] = elapsed_minutes
             visit["elapsedSinceLeaving"] = {"days": days, "hours": hours, "minutes": minutes}
     return {key: value for key, value in visit.items() if value is not None} or None
+
+
+def _too_hard_arrival_line(checkpoint, party):
+    """#2577: the engine's own line under the party's first arrival at a place that is too
+    hard for the hero, or None. The words of a move's draft reach nobody, so a warning in
+    them is lost."""
+    from utils import quest_leads
+
+    return _optional_turn_note("Arrival line", lambda: None if _transition_previous_visit(
+        checkpoint, party) else quest_leads.too_hard_here(checkpoint["module_name"]))
 
 
 def _transition_arrival_time(party):
@@ -3864,10 +3880,13 @@ def _transition_outcome_lines(checkpoint, party):
 
 
 def _append_transition_outcomes(narration, checkpoint, party):
+    from utils.completed_scenes import arrival_line
+
     lines = _transition_outcome_lines(checkpoint, party)
-    if not lines:
-        return narration
-    return "%s\n\n%s" % (narration.rstrip(), " ".join(lines))
+    world = party.get("worldConditions") if isinstance(party, dict) else None
+    told = arrival_line(party.get("module"), world.get("currentLocationId")) if isinstance(world, dict) else None
+    paragraphs = [text for text in (told, " ".join(lines)) if text]  # #2577: what a finished deed brings here
+    return "\n\n".join([narration.rstrip(), *paragraphs]) if paragraphs else narration
 
 
 def _publish_transition_narration(checkpoint, scope, publish, publication):
@@ -3889,6 +3908,8 @@ def _publish_transition_narration(checkpoint, scope, publish, publication):
         if published_here:
             _check_live_authority(scope)
             display_dm_narration(narration["text"], message_id=narration["message_id"])
+            if narration.get("notice"):
+                show_player_notice(narration["notice"], message_id="%s-notice" % narration["message_id"])
             if publication is not None:
                 publication["published_here"] = True
             narration["status"] = "published"
@@ -4119,9 +4140,12 @@ def _resume_v2_location_transition(
         )
         _check_live_authority(scope)
         final_text = _append_transition_outcomes(final_text, checkpoint, party)
+        # The player reads it in a box of its own; the history has it under the arrival, so
+        # that the storyteller knows it was told.
+        too_hard = _too_hard_arrival_line(checkpoint, party)
         narration_entry = {
             "role": "assistant",
-            "content": final_text,
+            "content": "%s\n\n%s" % (final_text, too_hard) if too_hard else final_text,
             "message_id": narration_record["message_id"],
         }
         history = load_json_file(json_file) or []
@@ -4140,6 +4164,7 @@ def _resume_v2_location_transition(
                 "history_index": len(history) if existing is None else existing,
                 "history_entry_before": None,
                 "history_entry_after": narration_entry,
+                **({"notice": too_hard} if too_hard else {}),
             }
         )
         checkpoint["phase"] = "narration_pending"
@@ -4659,6 +4684,51 @@ def _verdict_log_reason(reason, limit=200):
     """A rejected verdict's reason for the debug log (#1241): one line, at most ``limit`` characters."""
     text = re.sub(r"\s+", " ", str(reason or "")).strip()
     return text if len(text) <= limit else text[:limit] + "..."
+
+
+# What the reviewer reads in place of a plain move's own words (#2577). It is told as a scene
+# and names no place, as the game may lead the party on past a stop it knows: a line about the
+# review itself was sent back as no scene, and no other draft could cure that.
+_MOVE_WORDS_LINE = "You set out."
+
+# The reviewer's note on a stop that does not lie on the way to the draft's own goal (#2577):
+# only the player's line tells a stop they asked for from a wrong guess at the way.
+_BESIDE_THE_WAY = (
+    "Engine note for this review. {stop} does not lie on the way to {goal}, the place in `toward`: "
+    "the way there leads to {first} first. The game can go to {stop} now and keep {goal} as the goal "
+    "of the trip. This is right when the player's line asks for {stop} first, or for the way by "
+    "{stop}: then the move is complete as it stands. When the player's line only asks for {goal}, "
+    "the stop is a wrong guess: reject the draft and name {first} as the stop."
+)
+
+
+def _beside_the_way(plan, facts):
+    """That note for this move, or "" when its stop lies on the way or it has no goal beyond."""
+    first = getattr(plan, "leads_first", "")
+    return first and _BESIDE_THE_WAY.format(
+        stop=facts["destination_location_name"], goal=plan.goal_location_name, first=first)
+
+
+def _move_words_unread(actions, event_origin):
+    """Whether nobody will read the words of this draft of a player's move: T013, T063
+    and T064 tell the move from the committed facts. They are read when something is
+    settled before the move, or when damage from a check is still to be told."""
+    from core.managers import check_damage
+    from core.nql import event_xp
+
+    return not event_xp.settled_before_travel(actions, event_origin) and not check_damage.untold()
+
+
+def _move_steps(actions):
+    """What a draft of a move does, whatever it says: its typed actions without the fields
+    that hold prose, in any order."""
+    def step(action):
+        fields = action.get("parameters")
+        if isinstance(fields, dict):
+            fields = {key: value for key, value in fields.items() if key not in ("plotImpact", "changes")}
+        return json.dumps(dict(action, parameters=fields), sort_keys=True)
+
+    return tuple(sorted(map(step, actions)))
 
 
 def _outside_move_scope(category, facts):
@@ -5772,6 +5842,8 @@ def validate_ai_response(
     remaining_check="",
     bounded_fence=False,
     lead_note=None,
+    words_unread=False,
+    stop_note=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6457,7 +6529,8 @@ def validate_ai_response(
     validation_messages_to_send = _assemble_validation_messages(
         validation_messages_to_send,
         user_input,
-        response_to_validate,
+        json.dumps(dict(json.loads(response_to_validate), narration=_MOVE_WORDS_LINE))
+        if words_unread else response_to_validate,
         npc_voice_batch=npc_voice_batch,
         local_template_tail=(_val_provider == "lmstudio"),
     )
@@ -6470,10 +6543,16 @@ def validate_ai_response(
         )
     won_here = won_here_line(turn_marker)
     if won_here:
-        # #2577: the last words before the player's own: a deed done here needs no roll again.
+        # #2577: close to the player's own words: a deed done here needs no roll again.
         validation_messages_to_send.insert(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": won_here},
+        )
+    if stop_note:
+        # #2577: the last words before the player's own.
+        validation_messages_to_send.insert(
+            len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
+            {"role": "system", "content": stop_note},
         )
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
@@ -7559,6 +7638,17 @@ def _show_read_only_save_stop(path):
 
 
 
+def _close_met_quests(module, conversation_history):
+    """The typed closing at the start of a turn; returns the closed ids. The room and
+    the plot status were written at the end of the last turn: when the record is
+    another one now, they are written anew before the storyteller reads them."""
+    before = quest_record.quest_view(module)
+    closed = quest_record.apply_typed_completions(module)
+    if quest_record.quest_view(module) != before:
+        mark_quest_context(conversation_history)
+    return closed
+
+
 def prepare_conversation_for_ai_request(conversation_history, bounded=False):
     """Close queued transitions and rebuild context before any DM request.
 
@@ -8341,6 +8431,11 @@ def process_ai_response(
     response = normalized_content
     json_content = normalized_content
     parsed_response = json.loads(json_content)
+    if (review_context or {}).get("words_unread"):
+        # #2577: no player will read the words of this move. They are
+        # not kept either when the move fails; a draft that goes back keeps them.
+        parsed_response["narration"] = ""
+        response = json.dumps(parsed_response)
     actions = parsed_response.get("actions", [])
     if not isinstance(actions, list):
         actions = []
@@ -8362,7 +8457,7 @@ def process_ai_response(
             )
     event_refusal = event_xp.problem(actions, event_origin)
     if event_refusal:
-        return retryable_result("invalid_transition_actions", error=event_refusal, candidate=response)
+        return retryable_result("invalid_transition_actions", error=event_refusal, candidate=json_content)
     if event_approval is not None:
         event_xp.rate(actions, event_origin)
     # Settlements that open a travel reply are committed just before the move;
@@ -8914,6 +9009,30 @@ def process_ai_response(
                 finish_taken(prepared)
                 response = json.dumps(parsed_response)
                 approved_transition_plan = action_handler.plan_after_settlement(approved_transition_plan)
+            elif publication_receipt_ids() and str(departure_narration or "").strip():
+                # #2577: the travel texts never tell the damage of a check, so the
+                # reviewed words that do are shown and kept before the party leaves.
+                try:
+                    plan_valid, plan_error = action_handler.verify_approved_transition_plan(
+                        approved_transition_plan,
+                        party_tracker_data=load_json_file("party_tracker.json") or party_tracker_data,
+                        destination_location_id=(actions[0].get("parameters") or {}).get("newLocation"),
+                        location_graph=None,
+                    )
+                except OSError as exc:
+                    plan_valid, plan_error = False, str(exc)
+                if not plan_valid:
+                    return precommit_stale_result("transition_plan_stale", error=plan_error)
+                from core.managers.check_damage import acknowledge_publication
+
+                conversation_history.append({
+                    "role": "assistant",
+                    "content": json.dumps(dict(parsed_response, actions=[])),
+                })
+                _strictly_persist_conversation_history(conversation_history)
+                display_dm_narration(sanitize_text(departure_narration))
+                acknowledge_publication()
+                departure_settled = needs_conversation_history_update = True
 
             debug("STATE_CHANGE: Transition action detected. Holding departure narration.", category="location_transitions")
             location_transition_id = None
@@ -8922,15 +9041,15 @@ def process_ai_response(
             # Step 1: Process actions to update state (summary, party_tracker, etc.)
             actions_processed = False
             pre_transition_message = None
-            if not (departure_settlements or has_settlement or publication_receipt_ids()):
+            if not (departure_settled or has_settlement or publication_receipt_ids()):
                 approved_transition_plan, actions = action_handler.carry_on_past_known_stop(
                     approved_transition_plan, actions, party_tracker_data)
             transition_actions = actions[: transition_action_index + 1]
             deferred_actions = actions[transition_action_index + 1 :]
             if approved_transition_plan is not None:
                 # C11: an engine-approved move's travel time is the engine's
-                # trip time (at least SRD fast pace). The same list feeds the
-                # checkpoint and the deferred loop below, so they agree.
+                # trip time. The same list feeds the checkpoint and the
+                # deferred loop below, so they agree.
                 from core.nql.travel import timed_deferred
 
                 deferred_actions = timed_deferred(
@@ -10017,6 +10136,7 @@ def resolve_retryable_ai_result(
                 "campaign_end": review_context["campaign_end"],
                 "player_turn": reviewed.get("player_turn", False),
                 "movement": reviewed.get("movement"),
+                "words_unread": reviewed.get("words_unread", False),
                 "player_line": review_context.get("player_line"),
                 "event_xp_approval": reviewed.get("event_xp_approval"),
                 "answered_check": reviewed.get("answered_check"),
@@ -10817,7 +10937,7 @@ _CROSSING_SHAPE_CORRECTION = (
 
 
 def _clean_move(actions, movement, hosted_removed=False):
-    """Only this draft can authorize a slower pace or propose a new join."""
+    """Only this draft can propose a new join, or a slower pace over a known one."""
     from core.nql.travel import clock_minutes
 
     return (
@@ -10859,12 +10979,12 @@ def _move_repair_draft(candidate, party):
     return json.dumps(dict(data, actions=kept)) if len(kept) != len(rows) else candidate
 
 
-def _bind_move_clock(actions, movement, minutes, *, hosted_removed=False):
-    """Let clean estimates use the normal floor. Never price a discarded action."""
+def _bind_move_clock(actions, movement, minutes, *, hosted_removed=False, longer_stands=False):
+    """The engine's time on the draft's clock. Never price a discarded action."""
     from core.nql.travel import clock_minutes, timed_deferred
 
     if _clean_move(actions, movement, hosted_removed):
-        timed = timed_deferred(actions[1:], minutes)
+        timed = timed_deferred(actions[1:], minutes, longer_stands=longer_stands)
         return actions if timed == actions[1:] else [actions[0]] + timed
     if type(minutes) is not int:
         return None
@@ -12530,6 +12650,11 @@ def _main_game_loop(startup_authority, turn_authority):
 
     finish_interrupted_checks()
 
+    # A Load in the terminal starts this loop anew in the same process.
+    from utils.quest_leads import forget_steps_done
+
+    forget_steps_done()
+
     # Ensure debug directories and files exist
     import os
     os.makedirs("debug/logs", exist_ok=True)
@@ -13370,6 +13495,13 @@ def _main_game_loop(startup_authority, turn_authority):
 
         companion_advancement.run(conversation_history)
 
+        # The last thing on the screen before the player writes: a main step ended, and what is next.
+        from utils import quest_leads
+
+        step_line = _optional_turn_note("Step line", lambda: quest_leads.step_done(party_tracker_data.get("module")))
+        if step_line:
+            show_player_notice(step_line)
+
         if player_data_current:
             current_hp = player_data_current.get("hitPoints", "N/A")
             max_hp = player_data_current.get("maxHitPoints", "N/A")
@@ -13629,7 +13761,7 @@ def _main_game_loop(startup_authority, turn_authority):
         quest_xp.settle()
         helper_close_first = bool(party_helpers.tagged(party_tracker_data.get("partyNPCs")))
         if helper_close_first:
-            if quest_record.apply_typed_completions(party_tracker_data.get("module", "").replace(" ", "_")):
+            if _close_met_quests(party_tracker_data.get("module", "").replace(" ", "_"), conversation_history):
                 quest_xp.settle()
             party_helpers.release(party_tracker_data)
 
@@ -13674,7 +13806,7 @@ def _main_game_loop(startup_authority, turn_authority):
             current_plot_manager = ModulePathManager(current_module_for_plot)
             # #1733: a typed plot condition met since the last turn closes here,
             # so this turn's note and quest log already show it.
-            if (not helper_close_first and quest_record.apply_typed_completions(current_module_for_plot)
+            if (not helper_close_first and _close_met_quests(current_module_for_plot, conversation_history)
                     and quest_xp.settle()):
                 # The note below shows the XP just paid.
                 party_members_stats, _ = _party_members_stats(party_tracker_data, path_manager)
@@ -14497,6 +14629,7 @@ def _dm_review_context(
         "review_feedback": copy.deepcopy(reviewed["review_feedback"]),
         "player_turn": reviewed.get("player_turn", False),
         "movement": reviewed.get("movement"),
+        "words_unread": reviewed.get("words_unread", False),
         "player_line": player_line,
         "event_xp_approval": reviewed.get("event_xp_approval"),
         "answered_check": reviewed.get("answered_check"),
@@ -15076,7 +15209,7 @@ def _refusal_line(pass_refusal, invocation_claim):
     return player_line(pass_refusal)
 
 
-def _acquire_catalog_refusal(actions, party, wait):
+def _acquire_catalog_refusal(actions, party, wait, renamed=None):
     """#878: the engine's reason a draft's acquireItem would be refused before
     any sheet or purse is read (an unknown catalog name, a quantity that is not
     a whole lot, a charged item bought more than one at a time), or None. Only
@@ -15085,7 +15218,11 @@ def _acquire_catalog_refusal(actions, party, wait):
     Returns (text, listing, refusal): listing is None for an itemName refusal
     and the current location's resolved lootItems for a catalogId one (P3a),
     whose check reads the area through ``party`` with ``wait``; refusal is the
-    check's typed code and names (#2394 D), {} without a code."""
+    check's typed code and names (#2394 D), {} without a code.
+
+    A standard item written by its id is put into the draft by its itemName,
+    the form the reviewer, the history and the purchase know it by; its name is
+    added to ``renamed`` (when given). Any other id stays as it was written."""
     from core.managers.item_acquisition import catalog_check
     from core.managers.refusal_lines import typed
 
@@ -15111,6 +15248,13 @@ def _acquire_catalog_refusal(actions, party, wait):
             return "acquireItem %s: %s" % (
                 json.dumps(parameters.get("itemName", "")), checked["error"],
             ), None, typed(checked)
+        if checked.get("standard"):
+            entry = checked["entry"]
+            named = {"itemName" if key == "catalogId" else key: value
+                     for key, value in parameters.items() if key != "itemName"}
+            action["parameters"] = {**named, "itemName": entry["name"], "kind": entry.get("kind")}
+            if renamed is not None:
+                renamed.append(entry["name"])
     return None
 
 
@@ -15231,6 +15375,40 @@ def _party_change_refusal(actions, party, turn_roster, last_attempt):
     return None
 
 
+def _joins_and_stays(actions, party, turn_roster):
+    """Whether a draft does nothing but let people join who stand here: each
+    action is an updatePartyNPCs add that the commit's own planner takes, for
+    somebody the engine's record has at this very place. Anything beside that
+    (an item, a quest, a check, the clock), a new or absent person, a name the
+    planner refuses, or a record that cannot be read makes it False."""
+    from core.managers.item_acquisition import _stops
+    from core.nql import occupants as _occupants
+
+    module = str(party.get("module") or "")
+    location = str((party.get("worldConditions") or {}).get("currentLocationId") or "")
+    roster = party.get("partyNPCs") or []
+    try:
+        world = _occupants.party_world(module, location, create=False)
+        for action in actions:
+            if action.get("action") != action_handler.ACTION_UPDATE_PARTY_NPCS:
+                return False
+            planned = action_handler.plan_party_change(
+                roster, action.get("parameters"), world, turn_roster=turn_roster, module=module,
+                location=location, request_id=None)
+            here = _occupants.world_occupant(world, planned.get("occupant_id"))
+            if planned["kind"] != "join" or not here \
+                    or here.get("location") != _occupants.place_id(module, location):
+                return False
+            roster = planned["roster_after"]
+    except _stops():
+        raise
+    except Exception as exc:
+        info(f"VALIDATION: who joins could not be checked ({type(exc).__name__}); the verdict stands",
+             category="ai_validation")
+        return False
+    return bool(actions)
+
+
 # #1357: at most this many places are offered in a destination clarification.
 _CLARIFY_PLACE_LIMIT = 4
 
@@ -15281,11 +15459,46 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     # S8 R7: the read is bounded; a busy fence means no note, not a longer turn.
     leads = None if settles_roll or campaign_end else _optional_turn_note("Lead notes", lambda: quest_leads.notes(
         module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy)))
-    told = quest_leads.with_ways(leads, _turn_ways(
-        party, check_failed=check_failed, campaign_end=campaign_end))
+    listed = _turn_ways(party, check_failed=check_failed, campaign_end=campaign_end)
+    told = quest_leads.with_ways(
+        leads, listed, listed and _optional_turn_note("Trip", lambda: quest_leads.trip(module)))
     if check_failed or campaign_end:
         return told
-    return quest_leads.with_who(told, _optional_turn_note("Who is here", lambda: quest_leads.who(module)))
+    told = quest_leads.with_who(told, _optional_turn_note("Who is here", lambda: quest_leads.who(module)))
+    from utils import quest_parts
+
+    return quest_leads.with_parts(told, _optional_turn_note("Quest parts", lambda: quest_parts.notes(module)))
+
+
+def _spent_check_refusal(actions, party, told, last_attempt):
+    """#2577: why a draft's rollCheck is sent back before anything is shown, or None: at
+    this place that skill and DC belong to a part of a quest that is over. Said once in
+    a turn for each check (``told``): the storyteller may know of another deed. On the
+    last attempt the draft passes, so the turn never fails on it."""
+    from core.nql import checks
+
+    if last_attempt:
+        return None
+    spent = None
+    for action in actions:
+        parameters = action.get("parameters") if isinstance(action, dict) and action.get("action") == "rollCheck" else None
+        if not isinstance(parameters, dict) or parameters.get("hazardId"):
+            continue
+        check = (checks.stat_id(parameters.get("stat")), parameters.get("dc"))
+        if check[0] is None or type(check[1]) is not int or check in told:
+            continue
+        if spent is None:
+            from utils import completed_scenes
+
+            module = str(party.get("module") or "")
+            place = str((party.get("worldConditions") or {}).get("currentLocationId") or "")
+            spent = _optional_turn_note("Checks done", lambda: completed_scenes.spent_checks(module, place)) or {}
+        if check in spent:
+            from utils.quest_parts import SPENT_CHECK
+
+            told.add(check)
+            return SPENT_CHECK % (check + (spent[check],))
+    return None
 
 
 def _turn_ways(party, *, check_failed, campaign_end):
@@ -15372,6 +15585,9 @@ def _review_dm_candidate_body(
     # #2577: kept on the turn's scope, so a second review of the same turn still knows them.
     named_ends = getattr(scope, "named_ends", set())
     trip_judged = getattr(scope, "trip_judged", set())
+    refused_moves = getattr(scope, "refused_moves", set())
+    # What the reviewer has read of a move and sent back in this review: its answer, once.
+    refused_reads = {}
 
     def require_current():
         if scope is not None and scope.is_superseded():
@@ -15511,6 +15727,8 @@ def _review_dm_candidate_body(
     counted_retry_count = 0
     # potion1: each useItem the engine scored or refused in this review.
     item_scores = {}
+    # #2577: the checks of finished quest parts that this review sent back.
+    spent_checks_told = set()
     counted_provider_failures = 0
     # #729: unusable T114 verdicts in this review; never reset before the
     # return, whichever draft drew them.
@@ -15790,10 +16008,15 @@ def _review_dm_candidate_body(
                     require_current()
                     _interruptible_wait(0.25, scope, "Checking the area...", emit=detached_status)
 
+                standard_names = []
                 acquire_refusal = (
-                    _acquire_catalog_refusal(actions, party, area_wait)
+                    _acquire_catalog_refusal(actions, party, area_wait, standard_names)
                     if transition_check_passed else None
                 )
+                if standard_names and not acquire_refusal:
+                    ai_response_content = json.dumps(response_data)
+                    info("VALIDATION: a standard item written by its id now stands in the draft by its name",
+                         category="ai_validation")
                 if acquire_refusal:
                     retry_count += 1
                     transition_check_passed = False
@@ -15906,6 +16129,27 @@ def _review_dm_candidate_body(
                     )
                     info(
                         f"VALIDATION: useItem sent back before review; retry {retry_count}",
+                        category="ai_validation",
+                    )
+                    review_retry_status(retry_count)
+
+                spent_refusal = (
+                    _spent_check_refusal(
+                        actions, party, spent_checks_told,
+                        rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1)
+                    if transition_check_passed else None
+                )
+                if spent_refusal:
+                    retry_count += 1
+                    transition_check_passed = False
+                    rejected_candidate = ai_response_content
+                    retry_correction = (
+                        "The previous structured response was rejected before "
+                        "anything was shown: " + spent_refusal
+                        + " Return the complete corrected JSON."
+                    )
+                    info(
+                        f"VALIDATION: rollCheck of a finished quest part sent back; retry {retry_count}",
                         category="ai_validation",
                     )
                     review_retry_status(retry_count)
@@ -16054,7 +16298,8 @@ def _review_dm_candidate_body(
                         )
                         if movement:
                             bound = _bind_move_clock(
-                                actions, movement, trip["minutes"], hosted_removed=hosted_removed)
+                                actions, movement, trip["minutes"], hosted_removed=hosted_removed,
+                                longer_stands=True)
                             if bound is None or (trip["minutes"] is None and (
                                     trip["join"] is None or proposed is None)):
                                 rejected_candidate = ai_response_content
@@ -16104,8 +16349,22 @@ def _review_dm_candidate_body(
                         review_retry_status(retry_count)
 
                 if transition_check_passed and transition_indexes and not roster_actions:
-                    # #2577: the trip under way, as the engine knows it, goes into the
-                    # draft before anyone reviews it (a cancelled move brings no one).
+                    # #2577: the engine finds the way: a draft that names where the party is
+                    # going is given its stop. Not when its words are shown before the move
+                    # (something settled first, damage from a check): they may tell of that
+                    # place.
+                    from core.managers import check_damage
+                    if not leaving and not check_damage.untold():
+                        before = actions[:]
+                        staged = _trip_step(lambda: action_handler.engine_stop_of_move(
+                            before, party, module_snapshot), before)
+                        if staged is not before:
+                            actions[:] = staged
+                            ai_response_content = json.dumps(response_data)
+                            info("VALIDATION: the engine's stop %s was put into the draft"
+                                 % staged[0]["parameters"]["newLocation"], category="location_transitions")
+                    # The trip under way, as the engine knows it, goes into the draft
+                    # before anyone reviews it (a cancelled move brings no one).
                     before = actions[leaving:]
                     completed = _trip_step(lambda: action_handler.carry_trip_into_draft(
                         before, party, module_snapshot,
@@ -16275,7 +16534,7 @@ def _review_dm_candidate_body(
                     player_input=player_input, party=party,
                     review_feedback=guardian_feedback,
                     invocation_claim=invocation_claim, detached_context=detached_context,
-                    turn_roster=turn_roster, main_rulebook=main_rulebook,
+                    turn_roster=turn_roster,
                 )
                 require_current()
                 if guardian_result is None:
@@ -16315,6 +16574,7 @@ def _review_dm_candidate_body(
                         detached_context=detached_context,
                         turn_context={"player_input": user_input_text},
                         module_snapshot=module_snapshot,
+                        own_stop=True,
                     )
                 except LiveProviderSuperseded:
                     raise
@@ -16471,12 +16731,30 @@ def _review_dm_candidate_body(
             # Review-only: don't turn a provisional decision into authority
             # on a later draft via planner_projection or its retry feedback.
             review_facts = planner_projection
+            words_unread = False
+            move_steps = move_read = None
+            read_before = False
             if player_turn and approved_transition_plan is not None:
                 review_facts = {**planner_projection, "narrationStage": "after_commit"}
+                move_draft = json.loads(ai_response_content)
+                words_unread = _move_words_unread(move_draft["actions"], event_origin)
                 if normalization.get("movement"):
                     review_facts["movementOnly"] = normalization["movement"]
             retry_stage = "validator"
-            validation_result = validate_ai_response(
+            stop_note = _beside_the_way(approved_transition_plan, planner_projection)
+            if words_unread:
+                # #2577: once these steps came back, what the reviewer missed may stand in the
+                # draft's own words, which it had not seen: from then on it reads them.
+                move_steps = _move_steps(move_draft["actions"])
+                read_before = move_steps in refused_moves
+                move_read = json.dumps([
+                    move_draft if read_before else dict(move_draft, narration=_MOVE_WORDS_LINE),
+                    review_facts, stop_note], sort_keys=True)
+                if read_before:
+                    info("VALIDATION: the same steps as in a refused draft; %s" % (
+                        "the same words too, so it goes back unread" if move_read in refused_reads
+                        else "the reviewer reads the draft's own words"), category="ai_validation")
+            validation_result = refused_reads.get(move_read) or validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,
                 npc_voice_batch=npc_voice_batch, transition_facts=review_facts,
@@ -16492,6 +16770,8 @@ def _review_dm_candidate_body(
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": reviewer_leads} if reviewer_leads else {}),
+                **({"words_unread": True} if words_unread and not read_before else {}),
+                **({"stop_note": stop_note} if stop_note else {}),
             )
             require_current()
             if validation_result is _T065_EXHAUSTED:
@@ -16512,6 +16792,14 @@ def _review_dm_candidate_body(
                         {"playerInput": player_input, "currentPlace": current_place, "visitedNeighbours": neighbours},
                     )
                     return destination_question(narration)
+                if (not is_valid and player_turn and validation_result[2:] == ("travel",)
+                        and _joins_and_stays(json.loads(ai_response_content)["actions"], party, turn_roster)):
+                    # Owner ruling O1: on the turn somebody joins, the party stays. A player's
+                    # draft that carries a move as well never comes here: it keeps the move
+                    # alone or is sent back.
+                    file_only("VALIDATION: somebody joins and the party stays this turn; no trip is owed",
+                              category="ai_validation")
+                    is_valid, validated_content = True, ai_response_content
                 validation_reason = "" if is_valid else validated_content
                 if is_valid:
                     if validated_content != ai_response_content:
@@ -16533,6 +16821,9 @@ def _review_dm_candidate_body(
                 last_verdict_category = (
                     validation_result[2] if isinstance(validation_result, tuple) and len(validation_result) > 2 else None)
                 if validation_reason:
+                    if move_steps is not None:
+                        refused_moves.add(move_steps)
+                        refused_reads[move_read] = validation_result
                     if validation_reason == previous_semantic_rejection:
                         consecutive_semantic_rejections += 1
                     else:
@@ -16596,6 +16887,7 @@ def _review_dm_candidate_body(
                 "approved_transition_plan": approved_transition_plan,
                 "player_turn": player_turn,
                 "movement": normalization.get("movement"),
+                "words_unread": words_unread,
                 "review_feedback": copy.deepcopy(review_feedback),
             }
             if answered_check:

@@ -20,6 +20,7 @@ from core.combat.bonus_actions import (
     bonus_record,
     bonus_subintent,
     drop_bonus_spend,
+    item_bonus_owner,
     off_hand_damage_rule,
 )
 from core.combat.events import make_event_id, validate_event
@@ -591,11 +592,13 @@ def resolve_effect_clock_window(encounter, characters, pending_turn):
     return [event], next_encounter, next_characters
 
 
-def _raise_bonus_problem(sheet, bonus, actor_id, problem):
-    """The typed correction for a bonusAction that cannot be ruled as given."""
+def _raise_bonus_problem(sheet, bonus, actor_id, problem, controller, owner=None):
+    """The typed correction for a bonusAction that cannot be ruled as given.
+    Only the player is asked for another choice when an item is not there
+    (#968); for anybody else the planner reads the problem and plans again."""
     if problem:
         from core.combat.bonus_actions import item_bonus_refusal
-        refusal = item_bonus_refusal(sheet, bonus)
+        refusal = item_bonus_refusal(sheet, bonus, owner) if controller == "human" else None
         extra = {"playerResourceRefusal": [refusal]} if refusal else {}
         raise CombatIntentError(
             problem,
@@ -630,7 +633,7 @@ def _resolve_off_hand(encounter, characters, actor, controller, bonus, event_id,
             encounter, characters, combatant_by_id(encounter, actor_id) or actor,
             {"action": "attack", "targetId": target["combatantId"]}, strict=True,
         )
-        _raise_bonus_problem(sheet, bonus, actor_id, rejection["reason"] if rejection is not None else None)
+        _raise_bonus_problem(sheet, bonus, actor_id, rejection["reason"] if rejection is not None else None, controller)
     # K1 (F2, F6): the weapon is the row bonusAction.abilityRow names in the
     # actor's own list, resolved on the unadjusted sheet; a miss is retryable.
     ref = bonus.get("abilityRow")
@@ -685,10 +688,11 @@ def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonu
     characters); the record rides on the actor's one event."""
     actor_id = actor.get("combatantId")
     sheet = (characters or {}).get(actor.get("name"))
+    owner = item_bonus_owner(encounter, characters, actor, bonus)
     problem = bonus_action_problem(
-        sheet, bonus, encounter=encounter, actor_id=actor_id, controller=controller
+        sheet, bonus, encounter=encounter, actor_id=actor_id, controller=controller, owner=owner
     )
-    _raise_bonus_problem(sheet, bonus, actor_id, problem)
+    _raise_bonus_problem(sheet, bonus, actor_id, problem, controller, owner)
     if "item" in bonus:
         from core.combat.bonus_actions import resolve_item_bonus
         from core.nql.apply import EngineUnavailable
@@ -964,7 +968,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             problem = bonus_action_problem(
                 off_sheet, bonus, intent=intent, encounter=next_encounter, controller=controller
             )
-            _raise_bonus_problem(off_sheet, bonus, actor_id, problem)
+            _raise_bonus_problem(off_sheet, bonus, actor_id, problem, controller)
         elif bonus is not None:
             bonus_done, next_encounter, next_characters = _resolve_bonus_action(
                 next_encounter, next_characters, actor, controller, intent, bonus, event_id,
@@ -972,7 +976,8 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             )
             # The bonus action's own use, listed again on the Action, is the
             # same spend: it is not taken twice.
-            bonus_spend_dropped = drop_bonus_spend(intent, bonus_done, actor.get("name"))
+            bonus_spend_dropped = drop_bonus_spend(intent, bonus_done, actor.get("name"), (combatant_by_id(
+                next_encounter, bonus.get("targetId")) or {}).get("name"))
         hand_over = intent.pop("handOver", None)
         hand_over_done = None
         if hand_over is not None:

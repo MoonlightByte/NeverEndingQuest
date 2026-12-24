@@ -139,6 +139,15 @@
       "equipment": null
     },
     {
+      "itemKey": "silas_iron_banded_chest",
+      "name": "Sila's iron-banded chest",
+      "description": "Trader Sila's stolen chest of rare alchemical supplies, banded in iron and stamped with her trade mark.",
+      "kind": "miscellaneous",
+      "magical": false,
+      "consumable": false,
+      "equipment": null
+    },
+    {
       "itemKey": "chest_of_stolen_goods",
       "name": "Chest of stolen merchant goods",
       "description": "A chest containing stolen merchant goods worth 150 gold pieces.",

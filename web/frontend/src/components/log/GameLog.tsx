@@ -33,6 +33,7 @@ export function GameLog() {
   const showDivider = !mobile || (previousSessionCount > 0 && canResume)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const pinnedRef = useRef(true)
+  const heightRef = useRef(0)
   const priorMessagesRef = useRef(messages)
   const unreadRef = useRef<HTMLElement | null>(null)
   const [hasNew, setHasNew] = useState(false)
@@ -71,7 +72,8 @@ export function GameLog() {
 
   const handleScroll = () => {
     const el = containerRef.current
-    if (!el) return
+    // A shrinking log fires this before its observer below has moved it: still at the end.
+    if (!el || (pinnedRef.current && el.clientHeight < heightRef.current)) return
     pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_PIN_THRESHOLD_PX
     if (pinnedRef.current) { unreadRef.current = null; setHasNew(false) }
   }
@@ -106,6 +108,22 @@ export function GameLog() {
       el.scrollTop = el.scrollHeight
     }
   }, [messages, images, previousSessionCount, showDivider, combatRollId])
+
+  // #2577: the phone's keyboard (or a new row above the box) takes height from
+  // the log. A player at the end keeps the newest words in view; a player
+  // reading further up is left alone. Hidden behind another page it is 0 high.
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    heightRef.current = el.clientHeight
+    const observer = new ResizeObserver(() => {
+      const shrunk = el.clientHeight < heightRef.current
+      heightRef.current = el.clientHeight
+      if (heightRef.current && shrunk && pinnedRef.current) el.scrollTop = el.scrollHeight
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [mobile])
 
   const jump = hasNew && (
     <button type="button"

@@ -144,6 +144,26 @@ def location_receipt_ids(location_id: Any, *, wait=None) -> set:
     return taken
 
 
+def taken_catalog_ids(*, wait=None) -> set:
+    """#2577: the catalogIds with a typed take receipt from any location."""
+    return {r["catalogId"] for r in _campaign_receipts(wait=wait) if isinstance(r.get("catalogId"), str)}
+
+
+def held_catalog_ids(party_tracker: Dict[str, Any], *, wait=None) -> Optional[set]:
+    """#2577: the catalog ids that are the party's: in its packs, its companions'
+    packs and its own chests. None when one of these files cannot be read now, as
+    a thing in it would seem gone."""
+    sheets = [_holder_sheet(path, wait) for path in _held_member_paths(party_tracker, wait=wait)]
+    stored = _holder_sheet("player_storage.json", wait) if os.path.isfile("player_storage.json") else {}
+    if not all(isinstance(sheet, dict) for sheet in [*sheets, stored]):
+        return None
+    lists = [sheet.get(field) for sheet in sheets for field in ("equipment", "ammunition")]
+    chests = stored.get("playerStorage")
+    lists += [chest.get("contents") for chest in chests if isinstance(chest, dict)] if isinstance(chests, list) else []
+    return {row["catalog_id"] for rows in lists if isinstance(rows, list) for row in rows
+            if isinstance(row, dict) and isinstance(row.get("catalog_id"), str) and row.get("quantity", 1) != 0}
+
+
 def _turn_location_id(party: Dict[str, Any]) -> str:
     return str((party.get("worldConditions") or {}).get("currentLocationId") or "party")
 
@@ -306,13 +326,17 @@ def _loot_check(item_name: Any, catalog_id: str, quantity: Any, price: Any, part
         record = None
     if record is not None:
         record = item_catalog.bridged_location(record, party.get("module"), wait=wait)
-    listing = item_catalog.resolve_loot(record, party.get("module"), wait=wait) if record is not None else []
+    listing, complete = (item_catalog.loot_resolution(record, party.get("module"), wait=wait)
+                         if record is not None else ([], False))
     cid = json.dumps(catalog_id)
     if _present(item_name):
         return {"error": "give either itemName or catalogId, not both", "listing": listing}
     # The entry comes from the pack loaded above with the caller's wait, never a second load on the global wait.
     found = pack["entries"].get(catalog_id)
     if found is None:
+        standard = _standard_take(catalog_id, quantity, price, listing) if complete else None
+        if standard is not None:
+            return dict(standard, listing=listing)
         return {"error": f"{cid} is not a module item here", "code": refusal_lines.UNRESOLVED, "listing": listing}
     if acquisition.stated_cost(price) not in ((None, ""), (0, "")):
         return {"error": "a listed item is taken at price 0 or with no price", "listing": listing}
@@ -326,6 +350,22 @@ def _loot_check(item_name: Any, catalog_id: str, quantity: Any, price: Any, part
     return {"entry": found, "quantity": quantity, "cost": 0, "rule": None, "listing": listing}
 
 
+def _standard_take(catalog_id: str, quantity: Any, price: Any, listing: List[Dict[str, Any]]
+                   ) -> Optional[Dict[str, Any]]:
+    """The check of the SRD item a catalogId names where only a listed id
+    belongs, as if itemName had named it; ``standard`` marks a take. None keeps
+    the refusal: no SRD id, a listed item of that name (its row must be taken,
+    or the room would keep it), or no stated price (a catalogId means free, an
+    itemName the list price; the storyteller says which)."""
+    entry = item_catalog.standard_entry(catalog_id)
+    if entry is None or acquisition.stated_cost(price)[0] is None:
+        return None
+    if any(e["name"].casefold() == entry["name"].casefold() for e in listing):
+        return None
+    checked = catalog_check(entry["name"], quantity, price, entry.get("kind"))
+    return checked if "error" in checked else dict(checked, standard=True)
+
+
 def catalog_check(item_name: Any, quantity: Any, price: Any = None, kind: Any = None, *,
                   catalog_id: Any = None, party: Any = None, wait=None) -> Dict[str, Any]:
     """The checks of one acquisition that need no sheet and no purse (#878).
@@ -335,7 +375,8 @@ def catalog_check(item_name: Any, quantity: Any, price: Any = None, kind: Any = 
     checked with it before review and display; the purchase runs it again.
     With a ``catalog_id`` (P3a) the take is checked against the current
     location's lootItems, read from ``party`` with ``wait``, and every result
-    carries ``listing``; ``kind`` is ignored.
+    carries ``listing``; ``kind`` is ignored. An id that is not listed but
+    names a standard item is checked as that item (_standard_take).
     """
     if _present(catalog_id):
         return _loot_check(item_name, catalog_id, quantity, price, party, wait)
@@ -364,6 +405,16 @@ def catalog_check(item_name: Any, quantity: Any, price: Any = None, kind: Any = 
     if rule is not None and quantity != 1:
         return {"error": f"{entry['name']} is one charged item; acquire it one at a time (quantity 1)"}
     return {"entry": entry, "quantity": quantity, "cost": cost, "rule": rule}
+
+
+def receipt_for(receipts: Any, request: str, same) -> Tuple[Optional[Dict[str, Any]], str]:
+    """(the receipt of this very deed or None, the number it goes by). A turn may have several
+    replies, and each counts its actions from the first, so two deeds can come with one number.
+    The same number for the same thing is a reply sent again; another thing gets its own number."""
+    rows = [r for r in receipts or [] if isinstance(r, dict)
+            and (r.get("request") == request or str(r.get("request")).startswith(request + "#"))]
+    done = next((r for r in rows if same(r)), None)
+    return done, done["request"] if done else "%s#%d" % (request, len(rows) + 1) if rows else request
 
 
 def execute_acquisition(character_name: str, item_name: str, quantity: Any, price: Any = None,
@@ -397,6 +448,10 @@ def _acquire(character_name, item_name, quantity, price, request_id, party_track
         checked = catalog_check(item_name, quantity, price, kind, catalog_id=catalog_id, party=party,
                                 wait=_waiting("Checking the area..."))
         loot["listing"] = checked["listing"]
+        if checked.get("standard"):
+            # From here on it is the standard item, as if itemName had named it:
+            # no room stock, no location on the receipt.
+            catalog_id, item_name, kind = None, checked["entry"]["name"], checked["entry"].get("kind")
     path = _resolve(character_name)
     if path is None:
         return {"success": False, "error": f"no character sheet for {character_name!r}"}
@@ -433,9 +488,10 @@ def _acquire(character_name, item_name, quantity, price, request_id, party_track
 
             # A retried request id: already applied, nothing more to do.
             if request_id:
-                for receipt in sheet.get("acquisitions") or []:
-                    if isinstance(receipt, dict) and receipt.get("request") == request_id:
-                        return {"success": True, "message": receipt.get("message") or "already applied", "replay": True}
+                receipt, request_id = receipt_for(sheet.get("acquisitions"), request_id, lambda r: (
+                    r.get("catalogId"), r.get("quantity")) == (entry["id"], quantity))
+                if receipt:
+                    return {"success": True, "message": receipt.get("message") or "already applied", "replay": True}
 
             if catalog_id is not None:
                 # The commit's count, inside the target's lock (G9).

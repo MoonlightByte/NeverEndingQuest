@@ -434,6 +434,85 @@ def test_potion1_apply_use_writes_once_and_replays(tmp_path, monkeypatch):
     assert not refused["success"] and "no Potion of Healing left" in refused["error"]
 
 
+def test_each_reply_of_a_turn_may_have_its_own_potion(tmp_path, monkeypatch):
+    """A turn may have several replies, and both may begin with a potion: one number, two deeds."""
+    from core.managers import item_use_runtime as u
+    cordial = {"item_name": "Rye Cordial", "item_type": "consumable", "quantity": 1, "effect": "heals 2d4"}
+    paths = {name: tmp_path / (name + ".json") for name in ("sable", "bram", "kira")}
+    monkeypatch.setattr(u, "_resolve", lambda name: str(paths[name.lower()]))
+    number = "dm:turn:0:useItem"
+    for sheet in (hero(equipment=[dict(hero()["equipment"][0], quantity=3), cordial]), hero("Bram"), hero("Kira", hp=0, equipment=[])):
+        paths[sheet["name"].lower()].write_text(json.dumps(sheet))
+
+    def use(owner, target, item, seed, heal=None):
+        scored = u.score(owner, target, item, seed, heal)
+        assert scored["ok"], scored
+        return u.apply_use(owner, target, item, scored["result"], number, heal)
+
+    read = lambda name: json.loads(paths[name].read_text())  # noqa: E731
+    first = use("Sable", "Kira", "Potion of Healing", (1, 2))
+    other = use("Sable", "Kira", "Rye Cordial", (3, 4), "2d4")
+    third = use("Sable", "Sable", "Potion of Healing", (5, 6))
+    given = use("Bram", "Kira", "Potion of Healing", (7, 8))
+    gained = [done["result"]["rolled"] for done in (first, other, given)]
+    assert read("kira")["hitPoints"] == sum(gained) and [r["quantity"] for r in read("sable")["equipment"]] == [1, 0]
+    assert [r["request"] for r in read("sable")["itemUses"]] == [number, number + "#2", number + "#3"]
+    assert [r["message"] for r in read("kira")["itemUses"]] == [first["message"], other["message"], given["message"]]
+    # Each of them sent again changes nothing.
+    before = {name: read(name) for name in paths}
+    for args, done in ((("Sable", "Kira", "Potion of Healing"), first), (("Sable", "Kira", "Rye Cordial"), other),
+                       (("Sable", "Sable", "Healing Potion"), third), (("Bram", "Kira", "Potion of Healing"), given)):
+        assert u.apply_use(*args, done["result"], number)["message"] == done["message"]
+    assert u.apply_use("Sable", "Kira", "Potion of Healing", None, number)["message"] == first["message"]  # not scored
+    assert {name: read(name) for name in paths} == before
+
+
+def test_a_friend_may_drink_their_own_potion_after_a_gift(tmp_path, monkeypatch):
+    """Sable gives Kira a potion; in the next reply Kira drinks her own. Her sheet has the receipt of the gift."""
+    from core.managers import item_use_runtime as u
+    paths = {name: tmp_path / (name + ".json") for name in ("sable", "bram", "kira")}
+    monkeypatch.setattr(u, "_resolve", lambda name: str(paths[name.lower()]) if name else None)
+    read = lambda name: json.loads(paths[name].read_text())  # noqa: E731
+    left = lambda name: read(name)["equipment"][0]["quantity"]  # noqa: E731
+    number = "dm:turn:0:useItem"
+
+    def begin():
+        for name in paths:
+            paths[name].write_text(json.dumps(hero(name.title(), maxHitPoints=60)))
+        return left("kira")
+
+    def use(owner, seed):
+        scored = u.score(owner, "Kira", "Potion of Healing", seed)
+        assert scored["ok"], scored
+        return u.apply_use(owner, "Kira", "Potion of Healing", scored["result"], number)
+
+    for givers in (("Sable", "Kira", "Bram"), ("Kira", "Sable", "Bram")):
+        had = begin()
+        done = [use(who, (n, 7)) for n, who in enumerate(givers, 1)]
+        assert all(d["success"] for d in done) and [left(name) for name in paths] == [had - 1] * 3
+        assert read("kira")["hitPoints"] == 5 + sum(d["result"]["rolled"] for d in done)
+        assert [r["owner"] for r in read("kira")["itemUses"]] == list(givers)
+        # Each of them sent again changes nothing.
+        before = {name: read(name) for name in paths}
+        for who, d in zip(givers, done):
+            assert u.apply_use(who, "Kira", "Potion of Healing", d["result"], number)["message"] == d["message"]
+        assert {name: read(name) for name in paths} == before
+    # The gift was taken from Sable's pack, and the healing not written: it is made good once, also after Kira's own.
+    for own_first in (False, True):
+        had = begin()
+        if own_first:
+            use("Kira", (3, 7))
+        write, now = u._write, read("kira")
+        with monkeypatch.context() as torn:
+            torn.setattr(u, "_write", lambda path, sheet: "torn" if path == str(paths["kira"]) else write(path, sheet))
+            assert not use("Sable", (1, 7))["success"]
+        assert left("sable") == had - 1 and read("kira") == now
+        gift = read("sable")["itemUses"][-1]
+        for _ in range(2):
+            assert u.apply_use("Sable", "Kira", "Potion of Healing", gift["result"], number)["success"]
+            assert read("kira")["hitPoints"] == now["hitPoints"] + gift["result"]["rolled"] and left("sable") == had - 1
+
+
 def item_check(monkeypatch, outcomes):
     """main._item_use_check, read from main.py's source (main is not imported)."""
     import ast
@@ -964,6 +1043,172 @@ def test_separate_catalog_rows_receipt_totals(tmp_path, monkeypatch, counts):
     assert "ACQUIRED=" + grant["message"] in compact_sheet(after).splitlines()
 
 
+NO_COINS = {"gold": 0, "silver": 0, "copper": 0}
+
+
+@pytest.fixture
+def looting(tmp_path, monkeypatch):
+    """Sable in Keep of Doom, in a room whose loot is ``room``."""
+    from types import SimpleNamespace
+    import main  # noqa: F401  before the patch below: what it loads copies current_location_data, and would keep the stand-in
+    from core.managers import current_location, item_acquisition as buy
+
+    monkeypatch.chdir(tmp_path)
+    items = Path("modules/Keep_of_Doom/module_items.json")
+    items.parent.mkdir(parents=True)
+    items.write_bytes((Path(__file__).resolve().parents[1] / items).read_bytes())
+    path = tmp_path / "characters" / "sable.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(hero(equipment=[], currency={"gold": 17, "silver": 0, "copper": 0})))
+    party = {"module": "Keep_of_Doom", "partyMembers": ["Sable"], "partyNPCs": [],
+             "worldConditions": {"currentLocationId": "G01"}}
+    Path("party_tracker.json").write_text(json.dumps(party))
+    room = {"locationId": "G01", "lootItems": []}
+    game = SimpleNamespace(buy=buy, party=party, room=room, read=lambda: json.loads(path.read_text()))
+    monkeypatch.setattr(current_location, "current_location_data", lambda *a, **k: game.room)
+    game.take = lambda catalog_id, name="", quantity=1, price=NO_COINS, request="r": buy.execute_acquisition(
+        "Sable", name, quantity, price, request, party, "consumable", catalog_id=catalog_id)
+    game.check = lambda catalog_id, name="", quantity=1, price=NO_COINS: buy.catalog_check(
+        name, quantity, price, "consumable", catalog_id=catalog_id, party=party, wait=lambda: None)
+    return game
+
+
+@pytest.mark.parametrize("catalog_id", ["itemdef:srd/potion_of_healing", POTION])
+def test_a_standard_item_named_by_its_id_is_taken_as_that_item(looting, catalog_id):
+    """Seat 37: a gift written with an underscore was sent back, came again without its type, and was given twice."""
+    assert "error" not in looting.check(catalog_id)
+    done = looting.take(catalog_id)
+    assert done["success"] and done["catalog_id"] == POTION
+    by_id, = looting.read()["acquisitions"]
+    assert "source" not in by_id  # no room's loot is counted by it
+    assert looting.take(catalog_id)["replay"] and len(looting.read()["equipment"]) == 1
+    assert looting.take(None, "Potion of Healing", request="by name")["success"]
+    by_name = looting.read()["acquisitions"][1]
+    assert set(by_id) == set(by_name) and by_id["catalogId"] == by_name["catalogId"] == POTION
+    assert by_id["message"] == "Sable acquired 1 Potion of Healing (paid nothing; purse now 17 gold 0 silver 0 copper)"
+
+
+def test_each_reply_of_a_turn_may_take_its_own_thing(looting):
+    """A reply takes a potion, its next action is refused, and the corrected reply begins with the dagger: the number
+    is the potion's, and the dagger must not vanish behind the potion's receipt."""
+    game, number = looting, "dm:turn:0:acquireItem"
+    path = Path("characters/sable.json")
+    held = lambda: {r["item_name"]: r["quantity"] for r in game.read()["equipment"]}  # noqa: E731
+    take = lambda name, quantity=1: game.buy.execute_acquisition("Sable", name, quantity, NO_COINS, number, game.party)  # noqa: E731
+    potion, saved = take("Potion of Healing"), path.read_bytes()
+    dagger = take("Dagger")
+    assert dagger["success"] and "acquired 1 Dagger" in dagger["message"] and "replay" not in dagger
+    assert held() == {"Potion of Healing": 1, "Dagger": 1}
+    more = take("Potion of Healing", 2)  # as many again would be a repeat; this is another take
+    assert "replay" not in more and held() == {"Potion of Healing": 3, "Dagger": 1}
+    assert [r["request"] for r in game.read()["acquisitions"]] == [number, number + "#2", number + "#3"]
+    # A reply that is sent again gives nothing twice, whichever of them it was.
+    for name, quantity, done in (("Potion of Healing", 1, potion), ("Dagger", 1, dagger), ("Potion of Healing", 2, more)):
+        again = take(name, quantity)
+        assert again["replay"] and done["message"].startswith(again["message"])
+    assert held() == {"Potion of Healing": 3, "Dagger": 1}
+    # After a load the sheet's own receipts tell: the potion is there, the dagger is not.
+    path.write_bytes(saved)
+    assert take("Potion of Healing")["replay"] and "replay" not in take("Dagger") and take("Dagger")["replay"]
+    assert held() == {"Potion of Healing": 1, "Dagger": 1}
+
+
+def test_each_reply_of_a_turn_may_spend_its_own_charge(looting):
+    from core.managers import item_charges
+
+    game, number = looting, "dm:turn:0:expendCharges"
+    game.party["worldConditions"].update(year=1492, month="Springmonth", day=1, time="09:00:00")
+    for name in ("Wand of Magic Missiles", "Wand of Web"):
+        assert game.buy.execute_acquisition("Sable", name, 1, NO_COINS, name, game.party)["success"]
+    spend = lambda name, charges=1: item_charges.execute_expend("Sable", name, charges, number, game.party)  # noqa: E731
+    left = lambda: [r["charges"]["current"] for r in game.read()["equipment"]]  # noqa: E731
+    assert left() == [7, 7]
+    deeds = [("Wand of Magic Missiles", 1), ("Wand of Web", 1), ("Wand of Magic Missiles", 2)]
+    done = [spend(*deed) for deed in deeds]
+    assert left() == [4, 6] and all(d["success"] and "replay" not in d for d in done)
+    assert [spend(*deed)["message"] for deed in deeds] == [d["message"] for d in done] and left() == [4, 6]
+
+
+@pytest.mark.parametrize("catalog_id", ["itemdef:srd/Potion_of_Healing", "itemdef:srd/potion of healing",
+                                        "itemdef:srd/potion_healing", "potion_of_healing", "Potion of Healing",
+                                        "itemdef:module/keep_of_doom/potion_of_healing"])
+def test_nothing_but_the_underscore_is_read_into_an_id(looting, catalog_id):
+    for result in (looting.check(catalog_id), looting.take(catalog_id)):
+        assert result["error"] == f"{json.dumps(catalog_id)} is not a module item here"
+        assert result["code"] == "unresolved" and result["listing"] == []
+    assert looting.read()["equipment"] == []
+
+
+def test_a_standard_id_never_takes_what_the_room_lists_or_guesses_a_price(looting):
+    greater = "itemdef:srd/potion_of_greater_healing"
+    assert "error" not in looting.check(greater)
+    by_name = looting.check(None, "Torch", price=None)
+    assert by_name["cost"] > 0  # by name no price means the list price; by id it means free, so neither is assumed
+    assert looting.check("itemdef:srd/torch", price=None)["code"] == "unresolved"
+    assert looting.check("itemdef:srd/torch", price="free")["code"] == "unresolved"
+    assert "error" in looting.check(greater, name="Potion of Greater Healing")
+    looting.room["lootItems"] = [{"itemKey": "potion_of_greater_healing", "quantity": 1}]
+    refused = looting.take(greater)
+    assert not refused["success"] and [e["name"] for e in refused["listing"]] == ["Potion of Greater Healing"]
+    looting.room["lootItems"] = [{"itemKey": "no such key", "quantity": 1}]  # the list did not all resolve
+    assert "error" in looting.check(greater)
+    looting.room = None  # the room could not be read
+    assert "error" in looting.check(greater)
+    assert looting.read()["equipment"] == []
+
+
+def test_a_standard_id_keeps_the_rules_of_its_item(looting):
+    from core.nql import item_catalog
+
+    refused = looting.check("itemdef:srd/arrows")
+    assert "lots of 20" in refused["error"] and refused["listing"] == []
+    assert looting.take("itemdef:srd/arrows", quantity=20)["success"]
+    assert looting.read()["ammunition"][0]["quantity"] == 20
+    assert looting.take("itemdef:srd/torch", price={"gold": 99}, request="dear")["code"] == "cannot_pay"
+    for entry_id, entry in item_catalog.entries().items():
+        assert item_catalog.standard_entry(entry_id) is item_catalog.standard_entry(entry_id.replace("-", "_")) is entry
+
+
+def test_the_draft_gives_a_standard_item_its_name_before_the_review(looting):
+    """In an adventure nobody ships: a smith pays with a potion, and the chest in the forge holds his own hammer."""
+    import main
+    item = {"itemKey": "guild_hammer", "name": "Guild hammer", "description": "The hammer of the third forge.",
+            "kind": "miscellaneous", "magical": False, "consumable": False, "equipment": None}
+    items = Path("modules/The_Three_Cold_Forges/module_items.json")
+    items.parent.mkdir()
+    items.write_text(json.dumps({"format": "neq-module-items", "version": 1, "namespace": "the_three_cold_forges",
+                                 "items": [item]}))
+    looting.party["module"] = "The_Three_Cold_Forges"
+    looting.room["lootItems"] = [{"itemKey": "guild_hammer", "quantity": 1}]
+    hammer = "itemdef:module/the_three_cold_forges/guild_hammer"
+
+    def draft(*takes):
+        names = []
+        actions = [{"action": "acquireItem", "parameters": {"characterName": "Sable", **take}} for take in takes]
+        return main._acquire_catalog_refusal(actions, looting.party, lambda: None, names), names, [
+            action["parameters"] for action in actions]
+
+    gift = {"catalogId": "itemdef:srd/potion_of_healing", "quantity": 1, "kind": "equipment", "price": NO_COINS}
+    listed = {"catalogId": hammer, "quantity": 1}
+    refusal, names, (potion, taken) = draft(gift, listed)
+    assert refusal is None and names == ["Potion of Healing"]
+    assert potion == {"characterName": "Sable", "itemName": "Potion of Healing", "quantity": 1, "kind": "consumable",
+                      "price": NO_COINS}
+    assert taken == {"characterName": "Sable", **listed}  # the room's own item keeps its id
+    # Bought by its new name it is the same purchase as by its id.
+    assert looting.take(None, potion["itemName"], price=potion["price"])["catalog_id"] == POTION
+    by_name = {"itemName": "Potion of Healing", "quantity": 1, "kind": "consumable", "price": NO_COINS}
+    assert draft(by_name) == (None, [], [{"characterName": "Sable", **by_name}])
+    # An id that is neither the room's nor a standard item's stays as it is and is refused, as before.
+    for wrong in ("itemdef:srd/potion_healing", "itemdef:module/the_three_cold_forges/bellows", "Guild hammer"):
+        refusal, names, (kept,) = draft(dict(gift, catalogId=wrong))
+        assert refusal[0] == "acquireItem %s: %s is not a module item here" % ((json.dumps(wrong),) * 2)
+        assert names == [] and kept["catalogId"] == wrong and "itemName" not in kept
+    # So does a standard id with no price: free by its id, the list price by its name.
+    unpriced = {"catalogId": POTION, "quantity": 1}
+    assert draft(unpriced)[0][2] == {"code": "unresolved"} and draft(unpriced)[2] == [{"characterName": "Sable", **unpriced}]
+
+
 def test_receipt_excludes_spent_incompatible_and_repeated_ids():
     from core.nql import acquisition, item_catalog
 
@@ -1232,6 +1477,8 @@ def marking(tmp_path, monkeypatch):
     fight, mira = tmp_path / "fight.json", tmp_path / "mira.json"
 
     class Table:
+        foe = "Humanoid"  # Gorvek's creature type
+
         def start(self, slots=(1, 2), foes=("Gorvek",), hp=27, **sheet):
             encounter, sheets = world()
             row = {"damageDice": "1d8", "damageBonus": 2, "attackBonus": 5}
@@ -1265,15 +1512,18 @@ def marking(tmp_path, monkeypatch):
                 return {"stateVersion": encounter["combatState"]["revision"], "intents": [answer] + [
                     {"actorId": i, "mode": "known", "action": "defend"} for i in pending["actorIds"][1:]]}
 
-            sheets = {"Mira": json.loads(mira.read_text()), "Gorvek": {"name": "Gorvek"}, "Brak": {"name": "Brak"}}
+            sheets = {"Mira": json.loads(mira.read_text()), "Gorvek": {"name": "Gorvek", "type": self.foe},
+                      "Brak": {"name": "Brak"}}
             try:
                 self.events = co.execute_agentic_turn(
-                    str(fight), [c["combatantId"] for c in encounter["creatures"] if c["currentHitPoints"]],
+                    str(fight), [c["combatantId"] for c in encounter["creatures"]
+                                if c["currentHitPoints"] and c["status"] == "alive"],
                     {"Mira": str(mira)}, sheets, line, spell_references=spells, intent_provider=scripted,
                     narrator=lambda *a, **k: {"narration": "Told.", "coveredEventIds": [e["eventId"] for e in a[1]]},
                 )["events"]
                 return "turn played"
             except co.CombatTurnPaused as pause:
+                self.card = pause.card  # the dice, shown beside the words
                 pending = json.loads(fight.read_text())["combatState"]["pendingTurn"]
                 return pause.player_message or pending["weaponAttack"]["prompt"]
 
@@ -2096,3 +2346,865 @@ def test_the_hits_of_a_two_attack_turn_stay_with_the_planner(marking, monkeypatc
     assert marking.turn("I cast Divine Smite", asks[1]) == "Roll 1d8."
     left = pending_turn(marking)
     assert "weaponAttack" not in left and not any(e.get("withdrawn") for e in left["playerExchanges"])
+
+
+SMITE = {"bonusAction": {"spellName": "Divine Smite", "targetId": "g0"}}
+FREE_USE = {"owner": "Mira", "kind": "featureUse", "name": "Paladin's Smite", "delta": -1}
+FOLLOWS = {**SWORD, **SMITE, "requiresPlayerInput": {"kind": "roll", "prompt": "Your smite follows. Roll, or I can."}}
+FIST = {"action": "attack", "ability": "Unarmed Strike", "abilityRow": attack_row(2)}
+WHICH = "%s and %s both need your Bonus Action, and you have one each turn. Which one do you want to use?"
+
+
+@pytest.fixture
+def paladin(marking, monkeypatch):
+    """Whole turns of a Paladin; a line that is no roll is read as "other"."""
+    from core.managers import checks_runtime
+
+    marking.shown = []
+    monkeypatch.setattr(checks_runtime, "_show_check_receipt", lambda line, *a, **k: marking.shown.append(line))
+    reads(monkeypatch, "other")
+
+    def start(uses=1, slots=(0, 2), second=(0, 0), foe="Humanoid", features=(), **more):
+        marking.start()
+        rows = [*marking.sheet()["attacksAndSpellcasting"],
+                {"name": "Unarmed Strike", "type": "melee", "damageType": "bludgeoning", "damageDice": "flat",
+                 "damageBonus": 3, "attackBonus": 5}]
+        marking.foe = foe
+        return marking.start(**{
+            "class": "Paladin", "level": 2, "attacksAndSpellcasting": rows, "classFeatures": [
+                {"name": "Paladin's Smite", "usage": {"current": uses, "max": 1}}, *features],
+            **knows(marking, "Divine Smite", "Hunter's Mark", level1=slots, level2=second), **more})
+
+    def left():
+        """(the free use, the level 1 slots, the level 2 slots, the foe's hit points)"""
+        sheet = marking.sheet()
+        slots = sheet["spellcasting"]["spellSlots"]
+        return (sheet["classFeatures"][0]["usage"]["current"], slots["level1"]["current"], slots["level2"]["current"],
+                marking.now()[1][0])
+    marking.paladin, marking.left = start, left
+    return marking
+
+
+@pytest.mark.parametrize("sheet,slot,d20,asks,answer,left,line", [
+    ({"slots": (2, 2)}, {}, "17", "1d8 for your Longsword and 2d8", "5, 9", (0, 2, 0, 11), "1d8 = 5, +2 bonus = 7; Divine Smite 2d8 = 9 radiant."),
+    ({"uses": 0, "slots": (2, 2)}, {"slotLevel": 1}, "17", "1d8 for your Longsword and 2d8", "5, 4, 5", (0, 1, 0, 11),
+     "1d8 = 5, +2 bonus = 7; Divine Smite 2d8 = 9 radiant."),
+    ({"uses": 0, "second": (1, 2)}, {"slotLevel": 2}, "17", "1d8 for your Longsword and 3d8", "5, 9", (0, 0, 0, 11),
+     "1d8 = 5, +2 bonus = 7; Divine Smite 3d8 = 9 radiant."),
+    ({"second": (1, 2)}, {"slotLevel": 2}, "17", "1d8 for your Longsword and 3d8", "5, 9", (1, 0, 0, 11),
+     "1d8 = 5, +2 bonus = 7; Divine Smite 3d8 = 9 radiant."),
+    ({"foe": "Undead"}, {}, "17", "1d8 for your Longsword and 3d8", "5, 9", (0, 0, 0, 11), "1d8 = 5, +2 bonus = 7; Divine Smite 3d8 = 9 radiant."),
+    ({"foe": "fiend", "uses": 0, "second": (1, 2)}, {}, "17", "1d8 for your Longsword and 4d8", "5, 9", (0, 0, 0, 11),
+     "1d8 = 5, +2 bonus = 7; Divine Smite 4d8 = 9 radiant."),
+    ({}, {}, "20", "2d8 for your Longsword and 4d8", "5, 9", (0, 0, 0, 11), "2d8 = 5, +2 bonus = 7; Divine Smite 4d8 = 9 radiant."),
+    ({"foe": "Undead"}, {}, "20", "2d8 for your Longsword and 6d8", "5, 9", (0, 0, 0, 11),
+     "2d8 = 5, +2 bonus = 7; Divine Smite 6d8 = 9 radiant.")])
+@pytest.mark.parametrize("said", ["with the attack", "after the hit"])
+def test_divine_smite_joins_the_damage_of_a_hit(paladin, said, sheet, slot, d20, asks, answer, left, line):
+    smite = {"bonusAction": {**SMITE["bonusAction"], **slot}}
+    before = paladin.paladin(**sheet).left()
+    paladin.turn("I strike.", {**SWORD, **(smite if said == "with the attack" else {})})
+    asked = paladin.turn(d20)
+    if said == "after the hit":
+        assert "Divine Smite" not in asked
+        asked = paladin.turn("I smite it", {**FOLLOWS, **smite})
+        assert asked == "Your smite follows. Roll, or I can."
+        asked = paladin.card
+    assert asked.endswith("Roll %s for Divine Smite, one number for each." % asks)
+    assert paladin.left() == before and paladin.corrections == [None] * (said == "after the hit")  # nothing is spent yet
+    assert paladin.turn(answer) == "turn played" and paladin.left() == left
+    assert paladin.shown == ["Longsword damage on Gorvek%s: %s" % (" (critical)" * (d20 == "20"), line)]
+    event, = [event for event in paladin.events if event["actorId"] == "p"]
+    assert event["bonusAction"]["featureName"] == "Divine Smite" and len(event["bonusAction"]["resources"]) == 1
+
+
+@pytest.mark.parametrize("typed", [
+    SMITE, {"bonusAction": {"featureName": "Divine Smite"}}, {"bonusAction": {"featureName": "Paladin's Smite", "targetId": "g0"}},
+    {**SMITE, "resources": [FREE_USE]}, {"resources": [FREE_USE]}, {"bonusAction": {**SMITE["bonusAction"], "resources": [FREE_USE]}},
+    {**SMITE, "targets": [{"combatantId": "g0"}]}, {**SMITE, "resources": [SLOT]},
+    {**SMITE, "requiresPlayerInput": {"kind": "roll", "phase": "attack", "die": "1d20", "weaponName": "Longsword", "prompt": "Roll."}}])
+def test_a_smite_declared_with_the_attack_is_paid_once_and_only_with_a_hit(paladin, typed):
+    slot = SLOT in typed.get("resources", [])  # a slot typed for it still leaves the free use first
+    for d20, left in (("2", (1, 1, 0, 27)), ("17", (0, 1, 0, 11))):
+        paladin.paladin(slots=(1, 2))
+        assert paladin.turn("I strike and smite if I hit.", {**SWORD, **typed}).endswith("Longsword attack on Gorvek: 1d20")
+        assert paladin.corrections == [None] and paladin.left() == (1, 1, 0, 27)
+        assert paladin.turn(d20) == "turn played" if d20 == "2" else paladin.turn(d20) and paladin.turn("5, 9") == "turn played"
+        assert paladin.left() == left, slot
+        assert ("bonusAction" in paladin.events[0]) is (d20 == "17")
+
+
+@pytest.mark.parametrize("when", ["with the attack", "with the d20", "after the hit"])
+def test_a_smite_joins_an_attack_whose_d20_the_planner_asked_itself(paladin, when):
+    asks = {**SWORD, "targets": [{"combatantId": "g0"}], "requiresPlayerInput": {
+        "kind": "roll", "phase": "attack", "die": "1d20", "weaponName": "Longsword", "prompt": "Roll 1d20."}}
+    rolled = {**SWORD, "targets": asks["targets"], "playerRoll": {"phase": "attack", "faces": [[17]]}}
+    for uses, left in ((1, (0, 2, 0, 11)), (0, (0, 1, 0, 11))):
+        paladin.paladin(uses=uses, slots=(2, 2))
+        paladin.turn("I strike.", {**asks, **(SMITE if when == "with the attack" else {})})
+        paladin.turn("17", *([] if when == "with the attack" else [{**rolled, **(SMITE if when == "with the d20" else {})}]))
+        assert bool(pending_turn(paladin)["weaponAttack"].get("boundRequest")) is (when != "with the attack")
+        if when == "after the hit":
+            paladin.turn("I smite it", FOLLOWS)
+        assert paladin.card.endswith("Roll 1d8 for your Longsword and 2d8 for Divine Smite, one number for each.")
+        assert paladin.left() == (uses, 2, 0, 27) and paladin.turn("5, 9") == "turn played" and paladin.left() == left
+
+
+def test_a_smite_beside_the_off_hand_attack_is_the_players_choice(paladin, monkeypatch):
+    from core.nql import hands
+
+    blades = [{"item_name": name, "item_type": "weapon", "catalog_id": "itemdef:srd/%s" % name.lower(), "equipped": True,
+               "quantity": 1} for name in ("Shortsword", "Scimitar")]
+    rows = [{"name": blade["item_name"], "type": "melee", "damageType": "piercing", "damageDice": "1d6", "damageBonus": 2,
+             "attackBonus": 5} for blade in blades]
+    monkeypatch.setattr(hands, "light_melee_rows", lambda sheet: {  # as the rules engine lists them
+        row["name"]: {"items": [row["name"]], "ability": "strength", "abilityModifier": 2} for row in rows})
+    both = {**SWORD, "ability": "Shortsword", "bonusAction": {
+        "featureName": "Off-hand Attack", "abilityRow": attack_row(1), "targetId": "g0"}}
+    paladin.paladin(attacksAndSpellcasting=rows, equipment=blades)
+    assert paladin.turn("Both blades.", both).endswith("1d20") and paladin.turn("17")
+    assert paladin.turn("I smite it", FOLLOWS) == WHICH % ("Off-hand Attack", "Divine Smite")
+    paladin.turn("The smite.", FOLLOWS)
+    assert paladin.turn("5, 9") == "turn played" and paladin.left() == (0, 0, 0, 11)  # and no second swing
+    paladin.paladin(attacksAndSpellcasting=rows, equipment=blades).turn("Both blades.", both)
+    paladin.turn("17")
+    paladin.turn("5")
+    paladin.turn("17")
+    assert pending_turn(paladin)["weaponAttack"]["bonusAttack"]  # the off-hand's own hit: the Bonus Action is used
+    stored = pending_turn(paladin)["weaponAttack"]
+    asked = paladin.turn("I smite it", FOLLOWS)
+    assert "follows" not in asked and "Bonus Action" not in asked and pending_turn(paladin)["weaponAttack"] == stored
+
+
+def test_a_smite_does_not_follow_an_arrow(paladin):
+    paladin.paladin().turn("I shoot.", MARKS[2][1])
+    paladin.turn("17")
+    assert "follows" not in paladin.turn("I smite it", {**FOLLOWS, **MARKS[2][1]})
+    assert "hitSpell" not in pending_turn(paladin)["weaponAttack"]
+
+
+def test_a_smite_is_typed_again_without_a_second_payment(paladin):
+    paladin.paladin(slots=(2, 2)).turn("I strike.", SWORD)
+    paladin.turn("17")
+    asked = paladin.turn("I smite it", {**FOLLOWS, "dropRoll": True})  # the hit stands, the smite counts
+    assert paladin.card.endswith("and 2d8 for Divine Smite, one number for each.") and "follows" not in asked
+    paladin.turn("Yes, smite!", FOLLOWS)
+    assert paladin.card.count("Divine Smite") == 1
+    assert paladin.turn("5, 9") == "turn played" and paladin.left() == (0, 2, 0, 11)
+
+
+@pytest.mark.parametrize("stops", ["before the damage", "before the commit", "before the telling"])
+@pytest.mark.parametrize("said", ["with the attack", "after the hit"])
+def test_a_smite_is_paid_once_when_the_game_stops(paladin, monkeypatch, said, stops):
+    from core.managers import combat_orchestrator as co
+
+    paladin.paladin(uses=0, slots=(2, 2)).turn("I strike.", {**SWORD, **(SMITE if said == "with the attack" else {})})
+    paladin.turn("17")
+    if said == "after the hit":
+        paladin.turn("I smite it", FOLLOWS)
+    if stops == "before the damage":
+        for path, text in paladin.files:  # loaded again: the same open roll, nothing paid
+            path.write_text(text)
+        assert paladin.left() == (0, 2, 0, 27) and paladin.turn("5, 9") == "turn played"
+    else:
+        def cut(*args, **kwargs):
+            raise SystemExit
+
+        with monkeypatch.context() as off:
+            off.setattr(co, "apply_staged_turn" if stops == "before the commit" else "_deliver_committed_turn", cut)
+            with pytest.raises(SystemExit):
+                paladin.turn("5, 9")
+        paladin.turn("Go on.", SWORD)
+    assert paladin.left() == (0, 1, 0, 11)
+
+
+@pytest.mark.parametrize("sheet,smite", [
+    ({"uses": 0}, SMITE), ({}, {"bonusAction": {"spellName": "Divine Smite", "targetId": "g1"}}), ({"level": 1, "spellcasting": None}, SMITE)])
+def test_a_smite_that_cannot_follow_leaves_the_hit_as_it_was(paladin, sheet, smite):
+    paladin.paladin(**sheet) if "spellcasting" not in sheet else paladin.paladin()
+    if "spellcasting" in sheet:
+        path, text = paladin.files[1]
+        path.write_text(text.replace("Divine Smite", "Bless"))
+    before = paladin.left()
+    paladin.turn("I strike.", SWORD)
+    paladin.turn("17")
+    stored = pending_turn(paladin)["weaponAttack"]
+    assert "follows" not in paladin.turn("I smite it", {**FOLLOWS, **smite}) and pending_turn(paladin)["weaponAttack"] == stored
+    assert paladin.turn("5") == "turn played" and paladin.left() == (*before[:3], 20)
+
+
+@pytest.mark.parametrize("plan", [
+    {**MARKS[2][1], **SMITE}, {**SWORD, **SMITE, "attacks": 2}, {**SWORD, "bonusAction": {"spellName": "Divine Smite", "targetId": "g1"}},
+    {**SWORD, **SMITE, "targets": [{"combatantId": "g0", "hpDelta": -9}]}])
+def test_a_smite_on_an_attack_the_game_does_not_roll_is_refused_as_before(paladin, plan):
+    paladin.paladin(level=5)
+    assert paladin.turn("I smite.", plan, CHOICE) == "What instead?" and paladin.left() == (1, 0, 0, 27)
+    assert "none: this actor has no bonus action to take" in paladin.corrections[1]
+
+
+def test_a_smite_nothing_is_left_for_is_refused_before_any_roll(paladin):
+    paladin.paladin(uses=0)
+    assert paladin.turn("I smite.", {**SWORD, **SMITE}, CHOICE) == "What instead?" and "spellSlot level1" in paladin.corrections[1]
+
+
+def test_an_unarmed_strike_smites_when_it_is_declared_with_the_attack(paladin, monkeypatch):
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.setattr(co, "_roll_terms", lambda terms: [[5] * count for count, _ in terms])
+    paladin.paladin().turn("I punch and smite.", {**FIST, **SMITE})
+    assert paladin.turn("17") == "turn played" and paladin.left() == (0, 0, 0, 14)  # 3 and the game's 2d8 = 10
+    assert paladin.shown == ["Divine Smite 2d8 = 10 radiant on Gorvek."]
+
+
+RAGE = {"name": "Rage", "usage": {"current": 2, "max": 2}}
+
+
+@pytest.mark.parametrize("plan,first", [
+    ({**SMITE, **AS_EFFECT}, "Rage"), ({**SMITE, **AS_USE}, "Rage"), ({**RAGES, "resources": [FREE_USE]}, "Divine Smite"),
+    ({**SMITE, "effects": [{"op": "add", "combatantId": "g0", "effect": {"name": "Hunter's Mark", "description": "x"}}]}, "Hunter's Mark"),
+    ({"bonusAction": DRINK, "resources": [FREE_USE]}, "Divine Smite")])
+def test_a_smite_beside_another_bonus_action_is_the_players_choice(paladin, plan, first):
+    paladin.paladin(features=[RAGE])
+    other = {"Rage": "Divine Smite", "Hunter's Mark": "Divine Smite"}.get(first) or (
+        "Potion of Healing" if plan["bonusAction"] is DRINK else "Rage")
+    assert paladin.turn("All of it.", {**SWORD, **plan}) == WHICH % (first, other) and paladin.left() == (1, 0, 0, 27)
+    assert paladin.turn("The smite.", {**SWORD, **SMITE}).endswith("1d20") and paladin.turn("17")
+    assert paladin.turn("5, 9") == "turn played" and paladin.left() == (0, 0, 0, 11)
+
+
+def test_rage_typed_as_an_effect_beside_a_mark_is_the_players_choice(marking):
+    marking.start(classFeatures=[RAGE], level=1, **{"class": "Barbarian"})
+    before = marking.now()
+    assert marking.turn("Both.", {**SWORD, **marks("Hunter's Mark"), **AS_EFFECT}) == WHICH % ("Rage", "Hunter's Mark")
+    assert marking.now() == before and rage_of(marking) == (2, [])
+
+
+@pytest.mark.parametrize("other,name,asks,lost", [
+    (RAGES, "Rage", "to roll: 1d8, as one total", 9), (marks("Hunter's Mark"), "Hunter's Mark", "and 1d6 for Hunter's Mark, one number for each.", 11),
+    ({"bonusAction": DRINK}, "Potion of Healing", "to roll: 1d8, as one total", 7)])
+@pytest.mark.parametrize("wants", ["the smite", "the other"])
+def test_a_smite_after_the_hit_asks_when_the_bonus_action_is_taken(paladin, other, name, asks, lost, wants):
+    def rage():
+        return paladin.sheet()["classFeatures"][1]["usage"]["current"]
+
+    paladin.paladin(features=[RAGE], slots=(2, 2), abilities={"strength": 14}).turn("I strike.", {**SWORD, **other})
+    paladin.turn("17")
+    asked = paladin.turn("I smite it", FOLLOWS)
+    assert asked == WHICH % (name, "Divine Smite") and paladin.card.endswith(asks)
+    if wants == "the smite":
+        assert paladin.turn("The smite.", FOLLOWS).startswith("Your smite follows.")
+        assert paladin.card.endswith("Roll 1d8 for your Longsword and 2d8 for Divine Smite, one number for each.")
+        assert paladin.turn("5, 9") == "turn played" and paladin.left() == (0, 2, 0, 11) and rage() == 2
+        assert not paladin.sheet().get("concentration") and paladin.sheet()["equipment"][0]["quantity"] == 1
+    else:
+        assert paladin.turn("5, 4" if name == "Hunter's Mark" else "5") == "turn played"
+        assert paladin.left() == (1, 1 if name == "Hunter's Mark" else 2, 0, 27 - lost) and rage() == (1 if name == "Rage" else 2)
+
+
+def test_nobody_smites_while_raging(paladin):
+    paladin.paladin(features=[RAGE]).turn("I rage and strike.", {**SWORD, **RAGES})
+    paladin.turn("2")
+    paladin.turn("I strike.", SWORD)
+    paladin.turn("17")
+    assert "follows" not in paladin.turn("I smite it", FOLLOWS) and "hitSpell" not in pending_turn(paladin)["weaponAttack"]
+
+
+@pytest.mark.parametrize("retyped", [SMITE, {}, {"bonusAction": DRINK}])
+@pytest.mark.parametrize("d20,answer,lost", [("17", "5, 9", 16), ("20", "5, 9", 16)])
+def test_a_rolled_smite_stays_when_the_planner_must_rule_the_turn_again(paladin, monkeypatch, retyped, d20, answer, lost):
+    from core.managers import combat_orchestrator as co
+
+    paladin.paladin(uses=0, slots=(2, 2)).turn("I strike and smite.", {**SWORD, **SMITE})
+    paladin.turn(d20)
+    whole, calls = co.resolve_claimed_window, []
+
+    def once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise CombatIntentError("a target is already down", "g0", {})
+        return whole(*args, **kwargs)
+
+    monkeypatch.setattr(co, "resolve_claimed_window", once)
+    assert paladin.turn(answer, {**SWORD, "targets": [{"combatantId": "g0", "hpDelta": -16}], **retyped}) == "turn played"
+    assert len(calls) == 2 and paladin.left() == (0, 1, 0, 27 - lost) and paladin.sheet()["equipment"][0]["quantity"] == 1
+    assert "Divine Smite %dd8 = 9 radiant on Gorvek." % (4 if d20 == "20" else 2) in paladin.shown
+
+
+BEFORE = ("For Mira, Divine Smite is a Bonus Action that follows a hit with a melee weapon or an Unarmed Strike. When the player says "
+          "they smite, the intent's action is the melee attack they name, or one with the weapon in hand if they name none, and Divine "
+          "Smite is its bonusAction {spellName: Divine Smite, targetId%s}, paid with %s left). Ask for the attack roll alone: the game "
+          "takes the payment and asks for the smite's dice only when the attack hits. When the player does not smite, leave Divine "
+          "Smite out.")
+AFTER = ("Mira's Longsword has just hit Gorvek, so Divine Smite can follow now, as a Bonus Action. When the player's line smites, set "
+         "bonusAction {spellName: Divine Smite, targetId: g0%s} on the player's intent, paid with %s left). The hit stands: the game "
+         "adds %s to this same damage roll, and requiresPlayerInput.prompt asks for that roll. When the player's line does not smite, "
+         "leave Divine Smite out.")
+NOTHING = ("Mira has no spell slot and no use of Paladin's Smite left for Divine Smite. When the player says they smite, the attack they "
+           "name goes ahead alone: say in rollLead that nothing is left for the smite, and spend nothing. When the player does not "
+           "smite, leave Divine Smite out.")
+A_USE, ONE_SLOT = "a use of Paladin's Smite (1 of 1", "one level 1 slot (1 of 2"
+
+
+@pytest.fixture
+def planner_asked(paladin, monkeypatch):
+    """The planner's request for the fight on disk, up to the provider call; ``turn`` with the real request."""
+    from core.ai import combat_agent
+
+    sent = []
+
+    def provider(task, call, **kwargs):
+        sent.append(json.loads(kwargs["messages"][-1]["content"]))
+        raise SystemExit
+
+    def asked(correction=None, **more):
+        encounter = json.loads(paladin.files[0][1])
+        encounter["creatures"][0].update(more)
+        pending = encounter["combatState"].get("pendingTurn") or {"actorIds": ["p", "g0"]}
+        monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+        with pytest.raises(SystemExit):
+            combat_agent.request_intent_batch(encounter, {"Mira": paladin.sheet(), "Gorvek": {"type": paladin.foe}}, pending, "I smite.",
+                                              correction=correction)
+        return sent[-1]
+    return asked
+
+
+@pytest.mark.parametrize("sheet,note", [
+    ({}, BEFORE % ("", A_USE)), ({"uses": 0, "slots": (1, 2)}, BEFORE % (", slotLevel: 1", ONE_SLOT)), ({"uses": 0}, NOTHING),
+    ({"level": 5}, None), ({"slots": (0, 0), "classFeatures": [{"name": "Lay On Hands"}]}, NOTHING)])
+def test_the_planner_is_told_of_divine_smite_before_the_attack(paladin, planner_asked, sheet, note):
+    paladin.paladin(**sheet)
+    path, text = paladin.files[1]
+    path.write_text(text.replace("Hunter's Mark", "Bless"))
+    told = planner_asked()
+    assert told.get("bonusActionSpellNote") == note and (note is None or list(told)[-1] == "bonusActionSpellNote")
+    assert list(planner_asked({"error": "no"}))[-1] == "correction"
+    assert "bonusActionSpellNote" not in planner_asked(type="npc")
+    assert "bonusActionSpellNote" not in planner_asked({"openRollReply": {"label": "Longsword", "phase": "attack"}})
+    path.write_text(text.replace("Hunter's Mark", "Bless").replace("Divine Smite", "Aid"))
+    assert "bonusActionSpellNote" not in planner_asked()
+
+
+@pytest.mark.parametrize("sheet,d20,note", [
+    ({}, "17", AFTER % ("", A_USE, "2d8 radiant")), ({"uses": 0, "slots": (1, 2)}, "17", AFTER % (", slotLevel: 1", ONE_SLOT, "2d8 radiant")),
+    ({"foe": "Undead"}, "17", AFTER % ("", A_USE, "3d8 radiant (Gorvek is Undead)")),
+    ({"foe": "Fiend"}, "20", AFTER % ("", A_USE, "6d8 radiant (Gorvek is a Fiend)")), ({"uses": 0}, "17", None),
+    ({"level": 5}, "17", AFTER % ("", A_USE, "2d8 radiant"))])
+def test_the_planner_is_told_of_divine_smite_after_a_hit(paladin, planner_asked, monkeypatch, sheet, d20, note):
+    from core.managers import combat_orchestrator as co
+
+    paladin.paladin(**sheet)
+    path, text = paladin.files[1]
+    path.write_text(text.replace("Hunter's Mark", "Bless"))
+    paladin.turn("I strike.", SWORD)
+    replies, whole = [], co._open_roll_reply
+
+    def reply(encounter, pending, line, request, given, **kwargs):
+        def provider(*a, correction, **k):
+            replies.append(correction["openRollReply"])
+            return given["intent_provider"](*a, correction=correction, **k)
+        return whole(encounter, pending, line, request, dict(given, intent_provider=provider), **kwargs)
+
+    monkeypatch.setattr(co, "_open_roll_reply", reply)
+    paladin.turn("Hm?", {})
+    paladin.turn(d20)
+    paladin.turn("Hm?", {})
+    at_the_d20, at_the_damage = replies
+    assert at_the_d20["dropAllowed"] is True and ("dropAllowed" in at_the_damage) is (note is None)
+    told = planner_asked({"openRollReply": at_the_damage})
+    assert told.get("bonusActionSpellNote") == note and list(told)[-1] == "correction"
+    if note:  # the smite is cast: it cannot follow a second time
+        paladin.turn("I smite it", FOLLOWS)
+        assert pending_turn(paladin)["weaponAttack"]["hitSpell"]
+        assert "bonusActionSpellNote" not in planner_asked({"openRollReply": at_the_damage})
+
+
+# The player's target: checked before any die is asked, and never changed in silence.
+def at(target, delta=None, **plan):
+    """A plan at ``target``: its row lists ``delta``, or it lists none."""
+    rows = [] if delta is None else [{"combatantId": target, "hpDelta": delta}]
+    return {"targetId": target, "targets": rows, **plan}
+
+
+def asks(die, phase):
+    return {"requiresPlayerInput": {"kind": "roll", "phase": phase, "die": die, "weaponName": "Longsword",
+                                    "prompt": "Roll %s." % die}}
+
+
+STAB = {"action": "attack", "ability": "Longsword", "abilityRow": attack_row(0)}
+# An attack that also puts something on its target: the planner, not code, asks its dice.
+SHOVE = dict(STAB, effects=[{"op": "add", "combatantId": "g0", "effect": {
+    "name": "Marked", "description": "seen", "durationRounds": 1}}])
+WIS = {"save": {"type": "wisdom", "dc": 12, "halfOnSave": False}}
+
+
+@pytest.fixture
+def fallen(marking):
+    """A fight with Gorvek out of it and the others on their feet; what the player reads is in ``lines``."""
+    def start(foes=("Gorvek", "Brak"), out=("g0",), sheet=None, **row):
+        marking.start(foes=foes, **(sheet or {}))
+        fight, text = marking.files[0]
+        encounter = json.loads(text)
+        for creature in encounter["creatures"]:
+            if creature["combatantId"] in out:
+                creature.update({"currentHitPoints": 0, "status": "dead", **row})
+        fight.write_text(json.dumps(encounter))
+        return marking
+    return start
+
+
+def hit_points(table):
+    return [c["currentHitPoints"] for c in json.loads(table.files[0][1])["creatures"][1:]]
+
+
+@pytest.mark.parametrize("row,told", [
+    ({}, "Gorvek is already down."), ({"status": "unconscious"}, "Gorvek is already down."),
+    ({"status": "defeated"}, "Gorvek is already down."),
+    ({"status": "defeated", "resolution": "fled", "currentHitPoints": 9}, "Gorvek has left the fight."),
+    ({"status": "defeated", "resolution": "yielded", "currentHitPoints": 9}, "Gorvek has left the fight.")])
+@pytest.mark.parametrize("plan", [
+    at("g0", **STAB, **asks("1d20", "attack")), at("g0", **STAB), at("g0", -4, **STAB), at("g0"),
+    at("g0", 0, ability="Charm Person", **WIS), at("g0", 0, ability="Magic Missile"),
+    at("g0", -3, action="improvise", ability="Lamp oil"),
+    at("g0", action="improvise", ability="Lamp oil", **asks("1d4", "damage")),
+    at("g1", **STAB, bonusAction={"featureName": "Off-hand Attack", "targetId": "g0"}),
+    dict(marks("Hex"), targetId="g1")])
+def test_a_target_out_of_the_fight_is_asked_back_before_any_die(fallen, row, told, plan):
+    table = fallen(**row)
+    before, sheet = hit_points(table), table.sheet()
+    assert table.turn("I finish Gorvek.", plan) == told + " Who is your target instead?"
+    assert pending_turn(table)["playerExchanges"][-1]["dmRequest"] == told + " Who is your target instead?"
+    assert table.corrections == [None] and hit_points(table) == before and table.sheet() == sheet
+    assert "weaponAttack" not in pending_turn(table) and pending_turn(table)["stage"] == "intent_pending"
+    # The turn is still the player's: the one they name now is attacked.
+    assert table.turn("Brak, then.", at("g1", **STAB)) == "Longsword attack on Brak: 1d20"
+    table.turn("17")
+    assert table.turn("5") == "turn played" and hit_points(table) == [before[0], 27 - 7]
+
+
+def test_every_name_out_of_the_fight_is_told(fallen):
+    three = {"targets": [{"combatantId": "g%d" % i, "hpDelta": 0} for i in range(3)], "targetId": None,
+             "ability": "Fireball", "save": {"type": "dexterity", "dc": 12, "halfOnSave": True}}
+    foes = ("Wolf_1", "Wolf_2", "Garrick Stoll")
+    assert fallen(foes, ("g0", "g1", "g2")).turn("All.", three) == (
+        "Wolf 1, Wolf 2 and Garrick Stoll are already down. Who is your target instead?")
+    # One of them stands: the spell goes ahead as before.
+    assert "Who is your target" not in fallen(foes, ("g0", "g2")).turn("All.", three)
+
+
+@pytest.mark.parametrize("plan", [
+    at("g0", 5, ability="Cure Wounds"), at("g0", 0, action="improvise", ability="Search"), at("g0", **CHOICE),
+    {"action": "defend", "targetId": None}])
+def test_help_a_search_and_the_planners_own_question_are_not_asked_back(fallen, plan):
+    assert "Who is your target" not in fallen(status="unconscious").turn("I bend over Gorvek.", plan, plan, plan)
+
+
+@pytest.mark.parametrize("answers", [
+    [("14", at("g1", **SHOVE, **asks("1d8", "damage")))],
+    [("14", at("g0", **SHOVE, **asks("1d8", "damage"))), ("2", at("g1", -4, **SHOVE))]])
+def test_the_target_of_the_roll_is_not_changed_in_silence(marking, answers):
+    marking.start(foes=("Gorvek", "Brak"))
+    assert marking.turn("I stab Gorvek.", at("g0", **SHOVE, **asks("1d20", "attack"))) == "Roll 1d20."
+    told = [marking.turn(*answer) for answer in answers]
+    assert told[-1] == "Do you mean Gorvek or Brak?" and "Do you mean Gorvek or Brak?" not in told[:-1]
+    assert hit_points(marking) == [27, 27] and marking.corrections == [None]
+    # The player's word decides, either way; no second question.
+    plan = at("g0", **SHOVE, **asks("1d8", "damage"))
+    if len(answers) == 1:
+        assert marking.turn("Gorvek.", plan) == "Roll 1d8."
+    assert marking.turn("5", at("g0", -7, **SHOVE)) == "turn played" and hit_points(marking)[1] == 27
+
+
+@pytest.mark.parametrize("hero,too_many", [({}, 2), ({"class": "Fighter", "level": 5}, 3)])
+def test_a_corrected_plan_does_not_move_to_another_target(marking, hero, too_many):
+    marking.start(foes=("Gorvek", "Brak"), **hero)
+    refused = dict(at("g0", **STAB), attacks=too_many)
+    assert marking.turn("I stab Gorvek.", refused, at("g1", **STAB)) == "Do you mean Gorvek or Brak?"
+    assert len(marking.corrections) == 2 and hit_points(marking) == [27, 27]
+    assert marking.turn("Gorvek.", at("g0", **STAB)) == "Longsword attack on Gorvek: 1d20"
+    marking.start(foes=("Gorvek", "Brak"), **hero)
+    assert marking.turn("I stab Gorvek.", refused, at("g0", **STAB)) == "Longsword attack on Gorvek: 1d20"
+
+
+@pytest.mark.parametrize("line,answers", [("3", 1), ("Roll it for me.", 2)])
+def test_the_next_attack_of_one_action_may_go_to_another(marking, line, answers):
+    marking.start(foes=("Gorvek", "Brak"), level=5, **{"class": "Fighter"})
+    marking.turn("Gorvek, then Brak.", at("g0", **SHOVE, attacks=2, **asks("1d20", "attack")))
+    plans = [at("g0", **SHOVE, attacks=2, playerRoll={"gameRolls": True}),
+             at("g1", **SHOVE, attacks=2, **asks("1d20", "attack"))][-answers:]
+    assert "Do you mean" not in marking.turn(line, *plans) and len(marking.corrections) == answers
+
+
+def test_a_monsters_plan_is_not_the_players_to_answer_for(fallen):
+    from core.managers import combat_orchestrator as co
+
+    encounter = json.loads(fallen().files[0][1])
+    encounter["creatures"][0].update(status="unconscious", currentHitPoints=0)
+    plan = {"intents": [{"actorId": "g1", "action": "attack", "targetId": "p"}]}
+    assert co._check_player_target(None, encounter, {}, {"actorIds": ["g1"]}, plan, [], None) == []
+
+
+@pytest.mark.parametrize("foe_hp,declared,shown", [(27, -4, 7), (27, -30, 7), (27, -7, 7), (3, -4, 7)])
+def test_the_damage_on_the_screen_is_the_damage_dealt(marking, monkeypatch, foe_hp, declared, shown):
+    from web import shared_state
+
+    told = []
+    monkeypatch.setattr(shared_state, "_player_output_sink", told.append)
+    marking.start(hp=foe_hp)
+    marking.turn("I stab Gorvek.", at("g0", **SHOVE, **asks("1d20", "attack")))
+    marking.turn("14", at("g0", **SHOVE, **asks("1d8", "damage")))
+    plan = at("g0", declared, playerRoll={"phase": "damage", "faces": [[5]]}, **SHOVE)
+    assert marking.turn("5", plan) == "turn played" and hit_points(marking) == [max(0, foe_hp - 7)]
+    assert "Longsword damage on Gorvek: %d, as ruled." % shown in [line.get("content") for line in told]
+
+
+@pytest.mark.parametrize("declared", [-4, -7])
+def test_the_corrected_damage_and_the_marks_own_are_told_apart(marking, monkeypatch, declared):
+    from web import shared_state
+
+    marking.turn("Hex, then the sword.", {**STAB, **marks("Hex")})
+    marking.turn("14")
+    assert marking.turn("1, 1") == "turn played"
+    (left,), told = hit_points(marking), []
+    monkeypatch.setattr(shared_state, "_player_output_sink", told.append)
+    marking.turn("I stab Gorvek.", at("g0", **SHOVE, **asks("1d20", "attack")))
+    marking.turn("14", at("g0", **SHOVE, **asks("1d8", "damage")))
+    assert marking.turn("5, 3", at("g0", declared, playerRoll={"phase": "damage", "faces": [[5]]}, **SHOVE)) == "turn played"
+    (hit,), (rider,) = (marking.events[0]["outcome"][key] for key in ("targets", "damageRiders"))
+    assert hit.get("damage") == (7 if declared == -4 else None)  # kept only where code changed the number
+    lines = [line.get("content") for line in told]
+    assert rider["label"] == "Hex" and hit_points(marking) == [left - 7 - rider["damage"]]
+    assert "Longsword damage on Gorvek: 7, as ruled." in lines and any("Hex" in str(line) for line in lines)
+
+
+def _rescue_scene(hero, friend, foe, remedy, plan):
+    """The hero lies at 0 HP with the remedy in their own pack; the foe and the hero's friend act."""
+    ids = {hero: "cmb-player-1", friend: "cmb-npc-1", foe: "cmb-enemy-1"}
+    ids.update(plan.pop("ids", {}))
+    sheets = {name: {"name": name, "class": "Rogue", "level": 2, "hitPoints": hp, "maxHitPoints": top, "armorClass": 14,
+                     "speed": 30, "abilities": {"dexterity": 17, "wisdom": 14}, "equipment": pack,
+                     "status": "alive" if hp else "unconscious",
+                     "attacksAndSpellcasting": [
+                         {"name": "Shortsword", "type": "melee", "attackBonus": 5, "damageDice": "1d6", "damageBonus": 3,
+                          "damageType": "piercing"},
+                         {"name": "Shortbow", "type": "ranged", "attackBonus": 5, "damageDice": "1d6", "damageBonus": 3,
+                          "damageType": "piercing"}], "ammunition": [{"name": "Arrows", "quantity": 10}]}
+              for name, hp, top, pack in ((hero, 0, 18, [remedy]), (friend, 2, 15, []))}
+    sheets[foe] = {"name": foe, "speed": 30}
+    creatures = [
+        {"name": hero, "type": "player", "faction": "party", "status": "unconscious", "initiative": 11,
+         "currentHitPoints": 0, "maxHitPoints": 18, "armorClass": 18},
+        {"name": friend, "type": "npc", "faction": "party", "status": "alive", "initiative": 6,
+         "currentHitPoints": 2, "maxHitPoints": 15, "armorClass": 14},
+        {"name": foe, "type": "enemy", "faction": "hostile", "status": "alive", "initiative": 12,
+         "currentHitPoints": 37, "maxHitPoints": 52, "armorClass": 15}]
+    return [dict(c, combatantId=ids[c["name"]]) for c in creatures], sheets, dict(plan, actorId=ids[friend])
+
+
+# What the planner sent (seat 40, call 1148), and the same deed among people nobody has written yet.
+RESCUES = {
+    "seat 40": _rescue_scene(
+        "Aldric Ember", "Scout Kira", "Malarok the Corruptor",
+        {"item_name": "Potion of Healing", "nql_id": "item:buy:potion-of-healing:1",
+         "catalog_id": "itemdef:srd/potion-of-healing", "item_type": "consumable", "quantity": 1, "consumable": True},
+        {"ids": {"Aldric Ember": "cmb-player-aldric-ember-1", "Scout Kira": "cmb-npc-scout-kira-1",
+                 "Malarok the Corruptor": "cmb-enemy-malarok-the-corruptor-1"},
+         "action": "adjudicated", "mode": "adjudicated",
+         "description": "Kira administers the Potion of Healing from Aldric's pack to him, then fires her shortbow at Malarok.",
+         "bonusAction": {"item": {"nqlId": "item:buy:potion-of-healing:1"}, "targetId": "cmb-player-aldric-ember-1"},
+         "abilityRow": {"combatantId": "cmb-npc-scout-kira-1", "family": "attacksAndSpellcasting", "index": 1},
+         "ability": "Shortbow", "targetId": "cmb-enemy-malarok-the-corruptor-1",
+         "resources": [{"owner": "Aldric Ember", "kind": "item", "name": "Potion of Healing", "delta": -1},
+                       {"owner": "Scout Kira", "kind": "ammunition", "name": "Arrows", "delta": -1}]}),
+    "invented": _rescue_scene(
+        "Odo Marrin", "Tuva Reed", "Ash Warden",
+        {"item_name": "Moss-Glass Tonic", "nql_id": "item:tonic", "item_type": "consumable", "quantity": 1,
+         "heal": {"count": 1, "sides": 8, "bonus": 1}},
+        {"action": "defend", "mode": "adjudicated", "description": "Tuva pours the tonic from Odo's belt between his lips.",
+         "bonusAction": {"item": {"nqlId": "item:tonic"}, "targetId": "cmb-player-1"}})}
+
+
+@pytest.fixture
+def rescue(tmp_path, monkeypatch):
+    """A whole round without the hero, on files; only the planner's answers for the friend are scripted."""
+    from types import SimpleNamespace
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.chdir(tmp_path)
+    line = "No player action this round: the player character is down and cannot act."
+
+    def play(scene, *answers, left=1):
+        creatures, sheets, plan = deepcopy(RESCUES[scene])
+        hero, friend, foe = (c["name"] for c in creatures)
+        sheets[hero]["equipment"][0]["quantity"] = left
+        fight = tmp_path / "fight.json"
+        fight.write_text(json.dumps({"encounterId": "E", "combatState": {"pipelineMode": "agentic"}, "creatures": creatures}))
+        paths = {name: tmp_path / (name + ".json") for name in (hero, friend)}
+        for name, path in paths.items():
+            path.write_text(json.dumps(sheets[name]))
+        table = SimpleNamespace(hero=hero, friend=friend, told=[], heard=[])
+
+        def scripted(encounter, characters, pending, player_input, **kwargs):
+            table.told.append(kwargs["correction"])
+            table.heard.append(player_input)
+            answer = answers[len(table.told) - 1]
+            return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+                {"actorId": creatures[2]["combatantId"], "mode": "known", "action": "defend"},
+                dict(deepcopy(answer or plan), actorId=plan["actorId"])]}
+
+        table.events = co.execute_agentic_turn(
+            str(fight), [creatures[2]["combatantId"], plan["actorId"]], {n: str(p) for n, p in paths.items()}, sheets, line,
+            intent_provider=scripted, narrator=lambda *a, **k: {
+                "narration": "Told.", "coveredEventIds": [e["eventId"] for e in a[1]]})["events"]
+        table.fight = json.loads(fight.read_text())
+        table.sheets = {name: json.loads(path.read_text()) for name, path in paths.items()}
+        table.line = line
+        return table
+
+    return play
+
+
+@pytest.mark.parametrize("scene", RESCUES)
+def test_what_a_friend_lacks_is_told_to_the_planner_and_never_to_the_player(rescue, scene):
+    """The hero lay there, "go on" was all the player wrote, and read "You have no requested item left" (seat 40)."""
+    table = rescue(scene, None, {"action": "defend", "mode": "known"}, left=0)  # the plan as it was sent, then another
+    remedy = RESCUES[scene][1][table.hero]["equipment"][0]["item_name"]
+    first, second = table.told
+    assert first is None and second["error"] == "%s has no %s left. Nothing was spent." % (table.hero, remedy)
+    assert "PLAYER" not in second["instruction"] and "requiresPlayerInput" not in second["instruction"]
+    assert second["error"] in second["instruction"]
+    assert table.heard == [table.line] * 2  # the round's own input, both times
+    assert [e["intent"]["action"] for e in table.events] == ["defend", "defend"]
+    assert table.sheets[table.hero]["equipment"][0]["quantity"] == 0 and table.sheets[table.hero]["hitPoints"] == 0
+
+
+@pytest.mark.parametrize("scene", RESCUES)
+def test_a_friend_uses_the_remedy_from_the_pack_of_the_one_who_lies_there(rescue, scene):
+    """Kira reached for the potion in Aldric's pack, as anybody would; the engine looked only in Kira's (seat 40)."""
+    table = rescue(scene, None, left=2)
+    assert table.told == [None]
+    hero, friend = table.sheets[table.hero], table.sheets[table.friend]
+    bonus = table.events[1]["bonusAction"]
+    spent, = bonus["resources"]
+    healed, = bonus["outcome"]["targets"]
+    assert (spent["owner"], spent["before"], spent["after"]) == (table.hero, 2, 1)
+    assert healed["hpBefore"] == 0 < healed["hpAfter"] == int(bonus["rolls"][0]["actual"]) == hero["hitPoints"]
+    assert hero["status"] == "alive" and hero["equipment"][0]["quantity"] == 1  # once, also where the plan lists it twice
+    assert table.fight["creatures"][0]["currentHitPoints"] == hero["hitPoints"]
+    assert friend["equipment"] == [] and friend["hitPoints"] == 2
+    assert friend["ammunition"][0]["quantity"] == (9 if scene == "seat 40" else 10)
+
+
+@pytest.mark.parametrize("theirs", (0, 1))
+def test_the_one_remedy_is_paid_once_whoever_the_plan_names(rescue, monkeypatch, theirs):
+    """Listed again on the Action under the other's name: the friend for a potion of the hero's, the hero for one of the friend's."""
+    creatures, sheets, plan = deepcopy(RESCUES["seat 40"])
+    hero, friend = creatures[0]["name"], creatures[1]["name"]
+    if theirs:
+        sheets[friend]["equipment"] = [dict(sheets[hero]["equipment"][0], nql_id="item:own")]
+        plan["bonusAction"]["item"] = {"catalog_id": "itemdef:srd/potion-of-healing"}
+    else:
+        plan["resources"][0]["owner"] = friend
+    monkeypatch.setitem(RESCUES, "seat 40", (creatures, sheets, plan))
+    table = rescue("seat 40", None)
+    assert table.told == [None] and table.sheets[hero]["hitPoints"] > 0
+    assert [r["quantity"] for r in table.sheets[hero]["equipment"]] == [theirs]
+    assert [r["quantity"] for r in table.sheets[friend]["equipment"]] == [0] * theirs
+
+
+@pytest.mark.parametrize("scene", RESCUES)
+@pytest.mark.parametrize("hp", [1, 17])
+def test_only_the_player_spends_what_a_hero_above_0_hp_carries(rescue, monkeypatch, scene, hp):
+    """The remedy is spent before anything is told, so the player could not refuse; the planner plans again."""
+    creatures, sheets, plan = deepcopy(RESCUES[scene])
+    hero, friend = creatures[0]["name"], creatures[1]["name"]
+    creatures[0].update(status="alive", currentHitPoints=hp, initiative=1)  # acts after the friend
+    sheets[hero].update(status="alive", hitPoints=hp)
+    monkeypatch.setitem(RESCUES, scene, (creatures, sheets, plan))
+    table = rescue(scene, None, {"action": "defend", "mode": "known"})
+    refused = ("On %s's turn %s is above 0 HP, and only the player spends what is in %s's pack. Nothing was spent."
+               % (friend, hero, hero))
+    first, second = table.told
+    assert first is None and second["error"] == refused and refused in second["instruction"]
+    assert "PLAYER" not in second["instruction"] and "requiresPlayerInput" not in second["instruction"]
+    assert table.heard == [table.line] * 2  # the player is asked nothing
+    assert table.sheets[hero]["equipment"][0]["quantity"] == 1 and table.sheets[hero]["hitPoints"] == hp
+
+
+@pytest.mark.parametrize("owner,hp", [("player", 0), ("npc", 0), ("npc", 9)])
+def test_who_may_still_reach_into_a_friends_pack(owner, hp):
+    """Two remedies, two friends who both want to help: of the hero's pack only the first, who gets the hero up."""
+    creatures, sheets, plan = deepcopy(RESCUES["invented"])
+    creatures[0].update(type=owner, currentHitPoints=hp, status="alive" if hp else "unconscious")
+    sheets["Odo Marrin"].update(hitPoints=hp, status=creatures[0]["status"])
+    sheets["Odo Marrin"]["equipment"][0]["quantity"] = 2
+    creatures.append(dict(creatures[1], name="Hob Tannet", combatantId="cmb-hob"))
+    sheets["Hob Tannet"] = dict(sheets["Tuva Reed"], name="Hob Tannet")
+    encounter = {"encounterId": "E", "combatState": {"revision": 1, "round": 1}, "creatures": creatures}
+
+    def play(*ids):
+        batch = {"stateVersion": 1, "intents": [dict(deepcopy(plan), actorId=i, stateVersion=1, targets=[], resources=[]) for i in ids]}
+        return resolve_claimed_window(encounter, sheets, {"baseRevision": 1, "round": 1, "turnId": "turn", "actorIds": list(ids)},
+                                      batch, r.DeterministicRollSource({}))[2]
+
+    ids = ("cmb-npc-1", "cmb-hob")
+    assert play(ids[0])["Odo Marrin"]["equipment"][0]["quantity"] == 1
+    if owner == "npc":
+        assert play(*ids)["Odo Marrin"]["equipment"][0]["quantity"] == 0
+    else:
+        with pytest.raises(CombatIntentError, match="On Hob Tannet's turn Odo Marrin is above 0 HP, and only the player spends"):
+            play(*ids)
+    assert sheets["Odo Marrin"]["equipment"][0]["quantity"] == 2  # the sheets given in are never written
+
+
+def test_whose_remedy_a_friend_reaches_for():
+    """Their own first; the pack of the ally it is used on when that is empty; no other pack, and nobody's across the lines."""
+    from core.combat.bonus_actions import item_bonus_owner
+
+    row = world()[1]["Mira"]["equipment"][0]
+    names = {"p": "Mira", "a": "Ally", "b": "Bryn", "g": "Gorvek"}
+    encounter = {"creatures": [{"combatantId": i, "name": n, "type": "enemy" if i == "g" else "npc", "status": "alive",
+                                "faction": "hostile" if i == "g" else "party"} for i, n in names.items()]}
+
+    def owner(actor, target, ref={"catalog_id": "itemdef:srd/potion-of-healing"}, **left):
+        sheets = {n: {"name": n, "equipment": [dict(row, nql_id="item:" + i, quantity=left[i])] if i in left else []}
+                  for i, n in names.items()}
+        found = item_bonus_owner(encounter, sheets, next(c for c in encounter["creatures"] if c["combatantId"] == actor),
+                                 {"item": ref, "targetId": target})
+        return found["name"]
+
+    assert owner("a", "p", a=1, p=1) == owner("a", "a", a=1, p=1) == owner("a", "p", a=1) == "Ally"
+    assert owner("a", "p", p=1) == owner("a", "p", a=0, p=1) == owner("a", "p", {"nqlId": "item:p"}, a=1, p=1) == "Mira"
+    assert owner("a", "p", b=1) == owner("a", "a", p=1) == owner("a", "p", a=0, p=0) == "Ally"
+    assert owner("g", "p", p=1) == "Gorvek" and owner("p", "g", g=1) == "Mira"
+
+
+LIES_THERE = ("%s lies at 0 HP with %s in the pack: %s. %s can give %s to %s as the one Bonus Action of the turn and still "
+              "attack or act as usual.")
+RAGE_NOTE = ("Rage is a Bonus Action beside this turn's Action. When the player's words say the hero flies into a rage, "
+             "add bonusAction {featureName:'Rage'} and keep the Action. Code spends the use and starts it.")
+
+
+@pytest.fixture(params=["openai", "lmstudio"])
+def asked_of_the_planner(request, monkeypatch):
+    """T096's request as the game builds it, up to the provider call, on a hosted and on a local model."""
+    import model_config
+    from core.ai import combat_agent
+
+    def ask(creatures, sheets, actors=None, correction=None):
+        sent = []
+
+        def provider(task, call, **kwargs):
+            sent.append(kwargs)
+            raise SystemExit
+        monkeypatch.setattr(model_config, "get_provider", lambda: request.param)
+        monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+        encounter = {"encounterId": "E", "combatState": {"revision": 1, "round": 1}, "creatures": deepcopy(creatures)}
+        ids = actors or [c["combatantId"] for c in creatures if c["type"] != "player" and c["currentHitPoints"]]
+        with pytest.raises(SystemExit):
+            combat_agent.request_intent_batch(encounter, deepcopy(sheets), {"actorIds": ids}, "Go on.", correction=correction)
+        assert sent[0]["_request_provider"] == request.param
+        return sent[0]["messages"][1]["content"]
+    return ask
+
+
+def without_the_fallen(monkeypatch):
+    from core.combat import bonus_actions
+
+    monkeypatch.setattr(bonus_actions, "with_fallen_allies_items", lambda encounter, characters, actors, listed: (listed, None))
+
+
+@pytest.mark.parametrize("scene", RESCUES)
+def test_the_planner_reads_what_a_friend_can_give_the_one_who_lies_there(asked_of_the_planner, monkeypatch, scene):
+    """Kit 134: listed and said last, a friend gives it in 21 of 22 plans; before, in 0 of 11."""
+    creatures, sheets, plan = deepcopy(RESCUES[scene])
+    hero, friend, _foe = (c["name"] for c in creatures)
+    text = asked_of_the_planner(creatures, sheets)
+    told = json.loads(text)
+    row, = told["bonusActionItems"].pop(plan["actorId"])
+    assert told["bonusActionItems"] == {} and row["owner"] == hero and row["item"] == plan["bonusAction"]["item"]
+    remedy = sheets[hero]["equipment"][0]["item_name"]
+    assert list(told)[-1] == "bonusActionNote"
+    assert told["bonusActionNote"] == LIES_THERE % (hero, "a healing remedy", remedy, friend, "it", hero)
+    corrected = json.loads(asked_of_the_planner(creatures, sheets, correction={"error": "no"}))
+    assert list(corrected)[-2:] == ["bonusActionNote", "correction"] and corrected["bonusActionNote"] == told["bonusActionNote"]
+    without_the_fallen(monkeypatch)
+    del told["bonusActionItems"], told["bonusActionNote"]
+    assert asked_of_the_planner(creatures, sheets) == json.dumps(told, ensure_ascii=False)  # and nothing else differs
+
+
+def _nobody_down(creatures, sheets):
+    creatures[0].update(status="alive", currentHitPoints=1)
+
+
+def _dead(creatures, sheets):
+    creatures[0]["status"] = "dead"
+
+
+def _own_remedy(creatures, sheets):
+    sheets[creatures[1]["name"]]["equipment"] = [dict(sheets[creatures[0]["name"]]["equipment"][0], nql_id="item:own")]
+
+
+def _none_left(creatures, sheets):
+    sheets[creatures[0]["name"]]["equipment"][0]["quantity"] = 0
+
+
+def _no_remedy(creatures, sheets):
+    sheets[creatures[0]["name"]]["equipment"] = [{"item_name": "Rope", "nql_id": "item:rope", "quantity": 1}]
+
+
+def _on_the_other_side(creatures, sheets):
+    creatures[1].update(type="enemy", faction="hostile")
+
+
+@pytest.mark.parametrize("changed", [_nobody_down, _dead, _own_remedy, _none_left, _no_remedy, _on_the_other_side])
+def test_the_request_stays_as_it_was_when_no_friend_can_give_anything(asked_of_the_planner, monkeypatch, changed):
+    creatures, sheets, _plan = deepcopy(RESCUES["seat 40"])
+    changed(creatures, sheets)
+    text = asked_of_the_planner(creatures, sheets)
+    assert "bonusActionNote" not in text and '"owner"' not in text
+    without_the_fallen(monkeypatch)
+    assert asked_of_the_planner(creatures, sheets) == text
+
+
+def test_what_several_friends_can_give_to_several_who_lie_there(asked_of_the_planner):
+    creatures, sheets, _plan = deepcopy(RESCUES["invented"])
+    tonic = sheets["Odo Marrin"]["equipment"][0]
+    salve = dict(tonic, item_name="Ember Salve", nql_id="item:salve")
+    sheets["Odo Marrin"]["equipment"] = [tonic, salve, dict(tonic, nql_id="item:tonic:2")]
+    for name, hp, pack in (("Hob Tannet", 4, []), ("Wenna Pike", 0, [salve]), ("Sim Oake", 6, [dict(salve, nql_id="item:own")])):
+        creatures.append(dict(creatures[1], name=name, combatantId="cmb-" + name[:3], currentHitPoints=hp,
+                              status="alive" if hp else "unconscious"))
+        sheets[name] = dict(sheets["Tuva Reed"], name=name, equipment=pack)
+    told = json.loads(asked_of_the_planner(creatures, sheets))
+    rows = {who: [(row["name"], row.get("owner")) for row in listed] for who, listed in told["bonusActionItems"].items()}
+    lie_there = [("Moss-Glass Tonic", "Odo Marrin"), ("Ember Salve", "Odo Marrin"), ("Moss-Glass Tonic", "Odo Marrin"),
+                 ("Ember Salve", "Wenna Pike")]
+    assert rows == {"cmb-npc-1": lie_there, "cmb-Hob": lie_there, "cmb-Sim": [("Ember Salve", None)]}
+    assert told["bonusActionNote"] == " ".join((
+        LIES_THERE % ("Odo Marrin", "healing remedies", "Moss-Glass Tonic, Ember Salve", "Tuva Reed or Hob Tannet",
+                      "one of them", "Odo Marrin"),
+        LIES_THERE % ("Wenna Pike", "a healing remedy", "Ember Salve", "Tuva Reed or Hob Tannet", "it", "Wenna Pike")))
+
+
+def test_the_heros_own_note_comes_first_and_the_hero_is_not_told(asked_of_the_planner):
+    """A friend lies there; the hero, who could rage, and a second friend act."""
+    creatures, sheets, _plan = deepcopy(RESCUES["invented"])
+    creatures[0].update(status="alive", currentHitPoints=9)
+    sheets["Odo Marrin"].update(classFeatures=[RAGE], level=1, **{"class": "Barbarian"})
+    creatures[1].update(status="unconscious", currentHitPoints=0)
+    sheets["Tuva Reed"]["equipment"], sheets["Odo Marrin"]["equipment"] = sheets["Odo Marrin"]["equipment"], []
+    creatures.append(dict(creatures[1], name="Hob Tannet", combatantId="cmb-hob", currentHitPoints=4, status="alive"))
+    sheets["Hob Tannet"] = dict(sheets["Tuva Reed"], name="Hob Tannet", equipment=[])
+    told = json.loads(asked_of_the_planner(creatures, sheets, ["cmb-player-1", "cmb-enemy-1", "cmb-hob"]))
+    assert list(told["bonusActionItems"]) == ["cmb-hob"]
+    assert told["bonusActionNote"] == RAGE_NOTE + " " + LIES_THERE % (
+        "Tuva Reed", "a healing remedy", "Moss-Glass Tonic", "Hob Tannet", "it", "Tuva Reed")
+
+
+def test_the_player_is_asked_when_their_own_remedy_is_gone(marking):
+    marking.start(equipment=[dict(world(0)[1]["Mira"]["equipment"][0])])
+    plan = {"action": "defend", "ability": "Defend", "targetId": None,
+            "bonusAction": {"item": {"nqlId": "item:potion:mira"}, "targetId": "p"}}
+    assert marking.turn("I drink it.", plan, plan) == ("You have no Potion of Healing left. Nothing was spent. "
+                                                       "What do you do instead?")
+    assert marking.corrections == [None, "You have no Potion of Healing left. Nothing was spent."]
