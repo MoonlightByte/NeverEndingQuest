@@ -2279,6 +2279,109 @@ def test_nobody_is_paid_for_who_is_no_threat_and_runs(group_game, said):
     assert game.each() == [0, 0]
 
 
+def _roll(game, what):
+    """One thing that happened before the foes went, booked as the game books it. The Stealth roll is the player's own."""
+    from types import SimpleNamespace
+    from core.managers import checks_runtime, checks_state
+
+    if what in ("hides", "fails to hide", "hid elsewhere"):
+        record = checks_runtime._stealth_record("Mara", "skill:stealth", SimpleNamespace(success=what != "fails to hide"))
+        assert record["place"] == {"module": game.module, "locationId": "RO06"}
+        if what == "hid elsewhere":
+            record["place"]["locationId"] = "RO01"
+        checks_state.add_result(what, stealth=record)
+    elif what in ("is no longer hostile", "is hostile again"):
+        attitude = "indifferent" if what == "is no longer hostile" else "hostile"
+        assert game.occupants.apply_dm_action("setOccupantAttitude", {"occupantId": game.oid, "attitude": attitude},
+                                              "dm:" + attitude, game.module, "RO06")["ok"]
+    else:
+        stat, won = {"persuades": ("skill:persuasion", True), "persuades in vain": ("skill:persuasion", False),
+                     "looks": ("skill:perception", True), "searched elsewhere": ("skill:investigation", True)}[what]
+        checks_state.add_result(what, won=dict(
+            stat=stat, total=14, dc=11, reason=what, place=[game.module, "RO01" if "elsewhere" in what else "RO06"],
+            **({} if won else {"missed": True})))
+
+
+@pytest.mark.parametrize("before, claim, paid", [
+    (["hides"], {}, False),
+    (["persuades in vain", "hides"], {}, False),  # what was tried before it is over
+    (["hides", "looks"], {}, False),
+    (["hides", "searched elsewhere"], {}, False),
+    (["hides", "persuades", "hides"], {}, False),
+    ([], {}, True),
+    (["fails to hide"], {}, True),
+    (["hides", "fails to hide"], {}, True),
+    (["hid elsewhere"], {}, True),
+    (["hides", "persuades"], {}, True),
+    (["hides", "persuades in vain"], {}, True),
+    (["hides", "is no longer hostile"], {}, True),
+    (["hides", "is no longer hostile", "is hostile again"], {}, False),
+    (["hides"], {"outcome": "fled"}, True),
+    (["hides"], {"method": "parley"}, True),
+], ids=lambda value: "-".join(value) or "nothing" if isinstance(value, list) else None)
+def test_foes_that_pass_by_a_hidden_party_are_recorded_and_pay_nothing(bargain, monkeypatch, before, claim, paid):
+    """#2577: only the engine's own record says that the party was not noticed. In doubt the foes pay."""
+    import json
+    import main
+
+    game = bargain
+    for what in before:
+        _roll(game, what)
+    act = game.action(2, **{"method": None, **claim})
+    seen = []
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "unused")
+    monkeypatch.setattr(main, "validate_ai_response", lambda *a, **k: (seen.append(a[0]), (True, a[0]))[1])
+    if not claim.get("method"):  # a follow-up that names a method first gets the list of who counts here
+        result = main._review_fresh_membership_candidate(
+            json.dumps({"narration": "They go.", "actions": [act]}), game.party, [], player_input="We wait.",
+            require_full_review=True)
+        assert result["status"] == "accepted" and json.loads(seen[0])["actions"] == [act]  # read as it was written
+        assert ("event_xp_approval" in result) is paid
+    game.play(act)
+    assert game.each() == ([25, 25] if paid else [0, 0])
+    assert game.row()["count"] == 0 and game.row()["tally"] == [
+        {"outcome": claim.get("outcome", "departed"), "count": 2, "reason": "agreed to go"}]
+
+
+@pytest.mark.parametrize("kept, paid", [([], False), (["persuades"], True)])
+def test_a_save_that_did_not_count_the_checks_before_the_hiding_pays_in_doubt(bargain, kept, paid):
+    from core.managers import checks_state
+
+    for what in [*kept, "hides"]:
+        _roll(bargain, what)
+    state = checks_state.load_checks_state()
+    assert state["placeStealth"].pop("after") == len(kept)
+    checks_state.write_checks_state(state)
+    bargain.play(bargain.action(2, method=None))
+    assert bargain.each() == ([25, 25] if paid else [0, 0])
+
+
+def test_a_record_of_the_hiding_that_cannot_be_read_pays(bargain):
+    from core.managers import checks_state
+
+    _roll(bargain, "persuades"), _roll(bargain, "hides")
+    state = checks_state.load_checks_state()
+    state["placeStealth"]["after"] = "x"
+    checks_state.write_checks_state(state)
+    bargain.play(bargain.action(2, method=None))
+    assert bargain.each() == [25, 25]
+
+
+@SMITHS
+def test_who_passed_by_a_hidden_party_still_pays_when_beaten_later(bargain):
+    """In an adventure nobody has written yet: two of a group walk on. The others are dealt with, and then those two."""
+    game = bargain
+    _roll(game, "hides")
+    game.engine('count occupant "%s" as 4;')
+    game.play(game.action(2, method=None))
+    assert game.each() == [0, 0] and game.row()["count"] == 2
+    _roll(game, "persuades")
+    game.play(game.action(2, method=None))
+    assert game.each() == [25, 25] and [entry["count"] for entry in game.row()["tally"]] == [4]
+    assert game.fight(1, 2) == 25  # each member's share for two of them
+    assert game.fight(2, 2) == 0
+
+
 def test_the_method_of_a_flight_is_taken_out_and_of_nothing_else(group_game):
     import json
     from dataclasses import replace

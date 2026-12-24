@@ -90,8 +90,10 @@ def _add_stealth(state: Dict[str, Any], stealth: Any) -> None:
         state["stealthResults"] = kept + [record]
         place = stealth.get("place")
         if isinstance(place, dict) and type(record.get("success")) is bool:
+            # #2577: "after" is the last check kept for a place before it (see unseen_at).
             state["placeStealth"] = {"module": place.get("module"), "locationId": place.get("locationId"),
-                                     "characterName": record.get("characterName"), "success": record["success"]}
+                                     "characterName": record.get("characterName"), "success": record["success"],
+                                     "after": state.get("placeCount", 0)}
         else:
             state.pop("placeStealth", None)
 
@@ -477,6 +479,20 @@ def standing_place_stealth(module: Any, location_id: Any) -> Dict[str, Any] | No
     scored elsewhere."""
     record = load_checks_state().get("placeStealth")
     return dict(record) if _place_matches(record, module, location_id) else None
+
+
+def unseen_at(module: Any, location_id: Any) -> bool:
+    """#2577: whether the player hid at this place and all that is on record since
+    says they stayed hidden: their Stealth pass stands, and nobody made a check
+    after it that changes something (kept_checks). An older save did not count
+    what came before the pass, so there any such check at the place ends it."""
+    state = load_checks_state()
+    record = state.get("placeStealth")
+    if not _place_matches(record, module, location_id) or record.get("success") is not True:
+        return False
+    after = record.get("after", -1)
+    return not any(number > after and row["place"] == [module, location_id]
+                   for key in ("placeWon", "placeMissed") for row, number in kept_checks(state, key))
 
 
 @_locked

@@ -219,6 +219,8 @@ class Origin:
     stood_down: tuple = field(default=(), compare=False, repr=False)
     # Who of the eligible is a foe: a creature, or a person whom the module or the record calls hostile.
     foes: tuple = field(default=(), compare=False, repr=False)
+    # Who of the foes, still hostile on the record, has never noticed the party: it hides here.
+    unaware: tuple = field(default=(), compare=False, repr=False)
     # Who is here, not hostile on the record, and nobody the module lists as a threat.
     bystanders: tuple = field(default=(), compare=False, repr=False)
     # Whose fate at this place is on the record: (occupant id, name, outcome, kind).
@@ -821,6 +823,17 @@ def targets_history(actions, origin):
                for action in actions)
 
 
+def _unseen(tracker):
+    """Whether the engine's own record says that the party hides here. In doubt it does not, and a foe pays."""
+    from core.managers import checks_state
+
+    try:
+        return checks_state.unseen_at(tracker.get("module"), (tracker.get("worldConditions") or {}).get("currentLocationId"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        warning("EVENT XP: standing Stealth record not read (%s)" % type(exc).__name__, category="xp_tracking")
+        return False
+
+
 def _origin(root, tracker, live, paid, owed=()):
     module, place = _module_and_place(tracker)
     if (not module or not live or live.get("format") != "nql-live-state"
@@ -886,11 +899,12 @@ def _origin(root, tracker, live, paid, owed=()):
             groups[oid] = Group(row["count"], 1, row["count"], _gone(row), row["count"] + _gone(row))
     foes = tuple(oid for oid in eligible if listed[oid].kind == "creatures"
                  or "hostile" in (listed[oid].attitude, rows[oid].get("attitude")))
+    unaware = tuple(oid for oid in foes if rows[oid].get("attitude") == "hostile") if foes and _unseen(tracker) else ()
     members = _members(tracker, live, place, root) if eligible or puzzles else ()
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
                   groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down,
-                  foes=foes, bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
+                  foes=foes, unaware=unaware, bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
                   cleared=_cleared(rows, place))
 
 
@@ -1081,9 +1095,11 @@ def is_settlement(action, origin=None):
     oid, outcome = _resolution(params)
     group = dict(origin.groups).get(oid)
     # Whoever is no foe may just go or run: that is worth something only as the parley the reply says it was.
+    # A foe that goes while the party hides from it has only passed by.
     # A number or a reason that does not fit is for the engine to name: it says what is wrong.
     return (any(oid == payable for payable, _ in origin.eligible)
             and (outcome not in ("departed", "fled") or oid in origin.foes)
+            and (outcome != "departed" or oid not in origin.unaware)
             and (group is None or group.members(params.get("count")) is not None)
             and not occupants.dm_action_line("resolveOccupant", params, origin.module)[1])
 
