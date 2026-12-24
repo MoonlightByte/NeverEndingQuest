@@ -467,6 +467,52 @@ def test_each_reply_of_a_turn_may_have_its_own_potion(tmp_path, monkeypatch):
     assert {name: read(name) for name in paths} == before
 
 
+def test_a_friend_may_drink_their_own_potion_after_a_gift(tmp_path, monkeypatch):
+    """Sable gives Kira a potion; in the next reply Kira drinks her own. Her sheet has the receipt of the gift."""
+    from core.managers import item_use_runtime as u
+    paths = {name: tmp_path / (name + ".json") for name in ("sable", "bram", "kira")}
+    monkeypatch.setattr(u, "_resolve", lambda name: str(paths[name.lower()]) if name else None)
+    read = lambda name: json.loads(paths[name].read_text())  # noqa: E731
+    left = lambda name: read(name)["equipment"][0]["quantity"]  # noqa: E731
+    number = "dm:turn:0:useItem"
+
+    def begin():
+        for name in paths:
+            paths[name].write_text(json.dumps(hero(name.title(), maxHitPoints=60)))
+        return left("kira")
+
+    def use(owner, seed):
+        scored = u.score(owner, "Kira", "Potion of Healing", seed)
+        assert scored["ok"], scored
+        return u.apply_use(owner, "Kira", "Potion of Healing", scored["result"], number)
+
+    for givers in (("Sable", "Kira", "Bram"), ("Kira", "Sable", "Bram")):
+        had = begin()
+        done = [use(who, (n, 7)) for n, who in enumerate(givers, 1)]
+        assert all(d["success"] for d in done) and [left(name) for name in paths] == [had - 1] * 3
+        assert read("kira")["hitPoints"] == 5 + sum(d["result"]["rolled"] for d in done)
+        assert [r["owner"] for r in read("kira")["itemUses"]] == list(givers)
+        # Each of them sent again changes nothing.
+        before = {name: read(name) for name in paths}
+        for who, d in zip(givers, done):
+            assert u.apply_use(who, "Kira", "Potion of Healing", d["result"], number)["message"] == d["message"]
+        assert {name: read(name) for name in paths} == before
+    # The gift was taken from Sable's pack, and the healing not written: it is made good once, also after Kira's own.
+    for own_first in (False, True):
+        had = begin()
+        if own_first:
+            use("Kira", (3, 7))
+        write, now = u._write, read("kira")
+        with monkeypatch.context() as torn:
+            torn.setattr(u, "_write", lambda path, sheet: "torn" if path == str(paths["kira"]) else write(path, sheet))
+            assert not use("Sable", (1, 7))["success"]
+        assert left("sable") == had - 1 and read("kira") == now
+        gift = read("sable")["itemUses"][-1]
+        for _ in range(2):
+            assert u.apply_use("Sable", "Kira", "Potion of Healing", gift["result"], number)["success"]
+            assert read("kira")["hitPoints"] == now["hitPoints"] + gift["result"]["rolled"] and left("sable") == had - 1
+
+
 def item_check(monkeypatch, outcomes):
     """main._item_use_check, read from main.py's source (main is not imported)."""
     import ast

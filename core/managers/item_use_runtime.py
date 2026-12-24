@@ -233,8 +233,9 @@ def apply_use(owner_name: Any, target_name: Any, item_name: Any, engine_result: 
     # The row that was scored: the storyteller may have called it by another name. Unscored, the number alone tells.
     scored_item = engine_result.get("item") if isinstance(engine_result, dict) else None
 
-    def repeats(receipt):
-        return (scored_item is None or _norm(receipt.get("item")) == _norm(scored_item)) and _resolve(receipt.get("target")) == target_path
+    def repeats(receipt):  # the drinker's sheet keeps the receipt of a gift too, so it says whose the item was
+        return ((scored_item is None or _norm(receipt.get("item")) == _norm(scored_item))
+                and _resolve(receipt.get("owner")) == owner_path and _resolve(receipt.get("target")) == target_path)
 
     with _get_character_update_lock(os.path.basename(owner_path)[:-5]):
         with wait_for_sheet_lease(owner_path, owner_name):
@@ -255,7 +256,7 @@ def apply_use(owner_name: Any, target_name: Any, item_name: Any, engine_result: 
                     warning("ITEM USE: the stored sheets changed after scoring; the engine's new result stands "
                             "(%r -> %r)" % (engine_result, result), category="character_updates")
                 text = message(owner.get("name"), target.get("name"), result["item"], result)
-                done = {"request": request, "target": target.get("name"), "item": result["item"],
+                done = {"request": request, "owner": owner.get("name"), "target": target.get("name"), "item": result["item"],
                         "result": copy.deepcopy(result), "message": text}
                 written = scored["target"] if same else scored["owner"]
                 written["itemUses"] = [r for r in written.get("itemUses") or [] if isinstance(r, dict)] + [done]
