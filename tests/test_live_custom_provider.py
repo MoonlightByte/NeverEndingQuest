@@ -281,10 +281,24 @@ def ahead_case(change):
         waiting_child.IDLE_SECONDS=0
     if change=='idle':
         waiting_child.IDLE_SECONDS=0.01
+    memory={'free':waiting_child.START_FREE_MB}
+    waiting_child.free_mb=lambda:memory['free']
+    waiting_child.CHECK_SECONDS=0.05
+    if change=='little_memory':
+        memory['free']-=1
+    elif change=='unknown_memory':
+        memory['free']=None
     one_call()
-    if change=='off':
+    if change in ('off','little_memory','unknown_memory'):
         assert not ahead
     elif change=='idle':
+        ahead[0].wait(timeout=20)
+    elif change=='memory_runs_short':
+        loaded()
+        memory['free']=waiting_child.KEEP_FREE_MB
+        time.sleep(0.5)
+        assert ahead[0].poll() is None, 'It ended with enough memory left'
+        memory['free']-=1
         ahead[0].wait(timeout=20)
     else:
         loaded()
@@ -884,6 +898,9 @@ def test_an_answered_child_does_not_make_the_player_wait_for_its_teardown(run_ca
     ("forgotten_key", True, False, 2),
     ("idle", True, False, 2),
     ("off", False, False, 2),
+    ("little_memory", False, False, 2),
+    ("unknown_memory", False, False, 2),
+    ("memory_runs_short", True, False, 2),
     # It ends after the call took it: the same try goes on with its own child.
     ("dies", False, True, 3),
 ])
@@ -899,6 +916,32 @@ def test_a_child_started_ahead_gets_the_withheld_environment_with_its_request(ru
     result = run_case({"provider": "openai", "ahead": "nothing"})
     assert result["same_child"] and len(result["http_requests"]) == 2
     assert [request["environment"] for request in result["http_requests"]] == ["held-back-until-the-request"] * 2
+
+
+def test_the_free_memory_of_this_machine_is_known():
+    from utils.capture import waiting_child
+
+    assert sys.platform == "darwin" or waiting_child.free_mb() > 0
+
+
+def test_every_answer_restarts_the_idle_time_of_the_waiting_child(monkeypatch):
+    from types import SimpleNamespace
+    from utils.capture import waiting_child
+
+    process = SimpleNamespace(poll=lambda: None, kill=lambda: None, wait=lambda timeout: 0, stdin=None, stdout=None)
+    reader = SimpleNamespace(finished=False, ready=True, is_alive=lambda: False)
+    started = []
+    monkeypatch.setattr(waiting_child, "_waiting", None)
+    monkeypatch.setattr(waiting_child, "free_mb", lambda: waiting_child.START_FREE_MB)
+    try:
+        for _ in range(2):
+            waiting_child.prepare("openai", lambda packages: started.append(packages) or (process, reader))
+            child = waiting_child._waiting
+            assert time.monotonic() - child.last_used < 30
+            child.last_used -= 60
+    finally:
+        waiting_child.drop()
+    assert started == ["openai"]
 
 
 def test_a_child_started_ahead_loads_nothing_of_the_game():

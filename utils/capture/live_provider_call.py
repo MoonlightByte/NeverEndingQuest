@@ -4054,8 +4054,8 @@ def _call_live_provider(
                 ).start()
             end_build_attempt(shown.pop("build_attempt", None))
         phase_state = reader.snapshot()
-        if output and superseded_error is None and not next_child_prepared:
-            # Answered between two looks.
+        if output and superseded_error is None:
+            # Its idle time starts now; or the answer came between two looks.
             waiting_child.prepare(request_provider, _start_waiting_child)
         if superseded_error is None:
             try:
