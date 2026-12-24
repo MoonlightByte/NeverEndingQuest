@@ -4,9 +4,10 @@
 """The Leads note (#2577): where the party can go next, from recorded facts.
 
 A read-only projection for the player's journal: at most one main row and two
-side rows. It makes no model call, no engine call and no write, and it is never
-stored. ``notes`` tells the storyteller and its reviewer the same rows, for one
-request each.
+side rows, and while the main step is too hard for the hero, a row of places not
+seen yet (``_untaken``). It makes no model call, no engine call and no write, and
+it is never stored. ``notes`` tells the storyteller and its reviewer the same
+rows, for one request each.
 
 A quest is named only once it is started, so its title is already on the
 journal page. Only a main step without its author's lead is named as soon as it
@@ -57,6 +58,8 @@ MAX_SIDE = 2
 MAX_LABEL = 160
 NONE_KNOWN = "No known leads yet."
 TOO_HARD = "This may be too hard for you yet."
+MAX_UNTAKEN = 3
+_NOT_BEEN = "Places you have not been to yet: %s."
 FIELD = "publicLead"
 MAX_NOTE = 1024  # bytes of the storyteller's note as serialized
 # The player's own line when a main step has ended: the ended steps, is or are, the next one.
@@ -76,8 +79,23 @@ _REVIEWER = (
     "found, no travel made, no task finished, no fight safe. Judge every other place, road or claim by the usual rules. A "
     "draft that leaves the leads out is not wrong for that.")
 _HARD = " (this is beyond the hero's strength for now, so say it may be too hard for them yet)"
+# The same for the main lead when _UNTAKEN stands beside it: they were replayed together.
+_HARD_GO = _HARD[:-1] + "; when the player sets out for it, the party goes: move it in this reply and do not ask again)"
 _HARD_TOLD = (" The storyteller was also told this is beyond the hero's strength for now, so a character may warn that it "
               "may be too hard for them yet.")
+# Places the party has seen the way to and never been to, for two of them. %s is the list.
+_UNTAKEN = (
+    "Engine note: the party is not strong enough for its main task yet. By the game's map there are places it has seen the "
+    "way to and never been to, nearest first: %s. When the player asks for other work, for help with that task or for "
+    "something to do first, the character who is speaking offers one or two of these as places the party could look at "
+    "before. What is there is unknown: say so or say nothing about it, and begin no quest for it. If nobody is there to "
+    "speak, the narration offers them. On any other turn, leave these places out.")
+_UNTAKEN_REVIEWER = (
+    "Engine note for this review. The storyteller was also told that the party is not strong enough for its main task yet, "
+    "and was given places it has seen the way to and never been to, by the game's map: %s. A character may offer these "
+    "places as something to look at first, and may say that what is there is unknown, without a check and without having "
+    "been shown learning them. Do not reject a draft for that. It proves nothing else: no quest begun, nothing known about "
+    "what is there. A draft that leaves them out is not wrong for that.")
 # The ways on, for its three readers. %s is the one list; %s before it is the companion's name.
 _WAYS_STORYTELLER = (
     "Engine note: the ways on from here, by the game's map: %s. %s When the player picks one, turns back "
@@ -469,35 +487,82 @@ def _rows(module, plot, party, live, folder, authored, root):
     return main[:1] if clear else [], side[:MAX_SIDE], atlas, level, rows
 
 
-def _lines(*records):
-    found = _rows(*records)
+def _lines(module, plot, party, live, folder, authored, root):
+    found = _rows(module, plot, party, live, folder, authored, root)
     if found is None:
         return None
     main, side, atlas, level, rows = found
     out = [_lead("Main quest", row, atlas, level) for row in main]
     out += [_lead("Side quest", row, atlas, level) for row in side]
+    listed = _untaken(main, side, atlas, level, authored, root)
+    out += [_NOT_BEEN % listed] if listed else []
     if not out and all(e["status"] == quests.NOT_STARTED for _, _, e in rows):
         return [NONE_KNOWN]  # only a new game: between two quests the note is left out
     return out
 
 
-def _notes(module, plot, party, *records):
+def _notes(module, plot, party, live, folder, authored, root):
     if party["worldConditions"].get("activeCombatEncounter"):
         return None
-    found = _rows(module, plot, party, *records)
+    found = _rows(module, plot, party, live, folder, authored, root)
     if found is None:
         return None
     main, side, atlas, level, _ = found
+    listed = _untaken(main, side, atlas, level, authored, root)
     # One of each at most, and only a lead with a label and a place: a bare title has none.
-    told = [[lead for _, _, way in rows if way for lead in [_told(way, atlas, level)] if lead][:1] for rows in (main, side)]
+    told = [[lead for _, _, way in rows if way for lead in [_told(way, atlas, level, hard)] if lead][:1]
+            for rows, hard in ((main, _HARD_GO if listed else _HARD), (side, _HARD))]
+    listed = listed if told[0] else None  # they stand beside the main lead
     told = told[0] + told[1]
+    most = MAX_NOTE + (len(_HARD_GO) - len(_HARD) if listed else 0)  # the longer warning costs no lead
     while told:
         first, second = ("%s%s%s" % (start, " ".join("(%d) %s" % (n, lead[who]) for n, lead in enumerate(told, 1)), end)
                          for who, (start, end) in enumerate((_STORYTELLER, _REVIEWER)))
-        if len(json.dumps(first, ensure_ascii=False).encode("utf-8")) <= MAX_NOTE:
-            return first, second
+        if len(json.dumps(first, ensure_ascii=False).encode("utf-8")) <= most:
+            return _joined((first, second), listed and (_UNTAKEN % listed, _UNTAKEN_REVIEWER % listed))
         told.pop()  # too long: the side lead goes, then the note; no name is ever cut
     return None
+
+
+def _untaken(main, side, atlas, level, authored, root) -> Optional[str]:
+    """While the main step is too hard for the hero: up to MAX_UNTAKEN places that the party
+    has seen the way to and never been to, the nearest first, as one list in words, or None.
+    Only in an area that its author made for a lower level than that step, never one marked too
+    hard, one behind a secret way, or one that a row of the journal leads to already. Whether a
+    quest waits there is not looked at, and nothing of the place but its name is told."""
+    from utils.roster_conversion import declared_routes
+    from utils.travel_map import edge_ticks
+
+    way = main[0][2] if main else None
+    if not way or not _too_hard(way, level) or not atlas.open:
+        return None
+    try:
+        here, nodes, declared = atlas.here, atlas.nodes, declared_routes(atlas.folder, [])
+        marks, walked = _hidden_ways(atlas.module, root), _walked(atlas.module, atlas.live)
+        roads = _roads(atlas.module, atlas.snapshot, atlas.known, atlas.live)
+        told = {other["destinationLocationId"] for _, _, other in (*main, *side) if other}
+        hard = {other["destinationLocationId"] for _, _, entry in quests.entries(authored) if FIELD in entry
+                for other in entry[FIELD]["waypoints"] if _too_hard(other, level)}
+
+        def ticks(start, end):
+            return edge_ticks(nodes, declared, start, end)
+
+        best: Dict[str, Tuple[int, str]] = {}
+        for start in sorted(atlas.known):
+            fresh = [end for end in atlas.snapshot["edges"].get(start, ())
+                     if end in nodes and not atlas.been(end) and end not in told | hard and end in atlas.with_area
+                     and atlas.area_level(end) < way["recommendedLevel"] and not _secret(nodes, marks, walked, start, end)]
+            road = _quickest(roads, here, start, ticks, one=True) if fresh and start != here else []
+            if start not in atlas.with_area or start != here and not road:
+                continue
+            for end in fresh:
+                stops = [here, *road, end]
+                best[end] = min(best.get(end, (float("inf"), "")), (sum(map(ticks, stops, stops[1:])), start))
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RuntimeError):
+        return None  # fail forward: the leads stay
+    near = sorted(best, key=lambda end: (best[end][0], end))[:MAX_UNTAKEN]
+    return ", ".join("%s (%s)" % (atlas.with_area[end], "straight from here" if best[end][1] == here
+                                  else "past " + atlas.with_area[best[end][1]]) for end in near) or None
 
 
 def _ways(module, _, party, live, folder, authored, root):
@@ -616,7 +681,7 @@ def _secret_door(node):
                for door in node["location_data"].get("doors") or [])
 
 
-def _told(way, atlas, level) -> Optional[Tuple[str, str]]:
+def _told(way, atlas, level, warning) -> Optional[Tuple[str, str]]:
     """One lead as the storyteller and as the reviewer read it. The reviewer's road
     has every stop, so it ends at the place; the storyteller's has the first two."""
     place, stops, here = atlas.waypoint(way)
@@ -629,7 +694,7 @@ def _told(way, atlas, level) -> Optional[Tuple[str, str]]:
     else:
         known = stops and None not in stops
         roads = [" The road from here: %s." % ", then ".join(part) if known else "" for part in (stops[:2], stops)]
-    return "%s%s.%s" % (at, _HARD if hard else "", roads[0]), "%s.%s%s" % (at, roads[1], _HARD_TOLD if hard else "")
+    return "%s%s.%s" % (at, warning if hard else "", roads[0]), "%s.%s%s" % (at, roads[1], _HARD_TOLD if hard else "")
 
 
 def _too_hard(way, level):
