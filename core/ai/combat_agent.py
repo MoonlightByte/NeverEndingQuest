@@ -822,13 +822,13 @@ T097_SCENE_TIME_SENTENCE = (
 T097_SCENE_CONTRACT_SENTENCE = (
     "Use the supplied scene dossier and final authoritative facts as the complete "
     "truth for this pass; narrate only listed combatants, actions, equipment, "
-    "spells, and results, and never introduce or imply a conflicting entity or "
-    "mechanic. Narration contains no mechanical bookkeeping: no attack or damage "
+    "spells, and results beside the player's own words, and never introduce or imply "
+    "a conflicting entity or mechanic. Narration contains no mechanical bookkeeping: no attack or damage "
     "rolls, damage amounts, HP totals or transitions, AC values, ammunition or "
     "resource counts, spell-slot levels, or dice expressions. Convey every outcome "
     "through fiction only; the authoritative event ledger remains silent backend "
-    "state. PlayerInput and authoritative facts contain silent mechanics for grounding "
-    "only. Never repeat or explain their numbers, rules, action economy, or mechanical "
+    "state. The authoritative facts, and any number or rule in playerInput, are silent "
+    "mechanics for grounding only. Never repeat or explain their numbers, rules, action economy, or mechanical "
     "effects. BAD: You deal 7 damage and spend your Action. BAD: Dodge gives attacks "
     "disadvantage and gives you advantage on Dexterity saves. GOOD: Your mace caves "
     "the creature into the floor. GOOD: You settle behind your shield and track every "
@@ -839,7 +839,7 @@ T097_SCENE_CONTRACT_SENTENCE = (
     "creature type. When event.actorId maps to human, narrate that actor as you/your. "
     "Narrate a target as you/your only when that target's exact combatant ID maps to human. "
     "GOOD: You spring at Eirik's shield and bite him. BAD: The Snow Rat springs toward "
-    "your shield and bites you. Narrate only this committed combat beat. Never ask what "
+    "your shield and bites you. Narrate only these committed events. Never ask what "
     "the player does next, request a roll or choice, or announce whose turn follows; "
     "initiative and player handoff are owned by the game after narration is delivered. "
     "NPC dialogue is characterization, not a source of equipment facts. Before "
@@ -870,6 +870,7 @@ def request_narration_candidate(
     diagnostics=None,
 ):
     """Make one T097 call and return lintable prose without fallback selection."""
+    from core.ai.combat_narration import when_they_fell
     from utils.capture.live_provider_call import (
         LiveProviderSuperseded,
         LiveProviderUnavailable,
@@ -880,6 +881,7 @@ def request_narration_candidate(
     dossier = dict(scene_dossier or {})
     authoritative_facts = dossier.pop("authoritativeFacts", {})
     npc_voice_intents = dossier.pop("npcVoiceIntents", None)
+    player_words = dossier.pop("playerWords", None)
     combat_state = encounter.get("combatState") or {}
     controllers = {}
     for row in dossier.get("combatants", []) or []:
@@ -894,7 +896,7 @@ def request_narration_candidate(
         )
 
     payload = {
-        "playerInput": player_input,
+        **({} if player_words else {"playerInput": player_input}),
         "sceneDossier": dossier,
         "narrationContext": {
             "controllers": controllers,
@@ -904,12 +906,15 @@ def request_narration_candidate(
         payload["correction"] = correction
     if isinstance(npc_voice_intents, Mapping) and npc_voice_intents:
         payload["npcVoiceIntents"] = dict(npc_voice_intents)
-    # D-242 consumer 2: the same rules string (rules only; facts stay with T096).
-    down_rules = down_scene_rules_from_encounter(encounter)
+    # D-242 consumer 2: the same rules, which say when each one fell.
+    down_rules = down_scene_rules_from_encounter(encounter, when_they_fell(encounter, events))
     if down_rules:
         payload["downScene"] = down_rules
-    # This must remain last even when correction context exists.
+    # The facts stay behind any correction context; the player's words of a
+    # turn of their own hero close the request.
     payload["authoritativeFacts"] = authoritative_facts
+    if player_words:
+        payload["playerInput"] = player_words
     messages = [
         {
             "role": "system",
@@ -920,17 +925,18 @@ def request_narration_candidate(
                 "coveredEventIds must contain every authoritative eventId exactly once "
                 "in that same order and is never shown to the player. Do not change, "
                 "invent, or recalculate mechanics; do not announce actions beyond these "
-                "events. Do not quote bookkeeping from the event data. Keep the prose "
+                "events and the player's own words. Do not quote bookkeeping from the event data. Keep the prose "
                 "vivid and clear. You are the storyteller for this round, not its clerk. "
-                "Write the round as a scene: group volleys and simultaneous blows into "
-                "beats, let cause and consequence carry the order, and keep every outcome "
+                "Write the round as a scene: group volleys and simultaneous blows, "
+                "let cause and consequence carry the order, and keep every outcome "
                 "exactly as the events state. Narrate ONLY the events listed in "
-                "authoritativeFacts for this beat. A wound, bolt, arrow, or blow that is "
-                "not in those events did not happen this beat -- never mention it. "
+                "authoritativeFacts, and what the player's hero says and tries in "
+                "playerInput. A wound, bolt, arrow, or blow that is "
+                "not in those events did not happen -- never mention it. "
                 "One arrow is one arrow; "
-                "a companion with one action this beat takes one action. npcVoiceIntents "
+                "a companion with one action takes one action. npcVoiceIntents "
                 "are the companions' own suggestions for what they would say, do, and "
-                "want this beat, keyed by actor ID. Treat them as a cast handing you their "
+                "want now, keyed by actor ID. Treat them as a cast handing you their "
                 "lines: use the ones that serve the scene. Each suggestion belongs to "
                 "exactly one companion -- check the actor ID before you quote, and never "
                 "give one companion another's words. A suggestion that names the player "
@@ -944,14 +950,22 @@ def request_narration_candidate(
                 "large fight the companions are part of the scene, heard and seen in "
                 "their own manner as the story warrants, not listed by their attacks. "
                 "Do not close the round with a roll call of who held their ground "
-                "-- once a companion has been felt, let them be. End on the beat that "
+                "-- once a companion has been felt, let them be. End on the moment that "
                 "matters most to the player. GOOD: Oswin steps into the gap without a "
                 "word, his sword opening a warrior's arm, and only then speaks, low and "
                 "even: 'I'll keep the nearest blade off you, Eirik.' "
                 + T097_SCENE_CONTRACT_SENTENCE
                 + (T097_SCENE_TIME_SENTENCE if dossier.get("scene") else "")
-                + " For a melee attack, show the attacker within striking distance as part of the blow. "
-                "Do not add a separate move or decide how the player moved."
+                + " For a melee attack, show the attacker within striking distance as part of the blow; "
+                "where the hero's event has playerHasRead, the player has already read that text: go on "
+                "from it and never against it. What the player's hero calls out and how they move or act "
+                "in the player's own words (playerInput), or in a suggestion that those words accept, "
+                "belongs in the scene: tell it in a few words as the hero's own, and invent no other move. "
+                "An event's heroAct says what the hero did and what came of it: tell that too; where "
+                "another event speaks against it, or where neither an event nor a heroAct shows a success, "
+                "it was tried and not achieved. Leave out in silence what the game refused and a "
+                "suggestion the player passed over, and never tell the hero's words or deeds as unsaid or "
+                "undone. A plain attack needs nothing more."
             ),
         },
         {

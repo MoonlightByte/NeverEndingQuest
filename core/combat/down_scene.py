@@ -10,7 +10,8 @@ the whole party falls. This module renders ONE rules string for every
 DM-facing model call while any party member is down, plus the constants the
 prompt lines and sink lines use. It never decides anything: every input is a
 value read from the encounter or the sheets, and the text is rendered once,
-byte-identical on every surface.
+byte-identical on every surface but one: the storyteller of the fight (T097)
+tells events that have happened, so its version says when each one fell.
 """
 
 import re
@@ -78,19 +79,33 @@ TABLE_TALK_PREFIX = (
 # never accumulates. Must not begin with "Here's the" (the sheet markers).
 DOWN_RULES_MARKER = "Down-scene rules:"
 
-_RULES_TEMPLATE = """{marker} the following party member(s) are DOWN this beat: {members}.
+_RULES_TEMPLATE = """{marker} the following party member(s) are DOWN {when}: {members}.
 
 House rule (this game has NO death saves): a character at 0 HP is unconscious - or exhausted, as the scene reads - and stable. They cannot act, speak, or answer; allies may speak to or about them. Their HP cannot fall below 0. They cannot die while any party member still stands; death comes only if the whole party falls. A party member whose status is dead or defeated is out of the fight and cannot be restored by ordinary healing.
 
-This is a rescue, not a death. Your goal every window is to keep the downed alive and get them back up. Companions decide how in their own voice - heal, a potion, carry them out of reach, hold the line, a fighting withdrawal - from what the sheets actually hold, including a potion in the downed character's own pack (an ally administers it; the resource stays owned by the sheet that holds it). Enemies turn to the active threats; a downed body is not a target.
+This is a rescue, not a death. {goal} the downed alive and get them back up. Companions decide how in their own voice - heal, a potion, carry them out of reach, hold the line, a fighting withdrawal - from what the sheets actually hold, including a potion in the downed character's own pack (an ally administers it; the resource stays owned by the sheet that holds it). Enemies turn to the active threats; a downed body is not a target.
 
-Narration: keep narrating the scene in second person as the player's view of what happens to and around their fallen character ("Thane hauls you clear of the mud"), open to muffled sense, a half-heard voice, or plain dark as the scene reads. Never have the character do, say, decide, or notice anything as an act; never ask what they do; never end on the character's move. End the beat on the party's move, the danger that remains, or the moment of rescue.
+Narration: keep narrating the scene in second person as the player's view of what happens to and around their fallen character ("Thane hauls you clear of the mud"), open to muffled sense, a half-heard voice, or plain dark as the scene reads. {never} have the character do, say, decide, or notice anything as an act; never ask what they do; never end on the character's move. {end} on the party's move, the danger that remains, or the moment of rescue.
 
 Table talk: everything the player types while their character is at 0 HP is the human at the table - directing companions, asking what they see, or choosing Load. It is never the character speaking, deciding, or acting. Companions may act on it as their own choice. The character's first act is the moment they wake.
 
-Aftermath: if this is the aftermath after the last enemy falls and the character is still down, narrate the party turning to them, but the character stays unconscious in this beat; waking happens only through a real action on the next turn.
+Aftermath: if this is the aftermath after the last enemy falls and the character is still down, narrate the party turning to them, but the character stays unconscious {now}; waking happens only through a real action on the next turn.
 
 Recovery must be a real committed action, never a narrated claim: a heal, a potion administered by an ally, or a feature in combat; out of combat, an ally tending a party member at exactly 0 HP up to 1 HP with no check (an updateCharacterInfo change, never above 1 HP this way), a potion, or rest, and rest only when the scene allows it. A withdrawal is legitimate, but the fight closes only when the enemies are resolved; never narrate an escape that did not close the encounter. Surrender is not offered. Level-up waits until the character is conscious."""
+_SHARED_WORDS = {
+    "when": "this beat",
+    "goal": "Your goal every window is to keep",
+    "never": "Never",
+    "end": "End the beat",
+    "now": "in this beat",
+}
+_STORYTELLER_WORDS = {
+    "when": "at the end of these events",
+    "goal": "The goal is to keep",
+    "never": "From the moment they fall, never",
+    "end": "End",
+    "now": "for now",
+}
 
 
 def is_go_on(text):
@@ -320,13 +335,14 @@ def _present_sheets(party_tracker_data, path_manager, busy_raises=None):
     return sheets, [str(o.get("name") or "") for o in marked]
 
 
-def _render(down_members, round_number=None):
+def _render(down_members, round_number=None, words=_SHARED_WORDS):
     """Render the one rules string, or None when nobody is down."""
     if not down_members:
         return None
     return _RULES_TEMPLATE.format(
         marker=DOWN_RULES_MARKER,
         members=_members_text(down_members, round_number),
+        **words,
     )
 
 
@@ -334,8 +350,11 @@ def _status_text(value):
     return re.sub(r"\s+", " ", str(value or "alive")).strip().lower()
 
 
-def from_encounter(encounter):
-    """Rules text for the encounter's down party members, or None."""
+def from_encounter(encounter, fell=None):
+    """Rules text for the encounter's down party members, or None. ``fell``
+    ({combatantId: when they fell}) asks for the storyteller's version (T097),
+    where each member's entry says it: a member who acted before they fell did
+    act, and "down this beat" would deny it."""
     if not isinstance(encounter, dict):
         return None
     from core.managers.combat_state import is_party_member
@@ -343,15 +362,16 @@ def from_encounter(encounter):
     down = []
     for creature in encounter.get("creatures", []) or []:
         if is_party_member(creature) and is_down(creature):
+            when = (fell or {}).get(creature.get("combatantId"))
             down.append(
                 (
                     str(creature.get("name") or "Unknown"),
                     creature.get("currentHitPoints"),
-                    _status_text(creature.get("status")),
+                    _status_text(creature.get("status")) + ("; %s" % when if when else ""),
                 )
             )
     state = encounter.get("combatState") or {}
-    return _render(down, state.get("round"))
+    return _render(down, state.get("round"), _SHARED_WORDS if fell is None else _STORYTELLER_WORDS)
 
 
 def from_sheets(sheets):

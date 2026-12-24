@@ -604,3 +604,223 @@ def test_melee_contact_excludes_thrown_and_indirect(thrown):
     event["outcome"]["kind"] = "adjudicated"
     indirect, = build_scene_dossier(enc, [event], sheets)["authoritativeFacts"]["events"]
     assert "attackKind" not in indirect
+
+
+# A fight on the salt pans, an adventure nobody has written: what the storyteller of the fight (T097) is sent.
+_NOTE = ("Note: the scene tells what the hero calls out here, and to whom, and how they move, in a few words "
+         "as the hero's own.")
+_TAKES = (" If these words only accept the suggestion, the scene tells the act of the suggestion and leaves "
+          "these words out.")
+
+
+@pytest.fixture
+def storyteller(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from core.ai import combat_agent
+
+    class Sent(list):
+        wrong = 0  # so many replies leave the events out, and the game asks again
+
+    monkeypatch.chdir(tmp_path)
+    sent = Sent()
+
+    def capture(task, function, **request):
+        assert task == "T097"
+        system, user = (message["content"] for message in request["messages"])
+        payload = json.loads(user)
+        sent.append((payload, system))
+        events = [] if len(sent) <= sent.wrong else payload["authoritativeFacts"]["events"]
+        reply = {"narration": "Told.", "coveredEventIds": [e["eventId"] for e in events]}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(reply)))])
+
+    monkeypatch.setattr(combat_agent, "capture_and_fanout", capture)
+    return sent
+
+
+def _pans(**down):
+    people = [("a", "Odo", "player", "party"), ("c", "Wren", "npc", "party"), ("b", "Brine Eel", "enemy", "hostile")]
+    return {"encounterId": "pans", "creatures": [
+        dict(combatantId=key, name=name, type=kind, faction=side, currentHitPoints=0 if key in down else 9,
+             maxHitPoints=9, armorClass=12, initiative=20 - index, initiativeTieBreaker=0,
+             status="unconscious" if key in down else "alive")
+        for index, (key, name, kind, side) in enumerate(people)]}
+
+
+def _told(actor, action, kind="attack", description=None, **targets):
+    """One committed event; targets = combatant: (HP before, HP after)."""
+    return dict(eventId="E-" + actor, actorId=actor, stateVersion=1,
+                intent=dict(action=action, **({"description": description} if description else {})),
+                outcome=dict(kind=kind, targets=[dict(combatantId=key, hpBefore=before, hpAfter=after,
+                                                      statusAfter="alive" if after else "unconscious")
+                                                 for key, (before, after) in targets.items()]))
+
+
+def _request(sent, encounter, events, *exchanges, history="roll"):
+    from core.ai import combat_agent
+    from core.ai.combat_narration import build_scene_dossier
+
+    encounter["combatState"] = dict(round=2, pendingDelivery=dict(playerExchanges=list(exchanges)))
+    combat_agent.request_narration_candidate(encounter, events, history, build_scene_dossier(encounter, events))
+    return sent[-1]
+
+
+def test_the_storyteller_reads_the_players_words_of_a_whole_turn(storyteller, tmp_path):
+    import json
+    from copy import deepcopy
+    from core.managers import combat_orchestrator as co
+
+    _, sheets, swing, _ = _rogue_swing()
+    sheet = dict(sheets["Bram"], name="Odo")
+    offer = "I leap onto the raft and stab the eel, so that it lets go of the rope."
+    encounter = dict(_pans(), round=1, combatState={"pipelineMode": "agentic"}, openingAction=offer,
+                     openingActionAnswered=False)
+    path = tmp_path / "fight.json"
+    path.write_text(json.dumps(encounter))
+    swing.update(mode="adjudicated", attackMode="normal", targets=[], resources=[], effects=[],
+                 description="Odo leaps onto the raft and stabs.", hitLead="It bites deep. Roll the damage.",
+                 rollLead="You leap onto the raft. Your blade darts at the eel! Roll to hit, or I can roll it for you.")
+    lines = iter(["Go ahead, and Wren, hold the rope!", "17", "3"])
+
+    def play():
+        return co.execute_agentic_turn(
+            str(path), ["a", "c", "b"], {}, {"Odo": sheet}, next(lines),
+            intent_provider=lambda enc, *args, **kwargs: dict(
+                stateVersion=enc["combatState"]["revision"],
+                intents=[deepcopy(swing)] + [dict(actorId=key, mode="known", action="defend") for key in "cb"]))
+
+    for _ in range(2):
+        with pytest.raises(co.CombatTurnPaused):
+            play()
+    storyteller.wrong = 1
+    result = play()
+    (payload, system), (again, _) = storyteller
+    assert list(payload)[-2:] == ["authoritativeFacts", "playerInput"]
+    assert again.pop("correction")["authoritativeFacts"] == payload["authoritativeFacts"] and again == payload
+    assert list(again) == list(payload)
+    assert payload["playerInput"] == "\n".join([
+        "The player wrote for their hero: Go ahead, and Wren, hold the rope!",
+        "Suggestion the game had shown the player before that: " + offer, _NOTE + _TAKES])
+    hero, wren, _eel = payload["authoritativeFacts"]["events"]
+    assert list(hero)[3:7] == ["actionName", "heroAct", "playerHasRead", "kind"]
+    assert hero["heroAct"] == "Odo leaps onto the raft and stabs." and hero["hit"] is True
+    assert hero["playerHasRead"] == "You leap onto the raft. Your blade darts at the eel!"
+    assert wren["actionName"] == "defend" and "heroAct" not in wren and "playerHasRead" not in wren
+    assert "playerWords" not in payload["sceneDossier"]
+    # The game's own record of the turn is the one it was.
+    assert result["historyInput"] == "3" and result["narration"] == "Told."
+    assert "playerHasRead" in system and "heroAct" in system
+
+
+def test_the_heros_fact_names_no_empty_act_and_no_ruling_calls_itself_one(storyteller):
+    from core.ai.combat_narration import render_committed_events
+
+    encounter = _pans()
+    events = [_told("a", "defend", "adjudicated", "Odo cuts the rope and the raft drifts free."),
+              _told("c", "adjudicated", "adjudicated")]
+    payload, _ = _request(storyteller, encounter, events, dict(playerInput="I cut the rope."))
+    hero, wren = payload["authoritativeFacts"]["events"]
+    assert "actionName" not in hero and hero["heroAct"] == "Odo cuts the rope and the raft drifts free."
+    assert "kind" not in hero and "kind" not in wren and "playerHasRead" not in hero
+    assert wren["actionName"] == "adjudicated"  # only the hero has a sentence that stands in its place
+    assert "defend" not in payload["sceneDossier"]["permittedNamedEntities"]
+    assert render_committed_events(encounter, events) == "Odo uses defend. Wren uses adjudicated."
+
+
+@pytest.mark.parametrize("ask,asked_back", [
+    (dict(dmRequest="Which rope, the near one or the far one?"), True),
+    (dict(dmRequest="Roll 1d20.", requestedDie="1d20", requestedPhase="attack"), False),
+    (dict(dmRequest="Roll 2d6+1d8.", requestedPhase="damage"), False),
+    (dict(dmRequest="Roll 1d20 for Athletics.", requestedRoll="1d20"), False),
+])
+def test_only_a_question_that_is_not_for_dice_is_told(storyteller, ask, asked_back):
+    payload, _ = _request(storyteller, _pans(), [_told("a", "help")],
+                          dict(playerInput="I let it bite.", withdrawn=True), dict(playerInput="I cut the rope.", **ask),
+                          dict(playerInput="the far one"))
+    assert payload["playerInput"] == "\n".join(
+        ["The player wrote for their hero: I cut the rope."]
+        + (["The game asked back: Which rope, the near one or the far one?", "The player answered: the far one"]
+           if asked_back else []) + [_NOTE])
+
+
+def test_who_fell_when_is_read_from_the_order_of_the_events(storyteller):
+    words = dict(playerInput="Wren, get back!")
+    first, bite = _told("a", "Billhook", b=(9, 4)), _told("b", "Bite", a=(5, 0))
+    payload, _ = _request(storyteller, _pans(a=1, c=1), [first, bite], words)
+    assert payload["playerInput"].split("\n")[1:] == [
+        "The hero did this first and fell only afterwards, struck down by Brine Eel (Bite).", _NOTE]
+    assert payload["downScene"].split(".\n\n")[0] == (
+        "Down-scene rules: the following party member(s) are DOWN at the end of these events: "
+        "Odo (HP 0, unconscious; acted first and fell only afterwards, struck down by Brine Eel (Bite)); "
+        "Wren (HP 0, unconscious; down before these events) - combat round 2 now")
+    # Struck by the second blow of the eel's turn, a Bonus Action with a name of its own.
+    second = _told("b", "defend", "defend")
+    second["bonusAction"] = dict(featureName="Tail", order="afterAction", outcome=_told("b", "", a=(5, 0))["outcome"])
+    payload, _ = _request(storyteller, _pans(a=1), [first, second], words)
+    assert "afterwards, struck down by Brine Eel (Tail)." in payload["playerInput"]
+    # The hero's own act felled them: nothing came afterwards.
+    payload, _ = _request(storyteller, _pans(a=1), [_told("a", "Burning Pitch", a=(5, 0))], words)
+    assert payload["playerInput"].endswith("Wren, get back!\n" + _NOTE)
+    assert "unconscious; fell in these events, struck down by Odo (Burning Pitch))" in payload["downScene"]
+    # A blow with no name; a companion who had not acted; somebody asleep above 0 HP.
+    asleep = _pans(a=1)
+    asleep["creatures"][0]["currentHitPoints"] = 9
+    for encounter, events, entry in (
+            (_pans(c=1), [_told("b", "adjudicated", "adjudicated", c=(3, 0))],
+             "Wren (HP 0, unconscious; fell in these events, struck down by Brine Eel)"),
+            (asleep, [first], "Odo (HP 9, unconscious)")):
+        payload, _ = _request(storyteller, encounter, events)
+        assert entry + " - combat round 2 now" in payload["downScene"]
+
+
+def test_the_rules_of_a_scene_with_somebody_down_stay_as_they_are_for_everybody_else():
+    from core.ai import combat_agent
+    from core.combat import down_scene
+
+    encounter = dict(_pans(a=1), combatState={"round": 2})
+    shared, told = combat_agent.down_scene_rules_from_encounter(encounter), down_scene.from_encounter(encounter, {})
+    for ours, storytellers in (
+            ("are DOWN this beat: ", "are DOWN at the end of these events: "),
+            ("Your goal every window is to keep", "The goal is to keep"),
+            ("Never have the character do,", "From the moment they fall, never have the character do,"),
+            ("End the beat on the party's move", "End on the party's move"),
+            ("stays unconscious in this beat;", "stays unconscious for now;")):
+        assert shared.count(ours) == 1 and told.count(storytellers) == 1
+        shared = shared.replace(ours, storytellers)
+    assert shared == told
+    assert "are DOWN this beat: Odo (HP 0, unconscious)." in down_scene.from_sheets(
+        [dict(name="Odo", hitPoints=0, status="unconscious")])
+
+
+@pytest.mark.parametrize("events,exchanges", [
+    ([_told("b", "Bite", c=(9, 4))], [dict(playerInput="Wren, get back!")]),  # a round of the others
+    ([_told("a", "skipTurn", "skipped"), _told("b", "Bite", c=(9, 4))],
+     [dict(playerInput="Wren, get back!", rollLead="You lunge. Roll!")]),
+    ([_told("a", "Billhook", b=(9, 4))], []),  # a turn that was committed by an older version
+])
+def test_without_a_turn_of_the_hero_the_input_stays_as_it_was(storyteller, events, exchanges):
+    payload, _ = _request(storyteller, _pans(), events, *exchanges, history="The others act.")
+    assert list(payload)[0] == "playerInput" and payload["playerInput"] == "The others act."
+    assert list(payload)[-1] == "authoritativeFacts"
+    assert not any("playerHasRead" in fact for fact in payload["authoritativeFacts"]["events"])
+
+
+def test_a_remark_at_the_card_does_not_take_the_place_of_what_was_read(tmp_path):
+    import json
+    from core.ai.combat_narration import _read_on_the_card
+    from core.managers import combat_transaction as ct
+
+    path = tmp_path / "fight.json"
+    path.write_text(json.dumps(dict(_pans(), combatState=dict(pendingTurn=dict(
+        turnId="t", stage="intent_pending", playerExchanges=[dict(playerInput="I stab the eel.")])))))
+    ct.write_weapon_attack(str(path), "t", {"phase": "attack"}, player_message="You lunge. Roll!",
+                           requested_die="1d20", roll_lead="You lunge. Roll!")
+    ct.append_pending_player_input(str(path), "t", "Is it big?")
+    pending = ct.write_weapon_attack(str(path), "t", {"phase": "attack"}, player_message="It is. Still, roll!",
+                                     requested_die="1d20")
+    assert _read_on_the_card(pending["playerExchanges"]) == "You lunge."
+    ct.write_weapon_attack(str(path), "t", {"phase": "attack"}, player_message="You wheel. Roll!",
+                           requested_die="1d20", roll_lead="You wheel. Roll!")
+    ct.record_pending_player_request(str(path), "t", "Which hand?")
+    assert "rollLead" not in json.loads(path.read_text())["combatState"]["pendingTurn"]["playerExchanges"][-1]
+    assert _read_on_the_card([dict(rollLead="Roll to hit.")]) is None and _read_on_the_card([]) is None

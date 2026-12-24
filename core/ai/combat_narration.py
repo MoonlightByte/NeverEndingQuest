@@ -12,12 +12,14 @@ against it by keyword (D-KW-4).
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 
 from core.managers.combat_state import (
     combatant_presentation_name,
     display_status,
     participation_of,
+    resolve_creature_controller,
 )
 
 
@@ -369,6 +371,131 @@ def _fact_event(event, creatures, presentation=None):
     return {key: value for key, value in fact.items() if value is not None}
 
 
+# Words of the engine that stand where an act has no name of its own.
+_BARE_ACTS = ("defend", "adjudicated")
+
+
+def _acts(event):
+    """False for a turn the engine skipped: its actor could do nothing."""
+    return (event.get("outcome") or {}).get("kind") != "skipped"
+
+
+def _told_fact(fact, event, hero, lead):
+    """The fact as the storyteller of the fight (T097) reads it. No fact calls
+    itself "adjudicated". The fact of the player's hero also carries, behind the
+    names and before the numbers, ``heroAct`` (the planner's own sentence on the
+    act that was played) and ``playerHasRead`` (what the player read of it above
+    the dice card), and leaves out an act word that names no act."""
+    if fact.get("kind") == "adjudicated":
+        fact = {key: value for key, value in fact.items() if key != "kind"}
+    if not hero or not _acts(event):
+        return fact
+    act = (event.get("intent") or {}).get("description")
+    told = {}
+    for key, value in fact.items():
+        if key != "actionName":
+            told[key] = value
+            continue
+        if value not in _BARE_ACTS:
+            told[key] = value
+        if isinstance(act, str) and act.strip():
+            told["heroAct"] = act.strip()
+        if lead:
+            told["playerHasRead"] = lead
+    return told
+
+
+def _read_on_the_card(exchanges):
+    """What the player read of the act above the card of its first roll: the
+    planner's rollLead without its last sentence, which by the planner's rules
+    is the ask for the dice. None when no card showed one."""
+    lead = next((row["rollLead"] for row in reversed(exchanges) if isinstance(row.get("rollLead"), str)), "")
+    return " ".join(re.split(r"(?<=[.!?])\s+", lead.strip())[:-1]) or None
+
+
+def _falls(encounter, events):
+    """{combatantId: (place in the events, who struck, with what)} for the last
+    time each one went from above 0 HP to 0 in these events."""
+    creatures = _creature_map(encounter)
+    falls = {}
+    for place, event in enumerate(events):
+        act = _action_name(event)
+        blows = [(event.get("outcome"), None if act in _BARE_ACTS else act)]
+        bonus = event.get("bonusAction")
+        if isinstance(bonus, dict):
+            after = bonus.get("order") == "afterAction"
+            blows.insert(1 if after else 0, (bonus.get("outcome"), bonus.get("ability") or bonus.get("featureName")))
+        for outcome, act in blows:
+            for target in (outcome or {}).get("targets") or []:
+                if not isinstance(target, dict) or target.get("hpAfter") != 0 or not (target.get("hpBefore") or 0) > 0:
+                    continue
+                who = event.get("actorId")
+                falls[target.get("combatantId")] = (
+                    place, _display_name(creatures, who, presentation={
+                        who: combatant_presentation_name(encounter, who)}), act)
+    return falls
+
+
+def _struck_down_by(fall):
+    return "struck down by %s%s" % (fall[1], " (%s)" % fall[2] if fall[2] else "")
+
+
+def when_they_fell(encounter, events):
+    """{combatantId: when} for the down-scene rules of the storyteller: from
+    the order of the events and their typed hit points. Somebody at 0 HP whom
+    no event struck down was down before; of anybody else nothing is said."""
+    events = [event for event in (events or []) if isinstance(event, dict)]
+    falls = _falls(encounter, events)
+    acted = {}
+    for place, event in enumerate(events):
+        if _acts(event):
+            acted.setdefault(event.get("actorId"), place)
+    when = {}
+    for combatant_id, creature in _creature_map(encounter).items():
+        fall = falls.get(combatant_id)
+        if fall is not None:
+            first = acted.get(combatant_id)
+            when[combatant_id] = "%s, %s" % (
+                "acted first and fell only afterwards" if first is not None and first < fall[0]
+                else "fell in these events", _struck_down_by(fall))
+        elif creature.get("currentHitPoints") == 0:
+            when[combatant_id] = "down before these events"
+    return when
+
+
+def _player_words(encounter, events, exchanges, hero_ids):
+    """The note that closes the storyteller's request on a turn of the player's
+    hero: what the player wrote, the suggestion they answered, a question that
+    was not for dice with its answer, and when the hero fell afterwards. None
+    when the hero does nothing in these events or the receipt holds no words
+    (a round of the others, a save from before)."""
+    place = next((index for index, event in enumerate(events)
+                  if event.get("actorId") in hero_ids and _acts(event)), None)
+    written = [(row, str(row.get("playerInput") or "").strip()) for row in exchanges]
+    first = next((index for index, (_row, words) in enumerate(written) if words), None)
+    if place is None or first is None:
+        return None
+    offer = str(written[first][0].get("offeredAction") or "").strip()
+    lines = ["The player wrote for their hero: %s" % written[first][1]]
+    if offer:
+        lines.append("Suggestion the game had shown the player before that: %s" % offer)
+    for (ask, _words), (_row, answer) in zip(written[first:], written[first + 1:]):
+        question = str(ask.get("dmRequest") or "").strip()
+        for_dice = any(ask.get(key) for key in ("requestedPhase", "requestedDie", "requestedRoll"))
+        if question and answer and not for_dice:
+            lines += ["The game asked back: %s" % question, "The player answered: %s" % answer]
+    fall = _falls(encounter, events).get(events[place].get("actorId"))
+    if fall is not None and fall[0] > place:
+        lines.append("The hero did this first and fell only afterwards, %s." % _struck_down_by(fall))
+    lines.append(
+        "Note: the scene tells what the hero calls out here, and to whom, and how they move, in a few "
+        "words as the hero's own."
+        + (" If these words only accept the suggestion, the scene tells the act of the suggestion and "
+           "leaves these words out." if offer else "")
+    )
+    return "\n".join(lines)
+
+
 def _spell_references(facts):
     names = {
         fact.get("actionName")
@@ -428,7 +555,10 @@ def party_scene_time(path="party_tracker.json"):
 
 def build_scene_dossier(encounter, events, characters=None, scene_time=None):
     """Build the complete compact T097 scene, with exact facts last.
-    `scene_time` is the hour outside (party_scene_time), when known."""
+    `scene_time` is the hour outside (party_scene_time), when known.
+    `playerWords`, on a turn of the player's hero, closes the request."""
+    from core.managers.combat_transaction import live_exchanges
+
     encounter = encounter if isinstance(encounter, dict) else {}
     events = [event for event in (events or []) if isinstance(event, dict)]
     characters = characters if isinstance(characters, dict) else {}
@@ -506,8 +636,18 @@ def build_scene_dossier(encounter, events, characters=None, scene_time=None):
                 "actedThisRound": actor_id in (state.get("actedThisRound") or []),
             }
         )
-    facts = [_fact_event(event, creatures, presentation) for event in events]
     delivery = state.get("pendingDelivery") or {}
+    exchanges = live_exchanges(delivery)
+    hero_ids = {
+        combatant_id for combatant_id, creature in creatures.items()
+        if resolve_creature_controller(creature, state) == "human"
+    }
+    lead = _read_on_the_card(exchanges)
+    facts = [
+        _told_fact(_fact_event(event, creatures, presentation), event, event.get("actorId") in hero_ids, lead)
+        for event in events
+    ]
+    words = _player_words(encounter, events, exchanges, hero_ids)
     permitted = sorted(
         {
             str(value).strip()
@@ -546,8 +686,9 @@ def build_scene_dossier(encounter, events, characters=None, scene_time=None):
         },
         "ruleReferences": _spell_references(facts),
         "permittedNamedEntities": permitted,
-        # This must remain the final payload item. Provider adapters serialize
-        # dict insertion order, keeping the exact facts at the attention tip.
+        **({"playerWords": words} if words else {}),
+        # The exact facts end the dossier; only the player's words of a turn of
+        # their own hero stand behind them in the request (combat_agent).
         "authoritativeFacts": {
             "round": state.get("round"),
             "events": facts,
