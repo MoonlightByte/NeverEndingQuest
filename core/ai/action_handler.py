@@ -1676,23 +1676,40 @@ def _remove_location_transition_checkpoint():
 LAST_MOVE_ESCORTS_KEY = "lastMoveEscorts"
 
 
-def trip_under_way(party_tracker):
-    """#2577: the trip whose last move stopped short of its goal, while the party still
-    stands where that move ended: {"goal": id, "occupantIds": who came along on it}.
-    None at a trip's end, and on a save from before the goal was kept."""
+def last_move(party_tracker):
+    """#2577: the party's last move while it still stands where that move ended:
+    {"goal": id, or "" at a trip's end, "occupantIds": who came along on it}. None
+    elsewhere, and on a save from before the record was kept."""
     party = party_tracker if isinstance(party_tracker, dict) else {}
     record = party.get(LAST_MOVE_ESCORTS_KEY)
-    if not isinstance(record, dict) or not isinstance(record.get("goal"), str):
+    if not isinstance(record, dict):
         return None
     conditions = party.get("worldConditions")
     here = str((conditions if isinstance(conditions, dict) else {}).get("currentLocationId") or "")
     module = str(party.get("module") or "").replace(" ", "_")
-    if (not here or record.get("locationId") != here or record["goal"] in ("", here)
+    if (not here or record.get("locationId") != here
             or str(record.get("module") or "").replace(" ", "_") != module):
         return None
-    ids = record.get("occupantIds")
-    return {"goal": record["goal"],
+    goal, ids = record.get("goal"), record.get("occupantIds")
+    return {"goal": goal if isinstance(goal, str) and goal != here else "",
             "occupantIds": [oid for oid in ids if isinstance(oid, str) and oid] if isinstance(ids, list) else []}
+
+
+def _at_own_post(occupant_ids, party_tracker):
+    """#2577: those of these people who stand at a post of their own here (the module's
+    `recruitable: false`). They came home: no later move takes them along unasked."""
+    from core.nql import occupants
+
+    if not occupant_ids:
+        return set()
+    here = occupants.place_id(
+        party_tracker.get("module") or "", party_tracker["worldConditions"]["currentLocationId"])
+    try:
+        posts = occupants.own_posts()
+    except (OSError, ValueError, KeyError) as exc:
+        warning("OCCUPANTS: the posts were not read (%s)" % exc, category="location_transitions")
+        return set()
+    return {occupant_id for occupant_id in occupant_ids if posts.get(occupant_id) == here}
 
 
 def forget_last_move_escort(party_tracker, occupant_id):
@@ -1729,7 +1746,7 @@ def _record_last_move_escorts(checkpoint):
     party tracker, since the checkpoint is removed at completion. Written on
     every completed move ([] when nobody came along), so the key always means
     the last move; the same value is written once (a resumed completion).
-    #2577: with the goal, when the move stopped short of it (trip_under_way)."""
+    #2577: with the goal, when the move stopped short of it (last_move)."""
     module = str(checkpoint.get("module_name") or "")
     # A cross-module move's checkpoint names the module left; the record is
     # where the party arrived, so it takes the target module (#2081 C7).
@@ -3017,6 +3034,8 @@ def pre_validate_transition(
         # #1635: a typed goal beyond this move. The hop must lie on a
         # shortest path to it; all three legs use the same snapshot BFS so an
         # inter-area edge counts once in each.
+        from core.nql import travel as _travel
+
         toward_id = parameters.get("toward")
         if toward_id not in (None, "") and toward_id != new_location_id:
             nodes = snapshot.get("nodes", {})
@@ -3046,6 +3065,12 @@ def pre_validate_transition(
                 and from_hop.get("success") is True
                 and (len(path) - 1) + (len(from_hop["path"]) - 1) == len(goal_path) - 1
             )
+            if not on_way:
+                # #2577: the fewest steps may lead through a way that is closed to the party;
+                # where the engine itself stops a trip to that goal is on the way to it.
+                engine_way = _travel.engine_route(
+                    current_module, current_location_id, toward_id, goal_path) or {}
+                on_way = engine_way.get("verdict") == "halt" and engine_way.get("stop") == new_location_id
             if not on_way:
                 goal_name = node_name(toward_id)
                 if next_step:
@@ -3101,8 +3126,6 @@ def pre_validate_transition(
         # party stops at every place it has not visited, and passes visited
         # places freely unless a hostile is present). With no engine answer
         # the route check below stays NEQ's own (T021).
-        from core.nql import travel as _travel
-
         engine = _travel.engine_route(
             current_module, current_location_id, new_location_id, path,
             goal_id=goal_facts.get("goal_location_id"), goal_path=goal_route,
@@ -3603,11 +3626,15 @@ def named_occupants(draft):
 
 
 def trip_entries(draft):
-    """The people this draft brings along on its move and the goal it names for it: what a
-    reviewer has seen of a trip (carry_trip_into_draft)."""
-    keys = {"moveOccupant": "occupantId", "transitionLocation": "toward"}
-    entries = [_parameters_of(row).get(keys.get(row.get("action")))
-               for row in _draft_actions(draft) if isinstance(row, dict)]
+    """The people this draft brings along on its move and the goal of it, which is the place
+    itself when the draft names none beyond it: what a reviewer has seen of a trip
+    (carry_trip_into_draft)."""
+    entries = []
+    for row in _draft_actions(draft):
+        if isinstance(row, dict) and row.get("action") == "moveOccupant":
+            entries.append(_parameters_of(row).get("occupantId"))
+        elif isinstance(row, dict) and row.get("action") == "transitionLocation":
+            entries.append(_parameters_of(row).get("toward") or _parameters_of(row).get("newLocation"))
     return {entry for entry in entries if isinstance(entry, str) and entry}
 
 
@@ -3637,18 +3664,68 @@ def next_stop_of_trip(actions, party_tracker_data):
     return [dict(actions[0], parameters=move)] + [onward(action) for action in actions[1:]]
 
 
+def engine_stop_of_move(actions, party_tracker_data, snapshot, *, judged=()):
+    """#2577: a draft that names where the party is going, as the move the engine lets it
+    make this turn: to the first place where it stops the party, with the goal beyond it.
+    `actions` begins with the move and what is changed is returned as a new list; whoever
+    goes along to the place named goes along to the stop.
+
+    A stop that does not lead to the draft's own `toward` is a wrong guess at the way: the
+    goal stands and the engine finds the stop. Such a `toward` is dropped, and the trip ends
+    at the place named, when it is no place the party can go to and when a reviewer has seen
+    that goal in a draft of this turn (`judged`): a storyteller who then names the same place
+    again means it.
+
+    Unchanged when the engine gives no answer or no such stop, and when the reply also writes
+    a quest note, which may tell of the place named: the route check then sends it back."""
+    move = dict(_parameters_of(actions[0]))
+    here = party_tracker_data["worldConditions"]["currentLocationId"]
+    place = named = move.get("newLocation")
+    if not isinstance(named, str) or named in ("", here):
+        return actions
+
+    def ask(**parameters):
+        way = pre_validate_transition(
+            parameters, party_tracker_data, [], None, None, return_plan=True, engine_only=True,
+            module_snapshot=snapshot)
+        stop = parameters["newLocation"] if way.approved else way.intermediate_destination_id
+        return way, "" if stop == here else stop
+
+    way, stop = ask(**{key: move[key] for key in ("newLocation", "toward") if key in move})
+    goal = move.get("toward") or named
+    if way.reason_code == "not_toward_goal":
+        onward = ask(newLocation=goal)[1] if isinstance(goal, str) and goal not in (here, *judged) else ""
+        if onward:
+            place, stop = goal, onward
+        else:
+            goal, stop = named, ask(newLocation=named)[1]
+            move["toward"] = named
+    rows = actions[1:]
+    if (stop not in ("", named)
+            and not any(isinstance(row, dict) and row.get("action") == "updatePlot" for row in rows)
+            and ask(newLocation=stop, toward=goal)[0].approved):
+        move.update(newLocation=stop, toward=goal)
+        rows = [dict(row, parameters=dict(_parameters_of(row), locationId=stop))
+                if isinstance(row, dict) and row.get("action") == "moveOccupant"
+                and _parameters_of(row).get("locationId") in (named, place) else row for row in rows]
+    if move == _parameters_of(actions[0]):
+        return actions
+    return [dict(actions[0], parameters=move)] + rows
+
+
 def carry_trip_into_draft(actions, party_tracker_data, snapshot, *, named=(), judged=()):
     """#2577: what the engine already knows about a move, put into the draft before anyone
     reviews it. `actions` begins with the move and what is changed is returned as a new list.
 
     Party members walk with the party, so an entry that brings one along is taken out, and
-    so is a `toward` that only repeats the stop: such a draft ends the trip there. While a
-    trip is under way (trip_under_way) its goal is filled in when the draft names none and
-    the engine lets the party go to that stop on the way there, and everybody who came
-    along on the last move comes along again: a person who is still here, not hostile and
-    fit to walk. Nobody whom the draft itself names (`named`), and nothing that a reviewer
-    has already seen in a draft of this turn (`judged`): a storyteller who then leaves it
-    out means it."""
+    so is a `toward` that only repeats the stop: such a draft ends the trip there. While the
+    last move (last_move) stopped short of its goal, that goal is filled in when the draft
+    names none and the engine lets the party go to that stop on the way there. On every move
+    everybody who came along on the last one comes along again: a person who is still here,
+    not hostile, fit to walk and not at a post of their own. Nobody whom the draft itself
+    names (`named`); an entry that leaves somebody where they stand has said so and is taken
+    out. And nothing that a reviewer has already seen in a draft of this turn (`judged`): a
+    storyteller who then leaves it out means it."""
     from pathlib import Path
     from core.nql import occupants, posted_return
 
@@ -3665,22 +3742,31 @@ def carry_trip_into_draft(actions, party_tracker_data, snapshot, *, named=(), ju
     own_goal = move.get("toward")
     if own_goal == stop:
         del move["toward"]
-    trip = trip_under_way(party_tracker_data)
-    if trip:
-        goal = trip["goal"]
+
+    def stays(action):
+        return (isinstance(action, dict) and action.get("action") == "moveOccupant"
+                and _parameters_of(action).get("locationId") == here)
+
+    last, present = last_move(party_tracker_data) or {"goal": "", "occupantIds": []}, {}
+    if last["occupantIds"] or any(map(stays, rows)):
+        present = {person["id"]: person for person in occupants.present_people(party_tracker_data)}
+        rows = [action for action in rows
+                if not (stays(action) and _parameters_of(action).get("occupantId") in present)]
+    if last["goal"]:
+        goal = last["goal"]
         # A move the engine stops earlier keeps its own place as its goal for the correction.
         if (own_goal in (None, "") and goal != stop and goal not in judged
                 and pre_validate_transition(
                     {"newLocation": stop, "toward": goal}, party_tracker_data, [], None, None,
                     return_plan=True, engine_only=True, module_snapshot=snapshot).approved):
             move["toward"] = goal
-        present = {person["id"]: person for person in occupants.present_people(party_tracker_data)}
-        for occupant_id in trip["occupantIds"]:
-            person = present.get(occupant_id)
-            if (person and occupant_id not in companions and occupant_id not in named and occupant_id not in judged
-                    and person.get("attitude") != "hostile" and posted_return._travel_sheet(person, Path("."))[1]):
-                rows.append({"action": "moveOccupant",
-                             "parameters": {"occupantId": occupant_id, "locationId": stop}})
+    along = [occupant_id for occupant_id in last["occupantIds"]
+             if occupant_id in present and occupant_id not in companions and occupant_id not in named
+             and occupant_id not in judged and present[occupant_id].get("attitude") != "hostile"
+             and posted_return._travel_sheet(present[occupant_id], Path("."))[1]]
+    home = _at_own_post(along, party_tracker_data)
+    rows += [{"action": "moveOccupant", "parameters": {"occupantId": occupant_id, "locationId": stop}}
+             for occupant_id in along if occupant_id not in home]
     if move == _parameters_of(actions[0]) and rows == actions[1:]:
         return actions
     return [dict(actions[0], parameters=move)] + rows
@@ -3939,7 +4025,8 @@ def last_move_escort_sentence(party_tracker, world):
     Party stats ("" when none). From the tracker's lastMoveEscorts, kept only
     while the record is this module's and this place's, for each person
     present here now (count above 0, as occupants.present_people) who is not
-    a party NPC. A tracker without the key reads as no escorts."""
+    a party NPC and not back at a post of their own (#2577). A tracker without
+    the key reads as no escorts."""
     from core.nql import occupants as _occupants
 
     party = party_tracker if isinstance(party_tracker, dict) else {}
@@ -3972,7 +4059,9 @@ def last_move_escort_sentence(party_tracker, world):
             or occupant.get("count", 1) <= 0
         ):
             continue
-        rows.append("%s (%s)" % (occupant_id, occupant.get("name") or occupant_id))
+        rows.append((occupant_id, "%s (%s)" % (occupant_id, occupant.get("name") or occupant_id)))
+    home = _at_own_post([occupant_id for occupant_id, _ in rows], party)
+    rows = [text for occupant_id, text in rows if occupant_id not in home]
     if not rows:
         return ""
     return " With you since your last move, not party members: %s." % "; ".join(rows)

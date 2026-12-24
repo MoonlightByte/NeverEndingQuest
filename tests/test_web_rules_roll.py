@@ -2319,6 +2319,62 @@ def test_an_accepted_trip_is_carried_on_only_when_nothing_was_settled_before_it(
     assert seen == [(far, whole, [timed]) if beside == "nothing" else (move, short, [clock])]
 
 
+@pytest.mark.parametrize("unread", [True, False])
+@pytest.mark.parametrize("ends", ["fails", "is stale"])
+def test_words_of_a_move_that_nobody_reviewed_are_not_kept(bargain, monkeypatch, unread, ends):
+    """The reviewer read one line in their place, so a move that fails leaves its actions alone in the story.
+    A draft that goes back to review keeps its words, and the next pass knows again whether they were read."""
+    import json
+    from types import SimpleNamespace
+    import main
+
+    game, told = bargain, []
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    reply = json.dumps({"narration": "They go and find the mill burnt.", "actions": [move, clock]})
+    stale = {"retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}
+
+    def travel(action, party, place, history, *args, action_context=None, **kwargs):
+        told.append((action_context["departure_narration"], json.loads(history[-1]["content"])["narration"]))
+        return {"status": "error", "success": False, "response_data": stale if ends == "is stale" else {}}
+
+    monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop", lambda plan, rows, party: (plan, rows))
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    history = [{"role": "user", "content": "Player: To the mill."}]
+    context = {"candidate": reply, "player_line": "To the mill.", "player_input": "To the mill.", "words_unread": unread,
+               "accepted_history": list(history), "party_snapshot": game.party, "npc_voice_batch": None,
+               "review_feedback": None, "campaign_end": False, "player_turn": True}
+    result = main.process_ai_response(reply, game.party, {}, history, player_input="To the mill.", review_context=context,
+                                      approved_transition_plan=SimpleNamespace(travel_minutes=8))
+    words = "" if unread else "They go and find the mill burnt."
+    assert told == [(words, words)] and game.shown == []
+    if ends == "fails":
+        kept = [json.loads(row["content"]) for row in history if row["role"] == "assistant"]
+        assert kept == [{"narration": words, "actions": [move, clock]}] and history[-1]["role"] == "system"
+        return
+    assert len(history) == 1 and result["review_context"]["candidate"] == reply
+    with monkeypatch.context() as refused:
+        refused.setattr(game.xp, "problem", lambda *a: "Not now.")
+        back = main.process_ai_response(reply, game.party, {}, history, player_input="To the mill.", review_context=context,
+                                        approved_transition_plan=SimpleNamespace(travel_minutes=8))
+    assert (back["status"], back["error"], back["candidate"]) == ("invalid_transition_actions", "Not now.", reply)
+    passed = []
+
+    def review(candidate, **kwargs):
+        assert candidate == reply
+        return {"status": "accepted", "candidate": reply, "review_feedback": None, "player_turn": True,
+                "approved_transition_plan": None, "words_unread": unread}
+
+    monkeypatch.setattr(main, "_review_dm_candidate", review)
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "V")
+    monkeypatch.setattr(main, "prepare_conversation_for_ai_request", lambda rows: {
+        "party_tracker_data": game.party, "module_snapshot": None, "installed_module_references": ""})
+    monkeypatch.setattr(main, "get_location_data_from_party_tracker", lambda party: {})
+    monkeypatch.setattr(main, "process_ai_response", lambda *a, review_context=None, **k: (
+        passed.append(review_context["words_unread"]), {"status": "continue"})[1])
+    main.resolve_retryable_ai_result(result, game.party, {}, history, player_input="To the mill.")
+    assert passed == [unread]
+
+
 def test_what_changes_hands_goes_behind_the_settlement_wherever_it_is_listed(bargain):
     import json
     import main

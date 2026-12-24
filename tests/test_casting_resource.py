@@ -342,6 +342,162 @@ def test_revive_companion_with_declared_condition(tmp_path, monkeypatch, case, a
     assert "unconscious" not in saved["condition_affected"] and saved["condition"] == "none"
 
 
+def test_two_rows_of_one_short_name_are_asked_about_again():
+    """Which map is meant is for the updater to say: its entry stays, and is refused and asked again as before."""
+    updater = importlib.import_module("updates.update_character_info")
+    sheet = {"equipment": [{"item_name": name, "quantity": 1} for name in ("Map (upper halls)", "Map (lower halls)")]}
+    for last in (False, True):
+        delta = {"equipment": [_less("Map")]}
+        assert updater._drop_removals_not_asked(sheet, delta, "Hands over the map.", last) == []
+        assert delta == {"equipment": [_less("Map")]}
+        assert "not on the sheet" in updater._split_equipment_quantity_deltas(sheet, delta, True)[1]
+        delta = {"equipment": [_less("Map (lower halls)")]}
+        assert updater._drop_removals_not_asked(sheet, delta, "Hands over the map.", last) == []
+        assert delta == {"equipment": [_less("Map (lower halls)")]}
+
+
+def test_the_words_that_name_an_item():
+    updater = importlib.import_module("updates.update_character_info")
+    words = updater._name_words
+    assert words("The Key of the 3 Guilds and Halls") == {"key", "guild", "hall"}
+    assert words("Sila\u2019s Keys") == words("SILA'S KEY") == {"key"}
+    assert words("Odrik's") == {"odrik"} and words("The 13") == set()
+    # A name without such a word cannot be missing from a change.
+    sheet, delta = {"equipment": [{"item_name": "The 13", "quantity": 1}]}, {"equipment": [_less("The 13")]}
+    assert updater._drop_removals_not_asked(sheet, delta, "Deals the cards.", False) == []
+
+
+def _less(name, count=-1, **more):
+    return dict({"item_name": name, "quantityDelta": count}, **more)
+
+
+POTION = "Potion of Healing"
+ONE_MORE = _less(POTION, 1)
+@pytest.mark.parametrize("changes,tries,kept,left_out", [
+    # Everyday words: one word of the name is enough.
+    ("Drank a healing potion.", [[_less(POTION)]], {POTION: 1}, None),
+    ("Gave the potion to Kael.", [[_less(POTION)]], {POTION: 1}, None),
+    ("Left the rope behind.", [[_less("Hempen Rope (50 feet)")]], {"Hempen Rope (50 feet)": 0}, None),
+    ("Fitted the clapper into the North Tower bell.", [[_less("Silver bell clapper")]], {"Silver bell clapper": 0}, None),
+    ("Handed the letter over to Maelo.", [[_less("Letter bearing the twisted-tree sigil")]],
+     {"Letter bearing the twisted-tree sigil": 0}, None),
+    ("Pays the sluice keeper with two tokens.", [[_less("Brass Token of the Low Fire", -2)]],
+     {"Brass Token of the Low Fire": 1}, None),
+    ("Eats two goodberries.", [[_less("Goodberry", -2)]], {"Goodberry": 8}, None),
+    # Two recorded evenings: the thing was not on the sheet, and another item was taken for it.
+    ("Remove the iron-banded chest and its alchemical supplies from inventory. Add 1 Potion of Healing to inventory.",
+     [[_less("Sila's Key"), ONE_MORE]], {POTION: 3}, "Sila's Key"),
+    ("Remove 1 Uncorrupted heartwood staff. Remove 1 Vial of dryad tears.", [[_less("Silver bell clapper")]], {},
+     "Silver bell clapper"),
+    ("Returns the iron-banded chest to Sila.", [[_less("Sila's Key")]], {}, "Sila's Key"),
+    # A name that is on no row is asked for again: the updater finds the right one, or takes the guild's key, or gives up.
+    ("Drank a healing potion.", [[_less("Healing Potion")], [_less(POTION)]], {POTION: 1}, None),
+    ("Drank a healing potion.", [[{"item_name": "Healing Potion", "quantity": 0}], [_less(POTION)]], {POTION: 1}, None),
+    ("Gives the guild\u2019s key back.", [[_less("Guild's Key")], [_less("Guild Key")]], {"Guild Key": 0}, None),
+    ("Remove the bellows valve and its bolts. Add 1 Potion of Healing.",
+     [[_less("Bellows Valve"), ONE_MORE], [_less("Guild Key"), ONE_MORE]], {POTION: 3}, "Guild Key"),
+    ("Remove the bellows valve and its bolts. Add 1 Potion of Healing.", [[_less("Bellows Valve"), ONE_MORE]] * 3,
+     {POTION: 3}, "Bellows Valve"),
+    ("Remove the bellows valve.", [[{"item_name": "Bellows Valve", "quantity": 0}]] * 3, {}, "Bellows Valve"),
+    ("Remove the bellows valve.", [[{"item_name": "Guild Key", "quantity": 0}]], {}, "Guild Key"),
+    ("Finds the torchbearer's bellows valve gone.", [[_less("Torch")]], {}, "Torch"),
+    ("Remove the hammer head (item:1) and the bellows valve.", [[_less("hammer head"), _less("Guild Key")]],
+     {"Hammer Head": 0}, "Guild Key"),
+    ("Remove the hammer head, the bellows valve and the sluice pin.",
+     [[_less("Hammer Head"), _less("Bellows Valve"), _less("Sluice Pin"), _less("Torch", -5)]] * 3, {"Hammer Head": 0},
+     "Bellows Valve, Sluice Pin, Torch"),
+    # A stack, some of it and all of it; the end in brackets may be missing in the updater's answer.
+    ("Hands over 5 torches.", [[_less("Torches", -5)]], {"Torch": 0}, None),
+    ("Eats one ration.", [[_less("Rations")]], {"Rations (1 day)": 2}, None),
+    ("Eats 1 Rations (1 day).", [[_less("Ration (1 day)")]], {"Rations (1 day)": 2}, None),
+    ("Walks on to the second forge.", [[_less("Rations (1 day)")]], {}, "Rations (1 day)"),
+    # An item that has got a name of its own: by that name, and by its id.
+    ("Drinks Brunna\u2019s thanks.", [[_less("Brunna's Thanks")]], {"Brunna's Thanks": 0}, None),
+    ("Drinks the potion of healing (item:4).", [[_less(POTION, nql_id="item:4")]], {"Brunna's Thanks": 0}, None),
+    ("Drinks the potion of healing (item:4).", [[_less("Brunna's Thanks")]], {"Brunna's Thanks": 0}, None),
+    ("The hammer head is called Low Song from now on.",
+     [[{"item_name": "Hammer Head", "quantity": 0},
+       {"item_name": "Low Song", "item_type": "miscellaneous", "quantity": 1, "description": "It hums."}]],
+     {"Hammer Head": 0, "Low Song": 1}, None),
+    # What stays or comes is never asked about.
+    ("Lights up the stair.", [[{"item_name": "Torch", "equipped": False}, ONE_MORE]], {POTION: 3}, None),
+])
+def test_only_what_the_change_names_leaves_the_sheet(tmp_path, monkeypatch, changes, tries, kept, left_out):
+    """In an adventure nobody ships: a removal takes no item the change does not name, and the rest of the change and
+    of the reply goes on. Only the log says so."""
+    import main
+    from core.ai import action_handler
+    from core.managers import checks_runtime, checks_state, effects_runtime
+    from core.nql import game_clock
+    from web import shared_state
+
+    updater = importlib.import_module("updates.update_character_info")
+    who = "Tamsin Reed"
+    sheet = json.loads((ROOT / "tests/fixtures/startup-authored-alden.json").read_text(encoding="utf-8"))["character"]
+    row = {"item_type": "miscellaneous", "description": "From the guild.", "quantity": 1, "equipped": False}
+    held = {"Guild Key": 1, "Hammer Head": 1, "Torch": 5, "Rations (1 day)": 3, "Brunna's Thanks": 1, POTION: 2,
+            "Hempen Rope (50 feet)": 1, "Silver bell clapper": 1, "Letter bearing the twisted-tree sigil": 1,
+            "Brass Token of the Low Fire": 3, "Goodberry": 10, "Sila's Key": 1}
+    sheet.update(name=who, equipment=[dict(row, item_name=name, quantity=count, nql_id=f"item:{n}")
+                                      for n, (name, count) in enumerate(held.items())])
+    party = {"partyMembers": [who], "partyNPCs": [], "module": "The_Three_Cold_Forges",
+             "worldConditions": dict(game_clock.START)}
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    path = tmp_path / "tamsin_reed.json"
+    path.write_text(json.dumps(sheet), encoding="utf-8")
+    calls, advances, logged, shown = [], [], [], []
+    log = updater.info
+    monkeypatch.setattr(updater, "info", lambda text, **kw: (
+        logged.append(text) if text.startswith("STOCK: ") else None, log(text, **kw)))
+
+    def scripted(task, client, **kwargs):
+        calls.append(task)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+            content=json.dumps({"equipment": tries[len(calls) - 1]})))], model="offline-script")
+
+    monkeypatch.setattr(updater, "capture_and_fanout", scripted)
+    for module in (updater, effects_runtime):
+        monkeypatch.setattr(module, "get_character_path", lambda *args: str(path))
+    monkeypatch.setattr(updater, "load_conversation_history", lambda: [])
+    monkeypatch.setattr(updater, "USAGE_TRACKING_AVAILABLE", False)
+    monkeypatch.setattr(updater.AICharacterValidator, "validate_and_correct_character_smart_with_result",
+                        lambda self, candidate, **kw: SimpleNamespace(data=candidate, changed=False, success=True))
+    monkeypatch.setattr(effects_runtime, "campaign_effects_migrated", lambda: True)
+    monkeypatch.setattr(checks_state, "CHECKS_STATE_PATH", str(tmp_path / "modules/checks_state.json"))
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda row, **kw: shown.append(row) or True)
+    monkeypatch.setattr(game_clock, "advance_minutes", lambda minutes, *a: advances.append(int(minutes)) or True)
+
+    def stock(saved):
+        out = {}
+        for item in saved["equipment"]:
+            out[item["item_name"]] = out.get(item["item_name"], 0) + item["quantity"]
+        return {name: count for name, count in out.items() if count}
+
+    left = {name: count for name, count in {**held, **kept}.items() if count}
+    actions = [{"action": "updateCharacterInfo", "parameters": {"characterName": who, "changes": changes}},
+               {"action": "updateTime", "parameters": {"timeEstimate": 10}}]
+    # Worked out first and written later.
+    carried, = action_handler.prepare_carried_changes(actions[:1], party, actions=actions)
+    assert calls == ["T079"] * len(tries) and stock(carried["after"]) == left
+    said = [f"STOCK: not removed from {who}'s sheet, because it is not there or the change does not name it: {left_out}"
+            ] if left_out else []
+    assert logged == said
+    calls.clear(), logged.clear()
+    # Written at once.
+    main.process_ai_response(json.dumps({"narration": "Fixture.", "actions": actions}), party, {},
+                             [{"role": "user", "content": "Fixture"}])
+    assert calls == ["T079"] * len(tries) and advances == [10] and logged == said
+    assert stock(json.loads(path.read_text(encoding="utf-8"))) == left
+    assert not checks_runtime.check_results_note(1) and "emoved from" not in json.dumps(shown)
+    # A change that comes from no storyteller's reply is carried out as it always was.
+    if left_out == "Guild Key":
+        calls.clear()
+        path.write_text(json.dumps(sheet), encoding="utf-8")
+        assert updater.update_character_info(who, changes, "player")
+        assert stock(json.loads(path.read_text(encoding="utf-8"))) == {
+            name: count for name, count in {**held, **kept, "Guild Key": 0}.items() if count}
+
+
 @pytest.mark.parametrize("down,explicit", [("Scout Kira", False), ("Scout Kira", True), ("Sylwen", True)])
 def test_short_rest_down_member_does_not_block_another(tmp_path, monkeypatch, down, explicit):
     from core.managers import checks_state, effects_runtime, rest_manager

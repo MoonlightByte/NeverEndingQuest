@@ -119,6 +119,14 @@ def _world(root: str, joins: Tuple[Tuple[str, str, int], ...] = (), *, posts=Non
     return world, places, game
 
 
+def own_posts(root: str = ".") -> Dict[str, str]:
+    """{occupant id: place id} for everybody whom a module declares at a post of
+    their own (a being with `recruitable: false`, at its home)."""
+    posts: Dict[str, str] = {}
+    _world(root, posts=posts)
+    return posts
+
+
 def _held_party(root: str) -> Optional[Dict[str, Any]]:
     """The document's party and character places (C10a), so the world keeps
     declaring a member the document's party still holds."""
