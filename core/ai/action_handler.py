@@ -6435,10 +6435,11 @@ def _cast_by_this_reply(payments, index):
     return SPELL_KEYS_BY_NAME.get(record.get("name")) == action["parameters"]["castingResource"].get("spell")
 
 
-def _payment_label(action):
-    """A staged payment as the notice names it, from its typed fields (#1731)."""
+def _payment_label(action, feature=None):
+    """A staged payment as the notice names it, from its typed fields (#1731).
+    ``feature``: the held use of a feature that the change states in words."""
     parameters = action.get("parameters") or {}
-    choice = parameters.get("castingResource") or {}
+    choice = parameters.get("castingResource") or {"kind": "feature", "featureName": feature}
     if choice.get("kind") == "slot" and type(choice.get("level")) is int:
         resource = "level %d spell slot" % choice["level"]
     elif choice.get("kind") == "feature" and isinstance(choice.get("featureName"), str):
@@ -6464,7 +6465,8 @@ def _encounter_payment_lines(payments):
     committed = [_action_label(payments["actions"][index]) for index in payments["committed"] if index not in waiting]
     if payments["paid"]:
         committed, staged = committed + staged, []
-    staged += [_payment_label(payments["actions"][index]) for index in payments["held"] + waiting]
+    staged += [_payment_label(payments["actions"][index], (payments["holds"].get(index) or {}).get("name"))
+               for index in payments["held"] + waiting]
     lines = []
     if staged:
         lines.append("Not spent: %s (the payment waits for the fight)." % "; ".join(staged))

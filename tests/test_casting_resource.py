@@ -329,6 +329,7 @@ def _use_feature(tmp_path, monkeypatch, feature, pays, said, offered="I breathe 
     sheet = json.loads((ROOT / "tests/fixtures/startup-authored-alden.json").read_text(encoding="utf-8"))["character"]
     sheet.update(name="Ysolde Karr", temporaryEffects=[], hitPoints=5, equipment=[], **fields)
     sheet["classFeatures"] = [json.loads(json.dumps(feature))]
+    sheet["spellcasting"]["spellSlots"]["level1"] = {"current": 2, "max": 2}
     paths = {name: tmp_path / file for name, file in (("Ysolde Karr", "hero.json"), ("Bero Vint", "friend.json"))}
     for name, path in paths.items():
         path.write_text(json.dumps({**sheet, "name": name}), encoding="utf-8")
@@ -365,7 +366,8 @@ def _use_feature(tmp_path, monkeypatch, feature, pays, said, offered="I breathe 
     if payments["staged"]:
         result = action_handler._pay_encounter(payments, tracker, {}, history, None, None)
     saved = json.loads(paths[who].read_text(encoding="utf-8"))
-    return SimpleNamespace(sheet=saved, left=saved["classFeatures"][0]["usage"]["current"], asked=asked, history=history,
+    return SimpleNamespace(sheet=saved, left=(saved["classFeatures"][0].get("usage") or {}).get("current"),
+                           slots=saved["spellcasting"]["spellSlots"]["level1"]["current"], asked=asked, history=history,
                            running=[row["name"] for row in saved["temporaryEffects"]], payments=payments,
                            stopped=(result or {}).get("status") == "needs_response",
                            lines=action_handler._encounter_payment_lines(payments))
@@ -381,7 +383,7 @@ def test_a_feature_declared_for_the_fight_is_left_to_the_fight(tmp_path, monkeyp
         "operation": "add", "effect": dict(_EARLY, concentration=False, **effect), "remove": {}}} if effect else {})}
     end = _use_feature(tmp_path, monkeypatch, _KILN, pays, said)
     assert (end.left, end.running, end.stopped) == (2, [], False)
-    assert end.lines.startswith("Not spent: ") and end.lines.endswith("in this reply: none.")
+    assert end.lines.startswith("Not spent: Ysolde Karr's Kiln Breath use") and end.lines.endswith("in this reply: none.")
     assert "Typed castingResource" not in end.asked[0]
 
 
@@ -416,6 +418,29 @@ def test_a_feature_used_before_the_fight_is_paid_once(tmp_path, monkeypatch, fea
 ], ids=["healed", "counts"])
 def test_a_feature_that_already_did_something_is_paid_before_the_fight(tmp_path, monkeypatch, said, left):
     assert _use_feature(tmp_path, monkeypatch, _KILN, _TYPED, said).left == left
+
+
+_CAST = {"name": "Spellcasting", "description": "You cast spells."}
+
+
+@pytest.mark.parametrize("name", ["cure_wounds", "Cure Wounds", "cure wounds", "CURE_WOUNDS", "Cure Wounds [cure_wounds]"])
+@pytest.mark.parametrize("feature", [_CAST, _KILN], ids=["spellcasting", "a-feature-with-uses"])
+def test_a_real_spell_is_never_paid_as_a_feature(tmp_path, monkeypatch, feature, name):
+    pays = {"kind": "feature", "featureName": feature["name"], "spell": name}
+    end = _use_feature(tmp_path, monkeypatch, feature, pays, {"spellSlotDelta": {"level1": -1}}, offered=None)
+    assert end.stopped and (end.left, end.slots) == (2 if feature is _KILN else None, 2)
+
+
+@pytest.mark.parametrize("feature,said,left,slots", [
+    (_CAST, {"spellSlotDelta": {"level1": -1}}, None, 1),  # no uses of its own, and the change spends a slot
+    (_KILN, {"spellSlotDelta": {"level1": -1}}, 1, 1),
+    (_KILN, {"spellSlotDelta": {"level1": 1}}, 2, 2),  # a slot comes back only through regainsSlots, as in words
+], ids=["spellcasting", "a-feature-with-uses", "regained"])
+def test_a_slot_that_the_change_of_a_feature_spends_stays_spent(tmp_path, monkeypatch, feature, said, left, slots):
+    for offered in (None, "I breathe on the eel."):
+        end = _use_feature(tmp_path, monkeypatch, feature, {"kind": "feature", "featureName": feature["name"]}, said,
+                           offered=offered)
+        assert (end.left, end.slots, end.stopped) == (left, slots, said["spellSlotDelta"]["level1"] > 0)
 
 
 @pytest.mark.parametrize("pays", [_TYPED, None], ids=["typed", "in-words"])

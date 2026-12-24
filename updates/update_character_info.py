@@ -3452,10 +3452,12 @@ Character Role: {character_role}
                 if feature_used:
                     payment = feature_use_delta(
                         character_data, feature_used, casting_resource, updates.get("featureUseDelta"))
-                updates.pop("spellSlotDelta", None)
+                else:
+                    updates.pop("spellSlotDelta", None)
                 updates.pop("featureUseDelta", None)
                 updates.update(payment)
-            elif isinstance(updates.get("spellSlotDelta"), dict) and any(
+            # A feature's use reads as one stated in words: a slot that the change spends stays spent.
+            if (payment is None or feature_used) and isinstance(updates.get("spellSlotDelta"), dict) and any(
                     type(amount) is int and amount > 0 for amount in updates["spellSlotDelta"].values()):
                 # #1680: outside a rest a slot comes back only through what
                 # regains it, typed: a feature use or an item charge.
@@ -3516,6 +3518,7 @@ Character Role: {character_role}
                     held = _only_a_feature_use(character_data, updates, early)
                     waits = updates
                 opening_hold["held"] = bool(held)
+                opening_hold["name"] = held
                 if held:
                     # A payment the pool cannot cover still stops the fight (#1731).
                     refusal = prepare_character_delta(

@@ -117,6 +117,23 @@ def keyed_spell_name(name: Any, shown: Any = None) -> Any:
     return "%s [%s]" % (shown, key) if key else shown
 
 
+def _spell_word(text: str) -> str:
+    return " ".join(text.replace("_", " ").casefold().split())
+
+
+_SPELL_WORDS = frozenset(_spell_word(word) for word in (*SPELL_LEVELS, *SPELL_KEYS_BY_NAME))
+
+
+def names_a_spell(spell: Any) -> bool:
+    """Whether a castingResource's ``spell`` means a repository spell: its key,
+    its shown name or an alias, in any capitals, also as "Name [key]". Without
+    a readable repository every stated spell counts as one."""
+    if not isinstance(spell, str):
+        return bool(spell)
+    return bool(spell.strip()) and (not SPELL_LEVELS or any(
+        _spell_word(part) in _SPELL_WORDS for part in (spell, *spell.replace("]", "[").split("["))))
+
+
 SLOT_LEVEL_KEYS = frozenset("level%d" % level for level in range(1, 10))
 
 
@@ -162,13 +179,13 @@ def _slot_recovery_problem(choice: Dict[str, Any], sheet: Any) -> Optional[Tuple
 
 def feature_use_paid(choice: Any, sheet: Any) -> Optional[str]:
     """The stored name of the feature whose own use a castingResource pays, or
-    None. Such a payment buys no spell: its kind is feature, it names no spell
-    the repository has, and the sheet holds the feature, whatever gives it, and
+    None. Such a payment buys no spell: its kind is feature, it names no real
+    spell, and the sheet holds the feature, whatever gives it, and
     not as a feat's free cast (that one needs the spell it pays for). What it
     takes from the sheet: feature_use_delta."""
     if not isinstance(choice, dict) or choice.get("kind") != "feature" or is_slot_recovery(choice):
         return None
-    if choice.get("spell") and (not SPELL_LEVELS or choice["spell"] in SPELL_LEVELS):
+    if names_a_spell(choice.get("spell")):
         return None
     name = _feature_on_sheet(sheet, choice.get("featureName"))
     casts = name is None or any(isinstance(feat, dict) and feat.get("name") == name and feat.get("grantedSpells")
@@ -229,7 +246,7 @@ def casting_resource_problem(choice: Any, sheet: Any) -> Optional[Tuple[str, str
                 "(the key feats[].grantedSpells stores)")
     level = SPELL_LEVELS.get(spell)
     if level is None and SPELL_LEVELS:
-        return ("unknown_spell", unusable or "castingResource spell %r is not a spell repository key" % spell)
+        return ("unknown_spell", unusable if unusable and not names_a_spell(spell) else "castingResource spell %r is not a spell repository key" % spell)
     if level == 0:
         return ("cantrip_no_payment", "%s is a cantrip; a cantrip takes no castingResource" % spell)
     if choice.get("kind") == "feature":
