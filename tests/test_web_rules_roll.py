@@ -2114,6 +2114,35 @@ def test_some_of_a_beaten_group_may_be_killed_or_set_free(group_game, tmp_path, 
 
 
 @SMITHS
+def test_a_group_beaten_again_after_it_was_set_free_is_paid_once(group_game):
+    """In an adventure nobody has written yet: only the one who was never beaten is still owed."""
+    game = group_game
+    game.engine('count occupant "%s" as 3;')
+    assert game.fight(1, 2) == 2 * 25 // 2 and game.row()["count"] == 1
+    # The third leaves, the beaten are let go, and all are back; then the three beaten are let go and are back.
+    for number, (going, owed) in enumerate((((1, 2), 25 // 2), ((3,), 0)), 2):
+        for count in going:
+            freed = game.action(count, method=None)["parameters"]
+            turn = "free:%d:%d" % (number, count)
+            assert game.occupants.apply_dm_action("resolveOccupant", freed, turn, game.module, "RO06")["ok"]
+        game.engine('return occupant "%s" from departed "agreed to go" by 3;')
+        assert game.row()["count"] == 3 and game.fight(number, 3) == owed and game.row()["count"] == 0
+    # Nobody of them came back: foes of the same kind who come to this place are others.
+    assert game.fight(4, 2, bind=False) == 2 * 25 // 2
+
+
+@SMITHS
+def test_a_fight_older_than_the_count_of_a_group_takes_no_pay_from_the_next(group_game, tmp_path):
+    import json
+
+    game, folder = group_game, tmp_path / "modules" / "encounters"
+    folder.mkdir()
+    foe = {"type": "enemy", "name": "Smith_1", "monsterType": game.oid.rsplit("/", 1)[1], "status": "dead"}
+    (folder / "encounter_RO06-E1.json").write_text(json.dumps({"encounterId": "RO06-E1", "creatures": [foe]}))
+    assert "count" not in game.row() and game.fight(2, 2) == 2 * 25 // 2
+
+
+@SMITHS
 @pytest.mark.parametrize("count, left", [(1, [("defeated", 2)]), (2, [("defeated", 1)]), (None, [])])
 def test_the_beaten_of_two_fights_are_taken_in_turn_and_once(group_game, count, left):
     """A retried turn finds the first of them gone and would name others: the record shows that it is done."""

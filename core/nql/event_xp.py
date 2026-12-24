@@ -1591,13 +1591,16 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
 
 
 def _paid_members_in_fight(root, encounter, bound, groups, rows, place, paid):
-    """Creatures of a group that was settled before, past its unpaid members."""
+    """Creatures of a group that was settled or beaten before, past its unpaid members.
+    Beaten ones fight again only when the record shows them back; where it shows nobody,
+    or was never counted, the foes of this fight are others and are paid (#2577)."""
     from utils.xp import is_defeated
 
-    settled = {oid: groups[oid] for oid in set(bound.values()) if oid in groups and _settled_members(paid, oid)}
-    if not settled:
+    here = {oid: groups[oid] for oid in set(bound.values()) if oid in groups}
+    if not here:
         return set()
-    earlier = _fallen_members(root, settled, rows, place, skip=encounter.get("encounterId"))
+    earlier = _fallen_members(root, here, rows, place, skip=encounter.get("encounterId"))
+    settled = [oid for oid in here if _settled_members(paid, oid) or earlier[oid] and rows[oid].get("count")]
     excluded = set()
     for oid in settled:
         size = rows[oid].get("count", 0) + _gone(rows[oid])
