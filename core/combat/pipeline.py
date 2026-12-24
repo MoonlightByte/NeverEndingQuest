@@ -1097,8 +1097,12 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             )
         elif mode == "adjudicated":
             target = combatant_by_id(next_encounter, intent.get("targetId"))
+            from core.ai.srd_roll_contracts import is_spell_attack
+
+            attacks = intent.get("action") == "attack" or (
+                controller != "human" and is_spell_attack(intent, on_cast=True))
             if (
-                intent.get("action") == "attack"
+                attacks
                 and target is not None
                 and target.get("combatantId") != actor_id
                 and not intent.get("targets")
@@ -1124,12 +1128,12 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                     "%s's attack on %s states no outcome. %s"
                     % (actor.get("name") or actor_id, target.get("name") or target.get("combatantId"), remedy),
                     actor_id,
-                    {"retryable": True},
+                    {"retryable": True, **({"castRefused": "noOutcome"} if intent.get("action") == "cast" else {})},
                 )
                 if controller != "human":
                     raise no_outcome
             elif (
-                intent.get("action") == "attack"
+                attacks
                 and not intent.get("targetId")
                 and not intent.get("targets")
                 and not intent.get("effects")

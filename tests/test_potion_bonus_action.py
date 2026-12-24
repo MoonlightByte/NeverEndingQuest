@@ -3984,3 +3984,166 @@ def test_a_companions_card_says_which_spells_are_ready():
     # Nobody without spells is told about any.
     for casting in (None, {}, {"spells": {"cantrips": []}, "spellSlots": {"level1": {"current": 0, "max": 0}}}):
         assert not any("Spells ready" in row for row in _combat_capabilities({"name": "Finn", "spellcasting": casting}))
+
+
+def _own_row_turn(tmp_path, monkeypatch, plans, face=15, kind="npc", rows=None, slots=2, twins=False):
+    """One whole turn of Orrin Vashti of the Salt Orchard, an invented caster:
+    what was told back to the planner, the committed event, the slots left."""
+    from core.combat import resolver
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(resolver, "_take_roll", lambda rolls, die, purpose, **kwargs: face if die == "d20" else 3)
+    encounter, sheets = world()
+    hero, foe = encounter["creatures"]
+    side = hero["faction"] if kind == "npc" else foe["faction"]
+    target = "g0" if kind == "npc" else "p"
+    encounter["combatState"] = {"pipelineMode": "agentic"}
+    orrin = {"combatantId": "o", "name": "Orrin Vashti", "type": kind, "faction": side, "status": "alive",
+             "currentHitPoints": 9, "maxHitPoints": 9, "initiative": 20, "armorClass": 12}
+    encounter["creatures"] = [dict(hero, initiative=1, currentHitPoints=8), dict(foe, combatantId="g0", initiative=0), orrin]
+    if twins:
+        encounter["creatures"].append(dict(orrin, combatantId="o2", initiative=2))
+    rows = rows or [{"name": "Brine Hook", "type": "melee", "attackBonus": 4, "damageDice": "1d6", "damageBonus": 2,
+                     "damageType": "piercing"},
+                    {"name": "Fire Bolt", "type": "spell", "attackBonus": 5, "damageDice": "1d10", "damageBonus": 0,
+                     "damageType": "fire"},
+                    {"name": "Ray of Frost", "type": "spell", "attackBonus": 5, "damageDice": "1d8", "damageBonus": 0,
+                     "damageType": "cold"},
+                    {"name": "Guiding Bolt", "type": "spell", "attackBonus": 5, "damageDice": "4d6", "damageBonus": 0,
+                     "damageType": "radiant"}]
+    sheet = dict(sheets["Mira"], name="Orrin Vashti", hitPoints=9, maxHitPoints=9, equipment=[],
+                 attacksAndSpellcasting=rows, spellcasting={
+                     "ability": "wisdom", "spellAttackBonus": 5, "spells": {"cantrips": ["Fire Bolt"]},
+                     "spellSlots": {"level1": {"current": slots, "max": 2}, "level2": {"current": slots, "max": 2}}
+                     if slots is not None else {}})
+    files, held = {}, {"Mira": dict(sheets["Mira"], hitPoints=8)}
+    if kind == "npc":
+        held["Orrin Vashti"] = sheet
+    for name, content in held.items():
+        files[name] = str(tmp_path / (name + ".json"))
+        (tmp_path / (name + ".json")).write_text(json.dumps(content))
+    fight, told, facts = tmp_path / "fight.json", [], []
+    fight.write_text(json.dumps(encounter))
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        told.append((kwargs["correction"] or {}).get("error"))
+        plan = {"mode": "adjudicated", "targetId": target, "targets": [], "resources": [], **plans[min(len(told), len(plans)) - 1]}
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            {"actorId": actor, **(json.loads(json.dumps(plan)) if actor == "o" else {"mode": "known", "action": "defend"})}
+            for actor in pending["actorIds"]]}
+
+    def narrator(*args, **kwargs):
+        facts.append(json.dumps(args[1]))
+        return {"narration": "Told.", "coveredEventIds": [event["eventId"] for event in args[1]]}
+
+    done = co.execute_agentic_turn(
+        str(fight), ["o", "o2"] if twins else ["o"], files, {**held, "Orrin Vashti": sheet, "Gorvek": {"name": "Gorvek"}}, "",
+        intent_provider=scripted, narrator=narrator)["events"]
+    event = next(event for event in done if event["actorId"] == "o")
+    return told, event, facts[-1]
+
+
+FIRE_BOLT = {"action": "cast", "ability": "Fire Bolt", "description": "The bolt roars out and no target is struck."}
+
+
+@pytest.mark.parametrize("kind", ["npc", "enemy"])
+@pytest.mark.parametrize("face,damage", [(15, 3), (2, 0)])
+@pytest.mark.parametrize("name", ["Fire Bolt", "fire  BOLT"])
+def test_a_cast_without_an_outcome_is_scored_as_the_casters_own_row(tmp_path, monkeypatch, kind, face, damage, name):
+    told, event, facts = _own_row_turn(tmp_path, monkeypatch, [dict(FIRE_BOLT, ability=name)], face, kind)
+    assert told == [None]
+    assert (event["outcome"]["hit"], event["outcome"]["damage"], event["resources"]) == (damage > 0, damage, [])
+    assert [swing["ability"] for swing in event["outcome"]["swings"]] == ["Fire Bolt"]
+    assert "no target is struck" not in facts
+
+
+@pytest.mark.parametrize("kind", ["npc", "enemy"])
+@pytest.mark.parametrize("face", [15, 2])
+@pytest.mark.parametrize("plan,level", [
+    ({"action": "cast"}, 1),  # no payment: the lowest slot
+    ({"action": "attack", "mode": "known", "abilityRow": 3}, 1),
+    ({"action": "attack", "mode": "known", "abilityRow": 3, "stated": 2}, 2),
+    ({"action": "cast", "stated": 2}, 2),
+])
+def test_a_levelled_row_spell_costs_its_slot_hit_or_miss(tmp_path, monkeypatch, kind, face, plan, level):
+    plan = dict(plan, ability="Guiding Bolt")
+    if "abilityRow" in plan:
+        plan["abilityRow"] = {"combatantId": "o", "family": "attacksAndSpellcasting", "index": 3}
+    if "stated" in plan:
+        plan["resources"] = [{"owner": "Orrin Vashti", "kind": "spellSlot", "name": "level%d" % plan.pop("stated"), "delta": -1}]
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], face, kind)
+    assert told == [None]
+    assert event["outcome"]["damage"] == (12 if face == 15 else 0)
+    assert [(row["name"], row["before"], row["after"]) for row in event["resources"]] == [("level%d" % level, 2, 1)]
+
+
+def test_a_levelled_row_spell_without_a_slot_goes_back_once_and_then_they_defend(tmp_path, monkeypatch):
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt"}], slots=0)
+    assert len(told) == 2 and "overspend rejected: Orrin Vashti spellSlot level1 (0-1)" in told[1]
+    assert (event["intent"]["action"], event["resources"]) == ("defend", [])
+
+
+def test_a_creature_without_any_slots_has_the_spell_as_its_own_ability(tmp_path, monkeypatch):
+    told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt"}], kind="enemy", slots=None)
+    assert (told, event["outcome"]["damage"], event["resources"]) == ([None], 12, [])
+
+
+def test_a_stated_slot_that_the_creature_does_not_have_is_left_out(tmp_path, monkeypatch):
+    stated = [{"owner": "Orrin Vashti", "kind": "spellSlot", "name": "level1", "delta": -1}]
+    told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt", "resources": stated}], kind="enemy", slots=None)
+    assert (told, event["outcome"]["damage"], event["resources"]) == ([None], 12, [])
+
+
+def test_a_weapon_never_takes_a_slot_for_nothing(tmp_path, monkeypatch):
+    row = {"combatantId": "o", "family": "attacksAndSpellcasting", "index": 0}
+    plan = {"action": "attack", "ability": "Brine Hook", "abilityRow": row,
+            "resources": [{"owner": "Orrin Vashti", "kind": "spellSlot", "name": "level1", "delta": -1}]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan, dict(plan, mode="known")])
+    assert "states no outcome" in told[1]
+    assert (event["outcome"]["hit"], event["resources"]) == (True, [])
+
+
+def test_a_recorded_spell_leaves_its_effect_only_on_a_hit(tmp_path, monkeypatch):
+    for face, names in ((15, ["Ray of Frost"]), (2, [])):
+        _told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [{"action": "cast", "ability": "Ray of Frost"}], face)
+        assert [op["effect"]["name"] for op in event.get("effects") or []] == names
+
+
+@pytest.mark.parametrize("rows", [
+    [{"name": "Fire Bolt", "type": "spell", "attackBonus": bonus, "damageDice": "1d10", "damageType": "fire"} for bonus in (5, 7)],
+    [{"name": "Brine Hook", "type": "melee", "attackBonus": 4, "damageDice": "1d6", "damageType": "piercing"}],
+])
+def test_two_rows_or_none_of_that_name_send_the_cast_back_once(tmp_path, monkeypatch, rows):
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [FIRE_BOLT], rows=rows)
+    assert len(told) == 2 and "states no outcome" in told[1]
+    assert event["intent"]["action"] == "defend"
+
+
+def test_a_plan_that_states_its_outcome_stays_as_it_is(tmp_path, monkeypatch):
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [dict(FIRE_BOLT, targets=[{"combatantId": "g0", "hpDelta": -7}])])
+    assert (told, event["intent"]["action"], event["intent"]["targets"][0]["hpDelta"]) == ([None], "cast", -7)
+    assert event["intent"]["description"] == FIRE_BOLT["description"]
+
+
+def test_a_cast_that_points_at_another_row_is_not_that_rows_attack(tmp_path, monkeypatch):
+    plan = dict(FIRE_BOLT, abilityRow={"combatantId": "o", "family": "attacksAndSpellcasting", "index": 0})
+    _told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan])
+    assert [swing["ability"] for swing in event["outcome"]["swings"]] == ["Fire Bolt"]
+
+
+def test_one_spell_is_one_attack_and_a_weapon_keeps_its_count(tmp_path, monkeypatch):
+    rows = [{"name": "Multiattack", "description": "Two attacks."},
+            {"name": "Brine Hook", "type": "melee", "attackBonus": 4, "damageDice": "1d6", "damageType": "piercing"},
+            {"name": "Fire Bolt", "type": "spell", "attackBonus": 5, "damageDice": "1d10", "damageType": "fire"}]
+    for plan, count in ((FIRE_BOLT, 1), ({"action": "attack", "ability": "Brine Hook"}, 2)):
+        _told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=rows)
+        assert len(event["outcome"]["swings"]) == count
+
+
+def test_two_foes_of_one_name_pay_only_for_themselves(tmp_path, monkeypatch):
+    _told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt"}], kind="enemy", twins=True)
+    assert (event["outcome"]["hit"], len(event["resources"])) == (True, 1)

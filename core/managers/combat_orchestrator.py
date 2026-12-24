@@ -1933,10 +1933,20 @@ def _validate_bonus_actions(batch, encounter, characters):
         _raise_bonus_problem(sheet, bonus, intent.get("actorId"), problem, controller, owner)
 
 
+def _score_own_rows(batch, encounter, characters):
+    """What a companion or a foe attacks with, by spell or by weapon, is
+    scored by code when the plan states no outcome (score_own_row)."""
+    from core.combat.listed_casts import score_own_row
+
+    for intent in (batch or {}).get("intents", []) or []:
+        if isinstance(intent, dict):
+            score_own_row(encounter, characters, intent)
+
+
 def _settle_casts(batch, encounter, characters, pending):
     """A cast is one the caster's own sheet carries, and a levelled one is
     paid (core/combat/listed_casts.py), before any roll is asked for."""
-    from core.combat.listed_casts import settle_cast
+    from core.combat.listed_casts import settle_cast, settle_row_spell
 
     exchanges = live_exchanges(pending)
     asked = exchanges[-2].get("requestedSlotLevel") if len(exchanges) >= 2 and isinstance(exchanges[-2], dict) else None
@@ -1946,6 +1956,8 @@ def _settle_casts(batch, encounter, characters, pending):
         human = _is_human_controlled(encounter, combatant_by_id(encounter, intent.get("actorId")))
         problem = settle_cast(encounter, characters, intent, human,
                               asked if human and type(asked) is int else None)
+        if problem is None and not human:
+            problem = settle_row_spell(encounter, characters, intent)
         if problem is not None:
             raise CombatIntentError(problem[0], intent.get("actorId"), problem[1])
 
@@ -5341,6 +5353,7 @@ def execute_agentic_turn(
             # A native takeover can persist the other actors' intents now.
             # Replace all provider roll claims before either path can use them.
             _attach_answered_rolls(batch, encounter, pending, accepted_faces)
+            _score_own_rows(batch, encounter, characters)
             _bind_weapon_rows(batch, encounter, characters, unresolved_weapons,
                               refused_weapon_humans)
             # Item 10 (r2): the answered save keeps the DC it was asked at.

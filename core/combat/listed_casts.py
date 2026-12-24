@@ -11,6 +11,11 @@ actor with a character sheet, the hero included:
 - a levelled spell without a payment is paid from the lowest slot that fits,
   and goes back only when there is none.
 
+And what a companion or a foe attacks with is scored by code: a cast or an
+attack that states no outcome, aims at one opponent and names exactly one row
+of the actor's own attack list becomes that row's attack, as the planner may
+declare it itself. A levelled spell among those rows costs its slot there too.
+
 It speaks only where the sheet is sure. A name the rulebook does not know, a
 cast that an item, its charges or a feature pays for, a row of a stat block, a
 spell that some feat, feature, trait or item on the sheet names, one that the
@@ -163,6 +168,113 @@ def _slots(sheet: Dict[str, Any]) -> Dict[int, Tuple[int, int]]:
         return {}
     found = {level: _resource_snapshot(sheet, "spellSlot", "level%d" % level) for level in range(1, 10)}
     return {level: counts for level, counts in found.items() if counts}
+
+
+def _own_slot(intent: Dict[str, Any], owner: Any) -> Optional[int]:
+    from core.ai.srd_roll_contracts import _spent_slot_level
+
+    return _spent_slot_level({"resources": [row for row in intent.get("resources") or [] if isinstance(row, dict)]}, owner)
+
+
+def _rulebook_spell(name: Any) -> bool:
+    from core.ai.srd_reference import load_srd_reference_index
+
+    try:
+        return bool(load_srd_reference_index().resolve_key(name))
+    except (OSError, ValueError):
+        return False
+
+
+def score_own_row(encounter: Dict[str, Any], characters: Dict[str, Any], intent: Dict[str, Any]) -> bool:
+    """Turn a companion's or a foe's cast or attack without an outcome into
+    the attack of its one row of that name, on ``intent`` itself."""
+    from core.ai.srd_reference import normalize_rule_name
+    from core.combat.resolver import (
+        _living_opponent_ids, _raw_combatant_sheet, attack_row, attack_row_refs, is_executable_attack, is_save_row,
+        player_attack_view)
+    from core.managers.combat_state import combatant_by_id, resolve_creature_controller
+
+    actor = combatant_by_id(encounter, intent.get("actorId"))
+    if (actor is None or intent.get("action") not in ("cast", "attack")
+            or (intent["action"] == "attack" and intent.get("mode") != "adjudicated")
+            or resolve_creature_controller(actor, encounter.get("combatState")) != "actor_agent"
+            or any(intent.get(field) for field in ("targets", "effects", "save", "requiresPlayerInput"))
+            or not isinstance(intent.get("resources") or [], list)
+            or any(not isinstance(row, dict) or row.get("kind") not in ("spellSlot", "ammunition")
+                   for row in intent.get("resources") or [])
+            or intent.get("targetId") not in _living_opponent_ids(encounter, actor)):
+        return False
+    actor_id = actor["combatantId"]
+    sheet = player_attack_view(encounter, actor, _raw_combatant_sheet(encounter, characters, actor))
+    wanted = normalize_rule_name(intent.get("ability") or intent.get("spellName"))
+    ref = intent.get("abilityRow")
+    row = attack_row(sheet, ref, actor_id)
+    if is_executable_attack(row) and not is_save_row(row) and (
+            intent["action"] == "attack" or normalize_rule_name(row.get("name")) == wanted):
+        found = [{"rowRef": ref, "name": row.get("name")}]
+    elif ref is not None and intent["action"] == "attack":
+        return False  # a save ability, or no row at all: the checks that exist answer it
+    else:
+        found = [row for row in attack_row_refs(sheet, actor_id, keep=lambda row: not is_save_row(row))
+                 if wanted and normalize_rule_name(row["name"]) == wanted]
+    if len(found) != 1:
+        return False
+    slot = any(row["kind"] == "spellSlot" for row in intent.get("resources") or [])
+    if intent["action"] == "attack" and slot and not _rulebook_spell(found[0]["name"]):
+        return False  # a weapon with a slot spent on it: what that slot does is not on the row
+    if intent["action"] == "cast":
+        intent["oneSwing"] = True
+    intent.update(mode="known", action="attack", ability=found[0]["name"], abilityRow=found[0]["rowRef"],
+                  resources=[row for row in intent.get("resources") or [] if row["kind"] == "spellSlot"])
+    # The dice decide now: the plan's own words may tell another end.
+    for field in ("description", "targets", "effects", "save", "spellName", "slotLevel"):
+        intent.pop(field, None)
+    return True
+
+
+def settle_row_spell(encounter: Dict[str, Any], characters: Dict[str, Any],
+                     intent: Dict[str, Any]) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """The slot of a levelled spell that a companion or a foe casts as a row
+    of its attack list: the one the plan states, else the lowest that fits.
+    Returns what settle_cast returns. A creature without any such slot casts
+    it as its own ability; a spell that lasts is paid only as the plan says,
+    for its later attacks are free."""
+    from core.ai.srd_reference import load_srd_reference_index
+    from core.combat.resolver import _raw_combatant_sheet, attack_row
+    from core.managers.combat_state import combatant_by_id, resolve_creature_controller
+
+    actor = combatant_by_id(encounter, intent.get("actorId"))
+    if (actor is None or intent.get("action") != "attack" or intent.get("mode", "known") != "known"
+            or resolve_creature_controller(actor, encounter.get("combatState")) != "actor_agent"):
+        return None
+    sheet = _raw_combatant_sheet(encounter, characters, actor)
+    row = attack_row(sheet, intent.get("abilityRow"), actor["combatantId"])
+    try:
+        index = load_srd_reference_index()
+    except (OSError, ValueError):
+        return None
+    key = index.resolve_key((row or {}).get("name"))
+    base = index.entries[key]["level"] if key else 0
+    owner = actor.get("name")
+    others = [other for other in intent.get("resources") or []
+              if isinstance(other, dict) and other.get("kind") in PAID_WITHOUT_A_SLOT]
+    slots = {level: counts for level, counts in _slots(sheet).items() if level >= base and counts[1] > 0}
+    if not base or others:
+        return None
+    if not slots:
+        intent["resources"] = []
+        return None
+    stated = _own_slot(intent, owner)
+    if stated not in slots:
+        if _free(sheet, key) or index.entries[key]["duration"] not in ("Instantaneous", "1 round"):
+            return None
+        stated = next((level for level, (left, _most) in slots.items() if left > 0), min(slots))
+    if slots[stated][0] <= 0:
+        message = "overspend rejected: %s spellSlot level%d (0-1)" % (owner, stated)
+        return message, {"violations": [message], "castRefused": "noSlot", "retryable": True}
+    intent["resources"] = [{"owner": owner, "kind": "spellSlot", "name": "level%d" % stated, "delta": -1}]
+    intent["oneSwing"] = True
+    return None
 
 
 def settle_cast(encounter: Dict[str, Any], characters: Dict[str, Any], intent: Dict[str, Any],
