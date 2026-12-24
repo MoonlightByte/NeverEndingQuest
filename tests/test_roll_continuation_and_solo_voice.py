@@ -3223,14 +3223,14 @@ def test_made_lead_goes_to_the_open_parts_of_a_step(smith_game):
                                  dict(id="ore", label="Fetch the ore", done=dict(visited=["S03"])),
                                  dict(id="ash", label="Mend the Ashhand forge", done=mend("S01"))]
     game.moves = [("S00", "S02", 10), ("S02", "S00", 20)]
-    assert game.ask() == [FORGES + " Head to Stonebrow Smithy."]
+    assert game.ask() == ["Main quest: Fetch the ore. Head to Stonebrow Smithy."]
     game.moves += [("S00", "S01", 30)]
-    assert game.ask() == [FORGES + " You're at Ashhand Smithy."]  # something is open here as well
+    assert game.ask() == ["Main quest: Mend the Ashhand forge. You're at Ashhand Smithy."]  # something is open here as well
     game.moves += [("S01", "S00", 40), ("S00", "S03", 50)]
     game.parts["M1.ore"] = "completed"
-    assert game.ask() == [FORGES + " Head toward Deepvein Smithy via Gather Hall."]
+    assert game.ask() == ["Main quest: Mend the Deepvein forge. Head toward Deepvein Smithy via Gather Hall."]
     game.parts["M1.deep"] = "completed"
-    assert game.ask() == [FORGES + " Head toward Ashhand Smithy via Gather Hall."]
+    assert game.ask() == ["Main quest: Mend the Ashhand forge. Head toward Ashhand Smithy via Gather Hall."]
     # What is left is a part that no typed place tells of: the step stays, and the signpost with it.
     game.steps["M1"]["parts"][2]["done"] = {}
     game.moves += [("S03", "S00", 60)]
@@ -7364,7 +7364,8 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
                               (3, dict(heard=["x"]), "heard"), (4, [], "nothing"), (4, None, "nothing")):
         (fault,) = errors([dict(row, done=done) if at == index else row for at, row in enumerate(good)])
         assert fault.startswith("SQ001.%s: " % good[index]["id"]) and word in fault
-    assert errors(good[:1]) == ["SQ001: parts are not usable"]
+    assert errors([]) == ["SQ001: parts are not usable"]
+    assert errors(good[:1]) == []  # a quest may be one deed
     schema = json.loads((root / "schemas/plot_schema.json").read_text())["properties"]["plotPoints"]["items"]["properties"]
     assert schema["parts"] == schema["sideQuests"]["items"]["properties"]["parts"]
     from jsonschema import Draft7Validator

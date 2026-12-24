@@ -941,7 +941,7 @@
   "schemas/npc_voice_response_schema.json": "f665ba63cce6c3e9f198b421c97cc97d6ab2a1f4e994f845f1d3b5bebe55df79",
   "schemas/party_schema.json": "b5fe7af9d3300b6ff8fd33ebff8e4a3281545aac096d5a21cefd042313721313",
   "schemas/plan_schema.json": "a8e68c80dc98ab6414b8b6ebf671e46f447a0aaf4b77379000ae668736a46e5f",
-  "schemas/plot_schema.json": "4cb8d49eaea650783875bdea9d6ad09f25e1eac88001a3dd143bbc565483e074",
+  "schemas/plot_schema.json": "2110e6bcf41c59f5d4266bf5a72a5c422d8c62da1d90b6e80066e30d16d23375",
   "schemas/random_encounter_schema.json": "c54605c982c8617532bc9d683451d9861a8a3dab51fd540dc7c23e96380d4a1e",
   "schemas/room_schema.json": "21df96df725bfe7fd1d763d517abca9e0edb6f5c52031f6c5ec55a0a4d99a84c",
   "schemas/storage_action_schema.json": "33146fcae106a08c43265caf356d7306a925659d28c07b2802e92ba15e8568dd"

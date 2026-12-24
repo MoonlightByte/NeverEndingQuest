@@ -807,7 +807,10 @@ def update_line(module, parameters, view, *, root=".") -> Dict[str, Any]:
             out["line"] = "start quest %s%s;" % (q(qid), text)  # the engine answers E_QUEST status
     elif status == COMPLETED:
         waits = [key for key in parts.get(ident, ()) if known.get(key, {}).get("status") != "completed"]
-        if waits:
+        if waits and len(parts[ident]) == 1 and known.get(waits[0], {}).get("status") in ("unstarted", "started"):
+            # Its one deed is the quest: the game closes both.
+            out["ident"], out["line"] = waits[0], "complete quest %s%s;" % (q(quest_id(module, waits[0])), text)
+        elif waits:
             # The game closes it with its last part. The rest of the reply stands.
             notes.append("left open: not done yet: %s" % ", ".join(waits))
             out["line"] = ""

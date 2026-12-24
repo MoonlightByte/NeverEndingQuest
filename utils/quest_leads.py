@@ -799,11 +799,12 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     places that it still waits for (places_owed in utils/quest_record.py, the rule by which the
     engine ends a step of visits) and that no secret way hides; then one whose typed enemy or
     person the engine still has on record, there or at their home (on_record). A step that has
-    parts leads to those that are open, what they need first, and is never passed. A step not begun
+    parts leads to those that are open, what they need first, is named by them, and is never passed. A step not begun
     begins where the party stands, when that is one of its places and the party has not left it
     for this step before. A begun step with nothing left counts as passed, as the engine lets the
     party pass it (_offer_next in utils/quest_record.py), and the signpost is the next step's.
-    Side quests have none: only their author sends the party to them."""
+    A side quest in progress that has parts leads to them as well; to any other one, and to one
+    not begun, only its author sends the party."""
     from utils.roster_conversion import declared_routes
     from utils.travel_map import edge_ticks
 
@@ -869,14 +870,19 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
             return ahead[0] if ahead else None, None
         return rooms[-1], max(left.get(end, since) for end in rooms) if begun and not still & parts.get(key, {}).keys() else None
 
+    def named(key, end):
+        """What the party does there: the first of the open parts at this place, or the quest's title."""
+        waits = [own for part, own in parts.get(key, {}).items() if part in still and end in quest_parts.rooms(own)]
+        return (waits and _label(waits[0]["label"])) or texts[key]["title"].strip()
+
     def waypoint(key, end):
         road = _quickest(roads, here, end, lambda a, b: edge_ticks(nodes, declared, a, b), one=True) if atlas.open else []
-        way = dict(label=texts[key]["title"].strip().rstrip("."), destinationLocationId=end, road=road)
+        way = dict(label=named(key, end).rstrip("."), destinationLocationId=end, road=road)
         # A warning only where the ground gets harder: the party is here already.
         level = atlas.area_level(end)
         return dict(way, recommendedLevel=level) if level > atlas.area_level(here) else way
 
-    out, passed, over = {}, {}, {}
+    out, passed, over, errands = {}, {}, {}, {}
     for key, parent, entry, begun in rows:
         if parent is None and set(entry["open"]) <= set(over) and (begun or entry["ready"] or entry["open"]):
             end, gone = step(key, begun, opened(key, entry))
@@ -884,10 +890,12 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
                 passed[key], over[key] = end, gone
             elif end:
                 out[key] = end
+        elif parent is not None and begun and not entry["open"] and key in parts:
+            errands.update({key: end for end in places(key, 0)[1][:1]})
     behind = set(passed) if out else set()
     if passed and not out and not any(set(entry["open"]) & set(passed) for _, _, entry, _ in rows):
         out = passed  # the last step: back to where it ends
-    return {key: waypoint(key, end) for key, end in out.items()}, behind
+    return {key: waypoint(key, end) for key, end in {**out, **errands}.items()}, behind
 
 
 def _secret(nodes, marks, walked, start, end) -> bool:

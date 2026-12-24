@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2024 MoonlightByte
 # SPDX-License-Identifier: Fair-Source-1.0
 # License: See LICENSE file in the repository root
-"""The parts of a quest (#2577): a plot entry that needs several deeds may list them.
+"""The parts of a quest (#2577): a plot entry may list the deeds that it needs, one or several.
 
     "parts": [{"id": "north", "label": "Mend the north mill",
                "done": {"checks": [{"locationId": "A02", "stat": "skill:athletics", "dc": 12}]}}, ...]
@@ -17,6 +17,7 @@ what the game can see for itself; any one way is enough:
 - solved: the module's puzzle is on record as solved.
 
 A part without a way that can be seen is the storyteller's to report by its id.
+`locationId` is the place of a part whose ways name none (a thing found, a puzzle).
 `after` names parts of the same entry without which this one cannot be done: when
 it is done, so are they, whoever saw it. A check is its deed only when it was made
 after those of them that the game can see were done: one before that was for
@@ -48,7 +49,7 @@ def read(entry) -> List[Dict[str, Any]]:
     """The entry's parts, or [] when it has none or the list is not usable as a
     whole: a quest that lost one of its parts would close too early."""
     rows = entry.get(FIELD) if isinstance(entry, dict) else None
-    if not isinstance(rows, list) or not 2 <= len(rows) <= MOST:
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MOST:
         return []
     for row in rows:
         if (not isinstance(row, dict) or not _said(row.get("id"), str) or not _ID.fullmatch(row["id"])
@@ -94,9 +95,10 @@ def before(own, key) -> List[str]:
 
 
 def rooms(part) -> set:
-    """Every place that a usable way of this part names."""
+    """Every place that a usable way of this part names, or else its own."""
     way = ways(part)
-    return {row["locationId"] for rows in way.values() for row in rows if isinstance(row, dict)} | set(way.get("visited", ()))
+    named = {row["locationId"] for rows in way.values() for row in rows if isinstance(row, dict)} | set(way.get("visited", ()))
+    return named or {part["locationId"]} if _said(part.get("locationId"), str) else named
 
 
 def declared(plot) -> Dict[str, Dict[str, Dict[str, Any]]]:
@@ -144,6 +146,7 @@ def faults(plot, rooms, occupants_at, items, puzzles) -> List[str]:
                 if len(way.get(kind, ())) != (len(rows) if isinstance(rows, list) else -1):
                     out.append("%s: `done` names %s that the game cannot use" % (key, kind))
             places = [row["locationId"] for kind in _ROWS for row in way.get(kind, ())] + way.get("visited", [])
+            places += [part["locationId"]] if "locationId" in part else []
             out += ["%s: place %r is not a location" % (key, place) for place in places if place not in rooms]
             out += ["%s: %r is not an occupant of %s" % (key, row["occupant"], row["locationId"])
                     for row in way.get("resolved", ())
@@ -351,9 +354,9 @@ def standing(module, *, root=".") -> List[Tuple[str, str, List[Dict[str, Any]]]]
 
 
 def journal(module, *, root=".") -> Dict[str, List[Dict[str, str]]]:
-    """{entry id: [{"label", "state"}]} for the player's journal."""
+    """{entry id: [{"label", "state"}]} for the player's journal. A single deed is the quest itself."""
     return {ident: [{"label": row["label"], "state": row["state"]} for row in rows]
-            for ident, _, rows in standing(module, root=root)}
+            for ident, _, rows in standing(module, root=root) if len(rows) > 1}
 
 
 # The replayed words (replay95, replay102), byte for byte: a changed word needs a new replay.
@@ -444,12 +447,11 @@ def notes(module, *, root=".") -> Optional[Tuple[str, str]]:
     from utils import quest_record as quests
 
     seen = Seen((module or "").replace(" ", "_"), (), root=root)
-    rooms = {ident: entry.get("involvedLocations") for ident, _, entry in quests.entries(quests.played_plot(root, seen.module))}
+    about = {ident: entry.get("involvedLocations") for ident, _, entry in quests.entries(quests.played_plot(root, seen.module))}
     own = []
     for ident, title, rows in standing(module, root=root):
-        named = {row["locationId"] for r in rows for way in ways(r["part"]).values() for row in way if isinstance(row, dict)}
-        here = seen.here in named
-        if here or not rooms.get(ident) or seen.here in rooms[ident]:
+        here = any(seen.here in rooms(r["part"]) for r in rows)
+        if here or not about.get(ident) or seen.here in about[ident]:
             own.append((not here, ident, title, rows))
     told = [_words(ident, title, rows, seen) for _, ident, title, rows in sorted(own, key=lambda row: row[0])]
     while len(told) > 1 and len(" ".join(words for words, _ in told).encode("utf-8")) > MOST_TOLD:

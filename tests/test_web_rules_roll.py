@@ -4617,7 +4617,7 @@ def test_parts_never_lock_a_game(forges):
     game = forges
     parts = [{"id": "upper", "label": "Mend the upper forge"}, {"id": "gate", "label": "Mend the gate forge"}]
     folder = game.root / "modules" / game.module
-    for listed in (None, 7, parts[:1], [parts[0]] * 2, [parts[0], {"id": "Gate", "label": "x"}], [parts[0], {"id": "gate"}],
+    for listed in (None, 7, [], [parts[0]] * 2, [parts[0], {"id": "Gate", "label": "x"}], [parts[0], {"id": "gate"}],
                    [parts[0], {"id": "gate", "label": " "}], parts * 7):
         (folder / "module_plot_BU.json").write_text(json.dumps(_forges(parts)))
         (folder / "module_plot.json").write_text(json.dumps(_forges(listed)))
