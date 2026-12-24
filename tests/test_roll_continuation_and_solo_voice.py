@@ -2966,7 +2966,7 @@ def smith_game(tmp_path, monkeypatch):
                  M2=dict(title="What Sleeps Under the Spring", location="H001",
                          completion=dict(version=1, resolved=[dict(locationId="H01", occupant="frost_spirit")])))
     game = SimpleNamespace(rooms=rooms, areas=areas, steps=steps, status={}, began={}, ended={}, again={}, moves=[], start="S00", visit=visit,
-                           gone=set(), live={}, parts={}, module=quest_leads)
+                           gone=set(), live={}, parts={}, side={}, module=quest_leads)
     words = dict(unstarted="not started", started="in progress", completed="completed")
 
     def log(key):
@@ -2981,7 +2981,7 @@ def smith_game(tmp_path, monkeypatch):
             locations = [dict(r, explorationState=dict(status="visited" if key in seen else "unvisited"))
                          for key, r in rooms.items() if (key[0] == "H") == (area == "H001")]
             (folder / "areas" / (area + ".json")).write_text(json.dumps(dict(areaId=area, locations=locations, **more)))
-        side = dict(id="Q1", title="The Lost Hammer", completion=visit("S02"))
+        side = dict(dict(id="Q1", title="The Lost Hammer", completion=visit("S02")), **game.side)
         points = [dict(dict(id=key, sideQuests=[side] if key == "M1" else []), **step) for key, step in steps.items()]
         (folder / "module_plot.json").write_text(json.dumps(dict(plotPoints=points)))
         state = {key: game.status.get(key, "unstarted") for key in steps}
@@ -3258,6 +3258,41 @@ def test_the_authors_lead_goes_first_and_the_made_one_follows_when_it_is_used_up
     assert game.ask() == ["Main quest: Warm your hands at the third forge. Head to Stonebrow Smithy."]
     game.status["M1"], game.moves = "started", [("S00", "S03", 10), ("S03", "S00", 20)]
     assert game.ask() == [FORGES + " Head to Ashhand Smithy."]
+
+
+def test_a_held_back_lead_of_a_main_step_is_told_once_the_party_was_there_for_it(smith_game):
+    """The step waits until the storyteller begins it. Beaten back, or on an older save, the party had no main lead."""
+    game = smith_game
+    lead = game.steps["M2"]["publicLead"] = dict(version=1, waypoints=[
+        _way("Find out what the frost comes from", "H01"), _way("Bring word to the hall", "S00")])
+    told, back = "Main quest: Find out what the frost comes from.", "Main quest: Bring word to the hall."
+    game.moves = [("S00", "S03", 1), ("S03", "H01", 2), ("H01", "S03", 3)]
+    game.status, game.ended = dict(M1="completed"), dict(M1=5)
+    assert game.ask() == []  # an early look at the spring was before this step
+    game.moves += [("S03", "S00", 10)]
+    assert game.ask() == []  # in the hall, whose turn has not come
+    game.moves += [("S00", "S03", 15), ("S03", "H01", 20)]
+    assert game.ask() == [told + " You're at Frozen Spring."]
+    game.moves += [("H01", "S03", 30), ("S03", "S00", 40)]
+    assert game.ask() == [told + " Head toward Frozen Spring via Stonebrow Smithy."]
+    note, review = game.ask(game.module.notes)
+    assert "(1) Find out what the frost comes from at Frozen Spring" in note and "at Frozen Spring" in review
+    lead["waypoints"][0]["until"] = dict(visited=["H01"])
+    assert game.ask() == [back + " You're at Gather Hall."]
+    lead["waypoints"][1]["until"] = dict(visited=["S00"])
+    game.moves += [("S00", "S01", 50)]
+    assert game.ask() == []  # used up before the step began: its title is still the author's
+    del lead["waypoints"][0]["until"]
+    game.status["M1"], game.again["M1"] = "started", 60
+    assert "frost" not in str(game.ask()) and "word to" not in str(game.ask())  # the step waits again
+
+
+def test_a_held_back_lead_of_a_side_quest_stays_held_back(smith_game):
+    game = smith_game
+    game.side["publicLead"] = dict(version=1, waypoints=[_way("Look for the old hammer", "S02")])
+    game.status, game.began = dict(M1="started"), dict(M1=1)
+    game.moves = [("S00", "S02", 10), ("S02", "S00", 20)]
+    assert "hammer" not in str(game.ask()).lower()
 
 
 @pytest.mark.parametrize("live", [dict(occupants=["frost"]), dict(occupants=None), dict(occupants=[{}])])
