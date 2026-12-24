@@ -33,6 +33,7 @@ export function GameLog() {
   const showDivider = !mobile || (previousSessionCount > 0 && canResume)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const pinnedRef = useRef(true)
+  const heightRef = useRef(0)
   const priorMessagesRef = useRef(messages)
   const unreadRef = useRef<HTMLElement | null>(null)
   const [hasNew, setHasNew] = useState(false)
@@ -71,7 +72,8 @@ export function GameLog() {
 
   const handleScroll = () => {
     const el = containerRef.current
-    if (!el) return
+    // A shrinking log fires this before its observer below has moved it: still at the end.
+    if (!el || (pinnedRef.current && el.clientHeight < heightRef.current)) return
     pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_PIN_THRESHOLD_PX
     if (pinnedRef.current) { unreadRef.current = null; setHasNew(false) }
   }
@@ -113,11 +115,11 @@ export function GameLog() {
   useLayoutEffect(() => {
     const el = containerRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    let height = el.clientHeight
+    heightRef.current = el.clientHeight
     const observer = new ResizeObserver(() => {
-      const shrunk = el.clientHeight < height
-      height = el.clientHeight
-      if (height && shrunk && pinnedRef.current) el.scrollTop = el.scrollHeight
+      const shrunk = el.clientHeight < heightRef.current
+      heightRef.current = el.clientHeight
+      if (heightRef.current && shrunk && pinnedRef.current) el.scrollTop = el.scrollHeight
     })
     observer.observe(el)
     return () => observer.disconnect()
