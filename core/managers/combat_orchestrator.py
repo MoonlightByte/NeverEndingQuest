@@ -26,13 +26,10 @@ from core.combat.attacks import UNARMED_STRIKE_ROW, attack_sequence, is_flat_att
 from core.combat.bonus_actions import (
     OFF_HAND_ATTACK,
     SECOND_WIND,
-    available_bonus_action_names,
     bonus_action_names,
-    bonus_action_options,
     bonus_action_problem,
     bonus_action_label,
     bonus_cast,
-    bonus_name_refused,
     hit_spell_bonus,
     hit_spell_can_follow,
     hit_spell_rider,
@@ -46,7 +43,8 @@ from core.combat.bonus_actions import (
     which_bonus_action,
 )
 from core.combat.pipeline import (
-    CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents, _resolve_bonus_action,
+    CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents, _raise_bonus_problem,
+    _resolve_bonus_action,
 )
 from core.combat.resolver import (
     DeterministicRollSource,
@@ -1915,23 +1913,12 @@ def _validate_bonus_actions(batch, encounter, characters):
                 # On copies: what cannot be paid is refused before any roll.
                 _resolve_bonus_action(deepcopy(encounter), deepcopy(characters), actor, "human", intent, bonus,
                                       "bonus-spell-check", DeterministicRollSource({}))
+        controller = resolve_creature_controller(actor, encounter.get("combatState"))
         problem = bonus_action_problem(
             sheet, bonus, intent=intent, encounter=encounter,
-            asking=isinstance(intent.get("requiresPlayerInput"), dict),
-            controller=resolve_creature_controller(actor, encounter.get("combatState")),
+            asking=isinstance(intent.get("requiresPlayerInput"), dict), controller=controller,
         )
-        if problem:
-            from core.combat.bonus_actions import item_bonus_refusal
-            refusal = item_bonus_refusal(sheet, bonus)
-            extra = {"playerResourceRefusal": [refusal]} if refusal else {}
-            raise CombatIntentError(
-                problem,
-                intent.get("actorId"),
-                {"violations": [problem], "bonusActionNames": available_bonus_action_names(sheet),
-                 "bonusActionProblem": problem,
-                 "bonusActionNameRefused": bonus_name_refused(sheet, bonus),
-                 "bonusActionOptions": bonus_action_options(sheet, bonus), "retryable": True, **extra},
-            )
+        _raise_bonus_problem(sheet, bonus, intent.get("actorId"), problem, controller)
 
 
 def _refuse_unrolled_hit_spell(batch, encounter, characters):

@@ -591,11 +591,13 @@ def resolve_effect_clock_window(encounter, characters, pending_turn):
     return [event], next_encounter, next_characters
 
 
-def _raise_bonus_problem(sheet, bonus, actor_id, problem):
-    """The typed correction for a bonusAction that cannot be ruled as given."""
+def _raise_bonus_problem(sheet, bonus, actor_id, problem, controller):
+    """The typed correction for a bonusAction that cannot be ruled as given.
+    Only the player is asked for another choice when an item is not there
+    (#968); for anybody else the planner reads the problem and plans again."""
     if problem:
         from core.combat.bonus_actions import item_bonus_refusal
-        refusal = item_bonus_refusal(sheet, bonus)
+        refusal = item_bonus_refusal(sheet, bonus) if controller == "human" else None
         extra = {"playerResourceRefusal": [refusal]} if refusal else {}
         raise CombatIntentError(
             problem,
@@ -630,7 +632,7 @@ def _resolve_off_hand(encounter, characters, actor, controller, bonus, event_id,
             encounter, characters, combatant_by_id(encounter, actor_id) or actor,
             {"action": "attack", "targetId": target["combatantId"]}, strict=True,
         )
-        _raise_bonus_problem(sheet, bonus, actor_id, rejection["reason"] if rejection is not None else None)
+        _raise_bonus_problem(sheet, bonus, actor_id, rejection["reason"] if rejection is not None else None, controller)
     # K1 (F2, F6): the weapon is the row bonusAction.abilityRow names in the
     # actor's own list, resolved on the unadjusted sheet; a miss is retryable.
     ref = bonus.get("abilityRow")
@@ -688,7 +690,7 @@ def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonu
     problem = bonus_action_problem(
         sheet, bonus, encounter=encounter, actor_id=actor_id, controller=controller
     )
-    _raise_bonus_problem(sheet, bonus, actor_id, problem)
+    _raise_bonus_problem(sheet, bonus, actor_id, problem, controller)
     if "item" in bonus:
         from core.combat.bonus_actions import resolve_item_bonus
         from core.nql.apply import EngineUnavailable
@@ -964,7 +966,7 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             problem = bonus_action_problem(
                 off_sheet, bonus, intent=intent, encounter=next_encounter, controller=controller
             )
-            _raise_bonus_problem(off_sheet, bonus, actor_id, problem)
+            _raise_bonus_problem(off_sheet, bonus, actor_id, problem, controller)
         elif bonus is not None:
             bonus_done, next_encounter, next_characters = _resolve_bonus_action(
                 next_encounter, next_characters, actor, controller, intent, bonus, event_id,

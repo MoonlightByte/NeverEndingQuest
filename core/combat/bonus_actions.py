@@ -667,7 +667,7 @@ def bonus_action_problem(sheet: Optional[Dict[str, Any]], bonus: Any, intent: Op
     if not isinstance(bonus, dict):
         return "bonusAction must be one object"
     if "item" in bonus:
-        return item_bonus_problem(sheet, bonus, encounter)
+        return item_bonus_problem(sheet, bonus, encounter, controller)
     if bonus.get("cast"):
         return None  # written by code; the engine rules its payment
     name = bonus.get("featureName")
@@ -851,18 +851,24 @@ def bonus_record(bonus: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]
 _INVALID_ITEM_TARGET = "item bonusAction targetId must name a present, living encounter participant"
 
 
-def item_bonus_problem(sheet, bonus, encounter):
-    """P3/r3: only owned stock and present living targets; reach stays agentic."""
+def item_bonus_problem(sheet, bonus, encounter, controller=None):
+    """P3/r3: only owned stock and present living targets; reach stays agentic.
+    When somebody else than the player lacks the item, the words name them."""
     from core.nql.item_use import resolve_row, use_data
     from core.managers.combat_state import combatant_by_id, is_party_member, normalize_status
     if set(bonus) != {"item", "targetId"}:
         return "item bonusAction must contain only item and targetId; one Bonus Action per turn"
     found = resolve_row(sheet, bonus["item"])
+    other = (sheet or {}).get("name") if controller == "actor_agent" else None
     if found is None:
+        asked = bonus["item"].get("nqlId") or bonus["item"].get("catalog_id") if isinstance(bonus["item"], dict) else None
+        if other and asked:
+            return "%s has no item with the id %s. Nothing was spent." % (other, asked)
         return "item bonusAction requires one owned item by nqlId or catalog_id, never a name"
     row = found[1]
     if type(row.get("quantity")) is not int or row["quantity"] <= 0:
-        return "You have no %s left. Nothing was spent." % row.get("item_name", "item")
+        return "%s no %s left. Nothing was spent." % (other + " has" if other else "You have",
+                                                      row.get("item_name", "item"))
     if use_data(row) is None:
         return "item has no typed bonus-action use"
     target = combatant_by_id(encounter or {}, bonus.get("targetId"))

@@ -2753,3 +2753,113 @@ def test_the_corrected_damage_and_the_marks_own_are_told_apart(marking, monkeypa
     lines = [line.get("content") for line in told]
     assert rider["label"] == "Hex" and hit_points(marking) == [left - 7 - rider["damage"]]
     assert "Longsword damage on Gorvek: 7, as ruled." in lines and any("Hex" in str(line) for line in lines)
+
+
+def _rescue_scene(hero, friend, foe, remedy, plan):
+    """The hero lies at 0 HP with the remedy in their own pack; the foe and the hero's friend act."""
+    ids = {hero: "cmb-player-1", friend: "cmb-npc-1", foe: "cmb-enemy-1"}
+    ids.update(plan.pop("ids", {}))
+    sheets = {name: {"name": name, "class": "Rogue", "level": 2, "hitPoints": hp, "maxHitPoints": top, "armorClass": 14,
+                     "speed": 30, "abilities": {"dexterity": 17, "wisdom": 14}, "equipment": pack,
+                     "status": "alive" if hp else "unconscious",
+                     "attacksAndSpellcasting": [
+                         {"name": "Shortsword", "type": "melee", "attackBonus": 5, "damageDice": "1d6", "damageBonus": 3,
+                          "damageType": "piercing"},
+                         {"name": "Shortbow", "type": "ranged", "attackBonus": 5, "damageDice": "1d6", "damageBonus": 3,
+                          "damageType": "piercing"}], "ammunition": [{"name": "Arrows", "quantity": 10}]}
+              for name, hp, top, pack in ((hero, 0, 18, [remedy]), (friend, 2, 15, []))}
+    sheets[foe] = {"name": foe, "speed": 30}
+    creatures = [
+        {"name": hero, "type": "player", "faction": "party", "status": "unconscious", "initiative": 11,
+         "currentHitPoints": 0, "maxHitPoints": 18, "armorClass": 18},
+        {"name": friend, "type": "npc", "faction": "party", "status": "alive", "initiative": 6,
+         "currentHitPoints": 2, "maxHitPoints": 15, "armorClass": 14},
+        {"name": foe, "type": "enemy", "faction": "hostile", "status": "alive", "initiative": 12,
+         "currentHitPoints": 37, "maxHitPoints": 52, "armorClass": 15}]
+    return [dict(c, combatantId=ids[c["name"]]) for c in creatures], sheets, dict(plan, actorId=ids[friend])
+
+
+# What the planner sent (seat 40, call 1148), and the same deed among people nobody has written yet.
+RESCUES = {
+    "seat 40": _rescue_scene(
+        "Aldric Ember", "Scout Kira", "Malarok the Corruptor",
+        {"item_name": "Potion of Healing", "nql_id": "item:buy:potion-of-healing:1",
+         "catalog_id": "itemdef:srd/potion-of-healing", "item_type": "consumable", "quantity": 1, "consumable": True},
+        {"ids": {"Aldric Ember": "cmb-player-aldric-ember-1", "Scout Kira": "cmb-npc-scout-kira-1",
+                 "Malarok the Corruptor": "cmb-enemy-malarok-the-corruptor-1"},
+         "action": "adjudicated", "mode": "adjudicated",
+         "description": "Kira administers the Potion of Healing from Aldric's pack to him, then fires her shortbow at Malarok.",
+         "bonusAction": {"item": {"nqlId": "item:buy:potion-of-healing:1"}, "targetId": "cmb-player-aldric-ember-1"},
+         "abilityRow": {"combatantId": "cmb-npc-scout-kira-1", "family": "attacksAndSpellcasting", "index": 1},
+         "ability": "Shortbow", "targetId": "cmb-enemy-malarok-the-corruptor-1",
+         "resources": [{"owner": "Aldric Ember", "kind": "item", "name": "Potion of Healing", "delta": -1},
+                       {"owner": "Scout Kira", "kind": "ammunition", "name": "Arrows", "delta": -1}]}),
+    "invented": _rescue_scene(
+        "Odo Marrin", "Tuva Reed", "Ash Warden",
+        {"item_name": "Moss-Glass Tonic", "nql_id": "item:tonic", "item_type": "consumable", "quantity": 1,
+         "heal": {"count": 1, "sides": 8, "bonus": 1}},
+        {"action": "defend", "mode": "adjudicated", "description": "Tuva pours the tonic from Odo's belt between his lips.",
+         "bonusAction": {"item": {"nqlId": "item:tonic"}, "targetId": "cmb-player-1"}})}
+
+
+@pytest.fixture
+def rescue(tmp_path, monkeypatch):
+    """A whole round without the hero, on files; only the planner's answers for the friend are scripted."""
+    from types import SimpleNamespace
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.chdir(tmp_path)
+    line = "No player action this round: the player character is down and cannot act."
+
+    def play(scene, *answers, left=1):
+        creatures, sheets, plan = deepcopy(RESCUES[scene])
+        hero, friend, foe = (c["name"] for c in creatures)
+        sheets[hero]["equipment"][0]["quantity"] = left
+        fight = tmp_path / "fight.json"
+        fight.write_text(json.dumps({"encounterId": "E", "combatState": {"pipelineMode": "agentic"}, "creatures": creatures}))
+        paths = {name: tmp_path / (name + ".json") for name in (hero, friend)}
+        for name, path in paths.items():
+            path.write_text(json.dumps(sheets[name]))
+        table = SimpleNamespace(hero=hero, friend=friend, told=[], heard=[])
+
+        def scripted(encounter, characters, pending, player_input, **kwargs):
+            table.told.append(kwargs["correction"])
+            table.heard.append(player_input)
+            answer = answers[len(table.told) - 1]
+            return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+                {"actorId": creatures[2]["combatantId"], "mode": "known", "action": "defend"},
+                dict(deepcopy(answer or plan), actorId=plan["actorId"])]}
+
+        table.events = co.execute_agentic_turn(
+            str(fight), [creatures[2]["combatantId"], plan["actorId"]], {n: str(p) for n, p in paths.items()}, sheets, line,
+            intent_provider=scripted, narrator=lambda *a, **k: {
+                "narration": "Told.", "coveredEventIds": [e["eventId"] for e in a[1]]})["events"]
+        table.fight = json.loads(fight.read_text())
+        table.sheets = {name: json.loads(path.read_text()) for name, path in paths.items()}
+        table.line = line
+        return table
+
+    return play
+
+
+@pytest.mark.parametrize("scene", RESCUES)
+def test_what_a_friend_lacks_is_told_to_the_planner_and_never_to_the_player(rescue, scene):
+    """The hero lay there, "go on" was all the player wrote, and read "You have no requested item left" (seat 40)."""
+    table = rescue(scene, None, {"action": "defend", "mode": "known"})  # the plan as it was sent, then another
+    ref = RESCUES[scene][2]["bonusAction"]["item"]["nqlId"]
+    first, second = table.told
+    assert first is None and second["error"] == "%s has no item with the id %s. Nothing was spent." % (table.friend, ref)
+    assert "PLAYER" not in second["instruction"] and "requiresPlayerInput" not in second["instruction"]
+    assert second["error"] in second["instruction"]
+    assert table.heard == [table.line] * 2  # the round's own input, both times
+    assert [e["intent"]["action"] for e in table.events] == ["defend", "defend"]
+    assert table.sheets[table.hero]["equipment"][0]["quantity"] == 1 and table.sheets[table.hero]["hitPoints"] == 0
+
+
+def test_the_player_is_asked_when_their_own_remedy_is_gone(marking):
+    marking.start(equipment=[dict(world(0)[1]["Mira"]["equipment"][0])])
+    plan = {"action": "defend", "ability": "Defend", "targetId": None,
+            "bonusAction": {"item": {"nqlId": "item:potion:mira"}, "targetId": "p"}}
+    assert marking.turn("I drink it.", plan, plan) == ("You have no Potion of Healing left. Nothing was spent. "
+                                                       "What do you do instead?")
+    assert marking.corrections == [None, "You have no Potion of Healing left. Nothing was spent."]
