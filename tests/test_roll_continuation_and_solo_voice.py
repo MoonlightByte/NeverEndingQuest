@@ -8682,8 +8682,9 @@ def test_t037_is_told_what_stands_in_the_places(monkeypatch):
         plot_generator.PlotGenerator().generate_plot({}, dict(areaId="R001", areaName=name), dict(locations=rooms), valid_location_ids=["A01"], part=part)
         task, prompt = sent[-1]
         assert task == "T037" and prompt.endswith(plot_generator.PLACES + part)
-        for told in ("The flue is blocked.", "a brass bellows valve", "Wisdom (Perception) DC 12: Notice the cold chimneys."):
+        for told in ("The flue is blocked.", "a brass bellows valve", '"Notice the cold chimneys."', '"Clear the blocked flue."'):
             assert told in prompt
+        assert not [line for room in rooms for line in room["dcChecks"] if line in prompt] and " DC 1" not in prompt  # the player reads what is written from it
         assert "says that all three smithies stand cold" not in prompt  # the hooks are written after the plot
 
 

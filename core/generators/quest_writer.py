@@ -102,6 +102,13 @@ def stat_of(line):
     return ("check:" if word in ABILITIES else "skill:") + word.lower().replace(" ", "-"), int(found[3])
 
 
+def purpose(line):
+    """What a line of a room's dcChecks is for, without skill and number: for those who write what the player reads.
+    Empty for a line of another form."""
+    found = CHECK.match(line) if isinstance(line, str) else None
+    return line[found.end():].strip() if found else ""
+
+
 def check_line(stat, dc, does):
     """A new line for a room's dcChecks, in the form that the location writer uses."""
     from utils.quest_parts import _listed_as

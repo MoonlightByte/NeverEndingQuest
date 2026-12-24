@@ -41,6 +41,7 @@ import os
 from typing import Dict, List, Any, Optional
 from dataclasses import dataclass, field
 from core.ai import api_client
+from core.generators.quest_writer import purpose
 import config
 import jsonschema
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
@@ -112,7 +113,7 @@ def what_stands_here(location):
         "instructions": location.get("dmInstructions"),
         "features": [f"{row.get('name')}: {row.get('description')}" for row in location.get("features") or []
                      if isinstance(row, dict)],
-        "checks": location.get("dcChecks"),
+        "checks": [told for told in map(purpose, location.get("dcChecks") or []) if told],
         "loot": location.get("lootTable"),
     }
     return {key: value for key, value in found.items() if value}
