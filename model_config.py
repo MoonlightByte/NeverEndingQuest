@@ -899,6 +899,14 @@ ROUTE_TIMING_T123_GEMINI_PRO_LOW = copy.deepcopy(NPC_COHERENCE_T104_GEMINI_PRO_L
 ROUTE_TIMING_T123_LEGACY = copy.deepcopy(NPC_COHERENCE_T104_LEGACY)
 ROUTE_TIMING_T123_LMSTUDIO = copy.deepcopy(NPC_COHERENCE_T104_LMSTUDIO)
 
+# T134 (what each quest of a new adventure asks for, #2577): structured calls over the
+# finished adventure. Effort low: in the recorded trial 157 of 160 quests could be used
+# (medium 152) and an answer took 5 to 28 s (medium 12 to 96).
+QUEST_DEEDS_T134_GPT56LUNA_LOW = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
+QUEST_DEEDS_T134_GEMINI_PRO_LOW = copy.deepcopy(NPC_COHERENCE_T104_GEMINI_PRO_LOW)
+QUEST_DEEDS_T134_LEGACY = copy.deepcopy(NPC_COHERENCE_T104_LEGACY)
+QUEST_DEEDS_T134_LMSTUDIO = copy.deepcopy(NPC_COHERENCE_T104_LMSTUDIO)
+
 # ----- T105 NPC Voice (+ isolated affinity classifier) & T107 NPC Profile Seed -----
 # Per-NPC "voice" micro-model agents (always on). These are per-NPC,
 # per-relevant-turn micro calls, so OpenAI uses the CHEAPEST luna tier. Both the

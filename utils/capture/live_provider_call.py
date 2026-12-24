@@ -87,6 +87,7 @@ _ADVISORY_TASK_IDS = frozenset(
         "T130",  # Companion diary writer, #1403.
         "T132",  # Travel review narration, #2384.
         "T133",  # Blind travel verdict, #2384.
+        "T134",  # What each quest of a new adventure asks for, #2577.
     }
 )
 _LIVE_TASK_IDS = _REQUIRED_TASK_IDS | _ADVISORY_TASK_IDS
@@ -143,6 +144,12 @@ _TRY_WALL_SECONDS = 120.0
 # #1289: Claude is a remote streamed provider: the same wall (Orchestration,
 # 2026-12-12: the same ladder rules as OpenAI).
 _TRY_WALL_PROVIDERS = frozenset({"openai", "legacy", "claude"})
+# #2577: T134 is the one call with a shorter limit of its own, on every remote
+# provider and for all its tries together: whole answers took at most 28 s (44 at
+# effort low), and one that is cut is not sent again; the creator's repair asks
+# for its quests once more.
+QUEST_DEEDS_CALL_SECONDS = 45.0
+_WHOLE_CALL_SECONDS = {"T134": QUEST_DEEDS_CALL_SECONDS}
 # #1981 S3: the silent-provider ladder (plan-fail-fast.md section 12, the
 # owner's answers of 2026-12-11). A window is the longest silence a try may
 # have (from the request's delivery to the first stream event, then between
@@ -166,6 +173,8 @@ _LADDER_FIRST_WINDOW = {
     "T013": 3, "T021": 3, "T063": 3, "T064": 3,
     "T105": 3,
     "T108": 3,
+    # #2577: whole answers of T134 were silent for up to 6.0 s (44 at effort low).
+    "T134": 10,
     # #1981 S3 (the owner, 2026-12-12, plan-failfast-remaining-windows.md):
     # setup and level-up join the ladder. T092 from 6,131 archived OpenAI
     # calls (whole call p95 6.8 s), T121 from 45 (p95 3.5 s); T093 and T124
@@ -979,11 +988,11 @@ class BuildFence:
         self.start_epoch = start_epoch
         self.stop_requested = threading.Event()
         # #2021 J1b-2: set only for a background job. Its yield before each
-        # send, whether a send is in flight (from the send to its return,
-        # under _scope_guard), and whether a player turn on a local model
-        # waits for that send.
+        # send, how many sends are in flight (from the send to its return,
+        # under _scope_guard; #2577: several may be), and whether a player
+        # turn on a local model waits for them.
         self.build_yield = None
-        self.attempt_in_flight = False
+        self.attempts_in_flight = 0
         self.local_wait = False
         # #204 (D-204-1): the build id the game folder's build record was
         # written with, set only when that write succeeded. None: no record
@@ -1111,6 +1120,10 @@ class BuildYield:
         self.extra_scopes = extra_scopes
         self.turns_seen = set()
         self.waited = 0.0
+        # #2577: until when waiting has been counted, so that calls which wait
+        # side by side count the same second once.
+        self.counted = 0.0
+        self.lock = threading.Lock()
 
     def attempt_sent(self):
         self.turns_seen = set()
@@ -1140,7 +1153,10 @@ class BuildYield:
             started = time.monotonic()
             beat = self.beat if deadline is None else min(self.beat, max(0, deadline - started))
             time.sleep(beat)
-            self.waited += time.monotonic() - started
+            with self.lock:
+                now = time.monotonic()
+                self.waited += now - max(started, self.counted)
+                self.counted = now
 
 
 def _current_build_fence():
@@ -1176,7 +1192,7 @@ def begin_build_attempt(deadline=None):
         with _scope_guard:
             if reason == "idle" and _game_busy_operations(build_yield.extra_scopes):
                 continue
-            fence.attempt_in_flight = True
+            fence.attempts_in_flight += 1
         _provider_debug("BUILD_ATTEMPT_BEGIN reason=%s" % reason)
         return fence
 
@@ -1187,7 +1203,7 @@ def end_build_attempt(fence, sent=True):
     if fence is None:
         return
     with _scope_guard:
-        fence.attempt_in_flight = False
+        fence.attempts_in_flight = max(0, fence.attempts_in_flight - 1)
     if sent:
         fence.build_yield.attempt_sent()
     _provider_debug("BUILD_ATTEMPT_END sent=%s" % bool(sent))
@@ -1199,7 +1215,7 @@ def local_build_attempt_in_flight():
     fence = active_build_fence()
     with _scope_guard:
         return bool(
-            fence is not None and fence.local_wait and fence.attempt_in_flight
+            fence is not None and fence.local_wait and fence.attempts_in_flight > 0
         )
 
 
@@ -3206,14 +3222,19 @@ def _call_live_provider(
         else ladder_windows(task_id, request_provider, frozen_kwargs.get("reasoning_effort"),
                             model=frozen_kwargs.get("model"), advisory=policy == "advisory")
     )
+    # #2577: a call with a limit of its own ends there, whatever it is doing. A
+    # local model has none: it is as fast as the player's machine.
+    whole_call = None if request_provider == "lmstudio" else _WHOLE_CALL_SECONDS.get(task_id)
+    call_ends = None if whole_call is None else logical_started + whole_call
+    optional_total = _OPTIONAL_LADDER_TOTAL_SECONDS if whole_call is None else whole_call
     optional_deadline = None
     if windows is not None and policy == "advisory":
         # An optional call: only the windows that start inside its bound, so
         # the try count it shows is one it can reach.
-        optional_deadline = logical_started + _OPTIONAL_LADDER_TOTAL_SECONDS
+        optional_deadline = logical_started + optional_total
         kept, start = [], 0
         for each in windows:
-            if start >= _OPTIONAL_LADDER_TOTAL_SECONDS:
+            if start >= optional_total:
                 break
             kept.append(each)
             start += each
@@ -3590,8 +3611,17 @@ def _call_live_provider(
         # #2021 J1b-2: a background build yields before each child. A mark
         # a `continue` left behind (no child started) is ended first.
         end_build_attempt(shown.pop("build_attempt", None), sent=False)
+        yielded = time.monotonic()
         shown["build_attempt"] = (begin_build_attempt(creator_deadline) if creator_check
                                   else begin_build_attempt())
+        if shown["build_attempt"] is not None:
+            # #2577: the time a background build waits for the player's turn is not
+            # the call's own; an optional call that waited was cut as soon as it was sent.
+            yielded = time.monotonic() - yielded
+            if optional_deadline is not None:
+                optional_deadline += yielded
+            if call_ends is not None:
+                call_ends += yielded
         check_creator_time()
         # #2069: the claim returns what it did, so the record below is this
         # claim's own (a concurrent claim on the same scope cannot change it).
@@ -3743,6 +3773,8 @@ def _call_live_provider(
             if request_provider in _TRY_WALL_PROVIDERS and not creator_check
             else None
         )
+        if call_ends is not None:
+            try_wall = max(0.0, call_ends - started)
         # #1981 S3: this try's window on the ladder (the next one after each
         # silence; an error's resend keeps it).
         window = windows[min(silence_steps, len(windows) - 1)] if windows is not None else None
@@ -3885,7 +3917,7 @@ def _call_live_provider(
                 ):
                     _provider_debug(
                         "LIVE_PROVIDER_OPTIONAL_TOTAL task=%s total=%.0f step=%d phase=%s operation=%s"
-                        % (task_id, _OPTIONAL_LADDER_TOTAL_SECONDS, silence_steps + 1,
+                        % (task_id, optional_total, silence_steps + 1,
                            state["current"], operation_id)
                     )
                     backstop_exhausted = True
