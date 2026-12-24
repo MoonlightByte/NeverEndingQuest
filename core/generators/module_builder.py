@@ -3497,6 +3497,9 @@ def parse_narrative_to_module_params(
     import config
 
     resolved_policy = get_module_creation_policy(policy)
+    # A narrative that names no level is for the party as it is.
+    from utils.build_inputs import build_levels
+    levels = build_levels()
 
     parsing_prompt = """You are a module configuration parser for the world's most popular 5th edition tabletop role-playing game. Extract adventure module parameters from a narrative description.
 
@@ -3521,7 +3524,7 @@ Look for these elements in the narrative text:
 4. Character level range - extract from phrases like:
    - Direct: "for level 4-6 characters", "levels 3 to 5"
    - Indirect: "novice adventurers" (1-3), "seasoned heroes" (5-8), "legendary champions" (15+)
-   - If vague or missing, default to 3-5
+   - If vague or missing, default to %d-%d
    
 5. Plot themes - extract the main objectives, goals, or story elements:
    - Look for action words: "stop", "rescue", "discover", "defeat", "recover"
@@ -3533,7 +3536,7 @@ Return this exact JSON structure:
   "module_name": "The_Module_Name_Here",
   "num_areas": 3,
   "locations_per_area": 6,
-  "level_range": {"min": 3, "max": 5},
+  "level_range": {"min": %d, "max": %d},
   "adventure_type": "mixed",
   "plot_themes": "defeat evil, rescue prisoners, discover artifact"
 }
@@ -3551,6 +3554,8 @@ CRITICAL RULES:
 Return ONLY the JSON object, no explanations or additional text.""" % (
         resolved_policy.min_areas,
         resolved_policy.max_areas,
+        *levels,
+        *levels,
         resolved_policy.min_areas,
         resolved_policy.max_areas,
         resolved_policy.min_locations_per_area,

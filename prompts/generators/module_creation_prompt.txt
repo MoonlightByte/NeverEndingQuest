@@ -21,7 +21,7 @@ When a player asks "What next?" or similar questions:
 1. IMMEDIATELY present 2-3 rumors of distant adventures through NPCs or narrative
 2. These must be NEW locations, or installed adventures the party has not finished, at least several days' travel away
 3. Focus on epic scope: ancient evils stirring, kingdoms in peril, legendary artifacts
-4. Make the hooks irresistible and level-appropriate (Level 4-6 challenges)
+4. Make the hooks irresistible and level-appropriate (Level <<PARTY-LEVELS>> challenges)
 5. Present these boldly - the party is ready for greatness
 
 FORBIDDEN: Do not mention existing side quests, local NPCs' problems, or suggest staying in the current region. The party has outgrown such provincial matters.

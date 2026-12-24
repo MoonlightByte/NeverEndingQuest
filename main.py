@@ -13951,7 +13951,8 @@ def _main_game_loop(startup_authority, turn_authority):
                         )
                     elif os.path.exists("prompts/generators/module_creation_prompt.txt"):
                         with open("prompts/generators/module_creation_prompt.txt", "r", encoding="utf-8") as f:
-                            module_creation_prompt = "\n\n" + f.read()
+                            from utils.build_inputs import with_party_levels
+                            module_creation_prompt = "\n\n" + with_party_levels(f.read())
                         debug(f"FILE_OP: Module creation prompt loaded ({len(module_creation_prompt)} characters)", category="module_management")
                     else:
                         warning("FILE_OP: module_creation_prompt.txt not found!", category="module_management")
