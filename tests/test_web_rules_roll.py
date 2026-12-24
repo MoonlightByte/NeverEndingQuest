@@ -4209,7 +4209,8 @@ def test_the_fall_of_the_villain_does_not_end_what_he_began(quest_game, monkeypa
 
 @pytest.fixture
 def salt_road(quest_game, monkeypatch):
-    """An adventure nobody has written yet, the main steps of which are given as (rooms, whom to beat there or None)."""
+    """An adventure nobody has written yet, the main steps of which are given as (rooms to visit, whom to beat there or
+    None), or as (its place, None): that one the game cannot see done at all, only the storyteller."""
     import json
     from core.managers import checks_state
     from utils import quest_player_formatter, quest_record
@@ -4222,11 +4223,11 @@ def salt_road(quest_game, monkeypatch):
     def begin(*steps, parts={}):
         points = []
         for number, (rooms, foe) in enumerate(steps, 1):
-            block = {"version": 1, "impact": "The author's words."}
+            block, place = {"version": 1, "impact": "The author's words."}, rooms if isinstance(rooms, str) else "RO001"
             block.update({"visited": rooms} if rooms else {}, **({"resolved": [{"locationId": foe[0], "occupant": foe[1]}]} if foe else {}))
-            points.append({"id": "PP00%d" % number, "title": "Step %d" % number, "description": "", "location": "RO001",
+            points.append({"id": "PP00%d" % number, "title": "Step %d" % number, "description": "", "location": place,
                            "nextPoints": ["PP00%d" % (number + 1)] if number < len(steps) else [], "status": "not started",
-                           "plotImpact": "", "sideQuests": [], "completion": block,
+                           "plotImpact": "", "sideQuests": [], **({} if place == rooms else {"completion": block}),
                            **({"parts": parts[number]} if number in parts else {})})
         folder = game.root / "modules" / game.module
         for name in ("module_plot_BU.json", "module_plot.json"):
@@ -4282,7 +4283,7 @@ def test_a_step_that_nobody_closed_does_not_hold_up_the_story(salt_road):
     from utils import quest_record
 
     game = salt_road
-    game.begin((["RO06"], None), (["RO02"], None), (["RO03"], None), (["RO04"], None))
+    game.begin(("RO06", None), ("RO02", None), ("RO03", None), ("RO04", None))
     game.go("RO02")
     assert game.ready() == ["1"]  # the step before it is not begun
     game.go("RO06")
@@ -4324,7 +4325,7 @@ def test_a_step_that_nobody_closed_does_not_hold_up_the_story(salt_road):
 def test_a_deed_still_undone_is_passed_only_on_new_ground(salt_road):
     """Who goes home again while the enemy of the step stands has not finished it; who found a way round has."""
     game = salt_road
-    steps = ((["RO05"], ("RO06", "bandit")), (["RO02"], None), (["RO03"], None))
+    steps = ((["RO05"], ("RO06", "bandit")), ("RO02", None), ("RO03", None))
     game.begin(*steps)
     game.go("RO02"), game.go("RO06")
     game.tell(1), game.go("RO02")
@@ -4336,22 +4337,22 @@ def test_a_deed_still_undone_is_passed_only_on_new_ground(salt_road):
     game.tell(3)
     assert game.look() == ["PP001", "PP002"]
     # The engine has no record of whom the step names, so nobody can ever do that deed.
-    game.begin((["RO05"], ("RO04", "nobody")), (["RO06"], None))
+    game.begin((["RO05"], ("RO04", "nobody")), ("RO06", None))
     game.tell(1), game.go("RO02"), game.go("RO06")
     assert game.ready() == ["2"]
     assert game.tell(2) == "applied" and game.look() == ["PP001"]
     # Who went elsewhere is on record, and not dealt with.
-    game.begin((None, ("RO01", "ranger_elen")), (["RO06"], None))
+    game.begin((None, ("RO01", "ranger_elen")), ("RO06", None))
     game.tell(1), game.go("RO02")
     assert game.occupants.request('move occupant "occ:%s/RO01/ranger_elen" to "loc:%s/RO03";' % (game.module, game.module), "off", align=False)["ok"]
     game.go("RO06")
     assert game.ready() == []
     # The place they set out from is no new ground, though the journal begins with leaving it.
-    game.begin(steps[0], (["RO06"], None))
+    game.begin(steps[0], ("RO06", None))
     game.tell(1), game.wait(), game.go("RO02"), game.go("RO06")
     assert game.ready() == []
     # Nor is the place where the step itself was begun on arrival.
-    game.begin((None, ("RO01", "ranger_elen")), (["RO01"], None))
+    game.begin((None, ("RO01", "ranger_elen")), ("RO01", None))
     game.go("RO01"), game.tell(1), game.wait()
     assert game.ready() == []
     # Found another way round. An enemy who fled can come back: at home that is not enough.
@@ -4375,18 +4376,18 @@ def test_the_main_line_goes_on_only_past_what_is_over(salt_road):
     game.end("defeated"), game.go("RO02"), game.tell(1), game.go("RO06")
     assert game.look() == [] and status() == ["in progress", "not started"]
     # A later step that failed says nothing about the one before it.
-    game.begin((["RO06"], None), (["RO02"], None), (["RO03"], None))
+    game.begin(("RO06", None), ("RO02", None), ("RO03", None))
     game.tell(1), game.go("RO02"), game.tell(2, "failed")
     assert game.look() == [] and status() == ["in progress", "failed"]
     # Reopened in the very minute the next step began, or in any later one: it stays open.
-    game.begin((None, ("RO06", "bandit")), (["RO02"], None))
+    game.begin((None, ("RO06", "bandit")), ("RO02", None))
     game.tell(1), game.end("defeated"), game.go("RO02")
     assert game.ready() == ["2"] and game.tell(2) == "applied" and game.look() == ["PP001"]
     for _ in range(2):
         assert game.tell(1, "reopened") == "applied" and game.look() == [] and status()[0] == "in progress"
         assert game.tell(1, "completed") == "applied"
         game.wait()
-    game.begin((["RO06"], None), (["RO02"], None))
+    game.begin(("RO06", None), ("RO02", None))
     game.tell(1), game.go("RO02"), game.tell(2)
     assert game.look() == ["PP001"] and game.tell(1, "reopened") == "applied" and game.look() == []
     game.wait()
@@ -4394,14 +4395,14 @@ def test_the_main_line_goes_on_only_past_what_is_over(salt_road):
     assert game.look() == ["PP001"]  # now a later step is over
     assert game.tell(1, "reopened") == "applied" and game.look() == [] and status()[0] == "in progress"
     # A step that was passed after its deed was done ends once, and in the author's words.
-    game.begin((["RO06"], None), (None, ("RO06", "bandit")), (["RO02"], None))
+    game.begin(("RO06", None), (None, ("RO06", "bandit")), ("RO02", None))
     game.tell(1), game.tell(2), game.end("defeated"), game.go("RO02"), game.tell(3)
     assert game.look() == ["PP001", "PP002"] and game.step(2)["plotImpact"] == "The author's words."
     assert game.tell(2, "reopened") == "applied" and game.look() == [] and status()[1] == "in progress"
     game.wait(), game.tell(3, "completed", aheadReason="They left it.")
     assert game.look() == ["PP002"]
     # Steps at one and the same place: the next one may be taken up at once, and ends nothing before time has gone by.
-    game.begin((["RO06"], None), (["RO06"], None), (["RO06"], None), (["RO02"], None))
+    game.begin(("RO06", None), ("RO06", None), ("RO06", None), ("RO02", None))
     game.tell(1)
     assert game.ready() == ["2"] and game.look() == []
     game.tell(2), game.tell(3)
@@ -4412,19 +4413,19 @@ def test_the_main_line_goes_on_only_past_what_is_over(salt_road):
     assert game.ready() == ["4"] and game.tell(4) == "applied"
     assert game.look() == ["PP001", "PP002", "PP003"]
     # A deed done in the room where the step before it began, in the same minute: both end once the party has left.
-    game.begin((["RO06"], None), (None, ("RO06", "bandit")), (["RO03"], None))
+    game.begin(("RO06", None), (None, ("RO06", "bandit")), ("RO03", None))
     game.tell(1), game.end("defeated")
     assert game.look() == [] and status() == ["in progress", "not started"]
     game.go("RO03")
     assert game.look() == ["PP001", "PP002"] and game.ready() == ["3"]
     # And at once when that step was begun as well: the last room of an adventure has no way on.
-    game.begin((["RO06"], None), (None, ("RO06", "bandit")))
+    game.begin(("RO06", None), (None, ("RO06", "bandit")))
     game.tell(1), game.tell(2)
     assert game.look() == [] and status() == ["in progress", "in progress"]
     game.end("defeated")
     assert game.look() == ["PP001", "PP002"]
     # While the enemy of the step before still stands neither the deed there nor leaving ends anything.
-    game.begin((None, ("RO01", "ranger_elen")), (None, ("RO06", "bandit")), (["RO02"], None))
+    game.begin((None, ("RO01", "ranger_elen")), (None, ("RO06", "bandit")), ("RO02", None))
     game.tell(1), game.end("defeated")
     assert game.look() == [] and game.tell(2) == "applied" and game.look() == []
     game.go("RO02")
@@ -4433,19 +4434,19 @@ def test_the_main_line_goes_on_only_past_what_is_over(salt_road):
     assert game.tell(3) == "applied" and game.look() == ["PP001", "PP002"]
     assert game.step(1)["plotImpact"] == "Told 1." and game.step(2)["plotImpact"] == "The author's words."
     # What failed stays failed, and is in nobody's way: the next step is offered, and its deed counts.
-    game.begin((["RO06"], None), (["RO02"], None), (["RO03"], ("RO06", "bandit")))
+    game.begin(("RO06", None), ("RO02", None), (["RO03"], ("RO06", "bandit")))
     game.tell(1), game.tell(1, "failed")
     assert game.ready() == []
     game.go("RO02")
     assert game.ready() == ["2"] and game.tell(2) == "applied" and game.look() == [] and status() == ["failed", "in progress"]
     game.go("RO06"), game.end("defeated")
     assert game.look() == ["PP002", "PP003"] and status() == ["failed", "completed"]
-    game.begin((["RO06"], None), (None, ("RO06", "bandit")))
+    game.begin(("RO06", None), (None, ("RO06", "bandit")))
     game.tell(1), game.tell(1, "failed"), game.end("defeated")
     assert game.look() == ["PP002"] and status() == ["failed", "completed"] and game.step(2)["aheadOf"] == ["PP001"]
     assert game.step(2)["plotImpact"] == "The author's words." and game.step(2)["aheadReason"] == "the story went on to Step 2"
     # Left before the step began: that is not leaving it behind. Coming by again later is.
-    early = ((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None))
+    early = (("RO02", None), (None, ("RO06", "bandit")), ("RO03", None))
     game.begin(*early)
     game.end("defeated"), game.go("RO02"), game.tell(1), game.go("RO04")
     assert game.look() == [] and status() == ["in progress", "not started"]
@@ -4470,7 +4471,7 @@ def test_a_deed_done_there_ends_the_begun_step_before_it(salt_road):
     from utils import quest_record
 
     game = salt_road
-    game.begin((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None))
+    game.begin(("RO02", None), (None, ("RO06", "bandit")), ("RO03", None))
     game.end("defeated")
     assert game.look() == [] and game.step(2)["status"] == "not started"  # the step before it is not begun
     game.go("RO02"), game.tell(1), game.wait()
@@ -4481,14 +4482,14 @@ def test_a_deed_done_there_ends_the_begun_step_before_it(salt_road):
     assert game.ready() == ["3"] and game.look() == []
 
     # Two steps ahead by another way: what was begun ends, what was never begun is bypassed, all the way back.
-    game.begin(*[([room], None) for room in ("RO06", "RO02", "RO03", "RO04", "RO05")])
+    game.begin(*[(room, None) for room in ("RO06", "RO02", "RO03", "RO04", "RO05")])
     game.tell(1), game.go("RO05")
     assert game.ready() == [] and game.tell(5, "completed") == "refused"
     assert game.tell(5, "completed", aheadReason="They took the salt boat.") == "applied"
     assert [game.step(n)["bypassedBy"] for n in (1, 2, 3, 4)] == [[], ["PP005"], ["PP005"], ["PP005"]]
     assert game.done() == (4, 5, False) and game.look() == ["PP001"] and game.done() == (5, 5, True)
     # Begun out of order: the engine is told why, and the reader sees it.
-    game.begin(*[([room], None) for room in ("RO06", "RO02", "RO03")])
+    game.begin(*[(room, None) for room in ("RO06", "RO02", "RO03")])
     game.tell(2), game.tell(3, "completed", aheadReason="They ran.")
     assert game.look() == ["PP002"] and game.done() == (3, 3, True)
     assert game.step(2)["aheadOf"] == ["PP001"] and game.step(2)["aheadReason"] == "the story went on to Step 3"
@@ -4509,7 +4510,7 @@ def test_a_step_with_two_deeds_is_over_when_both_are_done(salt_road):
     put_out = lambda: checks_state.add_result("a roll", won=_won(game.module, "RO06", "skill:arcana", 13))  # noqa: E731
     parts = lambda: [r["state"] for r in quest_parts.journal(game.module)["PP001"]]  # noqa: E731
     parts2 = lambda: [r["state"] for r in quest_parts.journal(game.module)["PP002"]]  # noqa: E731
-    home = (["RO05"], ("RO06", "bandit")), (["RO02"], None), (["RO03"], None)
+    home = (["RO05"], ("RO06", "bandit")), ("RO02", None), ("RO03", None)
     game.begin(*home, parts={1: [foe, fire]})
     game.go("RO02"), game.go("RO06"), game.tell(1), game.end("defeated")
     assert game.look() == [] and parts() == ["done", "open"]  # the step's own typed deed waits for its parts
@@ -4519,39 +4520,632 @@ def test_a_step_with_two_deeds_is_over_when_both_are_done(salt_road):
     assert game.look() == ["PP001"] and status() == ["completed", "in progress"]
     assert game.step(1)["plotImpact"] == "Put out the furnace" and "aheadOf" not in game.step(1)
     # On new ground the next step is offered; that it began ends nothing here, only that it is over.
-    game.begin((["RO06"], ("RO06", "bandit")), (["RO02"], None), parts={1: [foe, fire]})
+    game.begin((["RO06"], ("RO06", "bandit")), ("RO02", None), parts={1: [foe, fire]})
     game.tell(1), game.end("defeated"), game.go("RO02")
     assert game.ready() == ["2"] and game.tell(2) == "applied" and game.look() == [] and status()[0] == "in progress"
     game.wait(), game.tell(2, "completed", aheadReason="They walled the furnace in.")
     assert game.look() == ["PP001"] and game.done() == (2, 2, True)
     assert game.step(1)["aheadOf"] == ["PP001.fire"] and game.step(1)["aheadReason"] == "the story went on to Step 2"
     # Once a part is lost for good the step can never be done: the story goes on without it.
-    game.begin((["RO06"], ("RO06", "bandit")), (["RO02"], None), parts={1: [foe, fire]})
+    game.begin((["RO06"], ("RO06", "bandit")), ("RO02", None), parts={1: [foe, fire]})
     game.tell(1), game.go("RO02")
     assert quest_record.apply_update(dict(plotPointId="PP001.fire", newStatus="failed", plotImpact="The mine fell in."),
                                      "lost", game.module)["outcome"] == "applied"
     assert game.tell(2) == "applied" and game.look() == ["PP001"]
 
     # The last part of a step is done there, and the step before it was begun and never closed: both are over.
-    game.begin((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None), parts={2: [foe, fire]})
+    game.begin(("RO02", None), (None, ("RO06", "bandit")), ("RO03", None), parts={2: [foe, fire]})
     game.go("RO02"), game.tell(1), game.go("RO06"), game.end("defeated")
     assert game.look() == ["PP001"] and status() == ["completed", "in progress"]  # nobody said it: the deed begins the step
     assert game.look() == [] and game.step(1)["plotImpact"] == "Told 1."
     put_out()
     assert game.look() == ["PP002"] and game.ready() == ["3"] and game.look() == []
     # Its turn has not come: one deed done there begins nothing, until it is ready.
-    game.begin((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None), parts={2: [foe, fire]})
+    game.begin(("RO02", None), (None, ("RO06", "bandit")), ("RO03", None), parts={2: [foe, fire]})
     game.end("defeated")
     assert game.look() == [] and status() == ["not started"] * 2
     game.tell(1, "completed")
     assert game.look() == [] and status() == ["completed", "in progress"] and parts2() == ["done", "open"]
-    game.begin((["RO02"], None), (None, ("RO06", "bandit")), parts={2: [foe, fire]})
+    game.begin(("RO02", None), (None, ("RO06", "bandit")), parts={2: [foe, fire]})
     game.tell(1, "completed")
     assert game.look() == [] and status() == ["completed", "not started"]  # ready, and nothing is done there yet
     # Not begun: then the step waits, as one with a typed deed does; it closes with the one before it.
-    game.begin((None, ("RO06", "bandit")), (["RO06"], None), parts={2: [foe, fire]})
+    game.begin((None, ("RO06", "bandit")), ("RO06", None), parts={2: [foe, fire]})
     put_out(), game.end("defeated")
     assert game.look() == ["PP001", "PP002"] and game.done() == (2, 2, True)
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_a_step_of_three_smithies_ends_when_the_last_one_is_left(salt_road, monkeypatch):
+    """Seat 39 found no way on: a main step that names only rooms, and a storyteller who reports nothing at all.
+    Each stay is the storyteller's; the step ends when the party walks out of the last smithy."""
+    from core.managers import checks_state
+    from utils import quest_record
+
+    game, refused = salt_road, []
+    monkeypatch.setattr(quest_record, "warning", lambda text, **kw: refused.append(text))
+    states = lambda: [game.step(number)["status"] for number in (1, 2, 3)]  # noqa: E731
+    game.begin((["RO02", "RO03", "RO04"], None), (["RO05"], None), (["RO06"], None))
+    assert game.look() == [] and not game.journals and states() == ["not started"] * 3
+    game.go("RO02")
+    assert game.look() == [] and game.step(1)["status"] == "in progress" and len(game.journals) == 1
+    for room in ("RO06", "RO04", "RO02", "RO03"):
+        game.go(room)
+        assert game.look() == []
+        game.wait()
+        assert game.look() == [] and states() == ["in progress", "not started", "not started"]
+    game.go("RO02")  # back in the first one: out of the last one all the same
+    assert game.look() == ["PP001"] and game.step(1)["plotImpact"] == "the party was there and went on"
+    assert game.ready() == ["2"] and len(game.journals) == 2 and checks_state.consume_quest_notes() == []
+    game.go("RO05")
+    assert game.look() == [] and states() == ["completed", "in progress", "not started"]
+    assert game.tell(2) == "applied"
+    # They were in the last place long ago, before it was asked for: the adventure does not end by that.
+    game.go("RO06")
+    assert game.look() == ["PP002"] and game.step(2)["plotImpact"] == "Told 2."  # what was told stays
+    game.wait()
+    assert game.look() == [] and states()[2] == "in progress" and game.done() == (2, 3, False)
+    # Nor by looking in and leaving again, however often: how the story ends is the storyteller's to tell.
+    for room in ("RO02", "RO06", "RO03"):
+        game.go(room)
+        assert game.look() == [] and states()[2] == "in progress" and game.done() == (2, 3, False)
+    assert game.tell(3, "completed") == "applied" and game.done() == (3, 3, True) and game.look() == []
+    assert refused == []  # the engine was asked for nothing that it does not grant
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_a_visit_counts_from_when_the_step_is_open_to_the_party(salt_road):
+    from utils import quest_record
+
+    game, later = salt_road, ("RO05", None)
+    # Seen while another step was open: they go again. One of two is not enough.
+    game.begin((None, ("RO06", "bandit")), (["RO02", "RO03"], None), later)
+    for room in ("RO02", "RO03", "RO06"):
+        game.go(room)
+        assert game.look() == []
+    game.end("defeated")
+    assert game.look() == ["PP001"] and game.ready() == ["2"]
+    for room, ended in (("RO02", []), ("RO06", []), ("RO03", []), ("RO06", ["PP002"])):
+        game.go(room)
+        assert game.look() == ended
+    # It is open to them where they stand: that is a visit, and it ends when they leave.
+    game.begin(("RO02", None), (["RO02"], None), later)
+    game.go("RO02"), game.tell(1), game.tell(1, "completed")
+    assert game.look() == [] and game.step(2)["status"] == "in progress"
+    game.wait()
+    assert game.look() == []
+    game.go("RO06")
+    assert game.look() == ["PP002"]
+    # The storyteller began it before the one before it was over: from then on.
+    game.begin(("RO06", None), (["RO02", "RO03"], None), later)
+    game.tell(1), game.go("RO02"), game.tell(2), game.go("RO04")
+    assert game.look() == [] and game.step(1)["status"] == "in progress"
+    game.tell(1, "completed"), game.go("RO03")
+    assert game.look() == []
+    game.go("RO04")
+    assert game.look() == ["PP002"]
+    # But while the one before it is open, no visit ends it, nor begins it.
+    game.begin((None, ("RO06", "bandit")), (["RO02"], None))
+    game.go("RO02")
+    assert game.look() == [] and game.step(2)["status"] == "not started"
+    game.tell(2), game.go("RO03")
+    assert game.look() == [] and [game.step(n)["status"] for n in (1, 2)] == ["not started", "in progress"]
+    # Reopened: it takes another visit.
+    game.begin((["RO02"], None), (["RO03"], None))
+    game.go("RO02"), game.go("RO06")
+    assert game.look() == ["PP001"] and game.tell(1, "reopened") == "applied"
+    game.wait()
+    assert game.look() == [] and game.step(1)["status"] == "in progress"
+    game.go("RO02")
+    assert game.look() == []
+    game.go("RO06")
+    assert game.look() == ["PP001"]
+    # A log without a time says nothing of when.
+    view = {"PP001": {"log": [{"kind": "completed"}]}}
+    assert quest_record.open_since({"requires": ["quest:M/PP001"], "open": []}, view) is None
+    assert quest_record.open_since({"requires": [], "open": []}, view) == 0
+    # It waits for all of them, and is open from the last one on.
+    view = {"PP001": {"log": [{"kind": "completed", "tick": 5}]}, "PP002": {"log": [{"kind": "completed", "tick": 9}]}}
+    waits = {"requires": ["quest:M/PP001", "quest:M/PP002"]}
+    assert quest_record.open_since(dict(waits, open=[]), view) == 9
+    assert quest_record.open_since(dict(waits, open=["quest:M/PP002"]), view) is None
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_only_a_step_of_visits_and_nothing_else_ends_by_leaving(salt_road):
+    import json
+    from utils import quest_record
+
+    game, later = salt_road, ("RO05", None)
+    folder = lambda: game.root / "modules" / game.module  # noqa: E731
+
+    def write(change):
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            plot = json.loads((folder() / name).read_text())
+            change(plot["plotPoints"][0])
+            (folder() / name).write_text(json.dumps(plot))
+
+    def walk():
+        game.go("RO02")
+        first = game.look()
+        game.go("RO03")
+        return first, game.look()
+
+    # Whom the step names has to be dealt with; and the next step waits.
+    game.begin((["RO02"], ("RO06", "bandit")), (["RO03"], None))
+    assert walk() == ([], []) and [game.step(n)["status"] for n in (1, 2)] == ["not started"] * 2
+    # So it does when the engine has no record of them: the step is the storyteller's, and they may still come.
+    game.begin((["RO02"], ("RO02", "wolf")), (["RO03"], None))
+    assert walk() == ([], []) and [game.step(n)["status"] for n in (1, 2)] == ["not started"] * 2
+    game.go("RO02")
+    wolf = '"occ:%s/RO02/wolf"' % game.module
+    assert game.occupants.request('create occupant %s named "Wolf" at "loc:%s/RO02" { creatures 1; attitude hostile; type "wolf"; };'
+                                  % (wolf, game.module), "a wolf")["ok"]
+    assert game.look() == [] and game.occupants.request("resolve occupant %s as defeated;" % wolf, "no wolf")["ok"]
+    assert game.look() == ["PP001"] and game.step(1)["plotImpact"] == "The author's words."
+    # A side quest pays, and is the storyteller's; a step with parts ends with them; a later version is not read.
+    side = dict(id="SQ001", title="The Lamp", description="", involvedLocations=[], status="not started", plotImpact="",
+                completion={"version": 1, "visited": ["RO02"], "impact": "It is done."})
+    for change in (lambda p: p.update(parts=[{"id": "lamp"}]), lambda p: p["completion"].update(version=2)):
+        game.begin((["RO02"], None), later)
+        write(change)
+        assert walk() == ([], []) and game.step(1)["status"] == "not started"
+    game.begin((["RO02"], None), later)
+    write(lambda p: p.update(sideQuests=[side]))
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert game.occupants.request(view=(game.place,))["ok"] and quest_record.quest_view(game.module, create=True)
+    game.go("RO06")
+    assert walk() == ([], ["PP001"]) and game.step(1)["sideQuests"][0]["status"] == "not started"
+    # What the author lists in `arrivals` ends by being there, as it did.
+    game.begin((["RO06"], None))
+    declared = json.loads((folder() / "module_declaration.json").read_text())
+    (folder() / "module_declaration.json").write_text(json.dumps(dict(declared, arrivals=["PP001"])))
+    assert game.look() == ["PP001"] and game.step(1)["plotImpact"] == "The author's words."
+    assert game.tell(1, "reopened") == "applied"  # and once only: now it is the storyteller's
+    game.go("RO02"), game.go("RO06"), game.go("RO02")
+    assert game.look() == [] and game.step(1)["status"] == "in progress"
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_what_follows_a_step_of_visits(salt_road, monkeypatch):
+    from utils import quest_record
+
+    game = salt_road
+    # The next one was over long ago, by its deed: both end, and the one after it begins where they stand.
+    game.begin((["RO02"], None), (None, ("RO06", "bandit")), (["RO03"], None), (["RO03"], None),
+               ("RO05", None))
+    game.end("defeated"), game.go("RO02")
+    assert game.look() == []
+    game.go("RO03")
+    assert game.look() == ["PP001", "PP002"] and [game.step(n)["status"] for n in (3, 4)] == ["in progress", "not started"]
+    # Two steps at the same place are two visits.
+    game.go("RO02")
+    assert game.look() == ["PP003"] and game.step(4)["status"] == "not started"
+    game.go("RO03")
+    assert game.look() == [] and game.step(4)["status"] == "in progress"
+    game.go("RO02")
+    assert game.look() == ["PP004"] and game.done() == (4, 5, False)
+    # The story is past a step that a later one was completed ahead of: it is not begun by coming by.
+    game.begin(*[([room], None) for room in ("RO06", "RO02", "RO03")])
+    game.tell(2), game.tell(3, "completed", aheadReason="They ran.")
+    assert game.look() == ["PP002"] and game.done() == (3, 3, True) and game.step(1)["status"] == "not started"
+    # Begun on the road, where the journal is somebody else's: the next turn writes it.
+    game.begin((["RO02"], None), ("RO05", None))
+    game.go("RO02")
+    written = len(game.journals)
+    assert quest_record.apply_typed_completions(game.module, journal=False) == [] and len(game.journals) == written
+    assert game.step(1)["status"] == "in progress" and game.look() == [] and len(game.journals) == written + 1
+    # In another adventure, or in the same minute, or when the engine does not answer: not yet.
+    game.go("RO03")
+    game.tracker(module="Another Road")
+    assert game.look() == []
+    game.tracker(module=game.module, world={"currentLocationId": "RO02", "currentAreaId": "RO001"})
+    assert game.look() == []
+    game.tracker(world={"currentLocationId": "RO03", "currentAreaId": "RO001"})
+    real = game.occupants.request
+    monkeypatch.setattr(game.occupants, "request", lambda *a, **kw: None if "complete quest" in str(a) else real(*a, **kw))
+    assert game.look() == [] and game.step(1)["status"] == "in progress"
+    monkeypatch.setattr(game.occupants, "request", real)
+    assert game.look() == ["PP001"]
+    game.begin((["RO02"], None), ("RO05", None))
+    game.go("RO02")
+    game.tracker(world={"currentLocationId": "RO03", "currentAreaId": "RO001"})  # the engine has no word of leaving yet
+    assert game.look() == []
+
+
+@pytest.mark.parametrize("group_game", ["The_Lantern_Fair"], indirect=True)
+def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
+    """The warden has one record, at home, by the full name. A step that names them short, in another of their places,
+    waits for that one: it is over when they were dealt with there, and not because the party looked in and left."""
+    import json
+    from utils import quest_record
+    from utils.roster_conversion import declared_homes
+
+    game, who = salt_road, "Osk, warden of the great lantern"
+    folder = game.root / "modules" / game.module
+    for path in (folder / "areas").glob("*.json"):
+        area = json.loads(path.read_text())
+        for room in area["locations"]:
+            if room["locationId"] in ("RO01", "RO04"):
+                room.setdefault("npcs", []).append({"name": who, "description": "Guards the lantern.", "disposition": "hostile"})
+        path.write_text(json.dumps(area))
+    declared = json.loads((folder / "module_declaration.json").read_text())
+    declared["beings"] = [{"name": who, "home": "RO01", "appearances": ["RO01", "RO04"], "aliases": ["Osk"]}]
+    (folder / "module_declaration.json").write_text(json.dumps(declared))
+    home = '"occ:%s/RO01/osk_warden_of_the_great_lantern"' % game.module
+    asked = iter(range(100))
+
+    def tell_engine(line):
+        assert game.occupants.request(line, "osk:%d" % next(asked), align=False)["ok"]
+
+    bring = 'move occupant %s to "loc:%s/%%s";' % (home, game.module)
+    steps = (["RO04"], ("RO04", "osk")), (["RO02"], None), ("RO05", None)
+    game.begin(*steps)
+    tell_engine(bring % "RO04")
+    for room in ("RO04", "RO03", "RO04"):
+        game.go(room)
+        assert game.look() == [] and game.step(1)["status"] == "not started"
+    # Who fled can come back; who yielded there is dealt with.
+    tell_engine("resolve occupant %s as surrendered;" % home)
+    assert game.look() == ["PP001"] and game.step(1)["plotImpact"] == "The author's words."
+    # What became of them at home is another deed. Then nobody can do this one: the step ends by the party's ways.
+    game.begin(*steps)
+    blocks = lambda: dict(quest_record._played_blocks(quest_record.played_plot(".", game.module), game.module, "."))  # noqa: E731
+    deed = lambda: quest_record._deed("PP001", blocks(), {}, game.module, ".")  # noqa: E731
+    assert deed() == "undone"
+    tell_engine("resolve occupant %s as joined;" % home)
+    assert deed() == "gone" and game.look() == [] and game.step(1)["status"] == "not started"
+    game.go("RO04")
+    assert game.look() == [] and game.step(1)["status"] == "in progress"
+    game.go("RO02")
+    assert game.look() == ["PP001"] and game.step(1)["plotImpact"] == "the party was there and went on"
+    assert game.step(2)["status"] == "in progress"
+    # Two are named, and one of them still stands, or is not on record: the step waits.
+    for other in ({"locationId": "RO06", "occupant": "bandit"}, {"locationId": "RO04", "occupant": "nobody"}):
+        game.begin(*steps)
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            plot = json.loads((folder / name).read_text())
+            plot["plotPoints"][0]["completion"]["resolved"].append(other)
+            (folder / name).write_text(json.dumps(plot))
+        tell_engine("resolve occupant %s as joined;" % home)
+        assert deed() == ("undone" if other["occupant"] == "bandit" else "untold")
+        for room in ("RO04", "RO06", "RO02"):
+            game.go(room)
+        assert game.look() == [] and game.step(1)["status"] == "not started"
+    # Nor does the story end so.
+    game.begin(steps[1], steps[0])
+    tell_engine("resolve occupant %s as died;" % home)
+    for room in ("RO02", "RO04", "RO03"):
+        game.go(room), game.look()
+    assert [game.step(n)["status"] for n in (1, 2)] == ["completed", "in progress"]
+    # A later step that meets them there again is not over by the first meeting.
+    game.begin(steps[0], (["RO04"], ("RO04", "osk")), ("RO05", None))
+    tell_engine(bring % "RO04"), tell_engine("resolve occupant %s as surrendered;" % home), game.go("RO04")
+    assert game.look() == ["PP001"] and game.look() == [] and game.step(2)["status"] == "not started" and game.ready() == ["2"]
+    # In another room it is another meeting; and a side quest may ask for the same one as the main line.
+    game.begin(steps[0], (None, ("RO01", "osk")), ("RO05", None))
+    side = dict(id="SQ001", title="The Lamp", description="", involvedLocations=[], status="not started", plotImpact="",
+                completion={"version": 1, "resolved": [{"locationId": "RO01", "occupant": "osk"}], "impact": "It is lit."})
+    for name in ("module_plot_BU.json", "module_plot.json"):
+        plot = json.loads((folder / name).read_text())
+        plot["plotPoints"][1]["sideQuests"] = [side]
+        (folder / name).write_text(json.dumps(plot))
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert game.occupants.request(view=(game.place,))["ok"] and quest_record.quest_view(game.module, create=True)
+    game.tell(1), game.tell(1, "completed"), tell_engine("resolve occupant %s as surrendered;" % home)
+    assert game.look() == ["PP002", "SQ001"]
+    # A step that names nobody's place but theirs.
+    game.begin((None, ("RO04", "osk")), ("RO05", None))
+    tell_engine("resolve occupant %s as died;" % home)
+    game.go("RO03")
+    assert game.look() == []
+    game.go("RO04"), game.go("RO03")
+    assert game.look() == ["PP001"]
+    # Two of the name on record: the one with the step's own id has to be dealt with as well.
+    game.begin(*steps)
+    tell_engine('create occupant "occ:%s/RO04/osk" named "Osk" at "loc:%s/RO04" { person; attitude hostile; };' % (game.module, game.module))
+    tell_engine(bring % "RO04"), tell_engine("resolve occupant %s as surrendered;" % home)
+    assert deed() == "undone" and game.look() == []
+    # Fled from there: undone.
+    game.begin(*steps)
+    tell_engine(bring % "RO04"), tell_engine("resolve occupant %s as fled;" % home)
+    assert deed() == "undone" and game.look() == []
+
+    # The one lookup, for whoever else asks: their own record first, then the one at home.
+    people = quest_record.declared_people(game.module)
+    known = {o["id"]: o for o in game.occupants.request(view=(game.place,))["live_state"]["occupants"]}
+    row, own = {"locationId": "RO04", "occupant": "osk"}, "occ:%s/RO04/osk" % game.module
+    assert quest_record.on_record(row, game.module, known, people)["id"] == home.strip('"')
+    assert quest_record.on_record(row, game.module, dict(known, **{own: {"id": own}}), people)["id"] == own
+    assert quest_record.on_record(row, game.module, known) is None is quest_record.on_record(
+        {"locationId": "RO03", "occupant": "osk"}, game.module, known, people)
+
+    # What the declaration has to say, or nothing.
+    osk = {"name": "Osk", "home": "RO01", "appearances": ["RO01", "RO04"], "names": {"RO04": "The Warden"}, "aliases": ["Oskar", 7]}
+    one = "occ:M/RO01/osk"
+    assert declared_homes([osk], "M") == {(place, name): one for place, name in (
+        ("RO01", "osk"), ("RO01", "oskar"), ("RO04", "osk"), ("RO04", "oskar"), ("RO04", "the_warden"))}
+    twin = {"name": "Tove", "home": "RO05", "appearances": ["RO05", "RO04"], "aliases": ["The Warden"]}
+    both = declared_homes([osk, twin], "M")
+    assert ("RO04", "the_warden") not in both and both["RO05", "the_warden"] == both["RO04", "tove"] == "occ:M/RO05/tove"
+    assert set(declared_homes([dict(osk, names={"RO01": "Old Osk"})], "M").values()) == {"occ:M/RO01/old_osk"}
+    for odd in (None, {}, [None, "Osk", {"name": "Osk"}, {"name": 1, "home": "RO01", "appearances": ["RO01"]},
+                           {"name": "Osk", "home": "RO09", "appearances": ["RO01"]}, {"name": "Osk", "home": "RO01"},
+                           {"name": "Osk", "home": "RO01", "appearances": 7}]):
+        assert declared_homes(odd, "M") == {}
+    assert declared_homes([{"name": "Osk", "home": "RO01", "appearances": ["RO01", None], "aliases": "Oskar", "names": {"RO01": 7}}], "M") == {
+        ("RO01", "osk"): one}
+
+
+def test_which_places_a_step_still_waits_for():
+    """One rule for the step's end and for the lead that points to its next place."""
+    from utils import quest_record
+
+    at = lambda seq, kind, room, tick: dict(seq=seq, kind=kind, place="loc:M/" + room, tick=tick)  # noqa: E731
+    live = {"journal": {"entries": [
+        at(3, "departure", "A", 20), at(1, "departure", "B", 5), at(2, "arrival", "A", 10), at(4, "arrival", "C", 25),
+        at(5, "event", "D", 25), dict(at(6, "arrival", "D", 25), place="loc:Other/D")]}}
+    ways = quest_record.party_ways(live, "M")
+    assert {room: [e["seq"] for e in rows] for room, rows in ways.items()} == {"A": [2, 3], "B": [1], "C": [4]}
+    owed = lambda since, here=("C",): quest_record.places_owed(["C", "D", "B", "A"], since, ways, set(here))  # noqa: E731
+    assert owed(0) == ["D"] and owed(5) == ["D"] and owed(6) == ["D", "B"]
+    assert owed(20) == ["D", "B"] and owed(21) == ["D", "B", "A"] and owed(30) == ["D", "B", "A"]
+    assert owed(30, ()) == ["C", "D", "B", "A"] and owed(0, ("D",)) == []
+    assert quest_record.party_ways(None, "M") == quest_record.party_ways({"journal": None}, "M") == {}
+
+
+def _journal_page():
+    """What the browser gets for its journal: {id: (status, description)}."""
+    import ast
+    import json
+    import os
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / "web/web_interface.py"
+    node = next(n for n in ast.parse(source.read_text(encoding="utf-8")).body
+                if isinstance(n, ast.FunctionDef) and n.name == "handle_plot_data_request")
+    node.decorator_list, sent = [], []
+    env = dict(os=os, json=json, debug=lambda *a, **kw: None, _ui_response=lambda data, body: body,
+               emit=lambda name, body: sent.append(body["data"]))
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), env)
+    env["handle_plot_data_request"]()
+    rows = [row for point in sent[0]["plotPoints"] for row in (point, *point.get("sideQuests", []))]
+    return {row["id"]: (row["status"], row["description"]) for row in rows if row["status"] != "not started"}
+
+
+@pytest.fixture
+def written_road(salt_road, monkeypatch):
+    """The Salt Road as its author wrote it, solutions and all, and a T090 whose calls are counted."""
+    import json
+    from utils import quest_player_formatter
+
+    game = salt_road
+    game.calls, game.meanwhile = [], lambda: None
+    monkeypatch.undo()
+    monkeypatch.chdir(game.root)
+    begin = game.begin
+
+    def write(quests):
+        game.calls.append(sorted(quests))
+        game.meanwhile()
+        return {ident: "You walk on: %s, %d." % (ident, len(game.calls)) for ident in quests}
+
+    def author(*steps):
+        begin(*steps)
+        folder = game.root / "modules" / game.module
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            plot = json.loads((folder / name).read_text())
+            for point in plot["plotPoints"]:
+                point["description"] = "%s: they can fight it, bait it, or slip by with Stealth DC 13." % point["id"]
+            plot["plotPoints"][0]["sideQuests"] = [dict(
+                id="SQ001", title="The Lamp", description="The lamp is under the floor.", involvedLocations=["RO03"],
+                status="not started", plotImpact="")]
+            (folder / name).write_text(json.dumps(plot))
+        stored = folder / ("player_quests_%s.json" % game.module)
+        if stored.exists():
+            stored.unlink()
+
+    monkeypatch.setattr(quest_player_formatter, "format_quest_batch", write)
+    game.begin = author
+    return game
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road", "The_Thornwood_Watch"], indirect=True)
+def test_the_journal_keeps_the_players_words_wherever_the_party_stands(written_road):
+    """Seat 39, screens 69 and 84: at the place of the next step the journal told the author's solutions."""
+    import hashlib
+    import json
+    from utils import quest_record
+
+    game = written_road
+    game.begin(("RO06", None), ("RO02", None), ("RO03", None))
+    assert _journal_page() == {}  # nothing is begun
+    assert game.tell(1) == "applied"
+    quest_record.journal_after_change(game.module)
+    calls, page = len(game.calls), _journal_page()
+    assert page == {"PP001": ("in progress", "You walk on: PP001, %d." % calls)}
+    digest = lambda: quest_record.plot_digest(quest_record.module_plot(game.module))  # noqa: E731
+    here, offers = digest(), []
+    # Without an offer it is the digest that the versions before the offer stored.
+    seen = quest_record.module_plot(game.module)
+    assert [p["ready"] for p in seen["plotPoints"]] == [True, False, False]
+    assert here == hashlib.sha256(json.dumps(seen, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+    for room in ("RO05", "RO02", "RO05", "RO02", "RO06"):
+        game.go(room)
+        offers.append(game.ready())
+        assert digest() == here and _journal_page() == page
+        assert game.module != "The_Salt_Road" or game.look() == []  # the shipped one closes its first step on arrival
+    assert offers == [[], ["2"], [], ["2"], []] and len(game.calls) == calls
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_a_party_that_moves_does_not_cost_the_journal_its_text(written_road):
+    """T090 is still writing when the party walks into the place of the next step: one call, and its text is kept."""
+    from utils import quest_player_formatter, quest_record
+
+    game = written_road
+    game.begin(("RO06", None), ("RO02", None))
+    game.tell(1)
+    game.meanwhile, before = lambda: game.go("RO02"), len(game.calls)
+    assert quest_player_formatter.format_quests_for_player(game.module) is True and len(game.calls) == before + 1
+    assert game.ready() == ["2"] and _journal_page()["PP001"][1] == "You walk on: PP001, %d." % (before + 1)
+    # What happened meanwhile is told: that text is out of date.
+    again = iter([lambda: game.tell(1, "completed"), lambda: None, lambda: None])
+    game.meanwhile, before = lambda: next(again)(), len(game.calls)
+    assert quest_player_formatter.format_quests_for_player(game.module) is True and len(game.calls) > before + 1
+    assert _journal_page()["PP001"][0] == "completed" and quest_record.quest_view(game.module)["PP001"]["status"] == "completed"
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_an_older_journal_tells_its_own_words_and_the_state_of_now(written_road, monkeypatch):
+    """The record went on and no new text was written. What the player has read of a quest stays; only one that was never
+    written of shows the author's."""
+    import json
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+    from utils import quest_player_formatter as formatter, quest_record
+
+    game = written_road
+    game.begin(("RO06", None), ("RO02", None), ("RO03", None))
+    game.tell(1)
+    assert formatter.format_quests_for_player(game.module) is True
+    first, calls = _journal_page()["PP001"][1], len(game.calls)
+    monkeypatch.setattr(formatter, "format_quests_for_player", lambda module: False)  # from here on nothing is written
+    author = "PP002: they can fight it, bait it, or slip by with Stealth DC 13."
+    game.tell(1, "completed"), game.tell(2)
+    assert _journal_page() == {"PP001": ("completed", first), "PP002": ("in progress", author)}
+    assert quest_record.apply_update(dict(plotPointId="SQ001", newStatus="in progress", plotImpact="They asked."),
+                                     "lamp", game.module)["outcome"] == "applied"
+    assert _journal_page()["SQ001"] == ("in progress", "The lamp is under the floor.")
+    path = game.root / "modules" / game.module / ("player_quests_%s.json" % game.module)
+    stored = json.loads(path.read_text())
+    assert stored["quests"]["PP001"]["status"] == "in progress" and len(game.calls) == calls  # a reader writes nothing
+
+    # The plot is busy, or cannot be read just now: the same page.
+    page = _journal_page()
+
+    @contextmanager
+    def busy():
+        yield False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(formatter, "module_refresh_lock", busy)
+        assert _journal_page() == page
+    with monkeypatch.context() as patch:
+        patch.setattr(formatter, "_capture_plot_source", Mock(side_effect=formatter._QuestSourceDriftError("changed")))
+        assert _journal_page() == page
+    # The engine cannot answer: as it was last written.
+    with monkeypatch.context() as patch:
+        patch.setattr(quest_record, "quest_view", lambda *a, **kw: None)
+        assert _journal_page() == {"PP001": ("in progress", first)}
+    # A side quest that was written of keeps its words as well.
+    stored["quests"]["PP001"]["sideQuests"]["SQ001"] = {"id": "SQ001", "playerDescription": "Find the lamp."}
+    path.write_text(json.dumps(stored))
+    assert _journal_page()["SQ001"] == ("in progress", "Find the lamp.")
+    # An empty text is none, and a file that holds no quests is no journal.
+    stored["quests"]["PP001"]["playerDescription"] = " "
+    path.write_text(json.dumps(stored))
+    assert _journal_page()["PP001"] == ("completed", author.replace("PP002", "PP001"))
+    for broken in ({"nql_refresh_owed": True}, [], {"quests": []}):
+        path.write_text(json.dumps(broken))
+        assert formatter.load_current_player_quests(game.module) is None
+    # A new game has no journal yet, whatever an older one left behind.
+    path.write_text(json.dumps(stored))
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert formatter.load_current_player_quests(game.module) is None and _journal_page() == {}
+
+
+@pytest.mark.parametrize("travelling", [False, True])
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_a_journal_that_could_not_be_written_keeps_the_players_words(written_road, monkeypatch, travelling):
+    """T090 fails: what the player has read stays, and the next turn's upkeep writes it, once more and not at every turn."""
+    import json
+    from utils import quest_player_formatter as formatter, quest_record
+
+    game = written_road
+    game.begin(("RO06", None), ("RO02", None), ("RO03", None))
+    path = game.root / "modules" / game.module / ("player_quests_%s.json" % game.module)
+    owed = lambda: quest_record._journal_file_owed(game.module)  # noqa: E731
+    works, refresh = formatter.format_quest_batch, formatter.format_quests_for_player
+    fails = lambda answer=None: lambda quests: game.calls.append("failed") or answer  # noqa: E731
+
+    def write():
+        if not travelling:
+            return refresh(game.module)
+        staged = formatter.prepare_player_quests(game.module)
+        return formatter.apply_staged_player_quests(staged) == "committed"
+
+    def change(*args):
+        """A change of the record, with the journal still to be written."""
+        with monkeypatch.context() as patch:
+            patch.setattr(formatter, "format_quests_for_player", lambda module: True)
+            assert game.tell(*args) == "applied"
+
+    # The very first text cannot be written: there is only the author's, and the next turn writes it.
+    change(1)
+    monkeypatch.setattr(formatter, "format_quest_batch", fails())
+    assert write() is True and owed() and _journal_page()["PP001"][1].startswith("PP001: they can fight it")
+    monkeypatch.setattr(formatter, "format_quest_batch", works)
+    game.look()
+    first = _journal_page()["PP001"]
+    assert first[0] == "in progress" and first[1].startswith("You walk on: PP001") and not owed()
+
+    # A later one cannot: the old words, the state of now; only the quest that was never written of has the author's.
+    change(1, "completed"), change(2)
+    monkeypatch.setattr(formatter, "format_quest_batch", fails(formatter.BATCH_WALL_CUT))
+    before = len(game.calls)
+    assert write() is True and owed() and len(game.calls) == before + 1
+    page = _journal_page()
+    assert page["PP001"] == ("completed", first[1]) and page["PP002"][1].startswith("PP002: they can fight it")
+    if travelling:  # on the road there is a single try: the turn's own is still to come
+        assert write() is True and owed()
+        before += 1
+    # The next turn tries again, and fails: that was the last time until a quest changes.
+    game.look()
+    assert len(game.calls) == before + 2 and not owed() and _journal_page() == page
+    game.look(), game.look()
+    assert len(game.calls) == before + 2
+    monkeypatch.setattr(formatter, "format_quest_batch", works)
+    change(2, "completed")
+    assert write() is True and not owed()
+    assert [text.startswith("You walk on: ") for _, text in _journal_page().values()] == [True, True]
+
+    # A stored file that is damaged hinders nothing.
+    monkeypatch.setattr(formatter, "format_quest_batch", fails())
+    for odd in ({"quests": []}, {"quests": {"PP001": "x", "PP002": {"sideQuests": [], "playerDescription": 7}}}, []):
+        path.write_text(json.dumps(odd))
+        assert write() is True and _journal_page()["PP001"][1].startswith("PP001: they can fight it")
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_a_new_game_starts_without_the_journal_of_the_last_one(written_road, monkeypatch):
+    from utils import quest_player_formatter as formatter, reset_campaign
+
+    game = written_road
+    game.begin(("RO06", None), ("RO02", None))
+    game.tell(1)
+    path = game.root / "modules" / game.module / ("player_quests_%s.json" % game.module)
+    kept = game.root / "modules" / "backups" / "campaign_backup_1" / game.module / path.name
+    kept.parent.mkdir(parents=True)
+    assert formatter.format_quests_for_player(game.module) is formatter.format_quests_for_player(game.module) is True
+    assert path.exists() and path.with_name(path.name + ".bak").exists()
+    kept.write_bytes(path.read_bytes())
+    real = reset_campaign.os.remove
+
+    def busy(name):
+        if str(name).endswith(path.name):
+            raise PermissionError("a reader has it open")
+        real(name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reset_campaign.os, "remove", busy)
+        reset_campaign._reset_global_state_locked(reset_prepared=True)  # the Reset goes on without it
+    assert path.exists() and not (game.root / "live_state.json").exists()
+    reset_campaign._reset_global_state_locked(reset_prepared=True)
+    assert not path.exists() and not path.with_name(path.name + ".bak").exists() and kept.exists()
 
 
 def test_open_points_of_an_area_count_its_rooms():

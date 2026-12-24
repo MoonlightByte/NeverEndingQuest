@@ -252,6 +252,13 @@ class Seen:
         return self._once("held", lambda: held_catalog_ids(self.party))
 
     @property
+    def people(self) -> Dict[Tuple[str, str], str]:
+        """Whom the engine keeps at another place than a row names them (quest_record.on_record)."""
+        from utils.quest_record import declared_people
+
+        return self._once("people", lambda: declared_people(self.module, root=self.root))
+
+    @property
     def taken(self) -> set:
         from core.managers.item_acquisition import taken_catalog_ids
 
@@ -286,6 +293,8 @@ def met(part, seen: Seen, completion_met) -> bool:
     quest_record's test of visited and resolved."""
     way = ways(part)
     state = {key: way[key] for key in ("visited", "resolved") if key in way}
+    if "resolved" in state:
+        state["resolved"] = [{**row, "home": seen.people.get((row["locationId"], row["occupant"]))} for row in way["resolved"]]
     return bool(
         state and completion_met(state, seen.module, seen.places)
         or any(seen.scored(row) for row in way.get("checks", ()))

@@ -286,7 +286,10 @@ def _reset_extra(gate):
     shipped = (Path(install_root()) / master).read_bytes()
     master.write_bytes(b"{}")
     live.write_bytes(b"{}")
+    journal = master.with_name("player_quests_Keep_of_Doom.json")
+    journal.write_bytes(b'{"quests":{}}')
     perform_reset_logic()
+    assert not journal.exists()
     assert master.read_bytes() == shipped
     assert json.loads(live.read_bytes()) == json.loads(shipped)
     assert json.loads(Path("party_tracker.json").read_bytes()) == {}
