@@ -160,24 +160,76 @@ def _slot_recovery_problem(choice: Dict[str, Any], sheet: Any) -> Optional[Tuple
     return None
 
 
+def feature_use_paid(choice: Any, sheet: Any) -> Optional[str]:
+    """The stored name of the feature whose own use a castingResource pays, or
+    None. Such a payment buys no spell: its kind is feature, it names no spell
+    the repository has, and the sheet holds the feature, whatever gives it, and
+    not as a feat's free cast (that one needs the spell it pays for). What it
+    takes from the sheet: feature_use_delta."""
+    if not isinstance(choice, dict) or choice.get("kind") != "feature" or is_slot_recovery(choice):
+        return None
+    if choice.get("spell") and (not SPELL_LEVELS or choice["spell"] in SPELL_LEVELS):
+        return None
+    name = _feature_on_sheet(sheet, choice.get("featureName"))
+    casts = name is None or any(isinstance(feat, dict) and feat.get("name") == name and feat.get("grantedSpells")
+                                for feat in sheet.get("feats") or [])
+    return None if casts else name
+
+
+def _feature_on_sheet(sheet: Any, name: Any) -> Optional[str]:
+    """The stored name of a class feature, feat or species trait: the one with
+    a use pool first, else exact, then unique case-insensitive."""
+    if not isinstance(sheet, dict) or not isinstance(name, str) or not name.strip():
+        return None
+    pool = resolve_feature(sheet, name)[0]
+    if pool is not None:
+        return pool
+    names = {row["name"] for key in ("classFeatures", "feats", "racialTraits") for row in sheet.get(key) or []
+             if isinstance(row, dict) and isinstance(row.get("name"), str)}
+    if name in names:
+        return name
+    folded = [stored for stored in names if stored.strip().lower() == name.strip().lower()]
+    return folded[0] if len(folded) == 1 else None
+
+
+def feature_use_delta(sheet: Dict[str, Any], feature: str, choice: Dict[str, Any], stated: Any) -> Dict[str, Any]:
+    """What the use of ``feature`` (feature_use_paid) takes: the payment's
+    ``uses``, else the amount the updater read in the change (``stated``, a
+    featureUseDelta: points of a healing pool), else one. A feature without a
+    pool costs what the updater read: an option is paid by its parent's pool."""
+    if resolve_feature(sheet, feature)[0] is None:
+        return {USE_DELTA: stated} if stated else {}
+    amount = choice.get("uses")
+    if type(amount) is not int or amount < 1:
+        amount = -sum(value for name, value in (stated.items() if isinstance(stated, dict) else ())
+                      if type(value) is int and value < 0 and resolve_feature(sheet, name)[0] == feature) or 1
+    return {USE_DELTA: {feature: -amount}}
+
+
 def casting_resource_problem(choice: Any, sheet: Any) -> Optional[Tuple[str, str]]:
     """#1329 (D-1329-1): (code, reason) when a typed castingResource cannot pay
     for its typed ``spell``, else None. Only the choice's kind, featureName,
     level and spell key are read, against the sheet's feats[].grantedSpells
     binding and the spell_repository level; availability stays with the pool.
     A slot recovery (#1680, ``regainsSlots``) names no spell and is checked
-    by its own shape."""
+    by its own shape; so is the use of a feature that casts nothing."""
     if not isinstance(choice, dict):
         return None
     if is_slot_recovery(choice):
         return _slot_recovery_problem(choice, sheet)
+    if feature_use_paid(choice, sheet):
+        return None
     spell = choice.get("spell")
+    unusable = None
+    if choice.get("kind") == "feature" and isinstance(sheet, dict) and _feature_on_sheet(
+            sheet, choice.get("featureName")) is None:  # no spell would help: say what is wrong
+        unusable = "feature %r is not on the sheet" % choice.get("featureName")
     if not isinstance(spell, str) or not spell:
-        return ("missing_spell", "castingResource needs spell, the spell's repository key "
+        return ("missing_spell", unusable or "castingResource needs spell, the spell's repository key "
                 "(the key feats[].grantedSpells stores)")
     level = SPELL_LEVELS.get(spell)
     if level is None and SPELL_LEVELS:
-        return ("unknown_spell", "castingResource spell %r is not a spell repository key" % spell)
+        return ("unknown_spell", unusable or "castingResource spell %r is not a spell repository key" % spell)
     if level == 0:
         return ("cantrip_no_payment", "%s is a cantrip; a cantrip takes no castingResource" % spell)
     if choice.get("kind") == "feature":

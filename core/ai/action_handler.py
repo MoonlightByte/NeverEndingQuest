@@ -6383,8 +6383,36 @@ def stage_encounter_payments(actions):
         "staged": staged,
         "committed": [index for index in range(encounter_index) if index not in staged],
         "held": [],
+        "holds": {},
         "paid": False,
     }
+
+
+def _hero_acts_alone(payments, index, party_tracker_data):
+    """Whether this update is the player's hero's, and no earlier action of the
+    reply changes anybody else: then a feature the hero uses has helped nobody yet."""
+    from updates.update_character_info import fuzzy_match_character_name
+
+    heroes = {"partyMembers": (party_tracker_data or {}).get("partyMembers") or []}
+    names = [(action.get("parameters") or {}).get("characterName")
+             for action in payments["actions"][:payments["encounter_index"]]
+             if isinstance(action, dict) and action.get("action") == ACTION_UPDATE_CHARACTER_INFO]
+    found = {fuzzy_match_character_name(name, heroes) for name in names}
+    return len(found) == 1 and None not in found
+
+
+def declared_use_hold(payments, index, party_tracker_data):
+    """The opening_hold for an update the turn loop runs before a reply's fight
+    start, or None. When the fight offers a declared first act, the use of a
+    class feature that the hero states in words is taken by the fight, as a
+    typed payment of it is. Whether the update is only that, its delta says."""
+    if not payments or index not in payments["committed"] or not _offers_opening_action(payments):
+        return None
+    action = payments["actions"][index]
+    if (not isinstance(action, dict) or action.get("action") != ACTION_UPDATE_CHARACTER_INFO
+            or not _hero_acts_alone(payments, index, party_tracker_data)):
+        return None
+    return payments["holds"].setdefault(index, {"feature": True})
 
 
 def _payer_concentration(action):
@@ -6432,10 +6460,11 @@ def _action_label(action):
 def _encounter_payment_lines(payments):
     """The exact outcome of a failed fight start's earlier actions (#1731)."""
     staged = [_payment_label(payments["actions"][index]) for index in payments["staged"]]
-    committed = [_action_label(payments["actions"][index]) for index in payments["committed"]]
+    waiting = [index for index, hold in payments["holds"].items() if hold.get("held")]
+    committed = [_action_label(payments["actions"][index]) for index in payments["committed"] if index not in waiting]
     if payments["paid"]:
         committed, staged = committed + staged, []
-    staged += [_payment_label(payments["actions"][index]) for index in payments["held"]]
+    staged += [_payment_label(payments["actions"][index]) for index in payments["held"] + waiting]
     lines = []
     if staged:
         lines.append("Not spent: %s (the payment waits for the fight)." % "; ".join(staged))
@@ -6460,13 +6489,15 @@ def _pay_encounter(payments, party_tracker_data, location_data, conversation_his
     #1827: a payment for a declared opening cast that bought nothing yet is
     held, not spent: the cast pays when it happens, as any in-fight cast does.
     A spell this reply has already laid on a friend was cast, and is paid.
+    The use of a class feature the hero declares waits for the fight likewise.
 
     Returns None once all are paid, else the first payment's own result (a
     Rules Error or a failure), which ends the turn before the fight starts.
     """
     offers_opening = _offers_opening_action(payments)
     for index in payments["staged"]:
-        opening_hold = {} if offers_opening and not _cast_by_this_reply(payments, index) else None
+        opening_hold = ({"feature": _hero_acts_alone(payments, index, party_tracker_data)}
+                        if offers_opening and not _cast_by_this_reply(payments, index) else None)
         result = process_action(
             payments["actions"][index], party_tracker_data, location_data, conversation_history,
             invocation_claim=invocation_claim,
@@ -6852,7 +6883,7 @@ def process_action(
     ``post_combat_encounter`` (#1730) is set only by the turn loop, for an
     updateCharacterInfo of the automatic post-combat pass: only recovery
     commits, and a refused change returns ``post_combat_refused``.
-    ``opening_hold`` (#1827) is set only by _pay_encounter, for the payment
+    ``opening_hold`` (#1827) is set only by _pay_encounter and declared_use_hold, for the payment
     of a fight that offers a declared opening action; the update records
     whether it held the payment for the cast.
 
