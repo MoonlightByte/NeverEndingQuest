@@ -3240,6 +3240,25 @@ def test_made_lead_goes_to_the_open_parts_of_a_step(smith_game):
     assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
 
 
+def test_a_step_does_not_begin_where_its_deed_waits_for_another_one(smith_game):
+    """The party stands in a smithy that needs the ore first: the way leads to the ore, before and after the step has begun."""
+    game = smith_game
+    mend = lambda room: dict(checks=[dict(locationId=room, stat="skill:athletics", dc=12)])  # noqa: E731
+    game.parts = {"M1.ore": "unstarted", "M1.deep": "unstarted", "M1.ash": "unstarted"}
+    game.steps["M1"]["parts"] = [dict(id="ore", label="Fetch the ore", done=dict(found=["ore"]), locationId="S03"),
+                                 dict(id="deep", label="Mend the Deepvein forge", after=["ore"], done=mend("S02")),
+                                 dict(id="ash", label="Mend the Ashhand forge", after=["ore"], done=mend("S01"))]
+    game.start = "S02"
+    assert game.ask() == [FORGES + " Head toward Stonebrow Smithy via Gather Hall."]
+    game.status, game.began = dict(M1="started"), dict(M1=1)
+    assert game.ask() == ["Main quest: Fetch the ore. Head toward Stonebrow Smithy via Gather Hall."]
+    # The ore was found before anybody asked for it: now the smithy itself is a place to begin at.
+    game.status, game.began, game.parts["M1.ore"] = {}, {}, "completed"
+    assert game.ask() == [FORGES + " You're at Deepvein Smithy."]
+    game.start = "S03"
+    assert game.ask() == [FORGES + " Head toward Deepvein Smithy via Gather Hall."]  # nothing is left to do for it here
+
+
 def test_the_signpost_names_a_deed_only_once_it_is_asked_for_and_can_be_done(smith_game, step_line):
     """The label of a deed may tell a secret: until its quest has begun the signpost has the title, as the journal does.
     Then it is the deed that can be done now, also of a side quest, and also where only the deed names its place."""

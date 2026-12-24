@@ -802,8 +802,9 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     engine ends a step of visits) and that no secret way hides; then one whose typed enemy or
     person the engine still has on record, there or at their home (on_record). A step that has
     parts leads to those that are open, what they need first, is named by them once begun, and is
-    never passed. A step not begun begins where the party stands, when that is one of its places
-    and the party has not left it for this step before. A begun step with nothing left counts as
+    never passed. A step not begun begins where the party stands, when that is one of its places,
+    a part that is open there waits for no other one, and the party has not left it for this step
+    before. A begun step with nothing left counts as
     passed, as the engine lets the party pass it (_offer_next in utils/quest_record.py), and the
     signpost is the next step's.
     A side quest in progress that has parts leads to them as well; to any other one, and to one
@@ -867,7 +868,8 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
                      if end in near]
             ahead = owed(rooms, since)
         gone = left.get(here, -1) >= since  # been here for this step already: only passing through
-        if here in rooms and not (begun and (ahead or gone) or ahead and gone):
+        # With parts it is `ahead` that says it, this place first: a deed here may be done, or wait for another one.
+        if here in rooms and not (begun and (ahead or gone) or ahead and (gone or key in parts)):
             return here, None
         if ahead or not rooms:
             return ahead[0] if ahead else None, None
