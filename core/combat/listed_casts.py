@@ -1,0 +1,238 @@
+# SPDX-FileCopyrightText: 2026 MoonlightByte
+# SPDX-License-Identifier: Fair-Source-1.0
+# License: See LICENSE file in the repository root
+"""A cast in a fight against the caster's own sheet.
+
+The planner names a spell and its payment; whether the caster has that spell
+is a fact of the sheet. One check, before any dice are asked for, for every
+actor with a character sheet, the hero included:
+
+- a rulebook spell that stands nowhere on the sheet goes back to the planner;
+- a levelled spell without a payment is paid from the lowest slot that fits,
+  and goes back only when there is none.
+
+It speaks only where the sheet is sure. A name the rulebook does not know, a
+cast that an item, its charges or a feature pays for, a row of a stat block, a
+spell that some feat, feature, trait or item on the sheet names, one that the
+rulebook grants where the sheet does not name it, and a spell that already
+runs are left as they are.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+
+PAID_WITHOUT_A_SLOT = ("featureUse", "item", "charges")
+_ROWS = ("classFeatures", "racialTraits", "feats", "equipment", "attacksAndSpellcasting")
+_CASTING = ("Spellcasting", "Pact Magic")
+_INITIATE = "Magic Initiate"
+_INITIATE_LISTS = ("Cleric", "Druid", "Wizard")
+# The spells the SRD keeps prepared for a subclass, by (subclass, its spell
+# feature). Read only to leave a cast alone: it grants nothing.
+_SUBCLASS_SPELLS = {
+    ("Circle of the Land", "Circle of the Land Spells"): (
+        "Blur", "Burning Hands", "Fire Bolt", "Fog Cloud", "Hold Person", "Ray of Frost", "Misty Step",
+        "Shocking Grasp", "Sleep", "Acid Splash", "Ray of Sickness", "Web", "Fireball", "Sleet Storm",
+        "Lightning Bolt", "Stinking Cloud", "Blight", "Ice Storm", "Freedom of Movement", "Polymorph",
+        "Wall of Stone", "Cone of Cold", "Tree Stride", "Insect Plague"),
+    ("Life Domain", "Life Domain Spells"): (
+        "Aid", "Bless", "Cure Wounds", "Lesser Restoration", "Mass Healing Word", "Revivify", "Aura of Life",
+        "Death Ward", "Greater Restoration", "Mass Cure Wounds"),
+    ("Oath of Devotion", "Oath of Devotion Spells"): (
+        "Protection from Evil and Good", "Shield of Faith", "Aid", "Zone of Truth", "Beacon of Hope",
+        "Dispel Magic", "Freedom of Movement", "Guardian of Faith", "Commune", "Flame Strike"),
+    ("Draconic Sorcery", "Draconic Spells"): (
+        "Alter Self", "Chromatic Orb", "Command", "Dragon's Breath", "Fear", "Fly", "Arcane Eye",
+        "Charm Monster", "Legend Lore", "Summon Dragon"),
+    ("Fiend Patron", "Fiend Spells"): (
+        "Burning Hands", "Command", "Scorching Ray", "Suggestion", "Fireball", "Stinking Cloud",
+        "Fire Shield", "Wall of Fire", "Geas", "Insect Plague"),
+}
+
+
+def _rows(sheet: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
+    for field in _ROWS:
+        for row in sheet.get(field) or []:
+            if isinstance(row, dict):
+                yield field, row
+    if isinstance(sheet.get("backgroundFeature"), dict):
+        yield "backgroundFeature", sheet["backgroundFeature"]
+
+
+def _names(row: Dict[str, Any], key: str) -> bool:
+    """True when the row's name or its text holds the spell's name."""
+    from core.ai.srd_reference import normalize_rule_name
+
+    text = normalize_rule_name(" ".join(
+        str(row.get(field) or "") for field in ("item_name", "name", "srd_name", "description")))
+    return "_%s" % key in "_%s" % text
+
+
+def _titles(row: Dict[str, Any]) -> Set[str]:
+    return {str(row.get(field)) for field in ("srd_name", "name") if row.get(field)}
+
+
+def _subclass_spells(sheet: Dict[str, Any]) -> List[str]:
+    """The spells the rulebook keeps prepared for a subclass that stands on
+    the sheet, by its own name or by that of its spell feature, at any level."""
+    own = {title for _field, row in _rows(sheet) for title in _titles(row)} | {str(sheet.get("subclass") or "")}
+    return [name for titles, names in _SUBCLASS_SPELLS.items() if own.intersection(titles) for name in names]
+
+
+def _initiate_could_hold(sheet: Dict[str, Any], entry: Dict[str, Any], index) -> bool:
+    """A Magic Initiate feat that does not say which spells it gave: any
+    cantrip or level 1 spell of its list may be one of them."""
+    for row in sheet.get("feats") or []:
+        if not isinstance(row, dict) or row.get("grantedSpells"):
+            continue
+        title = next((title for title in _titles(row) if title.startswith(_INITIATE)), None)
+        if title is None or entry["level"] > 1:
+            continue
+        lists = [name for name in _INITIATE_LISTS if name in title] or list(_INITIATE_LISTS)
+        if set(lists).intersection(entry.get("classes") or []):
+            return not any(_names(row, key) for key in index.entries)
+    return False
+
+
+def _known(sheet: Dict[str, Any], key: str, index) -> bool:
+    """True when the sheet, or the rulebook for this sheet, gives the spell."""
+    from core.ai.srd_reference import _sheet_spell_names
+    from core.leveling.choices import always_prepared_spells
+    from core.leveling.tables import class_key
+
+    if any(index.resolve_key(name) == key for name in _sheet_spell_names(sheet)):
+        return True
+    if any(_names(row, key) for _field, row in _rows(sheet)):
+        return True
+    level = sheet.get("level") if type(sheet.get("level")) is int else 1
+    given = [row["key"] for row in always_prepared_spells(sheet, class_key(sheet) or "", level, None)]
+    return (key in given or key in {index.resolve_key(name) for name in _subclass_spells(sheet)}
+            or _initiate_could_hold(sheet, index.entries[key], index))
+
+
+def _free(sheet: Dict[str, Any], key: str) -> bool:
+    """True when something other than the caster's slots may give this cast:
+    a feat's bound spell, or a feature, trait or item that names it. One whose
+    uses are spent gives nothing."""
+    paid = {*_CASTING, *(feature for _name, feature in _SUBCLASS_SPELLS)}
+    for field, row in _rows(sheet):
+        usage = row.get("usage")
+        if isinstance(usage, dict) and usage.get("current") == 0:
+            continue
+        if field == "attacksAndSpellcasting" or _titles(row).intersection(paid):
+            continue
+        bound = [grant.get("spell") for grant in row.get("grantedSpells") or [] if isinstance(grant, dict)]
+        if key in bound or _names(row, key):
+            return True
+    return False
+
+
+def _runs(encounter: Dict[str, Any], characters: Dict[str, Any], key: str, index) -> bool:
+    """True while an effect of the spell stands on anybody in the fight."""
+    held = [effect for sheet in (characters or {}).values() if isinstance(sheet, dict)
+            for effect in [*(sheet.get("temporaryEffects") or []), sheet.get("concentration")]]
+    held += [effect for creature in encounter.get("creatures") or [] if isinstance(creature, dict)
+             for effect in creature.get("activeEffects") or []]
+    return any(index.resolve_key(effect.get("name")) == key for effect in held if isinstance(effect, dict))
+
+
+def ready_spells(sheet: Dict[str, Any]) -> List[str]:
+    """The cantrips and the prepared spells (without a prepared list, every
+    spell the sheet lists), then a spell that stands only among the attacks."""
+    from core.ai.srd_reference import _sheet_spell_names, load_srd_reference_index
+
+    casting = sheet.get("spellcasting") if isinstance(sheet.get("spellcasting"), dict) else {}
+    spells = casting.get("spells") if isinstance(casting.get("spells"), dict) else {}
+    prepared = [name for name in casting.get("preparedSpells") or [] if name]
+    names = [*(spells.get("cantrips") or []), *prepared] if prepared else _sheet_spell_names(sheet)
+    index, ready = load_srd_reference_index(), {}
+    for name in names:
+        ready.setdefault(index.resolve_key(name) or name, str(name))
+    for row in sheet.get("attacksAndSpellcasting") or []:
+        key = index.resolve_key(row.get("name")) if isinstance(row, dict) else None
+        if key:
+            ready.setdefault(key, str(row["name"]))
+    return list(ready.values())
+
+
+def _slots(sheet: Dict[str, Any]) -> Dict[int, Tuple[int, int]]:
+    from core.combat.resolver import _resource_snapshot
+
+    casting = sheet.get("spellcasting")
+    if not isinstance(casting, dict) or not isinstance(casting.get("spellSlots"), dict):
+        return {}
+    found = {level: _resource_snapshot(sheet, "spellSlot", "level%d" % level) for level in range(1, 10)}
+    return {level: counts for level, counts in found.items() if counts}
+
+
+def settle_cast(encounter: Dict[str, Any], characters: Dict[str, Any], intent: Dict[str, Any],
+                human: bool = False, asked_level: Optional[int] = None) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """Check one planned cast; a missing payment is written onto ``intent``.
+    Returns None, or (what the planner is told, its typed feedback)."""
+    from core.ai.srd_reference import load_srd_reference_index
+    from core.ai.srd_roll_contracts import _typed_slot_level
+    from core.managers.combat_state import combatant_by_id
+
+    if intent.get("action") != "cast" or intent.get("abilityRow") is not None:
+        return None
+    request = intent.get("requiresPlayerInput") if isinstance(intent.get("requiresPlayerInput"), dict) else None
+    if request and request.get("kind") == "choice":
+        return None
+    actor = combatant_by_id(encounter, intent.get("actorId")) or {}
+    owner = actor.get("name")
+    sheet = (characters or {}).get(owner)
+    if actor.get("type") not in ("player", "npc") or not isinstance(sheet, dict):
+        return None
+    try:
+        index = load_srd_reference_index()
+    except (OSError, ValueError):
+        return None  # without the rulebook nothing is sure
+    key = index.resolve_key(intent.get("ability") or intent.get("spellName"))
+    if key is None:
+        return None
+    resources = intent.get("resources") or []
+    if not isinstance(resources, list):
+        return None
+    kinds = {row.get("kind") for row in resources if isinstance(row, dict)}
+    if kinds.intersection(PAID_WITHOUT_A_SLOT) or _runs(encounter, characters, key, index):
+        return None
+    spell = index.entries[key]
+    if not _known(sheet, key, index):
+        ready = ready_spells(sheet)
+        if ready:
+            message = ("%s does not have the spell %s and cannot cast it; the spells ready on the sheet are: %s; "
+                       % (owner, spell["name"], ", ".join(ready)))
+        else:
+            message = "%s does not have the spell %s and cannot cast it; no spell is ready on the sheet; " % (
+                owner, spell["name"])
+        if human:
+            message += ("cast another only when it is plainly what the player meant, else return the player's intent "
+                        "with empty targets, resources and effects and requiresPlayerInput {kind:'choice', prompt} "
+                        "saying so and asking what they do instead.")
+        else:
+            message += "choose one of these or another listed action." if ready else "choose another listed action."
+        return message, {"violations": [message], "castRefused": "notListed", "retryable": True}
+
+    base = spell["level"]
+    if request or not base or "spellSlot" in kinds or _free(sheet, key):
+        return None
+    typed = _typed_slot_level(intent, None)
+    if typed is not None and asked_level is None and spell["duration"] != "Instantaneous":
+        return None  # a later turn of a spell that lasts is declared by its slotLevel and spends nothing
+    slots = _slots(sheet)
+    lowest = max(base, typed or 0)
+    level = asked_level if asked_level is not None else next(
+        (level for level, (left, _most) in slots.items() if level >= lowest and left > 0), None)
+    if level is None or slots.get(level, (0, 0))[0] <= 0:
+        shown = level or next((n for n, (_left, most) in slots.items() if n >= lowest and most), lowest)
+        left, most = slots.get(shown, (0, 0))
+        message = "overspend rejected: %s spellSlot level%d (%d-1)" % (owner, shown, left)
+        feedback = {"violations": [message], "castRefused": "noSlot", "retryable": True}
+        if human:
+            feedback["playerResourceRefusal"] = [{"owner": owner, "kind": "spellSlot", "name": "level%d" % shown,
+                                                  "before": left, "max": most, "need": 1, "actor": owner}]
+        return message, feedback
+    intent["resources"] = [*resources, {"owner": owner, "kind": "spellSlot", "name": "level%d" % level, "delta": -1}]
+    if intent.get("slotLevel") is not None:
+        intent["slotLevel"] = level
+    return None

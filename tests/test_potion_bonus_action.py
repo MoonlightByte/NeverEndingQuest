@@ -1319,7 +1319,9 @@ def casting(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     encounter, sheets = world()
     sheets["Mira"]["spellcasting"]["spells"] = {
-        "cantrips": ["Eldritch Blast", "Poison Spray", "Chill Touch"], "level2": ["Scorching Ray"], "level1": ["Charm Person"]}
+        "cantrips": ["Eldritch Blast", "Poison Spray", "Chill Touch"], "level2": ["Scorching Ray"], "level1": ["Charm Person"],
+        "level5": ["Animate Objects"]}
+    sheets["Mira"]["spellcasting"]["spellSlots"]["level5"] = {"current": 1, "max": 1}
     encounter["combatState"] = {"pipelineMode": "agentic"}
     for row, initiative in zip(encounter["creatures"], (15, 8)):
         row.update(initiative=initiative)
@@ -2973,11 +2975,13 @@ def test_a_target_out_of_the_fight_is_asked_back_before_any_die(fallen, row, tol
 def test_every_name_out_of_the_fight_is_told(fallen):
     three = {"targets": [{"combatantId": "g%d" % i, "hpDelta": 0} for i in range(3)], "targetId": None,
              "ability": "Fireball", "save": {"type": "dexterity", "dc": 12, "halfOnSave": True}}
+    book = {"spellcasting": {"spellSaveDC": 12, "spells": {"level3": ["Fireball"]},
+                             "spellSlots": {"level%d" % n: {"current": 1, "max": 1} for n in (1, 3)}}}
     foes = ("Wolf_1", "Wolf_2", "Garrick Stoll")
-    assert fallen(foes, ("g0", "g1", "g2")).turn("All.", three) == (
+    assert fallen(foes, ("g0", "g1", "g2"), book).turn("All.", three) == (
         "Wolf 1, Wolf 2 and Garrick Stoll are already down. Who is your target instead?")
     # One of them stands: the spell goes ahead as before.
-    assert "Who is your target" not in fallen(foes, ("g0", "g2")).turn("All.", three)
+    assert "Who is your target" not in fallen(foes, ("g0", "g2"), book).turn("All.", three)
 
 
 @pytest.mark.parametrize("plan", [
@@ -3819,3 +3823,150 @@ def test_a_long_rest_wakes_whoever_has_hit_points(kind, effect, hp, awake):
     assert ("unconscious" not in rested["condition_affected"]) is awake
     if not effect:
         assert (rested["status"] == "alive") is awake
+
+
+# A cast is one the caster's own sheet carries, and a levelled one is paid: before any dice, for every actor with a sheet.
+def _caster(**more):
+    casting = {"ability": "wisdom", "spellSaveDC": 13, "spellAttackBonus": 5,
+               "spells": {"cantrips": ["Sacred Flame"], "level1": ["Bless", "Cure Wounds"]},
+               "preparedSpells": ["Bless", "Cure Wounds"],
+               "spellSlots": {"level1": {"current": 2, "max": 2}, "level2": {"current": 1, "max": 1}}}
+    casting.update(more.pop("casting", {}))
+    return {"name": "Sister Vael", "class": "Cleric", "level": 3, "spellcasting": casting, **more}
+
+
+def _settled_cast(sheet, ability, human=False, asked=None, kind="npc", **intent):
+    from core.combat.listed_casts import settle_cast
+
+    fight = {"creatures": [{"combatantId": "v", "name": "Sister Vael", "type": kind}]}
+    plan = {"actorId": "v", "action": "cast", "mode": "adjudicated", "ability": ability, "resources": [], **intent}
+    problem = settle_cast(fight, {"Sister Vael": sheet}, plan, human, asked)
+    return problem, [(row["kind"], row["name"], row["delta"]) for row in plan["resources"]]
+
+
+def test_an_unlisted_spell_goes_back_with_the_ready_ones():
+    problem, paid = _settled_cast(_caster(), "Healing Word", resources=[
+        {"owner": "Sister Vael", "kind": "spellSlot", "name": "level1", "delta": -1}])
+    assert problem[0] == (
+        "Sister Vael does not have the spell Healing Word and cannot cast it; the spells ready on the sheet are: "
+        "Sacred Flame, Bless, Cure Wounds; choose one of these or another listed action.")
+    problem, _ = _settled_cast(_caster(), "Healing Word", human=True, requiresPlayerInput={"kind": "roll", "die": "1d4"})
+    assert problem[0].endswith(
+        "cast another only when it is plainly what the player meant, else return the player's intent with empty "
+        "targets, resources and effects and requiresPlayerInput {kind:'choice', prompt} saying so and asking what "
+        "they do instead.")
+
+
+@pytest.mark.parametrize("ability,sheet,intent", [
+    ("Song of the Drowned Bell", {}, {}),  # no spell of the rulebook
+    ("Healing Word", {}, {"abilityRow": {"combatantId": "v", "family": "actions", "index": 0}}),
+    ("Healing Word", {}, {"resources": [{"owner": "Sister Vael", "kind": "item", "name": "Scroll", "delta": -1}]}),
+    ("Healing Word", {}, {"requiresPlayerInput": {"kind": "choice", "prompt": "?"}}),
+    ("Magic Missile", {"equipment": [{"item_name": "Wand of Magic Missiles"}]}, {}),
+    ("Guiding Bolt", {"attacksAndSpellcasting": [{"name": "Guiding Bolt"}]},
+     {"resources": [{"owner": "Sister Vael", "kind": "spellSlot", "name": "level1", "delta": -1}]}),
+    ("Misty Step", {"racialTraits": [{"name": "Fey Blood", "description": "Once a day you cast Misty Step."}]}, {}),
+    ("Sleep", {"feats": [{"name": "Magic Initiate (Wizard)", "description": "Two cantrips and a spell."}]},
+     {"resources": [{"owner": "Sister Vael", "kind": "spellSlot", "name": "level1", "delta": -1}]}),
+    ("Aid", {"classFeatures": [{"name": "Life Domain Spells", "description": "Always prepared."}]},
+     {"resources": [{"owner": "Sister Vael", "kind": "spellSlot", "name": "level2", "delta": -1}]}),
+    ("Hunter's Mark", {"class": "Ranger"},
+     {"resources": [{"owner": "Sister Vael", "kind": "spellSlot", "name": "level1", "delta": -1}]}),
+])
+def test_where_the_sheet_is_not_sure_the_cast_is_left_as_it_is(ability, sheet, intent):
+    assert _settled_cast(_caster(**sheet), ability, **intent) == (
+        None, [(row["kind"], row["name"], row["delta"]) for row in intent.get("resources", [])])
+
+
+def test_a_feat_that_names_its_spells_gives_no_other():
+    feat = {"name": "Magic Initiate (Wizard)", "description": "You learned Light, Mage Hand and Sleep."}
+    assert _settled_cast(_caster(feats=[feat]), "Magic Missile")[0]
+    assert _settled_cast(_caster(feats=[feat]), "Sleep") == (None, [])
+
+
+def test_a_levelled_spell_without_a_payment_is_paid_from_the_lowest_slot_that_fits():
+    slot = lambda level: (None, [("spellSlot", "level%d" % level, -1)])
+    empty = {"spellSlots": {"level1": {"current": 0, "max": 2}, "level2": {"current": 1, "max": 1}}}
+    assert _settled_cast(_caster(), "Cure Wounds") == slot(1)
+    assert _settled_cast(_caster(), "Cure Wounds", slotLevel=2) == slot(2)
+    assert _settled_cast(_caster(), "Cure Wounds", human=True, asked=2) == slot(2)
+    assert _settled_cast(_caster(casting=empty), "Cure Wounds") == slot(2)
+    assert _settled_cast(_caster(), "Sacred Flame") == (None, [])
+    assert _settled_cast(_caster(), "Cure Wounds", requiresPlayerInput={"kind": "roll", "die": "2d8"}) == (None, [])
+    # Its own prepared list, named by the feature that casts it, is no free source; a feat's spell is, while it lasts.
+    told = {"classFeatures": [{"name": "Spellcasting", "description": "Cure Wounds and Bless are prepared."}]}
+    assert _settled_cast(_caster(**told), "Cure Wounds") == slot(1)
+    feat = {"name": "Magic Initiate (Cleric)", "grantedSpells": [{"spell": "bless"}], "usage": {"current": 1, "max": 1}}
+    assert _settled_cast(_caster(feats=[feat]), "Bless") == (None, [])
+    assert _settled_cast(_caster(feats=[dict(feat, usage={"current": 0, "max": 1})]), "Bless") == slot(1)
+    # A lasting spell that already runs, or is declared by the level it was cast at, is not paid again.
+    later = {"casting": {"spells": {"level2": ["Spiritual Weapon"]}}}
+    assert _settled_cast(_caster(**later), "Spiritual Weapon", slotLevel=2) == (None, [])
+    running = {"temporaryEffects": [{"name": "Bless", "concentration": True}]}
+    assert _settled_cast(_caster(**running), "Bless") == (None, [])
+
+
+def test_without_a_slot_it_goes_back_as_an_overspend():
+    none = {"spellSlots": {"level1": {"current": 0, "max": 2}}}
+    problem, paid = _settled_cast(_caster(casting=none), "Cure Wounds")
+    assert problem[0] == "overspend rejected: Sister Vael spellSlot level1 (0-1)" and paid == []
+    assert "playerResourceRefusal" not in problem[1]
+    problem, _ = _settled_cast(_caster(casting=none), "Cure Wounds", human=True)
+    assert problem[1]["playerResourceRefusal"][0]["max"] == 2
+
+
+def test_the_players_unlisted_spell_goes_back_once_and_then_the_player_is_asked(marking):
+    heal = {"ability": "Healing Word", "targetId": "p", "targets": [{"combatantId": "p", "hpDelta": 5}],
+            "resources": [{"owner": "Mira", "kind": "spellSlot", "name": "level1", "delta": -1}]}
+    before = marking.files
+    asks = "That cannot be used right now. Nothing was spent. What do you do instead?"
+    swing = {"action": "defend", "ability": "Defend", "targetId": None}
+    for second in (dict(heal, ability="Mass Healing Word"), swing):
+        assert marking.start().turn("I heal myself with Healing Word.", heal, second) == asks
+        assert len(marking.corrections) == 2 and "does not have the spell Healing Word" in marking.corrections[1]
+        assert marking.events is None and marking.now()[0] == 1
+    assert marking.sheet() == json.loads(before[1][1])
+    own = {"action": "cast", "targetId": None, "requiresPlayerInput": {
+        "kind": "choice", "prompt": "You do not know Healing Word. What do you do instead?"}}
+    assert marking.start().turn("I heal myself with Healing Word.", heal, own) == own["requiresPlayerInput"]["prompt"]
+
+
+@pytest.mark.parametrize("casts,played", [
+    (["Healing Word", "Healing Word"], "defend"),
+    (["Healing Word", "Mass Healing Word"], "defend"),
+    (["Healing Word", "Cure Wounds"], "cast"),
+    (["Cure Wounds"], "cast"),
+])
+def test_a_companions_unlisted_spell_goes_back_once_and_then_they_defend(tmp_path, monkeypatch, casts, played):
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.chdir(tmp_path)
+    encounter, sheets = world()
+    hero, foe = encounter["creatures"]
+    encounter["combatState"] = {"pipelineMode": "agentic"}
+    encounter["creatures"] = [dict(hero, initiative=1), dict(foe, combatantId="g0", initiative=0), {
+        "combatantId": "v", "name": "Sister Vael", "type": "npc", "faction": hero.get("faction", "party"),
+        "status": "alive", "currentHitPoints": 9, "maxHitPoints": 9, "initiative": 20}]
+    vael = dict(sheets["Mira"], **_caster(), hitPoints=9, maxHitPoints=9)
+    files = {}
+    for name, sheet in (("Mira", sheets["Mira"]), ("Sister Vael", vael)):
+        files[name] = str(tmp_path / (name + ".json"))
+        (tmp_path / (name + ".json")).write_text(json.dumps(sheet))
+    fight, told = tmp_path / "fight.json", []
+    fight.write_text(json.dumps(encounter))
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        told.append((kwargs["correction"] or {}).get("error"))
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            {"actorId": actor, "mode": "known", "action": "defend"} if actor != "v" else
+            {"actorId": "v", "mode": "adjudicated", "action": "cast", "ability": casts[len(told) - 1], "targetId": "p",
+             "targets": [{"combatantId": "p", "hpDelta": 4}], "resources": []} for actor in pending["actorIds"]]}
+
+    done = co.execute_agentic_turn(
+        str(fight), ["v"], files, {"Mira": sheets["Mira"], "Sister Vael": vael, "Gorvek": {"name": "Gorvek"}}, "",
+        intent_provider=scripted, narrator=lambda *a, **k: {
+            "narration": "Told.", "coveredEventIds": [e["eventId"] for e in a[1]]})["events"]
+    assert len(told) == len(casts)
+    assert [e["intent"]["action"] for e in done if e["actorId"] == "v"] == [played]
+    left = json.loads((tmp_path / "Sister Vael.json").read_text())["spellcasting"]["spellSlots"]["level1"]["current"]
+    assert left == (1 if played == "cast" else 2)
