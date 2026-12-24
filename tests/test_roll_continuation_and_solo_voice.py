@@ -9716,7 +9716,7 @@ def test_the_rooms_are_told_of_the_foe_and_one_without_it_is_asked_for_once(tmp_
         assert [dict(row["quantity"]) for row in rooms["B01"]["monsters"]] == [dict(min=1, max=1)]  # 200 each, and 200 for one hero of level 2
     first, again, last = sent["T026"]
     assert "\n\nTHE FOE OF THIS AREA: Slag Hound is met at A02; list it in monsters there. It keeps the warmth of the hearth for itself. The dmInstructions of that location say how" in first
-    assert "At most 1 of the 3 locations of this area have monsters. Never more of one kind in one place than: Slag Hound 1.\n\nGenerate detailed" in first and "Slag Hound is met at B01" in last and "THE FOE OF THIS AREA" in again
+    assert "At most 1 of the 3 locations of this area have monsters. Never more than 2 creatures in one place, and of one kind never more than: Slag Hound 1.\n\nGenerate detailed" in first and "Slag Hound is met at B01" in last and "THE FOE OF THIS AREA" in again
     assert '"foe"' not in first and '"message": "\'Slag Hound\' is the foe of this place; list it here"' in again and '"path": "locations[1].monsters"' in again
 
 
@@ -9730,15 +9730,15 @@ def test_the_rooms_are_told_how_many_of_them_have_creatures(places, foe, finale,
     assert words({}) == words({"B01": dict(creature="Slag Hound", guards="It sleeps.")}) == ""
 
 
-@pytest.mark.parametrize("level, party, told", [(1, 1, "Ogre 1, Soot Rat 4"), (2, 1, "Ogre 1, Soot Rat 8"), (3, 3, "Ogre 2, Soot Rat 48"), (99, 1, None)])
+@pytest.mark.parametrize("level, party, told", [(1, 1, "Ogre 1, Soot Rat 2"), (2, 2, "Ogre 1, Soot Rat 4"), (3, 3, "Ogre 2, Soot Rat 6"), (99, 1, "Ogre 2, Soot Rat 2")])
 def test_the_rooms_are_told_the_numbers_that_the_game_keeps_to(level, party, told):
     from core.generators.story_first.stages.location_fill import RoomRules, _foe_words
 
     briefs = [dict(name=name, targetCR=rating) for name, rating in ((" Ogre", 2), ("Soot Rat", 0.125))]
     rules = RoomRules(dict(creatureBriefs=briefs), dict(campaignContext=dict(partyNames=["Hero %d" % n for n in range(party)])), level)
     area = dict(locations=[dict(locationId="A01")])
-    words = _foe_words(dict(A01=dict(creature="Ogre", guards="It sleeps.")), area, None, rules.most)
-    assert words.endswith("locations of this area have monsters.%s\n\n" % (" Never more of one kind in one place than: %s." % told if told else ""))
+    words = _foe_words(dict(A01=dict(creature="Ogre", guards="It sleeps.")), area, None, rules.most, rules.crowd)
+    assert words.endswith("locations of this area have monsters. Never more than %d creatures in one place, and of one kind never more than: %s.\n\n" % (2 * party, told))
     for name, most in rules.most.items():
         room = dict(locationId="A01", npcs=[], monsters=[dict(name=name, quantity=dict(min=1, max=999))])
         rules.settle([room], [{}])
@@ -9781,18 +9781,21 @@ def test_the_foe_stands_at_its_beat_or_where_many_ways_meet_and_never_at_the_sta
 
 
 @pytest.mark.parametrize("level, party, rows, kept", [
-    (1, 1, [("Rat", 2, 9)], [(2, 4)]),  # 25 each, and 100 for one hero of level 1
-    (1, 0, [("Rat", 1, 9)], [(1, 4)]),  # a party that is not known yet is one hero
-    (1, 2, [("Rat", 6, 9)], [(6, 8)]), (3, 1, [("Rat", 1, 9)], [(1, 9)]),
-    (1, 1, [("Rat", 9, 9)], [(4, 4)]), (1, 1, [("Ogre", 2, 3)], [(1, 1)]),  # one stays, though it is above the budget
-    (1, 1, [("Ogre", 1, 1), ("Rat", 3, 9)], [(1, 1), (1, 1)]), (2, 1, [("Wolf", 2, 4), ("Rat", 1, 6)], [(2, 2), (1, 4)]),
-    (1, 1, [("Rat", 0, 10 ** 9)], [(0, 4)]), (1, 1, [("Stranger", 5, 9)], [(5, 9)]), (None, 1, [("Rat", 5, 9)], [(5, 9)]), (99, 1, [("Rat", 5, 9)], [(5, 9)])])
-def test_a_place_never_has_more_foes_than_the_high_budget_allows(level, party, rows, kept, monkeypatch):
+    (1, 1, [("Rat", 2, 9)], [(2, 2)]),  # two for each person, though the budget has room for four
+    (1, 0, [("Rat", 1, 9)], [(1, 2)]),  # a party that is not known yet is one hero
+    (1, 3, [("Rat", 1, 9)], [(1, 6)]), (1, 3, [("Rat", 1, 5)], [(1, 5)]), (1, 3, [("Ogre", 1, 1), ("Rat", 1, 9)], [(1, 1), (1, 1)]),
+    (1, 3, [("Wolf", 5, 9)], [(5, 6)]), (1, 1, [("Ogre", 2, 3)], [(1, 1)]),  # one stays, though it is above the budget
+    (4, 3, [("Ogre", 1, 9)], [(1, 3)]),  # 450 each, and 1500 for three of level 4
+    (4, 3, [("Ogre", 1, 2), ("Wolf", 1, 9), ("Rat", 1, 9)], [(1, 1), (1, 1), (1, 4)]),  # six over all kinds, the dearer go first
+    (4, 1, [("Ogre", 1, 1), ("Wolf", 1, 1), ("Rat", 1, 4)], [(1, 1), (1, 1), (1, 1)]),  # one of each kind stays
+    (1, 1, [("Mouse", 3, 9)], [(2, 2)]), (1, 1, [("Mouse", 1, 9), ("Rat", 1, 1)], [(1, 1), (1, 1)]),  # it costs nothing, and it counts
+    (1, 1, [("Rat", 0, 10 ** 9)], [(0, 2)]), (1, 1, [("Stranger", 5, 9)], [(5, 9)]), (None, 1, [("Rat", 5, 9)], [(2, 2)]), (99, 1, [("Rat", 5, 9)], [(2, 2)])])
+def test_a_place_never_has_more_foes_than_the_party_can_meet(level, party, rows, kept, monkeypatch):
     from core.generators.story_first.stages import location_fill
 
     said = []
     monkeypatch.setattr(location_fill, "warning", lambda text, **_: said.append(text))
-    briefs = [dict(name=name, targetCR=rating) for name, rating in (("Rat", 0.125), ("Wolf", 0.25), ("Ogre", 2))]
+    briefs = [dict(name=name, targetCR=rating) for name, rating in (("Rat", 0.125), ("Wolf", 0.25), ("Ogre", 2))] + [dict(name="Mouse")]
     rules = location_fill.RoomRules(dict(creatureBriefs=briefs), dict(campaignContext=dict(partyNames=["Hero %d" % n for n in range(party)])), level)
     room = dict(locationId="A01", npcs=[], monsters=[dict(name=name, quantity=dict(min=low, max=high)) for name, low, high in rows])
     for _ in range(2):

@@ -98,9 +98,11 @@ class RoomRules:
         self.xp = {brief["name"].strip().casefold(): get_xp_for_cr(brief["targetCR"]) for brief in outline["creatureBriefs"] if "targetCR" in brief}
         heroes = max(1, len(seed.get("campaignContext", {}).get("partyNames", ())))
         self.budget = high_budget([level] * heroes)
-        # The most that the budget allows of one kind alone; what T026 is told, and what `settle` keeps to.
-        self.most = {name: max(1, self.budget // self.xp[name.casefold()]) for name in self.briefed
-                     if self.budget and self.xp.get(name.casefold())}
+        # Two for each person of the party: more is no fight that anybody wants to play, however weak they are.
+        self.crowd = 2 * heroes
+        # The most of one kind alone, by the budget and the crowd; what T026 is told, and what `settle` keeps to.
+        self.most = {name: max(1, min(self.crowd, self.budget // self.xp[name.casefold()]) if self.budget and self.xp.get(name.casefold()) else self.crowd)
+                     for name in self.briefed}
         self.party = {_plain(str(name)).strip().casefold() for name in seed.get("campaignContext", {}).get("partyNames", ())}
 
     @staticmethod
@@ -122,25 +124,28 @@ class RoomRules:
         return foe if foe and foe.casefold() not in here else None
 
     def _within_the_budget(self, location: Dict[str, Any]) -> None:
-        """No more creatures at one place than the High budget of the party allows (SRD 5.2.1, p. 202), by the challenge
-        ratings of the outline. One of each kind stays, whatever it costs: the story put it there."""
+        """No more creatures at one place than two for each person of the party, and than its High budget allows
+        (SRD 5.2.1, p. 202) by the challenge ratings of the outline. One of each kind stays, whatever it costs: the
+        story put it there."""
         most_of = {name.casefold(): number for name, number in self.most.items()}
         rows, before = [], []
         for _, row in self._rows(location, "monsters"):
             number, name = row.get("quantity"), row["name"].strip().casefold()
             if name in most_of and isinstance(number, dict) and all(type(number.get(key)) is int for key in ("min", "max")):
-                rows.append((number, self.xp[name]))
+                rows.append((number, self.xp.get(name) or 0))
                 before.append(dict(number))
                 number["max"] = min(number["max"], most_of[name])
         if not rows:
             return
-        while sum(number["max"] * xp for number, xp in rows) > self.budget and any(number["max"] > 1 for number, _ in rows):
+        while any(number["max"] > 1 for number, _ in rows) and (
+                sum(number["max"] for number, _ in rows) > self.crowd
+                or self.budget and sum(number["max"] * xp for number, xp in rows) > self.budget):
             most, _ = max((pair for pair in rows if pair[0]["max"] > 1), key=lambda pair: pair[0]["max"] * pair[1])
             most["max"] -= 1
         for number, _ in rows:
             number["min"] = min(number["min"], number["max"])
         if before != [number for number, _ in rows]:
-            warning(f"T026: {location.get('locationId')} has fewer creatures, for a budget of {self.budget} XP: "
+            warning(f"T026: {location.get('locationId')} has fewer creatures, for {self.crowd} at most and a budget of {self.budget} XP: "
                     f"{before} -> {[number for number, _ in rows]}", category="module_generation")
 
     def issues(self, location: Mapping[str, Any]) -> List[Tuple[str, str]]:
@@ -187,7 +192,7 @@ class RoomRules:
         return poorer
 
 
-def _foe_words(foes: Mapping[str, Mapping[str, Any]], area: Mapping[str, Any], finale_id: Optional[str], most_of: Mapping[str, int] = {}) -> str:
+def _foe_words(foes: Mapping[str, Mapping[str, Any]], area: Mapping[str, Any], finale_id: Optional[str], most_of: Mapping[str, int] = {}, crowd: int = 0) -> str:
     """What T026 is told of the foe of this area, as a sentence and not as one more field."""
     here = [location["locationId"] for location in area["locations"]]
     mine = [place for place in here if place in foes]
@@ -199,7 +204,7 @@ def _foe_words(foes: Mapping[str, Mapping[str, Any]], area: Mapping[str, Any], f
         f"THE FOE OF THIS AREA: {foe['creature']} is met at {mine[0]}; list it in monsters there. "
         f"{foe['guards'].strip().rstrip('.')}. The dmInstructions of that location say how the foe can be fought and "
         f"how the party gets past it without a fight. At most {most} of the {len(here)} locations of this area have monsters."
-        + (f" Never more of one kind in one place than: {numbers}." if numbers else "") + "\n\n"
+        + (f" Never more than {crowd} creatures in one place, and of one kind never more than: {numbers}." if numbers else "") + "\n\n"
     )
 
 
@@ -211,6 +216,7 @@ def context_header(
     foes: Mapping[str, Mapping[str, Any]] = {},
     finale_id: Optional[str] = None,
     most_of: Mapping[str, int] = {},
+    crowd: int = 0,
 ) -> str:
     """Return the authoritative accepted-story slice prepended to T026.
 
@@ -276,7 +282,7 @@ def context_header(
         "PPxxx or SQxxx IDs. Canonical SQxxx hooks are installed by code.\n"
         + json.dumps(story_slice, indent=2, ensure_ascii=True)
         + "\n\n"
-        + _foe_words(foes, area, finale_id, most_of)
+        + _foe_words(foes, area, finale_id, most_of, crowd)
     )
 
 
@@ -337,7 +343,7 @@ def run(
             location_stubs=copy.deepcopy(area["locations"]),
             excluded_names=list(seed.campaign_context.get("partyNames", ())),
             context_header=context_header(
-                outline, frozen_area, beat_to_plot, world.beat_locations, foes, finale_id, rules.most
+                outline, frozen_area, beat_to_plot, world.beat_locations, foes, finale_id, rules.most, rules.crowd
             ),
             room_rules=rules,
             **finale_options,
