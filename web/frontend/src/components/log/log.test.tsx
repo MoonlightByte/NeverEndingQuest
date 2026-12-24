@@ -14,6 +14,8 @@ import { MessageCard } from './MessageCard'
 import { InputBar } from './InputBar'
 import { useInputSuggestion } from '../../stores/inputSuggestion'
 import { useUnsentLine } from '../../stores/unsentLine'
+import { useAllowance } from '../../stores/allowance'
+import { heroes } from '../../services/heroes'
 import { DiceStrip, rollDie } from './DiceStrip'
 import { TtsButton } from './TtsButton'
 import { GenerateImageButton, IMAGE_LATE_MESSAGE, IMAGE_WAIT_MS } from './GenerateImageButton'
@@ -28,6 +30,7 @@ const initialSettings = useSettings.getState()
 const initialSceneImages = useSceneImages.getState()
 
 beforeEach(() => {
+  sessionStorage.clear()
   useWorld.setState(initialWorld, true)
   useLog.setState(initialLog, true)
   useSession.setState(initialSession, true)
@@ -209,6 +212,72 @@ describe('InputBar', () => {
     busy(true)
     expect(asks()).toBe(false)
     expect(screen.getByRole('alert').textContent).toBe('Not sent: the connection to the game dropped. Your line is back in the box.')
+  })
+
+  describe('words the game gave back', () => {
+    const line = 'I light the third forge'
+    const box = () => screen.getByLabelText('Player input') as HTMLInputElement
+    const hint = () => screen.queryByText('Your last action is back here; press Send to try again.') !== null
+    const enter = () => {
+      useSession.getState().setConnected(true)
+      useSession.getState().gameStarted('ready')
+      render(<InputBar />)
+    }
+    const again = () => { cleanup(); enter() }
+    const offer = () => act(() => useInputSuggestion.getState().offer(line, 'lost_words'))
+
+    it.each([
+      ['a turn given up', () => useInputSuggestion.getState().offer(line, 'lost_words'), true],
+      ['a lost connection', () => useUnsentLine.getState().report(line), false],
+      ['free play used up', () => useAllowance.setState({ refused: { input: line } }), false],
+    ])('are in the box again after a way out: %s', (_name, giveBack, says) => {
+      enter()
+      act(giveBack)
+      again()
+      expect([box().value, hint()]).toEqual([line, says])
+      expect(emitC).not.toHaveBeenCalled()
+      // An edited line stays too; it is no longer the last action.
+      fireEvent.change(box(), { target: { value: `${line} again` } })
+      again()
+      expect([box().value, hint()]).toEqual([`${line} again`, false])
+    })
+
+    it.each([
+      ['sent', () => fireEvent.click(screen.getByText('Send'))],
+      ['cleared', () => fireEvent.change(box(), { target: { value: '' } })],
+      ['left behind by a Load, a Reset or a new game', () => act(() => useInputSuggestion.getState().forget())],
+    ])('are gone once they are %s', (_name, end) => {
+      enter()
+      offer()
+      end()
+      again()
+      expect(box().value).toBe('')
+    })
+
+    it('never go into the box of another hero', () => {
+      const binding = vi.spyOn(heroes, 'binding').mockReturnValue({ active: 'mara', generation: 1 })
+      enter()
+      offer()
+      binding.mockReturnValue({ active: 'oda', generation: 2 })
+      again()
+      expect(box().value).toBe('')
+      binding.mockReturnValue({ active: 'mara', generation: 3 })
+      cleanup()
+      useSession.setState({ connected: false })
+      render(<InputBar />)
+      expect(box().value).toBe('')
+      act(() => useSession.getState().setConnected(true))
+      expect(box().value).toBe(line)
+      binding.mockRestore()
+    })
+
+    it('leave words of the player\'s own alone: only what the game gave back is kept', () => {
+      enter()
+      fireEvent.change(box(), { target: { value: 'I think it over' } })
+      act(() => useInputSuggestion.getState().offer('ignored', 'lost_words'))
+      again()
+      expect(box().value).toBe('')
+    })
   })
 
   it('shows Send on the phone and keeps its short prompt', () => {

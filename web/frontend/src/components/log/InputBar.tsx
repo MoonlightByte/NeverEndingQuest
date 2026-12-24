@@ -4,6 +4,7 @@ import { MobileCheck } from '../mobile/MobileDice'
 import { useRulesRoll } from '../../stores/rulesRoll'
 import { useInputSuggestion } from '../../stores/inputSuggestion'
 import { useUnsentLine, type ReturnedLine } from '../../stores/unsentLine'
+import { returnedWords } from '../../stores/returnedWords'
 import { useAllowance } from '../../stores/allowance'
 import { RulesRollPanel } from '../log/RulesRollPanel'
 /**
@@ -16,7 +17,7 @@ import { RulesRollPanel } from '../log/RulesRollPanel'
  * note (stores/unsentLine); it is not sent again by itself.
  * #2577: until then its words stand above the box, so a line never vanishes.
  */
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { emitC } from '../../services/socket'
 import { PhoneActivity } from '../mobile/PhoneActivity'
 import { useSession, useWorld } from '../../stores'
@@ -54,6 +55,8 @@ function WaitingLines() {
     {waiting.map(({ id, input }) => <p key={id} className="neq-turn-status">{`${connected ? 'Sending' : 'Waiting for the connection'}: ${input}`}</p>)}
   </div>
 }
+
+const heroId = () => heroes.binding()?.active ?? null
 
 // Restore the generated suffix separately even when several receipts were
 // lost together. A later card submission invalidates only generated text.
@@ -101,6 +104,10 @@ export function InputBar() {
   useEffect(() => heroes.draftReader(() => draftRef.current), [])
   // #1990: the returned words this box took; the hint shows only while the box holds exactly them.
   const [offered, setOffered] = useState<string | null>(null)
+  // #2577: the box holds words the game gave back; the tab keeps them until they are sent or cleared.
+  const [given, setGiven] = useState(false)
+  const connected = useSession(s => s.connected)
+  const hero = useSyncExternalStore(heroes.subscribe, heroId)
   const hintId = useId()
   const forgotten = useInputSuggestion((s) => s.forgotten)
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -126,6 +133,7 @@ export function InputBar() {
     if (!taken?.text || draftRef.current.trim()) return
     setDraft(taken.text)
     setOffered(taken.reason === 'lost_words' ? taken.text : null)
+    setGiven(taken.reason === 'lost_words')
   }, [suggestion])
   // #1990: Load, Reset or a new game drops the hint; the box text stays.
   const seenForgotten = useRef(forgotten)
@@ -133,7 +141,24 @@ export function InputBar() {
     if (seenForgotten.current === forgotten) return
     seenForgotten.current = forgotten
     setOffered(null)
+    setGiven(false)
+    returnedWords.drop()
   }, [forgotten])
+  useEffect(() => {
+    const kept = connected ? returnedWords.read(hero) : null
+    if (!kept || draftRef.current.trim()) return
+    setDraft(kept.text)
+    setOffered(kept.last ? kept.text : null)
+    setGiven(true)
+  }, [connected, hero])
+  useEffect(() => {
+    if (!given) return
+    if (typed.trim()) returnedWords.keep(hero, { text: typed, last: typed === offered })
+    else {
+      returnedWords.drop()
+      setGiven(false)
+    }
+  }, [given, typed, offered, hero])
 
   // #2072 (a1 c): a line the server refused for the play allowance comes back only into an empty box;
   // anything typed since is never overwritten.
@@ -143,7 +168,9 @@ export function InputBar() {
     const line = useAllowance.getState().takeRefused()
     if (!line || draftRef.current.trim()) return
     const text = recover([line])
-    if (text !== null) setDraft(text)
+    if (text === null) return
+    setDraft(text)
+    setGiven(true)
   }, [refusedLine])
 
   // #1732: the unacknowledged line goes back in front of anything typed since.
@@ -154,6 +181,7 @@ export function InputBar() {
     const text = recover(lines)
     if (text === null) return
     if (text) setDraft((typed) => typed.trim() ? `${text} ${typed.trimStart()}` : text)
+    setGiven(true)
     setUnsent(useUnsentLine.getState().stale ? UNSENT_NOTICE : CONNECTION_NOTICE)
   }, [unsentLines])
 
