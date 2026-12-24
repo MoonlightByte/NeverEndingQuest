@@ -860,6 +860,46 @@ def bonus_record(bonus: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]
 _INVALID_ITEM_TARGET = "item bonusAction targetId must name a present, living encounter participant"
 
 
+def with_fallen_allies_items(encounter, characters, actor_ids, listed):
+    """T096's bonusActionItems with the remedies of whoever of the party lies at
+    0 HP, each with its ``owner``, for every companion who acts and has none in
+    ``listed``; and the sentence that says so, read last (#2577: the list alone
+    was tried in 7 of 22 plans, with the sentence in 21). ``listed`` itself and
+    None when nobody lies there with one. Whose pack it comes from in the end is
+    ``item_bonus_owner``'s to say."""
+    from core.managers.combat_state import combatant_by_id, is_party_member, normalize_status
+    from core.nql.item_use import available
+
+    fallen = {c["combatantId"]: [dict(row, owner=c["name"])
+                                 for row in available((characters or {}).get(c["name"])) if row["name"]]
+              for c in (encounter or {}).get("creatures") or []
+              if is_party_member(c) and c.get("combatantId") and c.get("name") and c.get("currentHitPoints") == 0
+              and normalize_status(c.get("status")) in ("alive", "unconscious")}
+    items, told = {}, {}
+    for actor_id in actor_ids:
+        actor = combatant_by_id(encounter, actor_id) or {}
+        rows = listed.get(actor_id)
+        if not rows and actor.get("type") == "npc" and is_party_member(actor):
+            rows = [row for owner_id, held_rows in fallen.items() if owner_id != actor_id for row in held_rows]
+            for row in rows:
+                friends, remedies = told.setdefault(row["owner"], ({}, {}))
+                friends[actor["name"]] = remedies[row["name"]] = None  # each once, in order
+        if rows:
+            items[actor_id] = rows
+    if not told:
+        return listed, None
+    notes = []
+    for owner, (friends, remedies) in told.items():
+        *others, last = friends
+        one = len(remedies) == 1
+        notes.append(
+            "%s lies at 0 HP with %s in the pack: %s. %s can give %s to %s as the one Bonus Action of the turn and "
+            "still attack or act as usual." % (
+                owner, "a healing remedy" if one else "healing remedies", ", ".join(remedies),
+                "%s or %s" % (", ".join(others), last) if others else last, "it" if one else "one of them", owner))
+    return items, " ".join(notes)
+
+
 def item_bonus_owner(encounter, characters, actor, bonus):
     """The sheet a named item comes from: the actor's own, or, when that has none
     left, the pack of the ally it is used on (#2577), both of the party. Found by

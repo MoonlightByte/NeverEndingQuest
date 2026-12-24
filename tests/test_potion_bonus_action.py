@@ -2912,6 +2912,129 @@ def test_whose_remedy_a_friend_reaches_for():
     assert owner("g", "p", p=1) == "Gorvek" and owner("p", "g", g=1) == "Mira"
 
 
+LIES_THERE = ("%s lies at 0 HP with %s in the pack: %s. %s can give %s to %s as the one Bonus Action of the turn and still "
+              "attack or act as usual.")
+RAGE_NOTE = ("Rage is a Bonus Action beside this turn's Action. When the player's words say the hero flies into a rage, "
+             "add bonusAction {featureName:'Rage'} and keep the Action. Code spends the use and starts it.")
+
+
+@pytest.fixture(params=["openai", "lmstudio"])
+def asked_of_the_planner(request, monkeypatch):
+    """T096's request as the game builds it, up to the provider call, on a hosted and on a local model."""
+    import model_config
+    from core.ai import combat_agent
+
+    def ask(creatures, sheets, actors=None, correction=None):
+        sent = []
+
+        def provider(task, call, **kwargs):
+            sent.append(kwargs)
+            raise SystemExit
+        monkeypatch.setattr(model_config, "get_provider", lambda: request.param)
+        monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+        encounter = {"encounterId": "E", "combatState": {"revision": 1, "round": 1}, "creatures": deepcopy(creatures)}
+        ids = actors or [c["combatantId"] for c in creatures if c["type"] != "player" and c["currentHitPoints"]]
+        with pytest.raises(SystemExit):
+            combat_agent.request_intent_batch(encounter, deepcopy(sheets), {"actorIds": ids}, "Go on.", correction=correction)
+        assert sent[0]["_request_provider"] == request.param
+        return sent[0]["messages"][1]["content"]
+    return ask
+
+
+def without_the_fallen(monkeypatch):
+    from core.combat import bonus_actions
+
+    monkeypatch.setattr(bonus_actions, "with_fallen_allies_items", lambda encounter, characters, actors, listed: (listed, None))
+
+
+@pytest.mark.parametrize("scene", RESCUES)
+def test_the_planner_reads_what_a_friend_can_give_the_one_who_lies_there(asked_of_the_planner, monkeypatch, scene):
+    """Kit 134: listed and said last, a friend gives it in 21 of 22 plans; before, in 0 of 11."""
+    creatures, sheets, plan = deepcopy(RESCUES[scene])
+    hero, friend, _foe = (c["name"] for c in creatures)
+    text = asked_of_the_planner(creatures, sheets)
+    told = json.loads(text)
+    row, = told["bonusActionItems"].pop(plan["actorId"])
+    assert told["bonusActionItems"] == {} and row["owner"] == hero and row["item"] == plan["bonusAction"]["item"]
+    remedy = sheets[hero]["equipment"][0]["item_name"]
+    assert list(told)[-1] == "bonusActionNote"
+    assert told["bonusActionNote"] == LIES_THERE % (hero, "a healing remedy", remedy, friend, "it", hero)
+    corrected = json.loads(asked_of_the_planner(creatures, sheets, correction={"error": "no"}))
+    assert list(corrected)[-2:] == ["bonusActionNote", "correction"] and corrected["bonusActionNote"] == told["bonusActionNote"]
+    without_the_fallen(monkeypatch)
+    del told["bonusActionItems"], told["bonusActionNote"]
+    assert asked_of_the_planner(creatures, sheets) == json.dumps(told, ensure_ascii=False)  # and nothing else differs
+
+
+def _nobody_down(creatures, sheets):
+    creatures[0].update(status="alive", currentHitPoints=1)
+
+
+def _dead(creatures, sheets):
+    creatures[0]["status"] = "dead"
+
+
+def _own_remedy(creatures, sheets):
+    sheets[creatures[1]["name"]]["equipment"] = [dict(sheets[creatures[0]["name"]]["equipment"][0], nql_id="item:own")]
+
+
+def _none_left(creatures, sheets):
+    sheets[creatures[0]["name"]]["equipment"][0]["quantity"] = 0
+
+
+def _no_remedy(creatures, sheets):
+    sheets[creatures[0]["name"]]["equipment"] = [{"item_name": "Rope", "nql_id": "item:rope", "quantity": 1}]
+
+
+def _on_the_other_side(creatures, sheets):
+    creatures[1].update(type="enemy", faction="hostile")
+
+
+@pytest.mark.parametrize("changed", [_nobody_down, _dead, _own_remedy, _none_left, _no_remedy, _on_the_other_side])
+def test_the_request_stays_as_it_was_when_no_friend_can_give_anything(asked_of_the_planner, monkeypatch, changed):
+    creatures, sheets, _plan = deepcopy(RESCUES["seat 40"])
+    changed(creatures, sheets)
+    text = asked_of_the_planner(creatures, sheets)
+    assert "bonusActionNote" not in text and '"owner"' not in text
+    without_the_fallen(monkeypatch)
+    assert asked_of_the_planner(creatures, sheets) == text
+
+
+def test_what_several_friends_can_give_to_several_who_lie_there(asked_of_the_planner):
+    creatures, sheets, _plan = deepcopy(RESCUES["invented"])
+    tonic = sheets["Odo Marrin"]["equipment"][0]
+    salve = dict(tonic, item_name="Ember Salve", nql_id="item:salve")
+    sheets["Odo Marrin"]["equipment"] = [tonic, salve, dict(tonic, nql_id="item:tonic:2")]
+    for name, hp, pack in (("Hob Tannet", 4, []), ("Wenna Pike", 0, [salve]), ("Sim Oake", 6, [dict(salve, nql_id="item:own")])):
+        creatures.append(dict(creatures[1], name=name, combatantId="cmb-" + name[:3], currentHitPoints=hp,
+                              status="alive" if hp else "unconscious"))
+        sheets[name] = dict(sheets["Tuva Reed"], name=name, equipment=pack)
+    told = json.loads(asked_of_the_planner(creatures, sheets))
+    rows = {who: [(row["name"], row.get("owner")) for row in listed] for who, listed in told["bonusActionItems"].items()}
+    lie_there = [("Moss-Glass Tonic", "Odo Marrin"), ("Ember Salve", "Odo Marrin"), ("Moss-Glass Tonic", "Odo Marrin"),
+                 ("Ember Salve", "Wenna Pike")]
+    assert rows == {"cmb-npc-1": lie_there, "cmb-Hob": lie_there, "cmb-Sim": [("Ember Salve", None)]}
+    assert told["bonusActionNote"] == " ".join((
+        LIES_THERE % ("Odo Marrin", "healing remedies", "Moss-Glass Tonic, Ember Salve", "Tuva Reed or Hob Tannet",
+                      "one of them", "Odo Marrin"),
+        LIES_THERE % ("Wenna Pike", "a healing remedy", "Ember Salve", "Tuva Reed or Hob Tannet", "it", "Wenna Pike")))
+
+
+def test_the_heros_own_note_comes_first_and_the_hero_is_not_told(asked_of_the_planner):
+    """A friend lies there; the hero, who could rage, and a second friend act."""
+    creatures, sheets, _plan = deepcopy(RESCUES["invented"])
+    creatures[0].update(status="alive", currentHitPoints=9)
+    sheets["Odo Marrin"].update(classFeatures=[RAGE], level=1, **{"class": "Barbarian"})
+    creatures[1].update(status="unconscious", currentHitPoints=0)
+    sheets["Tuva Reed"]["equipment"], sheets["Odo Marrin"]["equipment"] = sheets["Odo Marrin"]["equipment"], []
+    creatures.append(dict(creatures[1], name="Hob Tannet", combatantId="cmb-hob", currentHitPoints=4, status="alive"))
+    sheets["Hob Tannet"] = dict(sheets["Tuva Reed"], name="Hob Tannet", equipment=[])
+    told = json.loads(asked_of_the_planner(creatures, sheets, ["cmb-player-1", "cmb-enemy-1", "cmb-hob"]))
+    assert list(told["bonusActionItems"]) == ["cmb-hob"]
+    assert told["bonusActionNote"] == RAGE_NOTE + " " + LIES_THERE % (
+        "Tuva Reed", "a healing remedy", "Moss-Glass Tonic", "Hob Tannet", "it", "Tuva Reed")
+
+
 def test_the_player_is_asked_when_their_own_remedy_is_gone(marking):
     marking.start(equipment=[dict(world(0)[1]["Mira"]["equipment"][0])])
     plan = {"action": "defend", "ability": "Defend", "targetId": None,

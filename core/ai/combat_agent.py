@@ -718,7 +718,7 @@ def request_intent_batch(
     # R2: the Bonus Actions each window actor may take beside its Action:
     # its class features whose SRD activation is a Bonus Action (typed data,
     # data/srd/progression.json feature_activation), from the sheet.
-    from core.combat.bonus_actions import available_bonus_action_names
+    from core.combat.bonus_actions import available_bonus_action_names, with_fallen_allies_items
     from core.nql.item_use import available as available_items
     bonus_items = {}
     bonus_names = {}
@@ -731,6 +731,7 @@ def request_intent_batch(
             bonus_items[actor_id] = items
         if names:
             bonus_names[actor_id] = names
+    bonus_items, remedy_note = with_fallen_allies_items(encounter, characters, pending_ids, bonus_items)
     if bonus_names:
         payload["bonusActionNames"] = bonus_names
     if bonus_items:
@@ -762,9 +763,10 @@ def request_intent_batch(
                                      hit_spell_note(encounter, characters, pending_turn, correction)) if note]
     if spell_notes:
         payload["bonusActionSpellNote"] = " ".join(spell_notes)
-    start_note = feature_start_note(encounter, characters, pending_turn.get("actorIds") or [])
-    if start_note:
-        payload["bonusActionNote"] = start_note
+    action_notes = [note for note in (feature_start_note(encounter, characters, pending_turn.get("actorIds") or []),
+                                      remedy_note) if note]
+    if action_notes:
+        payload["bonusActionNote"] = " ".join(action_notes)
     if correction:
         payload["correction"] = correction
     messages = [
