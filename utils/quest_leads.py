@@ -799,10 +799,11 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     places that it still waits for (places_owed in utils/quest_record.py, the rule by which the
     engine ends a step of visits) and that no secret way hides; then one whose typed enemy or
     person the engine still has on record, there or at their home (on_record). A step that has
-    parts leads to those that are open, what they need first, is named by them, and is never passed. A step not begun
-    begins where the party stands, when that is one of its places and the party has not left it
-    for this step before. A begun step with nothing left counts as passed, as the engine lets the
-    party pass it (_offer_next in utils/quest_record.py), and the signpost is the next step's.
+    parts leads to those that are open, what they need first, is named by them once begun, and is
+    never passed. A step not begun begins where the party stands, when that is one of its places
+    and the party has not left it for this step before. A begun step with nothing left counts as
+    passed, as the engine lets the party pass it (_offer_next in utils/quest_record.py), and the
+    signpost is the next step's.
     A side quest in progress that has parts leads to them as well; to any other one, and to one
     not begun, only its author sends the party."""
     from utils.roster_conversion import declared_routes
@@ -871,9 +872,12 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
         return rooms[-1], max(left.get(end, since) for end in rooms) if begun and not still & parts.get(key, {}).keys() else None
 
     def named(key, end):
-        """What the party does there: the first of the open parts at this place, or the quest's title."""
-        waits = [own for part, own in parts.get(key, {}).items() if part in still and end in quest_parts.rooms(own)]
-        return (waits and _label(waits[0]["label"])) or texts[key]["title"].strip()
+        """What the party does there: the first of the open parts at this place that waits for no other one, or
+        the quest's title. A quest not begun has its title only, as in the journal: its deeds are not told yet."""
+        own = parts.get(key, {}) if (view.get(key) or {}).get("status") == "started" else {}
+        ready = [row for part, row in own.items() if part in still and end in quest_parts.rooms(row)
+                 and not quest_parts.needs(own, part, still)]
+        return (ready and _label(ready[0]["label"])) or texts[key]["title"].strip()
 
     def waypoint(key, end):
         road = _quickest(roads, here, end, lambda a, b: edge_ticks(nodes, declared, a, b), one=True) if atlas.open else []

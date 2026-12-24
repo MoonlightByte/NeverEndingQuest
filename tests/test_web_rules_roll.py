@@ -4607,6 +4607,40 @@ def test_a_part_is_done_by_what_the_game_has_on_record(forges):
 
 
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_quest_of_one_deed_is_that_deed(forges):
+    """Its journal shows no list, a report of the quest closes it once, and what is told of it stays the quest's."""
+    from core.managers import checks_state
+    from utils import quest_parts, quest_record
+
+    game, one = forges, [{"id": "ore", "label": "Fetch the ore", "done": {"checks": [{"locationId": "RO04", "stat": "skill:athletics", "dc": 12}]}}]
+    told = lambda: [entry.get("text") for entry in game.row()["log"]] + [  # noqa: E731
+        row["text"] for row in checks_state.load_checks_state().get("questTold", []) if row["quest"].endswith("/SQ001")]
+    game.anew(one)
+    assert game.tell("SQ001", "in progress")["outcome"] == "applied" and quest_parts.journal(game.module) == {}
+    done = game.tell("SQ001", "completed", impact="The ore is home.")
+    assert done == {"ok": True, "outcome": "applied", "ident": "SQ001", "correction": None}
+    assert game.states() == {"ore": "completed"} and game.row()["status"] == "completed" and game.look() == []
+    game.anew(one)  # also when nobody had begun it
+    assert game.tell("SQ001", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
+    # A quest that failed stays as it is: its deed is not done behind its back, to complete it when it is taken up again.
+    game.anew(one)
+    game.tell("SQ001", "failed")
+    assert game.tell("SQ001", "completed")["outcome"] == "no_change" and game.states() == {"ore": "unstarted"}
+    game.tell("SQ001", "reopened", impact="There is hope.")
+    assert game.look() == [] and game.row()["status"] == "in progress"
+    # Told on a move whose arrival closes the quest first: the words are kept for the journal, as with two deeds.
+    for more in ([], [{"id": "gate", "label": "Mend the gate forge", "done": {"checks": [{"locationId": "RO04", "stat": "skill:athletics", "dc": 12}]}}]):
+        game.anew(one + more)
+        game.tell("SQ001", "in progress")
+        receipt = quest_record.prepare_travel_update(
+            {"plotPointId": "SQ001", "newStatus": "completed", "plotImpact": "The ore is home."}, "trip:%d" % len(more), game.module)
+        checks_state.add_result("a roll", won=_won(game.module, "RO04"))
+        assert receipt["ident"] == "SQ001" and game.look() == ["SQ001"]
+        assert quest_record.apply_travel_receipt(receipt) == "committed"
+        assert "The ore is home." in told()
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
 def test_parts_never_lock_a_game(forges):
     """A game that began before the quest had parts plays as before; so does one whose list cannot be used. A failed
     part keeps the quest from being completed, and the storyteller may end it as failed."""

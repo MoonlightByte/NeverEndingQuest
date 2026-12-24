@@ -127,9 +127,33 @@ def with_entries(plot) -> List[Tuple[Any, Any, Dict[str, Any]]]:
     return out
 
 
-def faults(plot, rooms, occupants_at, items, puzzles) -> List[str]:
+def _same_end(plot, people) -> List[str]:
+    """A person or a group ends once. Two deeds that only the end of the same one can do are one deed: the second
+    would wait for somebody who is gone. A quest without parts needs the end of everybody in its `completion`."""
+    from utils.quest_record import entries
+
+    parts, wanted = declared(plot), {}
+
+    def named(rows):
+        return {people.get((row["locationId"], row["occupant"]), "%s/%s" % (row["locationId"], row["occupant"])) for row in rows}
+
+    for ident, _, entry in entries(plot):
+        for key, part in parts.get(ident, {}).items():
+            way = ways(part)  # any one of these is enough
+            if set(way) == {"resolved"} and len(named(way["resolved"])) == 1:
+                wanted.setdefault(named(way["resolved"]).pop(), []).append(key)
+        if isinstance(ident, str) and ident not in parts:
+            for who in named(ways({"done": entry.get("completion")}).get("resolved", ())):
+                wanted.setdefault(who, []).append(ident)
+    own = {key for rows in parts.values() for key in rows}
+    return ["%s: the end of %s is the deed of %s too, and it can happen only once" % (keys[-1], who, " and ".join(keys[:-1]))
+            for who, keys in wanted.items() if len(keys) > 1 and own & set(keys)]
+
+
+def faults(plot, rooms, occupants_at, items, puzzles, people=None) -> List[str]:
     """What a part names that the module does not have, one line each. ``rooms`` is
-    {location id: location}, ``items`` and ``puzzles`` the module's own ids."""
+    {location id: location}, ``items`` and ``puzzles`` the module's own ids, ``people``
+    {(place, name slug): id} of those who are at several places (quest_record.declared_people)."""
     from utils.quest_record import entries
 
     out = ["%s: parts are not usable" % ident for ident, _, entry in entries(plot) if FIELD in entry and not read(entry)]
@@ -147,7 +171,8 @@ def faults(plot, rooms, occupants_at, items, puzzles) -> List[str]:
                     out.append("%s: `done` names %s that the game cannot use" % (key, kind))
             places = [row["locationId"] for kind in _ROWS for row in way.get(kind, ())] + way.get("visited", [])
             places += [part["locationId"]] if "locationId" in part else []
-            out += ["%s: place %r is not a location" % (key, place) for place in places if place not in rooms]
+            out += ["%s: place %r is not a location" % (key, place) for place in places
+                    if not isinstance(place, str) or place not in rooms]
             out += ["%s: %r is not an occupant of %s" % (key, row["occupant"], row["locationId"])
                     for row in way.get("resolved", ())
                     if row["locationId"] in rooms and row["occupant"] not in occupants_at(rooms[row["locationId"]])]
@@ -155,7 +180,7 @@ def faults(plot, rooms, occupants_at, items, puzzles) -> List[str]:
                     for item in [row["itemKey"] for row in way.get("handedOver", ())] + way.get("found", []) if item not in items]
             out += ["%s: puzzle %r is not a puzzle of the module" % (key, item)
                     for item in way.get("solved", ()) if item not in puzzles]
-    return out
+    return out + _same_end(plot, people or {})
 
 
 def deed(stat) -> str:

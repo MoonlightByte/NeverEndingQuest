@@ -997,10 +997,20 @@ class ModuleValidator:
                         errors.append("%s: %r is not an occupant of %s" % (ident, name, row["locationId"]))
         if any(isinstance(record, dict) and quest_parts.FIELD in record for record in records):
             blocks += 1
-            errors += quest_parts.faults(plot, locations, occupants_at, *self._own_ids())
+            errors += quest_parts.faults(plot, locations, occupants_at, *self._own_ids(), self._people())
         if blocks:
             self.results["typed_facts"]["passed" if not errors else "failed"] = 1
             self.results["typed_facts"]["errors"] = errors
+
+    def _people(self):
+        """{(place, name slug): id} of whom the module's declaration has at several places."""
+        from utils.roster_conversion import declared_homes
+
+        try:
+            declaration = json.loads((self.module_path / "module_declaration.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return declared_homes(declaration.get("beings"), self.module_path.name) if isinstance(declaration, dict) else {}
 
     def _own_ids(self):
         """(item keys, puzzle ids) of this module that the game can use: an item

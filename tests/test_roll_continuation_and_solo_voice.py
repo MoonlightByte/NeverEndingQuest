@@ -2989,7 +2989,7 @@ def smith_game(tmp_path, monkeypatch):
             format="nql-live-state", characters=[dict(id="char:hilda", location=place(here))],
             occupants=[dict(id="occ:Cold_Forges/H01/frost_spirit", count=1)] if "frost_spirit" not in game.gone else [],
             quests=[dict(id="quest:Cold_Forges/" + key, status=word, log=log(key))
-                    for key, word in dict(state, Q1="unstarted", **game.parts).items()],
+                    for key, word in dict(dict(state, Q1=game.status.get("Q1", "unstarted")), **game.parts).items()],
             journal=dict(entries=[dict(id="journal:Cold_Forges/%d/%s" % (n, kind), kind=kind, place=place(end), tick=tick, seq=2 * n + k)
                                   for n, (start, to, tick) in enumerate(game.moves)
                                   for k, (kind, end) in enumerate((("departure", start), ("arrival", to)))]),
@@ -3002,11 +3002,12 @@ def smith_game(tmp_path, monkeypatch):
             plot["plotPoints"].append(dict(id=key, title=step["title"], location=step["location"], status=words[state[key]],
                                            ready=state[key] == "unstarted" and not waits, open=waits, bypassed=False,
                                            requires=[before] if before else [], description="SECRET", sideQuests=[dict(
-                                               id="Q1", title="The Lost Hammer", status="not started", ready=True, open=[],
+                                               id="Q1", title="The Lost Hammer", ready=True, open=[],
+                                               status=words[game.status.get("Q1", "unstarted")],
                                                bypassed=False)] if key == "M1" else []))
             before = key
         answer = (read or quest_leads.leads)("Cold Forges", plot)
-        assert "SECRET" not in str(answer) and "Hammer" not in str(answer)  # a side quest is the author's to tell
+        assert "SECRET" not in str(answer) and ("Hammer" not in str(answer) or "Q1" in game.status)  # a side quest is the author's to tell
         return answer
 
     game.ask = ask
@@ -3237,6 +3238,45 @@ def test_made_lead_goes_to_the_open_parts_of_a_step(smith_game):
     assert game.ask() == [FORGES + " Head to Stonebrow Smithy."]
     game.status["M1"], game.ended["M1"], game.parts["M1.ash"] = "completed", 70, "completed"
     assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
+
+
+def test_the_signpost_names_a_deed_only_once_it_is_asked_for_and_can_be_done(smith_game, step_line):
+    """The label of a deed may tell a secret: until its quest has begun the signpost has the title, as the journal does.
+    Then it is the deed that can be done now, also of a side quest, and also where only the deed names its place."""
+    game = smith_game
+    game.steps["M2"]["parts"] = [dict(id="bind", label="Bind Hild, who froze the forges", done=dict(
+        resolved=[dict(locationId="H01", occupant="frost_spirit")]))]
+    game.parts = {"M2.bind": "unstarted"}
+    step_line()
+    game.status["M1"], game.began["M1"] = "started", 1
+    step_line()
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() == 'Your journal: "Light the Cold Forges" is done. Next: "What Sleeps Under the Spring", at Frozen Spring.'
+    assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
+    game.status["M2"], game.began["M2"] = "started", 10
+    assert game.ask() == ["Main quest: Bind Hild, who froze the forges. Head toward Frozen Spring via Stonebrow Smithy."]
+    # The forge waits for its coal; its chimney does not. Both are at the first smithy.
+    mend = lambda dc: dict(checks=[dict(locationId="S01", stat="skill:athletics", dc=dc)])  # noqa: E731
+    game.status, game.began, game.ended = dict(M1="started"), dict(M1=1), {}
+    game.steps["M1"]["parts"] = [dict(id="light", label="Light the Ashhand forge", after=["coal"], done=mend(12)),
+                                 dict(id="sweep", label="Sweep the Ashhand chimney", done=mend(10)),
+                                 dict(id="coal", label="Fetch the coal", locationId="S03")]
+    game.parts = {"M1.light": "unstarted", "M1.sweep": "unstarted", "M1.coal": "unstarted"}
+    assert game.ask() == ["Main quest: Light the Ashhand forge. Head to Ashhand Smithy."]  # no typed deed brings the coal
+    game.steps["M1"]["parts"][2]["done"] = dict(found=["coal"])
+    assert game.ask() == ["Main quest: Sweep the Ashhand chimney. Head to Ashhand Smithy."]
+    game.parts["M1.sweep"] = "completed"
+    assert game.ask() == ["Main quest: Fetch the coal. Head to Stonebrow Smithy."]
+    # A side quest in progress whose deeds are listed has a signpost too; not begun, only its author sends the party.
+    main = game.ask()
+    game.side = dict(parts=[dict(id="mallet", label="Bring the mallet back", locationId="S02")])
+    game.parts["Q1.mallet"] = "unstarted"
+    assert game.ask() == main
+    game.status["Q1"] = "started"
+    assert game.ask() == [*main, "Side quest: Bring the mallet back. Head to Deepvein Smithy."]
+    game.side = {}
+    game.parts.pop("Q1.mallet")
+    assert game.ask() == [*main, "Side quest: The Lost Hammer."]
 
 
 def test_made_lead_leads_on_through_a_place_that_was_left_before(smith_game):
@@ -7364,6 +7404,10 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
                               (3, dict(heard=["x"]), "heard"), (4, [], "nothing"), (4, None, "nothing")):
         (fault,) = errors([dict(row, done=done) if at == index else row for at, row in enumerate(good)])
         assert fault.startswith("SQ001.%s: " % good[index]["id"]) and word in fault
+    for place in ("R09", ["R01"], {"room": "R01"}, 5, None):  # a model writes this field
+        (fault,) = quest_parts.faults(dict(plotPoints=[dict(id="PP001", parts=[dict(good[4], locationId=place)])]), {"R01": room}, dict, (), ())
+        assert fault == "PP001.gate: place %r is not a location" % (place,)
+    assert errors([dict(good[4], locationId="R01")]) == [] and errors([dict(good[4], locationId="R09")]) == ["SQ001.gate: place 'R09' is not a location"]
     assert errors([]) == ["SQ001: parts are not usable"]
     assert errors(good[:1]) == []  # a quest may be one deed
     schema = json.loads((root / "schemas/plot_schema.json").read_text())["properties"]["plotPoints"]["items"]["properties"]
@@ -7371,3 +7415,42 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
     from jsonschema import Draft7Validator
     Draft7Validator(schema["parts"]).validate(good)
     assert quest_parts.read(dict(parts=good)) == good
+
+
+def test_two_deeds_that_want_the_end_of_the_same_smith_are_reported(tmp_path):
+    """A person ends only once: whoever wants the same end later would wait for somebody who is gone."""
+    import json
+    from core.validation.validate_module_files import ModuleValidator
+
+    folder = tmp_path / "Three_Cold_Forges"
+    (folder / "areas").mkdir(parents=True)
+    rooms = [dict(locationId="R01", npcs=[dict(name="Tolm Ash, smith"), dict(name="Bram")]), dict(locationId="R02", npcs=[dict(name="Tolm")])]
+    (folder / "areas/R001_BU.json").write_text(json.dumps(dict(areaId="R001", locations=rooms)))
+    talk = lambda *ends: dict(resolved=[dict(locationId=room, occupant=name) for room, name in ends])  # noqa: E731
+    home, second, bram = ("R01", "tolm_ash_smith"), ("R02", "tolm"), ("R01", "bram")
+
+    def errors(*steps, beings=True, own=None):
+        (folder / "module_declaration.json").write_text(json.dumps(dict(beings=[dict(
+            name="Tolm Ash, smith", home="R01", appearances=["R01", "R02"], names=dict(R02="Tolm"))] if beings else [])))
+        listed = lambda ways: dict(parts=[dict(id="deed%d" % k, label="Talk to somebody", done=done) for k, done in enumerate(ways)])  # noqa: E731
+        points = [dict(dict(id="PP00%d" % n, sideQuests=[]), **(dict(completion=dict(version=1, **step)) if isinstance(step, dict) else listed(step)))
+                  for n, step in enumerate(steps, 1)]
+        points[0].update(completion=dict(version=1, **own)) if own else None
+        (folder / "module_plot_BU.json").write_text(json.dumps(dict(plotPoints=points)))
+        validator = ModuleValidator(folder, Path(__file__).resolve().parents[1] / "schemas")
+        validator.validate_typed_facts()
+        return validator.results["typed_facts"].get("errors", [])
+
+    twice = "%s: the end of occ:Three_Cold_Forges/R01/tolm_ash_smith is the deed of %s too, and it can happen only once"
+    assert errors([talk(home)], [talk(second)]) == [twice % ("PP002.deed0", "PP001.deed0")]
+    assert errors([talk(home), talk(second)]) == [twice % ("PP001.deed1", "PP001.deed0")]
+    assert errors(talk(home, bram), [talk(second)]) == [twice % ("PP002.deed0", "PP001")]
+    assert errors([talk(home)], [talk(second)], beings=False) == []  # two people then
+    # Another way to do it, somebody else, or two steps that the engine tells apart itself: nothing to report.
+    assert errors([talk(home)], [dict(talk(second), visited=["R02"])]) == []
+    assert errors([talk(home)], [talk(bram)], [talk(second, bram)]) == []
+    assert errors(talk(home), talk(second), [talk(bram)]) == []
+    assert errors([talk(home)], [talk(bram)], own=talk(second)) == []  # its `completion` is not used: it has parts
+    assert errors([talk(bram)], [talk(bram)]) == ["PP002.deed0: the end of R01/bram is the deed of PP001.deed0 too, and it can happen only once"]
+    (folder / "module_declaration.json").write_text("[")
+    assert ModuleValidator(folder, folder)._people() == {}
