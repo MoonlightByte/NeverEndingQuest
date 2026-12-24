@@ -5899,6 +5899,156 @@ def salt_road(quest_game, monkeypatch):
     return game
 
 
+_CALLED = {  # the party comes to RO04, where a deed names the smith, who lives at RO01: is the smith there?
+    "a step not begun": True, "a step in progress": True, "met at home just before": True, "a side quest": True, "a part": True,
+    "after a storyteller moved them to another room of theirs": True, "a refusal of the engine": False, "no engine": False, "no place on the tracker": False,
+    "the step is over": False, "no deed names them here": False, "the module keeps nobody once": False, "an unreadable declaration": False,
+    "the room has its own record": False, "joined": False, "died": False, "surrendered": False, "departed": False,
+    "the story took them elsewhere": False, "cannot walk": False, "in an open fight": False, "a fight here is open": False,
+    "sent somewhere with this very move": False, "joins with this very move": False, "a companion has their name": False,
+    "a join that was dropped": True}
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+@pytest.mark.parametrize("case", _CALLED)
+def test_whom_a_deed_names_is_in_the_room_when_the_party_comes(salt_road, monkeypatch, case):
+    """One smith, one record at home, and a second room where the author shows them: the engine has them there
+    when the party comes in, under the same id, once for each arrival, and at home again when the party comes there."""
+    import json
+    from core.nql import posted_return
+    from utils import quest_record
+    from utils.module_path_manager import character_sheet_path
+    from web import web_interface as web
+
+    game, who, dm = salt_road, "Bryn Ash, smith of the upper forge", web.dm_main
+    folder, home = game.root / "modules" / game.module, "occ:%s/RO01/bryn_ash_smith_of_the_upper_forge" % game.module
+    for path in (folder / "areas").glob("*.json"):
+        area = json.loads(path.read_text(encoding="utf-8"))
+        for room in area["locations"]:
+            if room["locationId"] in ("RO01", "RO04", "RO05"):
+                room.setdefault("npcs", []).append({"name": who, "description": "Soot to the elbows.", "disposition": "friendly"})
+        path.write_text(json.dumps(area), encoding="utf-8")
+    path = folder / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    once = dict(declared, beings=[{"name": who, "home": "RO01", "appearances": ["RO01", "RO04", "RO05"], "aliases": ["Bryn"]}])
+    if case not in ("the module keeps nobody once", "the room has its own record"):
+        declared = once
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    deed, asked = ("RO04", "bryn"), iter(range(100))
+    own = case not in ("a side quest", "a part", "no deed names them here")
+    parts = {1: [{"id": "ask", "label": "Ask the smith", "done": {"resolved": [dict(locationId=deed[0], occupant=deed[1])]}}]}
+    game.begin((["RO04"], deed if own else None), (["RO02"], None), parts=parts if case == "a part" else {})
+    if case == "a side quest":
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            plot = json.loads((folder / name).read_text())
+            plot["plotPoints"][1]["sideQuests"] = [dict(
+                id="SQ001", title="The smith", description="", involvedLocations=[], status="not started", plotImpact="",
+                completion=dict(version=1, impact="Done.", resolved=[dict(locationId=deed[0], occupant=deed[1])]))]
+            (folder / name).write_text(json.dumps(plot))
+        (game.root / "live_state.json").unlink()
+        quest_record._VIEW_CACHE.clear()
+        assert game.occupants.request(view=("loc:%s/RO06" % game.module,))["ok"] and quest_record.quest_view(game.module, create=True)
+
+    if case == "the room has its own record":  # a game begun before the module kept them once
+        path.write_text(json.dumps(once), encoding="utf-8")
+        both = [row["id"].split("/")[1] for row in json.loads((game.root / "live_state.json").read_text())["occupants"] if row.get("name") == who]
+        assert sorted(both) == ["RO01", "RO04", "RO05"]
+
+    def engine(line):
+        assert game.occupants.request(line, "bryn:%d" % next(asked), align=False)["ok"], line
+
+    def smith():
+        row = game.occupants.world_occupant(json.loads((game.root / "live_state.json").read_text()), home)
+        return row["location"].rsplit("/", 1)[1]
+
+    def arrive(room, name=None, actions=()):
+        game.go(room)
+        checkpoint = {"operation_id": name or "op-%d" % next(asked), "deferred_actions": {"actions": list(actions)}}
+        posted_return.come_to_deeds(checkpoint, game.party if case != "no place on the tracker" else {"module": game.module})
+        return checkpoint
+
+    move = lambda room: engine('move occupant "%s" to "loc:%s/%s";' % (home, game.module, room))  # noqa: E731
+    actions = ()
+    if case == "a step in progress":
+        game.tell(1)
+    elif case == "met at home just before":
+        arrive("RO01")
+    elif case == "after a storyteller moved them to another room of theirs":
+        move("RO05")
+    elif case == "the step is over":
+        game.tell(1), game.tell(1, "completed")
+    elif case == "an unreadable declaration":
+        path.write_text("{")
+    elif case in ("joined", "died", "surrendered", "departed"):
+        engine('resolve occupant "%s" as %s%s;' % (home, case, ' because "Gone."' if case == "departed" else ""))
+    elif case == "the story took them elsewhere":
+        move("RO02")
+    elif case == "cannot walk":
+        sheet = game.root / character_sheet_path(home.rsplit("/", 1)[1])
+        sheet.write_text(json.dumps({"name": who, "hitPoints": 0, "maxHitPoints": 9, "status": "unconscious"}))
+    elif case == "in an open fight":
+        fights = game.root / "modules" / "encounters"
+        fights.mkdir(exist_ok=True)
+        (fights / "encounter_RO01-E1.json").write_text(json.dumps(dict(encounterId="RO01-E1", creatures=[
+            dict(name=who, type="npc", occupantId=home, status="alive", currentHitPoints=9)], combatState={})))
+    elif case == "a fight here is open":
+        game.tracker(world={"activeCombatEncounter": "RO04-E1"})
+    elif case == "sent somewhere with this very move":
+        actions = [dict(family="moveOccupant", status="pending", receipt=dict(occupant_id=home))]
+    elif case == "joins with this very move":
+        actions = [dict(family="updatePartyNPCs", status="staged", receipt=dict(operation="add", occupant_id=home, outcome_kind="join"))]
+    elif case == "a join that was dropped":
+        actions = [dict(family="updatePartyNPCs", status="staged", receipt=dict(operation="add", npc_status="dropped", owner=who))]
+    elif case == "a companion has their name":
+        game.tracker(partyNPCs=[dict(name=who, occupantId=home)])
+    elif case == "a refusal of the engine":
+        real = game.occupants.request
+        monkeypatch.setattr(game.occupants, "request", lambda line=None, *a, **kw: (
+            {"ok": False} if str(line).startswith("move occupant") else real(line, *a, **kw)))
+    before, sent, answers = smith(), [], game.occupants.request
+
+    def engine_is_asked(line=None, *args, **kwargs):
+        if str(line).startswith("move occupant"):
+            sent.append(line)
+            if case == "no engine":
+                raise posted_return.apply.EngineUnavailable("gone")
+        return answers(line, *args, **kwargs)
+
+    monkeypatch.setattr(game.occupants, "request", engine_is_asked)
+    checkpoint = arrive("RO04", actions=actions)
+    assert smith() == ("RO04" if _CALLED[case] else before)
+    assert len(sent) == (_CALLED[case] or case in ("no engine", "a refusal of the engine"))  # in doubt it is not even asked
+    if not _CALLED[case]:
+        return
+    here = "loc:%s/RO04" % game.module
+    assert [row["id"] for row in game.occupants.view([here])[0]["present"] if row["kind"] == "person"].count(home) == 1
+    # The arrival is written after that, and it knows the smith.
+    seen = {}
+    monkeypatch.setattr(dm, "generate_transition_narration", lambda *a, **kw: "You go.")
+    monkeypatch.setattr(dm, "generate_seamless_transition_narration", lambda *a, **kw: "You go and arrive.")
+    monkeypatch.setattr(dm, "generate_arrival_narration", lambda first, party, history, facts, **kw: seen.update(facts=facts) or "You arrive.")
+    monkeypatch.setattr(dm, "_transition_departure_prompt", lambda *a, **kw: "")
+    monkeypatch.setattr(dm.location_manager, "get_storage_at_location", lambda place: [])
+    forge, = [room for path in (folder / "areas").glob("*_BU.json") for room in json.loads(path.read_text(encoding="utf-8"))["locations"]
+              if room["locationId"] == "RO04"]
+    monkeypatch.setattr(dm, "get_location_data_from_party_tracker", lambda party: forge)
+    arrive("RO03")
+    assert smith() == "RO04"  # whom the party only leaves stays there
+    move("RO01")
+    game.go("RO04")
+    dm._run_transition_chain(dict(checkpoint, operation_id="chain"), game.party, [])
+    assert smith() == "RO04" and "PRESENT HERE" in seen["facts"] and who in seen["facts"]
+    # The same arrival, gone on with after a stop, moves nobody a second time.
+    move("RO01")
+    posted_return.come_to_deeds(dict(checkpoint, operation_id="chain"), game.party)
+    assert smith() == "RO01"
+    move("RO04")
+    arrive("RO02")
+    assert smith() == "RO04"
+    arrive("RO01")
+    assert smith() == "RO01"
+
+
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
 def test_the_storyteller_is_told_when_a_step_is_done_that_the_game_cannot_see(salt_road, monkeypatch):
     """The author's sentence stands in the note in place of the title, for a main step in progress that has neither a

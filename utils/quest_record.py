@@ -1232,6 +1232,35 @@ def declared_people(module, *, root=".") -> Dict[Tuple[str, str], str]:
     return declared_homes(_declared(root, module, "beings"), module)
 
 
+def called_people(module, live, here, *, root=".") -> Dict[str, set]:
+    """{occupant id: the rooms where the engine may find them}: whom the module keeps once, at their home, and
+    whose place is ``here`` now that the party comes in. Either a typed deed of a quest that is not over names them in
+    this room, and it has no other record by a name of theirs: then they may be in any other room of theirs. Or this is
+    their home: then they may be in a room that such a deed names, over or not, where the engine brought them. Only the
+    author's own fields and the engine's record (``live``) are read."""
+    homes, plot = declared_people(module, root=root), played_plot(root, module)
+    if not homes:
+        return {}
+    deeds = [(ident, block.get("resolved")) for ident, block in _typed_blocks(plot, module)]
+    deeds += [(key, quest_parts.ways(part).get("resolved")) for own in played_parts(root, module).values() for key, part in own.items()]
+    status = {row["id"]: row.get("status") for row in live["quests"]}
+    known = {row["id"] for row in live["occupants"]}
+    twice = {(ident, room) for (room, who), ident in homes.items() if {"occ:%s/%s/%s" % (module, room, who)} & known - {ident}}
+    named, fetched = {}, set()
+    for key, rows in deeds:
+        for row in rows or ():
+            room, who = row.get("locationId"), row.get("occupant")
+            ident = homes.get((room, who))
+            if ident is None or ident.split("/")[1] == room or (ident, room) in twice:
+                continue
+            named.setdefault(ident, set()).add(room)
+            if room == here and status.get(quest_id(module, key)) in ("unstarted", "started"):
+                fetched.add(ident)
+    own = {ident: {room for (room, _), other in homes.items() if other == ident} for ident in named}
+    return {ident: own[ident] - {here} if ident in fetched else rooms for ident, rooms in named.items()
+            if ident in fetched or ident.split("/")[1] == here}
+
+
 def on_record(row, module, known, people=None) -> Optional[Dict[str, Any]]:
     """The engine's record of whom a typed `resolved` row names ({"locationId", "occupant"}),
     out of ``known``, the occupants of its document by id; or None. It has them by the row's
