@@ -1202,12 +1202,42 @@ def _surrendered_alone(occupant: Any, place: str) -> Optional[Dict[str, Any]]:
     return tally[0] if len(tally) == 1 and (tally[0].get("outcome"), tally[0].get("count")) == ("surrendered", 1) else None
 
 
-def return_line(occupant_id: str, entry: Dict[str, Any]) -> str:
-    """The engine line that brings back the member ``entry`` records, under
-    the entry's own reason (#1837)."""
+# #2577: what may still become of a beaten creature: it is killed where it lies, or set free.
+AFTER_DEFEAT = ("died", "departed")
+
+
+def beaten_here(occupant: Any, place: str) -> List[Dict[str, Any]]:
+    """The tally entries of a creature's members recorded beaten at this
+    place, when none of it stands here. [] for a person, whose record is one
+    member (``returnable_entry``), and where some still stand: an outcome
+    then means those."""
+    if not isinstance(occupant, dict) or occupant.get("kind") != "creatures" or occupant.get("count") != 0 \
+            or occupant.get("location") != place:
+        return []
+    return [e for e in occupant.get("tally") or [] if isinstance(e, dict)
+            and e.get("outcome") == "defeated" and type(e.get("count")) is int and e["count"] > 0]
+
+
+def return_line(occupant_id: str, entry: Dict[str, Any], members: Optional[int] = None) -> str:
+    """The engine line that brings back the member ``entry`` records, or this
+    many of its members, under the entry's own reason (#1837)."""
     from utils.roster_conversion import q
-    return "return occupant %s from %s%s;" % (
-        q(occupant_id), entry["outcome"], " %s" % q(entry["reason"]) if entry.get("reason") else "")
+    return "return occupant %s from %s%s%s;" % (
+        q(occupant_id), entry["outcome"], " %s" % q(entry["reason"]) if entry.get("reason") else "",
+        " by %d" % members if members is not None else "")
+
+
+def _beaten_lines(occupant_id: str, beaten: List[Dict[str, Any]], members: Optional[int]) -> str:
+    """The engine lines that bring back this many of the beaten, or all of
+    them. A number above theirs brings all back: the engine then refuses the
+    resolve behind it, and the whole request with it."""
+    lines, left = "", sum(e["count"] for e in beaten) if members is None else members
+    for entry in beaten:
+        n = min(left, entry["count"])
+        if n:
+            lines += return_line(occupant_id, entry, n)
+            left -= n
+    return lines
 
 
 @_visible_step("what_happened")
@@ -1254,15 +1284,15 @@ def wake_return(tracker: Dict[str, Any], name: Any, request_id: Optional[str], *
 
 
 def _resolved_as(occupant: Any, place: str, parameters: Any) -> bool:
-    """The record already shows this resolve of a person here (#1837): none
-    left, and a tally entry with its outcome and reason."""
-    if not isinstance(occupant, dict) or occupant.get("kind") != "person" or occupant.get("count") != 0 \
-            or occupant.get("location") != place:
+    """The record already shows this resolve here (#1837): none left, and a
+    tally entry with its outcome and reason, of as many members."""
+    if not isinstance(occupant, dict) or occupant.get("kind") not in ("person", "creatures") \
+            or occupant.get("count") != 0 or occupant.get("location") != place:
         return False
     p = parameters if isinstance(parameters, dict) else {}
     outcome, reason = str(p.get("outcome") or "").strip().lower(), _reason(p.get("reason"))
     return any(isinstance(e, dict) and e.get("outcome") == outcome and _reason(e.get("reason")) == reason
-               for e in occupant.get("tally") or [])
+               and e.get("count", 1) >= (_members(p.get("count"))[0] or 1) for e in occupant.get("tally") or [])
 
 
 def joined_in_name_only(occupant: Any, parameters: Any) -> bool:
@@ -1417,6 +1447,10 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
             if entry is None and outcome in AFTER_SURRENDER:
                 # #2577: so does a single creature that surrendered and now leaves.
                 entry = _surrendered_alone(occupant, place)
+            # Members of a creature that lie beaten here may be killed or set
+            # free: they come back and go in this one request, so none of them
+            # ever stands here again (#1953).
+            beaten = beaten_here(occupant, place) if outcome in AFTER_DEFEAT else []
             if entry is None and outcome == "died":
                 # #1921: a present person above 0 HP is not killed by a story
                 # outcome; by id and sheet only, failing open.
@@ -1437,6 +1471,9 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
                         "%s is one person, not present; resolve this id with no count (the engine "
                         "brings them back first)" % oid), None, recorded=recorded)}
                 line = return_line(oid, entry) + line
+            elif beaten:
+                recorded = "%s [%s]: %s" % (occupant.get("name"), oid, _tally_text(occupant))
+                line = _beaten_lines(oid, beaten, _members(parameters.get("count"))[0]) + line
             elif (isinstance(occupant, dict) and occupant.get("kind") == "creatures" and occupant.get("location") == place
                     and "count" not in occupant and isinstance(occupant.get("range"), dict)):
                 # Counted first: as the least authored, but never as fewer than the DM's number that goes.
@@ -1465,10 +1502,9 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
             info("OCCUPANTS: %s changes nothing (%s); taken as applied" % (request_id, line),
                  category="location_transitions")
             return {"ok": True, "correction": None}
-        if fault.get("code") == "E_REQUEST_REUSE" and recorded is None \
-                and _resolved_as(occupant, place, parameters):
-            # #1837: a retried turn's resolve that returned the person first
-            # was sent with its return; the record already shows it.
+        if fault.get("code") == "E_REQUEST_REUSE" and _resolved_as(occupant, place, parameters):
+            # #1837: a retried turn's resolve that returned somebody first was
+            # sent with its return; the record already shows it.
             info("OCCUPANTS: %s already applied with its return (%s)" % (request_id, line),
                  category="location_transitions")
             return {"ok": True, "correction": None}
