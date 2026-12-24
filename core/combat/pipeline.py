@@ -20,6 +20,7 @@ from core.combat.bonus_actions import (
     bonus_record,
     bonus_subintent,
     drop_bonus_spend,
+    item_bonus_owner,
     off_hand_damage_rule,
 )
 from core.combat.events import make_event_id, validate_event
@@ -591,13 +592,13 @@ def resolve_effect_clock_window(encounter, characters, pending_turn):
     return [event], next_encounter, next_characters
 
 
-def _raise_bonus_problem(sheet, bonus, actor_id, problem, controller):
+def _raise_bonus_problem(sheet, bonus, actor_id, problem, controller, owner=None):
     """The typed correction for a bonusAction that cannot be ruled as given.
     Only the player is asked for another choice when an item is not there
     (#968); for anybody else the planner reads the problem and plans again."""
     if problem:
         from core.combat.bonus_actions import item_bonus_refusal
-        refusal = item_bonus_refusal(sheet, bonus) if controller == "human" else None
+        refusal = item_bonus_refusal(sheet, bonus, owner) if controller == "human" else None
         extra = {"playerResourceRefusal": [refusal]} if refusal else {}
         raise CombatIntentError(
             problem,
@@ -687,10 +688,11 @@ def _resolve_bonus_action(encounter, characters, actor, controller, intent, bonu
     characters); the record rides on the actor's one event."""
     actor_id = actor.get("combatantId")
     sheet = (characters or {}).get(actor.get("name"))
+    owner = item_bonus_owner(encounter, characters, actor, bonus)
     problem = bonus_action_problem(
-        sheet, bonus, encounter=encounter, actor_id=actor_id, controller=controller
+        sheet, bonus, encounter=encounter, actor_id=actor_id, controller=controller, owner=owner
     )
-    _raise_bonus_problem(sheet, bonus, actor_id, problem, controller)
+    _raise_bonus_problem(sheet, bonus, actor_id, problem, controller, owner)
     if "item" in bonus:
         from core.combat.bonus_actions import resolve_item_bonus
         from core.nql.apply import EngineUnavailable

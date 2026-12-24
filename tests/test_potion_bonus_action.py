@@ -2845,15 +2845,54 @@ def rescue(tmp_path, monkeypatch):
 @pytest.mark.parametrize("scene", RESCUES)
 def test_what_a_friend_lacks_is_told_to_the_planner_and_never_to_the_player(rescue, scene):
     """The hero lay there, "go on" was all the player wrote, and read "You have no requested item left" (seat 40)."""
-    table = rescue(scene, None, {"action": "defend", "mode": "known"})  # the plan as it was sent, then another
-    ref = RESCUES[scene][2]["bonusAction"]["item"]["nqlId"]
+    table = rescue(scene, None, {"action": "defend", "mode": "known"}, left=0)  # the plan as it was sent, then another
+    remedy = RESCUES[scene][1][table.hero]["equipment"][0]["item_name"]
     first, second = table.told
-    assert first is None and second["error"] == "%s has no item with the id %s. Nothing was spent." % (table.friend, ref)
+    assert first is None and second["error"] == "%s has no %s left. Nothing was spent." % (table.hero, remedy)
     assert "PLAYER" not in second["instruction"] and "requiresPlayerInput" not in second["instruction"]
     assert second["error"] in second["instruction"]
     assert table.heard == [table.line] * 2  # the round's own input, both times
     assert [e["intent"]["action"] for e in table.events] == ["defend", "defend"]
-    assert table.sheets[table.hero]["equipment"][0]["quantity"] == 1 and table.sheets[table.hero]["hitPoints"] == 0
+    assert table.sheets[table.hero]["equipment"][0]["quantity"] == 0 and table.sheets[table.hero]["hitPoints"] == 0
+
+
+@pytest.mark.parametrize("scene", RESCUES)
+def test_a_friend_uses_the_remedy_from_the_pack_of_the_one_who_lies_there(rescue, scene):
+    """Kira reached for the potion in Aldric's pack, as anybody would; the engine looked only in Kira's (seat 40)."""
+    table = rescue(scene, None, left=2)
+    assert table.told == [None]
+    hero, friend = table.sheets[table.hero], table.sheets[table.friend]
+    bonus = table.events[1]["bonusAction"]
+    spent, = bonus["resources"]
+    healed, = bonus["outcome"]["targets"]
+    assert (spent["owner"], spent["before"], spent["after"]) == (table.hero, 2, 1)
+    assert healed["hpBefore"] == 0 < healed["hpAfter"] == int(bonus["rolls"][0]["actual"]) == hero["hitPoints"]
+    assert hero["status"] == "alive" and hero["equipment"][0]["quantity"] == 1  # once, also where the plan lists it twice
+    assert table.fight["creatures"][0]["currentHitPoints"] == hero["hitPoints"]
+    assert friend["equipment"] == [] and friend["hitPoints"] == 2
+    assert friend["ammunition"][0]["quantity"] == (9 if scene == "seat 40" else 10)
+
+
+def test_whose_remedy_a_friend_reaches_for():
+    """Their own first; the pack of the ally it is used on when that is empty; no other pack, and nobody's across the lines."""
+    from core.combat.bonus_actions import item_bonus_owner
+
+    row = world()[1]["Mira"]["equipment"][0]
+    names = {"p": "Mira", "a": "Ally", "b": "Bryn", "g": "Gorvek"}
+    encounter = {"creatures": [{"combatantId": i, "name": n, "type": "enemy" if i == "g" else "npc", "status": "alive",
+                                "faction": "hostile" if i == "g" else "party"} for i, n in names.items()]}
+
+    def owner(actor, target, ref={"catalog_id": "itemdef:srd/potion-of-healing"}, **left):
+        sheets = {n: {"name": n, "equipment": [dict(row, nql_id="item:" + i, quantity=left[i])] if i in left else []}
+                  for i, n in names.items()}
+        found = item_bonus_owner(encounter, sheets, next(c for c in encounter["creatures"] if c["combatantId"] == actor),
+                                 {"item": ref, "targetId": target})
+        return found["name"]
+
+    assert owner("a", "p", a=1, p=1) == owner("a", "a", a=1, p=1) == owner("a", "p", a=1) == "Ally"
+    assert owner("a", "p", p=1) == owner("a", "p", a=0, p=1) == owner("a", "p", {"nqlId": "item:p"}, a=1, p=1) == "Mira"
+    assert owner("a", "p", b=1) == owner("a", "a", p=1) == owner("a", "p", a=0, p=0) == "Ally"
+    assert owner("g", "p", p=1) == "Gorvek" and owner("p", "g", g=1) == "Mira"
 
 
 def test_the_player_is_asked_when_their_own_remedy_is_gone(marking):

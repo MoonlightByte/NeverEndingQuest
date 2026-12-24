@@ -657,17 +657,19 @@ def bonus_name_refused(sheet: Optional[Dict[str, Any]], bonus: Any) -> bool:
 
 def bonus_action_problem(sheet: Optional[Dict[str, Any]], bonus: Any, intent: Optional[Dict[str, Any]] = None,
                          encounter: Optional[Dict[str, Any]] = None, asking: bool = False,
-                         actor_id: Optional[str] = None, controller: Optional[str] = None) -> Optional[str]:
+                         actor_id: Optional[str] = None, controller: Optional[str] = None,
+                         owner: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Why a declared bonusAction cannot be ruled as given, or None. With
     ``intent`` and ``encounter`` the Off-hand Attack is checked against the
     Action and its target too; ``asking`` (the intent still asks the player
     for a roll) leaves out the checks that need the answer. Live callers
-    supply the actor's controller for the correction and its available options."""
+    supply the actor's controller for the correction and its available options,
+    and the sheet a named item comes from (``owner``, item_bonus_owner)."""
     names = bonus_action_names(sheet)
     if not isinstance(bonus, dict):
         return "bonusAction must be one object"
     if "item" in bonus:
-        return item_bonus_problem(sheet, bonus, encounter, controller)
+        return item_bonus_problem(sheet, bonus, encounter, controller, owner)
     if bonus.get("cast"):
         return None  # written by code; the engine rules its payment
     name = bonus.get("featureName")
@@ -816,13 +818,14 @@ def bonus_subintent(intent: Dict[str, Any], bonus: Dict[str, Any], actor_name: s
 def drop_bonus_spend(intent: Dict[str, Any], record: Dict[str, Any], actor_name: str) -> List[Dict[str, Any]]:
     """The bonus action's own use listed again on the Action's resources is the
     same spend, already made by the bonus action: it is removed from the
-    Action (typed owner, kind and name) and returned for the journal."""
+    Action (typed owner, kind and name) and returned for the journal. An
+    item may have come from the pack of the ally it was used on."""
     spent = {(r.get("owner"), r.get("kind"), r.get("name")) for r in record.get("resources") or []
              if isinstance(r, dict)}
     kept, dropped = [], []
     for resource in intent.get("resources") or []:
         key = (resource.get("owner"), resource.get("kind"), resource.get("name")) if isinstance(resource, dict) else None
-        (dropped if key in spent and key[0] == actor_name else kept).append(resource)
+        (dropped if key in spent and (key[0] == actor_name or "item" in record) else kept).append(resource)
     if dropped:
         intent["resources"] = kept
     return dropped
@@ -851,15 +854,33 @@ def bonus_record(bonus: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]
 _INVALID_ITEM_TARGET = "item bonusAction targetId must name a present, living encounter participant"
 
 
-def item_bonus_problem(sheet, bonus, encounter, controller=None):
-    """P3/r3: only owned stock and present living targets; reach stays agentic.
+def item_bonus_owner(encounter, characters, actor, bonus):
+    """The sheet a named item comes from: the actor's own, or, when that has none
+    left, the pack of the ally it is used on (#2577), both of the party. Found by
+    the item's stored id; never a third one's pack, and never an enemy's."""
+    from core.nql.item_use import held, resolve_row
+    from core.managers.combat_state import combatant_by_id, is_party_member
+    own = (characters or {}).get((actor or {}).get("name"))
+    if not isinstance(bonus, dict) or not isinstance(bonus.get("item"), dict):
+        return own
+    target = combatant_by_id(encounter or {}, bonus.get("targetId"))
+    packs = [own]
+    if target is not None and is_party_member(actor) and is_party_member(target):
+        packs.append((characters or {}).get(target.get("name")))
+    rows = [(sheet, found[1]) for sheet in packs for found in [resolve_row(sheet, bonus["item"])] if found]
+    return next((sheet for sheet, row in rows if held(row)), rows[0][0] if rows else own)
+
+
+def item_bonus_problem(sheet, bonus, encounter, controller=None, owner=None):
+    """P3/r3: only stock of its owner and present living targets; reach stays agentic.
     When somebody else than the player lacks the item, the words name them."""
     from core.nql.item_use import resolve_row, use_data
     from core.managers.combat_state import combatant_by_id, is_party_member, normalize_status
     if set(bonus) != {"item", "targetId"}:
         return "item bonusAction must contain only item and targetId; one Bonus Action per turn"
-    found = resolve_row(sheet, bonus["item"])
-    other = (sheet or {}).get("name") if controller == "actor_agent" else None
+    owner = owner or sheet
+    found = resolve_row(owner, bonus["item"])
+    other = (owner or {}).get("name") if controller == "actor_agent" or owner is not sheet else None
     if found is None:
         asked = bonus["item"].get("nqlId") or bonus["item"].get("catalog_id") if isinstance(bonus["item"], dict) else None
         if other and asked:
@@ -883,12 +904,14 @@ def resolve_item_bonus(encounter, characters, actor, intent, bonus, event_id):
     from core.nql import item_use
     from core.combat.resolver import resolution_from_event, apply_resolution
     from core.managers.combat_state import combatant_by_id
-    sheet = characters[actor["name"]]
+    sheet = item_bonus_owner(encounter, characters, actor, bonus)
     target = combatant_by_id(encounter, bonus["targetId"])
     target_sheet = deepcopy(characters.get(target["name"]) or target)
     target_sheet.update(hitPoints=target["currentHitPoints"], maxHitPoints=target["maxHitPoints"])
-    owner_sheet = deepcopy(sheet)
-    owner_sheet["hitPoints"] = actor["currentHitPoints"]
+    own = sheet is characters[actor["name"]]  # else it is in the target's pack
+    owner_sheet = deepcopy(sheet) if own else target_sheet
+    if own:
+        owner_sheet["hitPoints"] = actor["currentHitPoints"]
     if target["combatantId"] == actor["combatantId"]:
         target_sheet = owner_sheet
     if target_sheet["hitPoints"] == 0:
@@ -899,7 +922,8 @@ def resolve_item_bonus(encounter, characters, actor, intent, bonus, event_id):
             raise ValueError(_INVALID_ITEM_TARGET)
         # Battle creation needs positive HP. Use its roll and spend only,
         # then let the real pool cap the requested healing from zero.
-        result = item_use.heal(owner_sheet, dict(target_sheet, hitPoints=1), bonus["item"])
+        standing = dict(target_sheet, hitPoints=1)
+        result = item_use.heal(owner_sheet if own else standing, standing, bonus["item"])
         roll, = result["rolls"]
         healed = resources.apply_deltas(target_sheet, {"hpDelta": roll["requested"]})
         if not healed.ok:
@@ -914,7 +938,7 @@ def resolve_item_bonus(encounter, characters, actor, intent, bonus, event_id):
              "intent": {"action": "useItem", "item": deepcopy(bonus["item"])},
              "outcome": {"kind": "healing", "targets": [{"combatantId": target["combatantId"],
                  "hpBefore": target["currentHitPoints"], "hpAfter": result["hitPoints"], "statusAfter": "alive"}]},
-             "resources": [{"owner": actor["name"], "kind": "item", "name": row["item_name"],
+             "resources": [{"owner": actor["name"] if own else target["name"], "kind": "item", "name": row["item_name"],
                  "item": deepcopy(bonus["item"]), "delta": -1, "before": row["quantity"],
                  "after": result["quantity"], "engine": True}],
              "rolls": result["rolls"], "effects": []}
@@ -924,16 +948,17 @@ def resolve_item_bonus(encounter, characters, actor, intent, bonus, event_id):
     return record, updated, sheets
 
 
-def item_bonus_refusal(sheet, bonus):
+def item_bonus_refusal(sheet, bonus, owner=None):
     """The existing #968 player-choice record for absent consumable stock."""
     from core.nql.item_use import resolve_row
     if not isinstance(bonus, dict) or not isinstance(bonus.get("item"), dict):
         return None
-    found = resolve_row(sheet, bonus["item"])
+    owner = owner or sheet
+    found = resolve_row(owner, bonus["item"])
     row = found[1] if found else {}
     quantity = row.get("quantity", 0)
     if type(quantity) is int and quantity > 0:
         return None
-    return {"owner": (sheet or {}).get("name"), "kind": "item", "name": row.get("item_name", "requested item"),
+    return {"owner": (owner or {}).get("name"), "kind": "item", "name": row.get("item_name", "requested item"),
             "item": deepcopy(bonus["item"]), "before": quantity, "need": 1, "max": None,
             "actor": (sheet or {}).get("name")}

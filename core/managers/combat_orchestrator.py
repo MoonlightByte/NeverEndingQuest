@@ -33,6 +33,7 @@ from core.combat.bonus_actions import (
     hit_spell_bonus,
     hit_spell_can_follow,
     hit_spell_rider,
+    item_bonus_owner,
     second_wind_pool,
     two_bonus_actions,
     type_bonus_spells,
@@ -1914,11 +1915,12 @@ def _validate_bonus_actions(batch, encounter, characters):
                 _resolve_bonus_action(deepcopy(encounter), deepcopy(characters), actor, "human", intent, bonus,
                                       "bonus-spell-check", DeterministicRollSource({}))
         controller = resolve_creature_controller(actor, encounter.get("combatState"))
+        owner = item_bonus_owner(encounter, characters, actor, bonus)
         problem = bonus_action_problem(
             sheet, bonus, intent=intent, encounter=encounter,
-            asking=isinstance(intent.get("requiresPlayerInput"), dict), controller=controller,
+            asking=isinstance(intent.get("requiresPlayerInput"), dict), controller=controller, owner=owner,
         )
-        _raise_bonus_problem(sheet, bonus, intent.get("actorId"), problem, controller)
+        _raise_bonus_problem(sheet, bonus, intent.get("actorId"), problem, controller, owner)
 
 
 def _refuse_unrolled_hit_spell(batch, encounter, characters):
