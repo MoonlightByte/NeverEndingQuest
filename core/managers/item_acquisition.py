@@ -13,6 +13,7 @@ import copy
 import json
 import os
 import shutil
+from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -144,24 +145,37 @@ def location_receipt_ids(location_id: Any, *, wait=None) -> set:
     return taken
 
 
-def taken_catalog_ids(*, wait=None) -> set:
-    """#2577: the catalogIds with a typed take receipt from any location."""
-    return {r["catalogId"] for r in _campaign_receipts(wait=wait) if isinstance(r.get("catalogId"), str)}
+def taken_things(*, wait=None) -> Counter:
+    """#2577: {(catalogId, locationId): quantity} of every typed take receipt."""
+    taken: Counter = Counter()
+    for receipt in _campaign_receipts(wait=wait):
+        if isinstance(receipt.get("catalogId"), str):
+            quantity = receipt.get("quantity")
+            taken[receipt["catalogId"], receipt["source"].get("locationId")] += quantity if type(quantity) is int else 0
+    return taken
 
 
-def held_catalog_ids(party_tracker: Dict[str, Any], *, wait=None) -> Optional[set]:
-    """#2577: the catalog ids that are the party's: in its packs, its companions'
-    packs and its own chests. None when one of these files cannot be read now, as
-    a thing in it would seem gone."""
+def held_things(party_tracker: Dict[str, Any], *, wait=None) -> Optional[Dict[str, Dict[str, int]]]:
+    """#2577: {holder: {catalog id: quantity}} of the typed rows that are the party's: each
+    member and companion by their engine id, and its own chests (core/nql/things.py). None
+    when one of these files cannot be read now, as a thing in it would seem gone."""
+    from core.nql import things
+
     sheets = [_holder_sheet(path, wait) for path in _held_member_paths(party_tracker, wait=wait)]
     stored = _holder_sheet("player_storage.json", wait) if os.path.isfile("player_storage.json") else {}
     if not all(isinstance(sheet, dict) for sheet in [*sheets, stored]):
         return None
-    lists = [sheet.get(field) for sheet in sheets for field in ("equipment", "ammunition")]
     chests = stored.get("playerStorage")
-    lists += [chest.get("contents") for chest in chests if isinstance(chest, dict)] if isinstance(chests, list) else []
-    return {row["catalog_id"] for rows in lists if isinstance(rows, list) for row in rows
-            if isinstance(row, dict) and isinstance(row.get("catalog_id"), str) and row.get("quantity", 1) != 0}
+    chests = [chest.get("contents") for chest in chests if isinstance(chest, dict)] if isinstance(chests, list) else []
+    held: Dict[str, Dict[str, int]] = {}
+    for holder, lists in [*((genesis.character_id(sheet), (sheet.get("equipment"), sheet.get("ammunition"))) for sheet in sheets),
+                          (things.OWN_CHESTS, chests)]:
+        own = held.setdefault(holder, {})
+        for row in (row for rows in lists if isinstance(rows, list) for row in rows if isinstance(row, dict)):
+            quantity = row.get("quantity", 1)
+            if isinstance(row.get("catalog_id"), str) and quantity != 0:
+                own[row["catalog_id"]] = own.get(row["catalog_id"], 0) + (quantity if type(quantity) is int and quantity > 0 else 1)
+    return held
 
 
 def _turn_location_id(party: Dict[str, Any]) -> str:

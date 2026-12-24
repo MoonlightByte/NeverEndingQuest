@@ -946,6 +946,7 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
                 debug("QUESTS: %s already applied" % request_id, category="plot_updates")
                 return {"ok": True, "outcome": "historical", "ident": ident, "correction": None}
             info("QUESTS: %s applied: %s" % (request_id, mapped["line"]), category="plot_updates")
+            _taken_back(module, ident, mapped["line"], root)
             _close_with_parts(module, root)
             return {"ok": True, "outcome": "applied", "ident": ident, "correction": None}
         fault = response.get("fault") or {}
@@ -964,6 +965,14 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
             raise  # S8 class 4: an interrupted wait ends the step
         warning("QUESTS: updatePlot %s skipped (%s)" % (ident, exc), category="plot_updates")
         return {"ok": False, "outcome": "unavailable", "ident": ident, "correction": None}
+
+
+def _taken_back(module, ident, line, root) -> None:
+    """What a part was done by counts no more, when this engine line reopened it."""
+    if line.startswith("reopen quest "):
+        for own in played_parts(root, module).values():
+            if ident in own:
+                quest_parts.taken_back(module, own[ident], root=root)
 
 
 def _keep_told(module, ident, text, root) -> bool:
@@ -1118,6 +1127,8 @@ def apply_travel_receipt(receipt, *, root=".") -> str:
     late = not response.get("ok") and _keep_told(receipt.get("module"), receipt.get("ident"), receipt.get("impact"), root)
     if response.get("ok") or late or fault.get("code") == "E_NO_CHANGE":
         receipt["quest_status"] = "committed"
+        if response.get("ok") and not response.get("historical"):
+            _taken_back(receipt.get("module"), receipt.get("ident"), line, root)
         info("QUESTS: travel updatePlot %s: %s" % (request_id, line), category="plot_updates")
         return "committed"
     reason, guidance = _engine_refusal(str(receipt.get("module") or ""), fault, None, root)
@@ -1388,7 +1399,6 @@ def _close_parts(module, parts, places, done, root) -> None:
         elif after > 0:
             too_early[name] = after
     checks_state.keep_parts_after(too_early)
-    quest_parts.keep_held([own[key] for key, own in waiting.items()], seen)
 
 
 # Going on (#2577) ----------------------------------------------------------
@@ -1753,9 +1763,10 @@ def _visit_pass(module, root, plot, deeds) -> List[str]:
 def _typed_pass(module, root, blocks, parts) -> List[str]:
     """One pass of the typed closing, in authored order. Returns the closed ids."""
     from core.managers import checks_state
-    from core.nql import occupants
+    from core.nql import occupants, things
 
     closed: List[str] = []
+    things.keep(module, quest_parts.ask_for_things(parts), root=root)
     named = [(key, quest_parts.ways(row)) for own in parts.values() for key, row in own.items()]
     # S8 R7: a busy fence gives None here; nothing closes on this pass,
     # and the next pass reads again.

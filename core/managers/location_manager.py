@@ -362,6 +362,11 @@ def handle_location_transition(
                 break
         origin_history_segment = copy.deepcopy(origin_history[start_index:])
 
+        # What the party gave away, used up or laid down here was left here, not where it goes now (#2577).
+        from core.nql import things
+
+        things.keep(current_module, False)
+
         # Commit party movement before any irreversible departure-side write.
         area_for_conditions = new_area_data if new_area_data else current_area_data
         area_id_for_conditions = (

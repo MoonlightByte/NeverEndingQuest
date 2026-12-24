@@ -2240,6 +2240,12 @@ def apply_current_transition_action(operation_id, action_index):
         if deferred["cursor"] >= len(records):
             deferred["status"] = "committed"
         _write_location_transition_checkpoint(checkpoint)
+        if not dropped:
+            # It happened before the party left: what is gone was left there (#2577).
+            from core.nql import things
+
+            things.keep(str(checkpoint.get("module_name") or "").replace(" ", "_"), False,
+                        place=str(checkpoint.get("origin_location_id") or ""))
         if dropped:
             # After the checkpoint write: shown at most once, never again
             # on a resume (the cursor is past this record).

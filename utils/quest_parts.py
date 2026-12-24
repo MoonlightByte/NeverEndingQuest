@@ -309,12 +309,15 @@ class Seen:
         return self._once("checks", checks_state.load_checks_state)
 
     @property
-    def held(self) -> Optional[set]:
-        """The catalog ids that are the party's, in packs or in its own chests;
-        None when that cannot be read now."""
-        from core.managers.item_acquisition import held_catalog_ids
+    def things(self) -> Dict[str, set]:
+        """Where the engine keeps the module's things (core/nql/things.py)."""
+        from core.nql import things
 
-        return self._once("held", lambda: held_catalog_ids(self.party))
+        return self._once("things", lambda: things.where(self.module, root=self.root))
+
+    def is_held(self, item) -> bool:
+        """Whether the thing is the party's, in a pack or in its own chests."""
+        return any(kind in ("has", "chest") for kind, _ in self.things.get(item, ()))
 
     @property
     def people(self) -> Dict[Tuple[str, str], str]:
@@ -322,12 +325,6 @@ class Seen:
         from utils.quest_record import declared_people
 
         return self._once("people", lambda: declared_people(self.module, root=self.root))
-
-    @property
-    def taken(self) -> set:
-        from core.managers.item_acquisition import taken_catalog_ids
-
-        return self._once("taken", taken_catalog_ids)
 
     @property
     def solved(self) -> set:
@@ -350,10 +347,14 @@ class Seen:
         return [n for r, n in kept if r["place"][0].replace(" ", "_") == self.module and r["place"][1] == row["locationId"]
                 and r["stat"] == row["stat"] and r["dc"] == row["dc"]]
 
+    def found(self, key) -> bool:
+        """The party has or had it: it is somewhere else than where it lies from the beginning."""
+        return any(kind != "lies" for kind, _ in self.things.get(self.item(key), ()))
+
     def handed_over(self, row) -> bool:
+        """The last one that the party had left it in this place, wherever the party is now, and it has no other since."""
         item = self.item(row["itemKey"])
-        return (item is not None and row["locationId"] == self.here and item in (self.checks.get("questHeld") or [])
-                and self.held is not None and item not in self.held)
+        return ("last", row["locationId"]) in self.things.get(item, ()) and not self.is_held(item)
 
 
 NOT_BY_CHECK = -1
@@ -369,7 +370,7 @@ def met(part, seen: Seen, completion_met, after=NOT_BY_CHECK) -> Optional[int]:
         state["resolved"] = [{**row, "home": seen.people.get((row["locationId"], row["occupant"]))} for row in way["resolved"]]
     if (state and completion_met(state, seen.module, seen.places)
             or any(seen.handed_over(row) for row in way.get("handedOver", ()))
-            or any(seen.item(key) in seen.taken | (seen.held or set()) for key in way.get("found", ()) if seen.item(key))
+            or any(seen.found(key) for key in way.get("found", ()))
             or any(key in seen.solved for key in way.get("solved", ()))):
         return NOT_BY_CHECK
     return min((n for row in way.get("checks", ()) for n in seen.scored(row) if n > after), default=None)
@@ -380,16 +381,19 @@ def needs(own, key, still_open) -> List[str]:
     return [other for other in before(own, key) if other in still_open and ways(own[other])]
 
 
-def keep_held(open_parts, seen: Seen) -> None:
-    """Remember which things that an open part wants handed over are in the packs
-    now: only what was there can be handed over later."""
-    from core.managers import checks_state
+def taken_back(module, part, *, root=".") -> None:
+    """The storyteller took this part back: what was handed over for it until now counts no more."""
+    from core.nql import things
 
-    wanted = {seen.item(row["itemKey"]) for part in open_parts for row in ways(part).get("handedOver", ())} - {None}
-    if wanted and seen.held is None:
-        return  # what was known stays known
-    if wanted or seen.checks.get("questHeld"):
-        checks_state.keep_quest_held(sorted(wanted & seen.held) if wanted else [])
+    seen = Seen(module, (), root=root)
+    left = [(seen.item(row["itemKey"]), row["locationId"]) for row in ways(part).get("handedOver", ())]
+    if left:
+        things.taken_back(module, left, root=root)
+
+
+def ask_for_things(parts) -> bool:
+    """Whether a part of these quests is done by a thing."""
+    return any({"found", "handedOver"} & ways(part).keys() for own in parts.values() for part in own.values())
 
 
 # What is told ---------------------------------------------------------------
@@ -468,7 +472,7 @@ def _seen_here(part, seen: Seen) -> Optional[Tuple[str, str]]:
         return "check", " or ".join(dict.fromkeys(checks))
     for row in way.get("handedOver", ()):
         item = seen.item(row["itemKey"])
-        if row["locationId"] == seen.here and item and item in (seen.held or ()):
+        if row["locationId"] == seen.here and seen.is_held(item):
             return "gives", item_catalog.entry(item)["name"]
     return None
 
