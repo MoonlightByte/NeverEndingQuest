@@ -8686,6 +8686,14 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     from utils import build_record
 
                     build_record.mark_published(build_id, module_name)
+                    not_open_yet = creator_details.pop("notOpenYet", None)
+                    if not_open_yet:
+                        # Its content check gave no answer: installed, not joined, and never
+                        # announced as a place to go to. The next start asks again.
+                        terminal_progress("generated", not_open_yet, module_name, creator_details)
+                        return {"status": "published", "success": True, "build_id": build_id,
+                                "response_data": {"build_id": build_id, "module_name": module_name,
+                                                  "not_open_yet": not_open_yet}}
                     terminal_progress(
                         "published",
                         f"Module {module_name} was published successfully.",
@@ -8730,6 +8738,16 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                             build_record.remove_record(build_id, "build ended without a place")
                         if outcome.get("status") == "published":
                             data = outcome.get("response_data") or {}
+                            if data.get("not_open_yet"):
+                                jobs.post_due(jobs.DueRecord(
+                                    kind="waiting",
+                                    build_id=build_id,
+                                    start_epoch=claimed_fence.start_epoch,
+                                    module_name=data.get("module_name"),
+                                    line=data["not_open_yet"],
+                                    message_id="module-build-waiting-%s" % build_id,
+                                ))
+                                return
                             jobs.post_due(jobs.DueRecord(
                                 kind="announcement",
                                 build_id=build_id,

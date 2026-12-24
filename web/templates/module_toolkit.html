@@ -6090,7 +6090,7 @@
             builderRunning = false;
             if (progressSection) progressSection.style.display = 'none';
             if (resultsSection) resultsSection.style.display = 'block';
-            const output = `Module Name: ${data.module_name}\n\n${data.message}\n\nThe module has been created successfully and is ready to use!`;
+            const output = `Module Name: ${data.module_name}\n\n${data.message}\n\n${data.notOpenYet || ''}`;
             const moduleOutput = document.getElementById('module-output');
             if (moduleOutput) moduleOutput.textContent = output;
             socket.emit('request_module_list');

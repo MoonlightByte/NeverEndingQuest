@@ -234,6 +234,10 @@ def _publication_step(prepare_candidate, builder_holder):
     it knows, so a declaration written before it would keep stale ids. The
     returned value is prepare_candidate's registry bytes, unchanged (None when
     there is no prepare_candidate, as before: no registry write).
+
+    A content check (T033) that gives no answer costs no finished adventure:
+    it is published without a registry entry (``builder_holder["check_later"]``),
+    so its way stays shut until the start of the game has asked again.
     """
     def step(candidate_path, final_name):
         # #1981 PR C: no module is published after a connection give-up in
@@ -242,20 +246,28 @@ def _publication_step(prepare_candidate, builder_holder):
         # "integration deferred" path run inside prepare_candidate).
         _raise_if_build_stopped()
         registry_bytes = None
+        builder_holder["check_later"] = False
         builder = builder_holder.get("builder")
         casting = getattr(builder, "creator_casting", None)
         boss_occurrence = getattr(builder, "_boss_occurrence", None)
         location_declarations = getattr(builder, "_location_declarations", {})
         normalization = []
         if prepare_candidate is not None:
-            from core.generators.module_stitcher import ModuleStitcher
+            from core.generators.module_stitcher import ModuleStitcher, _ModuleCheckUnavailable
+            from utils.openai_usage_tracker import provisional_module_request
 
-            if ((casting is not None or boss_occurrence is not None or location_declarations) and getattr(prepare_candidate, "__func__", None)
-                    is ModuleStitcher.build_publication_registry_bytes):
-                registry_bytes = prepare_candidate(candidate_path, final_name, normalization=normalization)
-            else:
-                normalization = None
-                registry_bytes = prepare_candidate(candidate_path, final_name)
+            try:
+                with provisional_module_request():
+                    if ((casting is not None or boss_occurrence is not None or location_declarations) and getattr(prepare_candidate, "__func__", None)
+                            is ModuleStitcher.build_publication_registry_bytes):
+                        registry_bytes = prepare_candidate(candidate_path, final_name, normalization=normalization)
+                    else:
+                        normalization = None
+                        registry_bytes = prepare_candidate(candidate_path, final_name)
+            except _ModuleCheckUnavailable as exc:
+                warning(f"MODULE_CREATION: {final_name} is installed but not joined: {exc}; the next start asks again",
+                        category="module_creation")
+                builder_holder["check_later"] = True
         _raise_if_build_stopped()
         if boss_occurrence is not None:
             builder._boss_normalization = normalization
@@ -4037,8 +4049,16 @@ def _ai_driven_module_creation_impl(
         module_name = result.module_name
         casting = builder_holder["builder"].creator_casting
         details = casting.published_details(result.workspace_path.parent / module_name)
+        not_open_yet = None
+        if prepare_candidate is None or builder_holder["check_later"]:
+            # The registry has no entry for it: the start of the game checks and joins it.
+            from utils.module_title import not_open_yet_line
+
+            not_open_yet = not_open_yet_line(module_name)
         if result_details is not None:
             result_details["creatorMarks"] = details
+            if not_open_yet:
+                result_details["notOpenYet"] = not_open_yet
         info(f"Creator in-service marks for {module_name}: {details}", category="module_creation")
         info(
             f"SUCCESS: Module '{module_name}' created and published",
@@ -4055,7 +4075,7 @@ def _ai_driven_module_creation_impl(
                         "percentage": 88,
                         "status": "running",
                         "terminal": False,
-                        "message": f"Module {module_name} published successfully.",
+                        "message": not_open_yet or f"Module {module_name} published successfully.",
                     }
                 )
             except Exception as late_stop:
