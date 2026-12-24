@@ -421,30 +421,82 @@ def compile_side_thread_projection(
     }
 
 
-def optional_beats_to_threads(outline: Dict[str, Any]) -> int:
-    """A beat that may be left out is a side thread: as a main step it would have to be
-    done before the module is complete (#2577). In place; returns how many there were."""
-    optional = [
-        beat for beat in outline["beats"] if beat["optionalTerminal"] and beat["prerequisites"]
+def side_story_count(outline: Mapping[str, Any]) -> int:
+    """The side threads, and the beats that become side quests in the end."""
+    return len(outline["sideThreads"]) + sum(_may_be_left_out(beat) for beat in outline["beats"])
+
+
+def _may_be_left_out(beat: Mapping[str, Any]) -> bool:
+    return bool(beat["optionalTerminal"] and beat["prerequisites"] and not beat["isCrescendo"])
+
+
+def threads_off_the_last_step(outline: Dict[str, Any]) -> int:
+    """A side thread at the last main beat is found when the story is over: it goes to an earlier beat of the same
+    area, else to the beat before the last (#2577). In place; returns how many went."""
+    main = [beat for beat in outline["beats"] if not _may_be_left_out(beat)]
+    *earlier, last = main
+    choices = [beat["id"] for beat in earlier if beat["areaRoleId"] == last["areaRoleId"]] or [
+        beat["id"] for beat in earlier if beat["id"] in last["prerequisites"]
     ]
-    kept = [beat for beat in outline["beats"] if beat not in optional]
-    if not optional or not any(beat["isCrescendo"] for beat in kept):
-        return 0
-    taken = {thread["id"] for thread in outline["sideThreads"]}
-    free = (ident for ident in (f"S{number:03d}" for number in range(1, 1000)) if ident not in taken)
-    for beat in optional:
-        payoff = " ".join(beat["consequences"])
-        outline["sideThreads"].append(
-            {
-                "id": next(free),
-                "title": beat["title"],
-                "hook": beat["purpose"],
-                "mainStoryPayoff": payoff if len(payoff) >= 10 else beat["purpose"],
-                "anchorBeatId": beat["prerequisites"][-1],
-            }
+    anchored = [thread["anchorBeatId"] for thread in outline["sideThreads"]]
+    moved = 0
+    for thread in outline["sideThreads"] if choices else ():
+        if thread["anchorBeatId"] == last["id"]:
+            # The one with the fewest threads, and of those the latest.
+            thread["anchorBeatId"] = min(reversed(choices), key=anchored.count)
+            anchored.append(thread["anchorBeatId"])
+            moved += 1
+    return moved
+
+
+def optional_steps_to_side_quests(
+    plot: Mapping[str, Any],
+    areas: Iterable[Mapping[str, Any]],
+    outline: Mapping[str, Any],
+    beat_to_plot: Mapping[str, str],
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """A beat that may be left out ends as a side quest: as a main step it would have to be done before the module is
+    complete (#2577). Done last of all, on the finished plot: the step has its own place by then, its area was told of
+    it, and T100 has written its text for the player. A step that does not fit stays a main step."""
+    plot, areas = copy.deepcopy(plot), copy.deepcopy(list(areas))
+    rooms = {room["locationId"]: room for area in areas for room in area["locations"]}
+    points = plot["plotPoints"]
+    taken = {quest["id"] for point in points for quest in point["sideQuests"]}
+    free = (ident for ident in (f"SQ{number:03d}" for number in range(1, 1000)) if ident not in taken)
+    for beat in outline["beats"]:
+        ident = beat_to_plot[beat["id"]]
+        point = next(row for row in points if row["id"] == ident)
+        rest = [row for row in points if row is not point]
+        before = [row for row in rest if ident in row["nextPoints"]]
+        if not _may_be_left_out(beat) or point["nextPoints"] or not before:
+            continue
+        *_, last = rest
+        if set(last["nextPoints"]) - {ident} or any(row is not last and row["nextPoints"] == [ident] for row in before):
+            continue  # a main step would lead nowhere, or the last one on
+        # Beside the last step it would be found when the story is over.
+        host = next((row for row in reversed(before) if row is not last),
+                    next((row for row in reversed(rest) if last["id"] in row["nextPoints"]), last))
+        for row in before:
+            row["nextPoints"].remove(ident)
+        quest_id = next(free)
+        payoff = " ".join(beat["consequences"]) or beat["purpose"]
+        told = compile_side_thread_projection(
+            {"title": point["title"], "hook": point["description"], "mainStoryPayoff": payoff}, quest_id
         )
-    outline["beats"] = kept
-    return len(optional)
+        host["sideQuests"] += [
+            {
+                "id": quest_id,
+                "title": told["title"],
+                "description": told["description"],
+                "involvedLocations": [point["location"]],
+                "status": "not started",
+                "plotImpact": "",
+            },
+            *point["sideQuests"],
+        ]
+        rooms[point["location"]]["plotHooks"].append(told["plotHook"])
+        points.remove(point)
+    return plot, areas
 
 
 def treasure_of(level: int) -> Tuple[List[int], int]:
@@ -466,8 +518,8 @@ def place_treasure(
     areas: List[Dict[str, Any]], entry_location_id: str
 ) -> List[Dict[str, Any]]:
     """Give each area its coins and potions as loot lines, in the words of the shipped
-    adventures. Coins lie where a foe is, else where nobody lives; what lies among
-    friendly people is theirs. Potions lie where nobody is, else with a foe or a friend, and
+    adventures. Coins lie where a foe is, with or without a friend beside it (a guarded
+    prisoner), else where nobody lives; what lies among friendly people alone is theirs. Potions lie where nobody is, else with a foe or a friend, and
     rather in the first places than in the last; coins the other way round.
     An area without such a place leaves its coins to the others. Never where the party
     begins. Only typed facts choose; nothing here can fail a build."""

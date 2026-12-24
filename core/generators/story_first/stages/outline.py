@@ -11,7 +11,7 @@ import json
 from utils.xp import normalize_authored_cr
 from typing import Any, Iterable, Mapping, Tuple
 
-from ..compilers import optional_beats_to_threads
+from ..compilers import side_story_count, threads_off_the_last_step
 from ..contracts import AcceptedOutline, StageEvidence, StorySeed, outline_schema
 from ..execution import (
     CompletionGateway,
@@ -114,15 +114,15 @@ def run(
         metrics = semantic_outline_checks(value, seed.to_prompt_value())
         for brief in value["creatureBriefs"]:
             brief["targetCR"] = normalize_authored_cr(brief["targetCR"])
-        if optional_beats_to_threads(value):
-            metrics = semantic_outline_checks(value, seed.to_prompt_value())
+        threads_off_the_last_step(value)
+        written = side_story_count(value)
         # Asked for once more, and never a reason to lose the outline.
-        if metrics["sideThreadCount"] < wanted and not short:
+        if written < wanted and not short:
             short.append((copy.deepcopy(value), metrics))
             raise SemanticCorrectionError([{
                 "invariant": "side_thread_count",
-                "offending": f"{metrics['sideThreadCount']} side threads",
-                "expectation": f"write {wanted} side threads and keep everything else",
+                "offending": f"{written} side threads",
+                "expectation": f"write {wanted} side threads",
             }])
         return metrics
 

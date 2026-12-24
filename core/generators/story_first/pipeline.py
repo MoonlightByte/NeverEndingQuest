@@ -20,6 +20,7 @@ import jsonschema
 from .compilers import (
     compile_area_binding,
     migrate_initial_encounters_to_dm_guidance,
+    optional_steps_to_side_quests,
     safe_filename,
 )
 from .compatibility import derive_entry_projection
@@ -1101,11 +1102,17 @@ class StoryFirstPipeline:
                     finale = next((loc for loc in area["locations"] if loc["locationId"] == finale_id), None)
                     finale_choice = surviving_choice(choice, area["areaId"], _json_value(finale), STORY_FIRST_ROSTERS)
                     break
+        final_plot, told_areas = optional_steps_to_side_quests(
+            _json_value(accepted_plot.value),
+            _json_value(final_areas.areas),
+            _json_value(accepted_outline.value),
+            plot_derivation.trusted_mappings(accepted_outline)[0],
+        )
         result = StoryFirstBuildResult(
             outline=accepted_outline.value,
-            areas=final_areas.areas,
+            areas=tuple(told_areas),
             maps=world.maps,
-            plot=accepted_plot.value,
+            plot=final_plot,
             monsters=creatures.monsters,
             evidence=tuple(evidence),
             entry=entry,

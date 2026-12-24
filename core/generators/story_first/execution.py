@@ -351,7 +351,7 @@ def _correction_of(exc: BaseException, phase: str) -> str:
             exc = SemanticCorrectionError([{
                 "invariant": "check by the game",
                 "offending": said if len(said) <= 240 else said[:237] + "...",
-                "expectation": "mend this and keep everything else",
+                "expectation": "mend this",
             }])
         except ValueError:
             return ""

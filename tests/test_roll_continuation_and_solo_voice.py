@@ -8441,7 +8441,7 @@ def test_too_few_side_quests_are_asked_for_once_and_cost_no_outline():
     accepted, sent = _forge_story(_forge_outline())
     assert len(sent) == 1 and "\nWrite 3 side threads. " in sent[0] and accepted.metrics["sideThreadCount"] == 3
     accepted, sent = _forge_story(_forge_outline(1), _forge_outline())
-    assert len(sent) == 2 and "write 3 side threads and keep everything else" in sent[1] and accepted.metrics["sideThreadCount"] == 3
+    assert len(sent) == 2 and '"expectation":"write 3 side threads"' in sent[1] and accepted.metrics["sideThreadCount"] == 3
     accepted, sent = _forge_story(_forge_outline(1), _forge_outline(2))  # asked once, not twice
     assert len(sent) == 2 and accepted.metrics["sideThreadCount"] == 2
     accepted, sent = _forge_story(_forge_outline(1), {}, {})  # what follows cannot be read: the first one is good enough
@@ -8458,24 +8458,95 @@ def test_how_many_side_quests_an_adventure_gets(areas, places, count):
     assert side_thread_count(dict(numAreas=areas, locationsPerArea=places)) == count
 
 
-def test_a_beat_that_may_be_left_out_is_a_side_quest():
-    """As a main step it would have to be done before the adventure is over."""
-    accepted, sent = _forge_story(_forge_outline(2, optionalTerminal=True) | dict(
-        beats=[dict(beat, isCrescendo=beat["id"] == "B002") for beat in _forge_outline(2, optionalTerminal=True)["beats"]]))
-    assert len(sent) == 1 and [beat["id"] for beat in accepted.value["beats"]] == ["B001", "B002"]
-    assert dict(accepted.value["sideThreads"][2]) == dict(id="S003", title="Beat 3", hook="The party finds out why a smithy is cold.", mainStoryPayoff="A hearth burns again.", anchorBeatId="B002")
-    # The only climax is never a thing to leave out.
-    accepted, _ = _forge_story(_forge_outline(3, optionalTerminal=True, isCrescendo=True))
-    assert len(accepted.value["beats"]) == 3 and len(accepted.value["sideThreads"]) == 3
+def _forge_optional(threads=3, **more):
+    """The three smithies, the second is the end, and the old one in the other area may be left out; a thread hangs there."""
+    out = _forge_outline(threads, optionalTerminal=True, consequences=["The hound lies quiet."])
+    out["beats"][1]["isCrescendo"] = True
+    return dict(out, **more)
+
+
+def test_an_outline_with_a_step_that_may_be_left_out_is_right_as_it_is():
+    """Two right outlines were refused three times each: a thread hangs at that step, or a step leads only to it."""
+    accepted, sent = _forge_story(_forge_optional())
+    assert len(sent) == 1 and [beat["id"] for beat in accepted.value["beats"]] == ["B001", "B002", "B003"]
+    assert [thread["anchorBeatId"] for thread in accepted.value["sideThreads"]] == ["B001", "B001", "B003"]  # none at the last step
+    only = _forge_optional()
+    only["beats"][1]["isCrescendo"] = False
+    only["beats"].append(dict(only["beats"][0], id="B004", areaRoleId="AR002", prerequisites=["B001"], isCrescendo=True))
+    accepted, sent = _forge_story(only)
+    assert len(sent) == 1 and len(accepted.value["beats"]) == 4
+    assert len(_forge_story(_forge_optional(2))[1]) == 1  # it counts as one of the three
+    assert len(_forge_story(_forge_optional(1), _forge_optional())[1]) == 2
+
+
+def test_no_side_quest_begins_where_the_story_ends():
+    out = _forge_outline(3)
+    accepted, _ = _forge_story(out)
+    assert [thread["anchorBeatId"] for thread in accepted.value["sideThreads"]] == ["B001", "B002", "B002"]  # the only step of its area: the one before
+    out = _forge_outline(3)
+    out["beats"][1]["areaRoleId"] = "AR002"
+    out["sideThreads"][0]["anchorBeatId"] = "B003"
+    accepted, _ = _forge_story(out)
+    assert [thread["anchorBeatId"] for thread in accepted.value["sideThreads"]] == ["B002", "B002", "B002"]  # it stays in its area
+    out["beats"][0]["areaRoleId"], out["areas"][0]["roleId"], out["beats"][1]["areaRoleId"] = "AR001", "AR001", "AR001"
+    out["sideThreads"] = [dict(out["sideThreads"][0], id="S%03d" % n, anchorBeatId="B003") for n in (1, 2, 3)]
+    out["beats"][2]["areaRoleId"] = "AR001"
+    accepted, _ = _forge_story(out)
+    assert [thread["anchorBeatId"] for thread in accepted.value["sideThreads"]] == ["B002", "B001", "B002"]  # not all at one step
+
+
+def test_a_step_that_may_be_left_out_ends_as_a_side_quest_in_its_own_place(tmp_path, monkeypatch):
+    """As a main step it would have to be done before the adventure is over. It lies in the other area, and its area was told of it."""
+    from core.generators.story_first.compatibility import build_story_first_summary
+
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2, guards=(), place="A02"), outline=_forge_optional(), rooms=lambda rooms: rooms["B01"].update(npcs=[]))
+    first, last = done.plot["plotPoints"]
+    assert (first["id"], first["nextPoints"], last["id"], last["nextPoints"]) == ("PP001", ("PP002",), "PP002", ()) and not last["sideQuests"]
+    assert [(quest["id"], quest["involvedLocations"]) for quest in first["sideQuests"]] == [("SQ001", ("A01",)), ("SQ002", ("A01",)), ("SQ004", ("B01",)), ("SQ003", ("B01",))]
+    made = first["sideQuests"][2]
+    assert (made["title"], made["description"]) == ("Step 3", "A smithy waits for help.")  # T100's words for the player, not the author's note
+    assert "Beat 3" not in sent["T026"][0].split('"beats"')[1] and "Beat 3" in sent["T026"][1]
+    smithy = done.areas[1]["locations"][0]
+    assert "[SQ004] Step 3: A smithy waits for help. Main-story payoff: The hound lies quiet." in smithy["plotHooks"]
+    told = build_story_first_summary(outline=done.outline, plot=done.plot, areas=done.areas, monsters=done.monsters, entry=done.entry)
+    assert "- Beat 3 [B003]: " in told and "- **Total Plot Points**: 2" in told
+
+
+def test_a_step_that_does_not_fit_stays_a_main_step():
+    from core.generators.story_first.compilers import optional_steps_to_side_quests
+
+    beats = [dict(id="B%03d" % n, optionalTerminal=n == 3, prerequisites=["B001"] if n > 1 else [], isCrescendo=n == 4, purpose="An aim.", consequences=[]) for n in (1, 2, 3, 4)]
+    ids = {beat["id"]: "PP" + beat["id"][1:] for beat in beats}
+
+    def after(links, change=lambda beats: None):
+        import copy
+
+        story = copy.deepcopy(beats)
+        change(story)
+        plot = dict(plotPoints=[dict(id="PP%03d" % n, title="Step", description="Told.", location="A01", nextPoints=["PP%03d" % to for to in links.get(n, ())], sideQuests=[]) for n in (1, 2, 3, 4)])
+        areas = [dict(locations=[dict(locationId="A01", plotHooks=[])])]
+        new, told = optional_steps_to_side_quests(plot, areas, dict(beats=story), ids)
+        assert len(told[0]["locations"][0]["plotHooks"]) == 4 - len(new["plotPoints"]) and not areas[0]["locations"][0]["plotHooks"]
+        return [(point["id"], point["nextPoints"], len(point["sideQuests"])) for point in new["plotPoints"] if point["nextPoints"] or point["sideQuests"]], len(new["plotPoints"])
+
+    assert after({1: (2, 3, 4), 2: (4,)}) == ([("PP001", ["PP002", "PP004"], 1), ("PP002", ["PP004"], 0)], 3)
+    assert after({1: (2, 4), 2: (3,)})[1] == 4  # a main step would lead nowhere
+    assert after({1: (2, 4), 2: (4,)})[1] == 4  # nothing leads to it: the story may begin there
+    assert after({1: (2, 3), 3: (4,), 2: (4,)})[1] == 4  # it leads on
+    assert after({1: (2, 3, 4), 2: (4,)}, lambda beats: beats[2].update(isCrescendo=True))[1] == 4  # a climax is never left out
+    assert after({1: (2, 4), 2: (4,), 4: (3,)}) == ([("PP001", ["PP002", "PP004"], 0), ("PP002", ["PP004"], 1)], 3)  # not beside the last step
 
 
 def test_a_side_quest_belongs_to_one_area_and_its_use_is_the_storytellers():
     from core.generators.story_first.compilers import compile_side_thread_projection
     from core.generators.story_first.stages.location_fill import context_header
 
-    accepted, _ = _forge_story(_forge_outline())
-    hosts = dict(B001="A01", B002="A02", B003="B01")
-    plots = dict(B001="PP001", B002="PP002", B003="PP003")
+    longer = _forge_outline()
+    longer["beats"][1]["isCrescendo"] = False
+    longer["beats"].append(dict(longer["beats"][2], id="B004", prerequisites=["B003"], isCrescendo=True))
+    accepted, _ = _forge_story(longer)
+    hosts = dict(B001="A01", B002="A02", B003="B01", B004="B02")
+    plots = dict(B001="PP001", B002="PP002", B003="PP003", B004="PP004")
     town = context_header(accepted, dict(areaId="AR001", locations=[dict(locationId="A01"), dict(locationId="A02")]), plots, hosts)
     road = context_header(accepted, dict(areaId="AR002", locations=[dict(locationId="B01")]), plots, hosts)
     assert [("Smith %d has lost" % n in town, "Smith %d has lost" % n in road) for n in (1, 2, 3)] == [(True, False), (True, False), (False, True)]
@@ -8540,7 +8611,7 @@ def _forge_advice(*levels, guards=("Slag Hound",), place="B01"):
                               levelGuidance=[dict(level=level, guidance="Use %d hound." % level) for level in levels])])
 
 
-def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None):
+def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None):
     """(the finished build, {task: its requests}): the whole story-first pipeline on the three smithies; T102 gives ``advice``, one after the other."""
     import copy
     import json
@@ -8554,7 +8625,7 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None):
     files = Path(__file__).resolve().parents[1] / "schemas"
     schemas = {key: json.loads((files / name).read_text()) for key, name in dict(
         map="map_schema.json", plot="plot_schema.json", location="loca_schema.json", locationfile="locationfile_schema.json", monster="mon_schema.json").items()}
-    outline = _forge_outline(3, isCrescendo=True)
+    outline = outline or _forge_outline(3, isCrescendo=True)
     outline["creatureBriefs"] = [dict(name="Slag Hound", concept="A hound made of slag and heat.", storyRole="It keeps the last smithy.", targetCR=1, requiresSubmergedMovement=False, requiresUnsupportedSense=False)]
     known = {room["locationId"]: copy.deepcopy(room) for _, rows in _FORGE_ROOMS.values() for room in rows}
     known["B01"]["npcs"] = [dict(name="Slag Hound", disposition="hostile")]
@@ -8596,13 +8667,13 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None):
 def test_the_rooms_of_a_story_come_with_their_side_quests_and_treasure(tmp_path, monkeypatch):
     done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2))
     rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}
-    assert [["Smith %d has lost" % n in header for n in (1, 2, 3)] for header in sent["T026"]] == [[True, True, False], [False, False, True]]
-    assert [hook for hook in rooms["B01"]["plotHooks"] if hook.startswith("[SQ003] Thread 3: ")] and "Purse with 15 gold pieces" in rooms["B01"]["lootTable"]
+    assert [["Smith %d has lost" % n in header for n in (1, 2, 3)] for header in sent["T026"]] == [[True, True, True], [False, False, False]]
+    assert [hook for hook in rooms["A02"]["plotHooks"] if hook.startswith("[SQ003] Thread 3: ")] and "Purse with 15 gold pieces" in rooms["B01"]["lootTable"]
     assert sorted(line for room in rooms.values() for line in room["lootTable"] if line.startswith("Purse")) == ["Purse with %d gold pieces" % gold for gold in (10, 10, 15, 20)]
     assert rooms["A02"]["lootTable"] == ("a bent poker", "a brass bellows valve", "3 sp", _POTION) and not rooms["A01"]["lootTable"]
     quests = [quest for point in done.plot["plotPoints"] for quest in point["sideQuests"]]
     assert [(quest["id"], quest["description"], quest["involvedLocations"]) for quest in quests] == [
-        ("SQ%03d" % n, "Smith %d has lost a hammer and asks for it." % n, (host,)) for n, host in ((1, "A01"), (2, "A02"), (3, "B01"))]
+        ("SQ%03d" % n, "Smith %d has lost a hammer and asks for it." % n, (host,)) for n, host in ((1, "A01"), (2, "A02"), (3, "A02"))]
 
 
 def test_the_storytellers_advice_names_the_climax_and_a_refusal_its_reason(tmp_path, monkeypatch):
@@ -8654,7 +8725,7 @@ def test_the_games_own_rule_stands_before_the_scene_that_is_told():
 
 
 @pytest.mark.parametrize("wrong, reason", [
-    (ValueError("NPC identity set\n changed"), '[{"expectation":"mend this and keep everything else","invariant":"check by the game","offending":"NPC identity set changed"}]'),
+    (ValueError("NPC identity set\n changed"), '[{"expectation":"mend this","invariant":"check by the game","offending":"NPC identity set changed"}]'),
     (ValueError("x" * 500), None), (ValueError(""), ""), (ValueError("key sk-abc"), ""), (ValueError("caf\u00e9"), ""), (KeyError("roleKey"), "")])
 def test_a_refused_answer_is_told_why(wrong, reason):
     """In every stage of the creator; what is not in the game's own plain words is left out."""
