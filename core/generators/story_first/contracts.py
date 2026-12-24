@@ -68,6 +68,14 @@ class StorySeed:
             "mandatoryFacts": list(self.mandatory_facts),
         }
 
+    def without_the_party(self) -> Dict[str, Any]:
+        """For the outline, the map and the plot. Told who plays, they wrote the heroes into the adventure's
+        own texts, and it is for any party (#2577). The rooms are told, with a sentence about it."""
+        value = self.to_prompt_value()
+        if value["campaignContext"].get("partyNames"):
+            value["campaignContext"]["partyNames"] = []
+        return value
+
 
 @dataclass(frozen=True)
 class StageEvidence:

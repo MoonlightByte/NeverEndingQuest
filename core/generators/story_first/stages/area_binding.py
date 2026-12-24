@@ -51,7 +51,7 @@ explicit public, open, or complex space for a large scene. Use ASCII
 text and return only JSON matching the response contract."""
     user = (
         "IMMUTABLE SEED:\n"
-        + json.dumps(seed.to_prompt_value(), indent=2)
+        + json.dumps(seed.without_the_party(), indent=2)
         + "\nACCEPTED OUTLINE:\n"
         + json.dumps(mutable_copy(outline.value), indent=2)
     )

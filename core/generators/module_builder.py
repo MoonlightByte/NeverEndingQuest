@@ -1660,47 +1660,14 @@ MODULE INDEPENDENCE RULES:
             self.log(f"Generated area: {region_name} ({area_id})")
     
     def get_party_members(self):
-        """Get list of existing character names to avoid conflicts"""
-        character_names = []
-        
-        # Try to read from current module's character files first
-        try:
-            import glob
-            # Check current module directory first
-            current_module_chars = glob.glob(f"{self.config.output_directory}/characters/*.json")
-            
-            # If no characters in current module, check all modules: as
-            # they were when the build started (#2018).
-            if not current_module_chars:
-                from utils.build_inputs import build_party_names
+        """The people of the party, as they were when the build started."""
+        from utils.build_inputs import build_party_names
 
-                character_names = build_party_names()
-                char_files = []
-            else:
-                char_files = current_module_chars
-                
-            for char_file in char_files:
-                try:
-                    with open(char_file, 'r') as f:
-                        char_data = json.load(f)
-                        # Include both player characters and NPCs to avoid naming conflicts
-                        char_role = char_data.get('character_role', '')
-                        if char_role in ['player', 'npc']:
-                            name = char_data.get('name', '').strip()
-                            if name and name not in character_names:  # Avoid duplicates
-                                character_names.append(name)
-                except Exception:
-                    continue
-        except Exception:
-            pass
-        
-        # No fallback - let each module work with actual characters or none
+        character_names = build_party_names()
         if not character_names:
-            character_names = []
             self.log("No existing characters detected - module will use generic references")
-        
         return character_names
-    
+
     def create_module_directories(self):
         """Initialize only the exact output directory assigned by the caller.
 
@@ -3046,11 +3013,7 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
             plot = safe_read_json(os.path.join(out, "module_plot.json")) or {}
             # Existing "known names" mechanism: party members are passed so the AI
             # never reuses them; reuse that exclusion set here too.
-            party_names = []
-            pt = safe_read_json(os.path.join(out, "party_tracker.json")) or {}
-            for member in (pt.get("partyMembers") or []):
-                if isinstance(member, str):
-                    party_names.append(member)
+            party_names = self.get_party_members()
 
             packet = nc.build_coherence_packet(staged, plot, party_names)
             if packet is None:
