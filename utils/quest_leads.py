@@ -20,8 +20,10 @@ links.
 
 An author may add `publicLead` to a plot entry: ordered waypoints, each a task
 label the player may be told, its place, and optionally the public road there.
-Such a row shows the label, never the title. The raw field reaches no reader
-and no model: ``strip`` takes it out where the plot is read.
+Such a row shows the label, never the title. A quest that has not begun keeps it
+back unless the author marks it `ready`; a main step tells it as well once the
+party has been at that place for it, since the step before ended. The raw field
+reaches no reader and no model: ``strip`` takes it out where the plot is read.
 
 ``ways`` lists the places one step from the party's own, from the game's map,
 also places not seen yet: without them a player who looks for a way on is told
@@ -628,6 +630,15 @@ def _waypoints(rows, authored, atlas) -> Tuple[Dict[str, dict], Set[str]]:
                 and ("revisited" not in when or returned(when["revisited"], quest, passed))
                 and all(status.get(key) == quests.COMPLETED for key in asked(when, quest)))
 
+    def stood(entry, place):
+        """Whether the party came to this place, or left it, while the step was open to it: a
+        visit from before may be to any well-known place, and says nothing about the step."""
+        view = {r["id"][len(prefix):]: r for r in atlas.live["quests"] if r["id"].startswith(prefix)}
+        since = quests.open_since(dict(view.get(entry["id"]) or {}, requires=entry.get("requires") or [], open=[]), view)
+        return since is not None and any(
+            e["kind"] in ("departure", "arrival") and e["place"] == "loc:%s/%s" % (atlas.module, place)
+            and e.get("tick", -1) >= since for e in (atlas.live.get("journal") or {}).get("entries") or [])
+
     out, spent = {}, set()
     for key, parent, entry in rows:
         plan = plans.get(key)
@@ -637,19 +648,23 @@ def _waypoints(rows, authored, atlas) -> Tuple[Dict[str, dict], Set[str]]:
         if not begun and not (entry["ready"] and (
                 parent is None or status.get(parent) in (quests.IN_PROGRESS, quests.COMPLETED))):
             continue
-        passed = []  # what has to be true before this waypoint's turn
+        passed, held = [], False  # what has to be true before this waypoint's turn
         for way in plan["waypoints"]:
-            if not begun and way.get("activation", plan.get("activation")) != "ready":
-                continue  # its own word first, then the quest's
+            waits = not begun and way.get("activation", plan.get("activation")) != "ready"  # its own word first
+            if waits and (held or parent is not None):
+                continue
             place, until = way["destinationLocationId"], way.get("until")
             # A visit retires a direction, not the task there: it stays until the party leaves,
             # and a later stay does not bring it back. A task on record as done is over at once.
             done = until and holds(until, key, [*passed, way.get("after", {})]) and (asked(until, key) or not (
                 place == atlas.here and place not in left and place in until.get("visited", ())))
             if holds(way.get("after", {}), key) and not done:
+                if waits and not stood(entry, place):
+                    held = True  # a later one would come before its turn
+                    continue
                 out[key] = way
                 break
-            if done:
+            if done and not waits:
                 passed.append(until)
         if len(passed) == len(plan["waypoints"]):
             spent.add(key)
