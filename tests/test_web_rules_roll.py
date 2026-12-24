@@ -2310,13 +2310,54 @@ def test_an_accepted_trip_is_carried_on_only_when_nothing_was_settled_before_it(
     monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop",
                         lambda plan, rows, party: (whole, [far if row == move else row for row in rows]))
     if beside == "a check with damage":
-        monkeypatch.setattr(check_damage, "publication_receipt_ids", lambda: ("check-1",))
+        packet = {"rows": [{"checkId": "check-1"}], "T067": True, "T065": True}
+        monkeypatch.setattr(check_damage, "live_packet", lambda: packet)
     main.process_ai_response(
         reply, game.party, {}, [{"role": "user", "content": "Player: Then go."}], player_input="Then go.",
         approved_transition_plan=short,
         review_context={"candidate": reply, "player_line": "Then go.", "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
     timed = {"action": "updateTime", "parameters": {"timeEstimate": 75}}
     assert seen == [(far, whole, [timed]) if beside == "nothing" else (move, short, [clock])]
+
+
+@pytest.mark.parametrize("plan_ok", [True, False])
+def test_damage_from_a_check_is_told_before_the_party_leaves(bargain, monkeypatch, plan_ok):
+    """The travel texts know nothing of it, and the hero lost hit points without a word (#2577)."""
+    import json
+    from types import SimpleNamespace
+    import main
+    from core.managers import check_damage, checks_state
+
+    game, asked, told = bargain, [], []
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    reply = json.dumps({"narration": "The ice strikes your shoulder. You go on.", "actions": [move, clock]})
+    packet = {"rows": [{"checkId": "check-1"}], "T067": True, "T065": True}
+
+    def travel(action, *args, action_context=None, **kwargs):
+        asked.append((game.shown[:], told[:], action_context["player_line"]))
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    monkeypatch.setattr(check_damage, "live_packet", lambda: packet)
+    monkeypatch.setattr(checks_state, "acknowledge_damage_ids", told.extend)
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (plan_ok, None if plan_ok else "changed"))
+    monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop", Mock(side_effect=AssertionError("the words may tell of this stop")))
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    history, context = [{"role": "user", "content": "Player: Out!"}], {"candidate": reply, "player_line": "Out!"}
+    play = lambda: main.process_ai_response(reply, game.party, {}, history, player_input="Out!", review_context=context,
+                                            approved_transition_plan=SimpleNamespace(travel_minutes=8))
+    assert check_damage.untold() and play()["status"] == "transition_plan_stale"
+    if not plan_ok:
+        assert asked == [] and game.shown == [] and told == [] and len(history) == 1 and check_damage.untold()
+        return
+    words = "The ice strikes your shoulder. You go on."
+    assert asked == [([words], ["check-1"], None)]
+    assert [json.loads(row["content"]) for row in history[1:]] == [{"narration": words, "actions": []}]
+    # The move goes back to review as a plain one: what was told is not told twice.
+    assert not check_damage.untold()
+    monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop", lambda plan, rows, party: (plan, rows))
+    play()
+    assert game.shown == [words] and told == ["check-1"] and len(history) == 2
 
 
 @pytest.mark.parametrize("unread", [True, False])
