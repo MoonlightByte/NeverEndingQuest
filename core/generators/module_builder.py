@@ -2856,7 +2856,11 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 
             self.log("Step 6.5: Reconciling NPC names for consistency...")
             people = {npc["name"] for npc in self.context.npcs.values()}
-            reconciled = reconciler.reconcile_all_areas(refresh_lock=refresh_lock)
+            from utils.openai_usage_tracker import provisional_module_request
+
+            # The adventure is finished: when T088 gets no answer, every name stays as it was written.
+            with provisional_module_request():
+                reconciled = reconciler.reconcile_all_areas(refresh_lock=refresh_lock)
             with refresh_lock():
                 with path_transaction_lock(context_path):
                     if reconciled:

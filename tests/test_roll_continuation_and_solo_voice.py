@@ -8957,9 +8957,10 @@ def _forge_advice(*levels, guards=("Slag Hound",), place="B01"):
                               levelGuidance=[dict(level=level, guidance="Use %d hound." % level) for level in levels])])
 
 
-def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None, sheet=lambda answer: answer, answers=None, party=(), ways=None):
+def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None, sheet=lambda answer: answer, answers=None, party=(), ways=None, late=None):
     """(the finished build, {task: its requests}): the whole story-first pipeline on the three smithies; T102 gives ``advice``, one after the other.
-    With ``answers`` T026 is asked by the game itself: each takes what the rooms' call would answer, and changes or returns it, or raises."""
+    With ``answers`` T026 is asked by the game itself: each takes what the rooms' call would answer, and changes or returns it, or raises.
+    With ``late`` the steps after the rooms go through the game's own gateway: late(schema name, answer) sees what the line would bring."""
     import copy
     import json
 
@@ -8998,6 +8999,11 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
             answer = sheet(answer)
         else:
             answer = dict(T098=outline, T099=binding, T100=story).get(request.task_id) or left.pop(0)
+        if late and request.task_id not in ("T098", "T099", "T100"):
+            from core.generators.story_first.execution import production_completion_gateway
+
+            late(request.schema_name, answer)
+            return production_completion_gateway(request)
         return CompletionPayload(raw=json.dumps(answer), finish_reason="stop")
 
     def batch(area_data, location_stubs, context_header, **_):
@@ -9142,9 +9148,37 @@ def test_two_creatures_never_share_a_file():
     assert without_a_file_of_their_own(["Slag Hound", "Soot Rat", "Slag-Hound", "???"]) == ["Slag-Hound", "???"]
 
 
-def _forge_late(tmp_path, monkeypatch, *, merge=(), **broken):
+def _forge_line(monkeypatch, *lost):
+    """(late for _forge_pipeline, [what was sent]): the line to the model, below the game's own tries. ``lost`` = (whose call, "gone" or "cut")."""
+    import json
+    from types import SimpleNamespace
+
+    import httpx
+    import openai
+
+    from core.ai import api_client
+    from utils.capture import multi_model_capture
+
+    step, how = lost or (None, None)
+    brings, sent = dict(T088=dict(duplicateGroups=[])), []
+
+    def line(messages, model, response_format=None, **_):
+        name = response_format["json_schema"]["name"] if response_format else "T088"
+        sent.append(name)
+        if name == step:
+            why = openai.APIConnectionError(request=httpx.Request("POST", "http://nobody")) if how == "gone" else api_client.TryWallReached(180)
+            raise api_client.ProviderCallError("openai", model, original_error=why)
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=json.dumps(brings[name])))])
+
+    monkeypatch.setattr(api_client, "create_completion", line)
+    monkeypatch.setattr(multi_model_capture, "_route_p_wait", lambda *_: None)
+    return brings.__setitem__, sent
+
+
+def _forge_late(tmp_path, monkeypatch, *, merge=(), lost=None, rooms=lambda rooms: None, **broken):
     """The whole build from the creator's entry point, with a finished story of the three smithies and T088 that finds ``merge``;
-    ``broken`` = {late step: what stands in for it}. (the published folder, its rooms, its context)"""
+    ``broken`` = {late step: what stands in for it}; ``lost``: as in _forge_line, then the late steps are really sent.
+    (the published folder, its rooms, its context) and with ``lost`` what was sent"""
     import json
     import shutil
     from types import SimpleNamespace
@@ -9155,7 +9189,9 @@ def _forge_late(tmp_path, monkeypatch, *, merge=(), **broken):
     from utils import build_inputs, npc_reconciler
 
     (tmp_path / "story").mkdir()
-    done, _ = _forge_pipeline(tmp_path / "story", monkeypatch, _forge_advice(1, 2))
+    late, sent = _forge_line(monkeypatch, *lost) if lost else (None, None)
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "openai")
+    whole, done = pipeline.StoryFirstPipeline, None
 
     class Finished:
         def __init__(self, candidate_dir, **_):
@@ -9164,6 +9200,11 @@ def _forge_late(tmp_path, monkeypatch, *, merge=(), **broken):
             (self.work / "strange.txt").write_text("Who wrote this?")
 
         def accept_outline(self, _):
+            nonlocal done
+            unread = [{}] if lost and "repair" in lost[0] else []  # T101's answer, which gets lost
+            with monkeypatch.context() as real:
+                real.setattr(pipeline, "StoryFirstPipeline", whole)
+                done, _ = _forge_pipeline(tmp_path / "story", monkeypatch, *unread, _forge_advice(1, 2), rooms=rooms, late=late)
             return SimpleNamespace(value=done.outline)
 
         def run(self, _):
@@ -9187,7 +9228,8 @@ def _forge_late(tmp_path, monkeypatch, *, merge=(), **broken):
     monkeypatch.setattr(module_declaration, "side_by_side", lambda task, name, jobs, **_: [None for _ in jobs])
     monkeypatch.setattr(module_stitcher.ModuleStitcher, "_ai_validate_content_safety",
                         lambda self, data: module_stitcher.ModuleSafetyResult(module_stitcher.ModuleSafetyStatus.SAFE, "fine"))
-    monkeypatch.setattr(npc_reconciler.NpcReconciler, "_ai_duplicate_groups", lambda self, _: list(merge))
+    if not lost:
+        monkeypatch.setattr(npc_reconciler.NpcReconciler, "_ai_duplicate_groups", lambda self, _: list(merge))
     if "summary" in broken:
         monkeypatch.setattr(compatibility, "build_story_first_summary", broken["summary"])
     if "context" in broken:
@@ -9205,7 +9247,8 @@ def _forge_late(tmp_path, monkeypatch, *, merge=(), **broken):
     plot = _forge_read(folder, "module_plot.json")
     # It can be played: its start, the place of every step and the creature of the last smithy are there.
     assert len(rooms) == 6 and start["currentLocationId"] in rooms and rooms[start["currentLocationId"]]["name"] == "Town Gate"
-    assert [rooms[point["location"]]["name"] for point in plot["plotPoints"]] == ["Town Gate", "North Smithy", "Old Smithy"] and (folder / "monsters/slag_hound.json").exists()
+    assert [rooms[point["location"]]["name"] for point in plot["plotPoints"]] == ["Town Gate", "North Smithy", "Old Smithy"]
+    assert (folder / "monsters/slag_hound.json").exists() == (not lost or "creature" not in lost[0])  # the fight makes a missing sheet itself
     context = _forge_read(folder, "module_context.json")
     # The files say the same as one another: each person of a room is one record, found by every name.
     for ident, room in rooms.items():
@@ -9215,7 +9258,7 @@ def _forge_late(tmp_path, monkeypatch, *, merge=(), **broken):
             record, = [npc for npc in context["npcs"].values() if npc["name"] == name]
             assert any(place["location"] == ident for place in record["appears_in"])
     assert not [path for path in folder.rglob("*") if path.name.endswith(".pending")]
-    return folder, rooms, context
+    return (folder, rooms, context, sent) if lost else (folder, rooms, context)
 
 
 def _refuses(*_, **__):
@@ -9265,6 +9308,34 @@ def test_only_the_villain_is_at_home_in_the_climax_and_only_if_there(villain, la
 def test_people_who_could_not_be_made_one_are_not_declared_one(tmp_path, monkeypatch):
     folder, _, _ = _forge_late(tmp_path, monkeypatch, merge=[["Tolm Ash", "Bram Oke"]], write=_refuses)
     assert _forge_read(folder, "module_declaration.json")["beings"] == []
+
+
+def _tolm_twice(rooms):
+    rooms["A02"]["npcs"] = [dict(name="Tolm Ash", disposition="friendly")]
+    rooms["A03"]["npcs"] = [dict(name="Tolm Ash", disposition="friendly")]
+
+
+@pytest.mark.parametrize("how, tries", [("gone", 3), ("cut", 1)])  # the game's own tries of one call; none is added
+@pytest.mark.parametrize("step", ["story_first_npc_placement_repair", "story_first_candidate_hardening", "story_first_module_creature", "T088"])
+def test_a_line_lost_after_the_rooms_costs_no_adventure(tmp_path, monkeypatch, step, how, tries):
+    folder, _, _, sent = _forge_late(tmp_path, monkeypatch, lost=(step, how), rooms=_tolm_twice if "repair" in step else lambda rooms: None)
+    assert sent.count(step) == tries and {"story_first_candidate_hardening", "story_first_module_creature", "T088"} <= set(sent)
+    assert _forge_read(folder, "module_declaration.json")
+
+
+@pytest.mark.parametrize("task, ends", [("T098", True), ("T099", True), ("T100", True), ("T101", False), ("T102", False), ("T103", False)])
+def test_only_a_line_lost_before_the_rooms_stand_ends_the_build(monkeypatch, task, ends):
+    from core.generators.story_first import execution
+    from utils.openai_usage_tracker import module_build_usage_scope
+    from utils.provider_errors import BuildConnectionStopped
+
+    _forge_line(monkeypatch, "sheet", "gone")
+    request = execution.StructuredRequest(stage="any", task_id=task, schema_name="sheet", provider="openai", model="stub", model_options={}, temperature=0.1, schema=dict(type="object"), system_prompt="s", user_prompt="u")
+    with module_build_usage_scope() as build:
+        build.connection.armed = True
+        with pytest.raises(BuildConnectionStopped if ends else execution.GatewayFailure):
+            execution.production_completion_gateway(request)
+        assert build.connection.stopped_class == ("no_connection" if ends else None)
 
 
 @pytest.mark.parametrize("step", ["summary", "cleanup"])

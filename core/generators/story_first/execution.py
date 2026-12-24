@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 import json
 from typing import Any, Callable, Dict, Mapping, Optional, Protocol
@@ -19,6 +20,9 @@ from utils.capture.multi_model_capture import (
     register_callsite,
 )
 
+
+# The steps after the last room: the adventure is finished without their answer (#2577).
+AFTER_THE_ROOMS = frozenset({"T101", "T102", "T103"})
 
 register_callsite("T098", "core/generators/story_first/execution.py", 183)
 register_callsite("T099", "core/generators/story_first/execution.py", 183)
@@ -227,7 +231,9 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
     """Execute one snapshotted production request through the normal capture path."""
     from core.ai import api_client
     from utils.capture.multi_model_capture import capture_and_fanout
+    from utils.openai_usage_tracker import provisional_module_request
 
+    optional = request.task_id in AFTER_THE_ROOMS
     call_options = mutable_copy(request.model_options)
     if request.provider in {"openai", "lmstudio", "claude"}:
         call_options["response_format"] = {
@@ -250,18 +256,19 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
     else:
         raise GatewayFailure("provider")
     try:
-        response = capture_and_fanout(
-            request.task_id,
-            api_client.create_completion,
-            _request_provider=request.provider,
-            messages=[
-                {"role": "system", "content": request.system_prompt},
-                {"role": "user", "content": request.user_prompt},
-            ],
-            model=request.model,
-            temperature=request.temperature,
-            **call_options,
-        )
+        with provisional_module_request() if optional else nullcontext():
+            response = capture_and_fanout(
+                request.task_id,
+                api_client.create_completion,
+                _request_provider=request.provider,
+                messages=[
+                    {"role": "system", "content": request.system_prompt},
+                    {"role": "user", "content": request.user_prompt},
+                ],
+                model=request.model,
+                temperature=request.temperature,
+                **call_options,
+            )
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as exc:
@@ -277,6 +284,12 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
             # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the stage ends as a declined send does (#2046): it is not
             # sent again, with no fallback generator.
             raise GatewayFailure("provider_declined") from None
+        if optional:
+            from utils.provider_errors import connection_class
+
+            if connection_class(exc):
+                # The line is lost and the call's own tries are spent: the step goes on without its answer.
+                raise GatewayFailure("provider_declined") from None
         raise GatewayFailure(_provider_failure_class(exc)) from None
     try:
         choice = response.choices[0]
