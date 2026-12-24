@@ -9447,6 +9447,7 @@ def process_ai_response(
 
         mark_reply_accepted()
         removed_helpers = []
+        booked = False  # a step of this reply changed a sheet or a record; the clock alone does not count
         if party_helpers.tagged(party_tracker_data.get("partyNPCs")):
             result = run_outside_response_fence(party_helpers.release, party_tracker_data)
             removed_helpers.extend(result.removed)
@@ -9786,6 +9787,8 @@ def process_ai_response(
                     # turn makes strict-alternation local templates (Gemma via
                     # LM Studio) emit an immediate empty end-of-turn, killing
                     # the follow-up T067 call (issue #168 class).
+                    if untold and booked:
+                        tell()  # only these words tell of what an earlier step did
                     if untold:  # stored without the words nobody read, as every held reply is
                         response = json.dumps(dict(json.loads(response), narration=""))
                     current_response = {"role": "assistant", "content": response}
@@ -9835,9 +9838,9 @@ def process_ai_response(
                         main_rulebook=main_rulebook,
                         sent_back=True,
                     )
-                if result.get("needs_update"): needs_conversation_history_update = True
+                if result.get("needs_update"): needs_conversation_history_update = booked = True
             elif result == "exit": return "exit"
-            elif isinstance(result, bool) and result: needs_conversation_history_update = True
+            elif isinstance(result, bool) and result: needs_conversation_history_update = booked = True
             if has_settlement and remaining_settlements:
                 response = held_event_reply(action_index + 1)
         if untold:

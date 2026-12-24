@@ -901,6 +901,42 @@ def test_a_storyteller_who_corrects_a_refused_step_is_told_as_before(smithy, mon
     assert smithy.sheet()["currency"]["silver"] == (5 if sells else 0)
 
 
+@pytest.mark.parametrize("sells", [False, True])
+def test_the_words_of_a_step_that_counts_are_told_when_a_later_one_is_refused(smithy, monkeypatch, sells):
+    """The one javelin is sold, nine arrows are not there: the player reads of the sale, then what was not done. Time
+    that passed is no such step: the words would tell of a sale that never was."""
+    from core.ai import action_handler
+    from core.nql import game_clock
+
+    monkeypatch.setattr(game_clock, "advance_minutes", lambda minutes, *a: True)
+    real, deltas = action_handler.process_action, {
+        "Sold 9 javelins for 2 gold": {"equipment": [{"item_name": "Javelin", "quantityDelta": -9}]},
+        "Sold 1 javelin": {"equipment": [{"item_name": "Javelin", "quantityDelta": -1}], "currencyDelta": {"silver": 5}},
+        "Sold 9 arrows": {"ammunition": [{"name": "Arrow", "quantityDelta": -9}]},
+    }
+
+    def process(action, *args, **kwargs):
+        smithy.delta = deltas.get(action["parameters"].get("changes"), {})
+        return real(action, *args, **kwargs)
+    monkeypatch.setattr(action_handler, "process_action", process)
+
+    def sale(changes):
+        return {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": changes}}
+    again = {"narration": "Oda takes the one you have and gives you five silver.", "actions": [
+        sale("Sold 1 javelin") if sells else {"action": "updateTime", "parameters": {"timeEstimate": "5"}},
+        sale("Sold 9 arrows")]}
+    smithy.turn(SOLD, again)
+    line = "Arrow: Mara has only 3, so nothing was taken from the pack."
+    assert len(smithy.asked) == 1
+    assert smithy.shown == [SOLD["narration"], *([again["narration"]] if sells else []), line]
+    assert smithy.sheet()["currency"]["silver"] == (5 if sells else 0)
+    assert smithy.sheet()["ammunition"] == smithy.before["ammunition"]
+    history = json.loads(Path(smithy.main.json_file).read_text(encoding="utf-8"))
+    told = [json.loads(m["content"]) for m in history if m["role"] == "assistant"]
+    assert told == [SOLD, again if sells else dict(again, narration="")]
+    assert history[-1]["role"] == "user" and ("already been shown" in history[-1]["content"]) is sells
+
+
 @pytest.mark.parametrize("name, typed, line", [
     ("updatePlot", None, "That change to the quest log was not made. " + KEPT),
     ("storageInteraction", None, "Nothing was put away or taken out by that. " + KEPT),
@@ -918,7 +954,7 @@ def test_every_kind_of_refused_step_ends_the_turn_the_second_time(smithy, monkey
     def refuse(action, party, location, history, **kwargs):
         ran.append(action["action"])
         if action["action"] == "updateTime":
-            return {"status": "continue", "needs_update": True}
+            return {"status": "continue", "needs_update": False}
         history.append({"role": "user", "content": "Refused."})
         smithy.main.save_conversation_history(history)
         return {"status": "needs_response", "needs_update": True, "response_data": {"refusal": typed} if typed else {}}
