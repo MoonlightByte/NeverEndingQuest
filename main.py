@@ -12580,6 +12580,11 @@ def _main_game_loop(startup_authority, turn_authority):
 
     finish_interrupted_checks()
 
+    # A Load in the terminal starts this loop anew in the same process.
+    from utils.quest_leads import forget_steps_done
+
+    forget_steps_done()
+
     # Ensure debug directories and files exist
     import os
     os.makedirs("debug/logs", exist_ok=True)
@@ -13419,6 +13424,13 @@ def _main_game_loop(startup_authority, turn_authority):
             continue
 
         companion_advancement.run(conversation_history)
+
+        # The last thing on the screen before the player writes: a main step ended, and what is next.
+        from utils import quest_leads
+
+        step_line = _optional_turn_note("Step line", lambda: quest_leads.step_done(party_tracker_data.get("module")))
+        if step_line:
+            show_player_notice(step_line)
 
         if player_data_current:
             current_hp = player_data_current.get("hitPoints", "N/A")
