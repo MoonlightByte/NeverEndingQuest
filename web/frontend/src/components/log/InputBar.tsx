@@ -78,7 +78,7 @@ export function InputBar() {
   const playing = useSession(s => s.mode === 'play')
   // A started game that stands nowhere yet: its hero is being made, and the guide asks.
   const nowhere = useWorld(s => !s.location?.currentLocation)
-  const making = useSession(s => s.mode === 'starting') && nowhere
+  const making = useSession(s => s.mode === 'starting' && s.startupStatus === 'in_progress') && nowhere
   const rulesRoll = useRulesRoll((s) => s.prompt)
   const combatRoll = useRulesRoll((s) => s.combat)
   // #214: background welcome liveness - presentational, never locks input.
@@ -219,7 +219,7 @@ export function InputBar() {
             if (e.key === 'Enter') send()
           }}
           disabled={gating.locked}
-          placeholder={rulesRoll ? `${rulesRoll.faces === 2 ? 'Your rolls' : 'Your roll'}, or what you do next...` : playing ? 'What do you say or do?' : 'Enter your command...'}
+          placeholder={rulesRoll ? `${rulesRoll.faces === 2 ? 'Your rolls' : 'Your roll'}, or what you do next...` : making ? 'Type your answer...' : playing ? 'What do you say or do?' : 'Enter your command...'}
           aria-label="Player input"
           aria-describedby={returned ? hintId : undefined}
           className="neq-input-field min-w-0 flex-1 rounded border border-card bg-page px-3 py-2 font-log text-sm text-primary"
