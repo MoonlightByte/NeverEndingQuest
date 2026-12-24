@@ -2130,6 +2130,43 @@ def test_the_beaten_of_two_fights_are_taken_in_turn_and_once(group_game, count, 
     assert not game.occupants.apply_dm_action("resolveOccupant", dict(row, count=4), "turn", game.module, "RO06")["ok"]
 
 
+@SMITHS
+def test_the_record_names_the_beaten_by_their_id_and_the_storyteller_is_told_so(group_game):
+    """Seat 38: the record said "Malarok the Corruptor: 1 defeated", the storyteller had to guess the id, and the
+    reviewer called the right one invented (#2577). Both read this one line."""
+    from pathlib import Path
+
+    game, here = group_game, []
+    name = "%s [%s]: " % (game.row()["name"], game.oid)
+
+    def record():
+        read = game.occupants.location_record("RO06", game.module)["rosterRecord"]
+        assert read == game.occupants.module_roster(game.module)["RO06"]["rosterRecord"]
+        return read
+
+    before = [line for line in record() if game.oid in line]
+    game.engine('count occupant "%s" as 3;')
+    for line, told in (('resolve occupant "%s" as defeated by 2 because "a fight";', "2 defeated (a fight); 1 still here"),
+                       ('resolve occupant "%s" as defeated because "a fight";', "3 defeated (a fight)")):
+        game.engine(line)
+        here.append([line for line in record() if game.oid in line])
+        assert before == [] and here[-1] == [name + told]
+    # The id on the line is one that the engine takes; the dead keep it too, and killing them again changes nothing.
+    ident = here[-1][0].partition("[")[2].partition("]")[0]
+    kill = lambda turn, **more: game.occupants.apply_dm_action("resolveOccupant", dict(  # noqa: E731
+        {"occupantId": ident, "outcome": "died", "reason": "stabbed"}, **more), turn, game.module, "RO06")["ok"]
+    assert kill("one", count=1) and record() == [name + "2 defeated (a fight), 1 died (stabbed)"]
+    assert kill("rest") and record() == [name + "3 died (stabbed)"]
+    assert not kill("again") and record() == [name + "3 died (stabbed)"]
+
+    for prompt in ("system_prompt.txt", "system_prompt_compressed.txt"):
+        text = (Path(__file__).resolve().parents[1] / "prompts" / prompt).read_text(encoding="utf-8")
+        assert text.count("A creature group's rosterRecord line shows its id. Members recorded defeated stay beaten: an act "
+                          "that kills or frees them is a resolveOccupant on that id, with count when it is not all of them. "
+                          "Members who fled, departed or surrendered may come back: if they come back to fight,") == 1
+        assert "shows its id only when" not in text and "never resolveOccupant a group by that id" not in text
+
+
 @CAMP
 def test_what_the_record_already_holds_is_not_entered_again(group_game, tmp_path):
     """The two drafts of the lost turn: the solved ritual and Sir Garran's surrender, both entered once more (#2577)."""

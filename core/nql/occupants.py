@@ -996,21 +996,19 @@ def _tally_text(occupant: Dict[str, Any]) -> str:
     return ", ".join(parts)
 
 
-# #1953: the tally outcomes that put a creature group's id on its record line.
-RECORD_ID_OUTCOMES = ("fled", "departed", "surrendered")
+# #1953: the tally outcomes of creatures that left alive and may come back.
+ALIVE_OUTCOMES = ("fled", "departed", "surrendered")
 
 
 def _record_line(occupant: Dict[str, Any]) -> str:
     """One rosterRecord line for an occupant with a tally. A person's line
     carries their id (#1837): an add, or a resolve, of a person recorded
     surrendered or defeated names it. The DM's view and the validator's
-    read this one form (#1876). A creature group's line carries its id only
-    when some of it left alive (fled, departed or surrendered): those may be
-    brought back by that id (#1953). A beaten group's line has no id."""
+    read this one form (#1876). So does a creature group's: members that left
+    alive may be brought back by it (#1953), and the beaten may be killed or
+    set free (#2577, `beaten_here`)."""
     name = occupant.get("name")
-    if occupant.get("id") and (occupant.get("kind") == "person" or (
-            occupant.get("kind") == "creatures"
-            and any(entry.get("outcome") in RECORD_ID_OUTCOMES for entry in occupant.get("tally") or []))):
+    if occupant.get("id"):
         name = "%s [%s]" % (name, occupant["id"])
     text = "%s: %s" % (name, _tally_text(occupant))
     left = occupant.get("count")
@@ -1386,7 +1384,7 @@ BEATEN_RETURN_PROBLEM = "%s is a creature group, and members recorded defeated s
 
 def _beaten_return_ending(group: Dict[str, Any]) -> str:
     left = ", ".join("%d %s" % (entry.get("count", 0), entry.get("outcome"))
-                     for entry in group.get("tally") or [] if entry.get("outcome") in RECORD_ID_OUTCOMES)
+                     for entry in group.get("tally") or [] if entry.get("outcome") in ALIVE_OUTCOMES)
     if left:
         return ("Only the members it records as left alive can come back (%s): send returnOccupant on this id "
                 "with that outcome and the count beside it, or narrate the scene without bringing the beaten "
