@@ -381,14 +381,16 @@ def _acts(event):
 
 
 def _told_fact(fact, event, hero, lead):
-    """The fact as the storyteller of the fight (T097) reads it. No fact calls
-    itself "adjudicated". The fact of the player's hero also carries, behind the
-    names and before the numbers, ``heroAct`` (the planner's own sentence on the
-    act that was played) and ``playerHasRead`` (what the player read of it above
-    the dice card), and leaves out an act word that names no act."""
+    """The fact as the storyteller of the fight (T097) reads it on a turn of the
+    player's hero. No fact calls itself "adjudicated". The hero's own also
+    carries, behind the names and before the numbers, ``heroAct`` (the planner's
+    own sentence on the act that was played) and ``playerHasRead`` (what the
+    player read of it above the dice card), and leaves out an act word that names
+    no act. A blow with a ``hit`` of its own has no heroAct: that sentence is
+    older than the dice and can speak against them."""
     if fact.get("kind") == "adjudicated":
         fact = {key: value for key, value in fact.items() if key != "kind"}
-    if not hero or not _acts(event):
+    if not hero:
         return fact
     act = (event.get("intent") or {}).get("description")
     told = {}
@@ -396,9 +398,10 @@ def _told_fact(fact, event, hero, lead):
         if key != "actionName":
             told[key] = value
             continue
-        if value not in _BARE_ACTS:
+        named = value not in _BARE_ACTS
+        if named:
             told[key] = value
-        if isinstance(act, str) and act.strip():
+        if isinstance(act, str) and act.strip() and not (named and "hit" in fact):
             told["heroAct"] = act.strip()
         if lead:
             told["playerHasRead"] = lead
@@ -556,7 +559,8 @@ def party_scene_time(path="party_tracker.json"):
 def build_scene_dossier(encounter, events, characters=None, scene_time=None):
     """Build the complete compact T097 scene, with exact facts last.
     `scene_time` is the hour outside (party_scene_time), when known.
-    `playerWords`, on a turn of the player's hero, closes the request."""
+    `playerWords`, on a turn of the player's hero, closes the request; without
+    it the facts stay as the engine wrote them."""
     from core.managers.combat_transaction import live_exchanges
 
     encounter = encounter if isinstance(encounter, dict) else {}
@@ -642,12 +646,12 @@ def build_scene_dossier(encounter, events, characters=None, scene_time=None):
         combatant_id for combatant_id, creature in creatures.items()
         if resolve_creature_controller(creature, state) == "human"
     }
-    lead = _read_on_the_card(exchanges)
-    facts = [
-        _told_fact(_fact_event(event, creatures, presentation), event, event.get("actorId") in hero_ids, lead)
-        for event in events
-    ]
+    facts = [_fact_event(event, creatures, presentation) for event in events]
     words = _player_words(encounter, events, exchanges, hero_ids)
+    if words:
+        lead = _read_on_the_card(exchanges)
+        facts = [_told_fact(fact, event, event.get("actorId") in hero_ids, lead)
+                 for fact, event in zip(facts, events)]
     permitted = sorted(
         {
             str(value).strip()

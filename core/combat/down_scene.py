@@ -10,8 +10,8 @@ the whole party falls. This module renders ONE rules string for every
 DM-facing model call while any party member is down, plus the constants the
 prompt lines and sink lines use. It never decides anything: every input is a
 value read from the encounter or the sheets, and the text is rendered once,
-byte-identical on every surface but one: the storyteller of the fight (T097)
-tells events that have happened, so its version says when each one fell.
+byte-identical on every surface but one: on a turn of the player's hero the
+storyteller of the fight (T097) reads a version that says when each one fell.
 """
 
 import re

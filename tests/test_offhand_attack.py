@@ -702,8 +702,8 @@ def test_the_storyteller_reads_the_players_words_of_a_whole_turn(storyteller, tm
         "The player wrote for their hero: Go ahead, and Wren, hold the rope!",
         "Suggestion the game had shown the player before that: " + offer, _NOTE + _TAKES])
     hero, wren, _eel = payload["authoritativeFacts"]["events"]
-    assert list(hero)[3:7] == ["actionName", "heroAct", "playerHasRead", "kind"]
-    assert hero["heroAct"] == "Odo leaps onto the raft and stabs." and hero["hit"] is True
+    assert list(hero)[3:6] == ["actionName", "playerHasRead", "kind"]
+    assert "heroAct" not in hero and hero["hit"] is True  # the dice have spoken since that sentence
     assert hero["playerHasRead"] == "You leap onto the raft. Your blade darts at the eel!"
     assert wren["actionName"] == "defend" and "heroAct" not in wren and "playerHasRead" not in wren
     assert "playerWords" not in payload["sceneDossier"]
@@ -762,14 +762,14 @@ def test_who_fell_when_is_read_from_the_order_of_the_events(storyteller):
     payload, _ = _request(storyteller, _pans(a=1), [_told("a", "Burning Pitch", a=(5, 0))], words)
     assert payload["playerInput"].endswith("Wren, get back!\n" + _NOTE)
     assert "unconscious; fell in these events, struck down by Odo (Burning Pitch))" in payload["downScene"]
-    # A blow with no name; a companion who had not acted; somebody asleep above 0 HP.
+    # A blow with no name on a companion who had not acted; somebody asleep above 0 HP.
     asleep = _pans(a=1)
     asleep["creatures"][0]["currentHitPoints"] = 9
     for encounter, events, entry in (
-            (_pans(c=1), [_told("b", "adjudicated", "adjudicated", c=(3, 0))],
+            (_pans(c=1), [first, _told("b", "adjudicated", "adjudicated", c=(3, 0))],
              "Wren (HP 0, unconscious; fell in these events, struck down by Brine Eel)"),
             (asleep, [first], "Odo (HP 9, unconscious)")):
-        payload, _ = _request(storyteller, encounter, events)
+        payload, _ = _request(storyteller, encounter, events, words)
         assert entry + " - combat round 2 now" in payload["downScene"]
 
 
@@ -792,17 +792,46 @@ def test_the_rules_of_a_scene_with_somebody_down_stay_as_they_are_for_everybody_
         [dict(name="Odo", hitPoints=0, status="unconscious")])
 
 
-@pytest.mark.parametrize("events,exchanges", [
-    ([_told("b", "Bite", c=(9, 4))], [dict(playerInput="Wren, get back!")]),  # a round of the others
-    ([_told("a", "skipTurn", "skipped"), _told("b", "Bite", c=(9, 4))],
-     [dict(playerInput="Wren, get back!", rollLead="You lunge. Roll!")]),
-    ([_told("a", "Billhook", b=(9, 4))], []),  # a turn that was committed by an older version
-])
-def test_without_a_turn_of_the_hero_the_input_stays_as_it_was(storyteller, events, exchanges):
-    payload, _ = _request(storyteller, _pans(), events, *exchanges, history="The others act.")
-    assert list(payload)[0] == "playerInput" and payload["playerInput"] == "The others act."
-    assert list(payload)[-1] == "authoritativeFacts"
-    assert not any("playerHasRead" in fact for fact in payload["authoritativeFacts"]["events"])
+_TABLE_TALK = "The others act.\n\nTable talk from the player: Wren, get the potion out of my pack!"
+
+
+@pytest.mark.parametrize("down,events,exchanges,history", [
+    ("", [_told("b", "Bite", c=(9, 4)), _told("c", "adjudicated", "adjudicated")], [], "The others act."),
+    ("a", [_told("c", "Billhook", b=(9, 4))], [dict(playerInput=_TABLE_TALK)], _TABLE_TALK),
+    ("a", [_told("b", "Bite", a=(5, 0)), _told("a", "skipTurn", "skipped", "Odo stabs the eel.")],
+     [dict(playerInput="I stab the eel.", rollLead="You lunge. Roll!")], "I stab the eel."),
+    ("", [_told("a", "Billhook", "adjudicated", "Odo stabs.", b=(9, 4))], [], "roll"),  # begun on an older version
+], ids=["the hero stands by", "the hero is down", "the hero falls before their turn", "no words in the receipt"])
+def test_without_an_act_and_words_of_the_hero_the_request_stays_as_it_was(
+        storyteller, down, events, exchanges, history):
+    import hashlib
+    from core.ai import combat_agent
+
+    encounter = _pans(**dict.fromkeys(down, 1))
+    payload, system = _request(storyteller, encounter, events, *exchanges, history=history)
+    # The rules of v1.2.53, to the letter. A wording changed on purpose brings its own number.
+    assert hashlib.sha256(system.encode()).hexdigest() == (
+        "15466251003ff03471ebdeab4195261607695dfe35fefe762b41022ed105b24c")
+    assert list(payload) == ["playerInput", "sceneDossier", "narrationContext"] + (
+        ["downScene"] if down else []) + ["authoritativeFacts"]
+    assert payload["playerInput"] == history
+    assert payload.get("downScene") == combat_agent.down_scene_rules_from_encounter(encounter)
+    for fact, event in zip(payload["authoritativeFacts"]["events"], events):
+        assert fact["actionName"] == event["intent"]["action"] and fact["kind"] == event["outcome"]["kind"]
+        assert "heroAct" not in fact and "playerHasRead" not in fact
+
+
+def test_a_ruling_is_told_beside_an_act_without_dice_and_never_against_a_hit_of_its_own(storyteller):
+    said = dict(playerInput="I stab the eel through the gills!", rollLead="You lunge at the gills. Roll to hit!")
+    for hit, action, told in ((False, "Billhook", False), (True, "Billhook", False), (None, "Billhook", True),
+                              (False, "adjudicated", True)):  # the last fact names no other act
+        event = _told("a", action, "adjudicated", "Odo stabs the eel through the gills.", b=(9, 9))
+        if hit is not None:
+            event["outcome"]["hit"] = hit
+        payload, system = _request(storyteller, _pans(), [event], said)
+        fact, = payload["authoritativeFacts"]["events"]
+        assert ("heroAct" in fact) is told and fact["playerHasRead"] == "You lunge at the gills."
+        assert "tell it in a few words as the hero's own" in system and "%(" not in system
 
 
 def test_a_remark_at_the_card_does_not_take_the_place_of_what_was_read(tmp_path):
