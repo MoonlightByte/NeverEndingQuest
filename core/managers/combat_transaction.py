@@ -1658,6 +1658,8 @@ def write_weapon_attack(
                     exchange.pop("attackBinding", None)
         else:
             pending["weaponAttack"] = deepcopy(record)
+            if record.get("hitSpellTold") or record.get("hitSpell"):
+                state["hitSpellTold"] = True  # said on the card, or cast: hit_spell_line is silent for the rest of the fight
         if normalize_npc_voice_intents(pending.get("npcVoiceIntents")) is None:
             supplied_voice_envelope = normalize_npc_voice_intents(npc_voice_intents)
             if supplied_voice_envelope is not None:

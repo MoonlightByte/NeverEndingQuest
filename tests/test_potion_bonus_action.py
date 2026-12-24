@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 import socket
 
 import pytest
@@ -2737,6 +2738,173 @@ def test_the_planner_is_told_of_divine_smite_after_a_hit(paladin, planner_asked,
         paladin.turn("I smite it", FOLLOWS)
         assert pending_turn(paladin)["weaponAttack"]["hitSpell"]
         assert "bonusActionSpellNote" not in planner_asked({"openRollReply": at_the_damage})
+
+
+CAN_FOLLOW = '%s can still join this hit: say "I cast %s" before you roll the damage.'
+SMITE_LINE = CAN_FOLLOW % ("Divine Smite", "Divine Smite")
+
+
+def told_of_the_smite(paladin, *swings, line=SMITE_LINE):
+    """For each swing (a d20, or a d20 and the plan) of one fight, whether the dice card says what can follow the hit."""
+    told = []
+    for swing in swings:
+        d20, plan = swing if isinstance(swing, tuple) else (swing, SWORD)
+        paladin.card = None
+        paladin.turn("I strike.", plan)
+        paladin.card = None
+        if paladin.turn(d20) != "turn played":
+            shown, asks = paladin.card, pending_turn(paladin)["weaponAttack"]["dice"].count("+") + 1
+            assert paladin.turn(", ".join(["6"] * asks)) == "turn played"
+        else:
+            shown = None
+        told.append(bool(shown) and shown.endswith(line))
+        assert told[-1] or "can still join" not in str(shown)
+    return told
+
+
+def fight_state(paladin):
+    return json.loads(paladin.files[0][1])["combatState"]
+
+
+def test_each_fight_tells_once_that_a_smite_can_follow_a_hit(paladin):
+    """Seat 40: twelve hits in all, and the player was never told. Four were at level 1, without the spell."""
+    fights = [("17", "17", "20", "17", "17"), ("2", "17", "17"), ("17",)]
+    told = [told_of_the_smite(paladin.paladin(hp=400), *fight) for fight in fights]
+    assert told == [[True, False, False, False, False], [False, True, False], [True]]
+    assert paladin.left()[:3] == (1, 0, 0)  # a line, not a payment
+    paladin.paladin(hp=400, level=1, classFeatures=[], **knows(paladin, "Bless", "Cure Wounds", "Healing Word", level1=(2, 2)))
+    assert told_of_the_smite(paladin, "17", "17", "20", "17") == [False] * 4
+    assert "hitSpellTold" not in fight_state(paladin)
+
+
+@pytest.mark.parametrize("sheet,swings,told", [
+    ({}, [("17", {**SWORD, **SMITE}), "17"], [False, False]),  # the player knows it: cast with the attack,
+    ({}, [("2", {**SWORD, **SMITE}), "17"], [False, False]),  # also when that attack missed (seat 40, screen 148)
+    ({"uses": 0}, ["17"], [False]), ({"uses": 0, "slots": (1, 2)}, ["17"], [True]),
+    ({"uses": 0, "second": (1, 2)}, ["20"], [True]), ({"level": 5}, ["17"], [True]),
+    ({}, [("17", MARKS[2][1]), "17"], [False, True]),  # an arrow
+    ({}, [("17", {**SWORD, "bonusAction": DRINK}), "17"], [False, True]),  # this turn's Bonus Action is taken
+    ({"features": [RAGE]}, [("17", {**SWORD, **RAGES}), "17"], [False, False])])  # nobody casts while raging
+def test_the_line_of_a_smite_is_true_whenever_it_is_said(paladin, sheet, swings, told):
+    paladin.paladin(hp=400, **{"slots": (0, 2), **sheet})
+    assert told_of_the_smite(paladin, *swings) == told
+
+
+def test_the_line_goes_when_the_smite_is_cast_and_stays_for_a_question(paladin):
+    paladin.paladin(hp=400).turn("I strike.", SWORD)
+    paladin.turn("17")
+    first = paladin.card
+    assert first == "Longsword hit, 22 vs AC 15, on Gorvek. Damage to roll: 1d8, as one total. " + SMITE_LINE
+    paladin.turn("How badly is he hurt?", {"requiresPlayerInput": {"kind": "roll", "prompt": "He bleeds. Roll 1d8."}})
+    assert paladin.card == first
+    paladin.turn("I cast Divine Smite", FOLLOWS)
+    assert paladin.card.endswith("Roll 1d8 for your Longsword and 2d8 for Divine Smite, one number for each.")
+    assert paladin.turn("5, 9") == "turn played" and told_of_the_smite(paladin, "17") == [False]
+
+
+def test_the_line_names_whatever_spell_can_follow_as_the_sheet_writes_it(paladin, monkeypatch):
+    from core.effects import riders
+
+    paladin.paladin(hp=400, **knows(paladin, "DIVINE smite", level1=(1, 2)))
+    assert told_of_the_smite(paladin, "17", line=CAN_FOLLOW % ("DIVINE smite", "DIVINE smite")) == [True]
+    oath = dict(riders.hit_spells()["Divine Smite"], label="Oath of Embers", key="oath-of-embers", freeUse="Ember Oath")
+    monkeypatch.setattr(riders, "hit_spells", lambda: {"Oath of Embers": oath})
+    monkeypatch.setattr(riders, "hit_spell_named", lambda name: oath if name == "Oath of Embers" else None)
+    paladin.paladin(hp=400, **knows(paladin, "Divine Smite", "Oath of Embers", level1=(1, 2)))
+    assert told_of_the_smite(paladin, "17", "17", line=CAN_FOLLOW % ("Oath of Embers", "Oath of Embers")) == [True, False]
+
+
+def test_a_fight_saved_before_the_line_goes_on_and_tells_it_at_the_next_hit(paladin):
+    import jsonschema
+
+    paladin.paladin(hp=400).turn("I strike.", SWORD)
+    paladin.turn("17")
+    path, text = paladin.files[0]
+    fight = json.loads(text)
+    record = fight["combatState"]["pendingTurn"]["weaponAttack"]
+    with open(Path(__file__).parents[1] / "schemas/encounter_schema.json", encoding="utf-8") as handle:
+        check = jsonschema.Draft7Validator(json.load(handle))
+    problems = sorted(error.message for error in check.iter_errors(fight))
+    assert fight["combatState"].pop("hitSpellTold") is record.pop("hitSpellTold") is True
+    assert sorted(error.message for error in check.iter_errors(fight)) == problems  # the key itself is no problem
+    record["cardShown"] = record["cardShown"].replace(". " + SMITE_LINE, "")
+    path.write_text(json.dumps(fight))  # as the release before saved it, the damage still to roll
+    paladin.turn("How badly is he hurt?", {})
+    assert paladin.card == "Longsword hit, 22 vs AC 15, on Gorvek. Damage to roll: 1d8, as one total"
+    assert paladin.turn("5") == "turn played" and told_of_the_smite(paladin, "17", "17") == [True, False]
+
+
+@pytest.mark.parametrize("provider", ["openai", "lmstudio"])
+def test_no_model_reads_the_line(paladin, monkeypatch, provider):
+    """Two whole turns with the game's own requests (planner, roll reader, storyteller), with the line and without it."""
+    from types import SimpleNamespace
+    import model_config
+    from core.ai import combat_agent, roll_answer
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.setattr(model_config, "get_provider", lambda: provider)
+    plans = []
+
+    def model(task, _call, messages, **request):
+        sent.append((task, deepcopy(messages), request))
+        if len(sent) > 10:
+            raise GeneratorExit([task for task, *_ in sent])  # no Exception: the game would ask again and again
+        asked = messages[-1]["content"]
+        if task == "T096":
+            plan = plans.pop(0)
+            answer = {"stateVersion": json.loads(asked)["stateVersion"], "intents": [
+                dict({"actorId": "p", "mode": "adjudicated", "targetId": "g0", "targets": [], "resources": []}, **deepcopy(plan)),
+                {"actorId": "g0", "mode": "known", "action": "defend"}]}
+        elif task == "T097":
+            facts = json.loads(asked)["authoritativeFacts"]["events"]
+            answer = {"narration": "Steel rings.", "coveredEventIds": [fact["eventId"] for fact in facts]}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(answer)))])
+
+    def read(payload):
+        sent.append(("T126", deepcopy(payload), {}))
+        return {"kind": "other", "values": []}
+
+    monkeypatch.setattr(combat_agent, "capture_and_fanout", model)
+    monkeypatch.setattr(roll_answer, "read_roll_answer", read)
+
+    def play():
+        paladin.paladin(hp=400)
+        (fight, _), (mira, _) = paladin.files
+        cards = []
+        reply = {**SWORD, "requiresPlayerInput": {"kind": "roll", "prompt": "He bleeds. Roll 1d8, or I can."}}
+        plans[:] = [SWORD, reply, reply, SWORD, FOLLOWS]
+        for line in ("I strike.", "17", "How badly is he hurt?", "And his shield?", "6", "Again!", "17", "I cast Divine Smite", "6, 9"):
+            encounter = json.loads(fight.read_text())
+            delivery = encounter["combatState"].get("pendingDelivery")
+            if delivery:
+                from core.managers.combat_transaction import acknowledge_delivery
+                acknowledge_delivery(str(fight), delivery["deliveryId"])
+            sheets = {"Mira": json.loads(mira.read_text()), "Gorvek": {"name": "Gorvek", "type": "Humanoid"}}
+            try:
+                co.execute_agentic_turn(str(fight), ["p", "g0"], {"Mira": str(mira)}, sheets, line)
+            except co.CombatTurnPaused as pause:
+                cards.append(pause.card)
+        assert not plans
+        return cards, json.loads(fight.read_text())
+
+    def plain(value):
+        """Without the ids the game draws afresh in every run."""
+        text = json.dumps(value, ensure_ascii=False)
+        for index, found in enumerate(dict.fromkeys(re.findall(r"[0-9a-f]{16,}|[0-9a-f]{8}-[0-9a-f-]{27}", text))):
+            text = text.replace(found, "<id %d>" % index)
+        return text
+
+    sent = []
+    cards, fight = play()
+    with_line = sent
+    assert [SMITE_LINE in str(card) for card in cards] == [False, True, True, True, False, False, False]
+    assert fight["combatState"]["hitSpellTold"] is True
+    assert [task for task, *_ in with_line] == ["T096", *["T126", "T096"] * 2, "T097", "T096", "T126", "T096", "T097"]
+    monkeypatch.setattr(co, "hit_spell_line", lambda *a: None)
+    sent = []
+    cards, _fight = play()
+    assert not any(SMITE_LINE in str(card) for card in cards)
+    assert plain(sent) == plain(with_line) and "can still join" not in plain(with_line)
 
 
 # The player's target: checked before any die is asked, and never changed in silence.
