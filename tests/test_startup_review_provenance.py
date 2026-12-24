@@ -760,6 +760,28 @@ def test_a_level_up_ends_in_plain_words(wizard, authored, monkeypatch, tmp_path,
     assert any("not typed: species grants at level 2" in line for line in log)  # for the log, not for the player
 
 
+@pytest.mark.parametrize("level, subclass", [(1, None), (4, "Evoker")])
+def test_a_wizards_new_spells_stand_in_the_book_and_not_among_the_class_features(wizard, authored, monkeypatch, tmp_path,
+                                                                                 level, subclass):
+    # The page listed "Spellcasting: Alarm, Burning Hands" as a class feature after a wizard's level-up.
+    sheet = _caster(authored, "Wizard", level, ["Charm Person", "Sleep"])
+    sheet.update(name="Alden", hitPoints=8, maxHitPoints=8, classFeatures=[{"name": "Spellcasting", "description": "x"}])
+    if subclass:
+        sheet["subclass"] = subclass
+    session, _, _, written = _guided(sheet, level + 1, monkeypatch, tmp_path)
+    session._choices = {"spellbook": ["Alarm", "Burning Hands"], "hit_points": {"method": "fixed"}}
+    if subclass:
+        session._choices.update(evocation_savant=["Fireball"])
+    turn = session._commit("")
+    assert turn.kind == "complete" and "You added Alarm and Burning Hands to the spellbook." in turn.narration
+    after, = written
+    assert {"Alarm", "Burning Hands"} <= set(after["spellcasting"]["spells"]["level1"])
+    names = [f["name"] for f in after["classFeatures"]]
+    assert [name for name in names if name.startswith("Spellcasting")] == ["Spellcasting"]
+    # A subclass feature keeps its record: nothing else on the sheet says that this spell came with it.
+    assert ("Evocation Savant: Fireball" in names) == bool(subclass)
+
+
 def test_the_end_of_a_level_up_tells_what_the_sheet_gained(wizard, authored, monkeypatch, tmp_path):
     sheet = _as_class(copy.deepcopy(authored["character"]), "Barbarian", [("Rage", _pool(2, 2, "shortRest"))])
     sheet.update(name="Alden", level=2, hitPoints=3, maxHitPoints=20)
