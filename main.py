@@ -3120,9 +3120,14 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
             " The player's line for this turn is given last. If it asks for something "
             "beyond the move, name that choice and its condition in the story's voice, "
             "politely leave the decision to the player next turn, then ask what they "
-            "do. Never carry it out, and do not repeat the line. When the invitation "
-            "also offers the road on, name that choice after the road onward, in the "
-            "same closing, and ask only one question."
+            "do. Never carry it out, and do not repeat the line."
+        )
+        # #2577: only a trip that goes on has a road on to offer. At its end these words
+        # made the closing send the player away from the place they had just reached.
+        closing += (
+            " When the invitation also offers the road on, name that choice after the road "
+            "onward, in the same closing, and ask only one question."
+            if onward_goal else " Ask only one question."
         )
 
     stitching_prompt = f"""
@@ -4661,12 +4666,27 @@ def _verdict_log_reason(reason, limit=200):
     return text if len(text) <= limit else text[:limit] + "..."
 
 
-# What the reviewer reads in place of a plain move's own words (#2577). The place is
-# not named: the game may lead the party on past a stop it knows.
-_MOVE_WORDS_LINE = (
-    "(The game writes the way and the arrival after this review. The draft's own words "
-    "are not used and are left out here. Judge the actions against what the player said.)"
+# What the reviewer reads in place of a plain move's own words (#2577). It is told as a scene
+# and names no place, as the game may lead the party on past a stop it knows: a line about the
+# review itself was sent back as no scene, and no other draft could cure that.
+_MOVE_WORDS_LINE = "You set out."
+
+# The reviewer's note on a stop that does not lie on the way to the draft's own goal (#2577):
+# only the player's line tells a stop they asked for from a wrong guess at the way.
+_BESIDE_THE_WAY = (
+    "Engine note for this review. {stop} does not lie on the way to {goal}, the place in `toward`: "
+    "the way there leads to {first} first. The game can go to {stop} now and keep {goal} as the goal "
+    "of the trip. This is right when the player's line asks for {stop} first, or for the way by "
+    "{stop}: then the move is complete as it stands. When the player's line only asks for {goal}, "
+    "the stop is a wrong guess: reject the draft and name {first} as the stop."
 )
+
+
+def _beside_the_way(plan, facts):
+    """That note for this move, or "" when its stop lies on the way or it has no goal beyond."""
+    first = getattr(plan, "leads_first", "")
+    return first and _BESIDE_THE_WAY.format(
+        stop=facts["destination_location_name"], goal=plan.goal_location_name, first=first)
 
 
 def _move_words_unread(actions, event_origin):
@@ -5791,6 +5811,7 @@ def validate_ai_response(
     bounded_fence=False,
     lead_note=None,
     words_unread=False,
+    stop_note=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6490,10 +6511,16 @@ def validate_ai_response(
         )
     won_here = won_here_line(turn_marker)
     if won_here:
-        # #2577: the last words before the player's own: a deed done here needs no roll again.
+        # #2577: close to the player's own words: a deed done here needs no roll again.
         validation_messages_to_send.insert(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": won_here},
+        )
+    if stop_note:
+        # #2577: the last words before the player's own.
+        validation_messages_to_send.insert(
+            len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
+            {"role": "system", "content": stop_note},
         )
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
@@ -16226,7 +16253,7 @@ def _review_dm_candidate_body(
                     if not leaving and not check_damage.untold():
                         before = actions[:]
                         staged = _trip_step(lambda: action_handler.engine_stop_of_move(
-                            before, party, module_snapshot, judged=trip_judged), before)
+                            before, party, module_snapshot), before)
                         if staged is not before:
                             actions[:] = staged
                             ai_response_content = json.dumps(response_data)
@@ -16443,6 +16470,7 @@ def _review_dm_candidate_body(
                         detached_context=detached_context,
                         turn_context={"player_input": user_input_text},
                         module_snapshot=module_snapshot,
+                        own_stop=True,
                     )
                 except LiveProviderSuperseded:
                     raise
@@ -16607,6 +16635,7 @@ def _review_dm_candidate_body(
                 if normalization.get("movement"):
                     review_facts["movementOnly"] = normalization["movement"]
             retry_stage = "validator"
+            stop_note = _beside_the_way(approved_transition_plan, planner_projection)
             validation_result = validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,
@@ -16624,6 +16653,7 @@ def _review_dm_candidate_body(
                 **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": reviewer_leads} if reviewer_leads else {}),
                 **({"words_unread": True} if words_unread else {}),
+                **({"stop_note": stop_note} if stop_note else {}),
             )
             require_current()
             if validation_result is _T065_EXHAUSTED:
