@@ -8885,3 +8885,92 @@ def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_
         places.append(set(rooms))
     assert places[0] == {"A01", "A02", "A03", "B01"} and not places[0] & places[1]
     assert sorted(path.name for path in (tmp_path / "modules").iterdir() if path.is_dir() and path.name != "logs") == ["First_Forges", "Second_Forges"]
+
+
+@pytest.fixture
+def salt_road(tmp_path, monkeypatch):
+    """A made-up party; hand it the levels of its heroes, none for no game."""
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "characters").mkdir()
+
+    def party(*levels):
+        names = [f"walker_{number}" for number in range(len(levels))]
+        for name, level in zip(names, levels):
+            (tmp_path / "characters" / f"{name}.json").write_text(json.dumps(dict(name=name, level=level)))
+        (tmp_path / "party_tracker.json").write_text(json.dumps(dict(module="Salt Road", partyMembers=names) if names else {}))
+    return party
+
+
+@pytest.mark.parametrize("levels,made_for", [((), (1, 3)), ((1,), (1, 3)), ((3, 3), (3, 5)), ((4, 5, 6), (5, 7)), ((19,), (19, 20)), ((20,), (20, 20))])
+def test_an_adventure_without_a_named_level_starts_at_the_partys(salt_road, levels, made_for):
+    from utils import build_inputs
+
+    salt_road(*levels)
+    assert build_inputs.build_levels() == made_for
+    line = build_inputs.build_levels_line()
+    assert ("level 20." if made_for == (20, 20) else "levels %d to %d." % made_for) in line
+
+
+def test_no_game_at_all_makes_an_adventure_for_a_new_hero(tmp_path, monkeypatch):
+    from utils import build_inputs
+
+    monkeypatch.chdir(tmp_path)
+    assert build_inputs.build_levels() == (1, 3)
+
+
+@pytest.mark.parametrize("story_first", [False, True])
+@pytest.mark.parametrize("policy", ["toolkit", "game"])
+def test_the_creator_is_told_the_partys_level_and_a_named_level_stays(salt_road, monkeypatch, policy, story_first):
+    # Both creators go on with what this one request answers; the level is taken once, when the making starts.
+    import json
+    from types import SimpleNamespace
+    from core.generators import module_builder
+    from utils import build_inputs
+
+    asked, answers = [], []
+
+    def send(task, *args, messages, **kwargs):
+        assert task == "T030"
+        asked.append(messages)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(answers.pop(0))))])
+
+    def answer(low, high):
+        return dict(module_name="Salt_Road", num_areas=2, locations_per_area=5, level_range=dict(min=low, max=high), adventure_type="wilderness", plot_themes="salt")
+
+    monkeypatch.setattr(module_builder, "capture_and_fanout", send)
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "lmstudio")
+    monkeypatch.setattr("model_config.get_provider", lambda: "openai")
+    monkeypatch.setattr(build_inputs, "_live_story_first", lambda: story_first)
+    monkeypatch.setattr(build_inputs, "other_module_character_names", lambda: [])
+    wish = "The salt carriers of Dunmere no longer come home."
+    salt_road(6)
+    with build_inputs.build_inputs():
+        salt_road(1)  # another game is loaded while the adventure is being made
+        for named in ((6, 8), (11, 12)):
+            answers.append(answer(*named))
+            spec = module_builder._resolve_module_creation_spec(wish, dict(narrative=wish), policy)
+            assert (spec.level_range["min"], spec.level_range["max"]) == named
+    answers.append(answer(1, 3))
+    module_builder._resolve_module_creation_spec(wish, dict(narrative=wish), policy)
+    rules = [messages[0]["content"] for messages in asked]
+    assert rules[0] == rules[1]
+    for text, low, high in ((rules[0], 6, 8), (rules[2], 1, 3)):
+        assert f"default to {low}-{high}\n" in text and '"level_range": {"min": %d, "max": %d},' % (low, high) in text
+        assert "3-5" not in text and '{"min": 3' not in text
+    assert all(messages[1]["content"].endswith(wish) for messages in asked)
+
+
+def test_the_builder_page_says_for_which_level(salt_road):
+    import module_builder_web
+
+    salt_road(5)
+    page = module_builder_web.app.test_client()
+    assert page.get("/api/toolkit/build-level").get_json() == dict(
+        text="This adventure will be made for levels 5 to 7. If you want another level, name it in the text above.")
+    for name in ("module_builder.html", "module_toolkit.html"):
+        html = (Path(__file__).parents[1] / "web/templates" / name).read_text(encoding="utf-8")
+        assert html.count('id="build-level"') == 1 and "fetch('/api/toolkit/build-level')" in html
+    source = (Path(__file__).parents[1] / "web/web_interface.py").read_text(encoding="utf-8")
+    assert source.count("@app.route('/api/toolkit/build-level')") == 1

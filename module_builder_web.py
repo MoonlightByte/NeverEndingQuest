@@ -203,6 +203,12 @@ def index():
     """Serve the module builder interface"""
     return render_template('module_builder.html')
 
+@app.route('/api/toolkit/build-level')
+def get_build_level():
+    """The sentence beside the wish: for which level the adventure will be made."""
+    from utils.build_inputs import build_levels_line
+    return jsonify({'text': build_levels_line()})
+
 @app.route('/api/status')
 def get_status():
     """Get current build status"""

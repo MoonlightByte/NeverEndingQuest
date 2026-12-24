@@ -2055,6 +2055,12 @@ def toolkit_interface():
         return "Module Toolkit not available", 503
     return render_template('module_toolkit.html')
 
+@app.route('/api/toolkit/build-level')
+def get_build_level():
+    """The sentence beside the wish: for which level the adventure will be made."""
+    from utils.build_inputs import build_levels_line
+    return jsonify({'text': build_levels_line()})
+
 @app.route('/api/toolkit/packs')
 def get_packs():
     """Get list of available graphic packs"""
