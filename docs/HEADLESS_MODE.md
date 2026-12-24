@@ -33,7 +33,7 @@ python run_headless.py build-module --name "Forest of Beasts" \
     --narrative-file concept.txt --areas 1 --locations-per-area 3
 # Events: module_progress (stage/percentage/message) ... then
 # build_complete {module_name, notOpenYet} or build_error {error}. notOpenYet is the
-# player's line: the next start of the game checks the adventure and opens its way.
+# player's line: the next start or Load of the game checks the adventure and opens its way.
 ```
 
 `saves create --save-mode` takes `essential` (the default) or `full`, which

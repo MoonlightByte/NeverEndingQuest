@@ -4052,9 +4052,9 @@ def _ai_driven_module_creation_impl(
         not_open_yet = None
         if prepare_candidate is None or builder_holder["check_later"]:
             # The registry has no entry for it: the start of the game checks and joins it.
-            from utils.module_title import not_open_yet_line
+            from utils.module_title import finished_line, not_open_yet_line
 
-            not_open_yet = not_open_yet_line(module_name)
+            not_open_yet = (not_open_yet_line if builder_holder["check_later"] else finished_line)(module_name)
         if result_details is not None:
             result_details["creatorMarks"] = details
             if not_open_yet:

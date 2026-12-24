@@ -9094,7 +9094,7 @@ def test_an_older_game_loaded_while_the_adventure_waits_does_not_call_it_ready(f
     assert _build_notes(loaded, build) == ["started", "waiting"] and loaded[-1]["content"] == _NOT_YET % "Three Forges"
 
 
-def test_the_toolkit_and_the_headless_build_say_the_way_is_not_open_yet(forge_makers, monkeypatch, capsys):
+def test_the_toolkit_and_the_headless_build_say_when_the_adventure_opens(forge_makers, monkeypatch, capsys):
     """Both make an adventure without the check; the start of the game asks for it."""
     import json
     import sys
@@ -9102,19 +9102,19 @@ def test_the_toolkit_and_the_headless_build_say_the_way_is_not_open_yet(forge_ma
     import run_headless
     from web import map_art, web_interface
 
-    said = []
+    said, finished = [], "%s is finished. It opens the next time you start or load the game."
     monkeypatch.setattr(web_interface.socketio, "emit", lambda name, body, **_: said.append((name, body)))
     monkeypatch.setattr(map_art, "generate_module_art", lambda *a, **k: "")
     wish = dict(narrative="Cold smithies.", module_name="Three Forges", num_areas=2, locations_per_area=3)
     web_interface.simulate_build_process(wish)
-    assert said[-1][0] == "module_complete" and said[-1][1]["notOpenYet"] == _NOT_YET % "Three Forges"
+    assert said[-1][0] == "module_complete" and said[-1][1]["notOpenYet"] == finished % "Three Forges"
     assert not [body for _, body in said if "published successfully" in str(body.get("message"))]
     monkeypatch.setattr("core.headless.bootstrap.ensure_config", lambda *_: None)
     monkeypatch.setattr(sys, "argv", ["run_headless.py", "build-module", "--name", "Other Forges", "--narrative", "Cold smithies.", "--areas", "2", "--locations-per-area", "3"])
     capsys.readouterr()
     assert run_headless.main() == 0
     last = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert (last["type"], last["notOpenYet"]) == ("build_complete", _NOT_YET % "Other Forges") and forge_makers.asked == 0
+    assert (last["type"], last["notOpenYet"]) == ("build_complete", finished % "Other Forges") and forge_makers.asked == 0
     for page in ("module_toolkit.html", "module_builder.html"):
         text = (Path(__file__).parents[1] / "web/templates" / page).read_text(encoding="utf-8")
         assert "data.notOpenYet" in text and "ready to use!" not in text
