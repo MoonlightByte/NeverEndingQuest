@@ -177,16 +177,20 @@ class Group:
     gone: int
     paid: int
 
+    def size(self, members):
+        """How many are here before these members go. An uncounted group is counted
+        for it: as the least written, but never as fewer than go."""
+        return max(self.low, members) if self.present is None else self.present
+
     def members(self, count):
-        """How many members a settlement with this count settles, or None."""
+        """How many members a settlement with this count settles, or None. One of a
+        group may go, counted or not; without a count all who are here do."""
         if count is None:
-            return self.low if self.present is None else self.present
-        low, high = (self.low, self.high) if self.present is None else (1, self.present)
-        return count if type(count) is int and low <= count <= high else None
+            return self.size(0)
+        return count if type(count) is int and 1 <= count <= self.high else None
 
     def payable(self, members):
-        size = members if self.present is None else self.present
-        return max(0, min(members, size + self.gone - self.paid))
+        return max(0, min(members, self.size(members) + self.gone - self.paid))
 
 
 @dataclass(frozen=True)
@@ -1358,7 +1362,7 @@ def _stage_terminal(root, live, origin, params, request, group=None):
     if objection:
         raise SettlementChanged("Engine settlement arguments changed")
     if group is not None and group.present is None:
-        line = occupants.count_line(oid, params["count"]) + line
+        line = occupants.count_line(oid, group.size(params["count"])) + line
     world, _, _ = occupants._world(root, probe_live=live)
     reply = occupants._call(world, live, line, request, [origin.place])
     after = reply.get("live_state")
@@ -1373,8 +1377,7 @@ def _stage_terminal(root, live, origin, params, request, group=None):
             return sum(entry["count"] for entry in entries or [] if entry.get("outcome") == outcome)
 
         members = params["count"]
-        size = members if group.present is None else group.present
-        if (row.get("count") != size - members or row.get("location") != origin.place
+        if (row.get("count") != group.size(members) - members or row.get("location") != origin.place
                 or _gone(row) != group.gone + members
                 or settled(tally) != settled(occupant.get("tally")) + members):
             raise SettlementChanged("Engine did not settle the exact members")
@@ -1390,7 +1393,7 @@ def _standing_count(group, params):
     as the reply says when it may be that size, else as the least written."""
     if group is None:
         return None
-    return group.members(params.get("count") if group.present is None else None) or group.members(None)
+    return group.size(group.members(params.get("count")) or 0)
 
 
 def _stage_stand_down(root, live, origin, params, request, group=None):

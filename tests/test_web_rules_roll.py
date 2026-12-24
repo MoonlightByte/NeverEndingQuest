@@ -968,14 +968,15 @@ def test_task_helper_leaving_at_cave(game, monkeypatch, case):
 
 @pytest.fixture(params=["The_Thornwood_Watch", "My_Own_Module"])
 def group_game(tmp_path, monkeypatch, request):
-    """The real rules engine on a shipped module, and on the same files as a creator's module."""
+    """The real rules engine on a shipped module, and on the same files as a creator's module. A third
+    value puts a group of one's own there: its name, and the least and most of them that are written."""
     import json
     import pathlib
     import shutil
     from types import SimpleNamespace
     from core.nql import event_xp as xp, occupants
 
-    module, spot = request.param if isinstance(request.param, tuple) else (request.param, "RO06")
+    module, spot, *own = request.param if isinstance(request.param, tuple) else (request.param, "RO06")
     source = pathlib.Path(__file__).resolve().parents[1] / "modules" / "The_Thornwood_Watch"
     folder = tmp_path / "modules" / module
     shutil.copytree(source, folder, ignore=shutil.ignore_patterns("media", "saved_games", "*.png", "*.jpg"))
@@ -983,6 +984,16 @@ def group_game(tmp_path, monkeypatch, request):
         path = folder / name
         if path.exists():
             path.write_text(path.read_text(encoding="utf-8").replace("The_Thornwood_Watch", module), encoding="utf-8")
+    kind = "bandit" if spot == "RO06" else "bandit_warrior"
+    for name, low, high in own:
+        path = folder / "areas" / "RO001_BU.json"
+        area = json.loads(path.read_text(encoding="utf-8"))
+        group, = [room["monsters"][0] for room in area["locations"] if room["locationId"] == spot]
+        group.update(name=name, quantity={"min": low, "max": high})
+        path.write_text(json.dumps(area), encoding="utf-8")
+        block = json.loads((folder / "monsters" / "bandit.json").read_text(encoding="utf-8"))
+        kind = name.lower()
+        (folder / "monsters" / (kind + ".json")).write_text(json.dumps(dict(block, name=name)), encoding="utf-8")
     (tmp_path / "characters").mkdir()
     for name in ("Mara", "Hilda"):
         (tmp_path / "characters" / (name.lower() + ".json")).write_text(json.dumps(
@@ -994,7 +1005,7 @@ def group_game(tmp_path, monkeypatch, request):
     (tmp_path / "modules" / "world_registry.json").write_text(json.dumps({"modules": {module: {}}}))
     monkeypatch.chdir(tmp_path)
     place = "loc:%s/%s" % (module, spot)
-    oid = "occ:%s/%s/%s" % (module, spot, "bandit" if spot == "RO06" else "bandit_warrior")
+    oid = "occ:%s/%s/%s" % (module, spot, kind)
     assert occupants.request(view=(place,))["ok"]
     requests = iter(range(100))
 
@@ -1026,7 +1037,7 @@ def group_game(tmp_path, monkeypatch, request):
         """What the finished fight pays each member, and its record on the roster."""
         encounter = {"encounterId": "RO06-E%d" % number, "encounterSummary": "", "creatures": [
             {"type": "player", "name": "Mara", "status": "alive"}] + [
-            {"type": "enemy", "name": "Bandit_%d" % i, "monsterType": "bandit", "status": "dead",
+            {"type": "enemy", "name": "Bandit_%d" % i, "monsterType": kind if own else "bandit", "status": "dead",
              "currentHitPoints": 0, **({"occupantId": oid} if bind else {})} for i in range(beaten)]}
         (tmp_path / "modules" / "encounters").mkdir(exist_ok=True)
         path = tmp_path / "modules" / "encounters" / ("encounter_RO06-E%d.json" % number)
@@ -1804,7 +1815,7 @@ def test_a_solved_puzzle_and_its_guardian_standing_down_pay_once(group_game, mon
 def test_uncounted_group_is_counted_settled_and_paid_once(group_game, count, outcome, method, members):
     game = group_game
     assert "count" not in game.row() and game.row()["range"] == {"min": 2, "max": 4}
-    for outside in (1, 5, True, "2"):
+    for outside in (0, -1, 5, True, "2", 2.0):
         assert game.settle(outside, outcome, method) == game.xp.INVALID
     assert game.settle(count, "died" if method == "parley" else "fled", method) == game.xp.INVALID
     assert game.settle(count, outcome, method) is None
@@ -1813,6 +1824,56 @@ def test_uncounted_group_is_counted_settled_and_paid_once(group_game, count, out
     assert game.each() == [members * 25 // 2] * 2
     assert game.settle(count, outcome, method) == game.xp.INVALID
     assert game.each() == [members * 25 // 2] * 2
+
+
+SMITHS = pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Smith", 3, 5))], indirect=True)
+
+
+@SMITHS
+def test_one_of_a_group_that_nobody_counted_may_go(bargain, tmp_path):
+    """Seat 38, calls 316 to 331: eight right drafts let one bandit of "2 to 4" go, and three turns were lost (#2577).
+    In an adventure nobody ships: one smith goes, then one more, then the rest, with a save and a load between."""
+    import json
+    from updates.save_game_manager import SaveGameManager
+
+    game = bargain
+    seen = lambda: game.occupants.present_roster(game.occupants.request(view=(game.place,))["locations"][0])[0]
+    assert (seen()["count"], seen()["attitude"]) == ("3 to 5", "hostile")
+    game.play(game.action(1))
+    assert (seen()["count"], seen()["attitude"], game.each()) == (2, "hostile", [12, 12])
+    assert game.shown and [(t["outcome"], t["count"]) for t in game.row()["tally"]] == [("departed", 1)]
+    saves = SaveGameManager()
+    made, said = saves.create_save_game("One smith gone.")
+    assert made, said
+    for turn in range(2):  # played on, then loaded and played on again
+        game.play(game.action(1, "surrendered", "submission"))
+        assert seen()["count"] == 1 and game.each() == [24, 24]
+        game.play(game.action())
+        assert game.row()["count"] == 0 and game.each() == [36, 36]  # three smiths, each paid once
+        assert game.settle() == game.settle(1) == game.xp.INVALID and game.each() == [36, 36]
+        loaded, said = saves.restore_save_game(saves.list_save_games()[0]["save_folder"])
+        assert loaded, said
+        assert (seen()["count"], seen()["attitude"], game.each()) == (2, "hostile", [12, 12])
+    paid = json.loads((tmp_path / "modules" / "event_xp.json").read_text())["subjects"]
+    assert paid.keys() == {game.oid + "#1-1"}
+    # A fight with the rest has the right number in it, and pays for those two alone.
+    assert game.settle(3) == game.xp.INVALID
+    assert game.fight(1, 2) == 50 // 2 and game.row()["count"] == 0
+
+
+@SMITHS
+@pytest.mark.parametrize("gone, left", [(1, 2), (2, 1), (3, 0), (4, 0), (5, 0), (None, 0)])
+@pytest.mark.parametrize("paid", [True, False])
+def test_a_group_is_counted_as_the_least_written_or_as_many_as_go(group_game, gone, left, paid):
+    game = group_game
+    if paid:
+        assert game.settle(gone, "defeated", "takedown") is None
+        assert game.each() == [(gone or 3) * 25 // 2] * 2
+    else:  # without a method nobody is paid, and they are counted by the same rule
+        assert game.occupants.apply_dm_action(
+            "resolveOccupant", game.action(gone, method=None)["parameters"], "dm:1", game.module, "RO06")["ok"]
+        assert game.each() == [0, 0]
+    assert game.row()["count"] == left and sum(t["count"] for t in game.row()["tally"]) == (gone or 3)
 
 
 def test_group_settled_in_part_pays_each_member_once_even_after_a_return(group_game):
@@ -2310,13 +2371,110 @@ def test_an_accepted_trip_is_carried_on_only_when_nothing_was_settled_before_it(
     monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop",
                         lambda plan, rows, party: (whole, [far if row == move else row for row in rows]))
     if beside == "a check with damage":
-        monkeypatch.setattr(check_damage, "publication_receipt_ids", lambda: ("check-1",))
+        packet = {"rows": [{"checkId": "check-1"}], "T067": True, "T065": True}
+        monkeypatch.setattr(check_damage, "live_packet", lambda: packet)
     main.process_ai_response(
         reply, game.party, {}, [{"role": "user", "content": "Player: Then go."}], player_input="Then go.",
         approved_transition_plan=short,
         review_context={"candidate": reply, "player_line": "Then go.", "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
     timed = {"action": "updateTime", "parameters": {"timeEstimate": 75}}
     assert seen == [(far, whole, [timed]) if beside == "nothing" else (move, short, [clock])]
+
+
+@pytest.mark.parametrize("plan_ok", [True, False])
+def test_damage_from_a_check_is_told_before_the_party_leaves(bargain, monkeypatch, plan_ok):
+    """The travel texts know nothing of it, and the hero lost hit points without a word (#2577)."""
+    import json
+    from types import SimpleNamespace
+    import main
+    from core.managers import check_damage, checks_state
+
+    game, asked, told = bargain, [], []
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    reply = json.dumps({"narration": "The ice strikes your shoulder. You go on.", "actions": [move, clock]})
+    packet = {"rows": [{"checkId": "check-1"}], "T067": True, "T065": True}
+
+    def travel(action, *args, action_context=None, **kwargs):
+        asked.append((game.shown[:], told[:], action_context["player_line"]))
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    monkeypatch.setattr(check_damage, "live_packet", lambda: packet)
+    monkeypatch.setattr(checks_state, "acknowledge_damage_ids", told.extend)
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (plan_ok, None if plan_ok else "changed"))
+    monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop", Mock(side_effect=AssertionError("the words may tell of this stop")))
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    history, context = [{"role": "user", "content": "Player: Out!"}], {"candidate": reply, "player_line": "Out!"}
+    play = lambda: main.process_ai_response(reply, game.party, {}, history, player_input="Out!", review_context=context,
+                                            approved_transition_plan=SimpleNamespace(travel_minutes=8))
+    assert check_damage.untold() and play()["status"] == "transition_plan_stale"
+    if not plan_ok:
+        assert asked == [] and game.shown == [] and told == [] and len(history) == 1 and check_damage.untold()
+        return
+    words = "The ice strikes your shoulder. You go on."
+    assert asked == [([words], ["check-1"], None)]
+    assert [json.loads(row["content"]) for row in history[1:]] == [{"narration": words, "actions": []}]
+    # The move goes back to review as a plain one: what was told is not told twice.
+    assert not check_damage.untold()
+    monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop", lambda plan, rows, party: (plan, rows))
+    play()
+    assert game.shown == [words] and told == ["check-1"] and len(history) == 2
+
+
+@pytest.mark.parametrize("unread", [True, False])
+@pytest.mark.parametrize("ends", ["fails", "is stale"])
+def test_words_of_a_move_that_nobody_reviewed_are_not_kept(bargain, monkeypatch, unread, ends):
+    """The reviewer read one line in their place, so a move that fails leaves its actions alone in the story.
+    A draft that goes back to review keeps its words, and the next pass knows again whether they were read."""
+    import json
+    from types import SimpleNamespace
+    import main
+
+    game, told = bargain, []
+    move, clock = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, {"action": "updateTime", "parameters": {"timeEstimate": 8}}
+    reply = json.dumps({"narration": "They go and find the mill burnt.", "actions": [move, clock]})
+    stale = {"retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}
+
+    def travel(action, party, place, history, *args, action_context=None, **kwargs):
+        told.append((action_context["departure_narration"], json.loads(history[-1]["content"])["narration"]))
+        return {"status": "error", "success": False, "response_data": stale if ends == "is stale" else {}}
+
+    monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop", lambda plan, rows, party: (plan, rows))
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    history = [{"role": "user", "content": "Player: To the mill."}]
+    context = {"candidate": reply, "player_line": "To the mill.", "player_input": "To the mill.", "words_unread": unread,
+               "accepted_history": list(history), "party_snapshot": game.party, "npc_voice_batch": None,
+               "review_feedback": None, "campaign_end": False, "player_turn": True}
+    result = main.process_ai_response(reply, game.party, {}, history, player_input="To the mill.", review_context=context,
+                                      approved_transition_plan=SimpleNamespace(travel_minutes=8))
+    words = "" if unread else "They go and find the mill burnt."
+    assert told == [(words, words)] and game.shown == []
+    if ends == "fails":
+        kept = [json.loads(row["content"]) for row in history if row["role"] == "assistant"]
+        assert kept == [{"narration": words, "actions": [move, clock]}] and history[-1]["role"] == "system"
+        return
+    assert len(history) == 1 and result["review_context"]["candidate"] == reply
+    with monkeypatch.context() as refused:
+        refused.setattr(game.xp, "problem", lambda *a: "Not now.")
+        back = main.process_ai_response(reply, game.party, {}, history, player_input="To the mill.", review_context=context,
+                                        approved_transition_plan=SimpleNamespace(travel_minutes=8))
+    assert (back["status"], back["error"], back["candidate"]) == ("invalid_transition_actions", "Not now.", reply)
+    passed = []
+
+    def review(candidate, **kwargs):
+        assert candidate == reply
+        return {"status": "accepted", "candidate": reply, "review_feedback": None, "player_turn": True,
+                "approved_transition_plan": None, "words_unread": unread}
+
+    monkeypatch.setattr(main, "_review_dm_candidate", review)
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "V")
+    monkeypatch.setattr(main, "prepare_conversation_for_ai_request", lambda rows: {
+        "party_tracker_data": game.party, "module_snapshot": None, "installed_module_references": ""})
+    monkeypatch.setattr(main, "get_location_data_from_party_tracker", lambda party: {})
+    monkeypatch.setattr(main, "process_ai_response", lambda *a, review_context=None, **k: (
+        passed.append(review_context["words_unread"]), {"status": "continue"})[1])
+    main.resolve_retryable_ai_result(result, game.party, {}, history, player_input="To the mill.")
+    assert passed == [unread]
 
 
 def test_what_changes_hands_goes_behind_the_settlement_wherever_it_is_listed(bargain):

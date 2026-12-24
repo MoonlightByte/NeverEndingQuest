@@ -5445,6 +5445,7 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             resolution["violations"].append(
                 "non-integer hpDelta for %s dropped" % target["combatantId"])
             continue
+        declared = hp_delta
         if hp_delta > 0 and normalize_status(target.get("status")) == NONPLAYER_DEAD:
             resolution["violations"].append(
                 "ordinary healing cannot restore dead target %s"
@@ -5461,8 +5462,9 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
                 if hit and critical:
                     riders_for_hit = attack_damage_riders(encounter, characters, proposal["actorId"], target)
                     hit_riders = [critical_rider(r) for r in riders_for_hit]
-            if hit:
-                hp_delta -= _adjudicated_riders(encounter, characters, proposal, target, rolls, event, hit_riders)
+            added_by_riders = (_adjudicated_riders(encounter, characters, proposal, target, rolls, event, hit_riders)
+                               if hit else 0)
+            hp_delta -= added_by_riders
         except _WeaponDiceNeeded as needed:
             # This is a preview. No partial resources, effects or HP may commit.
             return Resolution(event=event, charDeltas={}, creatureDeltas={}, effectOps=[],
@@ -5673,6 +5675,9 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             record["featureHeal"] = feature_heal
         if saved is not None:
             record["saved"] = saved
+        if hp_delta < 0 and hp_delta + added_by_riders != declared:
+            # The receipt shows the damage dealt, never a sum code replaced (riders have their own line).
+            record["damage"] = -(hp_delta + added_by_riders)
         if working is not None:
             if temp_before is not None:
                 record["tempHpBefore"] = temp_before
@@ -6251,7 +6256,11 @@ def _adjudicated_riders(encounter, characters, proposal, target, rolls, event, g
     answered = [item for item in proposal.get("riderRolls") or []
                 if isinstance(item, dict) and item.get("combatantId") == target["combatantId"]]
     total = 0
-    for rider in (given if given is not None else attack_damage_riders(encounter, characters, actor_id, target)):
+    # Divine Smite, cast on a hit code scored before this ruling: its rolled dice.
+    spell = ((proposal.get("codeWeaponDamage") or {}).get("hitSpell") or {}).get("featureName")
+    riders = [*(given if given is not None else attack_damage_riders(encounter, characters, actor_id, target)),
+              *(item for item in answered if spell and item.get("label") == spell)]
+    for rider in riders:
         source = rider.get("source")
         faces = rider.get("faces") if given is not None else None
         if faces is None:
