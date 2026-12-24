@@ -3408,22 +3408,11 @@ def _transition_trip_minutes(checkpoint):
     return None
 
 
-def _transition_clock_text(tick):
-    from core.effects import clock as calendar
-
-    try:
-        fields = calendar.calendar_from_scalar(tick)
-    except calendar.GameTimeError:
-        return None
-    return "%s on day %s of %s, %s" % (
-        str(fields["time"])[:5], fields["day"], fields["month"], fields["year"],
-    )
-
-
 def _transition_previous_visit(checkpoint, party):
     """The party's last time at the destination before this trip, from the
-    engine journal's typed entries at that place (J2), or None when the
-    journal holds none (a first visit, or a save from before J2)."""
+    engine journal's typed entries at that place (J2): the minutes since the
+    party left it (None when unknown), or no dict at all when the journal
+    holds none (a first visit, or a save from before J2)."""
     from core.nql import journal
     from core.nql.game_clock import tracker_seconds
     from utils import travel_map
@@ -3444,23 +3433,34 @@ def _transition_previous_visit(checkpoint, party):
     ]
     if not entries:
         return None
-    visit = {}
-    arrived = [entry for entry in entries if entry.get("kind") == "arrival"]
-    left = [entry for entry in entries if entry.get("kind") == "departure"]
-    if arrived:
-        visit["lastArrivedAt"] = _transition_clock_text(arrived[-1]["tick"])
+    minutes = None
+    # Only when the newest entry is a departure: after a later arrival the party's leaving was never recorded.
+    left = entries[-1:] if entries[-1].get("kind") == "departure" else []
     if left:
-        visit["lastLeftAt"] = _transition_clock_text(left[-1]["tick"])
         now = _transition_trip_arrival_tick(checkpoint)
         if now is None:
             now = tracker_seconds(party)
         if now is not None and now >= left[-1]["tick"]:
-            elapsed_minutes = (now - left[-1]["tick"]) // 60
-            days, remaining_minutes = divmod(elapsed_minutes, 24 * 60)
-            hours, minutes = divmod(remaining_minutes, 60)
-            visit["minutesSinceLeaving"] = elapsed_minutes
-            visit["elapsedSinceLeaving"] = {"days": days, "hours": hours, "minutes": minutes}
-    return {key: value for key, value in visit.items() if value is not None} or None
+            minutes = (now - left[-1]["tick"]) // 60
+    return {"minutesSinceLeaving": minutes}
+
+
+def _transition_last_there(visit, place):
+    """How long ago the party was last at the destination, as one plain line for T013.
+    Told from one day on. Below that, and as a typed fact beside tripMinutes, it was
+    told as the length of the walk (every third text that named it)."""
+    minutes = visit["minutesSinceLeaving"] if visit else None
+    if minutes is None or minutes < 24 * 60:
+        return ""
+    ago = " and ".join(
+        "%d %s%s" % (count, unit, "" if count == 1 else "s")
+        for count, unit in ((minutes // (24 * 60), "day"), (minutes % (24 * 60) // 60, "hour")) if count
+    )
+    return (
+        "\nBefore this trip, the player was last at %s %s ago. This is not how long the "
+        "journey took, and not the time since the player left the origin. Say it once, as "
+        "how long ago the player was last there." % (place, ago)
+    )
 
 
 def _too_hard_arrival_line(checkpoint, party):
@@ -3681,7 +3681,7 @@ def _transition_departure_prompt(checkpoint, party, down_rules=None, stayed=None
         facts["tripMinutes"] = minutes
     visit = _transition_previous_visit(checkpoint, party)
     if visit:
-        facts["previousVisit"] = visit
+        facts["previousVisit"] = True
     arrival_time = _transition_trip_arrival_time(checkpoint) or _transition_arrival_time(party)
     if arrival_time:
         facts["arrivalTime"] = arrival_time
@@ -3715,8 +3715,9 @@ def _transition_departure_prompt(checkpoint, party, down_rules=None, stayed=None
         "so never write 'the party' or 'we'. When "
         "previousVisit is supplied, or the destination has an "
         "adventureSummary, this is a return: frame it as going back, and say "
-        "that anything has changed only from the supplied facts, such as the "
-        "time since the player left. Otherwise it is a first arrival. Treat "
+        "that anything has changed only from the supplied facts"
+        + ("" if visit else ", such as the time since the player left")
+        + ". Otherwise it is a first arrival. Treat "
         "adventureSummary as already disclosed history from earlier visits: "
         "use it for continuity, but do not replay it as a new current event."
         "\n\nTRIP FACTS:\n"
@@ -3733,6 +3734,7 @@ def _transition_departure_prompt(checkpoint, party, down_rules=None, stayed=None
             "move and stay at the origin: as the player leaves, say once that "
             "they stay behind; they are not travellers."
         )
+    prompt += _transition_last_there(visit, facts["destination"]["name"])
     if down_rules:
         prompt += "\n\n" + down_rules
     return prompt + _transition_narration_action_context(checkpoint)
