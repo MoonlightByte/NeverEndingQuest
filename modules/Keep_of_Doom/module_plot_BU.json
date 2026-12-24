@@ -151,7 +151,7 @@
     {
       "id": "PP004",
       "publicLead": {"version": 1, "waypoints": [
-        {"label": "Search the keep for the source of the curse", "destinationLocationId": "C05", "publicRoad": ["C01", "C03", "C05"], "until": {"visited": ["C05"]}, "recommendedLevel": 4},
+        {"label": "Search the keep for the source of the curse", "destinationLocationId": "C05", "publicRoad": ["C01", "C03", "C05"], "until": {"visited": ["C05"]}, "recommendedLevel": 4, "activation": "ready"},
         {"label": "End the curse in the Relic Chamber", "destinationLocationId": "E07", "publicRoad": ["E04", "E06", "E07"], "after": {"visited": ["E07"]}, "recommendedLevel": 4}
       ]},
       "completedScenes": [

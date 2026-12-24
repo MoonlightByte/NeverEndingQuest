@@ -3651,6 +3651,8 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
     ready = [key for key, lead in leads.items() if key.startswith("SQ") and lead.get("activation") == "ready"]
     assert ready == dict(The_Thornwood_Watch=["SQ001", "SQ002", "SQ004"], Keep_of_Doom=["SQ001", "SQ002"])[module]
+    if module == "Keep_of_Doom":  # inside the keep the search is told at once, the chamber only when it was found
+        assert [w.get("activation") for w in leads["PP004"]["waypoints"]] == ["ready", None]
     if module == "The_Thornwood_Watch":  # Sila does not know where the chest is, and the row must not say
         assert leads["SQ002"]["waypoints"][2] == _way(
             "Search around Trader's Rest for the trail to Sila's stolen chest", "RO03",
