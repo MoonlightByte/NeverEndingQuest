@@ -2873,6 +2873,23 @@ def test_a_friend_uses_the_remedy_from_the_pack_of_the_one_who_lies_there(rescue
     assert friend["ammunition"][0]["quantity"] == (9 if scene == "seat 40" else 10)
 
 
+@pytest.mark.parametrize("theirs", (0, 1))
+def test_the_one_remedy_is_paid_once_whoever_the_plan_names(rescue, monkeypatch, theirs):
+    """Listed again on the Action under the other's name: the friend for a potion of the hero's, the hero for one of the friend's."""
+    creatures, sheets, plan = deepcopy(RESCUES["seat 40"])
+    hero, friend = creatures[0]["name"], creatures[1]["name"]
+    if theirs:
+        sheets[friend]["equipment"] = [dict(sheets[hero]["equipment"][0], nql_id="item:own")]
+        plan["bonusAction"]["item"] = {"catalog_id": "itemdef:srd/potion-of-healing"}
+    else:
+        plan["resources"][0]["owner"] = friend
+    monkeypatch.setitem(RESCUES, "seat 40", (creatures, sheets, plan))
+    table = rescue("seat 40", None)
+    assert table.told == [None] and table.sheets[hero]["hitPoints"] > 0
+    assert [r["quantity"] for r in table.sheets[hero]["equipment"]] == [theirs]
+    assert [r["quantity"] for r in table.sheets[friend]["equipment"]] == [0] * theirs
+
+
 def test_whose_remedy_a_friend_reaches_for():
     """Their own first; the pack of the ally it is used on when that is empty; no other pack, and nobody's across the lines."""
     from core.combat.bonus_actions import item_bonus_owner

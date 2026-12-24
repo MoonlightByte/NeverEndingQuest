@@ -815,17 +815,23 @@ def bonus_subintent(intent: Dict[str, Any], bonus: Dict[str, Any], actor_name: s
     return sub
 
 
-def drop_bonus_spend(intent: Dict[str, Any], record: Dict[str, Any], actor_name: str) -> List[Dict[str, Any]]:
+def drop_bonus_spend(intent: Dict[str, Any], record: Dict[str, Any], actor_name: str,
+                     target_name: Optional[str] = None) -> List[Dict[str, Any]]:
     """The bonus action's own use listed again on the Action's resources is the
     same spend, already made by the bonus action: it is removed from the
     Action (typed owner, kind and name) and returned for the journal. An
-    item may have come from the pack of the ally it was used on."""
+    item comes from the actor's pack or from that of the ally it is used on:
+    whichever of the two the plan names, it is the one that was used."""
     spent = {(r.get("owner"), r.get("kind"), r.get("name")) for r in record.get("resources") or []
              if isinstance(r, dict)}
+    owners = {actor_name}
+    if "item" in record:
+        owners.add(target_name)
+        spent = {(owner, kind, name) for _, kind, name in spent for owner in owners}
     kept, dropped = [], []
     for resource in intent.get("resources") or []:
         key = (resource.get("owner"), resource.get("kind"), resource.get("name")) if isinstance(resource, dict) else None
-        (dropped if key in spent and (key[0] == actor_name or "item" in record) else kept).append(resource)
+        (dropped if key in spent and key[0] in owners else kept).append(resource)
     if dropped:
         intent["resources"] = kept
     return dropped

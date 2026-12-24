@@ -976,7 +976,8 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
             )
             # The bonus action's own use, listed again on the Action, is the
             # same spend: it is not taken twice.
-            bonus_spend_dropped = drop_bonus_spend(intent, bonus_done, actor.get("name"))
+            bonus_spend_dropped = drop_bonus_spend(intent, bonus_done, actor.get("name"), (combatant_by_id(
+                next_encounter, bonus.get("targetId")) or {}).get("name"))
         hand_over = intent.pop("handOver", None)
         hand_over_done = None
         if hand_over is not None:
