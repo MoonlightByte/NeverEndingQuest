@@ -2878,6 +2878,30 @@ def test_waypoint_shows_the_label_and_only_a_known_or_public_road(waypoint_game)
     assert game.lines() == [MAIN_LEAD]
 
 
+def test_the_authors_road_decides_between_two_that_are_as_quick(waypoint_game):
+    """At the Nexus two ways lead back to the hermit, both as quick: the note named him and no road."""
+    game = waypoint_game
+    row = "Main quest: Cross the ford to the old gate."
+    camp, ford = game.areas["A001"][:2]
+    game.areas["A001"].append(dict(ford, locationId="A04", name="Bridge"))
+    camp["connectivity"].append("A04")
+    game.live["map"]["visited"].append("loc:Old_World/A04")
+    game.author(P2=dict(waypoints=[_way()]))
+    assert game.lines() == [row + " Head to Old Gate."]  # nobody says which
+    for stop, name in (("A02", "Ford"), ("A04", "Bridge")):
+        game.author(P2=dict(waypoints=[_way(publicRoad=["A01", stop, "B01"])]))
+        assert game.lines() == [row + " Head toward Old Gate via %s." % name]
+        game.author(P2=dict(waypoints=[_way(publicRoad=[stop, "B01"])]))  # it need not begin where the party stands
+        assert game.lines() == [row + " Head toward Old Gate via %s." % name]
+    game.author(P2=dict(waypoints=[_way(publicRoad=["A02", "A01", "A04", "B01"])]))
+    assert game.lines() == [row + " Head to Old Gate."]  # it names both
+    # The quicker road stands, whatever the author names.
+    camp["connectivity"].append("B01")
+    game.areas["B001"][0]["areaConnectivityId"].append("A01")
+    game.author(P2=dict(waypoints=[_way(publicRoad=["A01", "A02", "B01"])]))
+    assert game.lines() == [row + " Head to Old Gate."]
+
+
 def test_waypoints_run_in_order_and_retire(waypoint_game):
     game = waypoint_game
     seen = game.live["map"]["visited"]

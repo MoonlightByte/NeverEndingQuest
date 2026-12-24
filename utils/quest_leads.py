@@ -740,7 +740,7 @@ class _Atlas:
                 if end in self.snapshot["edges"].get(start, ()):
                     roads.setdefault(start, set()).add(end)
         declared = declared_routes(self.folder, [])
-        return _quickest(roads, self.here, goal, lambda a, b: edge_ticks(self.nodes, declared, a, b))
+        return _quickest(roads, self.here, goal, lambda a, b: edge_ticks(self.nodes, declared, a, b), public)
 
 
 def _names(nodes) -> Dict[str, str]:
@@ -839,9 +839,10 @@ def _walked(module, live) -> Set[frozenset]:
     return {frozenset(t.values()) for t in trips.values() if len(t) == 2}
 
 
-def _quickest(roads, here, goal, ticks) -> List[str]:
+def _quickest(roads, here, goal, ticks, public=()) -> List[str]:
     """Every stop of the quickest road, or [] when there is none or two first stops
-    tie. A tie further on takes the first by id: both are as quick."""
+    tie and the author's `public` road names not just one of them. A tie further on
+    takes the first by id: both are as quick."""
     best = {goal: 0}
     back: Dict[str, List[str]] = {}
     for start, ends in roads.items():
@@ -862,7 +863,10 @@ def _quickest(roads, here, goal, ticks) -> List[str]:
     road: List[str] = []
     while here != goal:
         stops = sorted(end for end in roads[here] if end in best and best[end] + ticks(here, end) == best[here])
-        if not stops or stops[0] in road or not road and len(stops) > 1:
+        if not road and len(stops) > 1:
+            stops = [end for end in stops if end in public]
+            stops = stops if len(stops) == 1 else []
+        if not stops or stops[0] in road:
             return []
         here = stops[0]
         road.append(here)
