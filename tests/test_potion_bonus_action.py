@@ -434,6 +434,39 @@ def test_potion1_apply_use_writes_once_and_replays(tmp_path, monkeypatch):
     assert not refused["success"] and "no Potion of Healing left" in refused["error"]
 
 
+def test_each_reply_of_a_turn_may_have_its_own_potion(tmp_path, monkeypatch):
+    """A turn may have several replies, and both may begin with a potion: one number, two deeds."""
+    from core.managers import item_use_runtime as u
+    cordial = {"item_name": "Rye Cordial", "item_type": "consumable", "quantity": 1, "effect": "heals 2d4"}
+    paths = {name: tmp_path / (name + ".json") for name in ("sable", "bram", "kira")}
+    monkeypatch.setattr(u, "_resolve", lambda name: str(paths[name.lower()]))
+    number = "dm:turn:0:useItem"
+    for sheet in (hero(equipment=[dict(hero()["equipment"][0], quantity=3), cordial]), hero("Bram"), hero("Kira", hp=0, equipment=[])):
+        paths[sheet["name"].lower()].write_text(json.dumps(sheet))
+
+    def use(owner, target, item, seed, heal=None):
+        scored = u.score(owner, target, item, seed, heal)
+        assert scored["ok"], scored
+        return u.apply_use(owner, target, item, scored["result"], number, heal)
+
+    read = lambda name: json.loads(paths[name].read_text())  # noqa: E731
+    first = use("Sable", "Kira", "Potion of Healing", (1, 2))
+    other = use("Sable", "Kira", "Rye Cordial", (3, 4), "2d4")
+    third = use("Sable", "Sable", "Potion of Healing", (5, 6))
+    given = use("Bram", "Kira", "Potion of Healing", (7, 8))
+    gained = [done["result"]["rolled"] for done in (first, other, given)]
+    assert read("kira")["hitPoints"] == sum(gained) and [r["quantity"] for r in read("sable")["equipment"]] == [1, 0]
+    assert [r["request"] for r in read("sable")["itemUses"]] == [number, number + "#2", number + "#3"]
+    assert [r["message"] for r in read("kira")["itemUses"]] == [first["message"], other["message"], given["message"]]
+    # Each of them sent again changes nothing.
+    before = {name: read(name) for name in paths}
+    for args, done in ((("Sable", "Kira", "Potion of Healing"), first), (("Sable", "Kira", "Rye Cordial"), other),
+                       (("Sable", "Sable", "Healing Potion"), third), (("Bram", "Kira", "Potion of Healing"), given)):
+        assert u.apply_use(*args, done["result"], number)["message"] == done["message"]
+    assert u.apply_use("Sable", "Kira", "Potion of Healing", None, number)["message"] == first["message"]  # not scored
+    assert {name: read(name) for name in paths} == before
+
+
 def item_check(monkeypatch, outcomes):
     """main._item_use_check, read from main.py's source (main is not imported)."""
     import ast
@@ -1007,6 +1040,47 @@ def test_a_standard_item_named_by_its_id_is_taken_as_that_item(looting, catalog_
     by_name = looting.read()["acquisitions"][1]
     assert set(by_id) == set(by_name) and by_id["catalogId"] == by_name["catalogId"] == POTION
     assert by_id["message"] == "Sable acquired 1 Potion of Healing (paid nothing; purse now 17 gold 0 silver 0 copper)"
+
+
+def test_each_reply_of_a_turn_may_take_its_own_thing(looting):
+    """A reply takes a potion, its next action is refused, and the corrected reply begins with the dagger: the number
+    is the potion's, and the dagger must not vanish behind the potion's receipt."""
+    game, number = looting, "dm:turn:0:acquireItem"
+    path = Path("characters/sable.json")
+    held = lambda: {r["item_name"]: r["quantity"] for r in game.read()["equipment"]}  # noqa: E731
+    take = lambda name, quantity=1: game.buy.execute_acquisition("Sable", name, quantity, NO_COINS, number, game.party)  # noqa: E731
+    potion, saved = take("Potion of Healing"), path.read_bytes()
+    dagger = take("Dagger")
+    assert dagger["success"] and "acquired 1 Dagger" in dagger["message"] and "replay" not in dagger
+    assert held() == {"Potion of Healing": 1, "Dagger": 1}
+    more = take("Potion of Healing", 2)  # as many again would be a repeat; this is another take
+    assert "replay" not in more and held() == {"Potion of Healing": 3, "Dagger": 1}
+    assert [r["request"] for r in game.read()["acquisitions"]] == [number, number + "#2", number + "#3"]
+    # A reply that is sent again gives nothing twice, whichever of them it was.
+    for name, quantity, done in (("Potion of Healing", 1, potion), ("Dagger", 1, dagger), ("Potion of Healing", 2, more)):
+        again = take(name, quantity)
+        assert again["replay"] and done["message"].startswith(again["message"])
+    assert held() == {"Potion of Healing": 3, "Dagger": 1}
+    # After a load the sheet's own receipts tell: the potion is there, the dagger is not.
+    path.write_bytes(saved)
+    assert take("Potion of Healing")["replay"] and "replay" not in take("Dagger") and take("Dagger")["replay"]
+    assert held() == {"Potion of Healing": 1, "Dagger": 1}
+
+
+def test_each_reply_of_a_turn_may_spend_its_own_charge(looting):
+    from core.managers import item_charges
+
+    game, number = looting, "dm:turn:0:expendCharges"
+    game.party["worldConditions"].update(year=1492, month="Springmonth", day=1, time="09:00:00")
+    for name in ("Wand of Magic Missiles", "Wand of Web"):
+        assert game.buy.execute_acquisition("Sable", name, 1, NO_COINS, name, game.party)["success"]
+    spend = lambda name, charges=1: item_charges.execute_expend("Sable", name, charges, number, game.party)  # noqa: E731
+    left = lambda: [r["charges"]["current"] for r in game.read()["equipment"]]  # noqa: E731
+    assert left() == [7, 7]
+    deeds = [("Wand of Magic Missiles", 1), ("Wand of Web", 1), ("Wand of Magic Missiles", 2)]
+    done = [spend(*deed) for deed in deeds]
+    assert left() == [4, 6] and all(d["success"] and "replay" not in d for d in done)
+    assert [spend(*deed)["message"] for deed in deeds] == [d["message"] for d in done] and left() == [4, 6]
 
 
 @pytest.mark.parametrize("catalog_id", ["itemdef:srd/Potion_of_Healing", "itemdef:srd/potion of healing",

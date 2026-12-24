@@ -217,6 +217,7 @@ def apply_use(owner_name: Any, target_name: Any, item_name: Any, engine_result: 
               request_id: Optional[str] = None, heal: Any = None) -> Dict[str, Any]:
     """Commit one use: the scored seed again on the stored sheets, then the
     writes. {"success": True, "message", "result"} or {"success": False, "error"}."""
+    from core.managers.item_acquisition import receipt_for
     from updates.update_character_info import (
         _get_character_update_lock, read_sheet_waiting, wait_for_sheet_lease,
     )
@@ -229,18 +230,18 @@ def apply_use(owner_name: Any, target_name: Any, item_name: Any, engine_result: 
     seed = valid_seed((engine_result or {}).get("seed")) if isinstance(engine_result, dict) else None
     same = owner_path == target_path
 
-    def receipt_of(sheet):
-        for receipt in sheet.get("itemUses") or []:
-            if isinstance(receipt, dict) and receipt.get("request") == request:
-                return receipt
-        return None
+    # The row that was scored: the storyteller may have called it by another name. Unscored, the number alone tells.
+    scored_item = engine_result.get("item") if isinstance(engine_result, dict) else None
+
+    def repeats(receipt):
+        return (scored_item is None or _norm(receipt.get("item")) == _norm(scored_item)) and _resolve(receipt.get("target")) == target_path
 
     with _get_character_update_lock(os.path.basename(owner_path)[:-5]):
         with wait_for_sheet_lease(owner_path, owner_name):
             owner = read_sheet_waiting(owner_path, owner_name)
             if not owner:
                 return {"success": False, "error": "could not load the character sheet"}
-            done = receipt_of(owner)
+            done, request = receipt_for(owner.get("itemUses"), request, repeats)
             if done is None:
                 target = owner if same else safe_json_load(target_path)
                 if not isinstance(target, dict):
@@ -270,7 +271,7 @@ def apply_use(owner_name: Any, target_name: Any, item_name: Any, engine_result: 
                 target = read_sheet_waiting(target_path, target_name)
                 if not target:
                     return {"success": False, "error": "could not load the character sheet"}
-                if receipt_of(target) is None:
+                if done not in (target.get("itemUses") or []):  # two may give the same friend one, with one number
                     pending_target = _heal_only(target, done["result"]["rolled"])
                     if pending_target is None:
                         return {"success": False, "error": "the engine refused the healing"}

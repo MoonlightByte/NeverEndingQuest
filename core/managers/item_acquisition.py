@@ -407,6 +407,16 @@ def catalog_check(item_name: Any, quantity: Any, price: Any = None, kind: Any = 
     return {"entry": entry, "quantity": quantity, "cost": cost, "rule": rule}
 
 
+def receipt_for(receipts: Any, request: str, same) -> Tuple[Optional[Dict[str, Any]], str]:
+    """(the receipt of this very deed or None, the number it goes by). A turn may have several
+    replies, and each counts its actions from the first, so two deeds can come with one number.
+    The same number for the same thing is a reply sent again; another thing gets its own number."""
+    rows = [r for r in receipts or [] if isinstance(r, dict)
+            and (r.get("request") == request or str(r.get("request")).startswith(request + "#"))]
+    done = next((r for r in rows if same(r)), None)
+    return done, done["request"] if done else "%s#%d" % (request, len(rows) + 1) if rows else request
+
+
 def execute_acquisition(character_name: str, item_name: str, quantity: Any, price: Any = None,
                         request_id: Optional[str] = None,
                         party_tracker: Optional[Dict[str, Any]] = None, kind: Any = None, *,
@@ -478,9 +488,10 @@ def _acquire(character_name, item_name, quantity, price, request_id, party_track
 
             # A retried request id: already applied, nothing more to do.
             if request_id:
-                for receipt in sheet.get("acquisitions") or []:
-                    if isinstance(receipt, dict) and receipt.get("request") == request_id:
-                        return {"success": True, "message": receipt.get("message") or "already applied", "replay": True}
+                receipt, request_id = receipt_for(sheet.get("acquisitions"), request_id, lambda r: (
+                    r.get("catalogId"), r.get("quantity")) == (entry["id"], quantity))
+                if receipt:
+                    return {"success": True, "message": receipt.get("message") or "already applied", "replay": True}
 
             if catalog_id is not None:
                 # The commit's count, inside the target's lock (G9).
