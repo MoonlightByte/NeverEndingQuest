@@ -128,6 +128,34 @@ def ways(module: str, *, root: str = ".") -> Optional[str]:
     return _read(module, None, root, _ways)
 
 
+def too_hard_here(module: str, *, root: str = ".") -> Optional[str]:
+    """The player's own line when the party's last move ended at a place that the records
+    call too hard for the hero, or None. The caller knows whether it is their first time
+    there. The author's mark for the place decides (``recommendedLevel`` of a publicLead);
+    in an adventure that has none, the level its author gave the area, when the party first
+    enters it. Only where the ground gets harder: not on the way out of a hard area."""
+    return _read(module, None, root, _hard_arrival)
+
+
+def _hard_arrival(module, _, party, live, folder, authored, root):
+    atlas, level = _Atlas(module, party, live, folder), _hero_level(party, root)
+    came = _came_from(module, live, atlas.here)
+    if not atlas.ready or level is None or came not in atlas.nodes:
+        return None
+    clean_leads(authored, [node["location_data"] for node in atlas.nodes.values()])
+    marks = [way for _, _, entry in quests.entries(authored) if FIELD in entry
+             for way in entry[FIELD]["waypoints"] if "recommendedLevel" in way]
+    if marks:
+        needed = max((way["recommendedLevel"] for way in marks if way["destinationLocationId"] == atlas.here), default=1)
+    else:
+        prefix, area = "loc:%s/" % module, atlas.nodes[atlas.here]["area_id"]
+        before = [entry["place"][len(prefix):] for entry in live["journal"]["entries"]
+                  if entry["kind"] in ("departure", "arrival") and entry["place"].startswith(prefix)][:-1]
+        inside = any(key in atlas.nodes and atlas.nodes[key]["area_id"] == area for key in before)
+        needed = 1 if inside else atlas.area_level(atlas.here)
+    return TOO_HARD if needed > max(level, atlas.area_level(came)) else None
+
+
 def with_ways(notes, listed):
     """(the storyteller's note, its reviewer's note) with the ways on after the leads."""
     return _joined(notes, listed and (_WAYS_STORYTELLER % listed, _WAYS_REVIEWER % listed))
