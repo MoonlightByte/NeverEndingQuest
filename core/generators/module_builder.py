@@ -263,6 +263,10 @@ def _publication_step(prepare_candidate, builder_holder):
             builder._location_declaration_normalization = normalization
         if builder is not None and builder.emit_module_declaration():
             from core.generators.module_declaration import load_declared_world, reach_check
+            from core.generators.quest_writer import publish_quests
+
+            # The deeds that plan_quests found, by the final ids; the checks below see them.
+            publish_quests(builder, candidate_path, final_name, normalization)
 
             verdict = None
             if casting is not None:
@@ -697,6 +701,7 @@ class ModuleBuilder:
         # The main antagonist's one place, (areaId, locationId), chosen once by
         # Step 2.5 (D-MECH-30). Builder state only: never saved.
         self.antagonist_place = None
+        self.quest_plan = None  # quest_writer.plan_quests' answer, until publication writes it
         self._boss_occurrence = None
         self._boss_finale = None
         self._location_declarations = {}
@@ -922,6 +927,95 @@ class ModuleBuilder:
             write_declaration=write_declaration,
         )
 
+    def declared_facts(self, out) -> Dict[str, Any]:
+        """What the build knows of the module in ``out`` for its declaration, by the ids of
+        its files: the beings T104 typed as one figure, the start and the gateways. No call."""
+        from utils.file_operations import safe_read_json
+        from utils.roster_conversion import slug
+
+        areas = {}
+        for path in sorted(Path(out, "areas").glob("*.json")):
+            if path.name.endswith("_BU.json"):
+                continue
+            area = safe_read_json(os.fspath(path))
+            if isinstance(area, dict) and isinstance(area.get("areaId"), str):
+                areas[area["areaId"]] = area
+        location_ids = {
+            loc.get("locationId")
+            for area in areas.values()
+            for loc in area.get("locations") or []
+            if isinstance(loc, dict) and loc.get("locationId")
+        }
+        context = safe_read_json(os.path.join(out, "module_context.json")) or {}
+        people = list((context.get("npcs") or {}).values())
+
+        beings = []
+        for decision in self.npc_identity_decisions:
+            if decision.get("classification") not in self.ONE_BEING:
+                continue
+            resolved = []
+            for occ in decision["occurrences"]:
+                locations = (areas.get(occ["areaId"]) or {}).get("locations") or []
+                if occ["locationIndex"] >= len(locations):
+                    break
+                location = locations[occ["locationIndex"]]
+                named = [n for n in location.get("npcs") or []
+                         if isinstance(n, dict) and (n.get("name") or "").strip() == occ["name"]]
+                if len(named) != 1:
+                    break
+                resolved.append(dict(occ, locationId=location.get("locationId")))
+            primary = [o for o in resolved
+                       if o["occurrenceId"] == decision.get("primaryOccurrenceId")]
+            if len(resolved) != len(decision["occurrences"]) or len(primary) != 1:
+                self.log("Module declaration: identity decision not resolved "
+                         "after normalization; its NPCs derive as before")
+                continue
+            name = primary[0]["name"]
+            entries = [p for p in people if isinstance(p, dict) and (
+                p.get("name") == name or name in (p.get("aliases") or []))]
+            aliases, seen = [], {slug(name)}
+            for alias in (entries[0].get("aliases") or []) if len(entries) == 1 else []:
+                if isinstance(alias, str) and alias.strip() and slug(alias) not in seen:
+                    seen.add(slug(alias))
+                    aliases.append(alias.strip())
+            beings.append({
+                "name": name,
+                "home": primary[0]["locationId"],
+                "appearances": [o["locationId"] for o in resolved],
+                "aliases": aliases,
+                "identity": decision["classification"],
+            })
+
+        start = None
+        tracker = safe_read_json(os.path.join(out, "party_tracker.json")) or {}
+        conditions = tracker.get("worldConditions") or {}
+        area_id, location_id = conditions.get("currentAreaId"), conditions.get("currentLocationId")
+        area_locations = {loc.get("locationId")
+                          for loc in (areas.get(area_id) or {}).get("locations") or []}
+        if self.party_start_source and location_id in area_locations:
+            start = {"areaId": area_id, "locationId": location_id,
+                     "source": self.party_start_source}
+        else:
+            self.log("Module declaration: party start not resolved; none declared")
+
+        gateways = []
+        for area in areas.values():
+            for loc in area.get("locations") or []:
+                for target in loc.get("areaConnectivityId") or []:
+                    if loc.get("locationId") in location_ids and target in location_ids:
+                        gateways.append({"from": loc["locationId"], "to": target})
+                    else:
+                        self.log(f"Module declaration: gateway {loc.get('locationId')} -> "
+                                 f"{target} names an unknown location; left out")
+        return {
+            "format": "neq-module-declaration",
+            "version": 1,
+            "module": self.config.module_name,
+            "beings": beings,
+            "start": start,
+            "gateways": gateways,
+        }
+
     def emit_module_declaration(self) -> bool:
         """Write module_declaration.json: the typed facts the build already holds
         and the roster world would otherwise rebuild from the area files.
@@ -946,93 +1040,8 @@ class ModuleBuilder:
         from utils.transient_filesystem import ReadOnlySaveStop
 
         try:
-            from utils.file_operations import safe_read_json
-            from utils.roster_conversion import slug
-
             out = self.config.output_directory
-            areas = {}
-            for path in sorted(Path(out, "areas").glob("*.json")):
-                if path.name.endswith("_BU.json"):
-                    continue
-                area = safe_read_json(os.fspath(path))
-                if isinstance(area, dict) and isinstance(area.get("areaId"), str):
-                    areas[area["areaId"]] = area
-            location_ids = {
-                loc.get("locationId")
-                for area in areas.values()
-                for loc in area.get("locations") or []
-                if isinstance(loc, dict) and loc.get("locationId")
-            }
-            context = safe_read_json(os.path.join(out, "module_context.json")) or {}
-            people = list((context.get("npcs") or {}).values())
-
-            beings = []
-            for decision in self.npc_identity_decisions:
-                if decision.get("classification") not in self.ONE_BEING:
-                    continue
-                resolved = []
-                for occ in decision["occurrences"]:
-                    locations = (areas.get(occ["areaId"]) or {}).get("locations") or []
-                    if occ["locationIndex"] >= len(locations):
-                        break
-                    location = locations[occ["locationIndex"]]
-                    named = [n for n in location.get("npcs") or []
-                             if isinstance(n, dict) and (n.get("name") or "").strip() == occ["name"]]
-                    if len(named) != 1:
-                        break
-                    resolved.append(dict(occ, locationId=location.get("locationId")))
-                primary = [o for o in resolved
-                           if o["occurrenceId"] == decision.get("primaryOccurrenceId")]
-                if len(resolved) != len(decision["occurrences"]) or len(primary) != 1:
-                    self.log("Module declaration: identity decision not resolved "
-                             "after normalization; its NPCs derive as before")
-                    continue
-                name = primary[0]["name"]
-                entries = [p for p in people if isinstance(p, dict) and (
-                    p.get("name") == name or name in (p.get("aliases") or []))]
-                aliases, seen = [], {slug(name)}
-                for alias in (entries[0].get("aliases") or []) if len(entries) == 1 else []:
-                    if isinstance(alias, str) and alias.strip() and slug(alias) not in seen:
-                        seen.add(slug(alias))
-                        aliases.append(alias.strip())
-                beings.append({
-                    "name": name,
-                    "home": primary[0]["locationId"],
-                    "appearances": [o["locationId"] for o in resolved],
-                    "aliases": aliases,
-                    "identity": decision["classification"],
-                })
-
-            start = None
-            tracker = safe_read_json(os.path.join(out, "party_tracker.json")) or {}
-            conditions = tracker.get("worldConditions") or {}
-            area_id, location_id = conditions.get("currentAreaId"), conditions.get("currentLocationId")
-            area_locations = {loc.get("locationId")
-                              for loc in (areas.get(area_id) or {}).get("locations") or []}
-            if self.party_start_source and location_id in area_locations:
-                start = {"areaId": area_id, "locationId": location_id,
-                         "source": self.party_start_source}
-            else:
-                self.log("Module declaration: party start not resolved; none declared")
-
-            gateways = []
-            for area in areas.values():
-                for loc in area.get("locations") or []:
-                    for target in loc.get("areaConnectivityId") or []:
-                        if loc.get("locationId") in location_ids and target in location_ids:
-                            gateways.append({"from": loc["locationId"], "to": target})
-                        else:
-                            self.log(f"Module declaration: gateway {loc.get('locationId')} -> "
-                                     f"{target} names an unknown location; left out")
-
-            declaration = {
-                "format": "neq-module-declaration",
-                "version": 1,
-                "module": self.config.module_name,
-                "beings": beings,
-                "start": start,
-                "gateways": gateways,
-            }
+            declaration = self.declared_facts(out)
             # N5: each link's time, typed by one T123 call over the final ids;
             # none (the travel time table) when the call fails.
             from core.generators.module_declaration import type_routes
@@ -3992,6 +4001,9 @@ def _ai_driven_module_creation_impl(
                 casting_scheduled = True
                 builder.creator_casting.choose(candidate_path, builder._provider_binding(),
                                                builder.npc_identity_decisions)
+            from core.generators.quest_writer import plan_quests
+
+            builder.quest_plan = plan_quests(builder, candidate_path, progress_callback)
             return {"output_directory": os.fspath(candidate_path)}
 
         result = _run_managed_module_build(

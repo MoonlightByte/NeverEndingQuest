@@ -112,6 +112,7 @@ class ModuleValidator:
                     entry.pop("completedScenes", None)
                     entry.pop("publicLead", None)
                     entry.pop("parts", None)
+                    entry.pop("doneWhen", None)
             if schema_type == "character" and isinstance(data, dict):
                 data, _ = repair_required_ammunition_field(data)
                 

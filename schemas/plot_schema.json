@@ -84,6 +84,7 @@
               }
             }
           },
+          "doneWhen": {"description": "Optional (#2577): one plain sentence for the storyteller, 'Done when ...'. Never asked for from a model with this schema.", "type": "string", "minLength": 1},
           "parts": {
             "description": "Optional (#2577): the deeds this quest needs, each closed on its own. The rules engine completes the quest with the last one. Never sent to a model as it stands.",
             "type": "array", "minItems": 1, "maxItems": 12,
@@ -243,6 +244,7 @@
                     }
                   }
                 },
+                "doneWhen": {"description": "As on the plot point.", "type": "string", "minLength": 1},
                 "parts": {
                   "description": "Optional (#2577): the deeds this quest needs, each closed on its own. The rules engine completes the quest with the last one. Never sent to a model as it stands.",
                   "type": "array", "minItems": 1, "maxItems": 12,

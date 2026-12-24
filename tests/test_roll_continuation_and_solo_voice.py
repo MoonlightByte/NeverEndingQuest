@@ -7461,3 +7461,593 @@ def test_two_deeds_that_want_the_end_of_the_same_smith_are_reported(tmp_path):
     assert errors([talk(bram)], [talk(bram)]) == ["PP002.deed0: the end of R01/bram is the deed of PP001.deed0 too, and it can happen only once"]
     (folder / "module_declaration.json").write_text("[")
     assert ModuleValidator(folder, folder)._people() == {}
+
+
+# The creator writes the deeds of every quest (core/generators/quest_writer.py, T134) ---------------------------------
+# An invented adventure: three smithies stand cold, and a hound of slag keeps the last one.
+
+_FORGE_ROOMS = {
+    "R001": ("Upper Town", [
+        dict(locationId="A01", name="Town Gate", description="A gate.", dmInstructions="The party arrives here.", connectivity=["A02", "A03"], areaConnectivityId=[],
+             npcs=[dict(name="Wena Holt", disposition="friendly")], monsters=[], dcChecks=["Wisdom (Perception) DC 12: Notice the cold chimneys."],
+             plotHooks=["Wena Holt says that all three smithies stand cold."], lootTable=[], features=[]),
+        dict(locationId="A02", name="North Smithy", description="A cold hearth.", dmInstructions="The flue is blocked.", connectivity=["A01"], areaConnectivityId=[],
+             npcs=[dict(name="Tolm Ash", disposition="friendly")], monsters=[], dcChecks=["Strength (Athletics) DC 12: Clear the blocked flue."],
+             plotHooks=[], lootTable=["a bent poker", "a brass bellows valve", "3 sp"], features=[]),
+        dict(locationId="A03", name="South Smithy", description="A cold hearth and a torn bellows.", dmInstructions="The bellows are torn.", connectivity=["A01"], areaConnectivityId=["B01"],
+             npcs=[dict(name="Bram Oke", disposition="friendly")], monsters=[], dcChecks=[], plotHooks=[], lootTable=[], features=[])]),
+    "K001": ("Low Road", [
+        dict(locationId="B01", name="Old Smithy", description="A hearth under slag.", dmInstructions="The hound guards it.", connectivity=[], areaConnectivityId=["A03"],
+             npcs=[], monsters=[dict(name="Slag Hound", quantity=dict(min=1, max=1), disposition="hostile")], dcChecks=["Constitution DC 13: Bear the heat."],
+             plotHooks=[], lootTable=[], features=[])]),
+}
+
+
+def _forge_deed(ident, label, where, **ways):
+    return dict(dict(id=ident, label=label, locationId=where, after=[], checks=[], newCheck=None, newThing=None, handedOver=[], gone=[], beingThere=False), **ways)
+
+
+def _forge_quest(ident, *deeds, text=None, search=False, tells=()):
+    return dict(id=ident, text=text, deeds=list(deeds), doneWhen="Done when the smithies have what they need.", search=search, tells=list(tells))
+
+
+def _forge_answer():
+    """What a good answer looks like: a deed for each smithy, a thing to find and bring back, and the hound."""
+    valve = dict(itemKey="Bellows Valve!", name="Brass bellows valve", description="A small brass valve.", lies="It lies between the spare parts.", loot=1)
+    return {
+        "PP001": _forge_quest("PP001", _forge_deed("north", "Clear the north smithy's flue", "A02", checks=["A02/skill:athletics/12"]),
+                              _forge_deed("south", "Sew up the south smithy's bellows", "A03", newCheck=dict(stat="skill:sleight-of-hand", dc=12, does="Sew up the bellows; they hold air again.")),
+                              _forge_deed("old", "Free the old smithy's hearth", "B01", newCheck=dict(stat="check:strength", dc=14, does="Break the slag off the hearth."))),
+        "SQ001": _forge_quest("SQ001", _forge_deed("find", "Find the brass valve", "A02", newThing=valve),
+                              _forge_deed("bring", "Bring the valve to Bram Oke", "A03", after=["find"], handedOver=["Bellows Valve!"]),
+                              text="Bram Oke misses the brass valve of his bellows. He asks the party to look for it and to bring it back to him.",
+                              tells=[dict(locationId="A01", line="Wena Holt saw Tolm Ash carry a brass valve into the North Smithy.")]),
+        "PP002": _forge_quest("PP002", _forge_deed("hound", "Get past the slag hound", "B01", gone=["B01/slag_hound"])),
+    }
+
+
+def _forge_files(folder, places=None):
+    """The adventure's files as a build leaves them; ``places`` renames its ids, as a publication may."""
+    import json
+
+    (folder / "areas").mkdir(parents=True)
+    plot = dict(plotTitle="Cold", mainObjective="Light the smithies.", plotPoints=[
+        dict(id="PP001", title="Three Cold Smithies", description="All three smithies stand cold.", location="R001", nextPoints=["PP002"], status="not started", plotImpact="",
+             sideQuests=[dict(id="SQ001", title="The Missing Valve", description="A valve is missing.", involvedLocations=["A02"], status="not started", plotImpact="")]),
+        dict(id="PP002", title="The Slag Hound", description="A hound keeps the old smithy.", location="K001", nextPoints=[], status="not started", plotImpact="", sideQuests=[],
+             completion=dict(version=1, impact="The hound is gone.", resolved=[dict(locationId="B01", occupant="slag_hound")]))])
+    start = dict(module="Cold", partyMembers=[], partyNPCs=[], activeQuests=[], worldConditions=dict(
+        year=1492, month="Firstmonth", day=1, time="08:00:00", weather="Clear", season="Winter", dayNightCycle="Day", moonPhase="New Moon",
+        currentLocation="Town Gate", currentLocationId="A01", currentArea="Upper Town", currentAreaId="R001", majorEventsUnderway=[],
+        politicalClimate="", activeEncounter="", activeCombatEncounter="", weatherConditions=""))
+    files = {"module_plot.json": plot, "module_plot_BU.json": plot, "party_tracker.json": start, "module_context.json": {}}
+    for ident, (name, rooms) in _FORGE_ROOMS.items():
+        files["areas/%s.json" % ident] = files["areas/%s_BU.json" % ident] = dict(areaId=ident, areaName=name, locations=rooms)
+    for name, document in files.items():
+        text = json.dumps(document)
+        for old, new in (places or {}).items():
+            text = text.replace('"%s"' % old, '"%s"' % new)
+        (folder / name).write_text(text)
+    return folder
+
+
+class _ForgeBuilder:
+    """What the quest writer needs of a ModuleBuilder."""
+
+    def __init__(self, name="Three_Cold_Forges"):
+        import types
+
+        self.config, self.quest_plan, self.scope = types.SimpleNamespace(module_name=name), None, object()
+
+    def _provider_binding(self):
+        return self.scope, None
+
+    def declared_facts(self, out):
+        import json
+
+        rooms = json.loads((out / "party_tracker.json").read_text())["worldConditions"]
+        return dict(format="neq-module-declaration", version=1, module=self.config.module_name, beings=[], gateways=[],
+                    start=dict(areaId=rooms["currentAreaId"], locationId=rooms["currentLocationId"], source="entry"))
+
+
+@pytest.fixture
+def forge_writer(tmp_path, monkeypatch):
+    """(plan, publish, sent, shown): the writer on the three smithies. ``plan(first, repair, last)`` answers its rounds with
+    {quest id: quest}; `None` in place of one is a call without an answer."""
+    import types
+
+    from core.generators import module_declaration, quest_writer
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "modules").mkdir()
+    folder = _forge_files(tmp_path / "work" / "Three_Cold_Forges")
+    it = types.SimpleNamespace(folder=folder, builder=_ForgeBuilder(), sent=[], shown=[], parents=[], w=quest_writer, root=tmp_path)
+
+    def plan(*rounds):
+        def side_by_side(task, name, jobs, parent=None, on_beat=None):
+            assert (task, name) == ("T134", "quest_deeds")
+            it.parents.append(parent)
+            answers, asked = rounds[len(it.sent)], []
+            for schema, prompt in jobs:
+                ids = schema["properties"]["quests"]["items"]["properties"]["id"]["enum"]
+                asked.append((ids, prompt))
+            it.sent.append(asked)
+            on_beat(1, 1)
+            if isinstance(answers, BaseException):
+                raise answers
+            return [answers and dict(quests=[answers[i] for i in ids if i in answers]) for ids, _ in asked]
+
+        monkeypatch.setattr(module_declaration, "side_by_side", side_by_side)
+        it.builder.quest_plan = quest_writer.plan_quests(it.builder, it.folder, lambda event: it.shown.append((event["stage_name"], event["percentage"])))
+        return it.builder.quest_plan
+
+    def publish(places=None, normalization=()):
+        import json
+
+        final = it.folder if places is None else _forge_files(tmp_path / "final" / "Three_Cold_Forges", places)
+        if not (final / "module_declaration.json").exists():
+            (final / "module_declaration.json").write_text(json.dumps(it.builder.declared_facts(final)))
+        return final, quest_writer.publish_quests(it.builder, final, "Three_Cold_Forges", normalization)
+
+    it.plan, it.publish = plan, publish
+    return it
+
+
+@pytest.mark.parametrize("provider", ["openai", "lmstudio"])
+def test_only_a_local_model_reads_the_form_in_words(forge_writer, monkeypatch, provider):
+    import re
+
+    from utils import build_inputs
+
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: provider)
+    assert forge_writer.plan(_forge_answer())
+    prompt = forge_writer.sent[0][0][1]
+    assert prompt.count("Return ONLY one JSON object") == (provider == "lmstudio")
+    if provider == "lmstudio":  # the form in words has the fields of the real one
+        words, real = prompt[prompt.index("Return ONLY"):], forge_writer.w.answer_schema(_forge_adventure(forge_writer.root, ring=True), ["PP001"])
+        fields = lambda form: {key for name, part in form.get("properties", {}).items() for key in {name} | fields(part)} | {  # noqa: E731
+            key for part in [form.get("items"), *form.get("anyOf", [])] if part for key in fields(part)}
+        assert fields(real) == set(re.findall(r'"([a-zA-Z]+)":', words)) and "skill:persuasion, check:strength" in words
+
+
+def _forge_read(folder, name):
+    import json
+
+    return json.loads((folder / name).read_text())
+
+
+def test_each_of_three_smithies_gets_a_deed_of_its_own(forge_writer):
+    from core.validation.validate_module_files import ModuleValidator
+
+    before = {path: path.read_bytes() for path in forge_writer.folder.rglob("*.json")}
+    assert forge_writer.plan(_forge_answer()) and len(forge_writer.sent) == 1
+    assert {path: path.read_bytes() for path in forge_writer.folder.rglob("*.json")} == before  # asked on a copy, which is gone
+    assert [path.name for path in forge_writer.folder.parent.iterdir()] == ["Three_Cold_Forges"]
+    folder, written = forge_writer.publish()
+    assert written == ["PP001", "SQ001", "PP002"]
+    plot = _forge_read(folder, "module_plot.json")
+    assert plot == _forge_read(folder, "module_plot_BU.json")
+    first, second = plot["plotPoints"]
+    assert first["doneWhen"] == "Done when the smithies have what they need." and first["description"] == "All three smithies stand cold."
+    assert first["parts"] == [
+        dict(id="d1", label="Clear the north smithy's flue", locationId="A02", done=dict(checks=[dict(locationId="A02", stat="skill:athletics", dc=12)])),
+        dict(id="d2", label="Sew up the south smithy's bellows", locationId="A03", done=dict(checks=[dict(locationId="A03", stat="skill:sleight-of-hand", dc=12)])),
+        dict(id="d3", label="Free the old smithy's hearth", locationId="B01", done=dict(checks=[dict(locationId="B01", stat="check:strength", dc=14)]))]
+    side = first["sideQuests"][0]
+    assert side["description"].startswith("Bram Oke misses") and side["parts"] == [
+        dict(id="d1", label="Find the brass valve", locationId="A02", done=dict(found=["brass_bellows_valve"])),
+        dict(id="d2", label="Bring the valve to Bram Oke", locationId="A03", after=["d1"], done=dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="A03")]))]
+    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="B01", occupant="slag_hound")])
+    for kind in ("", "_BU"):
+        gate, north, south = _forge_read(folder, "areas/R001%s.json" % kind)["locations"]
+        old, = _forge_read(folder, "areas/K001%s.json" % kind)["locations"]
+        assert south["dcChecks"] == ["Dexterity (Sleight of Hand) DC 12: Sew up the bellows; they hold air again."]
+        assert old["dcChecks"][1:] == ["Strength DC 14: Break the slag off the hearth."]
+        # The typed thing takes the place of its plain line, and the room says where it lies.
+        assert north["lootItems"] == [dict(itemKey="brass_bellows_valve", quantity=1)] and north["lootTable"] == ["a bent poker", "3 sp"]
+        assert north["features"] == [dict(name="Brass bellows valve", description="It lies between the spare parts.")]
+        assert gate["plotHooks"][1:] == ["Wena Holt saw Tolm Ash carry a brass valve into the North Smithy."]
+    pack = _forge_read(folder, "module_items.json")
+    assert [item["itemKey"] for item in pack["items"]] == ["brass_bellows_valve"] and pack["namespace"].startswith("creator_")
+    validator = ModuleValidator(folder, Path(__file__).resolve().parents[1] / "schemas")
+    validator.validate_typed_facts()
+    assert validator.results["typed_facts"]["errors"] == [] and validator.results["typed_facts"]["passed"] == 1
+    schema = _forge_read(Path(__file__).resolve().parents[1] / "schemas", "plot_schema.json")
+    from jsonschema import Draft7Validator
+    assert not [e.message for e in Draft7Validator(schema).iter_errors(plot) if "parts" in e.path or "doneWhen" in str(e.message)]
+
+
+def test_only_what_is_wrong_is_asked_again_and_the_last_step_once_more(forge_writer):
+    first, mended = _forge_answer(), _forge_answer()
+    first["PP001"]["deeds"][0]["beingThere"] = True  # only form: mended here, not asked for again
+    first["SQ001"]["deeds"][0]["checks"] = ["A02/skill:athletics/12"]  # belongs to the first step, and does the deed without the thing
+    first["SQ001"]["deeds"][1]["locationId"] = "A01"
+    first["SQ001"]["search"] = True
+    first["PP002"]["deeds"][0].update(locationId="A01", gone=[], newCheck=dict(stat="skill:persuasion", dc=12, does="Ask for help."))  # not in the step's area
+    mended["PP002"] = first["PP002"]
+    answer = forge_writer.plan(first, mended, _forge_answer())
+    ids = [[asked for asked, _ in turn] for turn in forge_writer.sent]
+    assert ids == [[["PP001", "SQ001", "PP002"]], [["SQ001", "PP002"]], [["PP002"]]]
+    again, last = forge_writer.sent[1][0][1], forge_writer.sent[2][0][1]
+    wrong = again.split("WHAT IS WRONG:\n")[1].split("\n\n")[0].split("\n")
+    assert wrong == [
+        '- SQ001: deed "d1": it takes a thing, and another way beside it would do the deed without the thing; give it the thing alone, or one check alone',
+        "- SQ001: it is a search, and fewer than two places other than its own tell the way",
+        '- PP002: deed "d1": it lies in Upper Town, and this step of the story belongs to Low Road; find its deed there, and leave to the later steps what they tell']
+    assert "WRITE THESE QUESTS, each of them once, whole and in the same form, and no other: SQ001, PP002" in again
+    assert "- PP002: " in last and "- SQ001" not in last and last.endswith("and no other: PP002")
+    assert [quest["id"] for quest in answer["quests"]] == ["PP001", "SQ001", "PP002"]
+    # The line on the page moves in every round, and no round shows less than the one before.
+    assert {name for name, _ in forge_writer.shown} == {"Writing what each quest asks for"}
+    assert [percent for _, percent in forge_writer.shown] == [78, 79, 82, 83, 85, 86]
+
+
+def test_what_stays_wrong_leaves_the_quest_as_it_was_written(forge_writer):
+    bad = _forge_answer()
+    bad["SQ001"]["deeds"][0]["newThing"] = None  # nothing to find, and so nothing to hand over
+    answer = forge_writer.plan(bad, {})  # the repair says nothing
+    assert [quest["id"] for quest in answer["quests"]] == ["PP001", "PP002"]
+    folder, written = forge_writer.publish()
+    plot = _forge_read(folder, "module_plot.json")
+    side = plot["plotPoints"][0]["sideQuests"][0]
+    assert written == ["PP001", "PP002"] and side == dict(id="SQ001", title="The Missing Valve", description="A valve is missing.", involvedLocations=["A02"], status="not started", plotImpact="")
+    assert not (folder / "module_items.json").exists() and len(_forge_read(folder, "areas/R001.json")["locations"][0]["plotHooks"]) == 1
+
+
+def test_without_a_repair_only_the_way_or_the_deed_that_is_wrong_goes(forge_writer):
+    first = _forge_answer()
+    first["SQ001"]["deeds"][0]["checks"] = ["A02/skill:athletics/12"]  # would do the deed without the valve
+    first["PP001"]["deeds"][0].update(checks=[], newCheck=dict(stat="skill:nature", dc=12, does="Clear the flue."))
+    first["PP002"]["deeds"].insert(0, _forge_deed("ask", "Ask the gate warden about it", "A01", newCheck=dict(stat="skill:persuasion", dc=12, does="Ask the warden.")))
+    first["PP002"]["deeds"][1]["after"] = ["ask"]  # the first of the two lies in another step's area
+    kept = {quest["id"]: quest["deeds"] for quest in forge_writer.plan(first, {})["quests"]}
+    assert [deed["label"] for deed in kept["PP002"]] == ["Get past the slag hound"] and kept["PP002"][0]["after"] == []
+    assert forge_writer.w.ways(kept["SQ001"][0]) == [("thing", "brass_bellows_valve")]
+
+
+def test_one_quest_that_the_game_refuses_costs_no_other(forge_writer):
+    """The declaration knows Tolm by a second name at the south smithy: his end would be the deed of two quests."""
+    import json
+
+    answer = _forge_answer()
+    answer["PP001"]["deeds"][0].update(checks=[], gone=["A02/tolm_ash"])
+    answer["SQ001"] = _forge_quest("SQ001", _forge_deed("bram", "Get Bram Oke out of the way", "A03", gone=["A03/bram_oke"]))
+    assert len(forge_writer.plan(answer)["quests"]) == 3
+    declaration = forge_writer.builder.declared_facts(forge_writer.folder)
+    declaration["beings"] = [dict(name="Tolm Ash", home="A02", appearances=["A02", "A03"], aliases=["Bram Oke"])]
+    (forge_writer.folder / "module_declaration.json").write_text(json.dumps(declaration))
+    assert forge_writer.publish()[1] == ["PP001", "PP002"]
+
+
+def test_an_adventure_without_a_usable_quest_is_not_touched(forge_writer):
+    import json
+
+    assert forge_writer.plan(dict(PP002=_forge_answer()["PP002"]), {})
+    for name in ("K001.json", "K001_BU.json"):
+        area = _forge_read(forge_writer.folder, "areas/" + name)
+        area["locations"][0]["monsters"] = []
+        (forge_writer.folder / "areas" / name).write_text(json.dumps(area))
+    before = {path: path.read_bytes() for path in forge_writer.folder.rglob("*.json")}
+    assert forge_writer.publish()[1] == [] and {path: path.read_bytes() for path in before} == before
+
+
+def test_no_answer_and_a_broken_one_leave_the_adventure_as_it_is(forge_writer):
+    before = {path: path.read_bytes() for path in forge_writer.folder.rglob("*.json")}
+    assert forge_writer.plan(None, None, _forge_answer()) is None and len(forge_writer.sent) == 2  # the last step is not asked for alone then
+    forge_writer.sent.clear()
+    assert forge_writer.plan(RuntimeError("anything")) is None
+    assert forge_writer.publish()[1] == []
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.parametrize("stop", ["LiveProviderSuperseded", "ReadOnlySaveStop", "ModuleCreationCancelledError", "BuildConnectionStopped"])
+def test_a_stop_ends_the_build_and_is_not_swallowed_by_the_quests(forge_writer, stop):
+    kind = next(k for k in forge_writer.w._stops() if k.__name__ == stop)
+    raised = kind.__new__(kind)
+    with pytest.raises(kind):
+        forge_writer.plan(raised)
+    assert [path.name for path in forge_writer.folder.parent.iterdir()] == ["Three_Cold_Forges"]
+
+
+def test_the_quests_follow_the_ids_of_the_published_adventure(forge_writer):
+    """The area ids and then the room ids may change when the adventure is published."""
+    forge_writer.plan(_forge_answer())
+    folder, written = forge_writer.publish(
+        places=dict(R001="R002", A01="D01", A02="D02", A03="D03", B01="E01"),
+        normalization=[dict(R001="R002"), dict(A01="D01", A02="D02", A03="D03", B01="E01")])
+    first, second = _forge_read(folder, "module_plot.json")["plotPoints"]
+    assert written == ["PP001", "SQ001", "PP002"]
+    assert [(p["locationId"], p["done"]["checks"][0]["locationId"]) for p in first["parts"]] == [("D02", "D02"), ("D03", "D03"), ("E01", "E01")]
+    assert first["sideQuests"][0]["parts"][1]["done"] == dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="D03")])
+    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="E01", occupant="slag_hound")])
+    assert len(_forge_read(folder, "areas/R001.json")["locations"][0]["plotHooks"]) == 2
+
+
+@pytest.mark.parametrize("case", ["unknown", "elsewhere", "disk"])
+def test_the_quests_are_written_as_a_whole_or_not_at_all(forge_writer, monkeypatch, case):
+    import os
+
+    forge_writer.plan(_forge_answer())
+    places = dict(B01="E01") if case == "elsewhere" else {}
+    real, moved = os.replace, []
+
+    def replace(source, target):
+        moved.append(target)
+        if case == "disk" and len(moved) == 3:
+            raise OSError("the disk is full")
+        return real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+    folder, written = forge_writer.publish(places=places, normalization=None if case == "unknown" else [])
+    assert written == [] and (len(moved) > 3) == (case == "disk")  # what was moved is put back
+    fresh = _forge_files(forge_writer.root / "fresh" / "Three_Cold_Forges", places)
+    assert all((folder / path.relative_to(fresh)).read_bytes() == path.read_bytes() for path in fresh.rglob("*.json"))
+    assert not (folder / "module_items.json").exists()
+
+
+def test_a_line_that_moved_stays_and_a_taken_list_name_brings_no_new_thing(forge_writer):
+    import json
+
+    from core.generators.module_generator import item_pack
+
+    forge_writer.plan(_forge_answer())
+    for name in ("R001.json", "R001_BU.json"):
+        area = _forge_read(forge_writer.folder, "areas/" + name)
+        area["locations"][1]["lootTable"].pop(0)
+        (forge_writer.folder / "areas" / name).write_text(json.dumps(area))
+    neighbour = forge_writer.root / "modules" / "Other"
+    neighbour.mkdir()
+    (neighbour / "module_items.json").write_text(json.dumps(item_pack("Three_Cold_Forges")))
+    folder, written = forge_writer.publish()
+    assert written == ["PP001", "PP002"] and not (folder / "module_items.json").exists()
+    (neighbour / "module_items.json").unlink()
+    folder, written = forge_writer.publish()
+    room = _forge_read(folder, "areas/R001.json")["locations"][1]
+    assert "SQ001" in written and room["lootTable"] == ["a brass bellows valve", "3 sp"]  # the line has moved: it stays
+
+
+def _forge_adventure(tmp_path, **changed):
+    """The adventure as the writer reads it. ``wena``: she is in two places; ``ring``: a thing and a puzzle are there."""
+    import json
+
+    from core.generators.quest_writer import Adventure
+
+    folder = _forge_files(tmp_path / "read" / "Three_Cold_Forges")
+    declaration = dict(beings=[], start=dict(areaId="R001", locationId="A01"))
+    if changed.get("ring"):
+        declaration.update(puzzles=[dict(id="P1", locationId="A03", label="The Oven Door", xpTier="minor")], puzzleRewardItems=dict(P1="oven_key"))
+        (folder / "module_items.json").write_text(json.dumps(dict(items=[dict(itemKey="iron_ring", name="Iron ring"), dict(itemKey="oven_key", name="Oven key")])))
+        area = _forge_read(folder, "areas/R001_BU.json")
+        area["locations"][1]["lootItems"] = [dict(itemKey="iron_ring", quantity=1)]
+        (folder / "areas/R001_BU.json").write_text(json.dumps(area))
+    if changed.get("plot"):
+        plot = _forge_read(folder, "module_plot_BU.json")
+        changed["plot"](plot["plotPoints"])
+        (folder / "module_plot_BU.json").write_text(json.dumps(plot))
+    if changed.get("rooms"):
+        for name in ("R001", "K001"):
+            area = _forge_read(folder, "areas/%s_BU.json" % name)
+            changed["rooms"]({room["locationId"]: room for room in area["locations"]})
+            (folder / ("areas/%s_BU.json" % name)).write_text(json.dumps(area))
+    declaration.update(changed.get("declared") or {})
+    (folder / "module_declaration.json").write_text(json.dumps(declaration))
+    return Adventure(folder)
+
+
+@pytest.mark.parametrize("quest, change, said", [
+    ("PP001", lambda q: q.update(deeds=[]), "has no deed"),
+    ("PP001", lambda q: q.update(deeds=q["deeds"] * 5), "has more than 12 deeds"),
+    ("PP001", lambda q: q.update(text="Too short."), "its text is too short or too long"),
+    ("PP001", lambda q: q.update(doneWhen="When it is over."), 'doneWhen does not begin with "Done when"'),
+    ("PP001", lambda q: q["deeds"][0].update(checks=[]), 'deed "d1" has no way in which the game can see it done'),
+    ("SQ001", lambda q: q["deeds"][0].update(newThing=None, beingThere=True, locationId="A01"), "the party begins there, so the deed would be done before the quest has begun"),
+    ("PP001", lambda q: q["deeds"][0].update(label="Clear"), "the label must have 8 to 64 characters"),
+    ("PP001", lambda q: [d.update(checks=[], newCheck=None, beingThere=True) for d in q["deeds"]], "a step of the main story cannot be done by visits alone"),
+    ("PP001", lambda q: q["deeds"][0].update(locationId="A03"), "A02/skill:athletics/12 is not at A03"),
+    ("PP001", lambda q: q["deeds"][0].update(checks=["A02/skill:arcana/12"]), "the place has no check A02/skill:arcana/12"),
+    ("PP002", lambda q: q["deeds"][0].update(gone=["B01/nobody"]), "B01/nobody is nobody of this place"),
+    ("PP002", lambda q: q["deeds"][0].update(gone=["A02/tolm_ash"]), "A02/tolm_ash is not at B01"),
+    ("SQ001", lambda q: q["deeds"][0].update(newThing=None, found=["oven_key"]), "oven_key lies at A03, not here"),
+    ("SQ001", lambda q: q["deeds"][0].update(newThing=None, found=["moon"]), "moon lies nowhere"),
+    ("SQ001", lambda q: q["deeds"][1].update(handedOver=["moon"]), "nobody can get 'moon': it lies nowhere, and no deed adds it as newThing"),
+    ("SQ001", lambda q: q["deeds"][1].update(handedOver=[], solved=["P9"]), "the puzzle P9 is not here"),
+    ("SQ001", lambda q: q["deeds"][0].update(newThing=None, solved=["P1"]), "the puzzle P1 is not here"),
+    ("SQ001", lambda q: q["tells"].append(dict(locationId="A01", line=" ")), "a line in tells is empty or too long"),
+    ("SQ001", lambda q: q["tells"].append(dict(locationId="A01", line="Look in A02.")), "a line in tells names a place by its id instead of its name"),
+    ("SQ001", lambda q: q.update(deeds=[dict(q["deeds"][0], newThing=None, checks=["A02/skill:athletics/12"])]), None),
+])
+def test_what_is_wrong_with_a_quest_is_named(tmp_path, quest, change, said):
+    from core.generators import quest_writer as w
+
+    adv, answer = _forge_adventure(tmp_path, ring=True), _forge_answer()
+    everything = list(answer)
+    change(answer[quest])
+    whole = w.joined(adv, [(everything, list(answer.values()))])
+    found = w.faults(adv, whole)
+    if said is None:  # it marks a deed of the main step: this one gets a check of its own, in its own words
+        assert found == [] and whole["quests"][1]["deeds"][0]["newCheck"] == dict(stat="skill:athletics", dc=11, does="Find the brass valve.")
+    else:
+        assert {ident for ident, _ in found} == {quest} and any(text.endswith(said) for _, text in found), found
+        kept = {row["id"] for row in w.usable(adv, whole)["quests"]}
+        assert kept == set(everything) - {quest}
+
+
+def test_a_deed_in_a_place_without_a_way_and_a_missing_quest_are_named(tmp_path):
+    from core.generators import quest_writer as w
+
+    adv = _forge_adventure(tmp_path, rooms=lambda rooms: rooms.get("A03", {}).update(areaConnectivityId=[]))
+    answer = _forge_answer()
+    whole = w.joined(adv, [(["PP001", "SQ001"], list(answer.values())), (["PP002"], [])])  # nobody asked this call for PP002
+    assert [quest["id"] for quest in whole["quests"]] == ["PP001", "SQ001"]
+    assert w.faults(adv, whole) == [("PP002", "is missing"), ("PP001", 'deed "d3": no way leads from the start to B01')]
+    assert w.faults(adv, whole, ["SQ001"]) == [("PP001", 'deed "d3": no way leads from the start to B01')]
+
+
+def test_one_thing_marks_one_deed_and_the_main_step_has_the_first_right(tmp_path):
+    from core.generators import quest_writer as w
+
+    adv, answer = _forge_adventure(tmp_path, ring=True), _forge_answer()
+    ring = _forge_deed("ring", "Take the iron ring", "A02", found=["iron_ring"])
+    answer["PP001"]["deeds"] += [dict(ring)]
+    answer["SQ001"]["deeds"] += [dict(ring, id="mine", label="Pocket the iron ring")]
+    answer["SQ001"]["deeds"] += [dict(ring, id="door", label="Open the oven door", locationId="A03", found=[], solved=["P1"])]
+    whole = w.joined(adv, [(list(answer), list(answer.values()))])
+    assert w.faults(adv, whole) == [("SQ001", 'deed "d3": the thing iron_ring marks already the deed "Take the iron ring" of PP001; give this deed a way of its own')]
+    kept = {quest["id"]: [deed["label"] for deed in quest["deeds"]] for quest in w.usable(adv, whole)["quests"]}
+    assert kept["SQ001"] == ["Find the brass valve", "Bring the valve to Bram Oke", "Open the oven door"]  # without the deed that is not its own
+
+
+def test_two_quests_end_with_the_same_one_only_when_the_story_says_so(tmp_path):
+    from core.generators import quest_writer as w
+    from utils import quest_parts
+
+    hound = dict(version=1, impact="Gone.", resolved=[dict(locationId="B01", occupant="slag_hound")])
+
+    def found(plot):
+        adv, answer = _forge_adventure(tmp_path / str(len(list(tmp_path.iterdir()))), plot=plot), _forge_answer()
+        answer["SQ001"] = _forge_quest("SQ001", _forge_deed("hound", "See the hound gone", "B01", gone=["B01/slag_hound"]))
+        whole = w.joined(adv, [(list(answer), list(answer.values()))])
+        written = w._write_plot(dict(adv.plot), whole)
+        engine = [text for text in quest_parts.faults(written, adv.rooms, lambda room: {"slag_hound"}, set(), set()) if "only once" in text]
+        return [ident for ident, text in w.faults(adv, whole) if "marks already" in text], len(engine)
+
+    assert found(lambda points: None) == (["SQ001"], 1)
+    assert found(lambda points: points[0]["sideQuests"][0].update(completion=hound)) == ([], 0)  # T037 typed it for both
+    # Never two steps of the main story: the later one would be over before it has begun.
+    adv = _forge_adventure(tmp_path / "steps", plot=lambda points: points[0].update(completion=hound))
+    answer = _forge_answer()
+    answer["PP001"] = _forge_quest("PP001", _forge_deed("hound", "See the hound gone", "B01", gone=["B01/slag_hound"]))
+    whole = w.joined(adv, [(list(answer), list(answer.values()))])
+    assert [ident for ident, text in w.faults(adv, whole) if "marks already" in text] == ["PP001"]
+    assert any("only once" in text for text in quest_parts.faults(w._write_plot(adv.plot, whole), adv.rooms, lambda room: {"slag_hound"}, set(), set()))
+
+
+def test_the_calls_keep_a_step_with_its_side_quests(tmp_path):
+    from core.generators import quest_writer as w
+
+    def many(points):
+        side = points[0]["sideQuests"][0]
+        points[0]["sideQuests"] = [dict(side, id="SQ00%d" % n) for n in range(1, 5)]
+        points.insert(1, dict(points[1], id="PP009", sideQuests=[dict(side, id="SQ01%d" % n) for n in range(4)]))
+
+    adv = _forge_adventure(tmp_path, plot=many)
+    ids = [quest["id"] for quest, _ in adv.quests]
+    assert w.portions(adv, ids) == [["PP001", "SQ001", "SQ002", "SQ003", "SQ004"], ["PP009", "SQ010", "SQ011", "SQ012", "SQ013", "PP002"]]
+    assert w.portions(adv, {"SQ002", "PP002"}) == [["SQ002", "PP002"]] and w.portions(adv, set()) == []
+
+
+def test_an_answer_of_another_form_is_no_answer(tmp_path):
+    """A local model need not keep to the form that it is given."""
+    from core.generators import quest_writer as w
+
+    adv = _forge_adventure(tmp_path)
+    form, good = w.answer_schema(adv, ["PP001", "SQ001"]), _forge_answer()
+    assert w.read_answer(form, dict(quests=[good["PP001"]])) == [good["PP001"]]
+    short = dict(id="PP001", mood="grim", doneWhen="Done when it burns.", deeds=[dict(id="a", label="Clear the flue", locationId="A02", checks=["A02/skill:athletics/12"], after=None)])
+    assert w.read_answer(form, dict(quests=[short])) == [dict(_forge_quest("PP001", _forge_deed("a", "Clear the flue", "A02", checks=["A02/skill:athletics/12"])), doneWhen="Done when it burns.")]
+    dcs = good["PP001"]["deeds"][1]["newCheck"]
+    dcs["dc"] = 12.0
+    dcs["does"] = "Sew up the bellows \u2014 they hold."
+    wrong = dict(good["SQ001"], deeds="none")
+    assert w.read_answer(form, dict(quests=[dict(short, deeds=[dict(id="a", label="No place")]), dict(short, id="PP002")])) == []
+    read = w.read_answer(form, dict(quests=[good["PP001"], wrong, "x", good["PP002"]]))
+    assert [quest["id"] for quest in read] == ["PP001"] and repr(read[0]["deeds"][1]["newCheck"]["dc"]) == "12"
+    assert read[0]["deeds"][1]["newCheck"]["does"].isascii()
+    assert all(w.read_answer(form, answer) == [] for answer in (None, [], "x", {}, dict(quests=None), dict(quests={})))
+
+
+def test_whoever_ends_a_quest_is_not_marked_as_bound_to_their_post(forge_writer):
+    """`gone` is also done when they join the party: a mark that forbids it would close that way."""
+    from core.generators.module_generator import CreatorCasting
+
+    answer = _forge_answer()
+    answer["SQ001"] = _forge_quest("SQ001", _forge_deed("tolm", "Get Tolm Ash out of the way", "A02", gone=["A02/tolm_ash"]))
+    assert forge_writer.plan(answer)
+
+    def omitted():
+        casting = CreatorCasting()
+        casting.selected, rows = ["one"], _FORGE_ROOMS["R001"][1][1]["npcs"]
+        casting.positions = dict(one=("R001", "A02", 1, 0, rows))
+        casting._variant(forge_writer.folder, "Three_Cold_Forges", _forge_read(forge_writer.folder, "module_declaration.json"), [])
+        return casting.omitted["quest_completion"]
+
+    import json
+    (forge_writer.folder / "module_declaration.json").write_text(json.dumps(forge_writer.builder.declared_facts(forge_writer.folder)))
+    assert omitted() == 0
+    assert forge_writer.publish()[1] == ["PP001", "SQ001", "PP002"] and omitted() == 1
+
+
+@pytest.mark.parametrize("story_first", [False, True])
+def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_path, monkeypatch, story_first):
+    """From the creator's own entry point to the published folder, both kinds of build. The second adventure finds its ids taken."""
+    import json
+    import shutil
+
+    from core.generators import module_builder, module_declaration, module_stitcher
+    from core.generators.module_generator import CreatorCasting
+    from utils import build_inputs, quest_parts
+
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(Path(__file__).resolve().parents[1] / "schemas", tmp_path / "schemas")
+    (tmp_path / "modules").mkdir()
+    (tmp_path / "modules/world_registry.json").write_text(json.dumps(dict(modules={}, areas={})))
+    events, asked, held = [], [], []
+
+    def build(self, *_):
+        out = Path(self.config.output_directory)
+        out.rmdir()
+        _forge_files(out)
+        room = _FORGE_ROOMS["R001"][1][1]
+        text = dict(description=room["description"], dmInstructions=room["dmInstructions"])
+        # The build holds this thing back until the adventure is published; the quests can name it all the same.
+        poker = dict(itemKey="bent_poker", name="Bent poker", description="A poker.", kind="miscellaneous", magical=False, consumable=False, equipment=None, heal=None)
+        self._location_declarations = dict(R001=[dict(kind="typedLoot", definitions=[poker], placements=[dict(
+            row=dict(locationId="A02", itemKey="bent_poker", quantity=1, lootTableIndex=0), locationIndex=1, fallback="a bent poker", authoredText=text)])])
+        self.party_start_source, self.module_data = "entry", dict(moduleName=self.config.module_name, mainPlot={})
+
+    def side_by_side(task, name, jobs, parent=None, on_beat=None):
+        from utils.module_refresh_lock import module_refresh_lock_owned
+
+        held.append(module_refresh_lock_owned())
+        asked.append(jobs[0])
+        answer = _forge_answer()
+        answer["SQ001"]["deeds"].append(_forge_deed("poker", "Take the bent poker", "A02", found=["bent_poker"]))
+        answer["SQ001"]["deeds"][0]["newThing"]["loot"] = 0  # the poker's line is gone by then
+        on_beat(1, 1)
+        return [dict(quests=list(answer.values()))]
+
+    monkeypatch.setattr(module_builder.ModuleBuilder, "build_module", build)
+    monkeypatch.setattr(module_builder.ModuleBuilder, "_build_story_first_module", build)
+    monkeypatch.setattr(build_inputs, "build_story_first", lambda: story_first)
+    monkeypatch.setattr(CreatorCasting, "choose", lambda self, *a, **k: None)
+    monkeypatch.setattr(module_declaration, "type_routes", lambda *a, **k: None)
+    monkeypatch.setattr(module_declaration, "side_by_side", side_by_side)
+    monkeypatch.setattr(module_stitcher.ModuleStitcher, "_ai_validate_content_safety",
+                        lambda self, data: module_stitcher.ModuleSafetyResult(module_stitcher.ModuleSafetyStatus.SAFE, "fine"))
+    made = []
+    for name in ("First Forges", "Second Forges"):
+        done, final = module_builder.ai_driven_module_creation(
+            dict(narrative="Cold smithies.", module_name=name, num_areas=2, locations_per_area=3, level_range=dict(min=1, max=2), adventure_type="mixed", plot_themes="fire"),
+            policy="toolkit", prepare_candidate=module_stitcher.ModuleStitcher().build_publication_registry_bytes,
+            progress_callback=lambda event: events.append((event["stage"], event["percentage"], event["stage_name"])))
+        made.append(tmp_path / "modules" / final)
+        assert done
+    assert held == [False, False]  # one round each, and a Save or a departure need not wait for it
+    assert '"things": [{"itemKey": "bent_poker", "name": "Bent poker"}]' in asked[0][1] and '"loot": ["0: a brass bellows valve", "1: 3 sp"]' in asked[0][1]
+    steps = events[:len(events) // 2]
+    assert [step for step in steps if step[0] == 7] == [(7, 77, "Finalizing"), (7, 78, "Writing what each quest asks for"), (7, 79, "Writing what each quest asks for")]
+    places = []
+    for folder in made:
+        plot = _forge_read(folder, "module_plot.json")
+        parts = quest_parts.declared(plot)
+        assert {entry: len(own) for entry, own in parts.items()} == dict(PP001=3, SQ001=3, PP002=1)
+        assert all(quest_parts.ways(part) for own in parts.values() for part in own.values())
+        rooms = {room["locationId"]: room for path in sorted((folder / "areas").glob("*_BU.json")) for room in json.loads(path.read_text())["locations"]}
+        named = [part["locationId"] for own in parts.values() for part in own.values()]
+        assert set(named) <= set(rooms) and named[0] == named[3]
+        room = rooms[named[0]]
+        assert sorted(row["itemKey"] for row in room["lootItems"]) == ["bent_poker", "brass_bellows_valve"] and room["lootTable"] == ["3 sp"]
+        assert len(_forge_read(folder, "module_items.json")["items"]) == 2
+        places.append(set(rooms))
+    assert places[0] == {"A01", "A02", "A03", "B01"} and not places[0] & places[1]
+    assert sorted(path.name for path in (tmp_path / "modules").iterdir() if path.is_dir() and path.name != "logs") == ["First_Forges", "Second_Forges"]

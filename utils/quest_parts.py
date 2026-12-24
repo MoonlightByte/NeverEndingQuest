@@ -130,23 +130,34 @@ def with_entries(plot) -> List[Tuple[Any, Any, Dict[str, Any]]]:
 def _same_end(plot, people) -> List[str]:
     """A person or a group ends once. Two deeds that only the end of the same one can do are one deed: the second
     would wait for somebody who is gone. Any one way is enough, for a part and for a `completion`: whoever else is
-    named, and a place to be visited, do it too."""
+    named, and a place to be visited, do it too. Two quests may end with the same one when the `completion` of both
+    says so, but not two plot points: the later one would be over before it has begun."""
     from utils.quest_record import entries
 
-    parts, wanted = declared(plot), {}
+    def ended(way):
+        return {people.get((row["locationId"], row["occupant"]), "%s/%s" % (row["locationId"], row["occupant"]))
+                for row in way.get("resolved", ())}
 
-    for ident, _, entry in entries(plot):
-        deeds = {key: ways(part) for key, part in parts.get(ident, {}).items()}
-        if isinstance(ident, str) and ident not in parts:
-            deeds = {ident: ways({"done": entry.get("completion")})}
-        for key, way in deeds.items():
-            who = {people.get((row["locationId"], row["occupant"]), "%s/%s" % (row["locationId"], row["occupant"]))
-                   for row in way.get("resolved", ())}
-            if set(way) == {"resolved"} and len(who) == 1:
-                wanted.setdefault(who.pop(), []).append(key)
-    own = {key for rows in parts.values() for key in rows}
-    return ["%s: the end of %s is the deed of %s too, and it can happen only once" % (keys[-1], who, " and ".join(keys[:-1]))
-            for who, keys in wanted.items() if len(keys) > 1 and own & set(keys)]
+    parts, wanted, wished = declared(plot), {}, {}
+    for ident, parent, entry in entries(plot):
+        if not isinstance(ident, str):
+            continue
+        authored = ways({"done": entry.get("completion")})
+        wished[ident] = (parent is not None, ended(authored))
+        for key, way in ({key: ways(part) for key, part in parts[ident].items()} if ident in parts else {ident: authored}).items():
+            if set(way) == {"resolved"} and len(ended(way)) == 1:
+                wanted.setdefault(ended(way).pop(), []).append((key, ident))
+
+    def together(who, one, other):
+        return one != other and any(wished[ident][0] for ident in (one, other)) and all(who in wished[ident][1] for ident in (one, other))
+
+    own, out = {key for rows in parts.values() for key in rows}, []
+    for who, keys in wanted.items():
+        keys = [key for key, ident in keys if any(key != other and not together(who, ident, entry) for other, entry in keys)]
+        if own & set(keys):
+            out.append("%s: the end of %s is the deed of %s too, and it can happen only once"
+                       % (keys[-1], who, " and ".join(keys[:-1])))
+    return out
 
 
 def faults(plot, rooms, occupants_at, items, puzzles, people=None) -> List[str]:
