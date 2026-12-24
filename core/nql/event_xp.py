@@ -54,6 +54,10 @@ WITH_DEPARTURE = frozenset(("transitionLocation", "moveOccupant", "updateCharact
 WITH_STAND_DOWN = frozenset(("updateCharacterInfo", "useItem"))
 # What a carried sheet change may be taken past: nothing it could build on.
 PASSED = frozenset(("updatePlot", "updateTime", "moveOccupant"))
+# A check that looks for something cannot decide what becomes of anybody, so its
+# die may wait behind a settlement of the same reply. Any other check may be the
+# very one the settlement hangs on.
+SEARCHES = frozenset(("skill:investigation", "skill:perception"))
 STAND_DOWN = "standDown"
 
 
@@ -1085,9 +1089,9 @@ def settlements_before_goodbyes(actions, party, origin):
 
 def settlements_first(actions, origin):
     """The settlements of a reply that stays here, and the changes they carry,
-    where it lists a stand-down or such a change after something else:
-    they come first, so the order of the reply never matters. A reply that is
-    no use in that order is left as it stands."""
+    where it lists a stand-down or such a change after something else, or any
+    settlement after a search: they come first, so the order of the reply never
+    matters. A reply that is no use in that order is left as it stands."""
     from utils import quest_record
 
     settlements = [action for action in actions if is_settlement(action, origin)]
@@ -1099,8 +1103,10 @@ def settlements_first(actions, origin):
             break
     taken = _taken_along(taken, settlements)
     first = settlements + taken
+    searches = [index for index, action in enumerate(actions) if is_search(action)]
+    waits = searches and any(is_settlement(action, origin) for action in actions[searches[0]:])
     if (origin is None or not settlements or any(map(is_puzzle, settlements)) or first == actions[:len(first)]
-            or not taken and not any(map(is_stand_down, settlements))):
+            or not taken and not waits and not any(map(is_stand_down, settlements))):
         return []
     rest = [action for action in actions if not any(action is row for row in first)]
     update = next((action for action in rest if action.get("action") == "updatePlot"), None)
@@ -1124,6 +1130,16 @@ def is_attitude_change(action, origin):
     return (isinstance(params, dict) and action.get("action") == "setOccupantAttitude" and origin is not None
             and not is_settlement(action, origin) and _resolution(params)[0] in origin.standing
             and not occupants.dm_action_line("setOccupantAttitude", params, origin.module)[1])
+
+
+def is_search(action):
+    """A check whose typed stat says that it only looks for something. A hazard's
+    own check brings its damage along, so it is none."""
+    if not isinstance(action, dict) or action.get("action") != "rollCheck":
+        return False
+    params = action.get("parameters")
+    return (isinstance(params, dict) and "hazardId" not in params
+            and isinstance(params.get("stat"), str) and params["stat"] in SEARCHES)
 
 
 def _taken_along(changes, settlements):
@@ -1272,8 +1288,9 @@ def problem(actions, origin):
     beside = WITH_DEPARTURE if leaving else (
         WITH_STAND_DOWN if all(map(is_stand_down, selected)) and selected == actions[:len(selected)] else ())
     taken = carried(actions, origin)
+    stays = all(action.get("action") != "transitionLocation" for action in actions)
     refused = [name for name in (action.get("action") for action in actions if not is_settlement(action, origin)
-                                 and not any(action is row for row in taken))
+                                 and not any(action is row for row in taken) and not (stays and is_search(action)))
                if isinstance(name, str) and name in INCOMPATIBLE and name not in beside]
     targets = set()
     for action in selected:
