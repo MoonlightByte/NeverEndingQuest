@@ -3970,3 +3970,17 @@ def test_a_companions_unlisted_spell_goes_back_once_and_then_they_defend(tmp_pat
     assert [e["intent"]["action"] for e in done if e["actorId"] == "v"] == [played]
     left = json.loads((tmp_path / "Sister Vael.json").read_text())["spellcasting"]["spellSlots"]["level1"]["current"]
     assert left == (1 if played == "cast" else 2)
+
+
+def test_a_companions_card_says_which_spells_are_ready():
+    from core.npc.voice_context import _combat_capabilities
+
+    line = "Spells ready, these and no others: Sacred Flame, Bless, Cure Wounds. Slots left: level 1: 2 of 2, level 2: 1 of 1."
+    assert _combat_capabilities(_caster())[-1] == line
+    # A spell that stands only among the attacks is one they have; without a slot it says so.
+    odd = _caster(attacksAndSpellcasting=[{"name": "Mace"}, {"name": "Guiding Bolt"}], casting={"spellSlots": {}})
+    assert _combat_capabilities(odd)[-1] == (
+        "Spells ready, these and no others: Sacred Flame, Bless, Cure Wounds, Guiding Bolt. Slots left: none.")
+    # Nobody without spells is told about any.
+    for casting in (None, {}, {"spells": {"cantrips": []}, "spellSlots": {"level1": {"current": 0, "max": 0}}}):
+        assert not any("Spells ready" in row for row in _combat_capabilities({"name": "Finn", "spellcasting": casting}))

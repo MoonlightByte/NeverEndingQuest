@@ -883,7 +883,33 @@ def _combat_capabilities(sheet: Mapping[str, Any]) -> list[str]:
                 rendered = _string(entry)
             if rendered and rendered not in result:
                 result.append(rendered)
+    spells = _spells_ready(sheet)
+    if spells:
+        result.append(spells)
     return result
+
+
+def _spells_ready(sheet: Mapping[str, Any]) -> str:
+    """The companion's own spells and the slots left, as the sheet has them;
+    empty for a sheet that lists no spell."""
+    casting = sheet.get("spellcasting")
+    if not isinstance(casting, Mapping):
+        return ""
+    from core.combat.listed_casts import ready_spells
+
+    names = ready_spells(sheet)
+    if not names:
+        return ""
+    slots = casting.get("spellSlots") if isinstance(casting.get("spellSlots"), Mapping) else {}
+    left = [
+        "level %d: %d of %d" % (level, int(row.get("current") or 0), int(row["max"]))
+        for level in range(1, 10)
+        for row in [slots.get("level%d" % level)]
+        if isinstance(row, Mapping) and row.get("max")
+    ]
+    return "Spells ready, these and no others: %s. Slots left: %s." % (
+        ", ".join(names), ", ".join(left) or "none"
+    )
 
 
 def _combat_fact_text(
