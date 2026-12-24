@@ -393,7 +393,7 @@ try:
             thread.join(60)
             if scenario['meanwhile'] != 'turn':
                 live.close_live_turn_scope(turn)
-            result.update(seconds=time.monotonic()-started, sends=work.provider_generations, over=work.quiescent.is_set() and not thread.is_alive())
+            result.update(build=live._spend_is_build(work), seconds=time.monotonic()-started, sends=work.provider_generations, over=work.quiescent.is_set() and not thread.is_alive())
         elif scenario.get('parallel'):
             from concurrent.futures import ThreadPoolExecutor
             from contextvars import copy_context
@@ -830,6 +830,7 @@ def test_work_beside_the_game_does_not_care_how_a_turn_ends(run_case):
     result = run_case({"side_work": SMITHIES, "provider": "openai", "meanwhile": "turn"},
                       {"overlap": OVERLAP_SECONDS, "together": 3, "own_answer": SMITHIES})
     assert (result["kind"], result["over"], result["sends"]) == ("success", True, 3), result
+    assert result["build"]  # the cost line of the turn does not count it
     assert result["answers"] == [{"asked": mark} for mark in SMITHIES] and not result["statuses"]
 
 

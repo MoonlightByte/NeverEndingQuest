@@ -7729,6 +7729,8 @@ def test_without_a_repair_only_the_way_or_the_deed_that_is_wrong_goes(forge_writ
     (lambda quest: quest.update(text="All three smithies stand cold, and nobody in the town knows how to light them."), False),
     (lambda quest: quest["deeds"][0].update(newThing=dict(itemKey="flint", name="Flint", description="A flint.", lies="It lies here.", loot=None)), False),
     (lambda quest: quest.update(doneWhen="When they burn."), False),
+    (lambda quest: quest.update(doneWhen="Done when " + "x" * 290), True),
+    (lambda quest: quest.update(doneWhen="Done when " + "x" * 291), False),
 ])
 def test_a_main_step_without_a_usable_deed_keeps_its_sentence(forge_writer, change, kept):
     """Then the storyteller ends the step, and the sentence says when; unless it speaks of what will not be there."""
@@ -7737,12 +7739,35 @@ def test_a_main_step_without_a_usable_deed_keeps_its_sentence(forge_writer, chan
     answer["SQ001"]["deeds"] = []  # a side quest has no such sentence
     answer["SQ001"]["text"] = None
     change(answer["PP001"])
-    assert forge_writer.plan(answer, {})["said"] == (dict(PP001="Done when the smithies have what they need.") if kept else {})
+    sentence = answer["PP001"]["doneWhen"] if kept else None
+    assert forge_writer.plan(answer, {})["said"] == (dict(PP001=sentence) if kept else {})
     folder, written = forge_writer.publish()
     assert written == ["PP002"]
     first = _forge_read(folder, "module_plot.json")["plotPoints"][0]
-    assert first.get("doneWhen") == ("Done when the smithies have what they need." if kept else None) and "parts" not in first
+    assert first.get("doneWhen") == sentence and "parts" not in first
     assert first["description"] == "All three smithies stand cold." and "doneWhen" not in first["sideQuests"][0]
+
+
+def test_a_copy_that_cannot_be_deleted_costs_no_deed(forge_writer, monkeypatch):
+    """Windows, while a scanner has one of its files open."""
+    import os
+
+    with monkeypatch.context() as held:
+        held.setattr(os, "rmdir", Mock(side_effect=PermissionError("in use")))
+        assert len(forge_writer.plan(_forge_answer())["quests"]) == 3
+        assert os.rmdir.called
+    assert forge_writer.publish()[1] == ["PP001", "SQ001", "PP002"]
+
+
+@pytest.mark.parametrize("provider, rounds", [("openai", 2), ("lmstudio", 1)])
+def test_a_local_model_that_says_nothing_is_not_asked_a_second_time(forge_writer, monkeypatch, provider, rounds):
+    from utils import build_inputs
+
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: provider)
+    assert bool(forge_writer.plan(None, _forge_answer())) == (rounds == 2) and len(forge_writer.sent) == rounds
+    forge_writer.sent.clear()
+    answer = _forge_answer()
+    assert len(forge_writer.plan(dict(PP001=answer["PP001"]), answer)["quests"]) == 3 and len(forge_writer.sent) == 2
 
 
 def test_a_sentence_alone_is_written_too(forge_writer):
@@ -8277,6 +8302,21 @@ def test_a_deed_in_a_place_without_a_way_and_a_missing_quest_are_named(tmp_path)
     assert [quest["id"] for quest in whole["quests"]] == ["PP001", "SQ001"]
     assert w.faults(adv, whole) == [("PP002", "is missing"), ("PP001", 'deed "d3": no way leads from the start to B01')]
     assert w.faults(adv, whole, ["SQ001"]) == [("PP001", 'deed "d3": no way leads from the start to B01')]
+
+
+@pytest.mark.parametrize("way", [True, False])
+def test_a_thing_to_bring_lies_where_the_party_can_go(tmp_path, way):
+    from core.generators import quest_writer as w
+
+    def rooms(own):
+        for row in own.values():
+            row["connectivity"] = [to for to in row.get("connectivity") or [] if way or to != "A02"]
+
+    adv, bring = _forge_adventure(tmp_path, rooms=rooms, ring=True), _forge_answer()["PP002"]
+    bring["deeds"] = [_forge_deed("ring", "Give Bram Oke the ring", "A03", handedOver=["iron_ring"])]
+    whole = w.joined(adv, [(["PP002"], [bring])])
+    said = [text for ident, text in w.faults(adv, whole, ["PP002"]) if ident == "PP002" and "nobody can get" in text]
+    assert said == ([] if way else ["deed \"d1\": nobody can get 'iron_ring': no way leads from the start to A02"])
 
 
 def test_one_thing_marks_one_deed_and_the_main_step_has_the_first_right(tmp_path):

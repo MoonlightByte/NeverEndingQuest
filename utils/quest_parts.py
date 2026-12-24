@@ -508,8 +508,9 @@ def notes(module, *, root=".") -> Optional[Tuple[str, str]]:
         if here or not about.get(ident) or seen.here in about[ident]:
             own.append((not here, ident, title, rows))
     told = _by_word(seen.module, plot, root)
+    first = len(told)
     told += [_words(ident, title, rows, seen) for _, ident, title, rows in sorted(own, key=lambda row: row[0])]
-    while len(told) > 1 and len(" ".join(words for words, _ in told).encode("utf-8")) > MOST_TOLD:
+    while len(told) > first + 1 and len(" ".join(words for words, _ in told[first:]).encode("utf-8")) > MOST_TOLD:
         told.pop()
     if not told:
         return None

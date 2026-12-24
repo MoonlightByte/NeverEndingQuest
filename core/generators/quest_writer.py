@@ -520,7 +520,7 @@ def joined(adv, answers, before=None):
 
 # The check --------------------------------------------------------------------
 
-def _way_faults(adv, quest_id, deed, new):
+def _way_faults(adv, quest_id, deed, new, reached):
     """What is wrong with each way of one deed."""
     where, room = deed["locationId"], adv.rooms[deed["locationId"]]
     marks, check = adv.checks(where), deed.get("newCheck")
@@ -544,6 +544,8 @@ def _way_faults(adv, quest_id, deed, new):
             yield "%s lies nowhere" % key
         if kind == "handing over" and key not in adv.lies and key not in new:
             yield "nobody can get %r: it lies nowhere, and no deed adds it as newThing" % key
+        elif kind == "handing over" and key not in new and not reached.intersection(adv.lies[key]):
+            yield "nobody can get %r: no way leads from the start to %s" % (key, " or ".join(adv.lies[key]))
         if kind == "puzzle" and adv.puzzles.get(key, {}).get("locationId") != where:
             yield "the puzzle %s is not here" % key
 
@@ -572,7 +574,7 @@ def _deed_faults(adv, quest, deed, reached, new):
                    name for area, name in adv.area_name.items() if area in adv.home[quest["id"]])))
     if "visit" in kinds and len(own) > 1:
         yield ": beingThere stands beside another way, so the visit alone would do the deed"
-    yield from (": " + text for text in _way_faults(adv, quest["id"], deed, new))
+    yield from (": " + text for text in _way_faults(adv, quest["id"], deed, new, reached))
     thing = deed.get("newThing")
     if thing and (not KEY.fullmatch(thing["itemKey"]) or thing["itemKey"] in adv.items):
         yield ": newThing needs an itemKey of its own, a lower-case word with underscores"
@@ -721,7 +723,8 @@ def only_said(adv, answer, good):
     have = {quest["id"] for quest in good["quests"]}
     return {quest["id"]: quest["doneWhen"] for quest in answer["quests"]
             if quest["id"] in adv.main and quest["id"] not in have and quest["doneWhen"].startswith(WHEN_FORM)
-            and not quest["text"] and not any(deed.get("newThing") for deed in quest["deeds"])}
+            and len(quest["doneWhen"]) <= 300 and not quest["text"]
+            and not any(deed.get("newThing") for deed in quest["deeds"])}
 
 
 def without_end(adv, answer):
@@ -735,9 +738,10 @@ def without_end(adv, answer):
     return trial, [row for row in faults(adv, trial, [*(quest["id"] for quest in good), adv.last]) if row[0] == adv.last]
 
 
-def ask_for_deeds(adv, ask):
+def ask_for_deeds(adv, ask, once=False):
     """The three rounds: the deeds, one repair, and once more the last main step alone. ``ask(round, [(quest ids,
-    schema, prompt)])`` gives the quests that each call answered. None when no call answered."""
+    schema, prompt)])`` gives the quests that each call answered. None when no call answered. ``once``: a first round
+    that gave nothing is the last one, for a local server, whose calls have no limit of their own."""
     def asked(turn, parts, prompt, before=None):
         jobs = [(ids, answer_schema(adv, ids), prompt(ids)) for ids in parts]
         answers = ask(turn, jobs)
@@ -745,7 +749,7 @@ def ask_for_deeds(adv, ask):
 
     any_first, answer = asked(0, portions(adv, [quest["id"] for quest, _ in adv.quests]), lambda ids: first_prompt(adv, ids))
     any_second, wrong = False, faults(adv, answer)
-    if wrong:
+    if wrong and (any_first or not once):
         before = answer
         any_second, answer = asked(1, portions(adv, {ident for ident, _ in wrong}),
                                    lambda ids: repair_prompt(adv, before, wrong, ids), before)
@@ -821,13 +825,19 @@ def _sender(builder, progress):
 
 def plan_quests(builder, candidate, progress=None):
     """The deeds of the finished adventure's quests, by the ids it has now, for publish_quests; None when there are none."""
-    from tempfile import TemporaryDirectory
+    import shutil
+    from tempfile import mkdtemp
+
+    from utils.build_inputs import build_provider
 
     candidate = Path(candidate)
     try:
-        with TemporaryDirectory(dir=candidate.parent, prefix=".quests-") as folder:
-            adv = _typed_copy(builder, candidate, Path(folder) / candidate.name)
-        answer = ask_for_deeds(adv, _sender(builder, progress))
+        folder = Path(mkdtemp(dir=candidate.parent, prefix=".quests-"))
+        try:
+            adv = _typed_copy(builder, candidate, folder / candidate.name)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)  # a file that something still holds open goes with the build's folder
+        answer = ask_for_deeds(adv, _sender(builder, progress), once=build_provider() == "lmstudio")
         if answer is None:
             warning(f"QUESTS: no answer; the quests of {builder.config.module_name} stay as they were written",
                     category="module_creation")

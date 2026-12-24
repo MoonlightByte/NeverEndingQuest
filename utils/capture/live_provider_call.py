@@ -858,6 +858,7 @@ class SideWorkScope(LiveTurnScope):
     begun (Load and Reset move the epoch) and at a quit (``stop_requested``)."""
 
     purpose: str = "side_work"
+    spend_build: bool = True  # the cost line counts it with the new adventure, not with the player's turn
     controls_open: bool = False
     start_epoch: int = field(default_factory=lambda: game_epoch())
     stop_requested: threading.Event = field(default_factory=threading.Event)

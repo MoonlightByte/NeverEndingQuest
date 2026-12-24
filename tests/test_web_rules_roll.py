@@ -4962,7 +4962,7 @@ def salt_road(quest_game, monkeypatch):
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
-def test_the_storyteller_is_told_when_a_step_is_done_that_the_game_cannot_see(salt_road):
+def test_the_storyteller_is_told_when_a_step_is_done_that_the_game_cannot_see(salt_road, monkeypatch):
     """The author's sentence stands in the note in place of the title, for a main step in progress that has neither a
     part nor somebody to beat; and in no request as a field."""
     import json
@@ -5002,6 +5002,16 @@ def test_the_storyteller_is_told_when_a_step_is_done_that_the_game_cannot_see(sa
     game.tell(4)
     told, review = quest_parts.notes(game.module)
     assert "sign 4" not in told and '"Ask for the way" (PP004.ask)' in told and review.startswith("Engine note for this review. The quest")
+    # Beside such a step the deeds of the quest at hand are told, however long both are.
+    with monkeypatch.context() as patch:
+        patch.setattr(quest_parts, "MOST_TOLD", 1)
+        patch.setattr(quest_parts, "_by_word", lambda *_: [("only you can tell.", "")])
+        assert quest_parts.notes(game.module) == ("Engine note: only you can tell. The" + told[len("Engine note: the"):], review)
+    with monkeypatch.context() as patch:
+        two = quest_parts.standing(game.module) * 2
+        patch.setattr(quest_parts, "standing", lambda *_, **__: two)
+        patch.setattr(quest_parts, "_by_word", lambda *_: [("only you can tell" + "." * quest_parts.MOST_TOLD, "")])
+        assert quest_parts.notes(game.module)[0].count('"Ask for the way" (PP004.ask)') == len(two) == 2
     # An author who writes no such sentence, or one of another form, gets the game as it was.
     for other in ("When it is over.", "", 7, None):
         for point in plot["plotPoints"]:
