@@ -41,8 +41,10 @@ OUTCOMES = {
     "parley": ("departed", "surrendered"),
     "submission": ("surrendered",),
     "takedown": ("defeated", "died"),
+    "flight": ("fled",),
 }
-DERIVED_METHODS = {"surrendered": "submission", "defeated": "takedown", "died": "takedown"}
+# What became of a foe is the storyteller's to say, how that is booked is the engine's (#2577).
+DERIVED_METHODS = {"surrendered": "submission", "defeated": "takedown", "died": "takedown", "fled": "flight"}
 INCOMPATIBLE = frozenset((
     "transitionLocation", "moveToLocation", "createEncounter", "createNewModule",
     "updatePartyNPCs", "moveOccupant", "returnOccupant", "setOccupantAttitude",
@@ -970,7 +972,9 @@ def plain_departures(actions, origin):
     peace is the ordinary departure it is: it pays nothing, so it needs no
     method. So is what becomes later of a single creature that surrendered here:
     it leaves, or dies; and of members that lie beaten here: they are killed, or
-    set free. Every other row stays as it stands, for `problem` to judge."""
+    set free. A flight never needs a method: the storyteller has no word for it,
+    and each reviewer asked for another one (#2577). Every other row stays as it
+    stands, for `problem` to judge."""
     yielded = {oid for oid, _, stands, kind in (origin.settled if origin is not None else ())
                if (stands, kind) == ("surrendered", "creatures")}
     lying = dict(origin.beaten) if origin is not None else {}
@@ -984,12 +988,13 @@ def plain_departures(actions, origin):
     def plain(action):
         params = action.get("parameters")
         if (origin is None or action.get("action") != "resolveOccupant" or not isinstance(params, dict)
-                or not isinstance(params.get("resolutionMethod"), str) or not isinstance(params.get("occupantId"), str)):
+                or "resolutionMethod" not in params or not isinstance(params.get("occupantId"), str)):
             return action
-        oid, outcome = params["occupantId"], params.get("outcome")
-        in_peace = (params["resolutionMethod"], outcome) == ("parley", "departed") and oid in origin.bystanders
-        after = later(oid, outcome, params.get("count"))
-        if not in_peace and not after:
+        method, oid, outcome = params["resolutionMethod"], params["occupantId"], params.get("outcome")
+        in_peace = (method, outcome) == ("parley", "departed") and oid in origin.bystanders
+        runs = str(outcome).strip().lower() == "fled" and oid.strip() in origin.standing
+        after = not runs and isinstance(method, str) and later(oid, outcome, params.get("count"))
+        if not in_peace and not runs and not after:
             return action
         rest = {key: value for key, value in params.items() if key != "resolutionMethod"}
         if after and occupants.dm_action_line("resolveOccupant", rest, origin.module)[1]:
@@ -1051,12 +1056,16 @@ def is_settlement(action, origin=None):
     params = action.get("parameters")
     if not isinstance(params, dict):
         return False
-    return "resolutionMethod" in params or (
-        # A group needs its method: without one its members leave as before, unpaid.
-        origin is not None and derived_method(action) is not None
-        and any(oid == _resolution(params)[0] for oid, _ in origin.eligible)
-        and not any(oid == _resolution(params)[0] for oid, _ in origin.groups)
-    )
+    if "resolutionMethod" in params:
+        return True
+    if origin is None or derived_method(action) is None:
+        return False
+    oid, _ = _resolution(params)
+    group = dict(origin.groups).get(oid)
+    # A number or a reason that does not fit is for the engine to name: it says what is wrong.
+    return (any(oid == payable for payable, _ in origin.eligible)
+            and (group is None or group.members(params.get("count")) is not None)
+            and not occupants.dm_action_line("resolveOccupant", params, origin.module)[1])
 
 
 def departure_settlements(actions, party, origin, project):

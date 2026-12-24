@@ -1924,8 +1924,7 @@ def test_group_beaten_in_part_still_pays_for_those_who_then_leave(group_game):
 def test_group_leaving_without_a_method_is_counted_and_earns_nothing(group_game):
     game = group_game
     act = game.action(3, method=None)
-    for outcome in ("departed", "surrendered", "defeated"):
-        assert not game.xp.is_settlement(game.action(3, outcome, None), game.xp.freeze(game.party))
+    assert not game.xp.is_settlement(act, game.xp.freeze(game.party))
     apply = game.occupants.apply_dm_action
     assert not apply("resolveOccupant", game.action(5, method=None)["parameters"], "dm:1", game.module, "RO06")["ok"]
     assert "count" not in game.row()
@@ -1968,7 +1967,7 @@ def test_someone_who_is_no_threat_leaves_in_peace_whatever_method_is_named(group
     assert game.occupants.apply_dm_action("resolveOccupant", acts[1]["parameters"], "dm:1", game.module, "RO01")["ok"]
     assert tom not in game.xp.freeze(game.party).bystanders and game.each() == [0, 0]
     # Every other claim about them goes back, and so does one about somebody who is not here.
-    for claim in (_parley(elen, "surrendered"), _parley(elen, "surrendered", "submission"), _parley(elen, "fled"),
+    for claim in (_parley(elen, "surrendered"), _parley(elen, "surrendered", "submission"),
                   _parley(elen, "defeated", "takedown"), _parley(elen, "died", "takedown"), _parley(elen, "departed", "takedown"),
                   _parley(elen, "departed", ["parley"]), _parley([elen]), _parley(tom, "died", "takedown"),
                   _parley("occ:nobody"), _parley("occ:%s/RO06/bandit" % game.module)):
@@ -2047,6 +2046,163 @@ def test_a_group_that_went_two_ways_has_no_one_fate_to_repeat(group_game):
     assert game.row()["count"] == 0 and game.xp.freeze(game.party).cleared == ()
     for row in (game.action(2), game.action(2, "surrendered", "submission")):
         assert _tidied(game, row) == [row]
+
+
+@pytest.mark.parametrize("outcome, method", [
+    ("surrendered", "submission"), ("defeated", "takedown"), ("died", "takedown"), ("fled", "flight")])
+def test_a_group_pays_the_same_without_a_method(bargain, outcome, method):
+    """The reviewer is told that the engine adds the method. That has to hold for a group as for one."""
+    import json
+
+    game, origin = bargain, bargain.xp.freeze(bargain.party)
+    act = game.action(2, outcome, None)
+    assert _tidied(game, act) == [act] and game.xp.is_settlement(act, origin)
+    # A number that cannot be is no settlement: the engine takes the row and says what is wrong with it.
+    for outside in (0, 5, True, "2"):
+        assert not game.xp.is_settlement(game.action(outside, outcome, None), origin)
+        assert game.xp.problem([game.action(outside, outcome, None)], origin) is None
+    apply = lambda count: game.occupants.apply_dm_action(
+        "resolveOccupant", game.action(count, outcome, None)["parameters"], "dm:1", game.module, "RO06")
+    assert not apply(5)["ok"] and "count" not in game.row()
+    game.play(act)
+    assert game.each() == [25, 25] and [(e["outcome"], e["count"]) for e in game.row()["tally"]] == [(outcome, 2)]
+    with open("modules/event_xp.json") as stream:
+        paid, = json.load(stream)["subjects"].values()
+    assert paid == {"source": "settlement", "xp": 50, "method": method, "methodSource": "derived"}
+
+
+SOLO = pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Rival", 1, 1))], indirect=True)
+# What a draft may say of the method: nothing, the ones that were refused in turn, and nonsense.
+SAID = pytest.mark.parametrize("said", [None, "parley", "submission", "takedown", "flight", "", 5, ["parley"]], ids=str)
+
+
+def _flight(oid, said=None, **more):
+    params = {"occupantId": oid, "outcome": "fled", "reason": "ran from the noise", **more}
+    return {"action": "resolveOccupant", "parameters": params if said is None else dict(params, resolutionMethod=said)}
+
+
+@SAID
+def test_two_that_run_are_paid_once_whatever_method_the_draft_names(bargain, said):
+    """Seat 39, calls 213 to 225: two rats scared off by a shout. The first draft had no method and the later ones the
+    wrong one, and two turns were lost. A method that stood in the draft was read as a claim (kit 126, #2577)."""
+    game = bargain
+    act, = _tidied(game, _flight(game.oid, said, count=2))
+    assert act == _flight(game.oid, count=2)
+    game.play(act)
+    assert game.each() == [25, 25] and game.row()["count"] == 0
+    assert game.row()["tally"] == [{"outcome": "fled", "count": 2, "reason": "ran from the noise"}]
+    # They come back and run again: that is on the record, for nothing.
+    game.engine('return occupant "%s" from fled "ran from the noise";')
+    again, = _tidied(game, _flight(game.oid, said, count=2))
+    origin = game.xp.freeze(game.party)
+    assert again == act and game.xp.problem([again], origin) is None and not game.xp.is_settlement(again, origin)
+    game.play(again)
+    assert game.each() == [25, 25] and game.row()["count"] == 0
+    # And back once more, to be beaten: nobody pays twice.
+    game.engine('return occupant "%s" from fled "ran from the noise";')
+    assert game.fight(1, 2) == 0 and game.each() == [25, 25]
+
+
+@SMITHS
+def test_one_of_a_group_runs_and_the_rest_are_beaten(bargain):
+    """An adventure nobody ships: each of the three pays once, however they went."""
+    game = bargain
+    game.play(*_tidied(game, _flight(game.oid, count=1)))
+    assert game.each() == [12, 12] and game.row()["count"] == 2
+    game.engine('return occupant "%s" from fled "ran from the noise";')
+    assert game.row()["count"] == 3 and game.fight(1, 3) == 50 // 2
+
+
+@SOLO
+@SAID
+def test_a_single_foe_that_runs_pays_what_a_parley_pays(bargain, said):
+    game = bargain
+    game.play(*_tidied(game, _flight(game.oid, said)))
+    assert game.each() == [12, 12] and game.row()["tally"][0]["outcome"] == "fled"
+
+
+@SOLO
+def test_a_parley_pays_the_same_as_a_flight(bargain):
+    bargain.play(bargain.action())
+    assert bargain.each() == [12, 12]
+
+
+@POST
+@SAID
+def test_nobody_is_paid_for_who_is_no_threat_and_runs(group_game, said):
+    game = group_game
+    elen, clock = "occ:%s/RO01/ranger_elen" % game.module, {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    acts, origin = _tidied(game, _flight(elen, said), clock), game.xp.freeze(game.party)
+    assert acts == [_flight(elen), clock] and game.xp.problem(acts, origin) is None
+    assert not any(game.xp.is_settlement(act, origin) for act in acts)
+    assert game.occupants.apply_dm_action("resolveOccupant", acts[0]["parameters"], "dm:1", game.module, "RO01")["ok"]
+    assert game.each() == [0, 0]
+
+
+def test_the_method_of_a_flight_is_taken_out_and_of_nothing_else(group_game):
+    import json
+    from dataclasses import replace
+
+    game = group_game
+    origin = game.xp.freeze(game.party)
+    away, nobody = "occ:%s/RO01/ranger_elen" % game.module, "occ:nobody"
+    other = lambda outcome: dict(_flight(game.oid), parameters=dict(_flight(game.oid, "parley")["parameters"], outcome=outcome))
+    for left in (_flight(away), _flight(away, "parley"), _flight(nobody, "parley"), _flight([game.oid], "parley"),
+                 _flight(None, "parley"), dict(_flight(game.oid), parameters=None),
+                 dict(_flight(game.oid, "parley"), action="moveOccupant"),
+                 *map(other, ("departed", "surrendered", "defeated", "died", "joined", "gone", None, ["fled"]))):
+        assert _tidied(game, left, origin=origin) == [left]
+    # Written loosely it is still a flight.
+    loose = _flight(" %s " % game.oid, "parley", count=2)
+    loose["parameters"]["outcome"] = " Fled"
+    act, = _tidied(game, loose, origin=origin)
+    assert "resolutionMethod" not in act["parameters"] and game.xp.is_settlement(act, origin)
+    assert game.xp.problem([act], origin) is None
+    # In a fight, and where the place could not be read, nothing is touched.
+    for blind in (None, replace(origin, eligible=(), standing=())):
+        assert game.xp.plain_departures([_flight(game.oid, "parley")], blind) == [_flight(game.oid, "parley")]
+    assert game.xp.needs_origin(_flight(game.oid))
+    # Text that is right already goes on as it was written.
+    import main
+    text = '{"narration":"They ran.","actions":[%s]}' % json.dumps(_flight(game.oid), separators=(",", ":"))
+    assert main._normalize_dm_candidate(text, game.party, event_origin=origin)[1]["candidate"] == text
+
+
+def test_who_runs_is_settled_before_the_party_goes_on(group_game):
+    game = group_game
+    move, origin = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, game.xp.freeze(game.party)
+    acts = _tidied(game, move, _flight(game.oid, "parley", count=2), origin=origin)
+    assert acts == [_flight(game.oid, count=2), move] and game.xp.problem(acts, origin) is None
+
+
+@CAMP
+def test_a_puzzle_drives_its_foe_away(group_game, tmp_path):
+    """The crab of seat 39 ran after its basket. A puzzle that only an end can solve still asks for that end."""
+    from dataclasses import replace
+
+    game = group_game
+    origin, solve, _, gorvek = _with_puzzles(game, tmp_path)
+    for name in ("lock", "password"):
+        acts = _tidied(game, solve[name], _flight(gorvek, "parley"), origin=origin)
+        assert acts[1] == _flight(gorvek)
+        assert game.xp.problem(acts, origin) == (None if name == "lock" else game.xp.PUZZLE_LINK)
+    eased = replace(origin, puzzles=tuple(replace(p, resolution="flight" if p.linked_id else p.resolution) for p in origin.puzzles))
+    assert game.xp.problem(_tidied(game, solve["password"], _flight(gorvek), origin=eased), eased) is None
+
+
+@pytest.mark.parametrize("said", [None, "parley"])
+def test_the_reviewer_sees_no_method_for_a_flight_and_that_is_what_is_approved(group_game, monkeypatch, said):
+    import json
+    import main
+
+    game, seen = group_game, []
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "unused")
+    monkeypatch.setattr(main, "validate_ai_response", lambda *a, **k: (seen.append(a[0]), (True, a[0]))[1])
+    draft = json.dumps({"narration": "They run.", "actions": [_flight(game.oid, said, count=2)]})
+    result = main._review_fresh_membership_candidate(draft, game.party, [], player_input="Boo!")
+    assert result["status"] == "accepted" and seen == [result["candidate"]]
+    assert json.loads(seen[0])["actions"] == [_flight(game.oid, count=2)]
+    assert result["event_xp_approval"].candidate == result["candidate"]
 
 
 @CAMP
@@ -3149,7 +3305,7 @@ def test_who_is_settled_here_is_settled_before_the_move_wherever_listed(group_ga
     listed = game.action(2)
     listed["parameters"]["occupantId"] = [game.oid]
     along = {"action": "moveOccupant", "parameters": {"occupantId": game.oid, "locationId": "RO03"}}
-    for unusable in ([move, game.action(5)], [move, game.action(2, "fled")], [move, listed], [move, settle, along]):
+    for unusable in ([move, game.action(5)], [move, game.action(2, "died")], [move, listed], [move, settle, along]):
         actions, movement = review(unusable)
         if player_turn:
             assert settle not in actions and actions[0] == move
