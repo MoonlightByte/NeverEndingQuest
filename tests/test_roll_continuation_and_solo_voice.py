@@ -8739,10 +8739,15 @@ def _forge_outline(threads=3, **last):
         moduleTitle="Three Cold Smithies", conceptSummary="Three smithies stand cold, and the town cannot live without them.", storyPromise="The hearths burn again.",
         truthLog=[dict(id="T001", fact="A hound of slag keeps the last smithy.", visibleAtStart=False)],
         opposition=dict(name="Slag Hound", nature="A beast of slag", goal="To keep the old hearth.", method="It lies upon it.", whyNow="The hearth went out."),
-        areas=[dict(roleId="AR%03d" % n, name="Area %d" % n, storyPurpose="Here stand the cold smithies of the town.", environment="town", dangerBand="Low") for n in (1, 2)],
+        areas=[dict(roleId="AR%03d" % n, name="Area %d" % n, storyPurpose="Here stand the cold smithies of the town.", environment="town", dangerBand="Low",
+                    foe=dict(creature="Slag Hound", beatId="B%03d" % (n + 1), guards="It keeps the warmth of the hearth for itself.")) for n in (1, 2)],
         beats=[beat(1, "AR001", []), beat(2, "AR001", ["B001"], isCrescendo=not last), beat(3, "AR002", ["B002"], **last)],
         sideThreads=[dict(id="S%03d" % n, title="Thread %d" % n, hook="Smith %d has lost a hammer and asks for it." % n, mainStoryPayoff="He lends the party his cart.", anchorBeatId="B%03d" % n) for n in range(1, threads + 1)],
-        creatureBriefs=[], continuityTreatment=[], openingWeather="Clear", openingPoliticalClimate="Calm")
+        creatureBriefs=[_slag_hound()], continuityTreatment=[], openingWeather="Clear", openingPoliticalClimate="Calm")
+
+
+def _slag_hound(**other):
+    return dict(dict(name="Slag Hound", concept="A hound made of slag and heat.", storyRole="It keeps the last smithy.", targetCR=1, requiresSubmergedMovement=False, requiresUnsupportedSense=False), **other)
 
 
 def _forge_story(*answers, places=3):
@@ -8775,6 +8780,34 @@ def test_too_few_side_quests_are_asked_for_once_and_cost_no_outline():
     from core.generators.story_first.execution import StageExecutionError
     with pytest.raises(StageExecutionError):
         _forge_story({}, {}, {})
+
+
+def test_every_area_has_a_foe_and_none_costs_an_outline():
+    from core.generators.story_first.contracts import outline_schema
+
+    assert "foe" in outline_schema()["properties"]["areas"]["items"]["required"]
+    accepted, sent = _forge_story(_forge_outline())
+    assert len(sent) == 1 and "\nEvery area has one foe: a creature of creatureBriefs that stands in the way of something" in sent[0]
+    assert [(area["foe"]["creature"], area["foe"]["beatId"]) for area in accepted.value["areas"]] == [("Slag Hound", "B002"), ("Slag Hound", "B003")]
+    strange = _forge_outline(1)
+    strange["areas"][0]["foe"].update(creature=" Soot Rats ", beatId="B001")  # nobody briefed them, and the party begins there
+    strange["areas"][1]["foe"].update(creature="slag hound", beatId="B002")  # that beat is in the other area
+    accepted, sent = _forge_story(strange, _forge_outline())  # asked once, for both things
+    assert len(sent) == 2 and '"expectation":"write 3 side threads"' in sent[1] and '"offending":"[\\"Soot Rats\\"]"' in sent[1]
+    assert len(accepted.value["creatureBriefs"]) == 1
+    accepted, sent = _forge_story(strange, strange)
+    assert len(sent) == 2 and [(area["foe"]["creature"], area["foe"]["beatId"]) for area in accepted.value["areas"]] == [("Soot Rats", ""), ("Slag Hound", "")]
+    hound, rats = accepted.value["creatureBriefs"]
+    assert hound == _slag_hound() and rats == _slag_hound(name="Soot Rats", concept="It keeps the warmth of the hearth for itself.", storyRole="It keeps the warmth of the hearth for itself.", targetCR=0.25)
+
+
+@pytest.mark.parametrize("level, rating", [(1, 0.25), (2, 0.5), (3, 0.5), (4, 1), (5, 1), (8, 2), (20, 5)])
+def test_a_foe_that_nobody_briefed_is_no_hard_one(level, rating):
+    from core.generators.story_first.compilers import settle_foes
+
+    out = dict(_forge_outline(), creatureBriefs=[])
+    settle_foes(out, level)
+    assert [(brief["name"], brief["targetCR"]) for brief in out["creatureBriefs"]] == [("Slag Hound", rating)]
 
 
 @pytest.mark.parametrize("areas, places, count", [(1, 1, 1), (1, 3, 1), (1, 5, 2), (2, 3, 3), (2, 7, 3), (3, 3, 4), (10, 30, 4)])
@@ -8974,7 +9007,6 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
     schemas = {key: json.loads((files / name).read_text()) for key, name in dict(
         map="map_schema.json", plot="plot_schema.json", location="loca_schema.json", locationfile="locationfile_schema.json", monster="mon_schema.json").items()}
     outline = outline or _forge_outline(3, isCrescendo=True)
-    outline["creatureBriefs"] = [dict(name="Slag Hound", concept="A hound made of slag and heat.", storyRole="It keeps the last smithy.", targetCR=1, requiresSubmergedMovement=False, requiresUnsupportedSense=False)]
     known = {room["locationId"]: copy.deepcopy(room) for _, rows in _FORGE_ROOMS.values() for room in rows}
     known["B01"]["npcs"] = [dict(name="Slag Hound", disposition="hostile")]
     rooms(known)

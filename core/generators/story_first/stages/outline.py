@@ -11,7 +11,7 @@ import json
 from utils.xp import normalize_authored_cr
 from typing import Any, Iterable, Mapping, Tuple
 
-from ..compilers import side_story_count, threads_off_the_last_step
+from ..compilers import foes_without_a_brief, settle_foes, side_story_count, threads_off_the_last_step
 from ..contracts import AcceptedOutline, StageEvidence, StorySeed, outline_schema
 from ..execution import (
     CompletionGateway,
@@ -55,7 +55,7 @@ creatures merely to populate locations. Create only story-essential creature ide
 consider the requested location count. Reuse a coherent creature across appropriate scenes
 instead of inventing a new monster for each location. A mixed ten-location module ordinarily
 needs a sparse roster unless the concept makes distinct creatures central; a creature-focused
-seed may legitimately need more, and a social seed may need none. Choose each targetCR by
+seed may legitimately need more. Choose each targetCR by
 considering levelMin, levelMax, likely party composition, and the creature's narrative role
 together. A climactic creature may be stronger only when the module clearly provides
 telegraphing, avoidance, negotiation, environmental leverage, allies, or scaling instructions.
@@ -88,6 +88,10 @@ these overused priors unless the seed explicitly contains them:
             "is not the main task again. Everything that a thread needs is in the area of its "
             "anchorBeatId, and it can be finished there. Anchor them at different beats, never more than "
             "two at the same one. The hook is what the player reads: whom it troubles and what is asked for."
+            "\nEvery area has one foe: a creature of creatureBriefs that stands in the way of something the "
+            "party wants there. It can be fought, and there is always another way past it too. guards says in "
+            "one sentence what it keeps from the party, and why. beatId is the beat of that area where the "
+            "party meets it, never the entry beat, or empty when the area has no other beat."
         )
     )
     return system, user
@@ -108,7 +112,8 @@ def run(
     system_prompt, user_prompt = prompts(seed, blocked_terms)
     schema = outline_schema()
     wanted = side_thread_count(seed.module_controls)
-    short = []  # the first good outline with too few side threads, and its metrics
+    level = seed.module_controls["levelMin"]
+    short = []  # the first good outline that lacks side threads or the brief of a foe, and its metrics
 
     def gate(value):
         metrics = semantic_outline_checks(value, seed.to_prompt_value())
@@ -116,14 +121,25 @@ def run(
             brief["targetCR"] = normalize_authored_cr(brief["targetCR"])
         threads_off_the_last_step(value)
         written = side_story_count(value)
-        # Asked for once more, and never a reason to lose the outline.
-        if written < wanted and not short:
-            short.append((copy.deepcopy(value), metrics))
-            raise SemanticCorrectionError([{
+        unknown = foes_without_a_brief(value)
+        settle_foes(value, level)
+        issues = []
+        if written < wanted:
+            issues.append({
                 "invariant": "side_thread_count",
                 "offending": f"{written} side threads",
                 "expectation": f"write {wanted} side threads",
-            }])
+            })
+        if unknown:
+            issues.append({
+                "invariant": "area_foe_creature",
+                "offending": json.dumps(unknown),
+                "expectation": "give each of these foes a creature brief of the same name",
+            })
+        # Asked for once more, and never a reason to lose the outline.
+        if issues and not short:
+            short.append((copy.deepcopy(value), metrics))
+            raise SemanticCorrectionError(issues)
         return metrics
 
     try:

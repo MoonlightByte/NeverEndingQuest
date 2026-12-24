@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from core.generators.location_prefixes import location_prefix
+from utils.xp import normalize_authored_cr
 
 
 ASCII_TYPOGRAPHY_REPLACEMENTS = MappingProxyType(
@@ -492,6 +493,32 @@ def compile_side_thread_projection(
 def side_story_count(outline: Mapping[str, Any]) -> int:
     """The side threads, and the beats that become side quests in the end."""
     return len(outline["sideThreads"]) + sum(_may_be_left_out(beat) for beat in outline["beats"])
+
+
+def foes_without_a_brief(outline: Mapping[str, Any]) -> List[str]:
+    """The foes of areas that creatureBriefs does not know, each once."""
+    known = {brief["name"].strip().casefold() for brief in outline["creatureBriefs"]}
+    names = [area["foe"]["creature"].strip() for area in outline["areas"]]
+    return list(dict.fromkeys(name for name in names if name.casefold() not in known))
+
+
+def settle_foes(outline: Dict[str, Any], level: int) -> None:
+    """Each area's foe is a creature of creatureBriefs, spelled as there, and stands at a beat of its own area or at
+    none: then the game chooses the place. Never at the entry beat. In place; nothing here loses an outline (#2577)."""
+    for name in foes_without_a_brief(outline):
+        guards = next(area["foe"]["guards"] for area in outline["areas"] if area["foe"]["creature"].strip() == name)
+        outline["creatureBriefs"].append({
+            "name": name, "concept": guards, "storyRole": guards,
+            "targetCR": normalize_authored_cr(max(0.25, level / 4)),  # an easy foe for one hero of this level
+            "requiresSubmergedMovement": False, "requiresUnsupportedSense": False,
+        })
+    known = {brief["name"].strip().casefold(): brief["name"] for brief in outline["creatureBriefs"]}
+    area_of = {beat["id"]: beat["areaRoleId"] for beat in outline["beats"][1:]}
+    for area in outline["areas"]:
+        foe = area["foe"]
+        foe["creature"] = known[foe["creature"].strip().casefold()]
+        if area_of.get(foe["beatId"]) != area["roleId"]:
+            foe["beatId"] = ""
 
 
 def _may_be_left_out(beat: Mapping[str, Any]) -> bool:

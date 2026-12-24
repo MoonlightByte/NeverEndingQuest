@@ -247,6 +247,14 @@ def outline_schema() -> Dict[str, Any]:
                 "type": "string",
                 "enum": ["Low", "Medium", "High", "Very High"],
             },
+            # Asked for in the form itself: an adventure without a fight is not this game (#2577).
+            "foe": _obj(
+                {
+                    "creature": {"type": "string", "minLength": 2},
+                    "beatId": {"type": "string"},
+                    "guards": {"type": "string", "minLength": 20},
+                }
+            ),
         }
     )
     beat = _obj(
