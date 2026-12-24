@@ -2960,6 +2960,126 @@ def smith_game(tmp_path, monkeypatch):
 FORGES, SPRING = "Main quest: Light the Cold Forges.", "Main quest: What Sleeps Under the Spring."
 
 
+@pytest.fixture
+def step_line(smith_game, monkeypatch):
+    """game -> the engine's line for the screen, as the turn loop asks for it."""
+    def look():
+        def read(module, plot):
+            monkeypatch.setattr(smith_game.module.quests, "module_plot", lambda *_args, **_more: plot)
+            return smith_game.module.step_done(module)
+        return smith_game.ask(read)
+    return look
+
+
+def test_the_screen_line_tells_an_ended_main_step_once_and_the_next(smith_game, step_line):
+    game, line = smith_game, 'Your journal: "Light the Cold Forges" is done. Next: "What Sleeps Under the Spring", at Frozen Spring.'
+    assert step_line() is None  # the first look only takes note
+    game.status["M1"], game.began["M1"] = "started", 1
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() == line
+    assert step_line() is None  # once
+    game.status["M1"], game.again["M1"] = "started", 10
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 12
+    assert step_line() == line  # ended again
+    game.status["M2"], game.ended["M2"] = "completed", 20
+    assert step_line() is None  # the adventure is over: it has its own words
+
+
+def test_the_screen_line_is_silent_after_a_load_and_names_several_steps(smith_game, step_line):
+    game = smith_game
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() is None  # an old deed
+    game.steps["M3"] = dict(title="Home to the Hall", location="S00", completion=game.visit("S00"))
+    game.status["M1"] = "started"
+    assert step_line() is None
+    game.status.update(M1="completed", M2="completed")
+    game.ended["M2"] = 12
+    assert step_line() == (
+        'Your journal: "Light the Cold Forges" and "What Sleeps Under the Spring" are done. '
+        'Next: "Home to the Hall", at Gather Hall.')
+
+
+@pytest.mark.parametrize("waits", ["a check", "a rest"])
+def test_the_screen_line_does_not_come_between_a_question_for_a_roll_and_the_roll(smith_game, step_line, monkeypatch, waits):
+    from core.managers import checks_state
+    game = smith_game
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    with monkeypatch.context() as held:
+        held.setattr(checks_state, *(("pending_checks", lambda: [dict(checkId="check-1")]) if waits == "a check"
+                                     else ("pending_rest", lambda: dict(kind="long"))))
+        assert step_line() is None and step_line() is None
+    assert step_line().startswith('Your journal: "Light the Cold Forges" is done.')  # told once the roll is over
+
+
+def test_the_screen_line_forgets_what_it_told_when_the_game_loop_starts(smith_game, step_line):
+    """A Load in the terminal stays in the same process: an early save, then a later one."""
+    game = smith_game
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() is not None
+    game.status.clear(), game.ended.clear()
+    game.module.forget_steps_done()
+    assert step_line() is None
+    game.module.forget_steps_done()
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() is None
+    # The loop forgets before it takes its first turn.
+    loop = next(n for n in ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")).body
+                if isinstance(n, ast.FunctionDef) and n.name == "_main_game_loop")
+    texts = [ast.unparse(n) for n in loop.body]
+    assert texts.index("forget_steps_done()") < next(i for i, text in enumerate(texts) if "quest_leads.step_done(" in text)
+
+
+def test_the_screen_line_waits_for_the_end_of_a_fight(smith_game, step_line, monkeypatch):
+    import json
+    from pathlib import Path
+
+    game = smith_game
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    write = Path.write_text
+
+    def fight(self, text, *args, **more):
+        if self.name == "party_tracker.json":
+            party = json.loads(text)
+            party["worldConditions"]["activeCombatEncounter"] = "S03-E1"
+            text = json.dumps(party)
+        return write(self, text, *args, **more)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", fight)
+        assert step_line() is None
+    assert step_line().startswith('Your journal: "Light the Cold Forges" is done.')
+
+
+def test_the_screen_line_names_no_hidden_place_and_keeps_the_authors_words(smith_game, step_line, monkeypatch):
+    game = smith_game
+    game.rooms["S03"]["doors"] = [dict(name="Slab", type="secret")]
+    assert step_line() is None
+    game.status["M1"], game.ended["M1"] = "completed", 9
+    assert step_line() is None  # nothing that may be named is open
+    game.status["M2"] = "started"
+    assert step_line() == 'Your journal: "Light the Cold Forges" is done. Next: "What Sleeps Under the Spring".'
+    assert step_line() is None
+    game.status["M1"] = "started"
+    assert step_line() is None
+    game.steps["M2"]["publicLead"] = dict(version=1, waypoints=[dict(
+        label="Ask the smiths about the spring", destinationLocationId="S00", recommendedLevel=3)])
+    game.status.update(M1="completed", M2="unstarted")
+    assert step_line() is None  # this author's lead waits until its step has begun, and so does the line
+    game.status["M2"] = "started"
+    assert step_line() == 'Your journal: "Light the Cold Forges" is done. Next: "Ask the smiths about the spring", at Gather Hall.'
+    game.status["M1"] = "started"
+    assert step_line() is None
+    monkeypatch.setattr(game.module, "_hero_level", lambda *_args: 1)
+    game.status["M1"] = "completed"
+    assert step_line() == ('Your journal: "Light the Cold Forges" is done. Next: "Ask the smiths about the spring", '
+                           'at Gather Hall. This may be too hard for you yet.')
+
+
 def test_made_lead_follows_the_open_places_where_the_author_wrote_none(smith_game):
     game = smith_game
     assert game.ask() == [FORGES + " Head to Ashhand Smithy."]  # not begun yet: this is the next step

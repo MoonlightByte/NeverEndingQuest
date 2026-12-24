@@ -54,6 +54,9 @@ NONE_KNOWN = "No known leads yet."
 TOO_HARD = "This may be too hard for you yet."
 FIELD = "publicLead"
 MAX_NOTE = 1024  # bytes of the storyteller's note as serialized
+# The player's own line when a main step has ended: the ended steps, is or are, the next one.
+_STEP_DONE = "Your journal: %s %s done. Next: %s."
+_ENDED: Dict[str, Tuple[str, Set[str]]] = {}  # by game folder: the adventure, its main steps whose end was told
 # The replayed wordings, byte for byte: a changed word needs a new replay.
 _STORYTELLER = (
     "Engine note for the storyteller. Leads this party may be told, from the game's own records: ",
@@ -145,6 +148,55 @@ def _joined(notes, own):
 
 def companion_ways(name, listed):
     return _WAYS_COMPANION % (name, listed)
+
+
+def step_done(module: str, *, root: str = ".") -> Optional[str]:
+    """The engine's line for the player's screen when a main step has ended and another is open,
+    or None. Each end is told once; it waits until the journal has a next main step, as an author
+    may hold one back until it has begun. The first look at an adventure only takes note, so a
+    start, a load or a new adventure tells nothing old. The next step is the journal's own main
+    lead: a place that the journal does not name is not named here."""
+    from core.managers import checks_state
+
+    if checks_state.pending_checks() or checks_state.pending_rest() is not None:
+        return None  # nothing comes between the question for a roll and the roll
+    module, key = str(module or "").replace(" ", "_"), os.path.abspath(root)
+    found = _read(module, quests.module_plot(module, root=root), root, _done)
+    if found is None:
+        return None  # a fight or unusable records: told at a later look
+    ended, following = found
+    known = _ENDED.get(key)
+    told = known[1] & set(ended) if known and known[0] == module else set(ended)
+    _ENDED[key] = module, set(ended) if following else told
+    fresh = [title for quest, title in ended.items() if title and quest not in told]
+    return _STEP_DONE % (_sentence(fresh), "are" if fresh[1:] else "is", following) if fresh and following else None
+
+
+def forget_steps_done(*, root: str = ".") -> None:
+    """A game starts here, or another save was loaded: step_done takes note anew."""
+    _ENDED.pop(os.path.abspath(root), None)
+
+
+def _done(module, plot, party, *records):
+    """({an ended main step: its title in quotes}, the next step in words or None)."""
+    if party["worldConditions"].get("activeCombatEncounter"):
+        return None
+    found = _rows(module, plot, party, *records)
+    if found is None:
+        return None
+    main, _, atlas, level, rows = found
+
+    def quoted(text):
+        return '"%s"' % _label(text).rstrip(".") if _label(text) else None
+
+    ended = {key: quoted(entry.get("title")) for key, parent, entry in rows
+             if parent is None and entry["status"] == quests.COMPLETED}
+    if not main:
+        return ended, None
+    _, entry, way = main[0]
+    place = atlas.waypoint(way)[0] if way else None
+    text = quoted(way["label"] if way else entry["title"]) + (", at %s" % place if place else "")
+    return ended, "%s. %s" % (text, TOO_HARD.rstrip(".")) if _too_hard(way or {}, level) else text
 
 
 def _read(module, plot, root, build):
