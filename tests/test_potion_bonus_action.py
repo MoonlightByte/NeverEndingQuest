@@ -1395,7 +1395,8 @@ def marking(tmp_path, monkeypatch):
                       "Brak": {"name": "Brak"}}
             try:
                 self.events = co.execute_agentic_turn(
-                    str(fight), [c["combatantId"] for c in encounter["creatures"] if c["currentHitPoints"]],
+                    str(fight), [c["combatantId"] for c in encounter["creatures"]
+                                if c["currentHitPoints"] and c["status"] == "alive"],
                     {"Mira": str(mira)}, sheets, line, spell_references=spells, intent_provider=scripted,
                     narrator=lambda *a, **k: {"narration": "Told.", "coveredEventIds": [e["eventId"] for e in a[1]]},
                 )["events"]
@@ -2594,3 +2595,161 @@ def test_the_planner_is_told_of_divine_smite_after_a_hit(paladin, planner_asked,
         paladin.turn("I smite it", FOLLOWS)
         assert pending_turn(paladin)["weaponAttack"]["hitSpell"]
         assert "bonusActionSpellNote" not in planner_asked({"openRollReply": at_the_damage})
+
+
+# The player's target: checked before any die is asked, and never changed in silence.
+def at(target, delta=None, **plan):
+    """A plan at ``target``: its row lists ``delta``, or it lists none."""
+    rows = [] if delta is None else [{"combatantId": target, "hpDelta": delta}]
+    return {"targetId": target, "targets": rows, **plan}
+
+
+def asks(die, phase):
+    return {"requiresPlayerInput": {"kind": "roll", "phase": phase, "die": die, "weaponName": "Longsword",
+                                    "prompt": "Roll %s." % die}}
+
+
+STAB = {"action": "attack", "ability": "Longsword", "abilityRow": attack_row(0)}
+# An attack that also puts something on its target: the planner, not code, asks its dice.
+SHOVE = dict(STAB, effects=[{"op": "add", "combatantId": "g0", "effect": {
+    "name": "Marked", "description": "seen", "durationRounds": 1}}])
+WIS = {"save": {"type": "wisdom", "dc": 12, "halfOnSave": False}}
+
+
+@pytest.fixture
+def fallen(marking):
+    """A fight with Gorvek out of it and the others on their feet; what the player reads is in ``lines``."""
+    def start(foes=("Gorvek", "Brak"), out=("g0",), sheet=None, **row):
+        marking.start(foes=foes, **(sheet or {}))
+        fight, text = marking.files[0]
+        encounter = json.loads(text)
+        for creature in encounter["creatures"]:
+            if creature["combatantId"] in out:
+                creature.update({"currentHitPoints": 0, "status": "dead", **row})
+        fight.write_text(json.dumps(encounter))
+        return marking
+    return start
+
+
+def hit_points(table):
+    return [c["currentHitPoints"] for c in json.loads(table.files[0][1])["creatures"][1:]]
+
+
+@pytest.mark.parametrize("row,told", [
+    ({}, "Gorvek is already down."), ({"status": "unconscious"}, "Gorvek is already down."),
+    ({"status": "defeated"}, "Gorvek is already down."),
+    ({"status": "defeated", "resolution": "fled", "currentHitPoints": 9}, "Gorvek has left the fight."),
+    ({"status": "defeated", "resolution": "yielded", "currentHitPoints": 9}, "Gorvek has left the fight.")])
+@pytest.mark.parametrize("plan", [
+    at("g0", **STAB, **asks("1d20", "attack")), at("g0", **STAB), at("g0", -4, **STAB), at("g0"),
+    at("g0", 0, ability="Charm Person", **WIS), at("g0", 0, ability="Magic Missile"),
+    at("g0", -3, action="improvise", ability="Lamp oil"),
+    at("g0", action="improvise", ability="Lamp oil", **asks("1d4", "damage")),
+    at("g1", **STAB, bonusAction={"featureName": "Off-hand Attack", "targetId": "g0"}),
+    dict(marks("Hex"), targetId="g1")])
+def test_a_target_out_of_the_fight_is_asked_back_before_any_die(fallen, row, told, plan):
+    table = fallen(**row)
+    before, sheet = hit_points(table), table.sheet()
+    assert table.turn("I finish Gorvek.", plan) == told + " Who is your target instead?"
+    assert pending_turn(table)["playerExchanges"][-1]["dmRequest"] == told + " Who is your target instead?"
+    assert table.corrections == [None] and hit_points(table) == before and table.sheet() == sheet
+    assert "weaponAttack" not in pending_turn(table) and pending_turn(table)["stage"] == "intent_pending"
+    # The turn is still the player's: the one they name now is attacked.
+    assert table.turn("Brak, then.", at("g1", **STAB)) == "Longsword attack on Brak: 1d20"
+    table.turn("17")
+    assert table.turn("5") == "turn played" and hit_points(table) == [before[0], 27 - 7]
+
+
+def test_every_name_out_of_the_fight_is_told(fallen):
+    three = {"targets": [{"combatantId": "g%d" % i, "hpDelta": 0} for i in range(3)], "targetId": None,
+             "ability": "Fireball", "save": {"type": "dexterity", "dc": 12, "halfOnSave": True}}
+    foes = ("Wolf_1", "Wolf_2", "Garrick Stoll")
+    assert fallen(foes, ("g0", "g1", "g2")).turn("All.", three) == (
+        "Wolf 1, Wolf 2 and Garrick Stoll are already down. Who is your target instead?")
+    # One of them stands: the spell goes ahead as before.
+    assert "Who is your target" not in fallen(foes, ("g0", "g2")).turn("All.", three)
+
+
+@pytest.mark.parametrize("plan", [
+    at("g0", 5, ability="Cure Wounds"), at("g0", 0, action="improvise", ability="Search"), at("g0", **CHOICE),
+    {"action": "defend", "targetId": None}])
+def test_help_a_search_and_the_planners_own_question_are_not_asked_back(fallen, plan):
+    assert "Who is your target" not in fallen(status="unconscious").turn("I bend over Gorvek.", plan, plan, plan)
+
+
+@pytest.mark.parametrize("answers", [
+    [("14", at("g1", **SHOVE, **asks("1d8", "damage")))],
+    [("14", at("g0", **SHOVE, **asks("1d8", "damage"))), ("2", at("g1", -4, **SHOVE))]])
+def test_the_target_of_the_roll_is_not_changed_in_silence(marking, answers):
+    marking.start(foes=("Gorvek", "Brak"))
+    assert marking.turn("I stab Gorvek.", at("g0", **SHOVE, **asks("1d20", "attack"))) == "Roll 1d20."
+    told = [marking.turn(*answer) for answer in answers]
+    assert told[-1] == "Do you mean Gorvek or Brak?" and "Do you mean Gorvek or Brak?" not in told[:-1]
+    assert hit_points(marking) == [27, 27] and marking.corrections == [None]
+    # The player's word decides, either way; no second question.
+    plan = at("g0", **SHOVE, **asks("1d8", "damage"))
+    if len(answers) == 1:
+        assert marking.turn("Gorvek.", plan) == "Roll 1d8."
+    assert marking.turn("5", at("g0", -7, **SHOVE)) == "turn played" and hit_points(marking)[1] == 27
+
+
+@pytest.mark.parametrize("hero,too_many", [({}, 2), ({"class": "Fighter", "level": 5}, 3)])
+def test_a_corrected_plan_does_not_move_to_another_target(marking, hero, too_many):
+    marking.start(foes=("Gorvek", "Brak"), **hero)
+    refused = dict(at("g0", **STAB), attacks=too_many)
+    assert marking.turn("I stab Gorvek.", refused, at("g1", **STAB)) == "Do you mean Gorvek or Brak?"
+    assert len(marking.corrections) == 2 and hit_points(marking) == [27, 27]
+    assert marking.turn("Gorvek.", at("g0", **STAB)) == "Longsword attack on Gorvek: 1d20"
+    marking.start(foes=("Gorvek", "Brak"), **hero)
+    assert marking.turn("I stab Gorvek.", refused, at("g0", **STAB)) == "Longsword attack on Gorvek: 1d20"
+
+
+@pytest.mark.parametrize("line,answers", [("3", 1), ("Roll it for me.", 2)])
+def test_the_next_attack_of_one_action_may_go_to_another(marking, line, answers):
+    marking.start(foes=("Gorvek", "Brak"), level=5, **{"class": "Fighter"})
+    marking.turn("Gorvek, then Brak.", at("g0", **SHOVE, attacks=2, **asks("1d20", "attack")))
+    plans = [at("g0", **SHOVE, attacks=2, playerRoll={"gameRolls": True}),
+             at("g1", **SHOVE, attacks=2, **asks("1d20", "attack"))][-answers:]
+    assert "Do you mean" not in marking.turn(line, *plans) and len(marking.corrections) == answers
+
+
+def test_a_monsters_plan_is_not_the_players_to_answer_for(fallen):
+    from core.managers import combat_orchestrator as co
+
+    encounter = json.loads(fallen().files[0][1])
+    encounter["creatures"][0].update(status="unconscious", currentHitPoints=0)
+    plan = {"intents": [{"actorId": "g1", "action": "attack", "targetId": "p"}]}
+    assert co._check_player_target(None, encounter, {}, {"actorIds": ["g1"]}, plan, [], None) == []
+
+
+@pytest.mark.parametrize("foe_hp,declared,shown", [(27, -4, 7), (27, -30, 7), (27, -7, 7), (3, -4, 7)])
+def test_the_damage_on_the_screen_is_the_damage_dealt(marking, monkeypatch, foe_hp, declared, shown):
+    from web import shared_state
+
+    told = []
+    monkeypatch.setattr(shared_state, "_player_output_sink", told.append)
+    marking.start(hp=foe_hp)
+    marking.turn("I stab Gorvek.", at("g0", **SHOVE, **asks("1d20", "attack")))
+    marking.turn("14", at("g0", **SHOVE, **asks("1d8", "damage")))
+    plan = at("g0", declared, playerRoll={"phase": "damage", "faces": [[5]]}, **SHOVE)
+    assert marking.turn("5", plan) == "turn played" and hit_points(marking) == [max(0, foe_hp - 7)]
+    assert "Longsword damage on Gorvek: %d, as ruled." % shown in [line.get("content") for line in told]
+
+
+@pytest.mark.parametrize("declared", [-4, -7])
+def test_the_corrected_damage_and_the_marks_own_are_told_apart(marking, monkeypatch, declared):
+    from web import shared_state
+
+    marking.turn("Hex, then the sword.", {**STAB, **marks("Hex")})
+    marking.turn("14")
+    assert marking.turn("1, 1") == "turn played"
+    (left,), told = hit_points(marking), []
+    monkeypatch.setattr(shared_state, "_player_output_sink", told.append)
+    marking.turn("I stab Gorvek.", at("g0", **SHOVE, **asks("1d20", "attack")))
+    marking.turn("14", at("g0", **SHOVE, **asks("1d8", "damage")))
+    assert marking.turn("5, 3", at("g0", declared, playerRoll={"phase": "damage", "faces": [[5]]}, **SHOVE)) == "turn played"
+    (hit,), (rider,) = (marking.events[0]["outcome"][key] for key in ("targets", "damageRiders"))
+    assert hit.get("damage") == (7 if declared == -4 else None)  # kept only where code changed the number
+    lines = [line.get("content") for line in told]
+    assert rider["label"] == "Hex" and hit_points(marking) == [left - 7 - rider["damage"]]
+    assert "Longsword damage on Gorvek: 7, as ruled." in lines and any("Hex" in str(line) for line in lines)

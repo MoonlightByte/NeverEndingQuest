@@ -90,8 +90,11 @@ from core.effects.riders import hit_spells, rider_for
 from core.managers.combat_state import (
     combatant_by_id,
     ensure_combat_state,
+    has_left_fight,
+    is_combatant_targetable,
     is_hostile,
     is_turn_eligible,
+    left_by_resolution,
     normalize_npc_voice_intents,
     resolve_creature_controller,
     valid_pending_delivery,
@@ -1243,6 +1246,85 @@ def _pause_for_refused_item(encounter_path, pending, refusals, voice_intents):
         "The player's item use was refused; waiting for the player's choice",
         player_message=message,
     )
+
+
+def _harmed_by(encounter, intent):
+    """The combatants a player's plan would harm, from its typed fields only:
+    (by the Action, by the bonusAction). A question to the player, a heal and
+    help harm no one."""
+    from core.ai.srd_roll_contracts import lists_damage
+
+    request = intent.get("requiresPlayerInput")
+    request = request if isinstance(request, dict) else {}
+    if request.get("kind") == "choice":
+        return [], []
+    rows = [row for row in intent.get("targets") or [] if isinstance(row, dict)]
+    harms = bool(is_attack_roll_action(intent) or intent.get("save")
+                 or _roll_request_purpose(request) in ("attack", "damage")
+                 or intent.get("action") == "cast" and lists_damage(intent))
+    named = [intent.get("targetId")] if harms else []
+    named += [row.get("combatantId") for row in rows if harms or declared_heal(row) < 0]
+    bonus = intent.get("bonusAction")
+    bonus = bonus if isinstance(bonus, dict) else {}
+    second = [bonus.get("targetId")] if bonus.get("featureName") == OFF_HAND_ATTACK or bonus.get("cast") else []
+    return tuple([found for found in dict.fromkeys(item for item in ids if isinstance(item, str))
+                  if found != intent.get("actorId") and combatant_by_id(encounter, found)]
+                 for ids in (named, second))
+
+
+def _names_joined(encounter, ids, word):
+    names = [_spoken_name(combatant_by_id(encounter, item).get("name")) for item in ids]
+    return (" %s " % word).join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
+def _out_of_reach_question(encounter, ids):
+    """The question when the player's target is down or has left the fight."""
+    left = [item for item in ids if has_left_fight(combatant_by_id(encounter, item))
+            or left_by_resolution(combatant_by_id(encounter, item))]
+    down = [item for item in ids if item not in left]
+    facts = ["%s %s." % (_names_joined(encounter, group, "and"), one if len(group) == 1 else many)
+             for group, one, many in ((down, "is already down", "are already down"),
+                                      (left, "has left the fight", "have left the fight")) if group]
+    return "%s Who is your target instead?" % " ".join(facts)
+
+
+def _check_player_target(encounter_path, encounter, characters, pending, batch, first_aims, voice_intents):
+    """The player's target is checked before any die is asked, and only the
+    player changes it. A target already down or gone, or a plan that moves from
+    the target of the answered roll or of this window's first plan to another,
+    is asked back: nothing is rolled or spent and the turn stays open. An area
+    spell goes ahead while one of its targets stands. Returns the plan's aims."""
+    actor_id = (pending.get("actorIds") or [None])[0]
+    intent = next((item for item in (batch.get("intents") if isinstance(batch, dict) else None) or []
+                   if isinstance(item, dict) and item.get("actorId") == actor_id), None)
+    actor = combatant_by_id(encounter, actor_id)
+    if intent is None or not _is_human_controlled(encounter, actor):
+        return first_aims
+    aims, second = _harmed_by(encounter, intent)
+    fallen = [item for item in aims if not is_combatant_targetable(combatant_by_id(encounter, item))]
+    if not is_attack_roll_action(intent) and len(fallen) < len(aims):
+        fallen = []
+    fallen += [item for item in second if item not in fallen
+               and not is_combatant_targetable(combatant_by_id(encounter, item))]
+    question = _out_of_reach_question(encounter, fallen) if fallen else None
+    if question is None and aims:
+        from core.nql.class_conditions import attack_action_count
+
+        exchanges = live_exchanges(pending)
+        answered = exchanges[-2] if len(exchanges) > 1 else {}
+        rolled = (answered.get("weaponRoll") or {}).get("targetId")
+        before = [[rolled] if combatant_by_id(encounter, rolled) else [], first_aims]
+        if answered and attack_action_count(characters.get(actor.get("name")) or {}) > 1:
+            before = []  # the next attack of the same action may go to another
+        for meant in before:
+            if meant and not set(meant) & set(aims):
+                question = "Do you mean %s?" % _names_joined(encounter, [*meant, *aims], "or")
+                break
+    if question is None:
+        return first_aims or aims
+    _LOGGER.info("Target check: paused for the player: plan aims at %s, before %s", aims + second, first_aims)
+    record_pending_player_request(encounter_path, pending.get("turnId"), question, npc_voice_intents=voice_intents)
+    raise CombatTurnPaused("The player's target is asked back", player_message=question)
 
 
 def _pause_for_refused_resource(encounter_path, pending, refusals, voice_intents):
@@ -2872,8 +2954,9 @@ def _rider_line(encounter, target_id, rider):
 def _ruled_damage_lines(event, encounter, characters):
     """#2127: a player hit T096 ruled (no code score) gets one receipt line per
     target that lost hit points, so damage never changes HP with nothing on
-    screen. The amount is the ruled hpDelta for that target, else (no ruled
-    delta, or a saved target the resolver halved) the HP lost.
+    screen. The amount is the damage code dealt where that is not the ruled
+    hpDelta, else the ruled hpDelta, else (no ruled delta, or a saved target
+    the resolver halved) the HP lost.
     Typed fields only: the actor's type, the outcome targets, the intent."""
     actor = combatant_by_id(encounter, event.get("actorId"))
     if not isinstance(actor, dict) or actor.get("type") != "player":
@@ -2905,7 +2988,7 @@ def _ruled_damage_lines(event, encounter, characters):
             continue
         if type(before) is not int or type(after) is not int or after >= before:
             continue
-        delta = ruled.get(record.get("combatantId"))
+        delta = -record["damage"] if "damage" in record else ruled.get(record.get("combatantId"))
         # A saved target took the resolver's halved damage, not the ruled delta.
         amount = (-delta if type(delta) is int and delta < 0 and record.get("saved") is not True
                   else before - after)
@@ -5003,6 +5086,8 @@ def execute_agentic_turn(
     held_batch = None
     # #1111: the player's faces 3b accepted this window, by answer index.
     accepted_faces = {}
+    # Whom the player's first plan of this window would harm.
+    first_aims = []
     while events is None:
         reused_batch, held_batch = held_batch, None
         if game_roll_rerule:
@@ -5162,6 +5247,9 @@ def execute_agentic_turn(
                 if "playerRoll" in original_answer:
                     swing["playerRoll"] = original_answer["playerRoll"]
                 intents[0] = swing
+            else:
+                first_aims = _check_player_target(encounter_path, encounter, characters, pending, batch,
+                                                  first_aims, immutable_voice_intents)
             _bind_spell_save_targets(batch, encounter, save_targets)
             # #1447: a sheetless observer the batch targets gets its sheet
             # (one build per fight) before any check or resolution reads it.

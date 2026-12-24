@@ -1891,7 +1891,7 @@ def test_spell_save_owner_correction_cannot_switch_target(save_window, face, ask
     with pytest.raises(co.CombatTurnPaused) as pause:
         play("Sacred Flame", premature, changed, face=face, second=True)
     assert len(calls) == 2 and calls[1]["details"]["nonPlayerCombatantId"] == "b"
-    assert pause.value.player_message == "I need one more detail before resolving that action. What do you do?"
+    assert pause.value.player_message == "Do you mean Bandit or Guard?"
     saved = json.loads(path.read_text())
     assert co.open_roll_request(saved["combatState"]["pendingTurn"]) is None
     assert not saved["preroll_cache"].get("consumed", {}).get("saves")
@@ -1924,6 +1924,17 @@ def test_spell_save_owner_target_bound_before_other_actor_correction(save_window
     with pytest.raises(co.CombatTurnPaused) as pause:
         play("Sacred Flame", incomplete, dict(cast, targetId="c"), second=True)
     assert len(calls) == 2 and calls[1]["actorId"] == "c"
+    assert pause.value.player_message == "Do you mean Bandit or Guard?"
+
+
+def test_spell_save_owner_correction_cannot_switch_the_spell(save_window):
+    from core.managers import combat_orchestrator as co
+
+    play, calls, _, cast, _ = save_window
+    incomplete = [cast, dict(actorId="b", mode="known", action="defend")]
+    with pytest.raises(co.CombatTurnPaused) as pause:
+        play("Sacred Flame", incomplete, dict(cast, ability="Vicious Mockery"), second=True)
+    assert len(calls) == 2
     assert pause.value.player_message == "I need one more detail before resolving that action. What do you do?"
 
 
