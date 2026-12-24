@@ -8,6 +8,7 @@ import {
   abilityScores,
   capitalizeWords,
   currencyOf,
+  damageText,
   equipmentFromArray,
   equipmentList,
   filterEquipment,
@@ -123,6 +124,15 @@ describe('skills', () => {
     const rows = skillRows(CHARACTER)
     expect(rows).toContainEqual({ name: 'Stealth', bonus: 5 })
     expect(rows).toContainEqual({ name: 'Arcana', bonus: 3 }) // int 1 + prof 2
+  })
+})
+
+describe('attacks', () => {
+  it.each([
+    ['1d8', 3, '1d8+3'], ['1d6', -1, '1d6-1'], ['1d6', 0, '1d6'], ['1d6', undefined, '1d6'],
+    ['flat', 4, '4'], ['flat', 0, '0'], ['flat', -1, '0'],
+  ])('writes the damage %s with %s as %s', (damageDice, damageBonus, text) => {
+    expect(damageText({ damageDice, damageBonus })).toBe(text)
   })
 })
 

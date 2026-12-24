@@ -85,6 +85,7 @@ from uuid import uuid4
 from contextlib import ExitStack, redirect_stdout, redirect_stderr, nullcontext
 from utils.capture.live_provider_call import LiveProviderSuperseded
 from core.ai import api_client
+from core.combat.attacks import damage_text
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
 register_callsite("T094", "web/web_interface.py", 1816)
 register_callsite("T095", "web/web_interface.py", 4277)
@@ -5055,18 +5056,9 @@ def handle_party_data_request(data=None):
                         if attacks and isinstance(attacks, list) and len(attacks) > 0:
                             # Use the first attack as primary
                             first_attack = attacks[0]
-                            damage_dice = first_attack.get('damageDice', '1d4')
-                            damage_bonus = first_attack.get('damageBonus', 0)
-                            # Format damage string properly
-                            if damage_bonus > 0:
-                                damage_str = f"{damage_dice}+{damage_bonus}"
-                            elif damage_bonus < 0:
-                                damage_str = f"{damage_dice}{damage_bonus}"
-                            else:
-                                damage_str = damage_dice
                             primary_attack = {
                                 'bonus': first_attack.get('attackBonus', 0),
-                                'damage': damage_str,
+                                'damage': damage_text(first_attack),
                                 'name': first_attack.get('name', 'Attack')
                             }
 
@@ -5137,18 +5129,9 @@ def handle_party_data_request(data=None):
                             if attacks and isinstance(attacks, list) and len(attacks) > 0:
                                 # Use the first attack as primary
                                 first_attack = attacks[0]
-                                damage_dice = first_attack.get('damageDice', '1d4')
-                                damage_bonus = first_attack.get('damageBonus', 0)
-                                # Format damage string properly
-                                if damage_bonus > 0:
-                                    damage_str = f"{damage_dice}+{damage_bonus}"
-                                elif damage_bonus < 0:
-                                    damage_str = f"{damage_dice}{damage_bonus}"
-                                else:
-                                    damage_str = damage_dice
                                 primary_attack = {
                                     'bonus': first_attack.get('attackBonus', 0),
-                                    'damage': damage_str,
+                                    'damage': damage_text(first_attack),
                                     'name': first_attack.get('name', 'Attack')
                                 }
 
@@ -5406,18 +5389,9 @@ def handle_initiative_data_request(data=None):
                             if attacks and isinstance(attacks, list) and len(attacks) > 0:
                                 # Use the first attack as primary
                                 first_attack = attacks[0]
-                                damage_dice = first_attack.get('damageDice', '1d4')
-                                damage_bonus = first_attack.get('damageBonus', 0)
-                                # Format damage string properly
-                                if damage_bonus > 0:
-                                    damage_str = f"{damage_dice}+{damage_bonus}"
-                                elif damage_bonus < 0:
-                                    damage_str = f"{damage_dice}{damage_bonus}"
-                                else:
-                                    damage_str = damage_dice
                                 primary_attack = {
                                     'bonus': first_attack.get('attackBonus', 0),
-                                    'damage': damage_str,
+                                    'damage': damage_text(first_attack),
                                     'name': first_attack.get('name', 'Attack')
                                 }
 

@@ -166,6 +166,15 @@ export function saveRows(data: Record<string, unknown>): SaveRow[] {
   })
 }
 
+// ---------- attacks ----------
+
+/** A weapon row's damage: "1d8+3", "1d6-1", "1d6"; a flat row (an unarmed strike) is its number alone. */
+export function damageText(row: Record<string, unknown>): string {
+  const bonus = num(row['damageBonus'])
+  if (str(row['damageDice']).trim() === 'flat') return String(Math.max(0, bonus))
+  return `${str(row['damageDice']) || '1d4'}${bonus ? formatModifier(bonus) : ''}`
+}
+
 // ---------- skills list (NPC detail modal) ----------
 
 export interface SkillRow {

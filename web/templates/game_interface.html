@@ -7004,7 +7004,7 @@
                 html += '<div class="stat-group"><h4>Weapons & Attacks</h4><div class="stat-group-content">';
                 data.attacksAndSpellcasting.forEach(weapon => { 
                     const description = (weapon.description || 'No description available.');
-                    const damageString = weapon.damage || `${weapon.damageDice}+${weapon.damageBonus}`;
+                    const damageString = weapon.damage || (weapon.damageDice === 'flat' ? `${Math.max(0, weapon.damageBonus || 0)}` : `${weapon.damageDice}${weapon.damageBonus > 0 ? '+' : ''}${weapon.damageBonus || ''}`);
                     html += `<div class="feature-item" data-tooltip-title="${escapeLegacyHtml(weapon.name)}" data-tooltip-content="${escapeLegacyHtml(description)}">
                                 <span class="feature-name" style="color: #4CAF50;">${escapeLegacyHtml(weapon.name)} (${escapeLegacyHtml(damageString)})</span>
                              </div>`; 

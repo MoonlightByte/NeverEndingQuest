@@ -5936,3 +5936,14 @@ def test_an_opening_scene_the_provider_declines_never_holds_the_player(new_forge
     assert game.line() is True
     asked = len(game.asked)
     assert game.line() is True and len(game.asked) == asked + 1  # one more request with a line, and its turn goes on
+
+
+@pytest.mark.parametrize("row, text", [
+    ({"damageDice": "1d8", "damageBonus": 3}, "1d8+3"), ({"damageDice": "1d6", "damageBonus": -1}, "1d6-1"),
+    ({"damageDice": "1d6", "damageBonus": 0}, "1d6"), ({"damageDice": "1d6+2"}, "1d6+2"), ({}, "1d4"),
+    ({"damageDice": "flat", "damageBonus": 4}, "4"), ({"damageDice": "flat", "damageBonus": -1}, "0"),
+])
+def test_a_weapon_rows_damage_is_written_for_a_player(row, text):
+    from core.combat.attacks import damage_text
+
+    assert damage_text(row) == text
