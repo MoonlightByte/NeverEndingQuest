@@ -2208,7 +2208,8 @@ def test_a_game_begun_in_october_gets_the_settled_rooms_and_the_leads(tmp_path, 
     expected, old = plot, copy.deepcopy(plot)
     scenes = {}
     for key, entry in [(e["id"], e) for point in old["plotPoints"] for e in (point, *point["sideQuests"])]:
-        scenes.update({row["locationId"]: row for row in entry.pop("completedScenes", ()) if key == done})
+        for part in (entry, *entry.pop("parts", ())):
+            scenes.update({row["locationId"]: row for row in part.pop("completedScenes", ()) if key == done})
         entry.pop(FIELD, None)
         if key == quest:
             assert entry["involvedLocations"] != places
@@ -2327,7 +2328,10 @@ def test_completed_scene_linked_install_root_zero_opens(restored_scene, monkeypa
               "missing clapper hidden", "Re-hang the recovered clapper", "damaged bell frame")),
     ("TW02", ("Stealth DC 13", "ONE Stealth check", "Stealth check is asked", "On a failure the ambush is sprung")),
 ])
-def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here, stale):
+@pytest.mark.parametrize("begun", ["before the parts", "with them"])
+def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here, stale, begun):
+    """A tower's text changes with its own bell; the other two texts wait for all three. In a game begun before the
+    quest had parts all of them wait for the quest."""
     import json
     from utils import completed_scenes, shipped_modules
     module = "The_Thornwood_Watch"
@@ -2339,7 +2343,12 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
     before = json.dumps(room)
     plot = json.loads((src / "module_plot_BU.json").read_bytes())
     quest = plot["plotPoints"][0]["sideQuests"][0]
-    scene = next(row for row in quest.pop("completedScenes") if row["locationId"] == here)
+    owner, scene = next(("." + owner["id"] if owner is not quest else "", row) for owner in (quest, *quest["parts"])
+                        for row in owner.get("completedScenes", ()) if row["locationId"] == here)
+    assert bool(owner) == (here in ("RO04", "RO05", "RO06"))
+    if begun == "before the parts":
+        del quest["completedScenes"], quest["parts"]
+        owner = ""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(shipped_modules, "install_root", lambda: str(root))
     local = Path("modules") / module
@@ -2348,7 +2357,7 @@ def test_completed_scene_bells_in_story_and_reviewer(tmp_path, monkeypatch, here
     for name in ("module_plot.json", "module_plot_BU.json"):
         (local / name).write_text(json.dumps(plot))
     state = dict(format="nql-live-state", places=["loc:%s/%s" % (module, here)],
-                 quests=[dict(id="quest:%s/SQ001" % module, status="completed")])
+                 quests=[dict(id="quest:%s/SQ001%s" % (module, owner), status="completed")])
     Path("live_state.json").write_text(json.dumps(state))
     bodies = _scene_inputs(room, module, area_id, monkeypatch)
     for body in bodies:
@@ -2403,7 +2412,7 @@ def test_second_ways_reach_story_and_reviewer(tmp_path, monkeypatch, here, ways,
         (local / name).write_bytes((src / "module_plot_BU.json").read_bytes())
     Path("live_state.json").write_text(json.dumps(dict(
         format="nql-live-state", places=["loc:%s/%s" % (module, here)],
-        quests=[dict(id="quest:%s/SQ001" % module, status=bells)])))
+        quests=[dict(id="quest:%s/SQ001%s" % (module, part), status=bells) for part in ("", ".east", ".west", ".north")])))
     swapped = completed_scenes.project(module, room) is not room
     assert swapped == (here != "RO03" and bells == "completed")
     story, _arrival, *reviews = _scene_inputs(room, module, "RO001", monkeypatch)  # arrival prose gets no instructions
@@ -2567,7 +2576,7 @@ def test_open_quest_context_separates_author_from_progress(tmp_path, monkeypatch
     plot = json.loads(source.read_bytes())
     side = next(row for key, _, row in quest_record.entries(plot) if key == "SQ001")
     authored = side["plotImpact"]
-    assert "Then the DM closes this quest with updatePlot." in authored
+    assert "The quest is done when all three bells ring again" in authored and "updatePlot" not in authored
     progress = "All three repairs recorded."
     side.update(status="in progress", plotImpact=progress)
     (folder / "module_plot.json").write_text(json.dumps(plot))
@@ -2921,6 +2930,9 @@ def test_a_direction_ends_with_the_part_it_leads_to(waypoint_game):
     assert game.lines() == [first + " Head to Ford."]
     _travel(game, ("-A01", 5), ("+A02", 6))
     assert game.lines() == [first + " You're at Ford."]
+    game.parts["S1.ford"] = "completed"
+    assert game.lines() == [second + " Head to Old Gate."]  # done on the first visit, before they leave
+    game.parts["S1.ford"] = "unstarted"
     _travel(game, ("-A02", 7), ("+A01", 8))
     assert game.lines() == [first + " Head to Ford."]  # been there, not mended
     _travel(game, ("-A01", 9), ("+A02", 10))
@@ -3110,6 +3122,29 @@ def test_bad_public_lead_is_dropped_whole(lead):
 
 
 @pytest.mark.parametrize("module", ["The_Thornwood_Watch", "Keep_of_Doom"])
+def test_every_way_to_finish_a_shipped_part_is_in_the_module(module):
+    """Its check is offered in its room, once, and no other deed there has the same skill and DC. Its things lie somewhere."""
+    import json
+    from utils import quest_parts
+    folder = Path(__file__).parents[1] / "modules" / module
+    rooms = {r["locationId"]: r for f in sorted((folder / "areas").glob("*_BU.json")) for r in json.loads(f.read_text())["locations"]}
+    lying = {row["itemKey"] for room in rooms.values() for row in room.get("lootItems", [])}
+    parts = quest_parts.declared(json.loads((folder / "module_plot_BU.json").read_text()))
+    assert {key: list(own) for key, own in parts.items()} == dict(Keep_of_Doom={}, The_Thornwood_Watch=dict(
+        SQ001=["SQ001.east", "SQ001.west", "SQ001.north"], SQ002=["SQ002.chest", "SQ002.home"],
+        SQ007=["SQ007.reach", "SQ007.heartwood", "SQ007.rite"], PP004=["PP004.malarok", "PP004.stone"]))[module]
+    for key, part in [row for own in parts.values() for row in own.items()]:
+        way = quest_parts.ways(part)
+        assert way, key
+        for row in way.get("checks", ()):
+            room, check = rooms[row["locationId"]], (row["stat"], row["dc"])
+            assert len(room["dcChecks"]) - len(quest_parts.without_spent(room, {check: ""})["dcChecks"]) == 1, key
+            assert not [fact["name"] for kind in ("readables", "leads") for fact in room.get("typedFacts", {}).get(kind, [])
+                        if (fact.get("check", {}).get("stat"), fact.get("check", {}).get("dc")) == check], key
+        assert {row["itemKey"] for row in way.get("handedOver", ())} | set(way.get("found", ())) <= lying, key
+
+
+@pytest.mark.parametrize("module", ["The_Thornwood_Watch", "Keep_of_Doom"])
 def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     import copy, json
     from core.validation.validate_module_files import ModuleValidator
@@ -3122,16 +3157,16 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     before = copy.deepcopy(plot)
     assert clean_leads(plot, rooms) == [] and plot == before
     leads = {key: e["publicLead"] for key, _, e in quest_record.entries(plot) if "publicLead" in e}
-    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 19, "Keep_of_Doom": 14}[module]
+    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 24, "Keep_of_Doom": 14}[module]
     levels = {key: [w.get("recommendedLevel") for w in lead["waypoints"]] for key, lead in leads.items()
               if any("recommendedLevel" in w for w in lead["waypoints"])}
-    assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP004=[3]), Keep_of_Doom=dict(
+    assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP003=[None, None, 3], PP004=[3, None, None]), Keep_of_Doom=dict(
         PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
     ready = [key for key, lead in leads.items() if key.startswith("SQ") and lead.get("activation") == "ready"]
     assert ready == dict(The_Thornwood_Watch=["SQ001", "SQ002", "SQ004"], Keep_of_Doom=["SQ001", "SQ002"])[module]
     if module == "The_Thornwood_Watch":  # Sila does not know where the chest is, and the row must not say
-        assert leads["SQ002"]["waypoints"][0] == _way(
+        assert leads["SQ002"]["waypoints"][2] == _way(
             "Search around Trader's Rest for the trail to Sila's stolen chest", "RO03",
             publicRoad=["RO01", "RO03"], activation="started")
     going_back = [(k, w["until"]["revisited"]) for k, lead in leads.items() for w in lead["waypoints"]
@@ -3406,7 +3441,7 @@ _REVIEW_R4B = (
 def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, monkeypatch):
     import json
     import shutil
-    from utils import quest_leads, quest_record
+    from utils import quest_leads, quest_parts, quest_record
 
     monkeypatch.chdir(tmp_path)
     module = "The_Thornwood_Watch"
@@ -3438,7 +3473,7 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
             format="nql-live-state", characters=[dict(id="char:hilda", location="loc:%s/%s" % (module, here))],
             quests=[dict(id="quest:%s/%s" % (module, key), status=status.get(key, "unstarted"),
                          log=[dict(kind="started", tick=1)] if key in status else [])
-                    for key, _, _ in quest_record.entries(plot)],
+                    for key, _, _ in quest_parts.with_entries(plot)],
             journal=dict(entries=[dict(id="journal:%s/%d/%s" % (module, n, kind), kind=kind, place="loc:%s/%s" % (module, end), tick=n)
                                   for n, move in enumerate(moves) for kind, end in zip(("departure", "arrival"), move)]),
             map=dict(party=["char:hilda"], closed=[], hazards=[],
@@ -3450,7 +3485,10 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
 
     # replay21 S1: the party has been to Trader's Rest, and Sila's quest has not begun. Her lead stays until it does.
     ask = ("Ask Trader Sila about the stolen goods at Trader's Rest. ", "The road from here: Trader's Rest.", "The party is there now.")
-    grove = "(1) Find where the corruption comes from at Blighted Thornbriar Grove. The road from here: Trader's Rest, then North Tower Overlook"
+    # The party has been to the grove, so the way on is the one beyond it.
+    Path("characters/hilda.json").write_text(json.dumps(dict(level=3)))
+    grove = ("(1) Follow the corruption beyond the grove to its source at The Corrupted Nexus. The road from here: Trader's Rest, "
+             "then North Tower Overlook")
     status.update(PP002="completed", PP003="started", SQ001="completed", SQ004="completed")
     walked = [*seen, "TW02", "TW05", "NC01", "NC02"]
     for path in (folder / "areas").glob("*001.json"):
@@ -3463,7 +3501,7 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
     told, reviewed = (_told(note) for note in stand("RO01", walked, moves))
     assert told == "%s. (2) %s%s" % (grove, *ask[:2])
     assert reviewed == ("%s, then Ambush Site, then Bandit Trail, then Bandit Stronghold, then Corrupted Entry Cave, then "
-                        "Blighted Thornbriar Grove. (2) %s%s" % (grove, *ask[:2]))
+                        "Blighted Thornbriar Grove, then The Corrupted Nexus. (2) %s%s" % (grove, *ask[:2]))
     assert _told(stand("RO03", walked)[0]).endswith("(2) " + ask[0] + ask[2])
     status["SQ002"] = "started"
     for here in ("RO01", "RO03"):
@@ -3471,6 +3509,35 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
         assert "(2) Search around Trader's Rest for the trail to Sila's stolen chest at Trader's Rest. " in text and "Ask" not in text
     status["SQ002"] = "completed"
     assert "Sila" not in stand("RO01", walked)[0]
+
+    # The parts of a quest say where to go next; a game begun before it had them keeps to the places seen.
+    def first(here="RO01", places=walked):
+        return _told(stand(here, places)[0]).split(" at ")[0][4:]
+
+    status.update(PP003="completed", PP004="completed", PP005="completed", SQ001="started")
+    for done, places, wanted in (("", walked, "Get the East Tower's bell ringing again"), ("east", walked, "Ask Quartermaster Brann for the spare crystal"),
+                                 ("", [*walked, "RO02"], "Get the West Tower's bell ringing again"),
+                                 ("west", [*walked, "RO02", "RO05"], "Get the North Tower's bell ringing again")):
+        status.update({"SQ001." + done: "completed"} if done else {})
+        assert first(places=places) == wanted
+    status.update(SQ001="completed", SQ002="started")
+    for done, places, wanted in (("", walked, "Search around Trader's Rest for the trail to Sila's stolen chest"),
+                                 ("", [*walked, "RO05"], "Search the waystation for the raiders' cache"),
+                                 ("chest", [*walked, "RO05"], "Bring the iron-banded chest back to Trader Sila")):
+        status.update({"SQ002." + done: "completed"} if done else {})
+        assert first(places=places) == wanted
+    status.update(SQ002="completed", PP004="started", PP005="unstarted")
+    assert first() == "Stop the ritual"
+    status["PP004.malarok"] = "completed"
+    assert first() == "Ask the hermit"
+    status["SQ003"] = "completed"
+    assert first() == "Break the Voidstone"
+    for _, _, entry in quest_record.entries(plot):
+        entry.pop("parts", None)
+    (folder / "module_plot.json").write_text(json.dumps(plot))
+    assert first() == "Stop the ritual"
+    status.update(PP004="completed", PP005="completed", SQ001="started")
+    assert first(places=[*walked, "RO02"]) == "Get the West Tower's bell ringing again"
 
 
 def _told(note):

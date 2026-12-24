@@ -2328,7 +2328,7 @@ def test_what_changes_hands_goes_behind_the_settlement_wherever_it_is_listed(bar
     clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
     move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
     quest = {"action": "updatePlot", "parameters": {"plotPointId": "PP001", "newStatus": "in progress", "plotImpact": "Peace."}}
-    early = {"action": "updatePlot", "parameters": dict(quest["parameters"], plotPointId="PP004", newStatus="completed")}
+    early = {"action": "updatePlot", "parameters": dict(quest["parameters"], plotPointId="PP005", newStatus="completed")}
     take = {"action": "acquireItem", "parameters": {"characterName": "Mara", "itemName": "Rope", "quantity": 1}}
     origin = game.xp.freeze(game.party)
 
@@ -2710,6 +2710,9 @@ def quest_game(group_game, tmp_path, monkeypatch):
 
     def record(verb, ident):
         game.now += 1
+        for part in quest_record.played_parts(".", game.module).get(ident, ()) if verb == "complete" else ():
+            assert game.occupants.request('complete quest "quest:%s/%s" impact "Part.";' % (game.module, part),
+                                          "quest-test:" + part)["ok"]  # a quest with parts ends with them
         line = '%s quest "quest:%s/%s" %s "Done.";' % (
             verb, game.module, ident, "because" if verb == "reopen" else "impact")
         reply = game.occupants.request(line, "quest-test:%d" % game.now)
@@ -2889,7 +2892,7 @@ def test_a_refusal_beside_a_finished_task_applies_nothing(helper_reply, monkeypa
 def test_only_a_quest_update_the_record_takes_lets_a_settlement_go_first(helper_reply):
     game = helper_reply
     origin, foe = game.xp.freeze(game.party), game.action(2)
-    early = {"action": "updatePlot", "parameters": dict(game.done["parameters"], plotPointId="PP004")}
+    early = {"action": "updatePlot", "parameters": dict(game.done["parameters"], plotPointId="PP005")}
     unknown = {"action": "updatePlot", "parameters": dict(game.done["parameters"], plotPointId="PP999")}
     sheet = {"action": "updateCharacterInfo", "parameters": {"characterName": "Mara", "changes": "A scratch."}}
     live = (game.root / "live_state.json").read_bytes()
@@ -3063,11 +3066,11 @@ def sylara_game(quest_game, monkeypatch, tmp_path):
     monkeypatch.setattr(main, "display_dm_narration", lambda *a, **k: None)
     rows = {
         "freed": {"action": "updatePlot", "parameters": {
-            "plotPointId": "SQ007", "newStatus": "completed", "plotImpact": "The grove is clean and Sylara is free."}},
+            "plotPointId": "SQ007.rite", "newStatus": "completed", "plotImpact": "The grove is clean and Sylara is free."}},
         "calmed": {"action": "updatePlot", "parameters": {
             "plotPointId": "SQ007", "newStatus": "in progress", "plotImpact": "Sylara weeps the tears."}},
         "freed-long": {"action": "updatePlot", "parameters": {
-            "plotPointId": game.module + "/SQ007", "newStatus": "completed", "plotImpact": "Sylara is free."}},
+            "plotPointId": game.module + "/SQ007.rite", "newStatus": "completed", "plotImpact": "Sylara is free."}},
         "peace": stand_down(game.oid),
         "goes": {"action": "resolveOccupant", "parameters": {
             "occupantId": game.oid, "outcome": "departed", "reason": "agreed to go", "resolutionMethod": "parley"}},
@@ -3224,7 +3227,7 @@ def test_a_puzzle_pays_beside_somebody_said_to_have_joined(group_game, monkeypat
 
 @GROVE
 def test_sylaras_quest_as_the_module_writes_it(sylara_game):
-    """Her place's text and the reviewer's list of quests the engine closes agree on who ends it."""
+    """Her place's text, the parts of her quest and the reviewer's list of quests the engine closes agree on who ends it."""
     import json
     from utils import quest_record
 
@@ -3232,8 +3235,8 @@ def test_sylaras_quest_as_the_module_writes_it(sylara_game):
     folder = game.root / "modules" / game.module
     (grove,) = [room for room in json.loads((folder / "areas" / "NCW001_BU.json").read_text())["locations"]
                 if room["locationId"] == "NC02"]
-    assert ("Once she is freed, not only calmed, the DM closes her quest (SQ007) with updatePlot in that same response."
-            in grove["dmInstructions"])
+    assert "The rite frees her; calming her does not." in grove["dmInstructions"] and "updatePlot" not in grove["dmInstructions"]
+    assert list(quest_record.played_parts(".", game.module)["SQ007"]) == ["SQ007.reach", "SQ007.heartwood", "SQ007.rite"]
     assert "SQ007" not in quest_record.typed_open_ids(game.module)
     for name in ("module_context.json", "module_context_BU.json"):
         assert json.loads((folder / name).read_text())["plot_scopes"]["SQ007"] == "NCW001"
@@ -3325,7 +3328,7 @@ def test_side_quest_pays_once_through_reopening_and_load(quest_game):
 
     game, files = quest_game, ("live_state.json", "modules/event_xp.json", "characters/mara.json", "characters/hilda.json")
     game.record("complete", "SQ002")  # finished before this rule met the save: never paid
-    assert not game.quests.settle() and game.ledger()["quests"]["closed"] == {game.module: ["SQ002"]}
+    assert not game.quests.settle() and "SQ002" in game.ledger()["quests"]["closed"][game.module]
     game.record("complete", "SQ001")
     game.record("complete", "PP001")  # the main story pays nothing
     unpaid = {name: (game.root / name).read_bytes() for name in files}
@@ -3724,11 +3727,19 @@ def test_a_later_deed_brings_the_ones_it_needs(forges):
     game.look()
     assert game.row()["status"] == "completed"
 
+    # Whoever closed it first, what the storyteller opens again stays open.
+    def anew(own):
+        (game.root / "live_state.json").unlink()
+        quest_record._VIEW_CACHE.clear()
+        assert game.occupants.request(view=("loc:%s/RO06" % game.module,))["ok"]
+        game.begin(own)
+
+    anew(parts)
+    game.tell("SQ001.ask", "completed"), game.tell("SQ001.ask", "reopened"), game.tell("SQ001.hide", "completed")
+    game.look()
+    assert game.states()["ask"] == "started" and game.states()["hide"] == "completed"
     # The last deed closes them all, and the quest ends with its own words, not with those of the deeds before it.
-    (game.root / "live_state.json").unlink()
-    quest_record._VIEW_CACHE.clear()
-    assert game.occupants.request(view=("loc:%s/RO06" % game.module,))["ok"]
-    game.begin(parts[:2] + [{"id": "bellows", "label": "Mend the bellows", "after": ["hide"]}])
+    anew([{"id": "bellows", "label": "Mend the bellows", "after": ["hide"]}] + parts[:2])
     assert game.tell("SQ001.bellows", "completed", impact="Dagny's bellows breathe again.")["outcome"] == "applied"
     game.look()
     assert game.row()["status"] == "completed" and set(game.states().values()) == {"completed"}
@@ -3790,7 +3801,9 @@ def test_what_a_finished_deed_brings_to_a_place_is_told_once(forges, monkeypatch
     one it warns of is still there. Not before, not twice, and not after a road that was walked in between."""
     import copy
     import main
+    from pathlib import Path
     from core.nql import occupants
+    from core.validation.validate_module_files import ModuleValidator
     from utils import completed_scenes
 
     game = forges
@@ -3832,6 +3845,9 @@ def test_what_a_finished_deed_brings_to_a_place_is_told_once(forges, monkeypatch
     game.begin(watched)
     game.tell("SQ001.upper", "completed")
     assert line not in told()  # whom it warns of is gone
+    check = ModuleValidator(game.root / "modules" / game.module, Path(main.__file__).parent / "schemas")
+    check.validate_typed_facts()
+    assert "SQ001.upper: 'thief_chief' is not an occupant of RO06" in check.results["typed_facts"]["errors"]
     here.append("thief_chief")
     assert line in told()
     for odd in (dict(text=""), dict(text="x" * 241), dict(text="Rauch \u00fcber"), dict(text=line, present=[]), dict(text=line, present="thief"),
@@ -4113,6 +4129,49 @@ def test_what_is_told_of_the_parts(forges):
     assert told.startswith("Engine note: the quest") and review.startswith("Engine note for this review. The quest")
     told, review = two("Ask " + "o" * 400)
     assert "(SQ002)" in told and "(SQ002)" in review and "SQ001" not in told + review
+
+
+@pytest.mark.parametrize("ending", ["a blow", "a life"])
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC05"), ("My_Own_Module", "NC05")], indirect=True)
+def test_the_fall_of_the_villain_does_not_end_what_he_began(quest_game, ending):
+    """Seat 38, screens 307-327: the sorcerer fell, the main step closed, and the stone that made him still stood. Both are
+    the step now. What is left is told there, and the journal shows where to go for it."""
+    import json
+    import shutil
+    from core.managers import checks_state
+    from utils import completed_scenes, quest_parts, quest_record
+
+    game, module = quest_game, quest_game.module
+    folder = game.root / "modules" / module
+    shutil.copy(folder / "module_plot_BU.json", folder / "module_plot.json")
+    for ident in ("PP001", "PP002", "PP003"):
+        game.record("complete", ident)
+    status = lambda ident: quest_record.quest_view(module)[ident]["status"]  # noqa: E731
+    room = next(r for r in json.loads((folder / "areas/NCW001_BU.json").read_text())["locations"] if r["locationId"] == "NC05")
+    see = lambda: completed_scenes.project(module, room)  # noqa: E731
+    quest_record.apply_typed_completions(module)
+    game.record("start", "PP004")
+    assert see() is room and "Destroy the Voidstone" in quest_parts.notes(module)[0]
+    assert game.occupants.request('resolve occupant "occ:%s/NC05/malarok_the_corruptor" as defeated;' % module, "falls")["ok"]
+    assert quest_record.apply_typed_completions(module) == []
+    assert [status(key) for key in ("PP004.malarok", "PP004.stone", "PP004", "PP005")] == [
+        "completed", "unstarted", "started", "unstarted"]
+    story, review = quest_parts.notes(module)
+    for text in (story, review):
+        assert 'Done: "Defeat Malarok the Corruptor". Still open: "Destroy the Voidstone" (PP004.stone).' in text
+        assert "Athletics DC 12" in text
+    left = see()
+    assert "still pulses" in left["description"] and len(left["dcChecks"]) == 3 and "offers its own life" in left["dmInstructions"]
+    if ending == "a blow":
+        checks_state.add_result("a roll", won=_won(module, "NC05"))
+        assert quest_record.apply_typed_completions(module) == ["PP004"]
+    else:
+        answer = quest_record.apply_update(dict(plotPointId="PP004.stone", newStatus="completed",
+                                                plotImpact="The Hart gave its life, and the stone is dead."), "life", module)
+        assert answer["outcome"] == "applied"
+        quest_record.apply_typed_completions(module)
+    assert status("PP004") == "completed" and quest_parts.notes(module) is None
+    assert "The Voidstone is dead" in see()["description"] and see()["dcChecks"] == [] and "nothing is left to do" in see()["dmInstructions"]
 
 
 @pytest.fixture

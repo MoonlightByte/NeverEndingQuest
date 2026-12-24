@@ -172,7 +172,7 @@
         "EXPEDITION SUPPORT (after interrogation): Scout Kira immediately volunteers to join the expedition once the bandit camp location is revealed",
         "SUPPLY LOGISTICS (when preparing): Strange reports suggest supernatural corruption - supplies and preparation will be crucial"
       ],
-      "dmInstructions": "PRIORITY STAGING: Elen should focus on the main crisis initially. She prioritizes: 1) Getting intel from Rusk about bandit command structure (main plot critical path). Whether or not Rusk talks, before the party first leaves the post Elen should: FIRST mention that Scout Kira is eager to help and can join the party for the expedition. SECOND, Elen advises against going up the Bandit Trail at once: first ring the three tower bells again (SQ001), so the rangers' warning reaches anyone on the trail: the North Tower's clapper was stolen (North Tower Overlook), the East Tower's bell is choked by thorn vines (Scout's Watch at the East Tower), and the West Tower's harmonic crystal was shattered (Forgotten Waystation at the West Tower). In that briefing, have Elen say, \"Ask Quartermaster Brann at the Supply Depot for the spare crystal.\" The silent bells above this table only repeat the towers' bells; nothing here can be mended, and they ring again when the towers do. And she advises the party to look into the Wolf's Den north of the Ambush Site, where her scout Ranger Gareth went after the bandits and has not come back (SQ004). The Bandit Trail and the stronghold are written for a party that has done both, about level 2. The merchant's problem (SQ002) can be mentioned if the party asks about supplies or other concerns. Emphasize the tense atmosphere and highlight Rusk's fear when speaking of Malarok. Elen is the outpost's commander. She does not join the party under any persuasion; her place is here until the debt is paid, and then she rides to Harrow's Hollow (PP005). HELP FOR THE ASSAULT: once the party has seen the stronghold for itself (been there or scouted it; Rusk's account does not count), and asks Elen for help with the assault, she sends Ranger Marcus, and Ranger Gareth too if he was rescued from the Wolf's Den, to fight beside the party at the stronghold. Add each with updatePartyNPCs (operation add): Marcus by his occupant id here, with helperTaskId quest:The_Thornwood_Watch/PP002 (he helps until that quest ends); Gareth by occ:The_Thornwood_Watch/TW06/ranger_gareth (if he was recorded departed when he went home, first bring him back with returnOccupant on that id, outcome departed). Both are temporary help. The game ends Marcus's help when the stronghold quest is completed or fails. When the game records him leaving the party, just narrate it with no party action. The assault ends when the party gives up or takes the stronghold (Gorvek beaten, captured or fled and his band no longer fighting). If the assault has ended and Marcus is still on the party roster, use updatePartyNPCs remove with his occupantId on a turn without travel. If he is off the roster, travel can go ahead without a party action for him. After his release, use the scene record for Marcus's whereabouts. Describe his return to the Command Post when the game records it. He is in service and holds the outpost when Elen leaves (PP005). Gareth stays if he was already a companion before Elen sent help. If Elen sent him just for the assault, he leaves when it ends unless the player asks him to stay and he agrees. Play a request to stay as any other recruitment, with Gareth answering in character and no automatic yes. If he leaves the party away from the Command Post, he intends to go back there with Marcus if they are together. For that assault-only departure, use updatePartyNPCs remove only if Gareth is still on the roster, on a turn without travel. Elen and Marcus want word of Ranger Corwin; his token or body brought home earns the rangers' trust, but it is not a condition for Marcus's help.",
+      "dmInstructions": "PRIORITY STAGING: Elen should focus on the main crisis initially. She prioritizes: 1) Getting intel from Rusk about bandit command structure (main plot critical path). Whether or not Rusk talks, before the party first leaves the post Elen should: FIRST mention that Scout Kira is eager to help and can join the party for the expedition. SECOND, Elen advises against going up the Bandit Trail at once: first ring the three tower bells again (SQ001), so the rangers' warning reaches anyone on the trail: the North Tower's clapper was stolen (North Tower Overlook), the East Tower's bell is choked by thorn vines (Scout's Watch at the East Tower), and the West Tower's harmonic crystal was shattered (Forgotten Waystation at the West Tower). In that briefing, have Elen say, \"Ask Quartermaster Brann at the Supply Depot for the spare crystal.\" The silent bells above this table only repeat the towers' bells; nothing here can be mended, and they ring again when the towers do. And she advises the party to look into the Wolf's Den north of the Ambush Site, where her scout Ranger Gareth went after the bandits and has not come back (SQ004). The Bandit Trail and the stronghold are written for a party that has done both, about level 2. The merchant's problem (SQ002) can be mentioned if the party asks about supplies or other concerns. Emphasize the tense atmosphere and highlight Rusk's fear when speaking of Malarok. Elen is the outpost's commander. She does not join the party under any persuasion; her place is here until the debt is paid, and then she rides to Harrow's Hollow (PP005). HELP FOR THE ASSAULT: once the party has seen the stronghold for itself (been there or scouted it; Rusk's account does not count), and asks Elen for help with the assault, she sends Ranger Marcus, and Ranger Gareth too if he was rescued from the Wolf's Den, to fight beside the party at the stronghold. Add each with updatePartyNPCs (operation add): Marcus by his occupant id here, with helperTaskId quest:The_Thornwood_Watch/PP002 (he helps until that quest ends); Gareth by occ:The_Thornwood_Watch/TW06/ranger_gareth (if he was recorded departed when he went home, first bring him back with returnOccupant on that id, outcome departed). Both are temporary help. The game ends Marcus's help when the stronghold quest is completed or fails. When the game records him leaving the party, just narrate it with no party action. The assault ends when the party gives up or takes the stronghold (Gorvek beaten, captured or fled and his band no longer fighting). If the assault has ended and Marcus is still on the party roster, use updatePartyNPCs remove with his occupantId on a turn without travel. If he is off the roster, travel can go ahead without a party action for him. After his release, use the scene record for Marcus's whereabouts. Describe his return to the Command Post when the game records it. He is in service and holds the outpost when Elen leaves (PP005). Gareth stays if he was already a companion before Elen sent help. If Elen sent him just for the assault, he leaves when it ends unless the player asks him to stay and he agrees. Play a request to stay as any other recruitment, with Gareth answering in character and no automatic yes. If he leaves the party away from the Command Post, he intends to go back there with Marcus if they are together. For that assault-only departure, use updatePartyNPCs remove only if Gareth is still on the roster, on a turn without travel. Elen and Marcus want word of Ranger Corwin; his token or body brought home earns the rangers' trust, but it is not a condition for Marcus's help. If the party asks how a thing like the Voidstone is ended, Elen and Marcus know what the old rangers said: \"Clean water dulls it, cold iron breaks it.\" They send the party to the hermit Maelo at his spring in the Thornwood, who has a charm of cold iron.",
       "doors": [],
       "traps": [],
       "dcChecks": [
@@ -330,18 +330,18 @@
         ],
         "locks": [
           {
-            "name": "Locked Chest",
+            "name": "Merchants' strongbox",
             "lockDC": 14,
             "breakDC": 16,
-            "keyname": "Sila's key",
-            "contents": "Merchant valuables and supplies under Sila's care. Opening it without her leave is theft from an ally."
+            "keyname": "Stall key",
+            "contents": "The merchants' takings and papers under Sila's care. Opening it without her leave is theft from an ally."
           }
         ]
       },
       "locationId": "RO03",
       "name": "Trader's Rest",
       "type": "ruins",
-      "description": "A frost-dusted clearing marked by dilapidated benches, a sagging sign, and empty, weathered trade stalls. The usual throng of merchants is absent, and an eerie silence hangs heavily over the quiet market. Signs of recent violence are evident, such as faint footprints and word of thorns choking the East Tower's silver bell at Scout's Watch, hinting at recent sabotage by hostile forces. Despite the tension, Trader Sila remains watchful by a locked chest, working to maintain order and warn the merchants of lurking threats.",
+      "description": "A frost-dusted clearing marked by dilapidated benches, a sagging sign, and empty, weathered trade stalls. The usual throng of merchants is absent, and an eerie silence hangs heavily over the quiet market. Signs of recent violence are evident, such as faint footprints and word of thorns choking the East Tower's silver bell at Scout's Watch, hinting at recent sabotage by hostile forces. Despite the tension, Trader Sila remains watchful by a small strongbox, working to maintain order and warn the merchants of lurking threats.",
       "coordinates": "X1Y2",
       "connectivity": [
         "RO01",
@@ -353,7 +353,7 @@
       "npcs": [
         {
           "name": "Trader Sila",
-          "description": "A wary woman in a patched green cloak who stands watch by a locked chest. Though guarded, she shows a cautious hope that someone will stand against the raiders. She coordinates the merchant community and warns others to stay vigilant after dark.",
+          "description": "A wary woman in a patched green cloak who stands watch by the merchants' strongbox. Though guarded, she shows a cautious hope that someone will stand against the raiders. She coordinates the merchant community and warns others to stay vigilant after dark.",
           "attitude": "Guarded but courteous, cautiously hopeful and eager to spread warnings among the merchants. Should only approach the party with her quest when they're actively preparing for expeditions or gathering supplies - not during the initial crisis assessment phase."
         },
         {
@@ -397,7 +397,7 @@
         "Fresh trail leads toward the Forgotten Waystation at the West Tower where Malarok's agents may have been active",
         "Magical thorny vines and other supernatural elements threaten merchant safety"
       ],
-      "dmInstructions": "ACTIVATION TRIGGER: Only introduce Sila's quest (SQ002) when the party shows interest in supplies/preparation for wilderness expedition, OR after they've assessed the bell network situation. Sila should approach the party naturally when they're gathering resources, not as part of the initial crisis briefing. While SQ002 is not started and the party asks her about supplies or about her chest, have Sila say, \"Raiders took my cart and my iron-banded chest. Bring me that chest, and I will stay.\" This represents the 'supply chain' phase of expedition planning, not an immediate crisis. The magically enhanced thorny vines on the East Tower at Scout's Watch are evidence of Malarok's corruption and should be mentioned when discussing the bell network restoration. Sila keeps the key to her iron-banded chest (Sila's key) and gives it to the party when she asks them to fetch the chest. If the Survival check on the fresh trail from the stalls fails, the trail is hard to read but not lost. Say so, and offer to keep searching. Searching on takes one hour and needs no new check; when the hour has passed, the party finds the trail again and can follow it. The offer itself takes no time; the hour passes only when they search on. When the party brings the chest or its supplies back to her, SQ002 is done: close it with updatePlot. Sila then stays, gives each party member a Potion of Healing, and sells to the party at fair prices from then on.",
+      "dmInstructions": "ACTIVATION TRIGGER: Only introduce Sila's quest (SQ002) when the party shows interest in supplies/preparation for wilderness expedition, OR after they've assessed the bell network situation. Sila should approach the party naturally when they're gathering resources, not as part of the initial crisis briefing. While SQ002 is not started and the party asks her about supplies or about her chest, have Sila say, \"Raiders took my cart and my iron-banded chest. Bring me that chest, and I will stay.\" This represents the 'supply chain' phase of expedition planning, not an immediate crisis. The magically enhanced thorny vines on the East Tower at Scout's Watch are evidence of Malarok's corruption and should be mentioned when discussing the bell network restoration. Sila keeps the key to her iron-banded chest (Sila's key) and gives it to the party when she asks them to fetch the chest. If the Survival check on the fresh trail from the stalls fails, the trail is hard to read but not lost. Say so, and offer to keep searching. Searching on takes one hour and needs no new check; when the hour has passed, the party finds the trail again and can follow it. The offer itself takes no time; the hour passes only when they search on. When the party brings the chest or its supplies back to her, SQ002 is done. Sila then stays, gives each party member a Potion of Healing, and sells to the party at fair prices from then on.",
       "doors": [],
       "traps": [],
       "dcChecks": [
@@ -413,8 +413,8 @@
           "description": "Empty and battered stalls showing signs of recent disturbance and hurried departure."
         },
         {
-          "name": "Locked Chest",
-          "description": "Guarded by Trader Sila, containing merchant valuables and supplies."
+          "name": "Merchants' Strongbox",
+          "description": "A small strongbox bolted to the post of Trader Sila's stall. It holds the merchants' takings and papers; it is not the chest that was stolen from her."
         }
       ],
       "encounters": [],
@@ -550,7 +550,7 @@
             "summary": "A bowl of black water etched with the ranger seal: Malarok reads the outpost's dispatches through it. Break it and the leak ends.",
             "check": {
               "stat": "skill:arcana",
-              "dc": 12
+              "dc": 13
             }
           }
         ],
@@ -602,6 +602,10 @@
       ],
       "lootItems": [
         {
+          "itemKey": "silas_iron_banded_chest",
+          "quantity": 1
+        },
+        {
           "itemKey": "coded_correspondence",
           "quantity": 1
         },
@@ -638,7 +642,7 @@
         "Survival DC 11: Determine how recently the site was occupied",
         "Arcana DC 12: Attune the spare harmonic crystal to the West Tower bell and set it in its cradle",
         "Religion DC 12: Attune the crystal with the outpost's ranger blessing instead",
-        "Arcana DC 12: Recognize the black-water bowl in the cache as a scrying focus fixed on the outpost"
+        "Arcana DC 13: Recognize the black-water bowl in the cache as a scrying focus fixed on the outpost"
       ],
       "accessibility": "Abandoned ruins overgrown with vegetation, requires careful searching to find concealed evidence",
       "dangerLevel": "Low",
