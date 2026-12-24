@@ -3697,7 +3697,6 @@ def _startup_configuration_handback(exc, provider, revision, scope):
     message = configuration_required_message(exc)
     if message is None:
         return False
-    scope.outage_line = None  # #2090: the provider answered
     _emit_startup_phase("startup_configuration_required")
     # Web Settings stays usable while the normal command row remains busy.
     # Console mode uses its existing input owner for an explicit retry/cancel.
@@ -3734,6 +3733,12 @@ def _startup_provider_pause(player_message, scope, line=None):
     show_player_notice((player_message or (
         "The AI provider did not answer, so character setup is waiting.")) +
         " Your setup choices are kept. Send any message to try again.", padded=True)
+    if line:
+        # #2577: the line is back in the box, as after a lost turn; one Send tries it again. A terminal has no box.
+        from web.shared_state import emit_player_output
+
+        emit_player_output({"type": "input_suggestion", "channel": "input_suggestion", "content": line,
+                            "reason": "lost_words"})
     try:
         said = ""
         while not said:
@@ -3748,22 +3753,6 @@ def _startup_provider_pause(player_message, scope, line=None):
     scope.renew_generation_budget("startup_pause")
     if line is not None and said != line:
         raise StartupNewLine(said)
-
-
-def _startup_outage_wait(line, scope):
-    """#2090: the provider is unavailable: say so in the status line, count down
-    and return for the next try. Load, Reset, Exit and Save work as in any wait."""
-    from utils.capture.live_provider_call import _interruptible_wait, drain_live_saves
-    from utils.provider_errors import PROVIDER_RETRY_MAX_DELAY
-
-    first = int(PROVIDER_RETRY_MAX_DELAY)
-    for left in range(first, 0, -1):
-        drain_live_saves(scope)
-        text = f"{line} The game will retry in {left} second{'' if left == 1 else 's'}."
-        # The web counts down; a console or headless run hears it once.
-        _interruptible_wait(1, scope, text, lambda shown: (
-            web_mode or left == first) and status_manager.update_status(shown, True))
-    status_processing_ai()
 
 
 def _startup_provider_failure(exc, failures, scope, pending, wait=None, line=None):
@@ -3784,14 +3773,14 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None, line=Non
         classify_provider_error, connection_give_up_line, outage_line, provider_failure_policy, provider_retry_delay,
     )
 
-    # #2090: the remembered line is for this failure only; every kind forgets it.
-    remembered, scope.outage_line = getattr(scope, "outage_line", None), None
     envelope = getattr(exc, "envelope", None) or {}
     if envelope.get("outage") is True:
-        scope.outage_line = outage_line(envelope.get("connection_class"), envelope.get("provider"))
-        if scope.outage_line:
-            _startup_outage_wait(scope.outage_line, scope)
-            return failures
+        # #2577: every try of this call found the provider unavailable (7 tries, some 27 s with the
+        # count on the page). Another round would lock the box for minutes: say it, give the box back.
+        unavailable = outage_line(envelope.get("connection_class"), envelope.get("provider"))
+        if unavailable:
+            _startup_provider_pause(unavailable, scope, line)
+            return 0
     failures += 1
     classification = classify_provider_error(exc)
     if classification["category"] in ("content_declined", "not_answered"):
@@ -3802,9 +3791,8 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None, line=Non
     decision = provider_failure_policy(classification, failures, True)
     if classification["category"] == "turn_call_ceiling":
         # #2090: an outage that used up the turn's tries ends on its own reason.
-        met = envelope.get("tries_met")
-        line = remembered if met == "none" else outage_line(met, envelope.get("provider"))
-        decision["player_message"] = line or decision["player_message"]
+        decision["player_message"] = (outage_line(envelope.get("tries_met"), envelope.get("provider"))
+                                      or decision["player_message"])
     elif classification["category"] == "reissue_limit" and envelope.get("connection_class") == "no_answer":
         decision["player_message"] = outage_line("no_answer", envelope.get("provider")) or decision["player_message"]
     # Reading diagnostic fields must not change the retry or pause.
@@ -3941,7 +3929,6 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
                     **asked,
                     **{k: v for k, v in main_cfg.items() if k != "model"},
                 )
-                scope.outage_line = None  # #2090: the provider answered
                 if getattr(response.choices[0], "finish_reason", None) == "length":
                     # #2090: cut at the provider's limit, by the typed field only; never shown or stored.
                     raise StartupReplyCut("The provider's reply was cut at its length limit")
@@ -4110,7 +4097,6 @@ def get_ai_starting_location(module, request_provider=None, *, live_scope=None):
                 )
                 if scope.is_superseded():
                     raise LiveProviderSuperseded("Startup location superseded")
-                scope.outage_line = None  # #2090: the provider answered
                 raw = response.choices[0].message.content or ""
                 try:
                     # #2608: in the form safe_json_load reads, or the saved tracker never reads back equal.

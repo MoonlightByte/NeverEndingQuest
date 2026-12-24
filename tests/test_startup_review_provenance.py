@@ -1550,6 +1550,27 @@ def test_the_line_sent_after_a_failed_answer_is_the_one_answered(scoped, monkeyp
     assert [m["content"] for m in conversation if m["role"] == "user"] == then
 
 
+@pytest.mark.parametrize("cause,said", [
+    ("service_error", "OpenAI is unavailable because of a problem on its side. This is not your fault."),
+    ("no_connection", "Couldn't reach OpenAI. Check your internet connection."),
+])
+def test_an_unavailable_provider_gives_the_box_and_the_line_back_after_one_round(scoped, monkeypatch, cause, said):
+    from web import shared_state
+
+    # One round of the shared transport's own tries, as it reports it. No second round, and no wait before the box.
+    outage = dict(error_code="reissue_limit", disposition="deterministic", provider="openai",
+                  connection_class=cause, outage=True)
+    events = []
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda event: events.append(event) or True)
+    monkeypatch.setattr(scoped, "_publish_startup_wait", lambda *a: pytest.fail("another round begins by itself"))
+    steps = [_scoped_turn(SCOPED_BLANK, "Who are you?"), outage, outage, _scoped_turn(SCOPED_BLANK, "Tell me more.")]
+    _, asked, told = _run_failing(scoped, monkeypatch, steps, ["A dwarf.", "A dwarf.", "A dwarf."])
+    assert not steps and asked == [[]] + [["A dwarf."]] * 3
+    assert told == [said + " Your setup choices are kept. Send any message to try again."] * 2
+    back = [(e["content"], e["reason"]) for e in events if e["type"] == "input_suggestion"]
+    assert back == [("A dwarf.", "lost_words")] * 2
+
+
 def test_a_line_sent_before_the_guide_could_begin_is_answered_too(scoped, monkeypatch):
     steps = [_NO_FUNDS, _scoped_turn(SCOPED_BLANK, "Who are you?")]
     picked = [dict(role="assistant", content="Welcome! 1 or 2?"), dict(role="user", content="2")]

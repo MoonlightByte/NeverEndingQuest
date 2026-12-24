@@ -198,8 +198,8 @@ _LADDER_LAST_WINDOW = {"T092": 31, "T093": 31, "T124": 31, "T121": 31}
 # #1981 S3 (Orchestration's ruling on the auditor's review of 9c96aa8c,
 # 2026-12-12): setup and level-up are on the ladder for a silent provider
 # only. Their server errors and failed connections are retried exactly as
-# before the ladder (rounds of up to 7 sends on the growing backoff; setup's
-# 16 s countdown between rounds and the 24-send ceiling end an outage), never
+# before the ladder (a round of up to 7 sends on the growing backoff, some
+# 27 s; in setup the box is back after one round, #2577), never
 # by the ladder's 3 quick sends, which made an answer after errors arrive
 # later (setup) or never (level-up's turn ends on the third error).
 _LADDER_SILENCE_ONLY_TASK_IDS = frozenset(_LADDER_LAST_WINDOW)
@@ -547,8 +547,6 @@ class LiveTurnScope:
     accepted: bool = False
     # #2069: the past-ceiling record is written once per budget.
     past_ceiling_logged: bool = False
-    # #2090: the provider-unavailable line of the last setup call, or None.
-    outage_line: str = None
     travel_second_opinion_used: bool = False
     # #1981: the cards already shown in this player turn. The exits card is
     # shown once per turn, not once per call; each player combat input is a turn.
