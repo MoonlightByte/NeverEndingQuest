@@ -159,6 +159,10 @@ describe('GameLog when the keyboard opens (#2577)', () => {
     read(300)
     to(260)
     expect(log.scrollTop).toBe(900) // a browser stops at the end
+    height.mockReturnValue(200) // it shrinks in two steps: the scroll of the first one is told after the second
+    read(640)
+    to(200)
+    expect(log.scrollTop).toBe(900)
     read(300)
     to(600) // the keyboard closes
     expect(log.scrollTop).toBe(300)
