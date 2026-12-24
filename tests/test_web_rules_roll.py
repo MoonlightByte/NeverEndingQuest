@@ -5518,6 +5518,36 @@ def test_what_the_author_says_and_nobody_can_read_lets_nobody_pass(salt_road, mo
     assert game.step(1)["status"] == ("completed" if over else "in progress")
 
 
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_the_module_check_tells_the_author_which_steps_can_be_walked_past(salt_road, capsys):
+    import json
+    from pathlib import Path
+    from core.validation.validate_module_files import ModuleValidator
+
+    game, foe, elen = salt_road, ("RO06", "bandit"), ("RO01", "ranger_elen")
+    folder = game.root / "modules" / game.module
+
+    def hints():
+        check = ModuleValidator(folder, Path(__file__).parents[1] / "schemas")
+        check.validate_typed_facts()
+        check.print_report()
+        assert capsys.readouterr().out.count("Story step advisory: ") == len(check.passable_step_advisories)
+        assert not check.results["typed_facts"]["errors"]  # a hint fails no adventure
+        return [note.split(":")[0] for note in check.passable_step_advisories]
+
+    steps = (None, foe), (None, elen), (["RO02"], None), (["RO02"], foe), (None, foe)
+    game.begin(*steps)
+    assert hints() == ["PP001", "PP004"]  # not for a person, nor for the last step: nobody walks past that one
+    game.begin(*steps, boss=True)
+    assert hints() == []
+    game.begin(*steps)
+    path = folder / "module_declaration.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), arrivals=["PP003"])))
+    assert hints() == []
+    path.unlink()
+    assert hints() == ["PP001", "PP004"]
+
+
 @pytest.mark.parametrize("group_game", ["The_Lantern_Fair"], indirect=True)
 def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
     """The warden has one record, at home, by the full name. A step that names them short, in another of their places,

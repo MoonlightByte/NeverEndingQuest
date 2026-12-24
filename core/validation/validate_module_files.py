@@ -49,6 +49,7 @@ class ModuleValidator:
         self.module_item_advisories = ()
         self.completed_scene_advisories = []
         self.public_lead_advisories = []
+        self.passable_step_advisories = []
         
     def load_schemas(self, strict: bool = False):
         """Load all available schemas.
@@ -990,6 +991,7 @@ class ModuleValidator:
                     errors.append("%s: %r is not an occupant of %s"
                                   % (ident, item.get("occupant"), item.get("locationId")))
         from utils import quest_parts
+        self.passable_step_advisories = self._passable_steps(plot, locations)
         for ident, _, entry in quest_parts.with_entries(plot):
             for row in entry.get("completedScenes") or []:  # clean_scenes left the usable ones
                 for name in (row.get("onArrival") or {}).get("present", []):
@@ -1001,6 +1003,31 @@ class ModuleValidator:
         if blocks:
             self.results["typed_facts"]["passed" if not errors else "failed"] = 1
             self.results["typed_facts"]["errors"] = errors
+
+    def _passable_steps(self, plot, locations):
+        """An author's hint: the steps that quest_record.lets_pass ends for a party that only
+        walks past the creatures there, because the declaration says nothing against it."""
+        from utils import quest_parts
+        from utils.roster_conversion import occupant_slots
+
+        try:
+            declared = json.loads((self.module_path / "module_declaration.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            declared = {}
+        if not isinstance(declared, dict) or declared.get("arrivals") or declared.get("bossEncounters"):
+            return []
+        beasts = {(place, name) for place, room in locations.items()
+                  for field, _, name in occupant_slots(room) if field == "monsters"}
+        notes = []
+        for point in plot.get("plotPoints") or [] if isinstance(plot, dict) else []:
+            block = point.get("completion") if isinstance(point, dict) else None
+            rows = block.get("resolved") if isinstance(block, dict) else None
+            if (isinstance(rows, list) and rows and point.get("nextPoints") and quest_parts.FIELD not in point
+                    and all(isinstance(row, dict) and (row.get("locationId"), row.get("occupant")) in beasts for row in rows)):
+                notes.append("%s: a party that walks past the creatures of this step goes on with the story. If they have "
+                             "to be dealt with, name them in bossEncounters, or list in arrivals the steps that end by "
+                             "being there." % point.get("id"))
+        return notes
 
     def _own_ids(self):
         """(item keys, puzzle ids) of this module that the game can use: an item
@@ -1202,6 +1229,8 @@ class ModuleValidator:
             print(f"  Puzzle declaration advisory: {advisory}")
         for code, reference in self.module_item_advisories:
             print(f"  Module item advisory: {code}: {reference}")
+        for advisory in self.passable_step_advisories:
+            print(f"  Story step advisory: {advisory}")
         print(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         print("\n")
         
@@ -1401,6 +1430,8 @@ class ModuleValidator:
             report["publicLeadAdvisories"] = self.public_lead_advisories
         if self.module_item_advisories:
             report["moduleItemAdvisories"] = self.module_item_advisories
+        if self.passable_step_advisories:
+            report["passableStepAdvisories"] = self.passable_step_advisories
         
         with open(output_file, 'w') as f:
             json.dump(report, f, indent=2)
