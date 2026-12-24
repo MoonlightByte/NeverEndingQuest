@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.53] - 2026-12-24
+
+### Added
+- Quests with several parts. The journal shows each part with its own box ("1 of 3 done"), and the game itself closes a part when it has seen the deed, in whatever way you did it. The three bells and the last step of The Thornwood Watch use it first (#2625).
+- When a main step ends, a small line under the story says so and names what is next and where (#2625).
+- Paladins can use Divine Smite. After a melee hit, say that you cast it before you roll the damage; the game knows the free use and the spell slots (#2625).
+- "This may be too hard for you yet." stands under the story when you first enter a harder area. When your next main step is too hard, people name places you have seen the way to and never been to, and the journal lists them (#2625).
+
+### Fixed
+- In adventures made by the module creator the main story could stop for good at a step that only wants you to go somewhere. Such steps now end by themselves, and the journal always shows the next one with its place. A step with a beast in it still waits until that beast is dealt with (#2625).
+- Fewer lost turns on the road. A stop on the way keeps your goal, "I go on" goes on, and leaving with somebody who joins you works. When the review misses something in a trip, it now reads what the storyteller really wrote (#2625).
+- A beaten enemy can be spared, freed or finished after the fight, and the experience is paid once (#2625).
+- When enemies agree to leave, searching the place in the same breath no longer keeps the game from counting them as gone and giving you the experience (#2625).
+- A companion uses the healing potion in a fallen hero's pack when it is the one at hand, and can still act (#2625).
+- When you aim at an enemy who is already down or gone, the game asks whom you mean before any die is rolled (#2625).
+- A spell, breath or flame of the right kind works on a thing in a room when the place says so (#2625).
+- Two different things taken, or two potions given and drunk, in one turn both count (#2625).
+- What people tell you late, or right after a fight, stays in your journal (#2625).
+- The main lead no longer vanishes when you leave the place of a step before it has begun (#2625).
+- On a phone the line you have sent stays on the screen until the answer comes, and the newest words stay in view above the keyboard (#2625).
+
 ## [1.2.52] - 2026-12-23
 
 ### Fixed
