@@ -49,6 +49,14 @@ def _caster_sheet(caster: str) -> Tuple[Optional[str], Optional[str], Optional[D
     return resolved, path, sheet
 
 
+def current_record(caster: Any) -> Optional[Dict[str, Any]]:
+    """What the caster concentrates on now (their sheet's record), or None; also None for a name without a sheet."""
+    if not isinstance(caster, str) or not caster.strip():
+        return None
+    sheet = _caster_sheet(caster)[2]
+    return stats.concentration_of(sheet) if sheet else None
+
+
 def group_for(caster: str, spell: str) -> str:
     """The caster's current group when they already concentrate on this spell (another target of one cast), else a new id."""
     _resolved, _path, sheet = _caster_sheet(caster)

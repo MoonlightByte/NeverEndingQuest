@@ -199,38 +199,53 @@ _EARLY = {"name": "Entangle", "description": "Reeds grip those in the area.", "s
           "restKind": "none", "concentration": True, "caster": "Ysolde Karr", "onApply": [], "onRemove": []}
 
 
-def _pay_opening(tmp_path, monkeypatch, effect, offered, slots=1, **fields):
+def _pay_opening(tmp_path, monkeypatch, effect, offered, slots=1, spell="entangle", friend=None, **fields):
     """The payment step of a fight that begins with "I cast Entangle around the eel": the real update of a real
-    sheet file, only T079 is scripted. effect: what T079 adds to the sheet beside the payment, or None."""
+    sheet file, only T079 is scripted. effect: what T079 adds to the sheet beside the payment, or None. friend:
+    what an earlier action of the same reply adds to the sheet of Bero, who stands beside the hero."""
     from core.ai import action_handler
     from core.managers import concentration_runtime, effects_runtime, effects_state
     updater = importlib.import_module("updates.update_character_info")
     sheet = json.loads((ROOT / "tests/fixtures/startup-authored-alden.json").read_text(encoding="utf-8"))["character"]
     sheet.update(name="Ysolde Karr", temporaryEffects=[], hitPoints=5, **fields)
     sheet["spellcasting"]["spellSlots"]["level1"] = {"current": slots, "max": 2}
-    path = tmp_path / "hero.json"
+    path, other = tmp_path / "hero.json", tmp_path / "friend.json"
     path.write_text(json.dumps(sheet), encoding="utf-8")
-    tracker = {"module": "The_Salt_Pans", "partyMembers": ["Ysolde Karr"], "partyNPCs": [], "worldConditions": {
+    other.write_text(json.dumps({**{key: value for key, value in sheet.items() if key != "concentration"},
+                                 "name": "Bero Vint"}), encoding="utf-8")
+    tracker = {"module": "The_Salt_Pans", "partyMembers": ["Ysolde Karr"], "partyNPCs": [
+        {"name": "Bero Vint", "role": "guide"}] if friend else [], "worldConditions": {
         "year": 1492, "month": "Springmonth", "day": 1, "time": "09:00:00"}}
     (tmp_path / "party_tracker.json").write_text(json.dumps(tracker), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     for module in (updater, effects_runtime, concentration_runtime):
-        monkeypatch.setattr(module, "get_character_path", lambda *args: str(path), raising=False)
+        monkeypatch.setattr(module, "get_character_path",
+                            lambda name, *args: str(other if name == "Bero Vint" else path), raising=False)
     for module in (effects_runtime, effects_state):
         monkeypatch.setattr(module, "campaign_effects_migrated", lambda: True)
     monkeypatch.setattr(updater, "load_conversation_history", lambda: [])
     logged = []
     monkeypatch.setattr(updater, "info", lambda text, **kwargs: logged.append(text))
-    reply = {} if effect is None else {
-        "effectChange": {"operation": "add", "effect": dict(_EARLY, **effect), "remove": {}}}
+    replies = [{} if added is None else {
+        "effectChange": {"operation": "add", "effect": dict(_EARLY, **added), "remove": {}}}
+        for added in ([friend] if friend else []) + [effect]]
     monkeypatch.setattr(updater, "capture_and_fanout", lambda *args, **kwargs: SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(reply)))], model="offline-script"))
-    payments = action_handler.stage_encounter_payments([
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(replies[0])))], model="offline-script"))
+    actions = [
         {"action": "updateCharacterInfo", "parameters": {
-            "characterName": "Ysolde Karr", "changes": "Ysolde casts Entangle.",
-            "castingResource": {"kind": "slot", "level": 1, "spell": "entangle"}}},
+            "characterName": "Ysolde Karr", "changes": "Ysolde casts her spell.",
+            "castingResource": {"kind": "slot", "level": 1, "spell": spell}}},
         {"action": "createEncounter", "parameters": {
-            "openingAction": offered, "openingActionSource": "latest_player_message"}}])
+            "openingAction": offered, "openingActionSource": "latest_player_message"}}]
+    if friend:
+        actions.insert(0, {"action": "updateCharacterInfo", "parameters": {
+            "characterName": "Bero Vint", "changes": "Ysolde's spell takes hold on Bero."}})
+    payments = action_handler.stage_encounter_payments(actions)
+    if friend:
+        laid = action_handler.process_action(actions[0], tracker, {}, [],
+                                             action_context={"actions": actions, "current_index": 0})
+        assert laid["status"] == "continue" and json.loads(other.read_text(encoding="utf-8"))["temporaryEffects"]
+        replies.pop(0)
     result = action_handler._pay_encounter(payments, tracker, {}, [], None, None)
     saved = json.loads(path.read_text(encoding="utf-8"))
     return SimpleNamespace(
@@ -241,7 +256,7 @@ def _pay_opening(tmp_path, monkeypatch, effect, offered, slots=1, **fields):
 
 
 @pytest.mark.parametrize("effect", [None, {}, {"conditions": ["restrained"]}], ids=["none", "in-words", "condition"])
-@pytest.mark.parametrize("before", [None, "Speak with Animals"])
+@pytest.mark.parametrize("before", [None, "Speak with Animals", "Entangle"])  # the last: the same spell, cast earlier
 def test_a_declared_opening_spell_is_paid_when_it_is_cast(tmp_path, monkeypatch, effect, before):
     fields = {"concentration": {"name": before, "group": "CN-1", "targets": ["Ysolde Karr"], "expiration": None}
               } if before else {}
@@ -265,6 +280,27 @@ def test_a_spell_that_already_counts_stays_paid_before_the_fight(tmp_path, monke
     end = _pay_opening(tmp_path, monkeypatch, effect, offered)
     assert end.result is None and end.payments["committed"] == [0] and end.payments["held"] == []
     assert (end.slots, end.running, end.concentration, end.held) == (0, ["Entangle"], "Entangle", [])
+
+
+_ON_A_FRIEND = {"name": "Shield of Faith", "description": "A shimmering field.",
+                "modifiers": [{"stat": "armorClass", "value": 2}]}
+
+
+@pytest.mark.parametrize("effect", [None, {"name": "Shield of Faith"}], ids=["nothing", "in-words"])
+@pytest.mark.parametrize("before", [None, "Speak with Animals", "Shield of Faith"])
+def test_a_spell_laid_on_a_friend_right_before_the_fight_is_paid(tmp_path, monkeypatch, effect, before):
+    fields = {"concentration": {"name": before, "group": "CN-1", "targets": ["Mira Holt"], "expiration": None}
+              } if before else {}
+    end = _pay_opening(tmp_path, monkeypatch, effect, "I strike the eel.", spell="shield_of_faith",
+                       friend=_ON_A_FRIEND, **fields)
+    assert end.result is None and end.payments["committed"] == [0, 1] and end.payments["held"] == []
+    assert (end.slots, end.concentration, end.held) == (0, "Shield of Faith", [])
+
+
+def test_a_spell_on_a_friend_does_not_pay_for_the_one_that_is_declared(tmp_path, monkeypatch):
+    end = _pay_opening(tmp_path, monkeypatch, {}, "I cast Entangle around the eel.", friend=_ON_A_FRIEND)
+    assert end.result is None and end.payments["committed"] == [0] and end.payments["held"] == [1]
+    assert (end.slots, end.running, end.concentration) == (1, [], "Shield of Faith")
 
 
 @pytest.mark.parametrize("effect", [None, {}], ids=["none", "in-words"])
