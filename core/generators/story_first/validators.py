@@ -135,6 +135,14 @@ def unique_values(items: Iterable[Dict[str, Any]], key: str, label: str) -> List
     return values
 
 
+def _the_end(outline: Dict[str, Any]) -> str:
+    """The beat that ends the story: the height that nothing follows, wherever it stands in the list, else the last
+    beat. What may be left out was often listed after the height, and a right story was refused (#2577)."""
+    leads_on = {before for beat in outline["beats"] for before in beat["prerequisites"]}
+    heights = [beat["id"] for beat in outline["beats"] if beat["isCrescendo"] and beat["id"] not in leads_on]
+    return (heights or [outline["beats"][-1]["id"]])[-1]
+
+
 def semantic_outline_checks(
     outline: Dict[str, Any],
     seed: Dict[str, Any],
@@ -173,7 +181,7 @@ def semantic_outline_checks(
     for beat in outline["beats"]:
         for prerequisite in beat["prerequisites"]:
             successors[prerequisite].add(beat["id"])
-    final_beat_id = outline["beats"][-1]["id"]
+    final_beat_id = _the_end(outline)
     progression_issues = []
     for beat in outline["beats"]:
         beat_successors = successors[beat["id"]]
@@ -1037,7 +1045,7 @@ def semantic_plot_checks(
         for prerequisite in beat["prerequisites"]:
             expected_forward[beat_to_plot[prerequisite]].add(current)
     optional_terminal_ids = []
-    final_beat_id = outline["beats"][-1]["id"]
+    final_beat_id = _the_end(outline)
     for beat in outline["beats"]:
         point_id = beat_to_plot[beat["id"]]
         successors = expected_forward[point_id]

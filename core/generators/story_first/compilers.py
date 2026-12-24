@@ -514,9 +514,14 @@ def settle_foes(outline: Dict[str, Any], level: int) -> None:
         })
     known = {brief["name"].strip().casefold(): brief["name"] for brief in outline["creatureBriefs"]}
     area_of = {beat["id"]: beat["areaRoleId"] for beat in outline["beats"][1:]}
+    ids = [beat["id"] for beat in outline["beats"]]
     for area in outline["areas"]:
         foe = area["foe"]
         foe["creature"] = known[foe["creature"].strip().casefold()]
+        # The areas are written before the beats have their ids: "B2" is then the second beat.
+        number = re.fullmatch(r"B([0-9]{1,3})", foe["beatId"])
+        if foe["beatId"] not in ids and number and 1 <= int(number[1]) <= len(ids):
+            foe["beatId"] = ids[int(number[1]) - 1]
         if area_of.get(foe["beatId"]) != area["roleId"]:
             foe["beatId"] = ""
 
@@ -541,6 +546,24 @@ def foe_places(outline: Mapping[str, Any], areas: Iterable[Mapping[str, Any]], b
 
 def _may_be_left_out(beat: Mapping[str, Any]) -> bool:
     return bool(beat["optionalTerminal"] and beat["prerequisites"] and not beat["isCrescendo"])
+
+
+def drop_spare_beats(outline: Dict[str, Any], wanted: int) -> List[str]:
+    """A beat that may be left out ends as a side quest. Where the side threads asked for are all there, it is one too
+    many: in 10 of 12 recorded cases it told one of those threads again, and the player would have had the same quest
+    twice (#2577). It stays where its area's foe is met, and where its area has no beat that leads to it. In place;
+    returns the ids that went."""
+    foes, gone = {area["foe"]["beatId"] for area in outline["areas"]}, []
+    for beat in list(outline["beats"]) if len(outline["sideThreads"]) >= wanted else ():
+        before = [row["id"] for row in outline["beats"] if row["id"] in beat["prerequisites"] and row["areaRoleId"] == beat["areaRoleId"]]
+        if not _may_be_left_out(beat) or beat["id"] in foes or not before:
+            continue
+        for thread in outline["sideThreads"]:
+            if thread["anchorBeatId"] == beat["id"]:
+                thread["anchorBeatId"] = before[-1]
+        outline["beats"].remove(beat)
+        gone.append(beat["id"])
+    return gone
 
 
 def threads_off_the_last_step(outline: Dict[str, Any]) -> int:

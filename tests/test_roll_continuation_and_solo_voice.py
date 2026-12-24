@@ -8750,7 +8750,7 @@ def _slag_hound(**other):
     return dict(dict(name="Slag Hound", concept="A hound made of slag and heat.", storyRole="It keeps the last smithy.", targetCR=1, requiresSubmergedMovement=False, requiresUnsupportedSense=False), **other)
 
 
-def _forge_story(*answers, places=3):
+def _forge_story(*answers, places=3, party=()):
     """(the accepted outline, the requests) when T098 gives these answers one after the other."""
     import json
 
@@ -8764,7 +8764,7 @@ def _forge_story(*answers, places=3):
         sent.append(request.user_prompt)
         return CompletionPayload(raw=left.pop(0), finish_reason="stop")
 
-    seed = StorySeed(seed_id="forge", concept="Three cold smithies.", module_controls=dict(numAreas=2, locationsPerArea=places, levelMin=1, levelMax=2), campaign_context={})
+    seed = StorySeed(seed_id="forge", concept="Three cold smithies.", module_controls=dict(numAreas=2, locationsPerArea=places, levelMin=1, levelMax=2), campaign_context=dict(partyNames=list(party)))
     return outline.run(seed=seed, blocklist=(), provider="openai", model="stub", model_options={}, gateway=gateway), sent
 
 
@@ -8801,6 +8801,43 @@ def test_every_area_has_a_foe_and_none_costs_an_outline():
     assert hound == _slag_hound() and rats == _slag_hound(name="Soot Rats", concept="It keeps the warmth of the hearth for itself.", storyRole="It keeps the warmth of the hearth for itself.", targetCR=0.25)
 
 
+@pytest.mark.parametrize("written, kept", [("B2", "B202"), ("B02", "B202"), ("B002", "B202"), ("B202", "B202"), ("B1", ""), ("B3", ""), ("B0", ""), ("B4", ""), ("B", ""), ("", ""), ("2", "")])
+def test_the_second_beat_is_meant_by_its_number_before_it_has_an_id(written, kept):
+    """In 13 of 13 recorded cases that beat was the one of the foe; no id of the outline is read so."""
+    import json
+
+    from core.generators.story_first.compilers import settle_foes
+
+    out = json.loads(json.dumps(_forge_outline()).replace('"B00', '"B20'))
+    out["areas"][0]["foe"]["beatId"] = written
+    settle_foes(out, 1)
+    assert out["areas"][0]["foe"]["beatId"] == kept and out["areas"][1]["foe"]["beatId"] == "B203"
+    out["areas"][1]["foe"]["beatId"] = "B0"  # no beat, and not the last one
+    settle_foes(out, 1)
+    assert out["areas"][1]["foe"]["beatId"] == ""
+    out = _forge_outline()
+    out["beats"][1]["id"], out["beats"][2]["id"] = "B003", "B002"  # an id that is there is never a number
+    out["areas"][1]["foe"]["beatId"] = "B002"
+    settle_foes(out, 1)
+    assert out["areas"][1]["foe"]["beatId"] == "B002"
+
+
+def test_the_height_is_the_end_also_when_what_may_be_left_out_is_listed_after_it(tmp_path, monkeypatch):
+    import copy
+
+    out = _forge_optional()
+    out["beats"][2]["prerequisites"] = ["B001"]  # it hangs at the first step, so nothing follows the height
+    accepted, sent = _forge_story(out)
+    assert len(sent) == 1 and [beat["id"] for beat in accepted.value["beats"]] == ["B001", "B002", "B003"]
+    done, _ = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), outline=out)
+    assert [point["id"] for point in done.plot["plotPoints"]] == ["PP001", "PP002"] and not done.plot["plotPoints"][1]["nextPoints"]
+    assert sum(len(point["sideQuests"]) for point in done.plot["plotPoints"]) == 4
+    second = copy.deepcopy(out)
+    second["beats"][2]["optionalTerminal"] = False  # a second end is asked about, and it is that one that is named
+    accepted, sent = _forge_story(second, out)
+    assert len(sent) == 2 and '\\"B003\\"' in sent[1] and '\\"B002\\"' not in sent[1]
+
+
 @pytest.mark.parametrize("level, rating", [(1, 0.25), (2, 0.5), (3, 0.5), (4, 1), (5, 1), (8, 2), (20, 5)])
 def test_a_foe_that_nobody_briefed_is_no_hard_one(level, rating):
     from core.generators.story_first.compilers import settle_foes
@@ -8822,6 +8859,37 @@ def _forge_optional(threads=3, **more):
     out = _forge_outline(threads, optionalTerminal=True, consequences=["The hound lies quiet."])
     out["beats"][1]["isCrescendo"] = True
     return dict(out, **more)
+
+
+@pytest.mark.parametrize("change, threads, gone, at", [
+    ({}, 3, True, "B001"),
+    ({}, 2, False, "B004"),  # it is the third side quest itself
+    (dict(prerequisites=["B003"]), 3, False, "B004"),  # nothing in its own area leads to it
+    (dict(optionalTerminal=False), 3, False, "B004"), (dict(foe=True), 3, False, "B004")])
+def test_a_side_story_that_is_told_twice_stays_once(change, threads, gone, at):
+    import copy
+
+    from core.generators.story_first.compilers import drop_spare_beats
+
+    change = dict(change)
+    out = _forge_outline(threads)
+    out["beats"].insert(2, dict(out["beats"][1], id="B004", title="The hammer again", prerequisites=["B001"], isCrescendo=False, optionalTerminal=True))
+    out["sideThreads"][1]["anchorBeatId"] = "B004"
+    if change.pop("foe", None):
+        out["areas"][0]["foe"]["beatId"] = "B004"
+    out["beats"][2].update(change)
+    before = copy.deepcopy(out)
+    assert drop_spare_beats(out, 3) == (["B004"] if gone else [])
+    assert [beat["id"] for beat in out["beats"]] == ["B001", "B002"] + ["B004"] * (not gone) + ["B003"]
+    assert out["sideThreads"][1]["anchorBeatId"] == at and (gone or out == before)
+
+
+def test_the_outline_goes_on_without_the_side_story_told_twice():
+    out = _forge_outline()
+    out["beats"].append(dict(out["beats"][1], id="B004", prerequisites=["B001"], isCrescendo=False, optionalTerminal=True))
+    out["beats"][2]["isCrescendo"] = True
+    accepted, sent = _forge_story(out)
+    assert len(sent) == 1 and accepted.metrics["beatCount"] == len(accepted.value["beats"]) == 3
 
 
 def test_an_outline_with_a_step_that_may_be_left_out_is_right_as_it_is():
@@ -9648,7 +9716,7 @@ def test_the_rooms_are_told_of_the_foe_and_one_without_it_is_asked_for_once(tmp_
         assert [dict(row["quantity"]) for row in rooms["B01"]["monsters"]] == [dict(min=1, max=1)]  # 200 each, and 200 for one hero of level 2
     first, again, last = sent["T026"]
     assert "\n\nTHE FOE OF THIS AREA: Slag Hound is met at A02; list it in monsters there. It keeps the warmth of the hearth for itself. The dmInstructions of that location say how" in first
-    assert "At most 1 of the 3 locations of this area have monsters.\n\nGenerate detailed" in first and "Slag Hound is met at B01" in last and "THE FOE OF THIS AREA" in again
+    assert "At most 1 of the 3 locations of this area have monsters. Never more of one kind in one place than: Slag Hound 1.\n\nGenerate detailed" in first and "Slag Hound is met at B01" in last and "THE FOE OF THIS AREA" in again
     assert '"foe"' not in first and '"message": "\'Slag Hound\' is the foe of this place; list it here"' in again and '"path": "locations[1].monsters"' in again
 
 
@@ -9660,6 +9728,38 @@ def test_the_rooms_are_told_how_many_of_them_have_creatures(places, foe, finale,
     words = lambda foes: _foe_words(foes, area, "A%02d" % finale)
     assert "At most %d of the %d locations of this area have monsters.\n\n" % (most, places) in words({"A%02d" % foe: dict(creature="Slag Hound", guards="It sleeps. ")})
     assert words({}) == words({"B01": dict(creature="Slag Hound", guards="It sleeps.")}) == ""
+
+
+@pytest.mark.parametrize("level, party, told", [(1, 1, "Ogre 1, Soot Rat 4"), (2, 1, "Ogre 1, Soot Rat 8"), (3, 3, "Ogre 2, Soot Rat 48"), (99, 1, None)])
+def test_the_rooms_are_told_the_numbers_that_the_game_keeps_to(level, party, told):
+    from core.generators.story_first.stages.location_fill import RoomRules, _foe_words
+
+    briefs = [dict(name=name, targetCR=rating) for name, rating in ((" Ogre", 2), ("Soot Rat", 0.125))]
+    rules = RoomRules(dict(creatureBriefs=briefs), dict(campaignContext=dict(partyNames=["Hero %d" % n for n in range(party)])), level)
+    area = dict(locations=[dict(locationId="A01")])
+    words = _foe_words(dict(A01=dict(creature="Ogre", guards="It sleeps.")), area, None, rules.most)
+    assert words.endswith("locations of this area have monsters.%s\n\n" % (" Never more of one kind in one place than: %s." % told if told else ""))
+    for name, most in rules.most.items():
+        room = dict(locationId="A01", npcs=[], monsters=[dict(name=name, quantity=dict(min=1, max=999))])
+        rules.settle([room], [{}])
+        assert room["monsters"][0]["quantity"]["max"] == most
+
+
+def test_the_story_the_map_and_the_plot_are_not_told_who_plays_and_the_rooms_are(tmp_path, monkeypatch):
+    _, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), answers=[None] * 3, party=["Mira Vale", "Orrin"])
+    assert all('"partyNames": []' in text and "Mira" not in text and "Orrin" not in text for task in ("T098", "T099", "T100") for text in sent[task])
+    assert all("existing party members: Mira Vale, Orrin\n" in text for text in sent["T026"])
+    assert "Slag Hound 1." in sent["T026"][0] and "Slag Hound 2." in sent["T026"][-1]  # two of level 1, then of level 2
+
+
+def test_the_one_whom_the_story_is_against_does_not_bear_a_heros_name():
+    taken = _forge_outline()
+    taken["opposition"]["name"] = "mira vale "
+    accepted, sent = _forge_story(taken, _forge_outline(), party=["Mira Vale"])
+    assert len(sent) == 2 and '"invariant":"party_name"' in sent[1] and "this is a member of the party" in sent[1] and accepted.value["opposition"]["name"] != "mira vale "
+    accepted, sent = _forge_story(taken, taken, party=["Mira Vale"])
+    assert len(sent) == 2 and accepted.value["opposition"]["name"] == "mira vale "  # no adventure is lost by it
+    assert len(_forge_story(taken)[1]) == 1
 
 
 def test_the_foe_stands_at_its_beat_or_where_many_ways_meet_and_never_at_the_start():
@@ -10117,7 +10217,36 @@ def test_no_game_at_all_makes_an_adventure_for_a_new_hero(tmp_path, monkeypatch)
     from utils import build_inputs
 
     monkeypatch.chdir(tmp_path)
-    assert build_inputs.build_levels() == (1, 3)
+    assert build_inputs.build_levels() == (1, 3) and build_inputs.build_party_names() == []
+    (tmp_path / "party_tracker.json").write_text("{ broken")
+    assert build_inputs.build_party_names() == []
+
+
+def test_a_new_adventure_knows_who_is_in_the_party_when_it_begins(salt_road, tmp_path):
+    import json
+
+    from core.generators.module_builder import ModuleBuilder
+    from utils import build_inputs
+
+    salt_road(2)
+    tracker = tmp_path / "party_tracker.json"
+    sheet = lambda file, **own: (tmp_path / "characters" / (file + ".json")).write_text(json.dumps(own))
+    sheet("mira_vale", name="Mira Vale", level=2)  # the tracker may name a member by the file
+    sheet("stranger", name="Old Stranger", level=2)  # somebody of an earlier adventure
+    write = lambda members, helpers: tracker.write_text(json.dumps(dict(module="Salt Road", partyMembers=members, partyNPCs=helpers)))
+    write(["mira_vale"], [dict(name="Orrin"), dict(name="mira vale"), dict(role="none"), "Bram ", "bram", 7, None])
+    (tmp_path / "characters" / "orrin.json").write_text("{ broken")
+    made = tmp_path / "modules" / "Old_Road" / "characters"
+    made.mkdir(parents=True)
+    (made / "keeper.json").write_text(json.dumps(dict(name="The Keeper", character_role="npc")))
+    names = ["Mira Vale", "Orrin", "Bram"]
+    assert build_inputs.build_party_names() == names
+    builder = ModuleBuilder.__new__(ModuleBuilder)
+    builder.log = lambda *_: None
+    with build_inputs.build_inputs():
+        write(["mira_vale"], [])  # they part while it is being made
+        assert builder.get_party_members() == names
+    assert builder.get_party_members() == ["Mira Vale"]
 
 
 @pytest.mark.parametrize("story_first", [False, True])
@@ -10143,7 +10272,7 @@ def test_the_creator_is_told_the_partys_level_and_a_named_level_stays(salt_road,
     monkeypatch.setattr(build_inputs, "build_provider", lambda: "lmstudio")
     monkeypatch.setattr("model_config.get_provider", lambda: "openai")
     monkeypatch.setattr(build_inputs, "_live_story_first", lambda: story_first)
-    monkeypatch.setattr(build_inputs, "other_module_character_names", lambda: [])
+    monkeypatch.setattr(build_inputs, "_live_party_names", lambda: [])
     wish = "The salt carriers of Dunmere no longer come home."
     salt_road(6)
     with build_inputs.build_inputs():

@@ -11,7 +11,7 @@ import json
 from utils.xp import normalize_authored_cr
 from typing import Any, Iterable, Mapping, Tuple
 
-from ..compilers import foes_without_a_brief, settle_foes, side_story_count, threads_off_the_last_step
+from ..compilers import drop_spare_beats, foes_without_a_brief, settle_foes, side_story_count, threads_off_the_last_step
 from ..contracts import AcceptedOutline, StageEvidence, StorySeed, outline_schema
 from ..execution import (
     CompletionGateway,
@@ -79,7 +79,7 @@ these overused priors unless the seed explicitly contains them:
     seed_value = seed.to_prompt_value()
     user = (
         "IMMUTABLE PLAYER SEED:\n"
-        + json.dumps(seed_value, indent=2)
+        + json.dumps(seed.without_the_party(), indent=2)
         + (
             f"\nUse exactly {seed_value['moduleControls']['numAreas']} abstract area roles. "
             "Choose the number of beats the specific story needs."
@@ -113,17 +113,28 @@ def run(
     schema = outline_schema()
     wanted = side_thread_count(seed.module_controls)
     level = seed.module_controls["levelMin"]
-    short = []  # the first good outline that lacks side threads or the brief of a foe, and its metrics
+    party = {name.strip().casefold() for name in seed.campaign_context.get("partyNames", ())}
+    short = []  # the first good outline that lacks side threads or the brief of a foe or takes a hero's name, and its metrics
 
     def gate(value):
         metrics = semantic_outline_checks(value, seed.to_prompt_value())
         for brief in value["creatureBriefs"]:
             brief["targetCR"] = normalize_authored_cr(brief["targetCR"])
-        threads_off_the_last_step(value)
-        written = side_story_count(value)
         unknown = foes_without_a_brief(value)
         settle_foes(value, level)
+        if drop_spare_beats(value, wanted):
+            metrics = semantic_outline_checks(value, seed.to_prompt_value())
+        threads_off_the_last_step(value)
+        written = side_story_count(value)
+        named = [name for name in (value["opposition"]["name"], *(brief["name"] for brief in value["creatureBriefs"]))
+                 if name.strip().casefold() in party]
         issues = []
+        if named:
+            issues.append({
+                "invariant": "party_name",
+                "offending": json.dumps(named),
+                "expectation": "this is a member of the party; give the one in the story another name",
+            })
         if written < wanted:
             issues.append({
                 "invariant": "side_thread_count",
