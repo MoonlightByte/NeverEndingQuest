@@ -34,7 +34,8 @@ roles. Preserve its facts and canonical actors. Every place must have a distinct
 Within each area, roleKey connections must be reciprocal, fully reachable, and drawable on a
 two-dimensional orthogonal grid: every declared passage joins adjacent cells and adjacent
 cells never imply an undeclared passage. Prefer simple paths, turns, branches, and small
-cycles; no room may have more than four local connections. Declare one
+cycles; no room may have more than four local connections. In each area of four places or more,
+at least one place opens on three others, so that the party can choose its way. Declare one
 cross-area passage per connected area pair. Bind every beat and give every beat one canonical
 anchor. Anchor successive required main-path beats in the same location or connected locations
 when that makes story sense. When an important non-adjacent hop is needed, make the intervening
