@@ -220,6 +220,7 @@ def _parse_generated_field_value(
                 stage.pop("publicLead", None)
                 stage.pop("parts", None)
                 stage.pop("doneWhen", None)
+                stage.pop("tells", None)
     try:
         jsonschema.validate(value, schema_info)
     except jsonschema.ValidationError as exc:

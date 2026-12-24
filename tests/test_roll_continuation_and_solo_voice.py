@@ -2308,7 +2308,7 @@ def test_completed_scene_does_not_trigger_plot_repair(monkeypatch):
     from core.generators import module_generator, plot_generator
     from utils import build_inputs
 
-    monster = {"completedScenes": [{"locationId": "R01"}]}
+    monster = {"completedScenes": [{"locationId": "R01"}], "publicLead": 3, "parts": [{"id": "one"}], "tells": ["R01"]}
     stage_schema = dict(type="array", items=dict(type="object", properties={"stageName": {"type": "string"}},
                                                additionalProperties=False))
     assert module_generator._parse_generated_field_value(
@@ -2328,7 +2328,7 @@ def test_completed_scene_does_not_trigger_plot_repair(monkeypatch):
     assert not generator.validate_plot(dict(output, plotTitle="A", mainObjective="B"),
                                        dict(locations=[dict(locationId="R01")]))
     send.assert_called_once()
-    assert not [field for field in ("completedScenes", "rewardOccupant", "xpTier") if field in json.dumps(output)]
+    assert not [field for field in (*monster, "rewardOccupant", "xpTier") if field in json.dumps(output)]
 
 
 def test_completed_scene_linked_install_root_zero_opens(restored_scene, monkeypatch):
@@ -2965,12 +2965,12 @@ def smith_game(tmp_path, monkeypatch):
     steps = dict(M1=dict(title="Light the Cold Forges", location="V001", completion=visit("S01", "S02", "S03")),
                  M2=dict(title="What Sleeps Under the Spring", location="H001",
                          completion=dict(version=1, resolved=[dict(locationId="H01", occupant="frost_spirit")])))
-    game = SimpleNamespace(rooms=rooms, areas=areas, steps=steps, status={}, began={}, ended={}, again={}, moves=[], start="S00", visit=visit,
+    game = SimpleNamespace(rooms=rooms, areas=areas, steps=steps, status={}, began={}, noted={}, ended={}, again={}, moves=[], start="S00", visit=visit,
                            gone=set(), live={}, parts={}, side={}, module=quest_leads)
     words = dict(unstarted="not started", started="in progress", completed="completed")
 
     def log(key):
-        kinds = dict(started=game.began, completed=game.ended, reopened=game.again)
+        kinds = dict(started=game.began, note=game.noted, completed=game.ended, reopened=game.again)
         return [dict(kind=kind, tick=ticks[key]) for kind, ticks in kinds.items() if key in ticks]
 
     def ask(read=None):
@@ -2984,12 +2984,12 @@ def smith_game(tmp_path, monkeypatch):
         side = dict(dict(id="Q1", title="The Lost Hammer", completion=visit("S02")), **game.side)
         points = [dict(dict(id=key, sideQuests=[side] if key == "M1" else []), **step) for key, step in steps.items()]
         (folder / "module_plot.json").write_text(json.dumps(dict(plotPoints=points)))
-        state = {key: game.status.get(key, "unstarted") for key in steps}
+        state, errand = {key: game.status.get(key, "unstarted") for key in steps}, game.status.get("Q1", "unstarted")
         Path("live_state.json").write_text(json.dumps(dict(dict(
             format="nql-live-state", characters=[dict(id="char:hilda", location=place(here))],
             occupants=[dict(id="occ:Cold_Forges/H01/frost_spirit", count=1)] if "frost_spirit" not in game.gone else [],
             quests=[dict(id="quest:Cold_Forges/" + key, status=word, log=log(key))
-                    for key, word in dict(dict(state, Q1=game.status.get("Q1", "unstarted")), **game.parts).items()],
+                    for key, word in dict(state, Q1=errand, **game.parts).items()],
             journal=dict(entries=[dict(id="journal:Cold_Forges/%d/%s" % (n, kind), kind=kind, place=place(end), tick=tick, seq=2 * n + k)
                                   for n, (start, to, tick) in enumerate(game.moves)
                                   for k, (kind, end) in enumerate((("departure", start), ("arrival", to)))]),
@@ -3002,12 +3002,12 @@ def smith_game(tmp_path, monkeypatch):
             plot["plotPoints"].append(dict(id=key, title=step["title"], location=step["location"], status=words[state[key]],
                                            ready=state[key] == "unstarted" and not waits, open=waits, bypassed=False,
                                            requires=[before] if before else [], description="SECRET", sideQuests=[dict(
-                                               id="Q1", title="The Lost Hammer", ready=True, open=[],
-                                               status=words[game.status.get("Q1", "unstarted")],
+                                               id="Q1", title="The Lost Hammer", status=words[errand], ready=True, open=[],
                                                bypassed=False)] if key == "M1" else []))
             before = key
         answer = (read or quest_leads.leads)("Cold Forges", plot)
-        assert "SECRET" not in str(answer) and ("Hammer" not in str(answer) or "Q1" in game.status)  # a side quest is the author's to tell
+        assert "SECRET" not in str(answer)
+        assert errand == "started" or "Hammer" not in str(answer)  # a side quest is the author's to tell
         return answer
 
     game.ask = ask
@@ -3300,6 +3300,111 @@ def test_the_signpost_names_a_deed_only_once_it_is_asked_for_and_can_be_done(smi
     game.side = {}
     game.parts.pop("Q1.mallet")
     assert game.ask() == [*main, "Side quest: The Lost Hammer."]
+
+
+SEARCH = "Main quest: Find the Third Smith."
+
+
+@pytest.fixture
+def search_game(smith_game):
+    """The third smith is held in the Frost Cellar. A smith at Deepvein knows it, and so does a stone at Stonebrow."""
+    game = smith_game
+    person = lambda room, slug: dict(id="occ:Cold_Forges/%s/%s" % (room, slug), kind="person", count=1,  # noqa: E731
+                                     location="loc:Cold_Forges/" + room)
+    game.bram, game.goal = person("S02", "bram_coalhand"), "Main quest: Free Tolm Ash. Head toward Frost Cellar via %s."
+    game.live["occupants"] = [game.bram, person("H02", "tolm_ash")]
+    search = dict(title="Find the Third Smith", location="V001", tells=["S02", "S03"], parts=[
+        dict(id="free", label="Free Tolm Ash", done=dict(resolved=[dict(locationId="H02", occupant="tolm_ash")]))])
+    last = game.steps.pop("M2")
+    game.steps.clear()
+    game.steps.update(M0=dict(title="Light the Hall", location="V001", completion=game.visit("S00")), M1=search, M2=last)
+    game.parts, game.status = {"M1.free": "unstarted"}, dict(M0="completed", M1="started")
+    game.ended, game.began = dict(M0=5), dict(M1=8)
+    return game
+
+
+def test_a_search_leads_first_to_somebody_who_can_tell_the_way(search_game, step_line):
+    game = search_game
+    assert game.ask() == [SEARCH + " Head to Deepvein Smithy."]
+    story, review = game.ask(game.module.notes)
+    assert _told(story) == ("(1) Find the Third Smith: the way is learned at Deepvein Smithy. The road from here: Deepvein "
+                            "Smithy.") == _told(review)
+    # The player's line for the next step does not say that the smith is there.
+    game.status["M0"] = "started"
+    assert step_line() is None
+    game.status["M0"] = "completed"
+    assert step_line() == 'Your journal: "Light the Hall" is done. Next: "Find the Third Smith".'
+    game.moves = [("S00", "S02", 1), ("S02", "S00", 2)]  # a visit from before the search
+    assert game.ask() == [SEARCH + " Head to Deepvein Smithy."]
+    game.moves += [("S00", "S02", 10)]
+    assert game.ask() == [game.goal % "Gather Hall"]
+    game.moves += [("S02", "S00", 20)]
+    assert game.ask() == [game.goal % "Stonebrow Smithy"]
+
+
+@pytest.mark.parametrize("change, line", [
+    ("dead", SEARCH + " Head to Stonebrow Smithy."), ("moved", SEARCH + " Head to Stonebrow Smithy."), ("no road", SEARCH + " Head to Stonebrow Smithy."),
+    ("nobody left", None), ("all roads closed", "Main quest: Free Tolm Ash. Head to Frost Cellar."), ("behind the goal", None),
+    ("noted", None), ("noted before", SEARCH + " Head to Deepvein Smithy."), ("been to the goal", None), ("no tells", None), ("odd tells", None),
+    ("not begun", SEARCH + " Head to Deepvein Smithy."), ("the goal tells", None), ("the goal tells too", SEARCH + " Head to Deepvein Smithy.")])
+def test_a_search_never_waits_for_somebody_who_cannot_tell(search_game, change, line):
+    """Somebody dead or gone, a road that is closed, a way that is known already: the signpost leads on to the goal."""
+    game, step = search_game, search_game.steps["M1"]
+    if change in ("dead", "nobody left"):
+        game.bram["count"] = 0
+    if change == "moved":
+        game.bram["location"] = "loc:Cold_Forges/S01"
+    if change == "no road":
+        game.rooms["S00"]["connectivity"].remove("S02")
+        game.rooms["S02"]["connectivity"].clear()
+    if change == "all roads closed":
+        game.live["map"] = dict(party=["char:hilda"], visited=["loc:Cold_Forges/S00"], closed=[dict(any="record")], hazards=[])
+    if change == "nobody left":
+        step["tells"] = ["S02"]
+    if change == "behind the goal":
+        step["tells"], step["parts"][0]["done"] = ["H02"], dict(visited=["H01"])
+        line = "Main quest: Free Tolm Ash. Head toward Frozen Spring via Stonebrow Smithy."
+    if change in ("noted", "noted before"):
+        game.noted = dict(M1=9 if change == "noted" else 4)
+    if change == "been to the goal":
+        game.moves = [("S00", "H02", 1), ("H02", "S00", 2)]
+    if change in ("no tells", "odd tells"):
+        step["tells"] = [] if change == "no tells" else ["S02", 3]
+    if change.startswith("the goal tells"):  # the module check reports it
+        step["tells"] = ["H02"] + ["S02"] * change.endswith("too")
+    if change == "not begun":
+        game.status, game.began = dict(M0="completed"), {}
+    assert game.ask() == [line or game.goal % "Stonebrow Smithy"]
+
+
+def test_somebody_of_several_places_can_tell_the_way_in_each(search_game):
+    import json
+    game = search_game
+    game.steps["M1"]["tells"] = ["S01"]
+    Path("modules/Cold_Forges/module_declaration.json").write_text(json.dumps(dict(beings=[
+        dict(name="Bram Coalhand", home="S02", appearances=["S02", "S01"])])))
+    assert game.ask() == [SEARCH + " Head to Ashhand Smithy."]
+    game.bram["count"] = 0
+    assert game.ask() == [game.goal % "Stonebrow Smithy"]
+
+
+def test_a_side_quest_that_is_a_search_leads_to_a_teller_as_well(search_game):
+    game = search_game
+    game.side = dict(tells=["S02"], parts=[dict(id="find", label="Bring back the hammer", done=dict(visited=["H02"]))])
+    game.status, game.began = dict(M1="started", Q1="started"), dict(M1=5, Q1=30)
+    game.parts["Q1.find"] = "unstarted"
+    game.moves = [("S00", "S02", 10), ("S02", "S00", 20)]  # before it was asked for
+    assert game.ask()[1:] == ["Side quest: The Lost Hammer. Head to Deepvein Smithy."]
+    game.moves += [("S00", "S02", 40)]
+    assert game.ask()[1:] == ["Side quest: Bring back the hammer. Head toward Frost Cellar via Gather Hall."]
+    # The last step of the adventure is a search as well, and the party has been to its end: back there, and the side
+    # quest still asks its way.
+    last = dict(title="Hear the Spring", location="H001", tells=["S03"], completion=game.visit("H01"))
+    game.steps.update(M1=dict(title="Ask in the Hall", location="V001", completion=game.visit("S00")), M2=last)
+    game.status, game.ended, game.began = dict(M0="completed", M1="completed", M2="started", Q1="started"), dict(M0=5, M1=6), dict(M2=7, Q1=30)
+    game.moves = [("S00", "S03", 10), ("S03", "H01", 11), ("H01", "S03", 12), ("S03", "S00", 13)]
+    assert game.ask() == ["Main quest: Hear the Spring. Head toward Frozen Spring via Stonebrow Smithy.",
+                          "Side quest: The Lost Hammer. Head to Deepvein Smithy."]
 
 
 def test_made_lead_leads_on_through_a_place_that_was_left_before(smith_game):
@@ -3756,7 +3861,7 @@ def test_creator_keeps_waypoints_true_when_rooms_are_renumbered():
                    for odd in (None, "A01", {}, dict(locationId=["A01"])))
 
 
-@pytest.mark.parametrize("field, odd", [("rewardOccupant", "somebody"), ("xpTier", "huge"), ("publicLead", 3), ("parts", 3)])
+@pytest.mark.parametrize("field, odd", [("rewardOccupant", "somebody"), ("xpTier", "huge"), ("publicLead", 3), ("parts", 3), ("tells", 3)])
 def test_an_odd_author_only_field_does_not_stop_publication(tmp_path, field, odd):
     import json
     from core.generators.module_stitcher import ModuleStitcher
@@ -3785,7 +3890,7 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
         plot = json.loads(path.read_text())
         for _, parent, entry in quest_record.entries(plot):
             entry.update(publicLead=lead, status="in progress", parts=[
-                dict(id=key, label="Sentinel part %s" % key, done=dict(visited=["R01"])) for key in ("one", "two")])
+                dict(id=key, label="Sentinel part %s" % key, done=dict(visited=["R01"])) for key in ("one", "two")], tells=["R01"])
             if parent is not None:
                 entry["xpTier"] = "milestone"  # D-XP-9: both read by core/nql/quest_xp.py alone
                 entry["rewardOccupant"] = dict(locationId="R01", occupant="sentinel_guard")
@@ -3824,7 +3929,7 @@ def test_public_lead_reaches_no_model_request(restored_scene, monkeypatch):
     assert [b[:4] for b in bodies[-4:]] == ["T090", "T093", "T059", "T037"]
     assert all("xpTier" in path.read_text() and '"parts"' in path.read_text() for path in files)
     assert not [b[:60] for b in bodies if "Sentinel" in b or "publicLead" in b or "xpTier" in b or "milestone" in b
-                or '"parts"' in b.replace("\\", "")
+                or '"parts"' in b.replace("\\", "") or '"tells"' in b.replace("\\", "")
                 or "rewardOccupant" in b or "sentinel_guard" in b]
 
 
@@ -7406,8 +7511,9 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
             for key, kind in (("hide", "miscellaneous"), ("coal", "gear"))])))
     (folder / "module_declaration.json").write_text(json.dumps(dict(puzzles=[dict(id="coke")])))
 
-    def errors(parts):
-        side = dict(id="SQ001", title="Three", description="x", involvedLocations=["R01"], status="not started", plotImpact="", parts=parts)
+    def errors(parts, **more):
+        side = dict(id="SQ001", title="Three", description="x", involvedLocations=["R01"], status="not started", plotImpact="", **more)
+        side.update({} if parts is None else dict(parts=parts))
         (folder / "module_plot_BU.json").write_text(json.dumps(dict(plotTitle="A", mainObjective="B", plotPoints=[dict(
             id="PP001", title="One", description="x", location="R001", nextPoints=[], status="not started", plotImpact="",
             sideQuests=[side])])))
@@ -7433,6 +7539,13 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
     assert errors([dict(good[4], locationId="R01")]) == [] and errors([dict(good[4], locationId="R09")]) == ["SQ001.gate: place 'R09' is not a location"]
     assert errors([]) == ["SQ001: parts are not usable"]
     assert errors(good[:1]) == []  # a quest may be one deed
+    assert errors(good[-1:], tells=["R01"]) == []  # a search says where the party can hear of its goal
+    for told, word in ((["R09"], "'R09'"), ([], "not usable"), (["R01", "R01"], "not usable"), ("R01", "not usable")):
+        (fault,) = errors(good[-1:], tells=told)
+        assert fault.startswith("SQ001: ") and word in fault
+    assert errors(None, tells=["R09"]) == ["SQ001: place 'R09' in `tells` is not a location"]  # also without parts
+    (fault,) = errors(good[:1], tells=["R01"])
+    assert "is where the quest leads" in fault
     schema = json.loads((root / "schemas/plot_schema.json").read_text())["properties"]["plotPoints"]["items"]["properties"]
     assert schema["parts"] == schema["sideQuests"]["items"]["properties"]["parts"]
     from jsonschema import Draft7Validator

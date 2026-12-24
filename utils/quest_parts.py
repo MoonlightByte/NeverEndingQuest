@@ -22,14 +22,18 @@ A part without a way that can be seen is the storyteller's to report by its id.
 it is done, so are they, whoever saw it. A check is its deed only when it was made
 after those of them that the game can see were done: one before that was for
 something else.
-The list is read from the played file, as `completion` is: a game that began
-without parts plays as before. Only ids, numbers and records are compared, never
+An entry that is a search may say where the party can hear of its goal:
+`"tells": ["A03", "B01"]`, places that are not its own. utils/quest_leads.py sends
+the party to one of them first. Without it, it leads to the goal at once.
+The lists are read from the played file, as `completion` is: a game that began
+without them plays as before. Only ids, numbers and records are compared, never
 words. utils/quest_record.py declares the parts and closes them.
 """
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
 FIELD = "parts"
+TELLS = "tells"
 MOST = 12
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # What a row of each way must name.
@@ -58,6 +62,12 @@ def read(entry) -> List[Dict[str, Any]]:
                 or not _said(row.get("label"), str) or not row["label"].strip()):
             return []
     return rows if len({row["id"] for row in rows}) == len(rows) else []
+
+
+def tellers(entry) -> List[str]:
+    """The places where the party can hear of a search's goal, in the author's order, or []."""
+    rooms = entry.get(TELLS) if isinstance(entry, dict) else None
+    return rooms if isinstance(rooms, list) and all(_said(room, str) for room in rooms) and len(set(rooms)) == len(rooms) else []
 
 
 def ways(part) -> Dict[str, list]:
@@ -94,6 +104,13 @@ def before(own, key) -> List[str]:
                 out.append(other)
                 todo.append(other)
     return out
+
+
+def goals(entry) -> set:
+    """Every place where a typed deed of this entry is done."""
+    block = entry.get("completion") if isinstance(entry.get("completion"), dict) else {}
+    own = {row.get("locationId") for row in block.get("resolved") or () if isinstance(row, dict)}
+    return own.union(room for room in block.get("visited") or () if isinstance(room, str)).union(*map(rooms, read(entry)))
 
 
 def rooms(part) -> set:
@@ -169,6 +186,12 @@ def faults(plot, rooms, occupants_at, items, puzzles, people=None) -> List[str]:
     from utils.quest_record import entries
 
     out = ["%s: parts are not usable" % ident for ident, _, entry in entries(plot) if FIELD in entry and not read(entry)]
+    for ident, _, entry in entries(plot):
+        told = tellers(entry)
+        if TELLS in entry and not told:
+            out.append("%s: `tells` is not usable" % ident)
+        out += ["%s: place %r in `tells` is not a location" % (ident, room) for room in told if room not in rooms]
+        out += ["%s: place %r in `tells` is where the quest leads" % (ident, room) for room in told if room in goals(entry)]
     for own in declared(plot).values():
         for key, part in own.items():
             way = ways(part)

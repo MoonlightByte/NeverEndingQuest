@@ -113,6 +113,7 @@ class ModuleValidator:
                     entry.pop("publicLead", None)
                     entry.pop("parts", None)
                     entry.pop("doneWhen", None)
+                    entry.pop("tells", None)
             if schema_type == "character" and isinstance(data, dict):
                 data, _ = repair_required_ammunition_field(data)
                 
@@ -996,7 +997,7 @@ class ModuleValidator:
                 for name in (row.get("onArrival") or {}).get("present", []):
                     if name not in occupants_at(locations[row["locationId"]]):
                         errors.append("%s: %r is not an occupant of %s" % (ident, name, row["locationId"]))
-        if any(isinstance(record, dict) and quest_parts.FIELD in record for record in records):
+        if any(isinstance(record, dict) and {quest_parts.FIELD, quest_parts.TELLS} & record.keys() for record in records):
             blocks += 1
             errors += quest_parts.faults(plot, locations, occupants_at, *self._own_ids(), self._people())
         if blocks:
