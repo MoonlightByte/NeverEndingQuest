@@ -7033,7 +7033,8 @@
                 ['Strength', 'Dexterity', 'Constitution', 'Intelligence', 'Wisdom', 'Charisma'].forEach(save => {
                     const isProficient = data.savingThrows.some(name => String(name).trim().toLowerCase() === save.toLowerCase());
                     const abilityMod = data.abilities ? Math.floor((data.abilities[save.toLowerCase()] - 10) / 2) : 0;
-                    const bonus = isProficient ? abilityMod + (data.proficiencyBonus || 2) : abilityMod;
+                    const total = data.savingThrowBonuses?.[save.toLowerCase()];  // the engine's, the one the dice add
+                    const bonus = Number.isFinite(total) ? total : isProficient ? abilityMod + (data.proficiencyBonus || 2) : abilityMod;
                     html += `<div class="save-item"><span class="save-name">${escapeLegacyHtml(save)} ${escapeLegacyHtml(isProficient ? '●' : '○')}</span><span class="save-value">${escapeLegacyHtml(bonus >= 0 ? '+' : '')}${escapeLegacyHtml(bonus)}</span></div>`;
                 });
                 html += '</div></div>';
@@ -7245,7 +7246,8 @@
                     const savesData = ['Strength', 'Dexterity', 'Constitution', 'Intelligence', 'Wisdom', 'Charisma'].map(save => {
                         const isProficient = npc.savingThrows.some(name => String(name).trim().toLowerCase() === save.toLowerCase());
                         const abilityMod = npc.abilities ? Math.floor((npc.abilities[save.toLowerCase()] - 10) / 2) : 0;
-                        const bonus = isProficient ? abilityMod + (npc.proficiencyBonus || 3) : abilityMod;
+                        const total = npc.savingThrowBonuses?.[save.toLowerCase()];
+                        const bonus = Number.isFinite(total) ? total : isProficient ? abilityMod + (npc.proficiencyBonus || 3) : abilityMod;
                         return { name: save, proficient: isProficient, bonus: bonus >= 0 ? `+${bonus}` : `${bonus}` };
                     });
                     html += `<button class="npc-detail-button" onclick="showNPCSaves(${legacyJsonAttribute(npc.name)}, ${legacyJsonAttribute(savesData)})">Saving Throw</button>`;

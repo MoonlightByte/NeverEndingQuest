@@ -149,11 +149,15 @@ export interface SaveRow {
   bonus: number
 }
 
-/** Six saving-throw rows (legacy: savingThrows lists proficient save names). */
+/**
+ * Six saving-throw rows (legacy: savingThrows lists proficient save names). The bonus is the engine's
+ * finished total, the one the dice add; it is calculated only for a sheet that has none yet.
+ */
 export function saveRows(data: Record<string, unknown>): SaveRow[] {
   // A sheet writes them with or without a capital ("dexterity"); the engine reads both.
   const proficiencies = strings(data['savingThrows']).map((name) => name.trim().toLowerCase())
   const scores = abilityScores(data)
+  const totals = rec(data['savingThrowBonuses'])
   return ABILITIES.map((ability) => {
     const name = capitalize(ability)
     const proficient = proficiencies.includes(ability)
@@ -161,7 +165,7 @@ export function saveRows(data: Record<string, unknown>): SaveRow[] {
     return {
       name,
       proficient,
-      bonus: proficient ? mod + num(data['proficiencyBonus'], 2) : mod,
+      bonus: num(totals?.[ability], proficient ? mod + num(data['proficiencyBonus'], 2) : mod),
     }
   })
 }

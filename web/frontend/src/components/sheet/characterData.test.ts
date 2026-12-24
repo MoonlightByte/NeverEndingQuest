@@ -150,6 +150,16 @@ describe('saving throws', () => {
     const names = (CHARACTER['savingThrows'] as string[]).map((name) => name.toLowerCase())
     expect(saveRows({ ...CHARACTER, savingThrows: names })).toEqual(saveRows(CHARACTER))
   })
+
+  it("shows the engine's finished totals, and calculates only what the sheet does not have", () => {
+    // One level of exhaustion: the dice add 2 less, the ability and the training stay.
+    const totals = { strength: -2, dexterity: 3, constitution: 0, intelligence: 1, wisdom: -1, charisma: 0 }
+    const bonuses = (sheet: Record<string, unknown>) => saveRows({ ...CHARACTER, ...sheet }).map((row) => row.bonus)
+    expect(bonuses({ savingThrowBonuses: totals })).toEqual(Object.values(totals))
+    expect(saveRows({ ...CHARACTER, savingThrowBonuses: totals }).map((row) => row.proficient)).toEqual(saveRows(CHARACTER).map((row) => row.proficient))
+    const own = saveRows(CHARACTER).map((row) => row.bonus)
+    for (const none of [undefined, null, {}, 'x']) expect(bonuses({ savingThrowBonuses: none })).toEqual(own)
+  })
 })
 
 describe('hit points', () => {

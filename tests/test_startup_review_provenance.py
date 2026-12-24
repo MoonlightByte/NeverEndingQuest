@@ -99,6 +99,9 @@ def test_captured_author_replays_through_real_normalization(wizard, authored):
     from core.nql import stats
     totals = stats.totals(engine["status"])
     assert totals["save:constitution"] == candidate["character"]["savingThrowBonuses"]["constitution"]
+    # The page of a companion gets the same finished totals (#2577).
+    from web.npc_projection import npc_sheet_projection
+    assert npc_sheet_projection(candidate["character"])["savingThrowBonuses"] == candidate["character"]["savingThrowBonuses"]
     # #704: the captured Second Wind "usage": null gets its level-1 pool.
     assert _usage(candidate["character"], "Second Wind") == {"current": 2, "max": 2, "refreshOn": "shortRest",
                                                               "shortRestRegain": 1}
