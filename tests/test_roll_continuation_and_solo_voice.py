@@ -1168,6 +1168,31 @@ def test_a_blow_the_dice_decided_keeps_its_verdict_when_the_turn_was_corrected(t
     assert combat_narration.render_committed_events(enc, [event]) == told[hit]
 
 
+@pytest.mark.parametrize("face, hit", [(5, False), (14, True)])
+def test_the_stand_in_sentence_tells_a_spell_attacks_verdict_too(face, hit):
+    """A spell attack resolves as a ruling whose event has always carried hit; the sentence now says it."""
+    from core.ai import combat_narration
+    from core.combat import resolver
+
+    enc = {"creatures": [
+        {"combatantId": _ACTOR, "name": "Ysolde Karr", "type": "player", "currentHitPoints": 12, "faction": "party"},
+        {"combatantId": "eel", "name": "Pan Eel", "type": "enemy", "armorClass": 12, "currentHitPoints": 19,
+         "maxHitPoints": 19, "faction": "hostile"}]}
+    sheets = {"Ysolde Karr": {"level": 1, "spellcasting": {
+        "ability": "Intelligence", "spellAttackBonus": 5, "spells": {"cantrips": ["Ray of Frost"]}}}}
+    intent = {"mode": "adjudicated", "action": "cast", "actorId": _ACTOR, "targetId": "eel", "ability": "Ray of Frost",
+              "targets": [{"combatantId": "eel", "hpDelta": 0}]}
+    spell = resolver.player_spell_attack_entry(enc, sheets, intent)
+    record = resolver.open_player_spell_attack(enc, sheets, intent, spell)
+    record["faces"].update(attack=[face], **({"damage": 6} if hit else {}))
+    event = resolver.resolve_player_spell_attack(
+        enc, sheets, intent, record, "turn", resolver.DeterministicRollSource({}))["event"]
+    fact = combat_narration._fact_event(event, combat_narration._creature_map(enc))
+    assert (fact["kind"], fact["hit"], fact["targets"][0]["hpAfter"]) == ("adjudicated", hit, 13 if hit else 19)
+    assert combat_narration.render_committed_events(enc, [event]) == (
+        "Ysolde Karr attacks Pan Eel with Ray of Frost and %s." % ("hits" if hit else "misses"))
+
+
 def test_a_ruled_blow_at_two_targets_names_no_single_verdict():
     from core.combat import resolver
 
