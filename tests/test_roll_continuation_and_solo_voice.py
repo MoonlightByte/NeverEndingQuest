@@ -7861,6 +7861,26 @@ def test_a_main_step_without_a_usable_deed_keeps_its_sentence(forge_writer, chan
     assert first["description"] == "All three smithies stand cold." and "doneWhen" not in first["sideQuests"][0]
 
 
+@pytest.mark.parametrize("search", [True, False])
+def test_a_search_says_where_the_party_can_hear_of_its_goal(forge_writer, search):
+    """Only a search: the text of any other quest names its place. Never a place where the quest itself leads."""
+    import json
+
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        plot = _forge_read(forge_writer.folder, name)
+        plot["plotPoints"][1]["completion"]["visited"] = ["A02"]  # T037 leads the step there too
+        (forge_writer.folder / name).write_text(json.dumps(plot))
+    answer = _forge_answer()
+    told = [dict(locationId=room, line="Somebody carried it off.") for room in ("A01", "A02", "A03", "A01")]
+    answer["PP002"].update(search=search, tells=told)
+    answer["SQ001"]["search"] = search  # one place is left that can tell it
+    assert forge_writer.plan(answer, answer)
+    folder, _ = forge_writer.publish()
+    first, last = _forge_read(folder, "module_plot.json")["plotPoints"]
+    assert last["parts"] and last.get("tells") == (["A01", "A03"] if search else None)
+    assert "tells" not in first and "tells" not in first["sideQuests"][0]
+
+
 def test_a_copy_that_cannot_be_deleted_costs_no_deed(forge_writer, monkeypatch):
     """Windows, while a scanner has one of its files open."""
     import os

@@ -919,6 +919,8 @@ def _part(deed):
 
 
 def _write_plot(plot, answer):
+    """The quests as the game reads them. A search has the places where the party can hear of its goal (`tells`)."""
+    from utils import quest_parts
     from utils.quest_record import entries
 
     written = {quest["id"]: quest for quest in answer["quests"]}
@@ -929,6 +931,10 @@ def _write_plot(plot, answer):
                 entry["description"] = _text(quest["text"])
             entry["doneWhen"] = _text(quest["doneWhen"])
             entry["parts"] = [_part(deed) for deed in quest["deeds"]]
+            goals = quest_parts.goals(entry)
+            told = [room for room in dict.fromkeys(row["locationId"] for row in quest["tells"]) if room not in goals]
+            if quest["search"] and told:
+                entry["tells"] = told
         elif ident in answer.get("said", {}):
             entry["doneWhen"] = _text(answer["said"][ident])
     return plot
