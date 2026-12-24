@@ -7031,7 +7031,7 @@
             if (data.savingThrows && data.savingThrows.length > 0) {
                 html += '<div class="stat-group saving-throws-group" style="margin-top: 3px;"><h4>Saving Throws</h4><div class="stat-group-content">';
                 ['Strength', 'Dexterity', 'Constitution', 'Intelligence', 'Wisdom', 'Charisma'].forEach(save => {
-                    const isProficient = data.savingThrows.includes(save);
+                    const isProficient = data.savingThrows.some(name => String(name).trim().toLowerCase() === save.toLowerCase());
                     const abilityMod = data.abilities ? Math.floor((data.abilities[save.toLowerCase()] - 10) / 2) : 0;
                     const bonus = isProficient ? abilityMod + (data.proficiencyBonus || 2) : abilityMod;
                     html += `<div class="save-item"><span class="save-name">${escapeLegacyHtml(save)} ${escapeLegacyHtml(isProficient ? '●' : '○')}</span><span class="save-value">${escapeLegacyHtml(bonus >= 0 ? '+' : '')}${escapeLegacyHtml(bonus)}</span></div>`;
@@ -7243,7 +7243,7 @@
                 
                 if (npc.savingThrows && npc.savingThrows.length > 0) {
                     const savesData = ['Strength', 'Dexterity', 'Constitution', 'Intelligence', 'Wisdom', 'Charisma'].map(save => {
-                        const isProficient = npc.savingThrows.includes(save);
+                        const isProficient = npc.savingThrows.some(name => String(name).trim().toLowerCase() === save.toLowerCase());
                         const abilityMod = npc.abilities ? Math.floor((npc.abilities[save.toLowerCase()] - 10) / 2) : 0;
                         const bonus = isProficient ? abilityMod + (npc.proficiencyBonus || 3) : abilityMod;
                         return { name: save, proficient: isProficient, bonus: bonus >= 0 ? `+${bonus}` : `${bonus}` };

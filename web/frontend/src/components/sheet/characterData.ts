@@ -151,11 +151,12 @@ export interface SaveRow {
 
 /** Six saving-throw rows (legacy: savingThrows lists proficient save names). */
 export function saveRows(data: Record<string, unknown>): SaveRow[] {
-  const proficiencies = strings(data['savingThrows'])
+  // A sheet writes them with or without a capital ("dexterity"); the engine reads both.
+  const proficiencies = strings(data['savingThrows']).map((name) => name.trim().toLowerCase())
   const scores = abilityScores(data)
   return ABILITIES.map((ability) => {
     const name = capitalize(ability)
-    const proficient = proficiencies.includes(name)
+    const proficient = proficiencies.includes(ability)
     const mod = abilityModifier(scores[ability])
     return {
       name,

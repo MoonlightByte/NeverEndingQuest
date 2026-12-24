@@ -135,6 +135,11 @@ describe('saving throws', () => {
     expect(dex).toEqual({ name: 'Dexterity', proficient: true, bonus: 5 })
     expect(str).toEqual({ name: 'Strength', proficient: false, bonus: 0 })
   })
+
+  it('reads the names of a ready-made hero, written without capitals', () => {
+    const names = (CHARACTER['savingThrows'] as string[]).map((name) => name.toLowerCase())
+    expect(saveRows({ ...CHARACTER, savingThrows: names })).toEqual(saveRows(CHARACTER))
+  })
 })
 
 describe('hit points', () => {
