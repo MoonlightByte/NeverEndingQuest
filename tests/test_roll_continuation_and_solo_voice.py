@@ -7892,7 +7892,6 @@ def _forge_adventure(tmp_path, **changed):
     ("PP001", lambda q: q.update(deeds=q["deeds"] * 5), "has more than 12 deeds"),
     ("PP001", lambda q: q.update(text="Too short."), "its text is too short or too long"),
     ("PP001", lambda q: q.update(doneWhen="When it is over."), 'doneWhen does not begin with "Done when"'),
-    ("PP001", lambda q: q["deeds"][0].update(checks=[]), 'deed "d1" has no way in which the game can see it done'),
     ("SQ001", lambda q: q["deeds"][0].update(newThing=None, beingThere=True, locationId="A01"), "the party begins there, so the deed would be done before the quest has begun"),
     ("PP001", lambda q: q["deeds"][0].update(label="Clear"), "the label must have 8 to 64 characters"),
     ("PP001", lambda q: [d.update(checks=[], newCheck=None, beingThere=True) for d in q["deeds"]], "a step of the main story cannot be done by visits alone"),
@@ -7948,6 +7947,57 @@ def test_one_thing_marks_one_deed_and_the_main_step_has_the_first_right(tmp_path
     assert w.faults(adv, whole) == [("SQ001", 'deed "d3": the thing iron_ring marks already the deed "Take the iron ring" of PP001; give this deed a way of its own')]
     kept = {quest["id"]: [deed["label"] for deed in quest["deeds"]] for quest in w.usable(adv, whole)["quests"]}
     assert kept["SQ001"] == ["Find the brass valve", "Bring the valve to Bram Oke", "Open the oven door"]  # without the deed that is not its own
+
+
+def test_one_loot_line_is_one_thing_whatever_two_quests_call_it(tmp_path):
+    """The valve was found in the first step; the last one wants it found again under another name, and given away."""
+    from core.generators import quest_writer as w
+
+    adv, answer = _forge_adventure(tmp_path), _forge_answer()
+    valve = dict(itemKey="valve", name="Valve", description="A valve.", lies="On the bench.", loot=1)
+    answer["PP001"]["deeds"].append(_forge_deed("valve", "Find the lost valve", "A02", newThing=dict(valve)))
+    answer["PP002"]["deeds"] = [
+        _forge_deed("again", "Recover the valve intact", "A02", newThing=dict(valve, itemKey="old_valve")),
+        _forge_deed("give", "Fit the valve in the old smithy", "B01", after=["again"], handedOver=["old_valve"]),
+        *answer["PP002"]["deeds"]]
+    answer.pop("SQ001")
+    whole = w.joined(adv, [(list(answer), list(answer.values()))])
+    again, give, _ = whole["quests"][1]["deeds"]
+    assert again["newThing"]["itemKey"] == "valve" and give["handedOver"] == ["valve"]
+    first, last = w.usable(adv, whole)["quests"]
+    assert [deed["label"] for deed in last["deeds"]] == ["Fit the valve in the old smithy", "Get past the slag hound"]
+    assert last["deeds"][0]["handedOver"] == ["valve"] and last["deeds"][0]["after"] == [] and first["deeds"][-1]["newThing"]["loot"] == 1
+    assert w.without_end(adv, whole) is None  # no further call for the last step
+    # Another line is another thing, and so is one that has no line at all.
+    answer["PP002"]["deeds"][0]["newThing"]["loot"] = 0
+    keys = lambda whole: [thing["itemKey"] for deed in w._deeds(whole) if (thing := deed.get("newThing"))]  # noqa: E731
+    assert keys(w.joined(adv, [(list(answer), list(answer.values()))])) == ["valve", "old_valve"]
+    for loot in (None, 7, -1):
+        answer["PP001"]["deeds"][-1]["newThing"]["loot"] = answer["PP002"]["deeds"][0]["newThing"]["loot"] = loot
+        assert keys(w.joined(adv, [(list(answer), list(answer.values()))])) == ["valve", "old_valve"]
+
+
+def test_a_deed_whose_way_was_forgotten_is_done_by_a_search(forge_writer):
+    """The repair is asked for it first. Then the game gives it a check, in the deed's own words, that no other deed has."""
+    answer, w = _forge_answer(), forge_writer.w
+    for deed in answer["PP001"]["deeds"]:
+        deed.update(checks=[], newCheck=None)
+    answer["PP001"]["deeds"][1]["locationId"] = "A02"  # two in one place
+    answer["PP002"]["deeds"][0]["gone"] = []
+    plan = forge_writer.plan(answer, {})
+    assert "has no way in which the game can see it done" in forge_writer.sent[1][0][1] and len(forge_writer.sent) == 2
+    checks = {deed["label"]: deed["newCheck"] for quest in plan["quests"] if quest["id"] in ("PP001", "PP002") for deed in quest["deeds"]}
+    assert checks == {
+        "Clear the north smithy's flue": dict(stat="skill:investigation", dc=12, does="Clear the north smithy's flue."),
+        "Sew up the south smithy's bellows": dict(stat="skill:investigation", dc=11, does="Sew up the south smithy's bellows."),
+        "Free the old smithy's hearth": dict(stat="skill:investigation", dc=12, does="Free the old smithy's hearth."),
+        "Get past the slag hound": dict(stat="skill:investigation", dc=11, does="Get past the slag hound.")}
+    folder, written = forge_writer.publish()
+    assert written == ["PP001", "SQ001", "PP002"]
+    north = _forge_read(folder, "areas/R001.json")["locations"][1]
+    assert north["dcChecks"][1:] == ["Intelligence (Investigation) DC 12: Clear the north smithy's flue.",
+                                     "Intelligence (Investigation) DC 11: Sew up the south smithy's bellows."]
+    assert w.usable(_forge_adventure(forge_writer.root), plan)["quests"] == plan["quests"]  # it is done once
 
 
 def test_two_quests_end_with_the_same_one_only_when_the_story_says_so(tmp_path):

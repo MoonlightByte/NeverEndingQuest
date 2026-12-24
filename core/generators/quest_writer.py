@@ -87,6 +87,7 @@ NEW_STATS = ["skill:" + name for name in (
 )] + ["check:strength", "check:dexterity", "check:intelligence"]
 KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
 LOWEST_DC, HIGHEST_DC = 8, 18
+SEARCH = "skill:investigation"  # what a deed gets that has no way at all
 
 
 def stat_of(line):
@@ -418,6 +419,7 @@ class _Tidy:
             for stat, dc in filter(None, map(stat_of, room.get("dcChecks") or [])):
                 self.dcs[ident, stat].add(dc)
         self.things = {}  # the new keys: where each lies
+        self.lines = {}  # the loot lines that a new thing takes the place of: its key
         for quest in _by_right(adv, quests):
             self.quest(quest)
 
@@ -484,14 +486,20 @@ class _Tidy:
             deed["found"] = list(dict.fromkeys([*(deed.get("found") or []), key]))
             deed["newThing"] = None
             return key
+        if thing["loot"] is not None and not 0 <= thing["loot"] < len(adv.rooms[where].get("lootTable") or []):
+            thing["loot"] = None
+        line = (where, thing["loot"])
+        if line in self.lines:  # one line is one thing, whatever a second quest calls it
+            thing["itemKey"] = self.lines[line]
+            return self.lines[line]
         for more in range(2, 99):
             if key not in adv.items and self.things.get(key, where) == where:
                 break
             key = "%s_%d" % (re.sub(r"_\d+$", "", key), more)
         self.things[key] = where
         thing["itemKey"] = key
-        if thing["loot"] is not None and not 0 <= thing["loot"] < len(adv.rooms[where].get("lootTable") or []):
-            thing["loot"] = None
+        if thing["loot"] is not None:
+            self.lines[line] = key
         return key
 
 
@@ -646,7 +654,8 @@ def faults(adv, answer, only=None):
 def _lean(adv, answer):
     """A deed that takes a thing is done by taking it, and by no way beside that. A deed that only does what marks a deed
     of another quest already goes, and so does one of a main step outside its areas: each only if its quest keeps a deed
-    that is more than a visit."""
+    that is more than a visit. A deed without any way is done by a search, in its own words: nearly always it is a thing
+    to find that the answer forgot to add (17 of 18 in 749 recorded deeds)."""
     out = copy.deepcopy(answer)
     none = {"checks": [], "newCheck": None, "handedOver": [], "gone": [], "solved": [], "beingThere": False}
     for quest in out["quests"]:
@@ -669,6 +678,11 @@ def _lean(adv, answer):
             for deed in keep:
                 deed["after"] = [ident for ident in deed["after"] if ident in ids]
             quest["deeds"] = keep
+    bare = [deed for deed in _deeds(out) if not ways(deed)]
+    for deed in bare:
+        deed["newCheck"] = {"stat": SEARCH, "dc": 12, "does": deed["label"].strip().rstrip(".") + "."}
+    if bare:
+        _Tidy(adv, out["quests"])  # each with a DC of its own
     return out
 
 
