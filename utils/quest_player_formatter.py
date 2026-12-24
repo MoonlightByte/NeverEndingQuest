@@ -531,6 +531,45 @@ def _with_won_checks(module_name, quests):
         return quests
 
 
+def _begun(plot_data):
+    """{id: entry} of what the journal tells: the main steps that are begun or over, each
+    with those of its side quests that are."""
+    begun = {}
+    for plot_point in plot_data.get('plotPoints', []):
+        if plot_point.get('status') != 'not started':
+            begun[plot_point.get('id')] = plot_point
+            for side_quest in plot_point.get('sideQuests', []):
+                if side_quest.get('status') != 'not started':
+                    begun[side_quest.get('id')] = side_quest
+    return begun
+
+
+def _player_entries(plot_data, texts):
+    """The journal's quests: the titles and statuses of the plot, with these player texts by id."""
+    quests = {}
+    for plot_point in plot_data.get('plotPoints', []):
+        quest_id = plot_point.get('id')
+        if quest_id in texts:
+            quests[quest_id] = {
+                "id": quest_id,
+                "title": sanitize_text(plot_point.get('title', '')),
+                "playerDescription": sanitize_text(texts[quest_id]),
+                "originalDescription": sanitize_text(plot_point.get('description', '')),
+                "status": plot_point.get('status', 'not started'),
+                "type": "main",
+                "sideQuests": {
+                    side_quest.get('id'): {
+                        "id": side_quest.get('id'),
+                        "title": sanitize_text(side_quest.get('title', '')),
+                        "playerDescription": sanitize_text(texts[side_quest.get('id')]),
+                        "status": side_quest.get('status', 'not started'),
+                        "type": "side"
+                    } for side_quest in plot_point.get('sideQuests', []) if side_quest.get('id') in texts
+                }
+            }
+    return quests
+
+
 def _build_player_quests(module_name, plot_data, source_digest, *, max_attempts=MAX_RETRIES):
     """Build a complete derived candidate without performing filesystem writes."""
     try:
@@ -545,20 +584,8 @@ def _build_player_quests(module_name, plot_data, source_digest, *, max_attempts=
         }
         
         # Collect all quests that need formatting (not "not started")
-        quests_to_format = {}
-        
-        # Process main plot points
-        for plot_point in plot_data.get('plotPoints', []):
-            if plot_point.get('status') != 'not started':
-                quest_id = plot_point.get('id')
-                quests_to_format[quest_id] = plot_point
-                
-                # Also get side quests for this plot point
-                for side_quest in plot_point.get('sideQuests', []):
-                    if side_quest.get('status') != 'not started':
-                        sq_id = side_quest.get('id')
-                        quests_to_format[sq_id] = side_quest
-        
+        quests_to_format = _begun(plot_data)
+
         if not quests_to_format:
             debug("No active or completed quests to format", category="quest_formatting")
             return player_quests
@@ -596,33 +623,7 @@ def _build_player_quests(module_name, plot_data, source_digest, *, max_attempts=
                     all_reformatted[qid] = quests_to_format[qid].get('description', '')
         
         # Build the final player quests structure
-        for plot_point in plot_data.get('plotPoints', []):
-            quest_id = plot_point.get('id')
-            if quest_id in all_reformatted:
-                player_quest = {
-                    "id": quest_id,
-                    "title": sanitize_text(plot_point.get('title', '')),
-                    "playerDescription": sanitize_text(all_reformatted.get(quest_id, plot_point.get('description', ''))),
-                    "originalDescription": sanitize_text(plot_point.get('description', '')),
-                    "status": plot_point.get('status', 'not started'),
-                    "type": "main",
-                    "sideQuests": {}
-                }
-                
-                # Add side quests
-                for side_quest in plot_point.get('sideQuests', []):
-                    sq_id = side_quest.get('id')
-                    if sq_id in all_reformatted:
-                        player_quest["sideQuests"][sq_id] = {
-                            "id": sq_id,
-                            "title": sanitize_text(side_quest.get('title', '')),
-                            "playerDescription": sanitize_text(all_reformatted.get(sq_id, side_quest.get('description', ''))),
-                            "status": side_quest.get('status', 'not started'),
-                            "type": "side"
-                        }
-                
-                player_quests["quests"][quest_id] = player_quest
-        
+        player_quests["quests"] = _player_entries(plot_data, all_reformatted)
         return player_quests
 
     except Exception as e:
@@ -705,12 +706,34 @@ def refresh_staged_player_quest_source(receipt):
     return "refreshed"
 
 
+def _as_of_now(module_name, derived):
+    """The stored journal with the titles and statuses of now: what the player once read of a
+    quest is still told in those words. Only a quest without any stored text has the author's.
+    None before the first turn of a game: its journal is not written yet."""
+    from core.nql import occupants
+    from utils import quest_record
+
+    if not os.path.exists(occupants.document_path(".")):
+        return None
+    plot = quest_record.module_plot(module_name)
+    if quest_record.quest_view(module_name) is None or not isinstance(plot, dict):
+        return derived  # the engine cannot say: as it was last written
+    texts = {}
+    for quest_id, quest in derived["quests"].items():
+        for key, entry in ((quest_id, quest), *quest.get("sideQuests", {}).items()):
+            if str(entry.get("playerDescription") or "").strip():
+                texts[key] = entry["playerDescription"]
+    return {**derived, "quests": _player_entries(plot, {
+        key: texts.get(key, entry.get("description", "")) for key, entry in _begun(plot).items()})}
+
+
 def load_current_player_quests(module_name):
-    """Return derived quests only when they match the current exact plot bytes.
+    """The player's journal, or None when none is written yet.
 
     UI/catalog readers should use this entry point instead of loading the
-    derived JSON directly. Unsupported manual writers cannot be excluded by an
-    advisory lock, so the persisted source digest is the reader-side guard.
+    derived JSON directly. When the persisted source digest is not that of the
+    plot now, or the plot is busy, the stored texts are shown with the statuses
+    of now: never the author's text of a quest that the player has read of.
     """
     try:
         path_manager = ModulePathManager(module_name)
@@ -720,17 +743,17 @@ def load_current_player_quests(module_name):
             f"player_quests_{module_name}.json",
         )
         with module_refresh_lock() as acquired:
-            if not acquired:
-                return None
-            source = _capture_plot_source(path_manager.module_dir, plot_path)
+            try:
+                digest = _capture_plot_source(path_manager.module_dir, plot_path)["digest"] if acquired else None
+            except (OSError, _QuestSourceDriftError):
+                digest = None
             with _quest_file_lock(destination):
                 derived = safe_read_json(destination)
-                if (
-                    not isinstance(derived, dict)
-                    or derived.get("sourceDigest") != source["digest"]
-                ):
-                    return None
-                return derived
+        if not isinstance(derived, dict) or not isinstance(derived.get("quests"), dict):
+            return None
+        if digest is not None and derived.get("sourceDigest") == digest:
+            return derived
+        return _as_of_now(module_name, derived)
     except Exception:
         return None
 

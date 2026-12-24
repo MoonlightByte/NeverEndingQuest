@@ -5491,8 +5491,8 @@ def handle_plot_data_request(data=None):
         from utils.module_path_manager import ModulePathManager
         path_manager = ModulePathManager(current_module)
         
-        # Step 2.5: Use derived player quests only when their source digest
-        # still matches the current exact module_plot.json bytes.
+        # Step 2.5: The player's own journal texts, with the statuses of now;
+        # the author's texts below only when no journal is written yet.
         from utils.quest_player_formatter import load_current_player_quests
 
         player_quests_data = load_current_player_quests(current_module)

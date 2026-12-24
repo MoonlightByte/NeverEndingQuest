@@ -683,8 +683,15 @@ def logged(module, *, root=".") -> Dict[str, int]:
 
 
 def plot_digest(plot_data) -> str:
-    """The digest of what the readers see: the adapter's JSON, sorted keys."""
+    """The digest of what the readers see: the adapter's JSON, sorted keys. A step that is
+    offered only because the party stands at its place (_offer_next) counts as not ready:
+    where the party stands is not what the player's journal tells."""
     import hashlib
+    points = plot_data.get("plotPoints") if isinstance(plot_data, dict) else None
+    if isinstance(points, list):
+        plot_data = {**plot_data, "plotPoints": [
+            {**p, "ready": False} if isinstance(p, dict) and p.get("ready") is True and p.get("open")
+            and p.get("status") == NOT_STARTED else p for p in points]}
     return hashlib.sha256(json.dumps(plot_data, sort_keys=True, ensure_ascii=True).encode("utf-8")).hexdigest()
 
 
