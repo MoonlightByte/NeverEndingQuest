@@ -594,11 +594,7 @@ def _deed_faults(adv, quest, deed, reached, new):
         yield (": it takes a thing, and another way beside it would do the deed without the thing; "
                "give it the thing alone, or one check alone")
     if _astray(adv, quest["id"], deed):
-        yield (": it lies in %s, and this step of the story belongs to %s; find its deed there, and %s" % (
-            adv.area_name[adv.area_id[where]],
-            " and ".join(name for area, name in adv.area_name.items() if area in adv.home[quest["id"]]),
-            "leave to the later steps what they tell" if quest["id"] != adv.last else
-            "end the story elsewhere only with a thing handed over or with a check after another deed"))
+        yield _elsewhere(adv, quest, deed)
     if "visit" in kinds and len(own) > 1:
         yield ": beingThere stands beside another way, so the visit alone would do the deed"
     yield from (": " + text for text in _way_faults(adv, quest["id"], deed, new, reached))
@@ -609,6 +605,14 @@ def _deed_faults(adv, quest, deed, reached, new):
         yield ": %s has no loot line %d" % (where, thing["loot"])
     if deed.get("newCheck") and not LOWEST_DC <= deed["newCheck"]["dc"] <= HIGHEST_DC:
         yield ": the new check's DC is not from %d to %d" % (LOWEST_DC, HIGHEST_DC)
+
+
+def _elsewhere(adv, quest, deed):
+    return ": it lies in %s, and this step of the story belongs to %s; find its deed there, and %s" % (
+        adv.area_name[adv.area_id[deed["locationId"]]],
+        " and ".join(name for area, name in adv.area_name.items() if area in adv.home[quest["id"]]),
+        "leave to the later steps what they tell" if quest["id"] != adv.last else
+        "end the story elsewhere only with a thing handed over or with a check after another deed")
 
 
 def _astray(adv, quest_id, deed):
@@ -638,6 +642,10 @@ def _quest_faults(adv, quest, reached, new):
     if quest["id"] in adv.main and deeds and all(
             ways(deed) and all(kind == "visit" for kind, _ in ways(deed)) for deed in deeds):
         yield "a step of the main story cannot be done by visits alone"
+        home = adv.home.get(quest["id"])  # said now: a repair that only turns the visit into a deed fails over it
+        for deed in deeds:
+            if home and adv.area_id[deed["locationId"]] not in home:
+                yield 'deed "%s"%s' % (deed["id"], _elsewhere(adv, quest, deed))
     if quest["id"] == adv.last and deeds:
         yield from _ending_faults(adv, quest)
     if quest["search"] and len({row["locationId"] for row in tells} - {deed["locationId"] for deed in deeds}) < 2:

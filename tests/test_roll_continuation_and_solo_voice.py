@@ -8277,6 +8277,22 @@ def test_a_way_in_another_place_costs_a_deed_nothing_that_has_one_of_its_own(tmp
     assert kept(checks=["A01/skill:perception/12"], newCheck=None, beingThere=True) is None  # to be there is not the deed
 
 
+def test_a_visit_in_the_wrong_area_is_told_both_faults(tmp_path):
+    from core.generators import quest_writer as w
+
+    adv, answer = _forge_adventure(tmp_path, ring=True), _forge_answer()
+    assert not adv.home["PP001"]  # no typed ending: its place says only where it begins
+    answer["PP001"].update(deeds=[_forge_deed("see", "See the old smithy", "B01", beingThere=True)])
+    found = [text for ident, text in w.faults(adv, w.joined(adv, [(list(answer), list(answer.values()))])) if ident == "PP001"]
+    assert "a step of the main story cannot be done by visits alone" in found and not [text for text in found if "it lies in" in text]
+    answer = _forge_answer()
+    for place, more in (("B01", []), ("A02", ['deed "d1": it lies in Upper Town, and this step of the story belongs to Low Road; find its deed there, and end the story elsewhere only with a thing handed over or with a check after another deed'])):
+        answer["PP002"].update(deeds=[_forge_deed("see", "See the old smithy", place, beingThere=True)], ending="see")
+        whole = w.joined(adv, [(list(answer), list(answer.values()))])
+        found = [text for ident, text in w.faults(adv, whole) if ident == "PP002"]
+        assert found[:1 + len(more)] == ["a step of the main story cannot be done by visits alone", *more] and len([text for text in found if "it lies in" in text]) == len(more)
+
+
 @pytest.mark.parametrize("quest, change, said", [
     ("PP001", lambda q: q.update(deeds=[]), "has no deed"),
     ("PP001", lambda q: q.update(deeds=q["deeds"] * 5), "has more than 12 deeds"),
