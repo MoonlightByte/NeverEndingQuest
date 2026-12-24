@@ -4181,7 +4181,8 @@ def reviewed(under_way, monkeypatch):
 
     game = under_way
     outcome = game.handler.TransitionPrevalidationOutcome
-    game.routes, game.astray, game.unread = {}, set(), []
+    game.routes, game.astray, game.unread, game.stop_notes, game.facts = {}, set(), [], [], []
+    game.engine_check = game.handler.pre_validate_transition
 
     def check(parameters, *args, **options):
         new, goal = parameters["newLocation"], parameters.get("toward", "")
@@ -4208,6 +4209,8 @@ def reviewed(under_way, monkeypatch):
         def judge(text, *args, **kw):
             seen.append(json.loads(text)["actions"])
             game.unread.append(kw.get("words_unread", False))
+            game.stop_notes.append(kw.get("stop_note"))
+            game.facts.append(kw.get("transition_facts"))
             return (True, text) if answers.pop(0) else (False, "Something is wrong.", category)
 
         monkeypatch.setattr(main, "_get_live_ai_response", lambda *a, **kw: left.pop(0))
@@ -4443,25 +4446,24 @@ def test_the_engine_finds_the_stop_for_the_place_a_draft_names(under_way):
     assert game.handler.engine_stop_of_move(noted, game.party, game.snapshot) is noted
 
 
-def test_a_wrong_guess_at_the_way_keeps_its_goal(under_way):
-    """Ten of fourteen such turns of seats 29 to 37 named the player's goal in `toward` and only the hop was wrong,
-    as seat 37 #914: "Go on to the Rangers Command Post.", newLocation TW02, toward RO01."""
+def test_a_stop_beside_the_way_stays_as_the_storyteller_wrote_it(under_way):
+    """Seat 40: "first go to the East Tower and fix its bell, then we head out to the ambush site". The engine put its own
+    stop in the place of the East Tower, and the turn was lost. Only the reviewer can tell that from a wrong guess."""
     game = under_way
     move, escort = game.move, game.escort
     assert _seen(game, [move("TW05", "RO01"), escort("gareth", "TW05")], [move("TW05", "TW03")]) == [
-        ("RO06", "RO01", ["occ:gareth"]), ("TW03", "TW03", [])]
+        ("TW05", "RO01", ["occ:gareth"]), ("TW05", "TW03", [])]
+    # The engine stops the party on the way to that stop: this turn it is on its way there.
+    assert _seen(game, [move("NC02", "RO01"), escort("gareth", "NC02")]) == [("TW05", "NC02", ["occ:gareth"])]
     # No place, no place the party can go to, and where it stands: the trip ends at the place the draft names.
     assert _seen(game, [move("TW05", "the mill")], [move("TW05", 7)], [move("TW05", "TW02")]) == [("TW05", "TW05", [])] * 3
-    # "By way of": the reviewer has sent that goal back and the draft names the same place again.
-    again = [move("TW05", "RO01")]
-    assert game.handler.engine_stop_of_move(again, game.party, game.snapshot, judged={"RO01"}) == [move("TW05", "TW05")]
     # Older history and saves may hold any `toward`: it is read, and it never sends a draft back.
     for old in ("RO01", "XX", "", None, 7):
         moved = game.handler.carry_trip_into_draft(game.handler.engine_stop_of_move(
             [dict(action="transitionLocation", parameters=dict(newLocation="TW05", toward=old))], game.party, game.snapshot),
             game.party, game.snapshot)
         assert game.handler.pre_validate_transition(
-            moved[0]["parameters"], game.party, [], None, None, return_plan=True, engine_only=True).approved
+            moved[0]["parameters"], game.party, [], None, None, return_plan=True, engine_only=True, own_stop=True).approved
 
 
 @pytest.mark.parametrize("said,time", [(40, 40), (3, 25)])
@@ -4481,17 +4483,83 @@ def test_a_journey_to_another_module_keeps_its_longer_time_in_the_review(reviewe
     assert seen == [accepted] == [[draft[0], dict(action="updateTime", parameters=dict(timeEstimate=time))]]
 
 
-def test_a_draft_that_insists_on_its_way_ends_the_trip_there(reviewed):
-    """Seat 37 #397: "on toward Wolves Den Cave by way of Trader Rest"; the engine goes another way, and that turn was lost."""
+def test_first_there_then_on_a_whole_round(reviewed, shipped_ways, monkeypatch):
+    """The first draft is shown as written with one note; refused as a wrong guess, the next one goes the engine's way.
+    The next turn goes on to the goal."""
     from utils.capture.live_provider_call import LiveTurnScope
     game = reviewed
-    move, clock = game.move, game.clock
-    game.people.clear()
-    del game.record["goal"]
-    game.astray.add(("RO03", "TW06"))
-    by_way_of = [move("RO03", "TW06"), clock]
-    _, accepted, seen = game.run(LiveTurnScope(), [by_way_of, by_way_of], [False, True])
-    assert seen == [[move("TW06"), clock], [move("RO03"), clock]] and accepted == seen[1]
+    move, escort, clock = game.move, game.escort, game.clock
+    monkeypatch.setattr(game.handler, "pre_validate_transition", game.engine_check)
+    along = lambda place: [escort("gareth", place), escort("kael", place)]
+    result, accepted, seen = game.run(LiveTurnScope(), [[move("TW05", "RO01"), clock]], [True])
+    assert accepted == seen[0] and accepted[0] == move("TW05", "RO01") and accepted[2:] == along("TW05")
+    assert game.stop_notes == [
+        "Engine note for this review. Bandit Stronghold does not lie on the way to Rangers' Command Post, the place in "
+        "`toward`: the way there leads to North Tower Overlook first. The game can go to Bandit Stronghold now and keep "
+        "Rangers' Command Post as the goal of the trip. This is right when the player's line asks for Bandit Stronghold "
+        "first, or for the way by Bandit Stronghold: then the move is complete as it stands. When the player's line only "
+        "asks for Rangers' Command Post, the stop is a wrong guess: reject the draft and name North Tower Overlook as the stop."]
+    plan = result["approved_transition_plan"]
+    assert (plan.destination_location_id, plan.goal_location_id, plan.goal_location_name) == ("TW05", "RO01", "Rangers' Command Post")
+    assert "on_shortest_path_to_goal" not in game.facts[0] and game.facts[0]["goal_location_id"] == "RO01"
+    # Nothing carries the party on past the place it asked for.
+    assert plan.named_stop and game.handler.carry_on_past_known_stop(plan, accepted, game.party) == (plan, accepted)
+    # The storyteller had guessed: its next draft lies on the way, so there is no note on it.
+    game.stop_notes.clear()
+    drafts = [[move("TW05", "RO01"), clock], [move("RO06", "RO01"), clock, *along("RO06")]]
+    result, accepted, seen = game.run(LiveTurnScope(), drafts, [False, True], "travel")
+    assert accepted[0] == move("RO06", "RO01") and [bool(note) for note in game.stop_notes] == [True, False]
+    assert result["approved_transition_plan"].leads_first == ""
+    # The next turn, at the first place: "We go on." names nothing, and the goal is still the goal.
+    _after(shipped_ways, "TW05", _TO_GATE)
+    game.party["worldConditions"].update(currentLocationId="TW05", currentLocation="Bandit Stronghold")
+    game.record.update(locationId="TW05", goal=plan.goal_location_id)
+    game.stop_notes.clear()
+    _, accepted, _ = game.run(LiveTurnScope(), [[move("TW02"), clock]], [True])
+    assert accepted[0] == move("TW02", "RO01") and game.stop_notes == [None]
+
+
+def test_the_goal_of_a_trip_is_not_filled_in_beyond_a_stop_beside_the_way(under_way):
+    """The player turns off to another place: that ends the trip, unless the storyteller says that it goes on."""
+    assert under_way.fill(under_way.move("TW05"))[0] == under_way.move("TW05")
+
+
+@pytest.fixture
+def forge_vale(tmp_path):
+    """The folder of an adventure nobody ships: a hall, an old well house and a first smithy beside it, the third
+    smithy behind the crossroads."""
+    import json
+    folder = tmp_path / "written" / "The_Three_Cold_Forges"
+    (folder / "areas").mkdir(parents=True)
+    rooms = [("KH01", "Gather Hall", ["KW01", "KS01", "KX01"]), ("KW01", "Old Well House", ["KH01"]),
+             ("KS01", "Ashhand Smithy", ["KH01"]), ("KX01", "Snowy Crossroads", ["KH01", "KS03"]),
+             ("KS03", "Stonebrow Smithy", ["KX01"])]
+    (folder / "areas/KV001_BU.json").write_text(json.dumps(dict(
+        areaId="KV001", areaName="Forge Vale", recommendedLevel=1, locations=[
+            dict(locationId=key, name=name, type="place", description="", connectivity=ways, areaConnectivity=[],
+                 areaConnectivityId=[], doors=[], monsters=[], npcs=[]) for key, name, ways in rooms])))
+    (folder / "module_plot_BU.json").write_text(json.dumps(dict(plotPoints=[])))
+    (folder / "module_declaration.json").write_text("{}")
+    return folder
+
+
+@pytest.mark.parametrize("goal,first", [("KS03", "Snowy Crossroads"), ("KS01", "Ashhand Smithy")])
+def test_first_the_well_house_then_a_smithy(reviewed, shipped_ways, forge_vale, monkeypatch, goal, first):
+    from utils.capture.live_provider_call import LiveTurnScope
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+    game = reviewed
+    monkeypatch.setattr(game.handler, "pre_validate_transition", game.engine_check)
+    shipped_ways.load("The_Three_Cold_Forges", forge_vale)
+    _after(shipped_ways, "KH01", [(place, "KH01") for place in ("KW01", "KS01", "KX01")])
+    game.snapshot = build_active_module_snapshot("The_Three_Cold_Forges", roster=False)
+    game.party.update(module="The_Three_Cold_Forges", partyNPCs=[], lastMoveEscorts=None, worldConditions=dict(
+        currentLocationId="KH01", currentLocation="Gather Hall", currentAreaId="KV001", currentArea="Forge Vale"))
+    draft = [game.move("KW01", goal), game.clock]
+    result, accepted, seen = game.run(LiveTurnScope(), [draft], [True])
+    assert accepted == seen[0] and accepted[0] == draft[0] and result["approved_transition_plan"].goal_location_id == goal
+    note = game.stop_notes[0]
+    assert "Old Well House does not lie on the way to" in note and note.endswith(
+        "reject the draft and name %s as the stop." % first)
 
 
 @pytest.mark.parametrize("closed,stop", [(["road:C01:C08"], "B07"), ([], "C08")])
@@ -4523,6 +4591,11 @@ def test_the_engine_own_stop_is_always_on_the_way(shipped_ways, monkeypatch, clo
     assert handler.engine_stop_of_move(draft, party, snapshot)[0]["parameters"] == dict(newLocation=stop, toward="B08")
     # Any other place that does not lead there still does not.
     assert ask(newLocation="C02", toward="B08").reason_code == "not_toward_goal"
+    # Shown as written, only that other place gets the reviewer's note: it names the engine's own stop.
+    shown = lambda place: handler.pre_validate_transition(
+        dict(newLocation=place, toward="B08"), party, [], None, None, return_plan=True, module_snapshot=snapshot, own_stop=True).plan
+    assert shown(stop).leads_first == "" and not shown(stop).named_stop
+    assert shown("C02").leads_first == snapshot["nodes"][stop]["location_name"] and shown("C02").named_stop
 
 
 def test_a_trip_in_an_adventure_nobody_wrote_yet(shipped_ways, tmp_path, monkeypatch):
@@ -4719,11 +4792,14 @@ def test_the_reviewer_reads_one_line_in_place_of_the_words_of_a_move(tmp_path, m
     plain, lined, _ = sent
     at = -2 if provider == "lmstudio" else -1
     assert plain[at] == dict(role="assistant", content=draft) and lined[at]["role"] == "assistant"
-    assert json.loads(lined[at]["content"]) == dict(narration=(
-        "(The game writes the way and the arrival after this review. The draft's own words are not used and are left out "
-        "here. Judge the actions against what the player said.)"), actions=rows)
+    assert json.loads(lined[at]["content"]) == dict(narration="You set out.", actions=rows)
     lined[at] = plain[at]
     assert lined == plain and "reach the mill" not in json.dumps(sent[2])
+    # The note on a stop beside the way stands directly before the player's line, after every other one.
+    review(lead_note="LEADS", stop_note="NOTE")
+    noted = [message["content"] for message in sent[3]]
+    end = noted.index("NOTE")
+    assert sent[3][end]["role"] == "system" and noted[end - 1] == "LEADS" and noted[end + 1] == "To the mill." and noted[end + 2] == draft
 
 
 def test_a_draft_that_ends_the_trip_at_its_stop_is_believed(reviewed):
