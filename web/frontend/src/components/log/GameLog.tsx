@@ -107,6 +107,22 @@ export function GameLog() {
     }
   }, [messages, images, previousSessionCount, showDivider, combatRollId])
 
+  // #2577: the phone's keyboard (or a new row above the box) takes height from
+  // the log. A player at the end keeps the newest words in view; a player
+  // reading further up is left alone. Hidden behind another page it is 0 high.
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let height = el.clientHeight
+    const observer = new ResizeObserver(() => {
+      const shrunk = el.clientHeight < height
+      height = el.clientHeight
+      if (height && shrunk && pinnedRef.current) el.scrollTop = el.scrollHeight
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [mobile])
+
   const jump = hasNew && (
     <button type="button"
       className={mobile ? 'mq-unread' : 'sticky bottom-2 mx-auto block rounded-full border border-card bg-panel px-4 py-2 text-sm text-primary'}
