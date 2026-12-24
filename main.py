@@ -4673,10 +4673,10 @@ def _move_words_unread(actions, event_origin):
     """Whether nobody will read the words of this draft of a player's move: T013, T063
     and T064 tell the move from the committed facts. They are read when something is
     settled before the move, or when damage from a check is still to be told."""
-    from core.managers.check_damage import publication_receipt_ids
+    from core.managers import check_damage
     from core.nql import event_xp
 
-    return not event_xp.settled_before_travel(actions, event_origin) and not publication_receipt_ids()
+    return not event_xp.settled_before_travel(actions, event_origin) and not check_damage.untold()
 
 
 def _outside_move_scope(category, facts):
@@ -8939,6 +8939,30 @@ def process_ai_response(
                 finish_taken(prepared)
                 response = json.dumps(parsed_response)
                 approved_transition_plan = action_handler.plan_after_settlement(approved_transition_plan)
+            elif publication_receipt_ids() and str(departure_narration or "").strip():
+                # #2577: the travel texts never tell the damage of a check, so the
+                # reviewed words that do are shown and kept before the party leaves.
+                try:
+                    plan_valid, plan_error = action_handler.verify_approved_transition_plan(
+                        approved_transition_plan,
+                        party_tracker_data=load_json_file("party_tracker.json") or party_tracker_data,
+                        destination_location_id=(actions[0].get("parameters") or {}).get("newLocation"),
+                        location_graph=None,
+                    )
+                except OSError as exc:
+                    plan_valid, plan_error = False, str(exc)
+                if not plan_valid:
+                    return precommit_stale_result("transition_plan_stale", error=plan_error)
+                from core.managers.check_damage import acknowledge_publication
+
+                conversation_history.append({
+                    "role": "assistant",
+                    "content": json.dumps(dict(parsed_response, actions=[])),
+                })
+                _strictly_persist_conversation_history(conversation_history)
+                display_dm_narration(sanitize_text(departure_narration))
+                acknowledge_publication()
+                departure_settled = needs_conversation_history_update = True
 
             debug("STATE_CHANGE: Transition action detected. Holding departure narration.", category="location_transitions")
             location_transition_id = None
@@ -8947,7 +8971,7 @@ def process_ai_response(
             # Step 1: Process actions to update state (summary, party_tracker, etc.)
             actions_processed = False
             pre_transition_message = None
-            if not (departure_settlements or has_settlement or publication_receipt_ids()):
+            if not (departure_settled or has_settlement or publication_receipt_ids()):
                 approved_transition_plan, actions = action_handler.carry_on_past_known_stop(
                     approved_transition_plan, actions, party_tracker_data)
             transition_actions = actions[: transition_action_index + 1]
@@ -16133,8 +16157,8 @@ def _review_dm_candidate_body(
                     # going is given its stop. Not when its words are shown before the move
                     # (something settled first, damage from a check): they may tell of that
                     # place.
-                    from core.managers.check_damage import publication_receipt_ids
-                    if not leaving and not publication_receipt_ids():
+                    from core.managers import check_damage
+                    if not leaving and not check_damage.untold():
                         before = actions[:]
                         staged = _trip_step(lambda: action_handler.engine_stop_of_move(
                             before, party, module_snapshot, judged=trip_judged), before)

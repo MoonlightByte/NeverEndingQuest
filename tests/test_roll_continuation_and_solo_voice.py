@@ -4527,7 +4527,8 @@ def test_words_shown_before_the_move_are_sent_back_with_a_wrong_stop(reviewed, m
     game.routes["RO01"] = "TW01"
     peace, first = dict(action="setOccupantAttitude", parameters={}), []
     if shown == "damage from a check":
-        monkeypatch.setattr(check_damage, "publication_receipt_ids", lambda: ("check-1",))
+        # The storyteller has read of the damage, the reviewer not yet.
+        monkeypatch.setattr(check_damage, "live_packet", lambda: {"rows": [{"checkId": "check-1"}], "T067": True})
     elif shown == "something settled first":
         first = [peace]
         monkeypatch.setattr(event_xp, "settled_before_travel", lambda actions, origin: int(actions[0] == peace))
@@ -4548,7 +4549,8 @@ def test_the_reviewer_is_told_when_nobody_reads_the_words_of_a_move(reviewed, mo
     peace = dict(action="setOccupantAttitude", parameters={})
     draft = [game.move("TW01", "RO01"), game.clock]
     if case == "damage from a check":
-        monkeypatch.setattr(check_damage, "publication_receipt_ids", lambda: ("check-1",))
+        # The storyteller has read of the damage, the reviewer not yet.
+        monkeypatch.setattr(check_damage, "live_packet", lambda: {"rows": [{"checkId": "check-1"}], "T067": True})
     elif case == "something settled first":
         draft = [peace, *draft]
         monkeypatch.setattr(event_xp, "settled_before_travel", lambda actions, origin: int(actions[0] == peace))
