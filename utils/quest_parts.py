@@ -18,7 +18,9 @@ what the game can see for itself; any one way is enough:
 
 A part without a way that can be seen is the storyteller's to report by its id.
 `after` names parts of the same entry without which this one cannot be done: when
-it is done, so are they, whoever saw it.
+it is done, so are they, whoever saw it. A check is its deed only when it was made
+after those of them that the game can see were done: one before that was for
+something else.
 The list is read from the played file, as `completion` is: a game that began
 without parts plays as before. Only ids, numbers and records are compared, never
 words. utils/quest_record.py declares the parts and closes them.
@@ -275,12 +277,15 @@ class Seen:
 
         return module_catalog_id(self.module, key)
 
-    def scored(self, row) -> bool:
-        kept = list(self.checks.get("placeWon") or [])
+    def scored(self, row) -> List[int]:
+        """The numbers of the checks on record that this row names."""
+        from core.managers import checks_state
+
+        kept = checks_state.kept_checks(self.checks, "placeWon")
         if row.get("missedToo") is True:
-            kept += self.checks.get("placeMissed") or []
-        return any(r["place"][0].replace(" ", "_") == self.module and r["place"][1] == row["locationId"]
-                   and r["stat"] == row["stat"] and r["dc"] == row["dc"] for r in kept)
+            kept += checks_state.kept_checks(self.checks, "placeMissed")
+        return [n for r, n in kept if r["place"][0].replace(" ", "_") == self.module and r["place"][1] == row["locationId"]
+                and r["stat"] == row["stat"] and r["dc"] == row["dc"]]
 
     def handed_over(self, row) -> bool:
         item = self.item(row["itemKey"])
@@ -288,19 +293,28 @@ class Seen:
                 and self.held is not None and item not in self.held)
 
 
-def met(part, seen: Seen, completion_met) -> bool:
-    """Whether any of the part's ways is on record. `completion_met` is
-    quest_record's test of visited and resolved."""
+NOT_BY_CHECK = -1
+
+
+def met(part, seen: Seen, completion_met, after=NOT_BY_CHECK) -> Optional[int]:
+    """None when none of the part's ways is on record; else the number of the first check
+    since ``after`` that did it, or NOT_BY_CHECK. `completion_met` is quest_record's test of
+    visited and resolved."""
     way = ways(part)
     state = {key: way[key] for key in ("visited", "resolved") if key in way}
     if "resolved" in state:
         state["resolved"] = [{**row, "home": seen.people.get((row["locationId"], row["occupant"]))} for row in way["resolved"]]
-    return bool(
-        state and completion_met(state, seen.module, seen.places)
-        or any(seen.scored(row) for row in way.get("checks", ()))
-        or any(seen.handed_over(row) for row in way.get("handedOver", ()))
-        or any(seen.item(key) in seen.taken | (seen.held or set()) for key in way.get("found", ()) if seen.item(key))
-        or any(key in seen.solved for key in way.get("solved", ())))
+    if (state and completion_met(state, seen.module, seen.places)
+            or any(seen.handed_over(row) for row in way.get("handedOver", ()))
+            or any(seen.item(key) in seen.taken | (seen.held or set()) for key in way.get("found", ()) if seen.item(key))
+            or any(key in seen.solved for key in way.get("solved", ()))):
+        return NOT_BY_CHECK
+    return min((n for row in way.get("checks", ()) for n in seen.scored(row) if n > after), default=None)
+
+
+def needs(own, key, still_open) -> List[str]:
+    """Which of the open parts this one comes `after`, of those that the game can see for itself."""
+    return [other for other in before(own, key) if other in still_open and ways(own[other])]
 
 
 def keep_held(open_parts, seen: Seen) -> None:
@@ -406,10 +420,13 @@ def _words(ident, title, rows, seen: Seen) -> Tuple[str, str]:
     lost = any(row["state"] == "failed" for row in rows)
     head = _KEPT % (title, ident, _lists(rows))
     told, review = head + _DONE_STAYS + (_LOST if lost else _LEAVE_TO_GAME) % ident, head + _REVIEW
+    own, still_open = {row["id"]: row["part"] for row in rows}, {row["id"] for row in rows if row["state"] == "open"}
     for row in rows:
         if row["state"] != "open":
             continue
         how = _seen_here(row["part"], seen)
+        if how and how[0] == "check" and needs(own, row["id"], still_open):
+            continue  # a check is no deed of this part yet
         if how and how[0] == "check":
             told += _HERE % (row["label"], "by a won check: " + how[1], " that needs no such check", row["id"])
             review += _REVIEW_CHECK % (row["label"], how[1])

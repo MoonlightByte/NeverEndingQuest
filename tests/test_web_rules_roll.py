@@ -3627,7 +3627,16 @@ def forges(quest_game, monkeypatch):
             (game.root / "modules" / game.module / name).write_text(json.dumps(_forges(parts, **side)))
         game.quests.settle()
 
-    game.begin = begin
+    def anew(parts):
+        from core.managers import checks_state
+
+        (game.root / "live_state.json").unlink()
+        checks_state.write_checks_state(checks_state._empty())
+        quest_record._VIEW_CACHE.clear()
+        assert game.occupants.request(view=("loc:%s/RO06" % game.module,))["ok"]
+        begin(parts)
+
+    game.begin, game.anew = begin, anew
     game.tell = lambda ident, status, **more: quest_record.apply_update(  # noqa: E731
         dict(plotPointId=ident, newStatus=status, plotImpact=more.pop("impact", "It happened."), **more),
         "forges:%s" % len(game.told), game.module) if game.told.append(ident) is None else None
@@ -3710,7 +3719,7 @@ def test_a_later_deed_brings_the_ones_it_needs(forges):
     storyteller opens again stays open."""
     import json
     from core.managers import checks_state
-    from utils import quest_parts, quest_record
+    from utils import quest_parts
 
     game = forges
     parts = [{"id": "ask", "label": "Ask what the river forge needs"},
@@ -3736,22 +3745,85 @@ def test_a_later_deed_brings_the_ones_it_needs(forges):
     assert game.row()["status"] == "completed"
 
     # Whoever closed it first, what the storyteller opens again stays open.
-    def anew(own):
-        (game.root / "live_state.json").unlink()
-        quest_record._VIEW_CACHE.clear()
-        assert game.occupants.request(view=("loc:%s/RO06" % game.module,))["ok"]
-        game.begin(own)
-
-    anew(parts)
+    game.anew(parts)
     game.tell("SQ001.ask", "completed"), game.tell("SQ001.ask", "reopened"), game.tell("SQ001.hide", "completed")
     game.look()
     assert game.states()["ask"] == "started" and game.states()["hide"] == "completed"
     # The last deed closes them all, and the quest ends with its own words, not with those of the deeds before it.
-    anew([{"id": "bellows", "label": "Mend the bellows", "after": ["hide"]}] + parts[:2])
+    game.anew([{"id": "bellows", "label": "Mend the bellows", "after": ["hide"]}] + parts[:2])
     assert game.tell("SQ001.bellows", "completed", impact="Dagny's bellows breathe again.")["outcome"] == "applied"
     game.look()
     assert game.row()["status"] == "completed" and set(game.states().values()) == {"completed"}
     assert game.row()["log"][-1]["text"] == "Dagny's bellows breathe again.", json.dumps(game.row()["log"])
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_check_is_a_deed_only_after_what_its_part_needs(forges):
+    """The same check that mends the bellows is won for feeling them over, before anybody has the hide."""
+    import json
+    from core.managers import checks_state
+    from core.nql.item_catalog import module_catalog_id
+    from utils import quest_parts
+
+    game = forges
+    at = lambda stat: {"checks": [{"locationId": "RO05", "stat": "skill:" + stat, "dc": 12}]}  # noqa: E731
+    parts = [{"id": "bellows", "label": "Mend the bellows", "after": ["hide"], "done": at("sleight-of-hand")},
+             {"id": "ask", "label": "Ask what the river forge needs"},
+             {"id": "hide", "label": "Find a whole tanned hide", "after": ["ask"], "done": dict(at("survival"), found=["iron_charm"])},
+             {"id": "gate", "label": "Mend the gate forge"}]
+
+    def win(*stats, why=""):
+        for stat in stats:
+            row = _won(game.module, "RO05", "skill:" + stat)
+            checks_state.add_result("a roll", won=dict(row, reason=why or row["reason"]))
+        assert game.look() == []
+        return [key for key, status in game.states().items() if status == "completed"]
+
+    game.begin(parts)
+    game.tracker(world={"currentLocationId": "RO05"})
+    assert win("sleight-of-hand", why="feeling the bellows over") == []  # nobody has asked for anything yet
+    game.tell("SQ001", "in progress")
+    told = lambda: [' Here "%s"' % row["label"] in side for side in quest_parts.notes(game.module) for row in (parts[0], parts[2])]  # noqa: E731
+    assert win("sleight-of-hand", why="looking for a loose plate") == [] and told() == [False, True] * 2
+    # What was won before does not count now either; the next one does, for the same words too.
+    assert win("survival") == ["ask", "hide"] and win() == ["ask", "hide"] and told() == [True, False] * 2
+    assert win("sleight-of-hand", why="feeling the bellows over") == ["bellows", "ask", "hide"]
+    state = checks_state.load_checks_state()
+    assert state["placeNumbers"] == {"placeWon": [2, 3, 4]} and state["placeCount"] == 4
+    assert all(set(row) == {"stat", "total", "dc", "reason", "place", "placeName", "logged"} for row in state["placeWon"])
+
+    # Two in one turn: in their order both are deeds, the other way round only the first need is.
+    game.anew(parts)
+    assert win("survival", "sleight-of-hand") == ["bellows", "ask", "hide"]
+    game.anew(parts)
+    assert win("sleight-of-hand", "survival") == ["ask", "hide"] and win() == ["ask", "hide"]
+    assert win("sleight-of-hand") == ["bellows", "ask", "hide"]
+    # The hide came in a way without a check, told or on record.
+    game.anew(parts)
+    assert win("sleight-of-hand") == [] and game.tell("SQ001.hide", "completed")["outcome"] == "applied"
+    assert win() == ["ask", "hide"] and win("sleight-of-hand") == ["bellows", "ask", "hide"]
+    game.anew(parts)
+    checks_state.add_result("a roll", won=_won(game.module, "RO05", "skill:sleight-of-hand"))
+    pack, charm = game.root / "characters/mara.json", module_catalog_id(game.module, "iron_charm")
+    before = pack.read_bytes()
+    pack.write_text(json.dumps(dict(json.loads(before), acquisitions=[
+        {"catalogId": charm, "quantity": 1, "source": {"locationId": "RO05"}}])))
+    assert win() == ["bellows", "ask", "hide"]
+    pack.write_bytes(before)
+    # Only what the game can see is waited for, and the storyteller may tell the later one alone.
+    game.anew([parts[0], dict(parts[2], done={}, after=[]), *parts[1:2], parts[3]])
+    assert win("sleight-of-hand") == ["bellows", "hide"]
+    game.anew(parts)
+    assert game.tell("SQ001.bellows", "completed")["outcome"] == "applied" and win() == ["bellows", "ask", "hide"]
+    # Opened again, it waits for a new one; so does what comes after it.
+    game.anew(parts)
+    assert win("survival") == ["ask", "hide"] and game.tell("SQ001.hide", "reopened")["outcome"] == "applied"
+    assert win("sleight-of-hand") == ["ask"] and game.tell("SQ001.hide", "completed")["outcome"] == "applied"
+    assert win() == ["ask", "hide"] and win("sleight-of-hand") == ["bellows", "ask", "hide"]
+    # Kept by a game that did not count them yet: they come before all others.
+    old = {"placeWon": ["a", "b", "c"], "placeNumbers": {"placeWon": [7]}}
+    assert checks_state.kept_checks(old, "placeWon") == [("a", 0), ("b", 0), ("c", 7)]
+    assert checks_state.kept_checks({}, "placeWon") == checks_state.kept_checks({"placeWon": []}, "placeWon") == []
 
 
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)

@@ -123,11 +123,31 @@ def lasts(stat: str) -> bool:
 def _keep_for_place(state: Dict[str, Any], key: str, scored: Dict[str, Any]) -> None:
     if not lasts(scored["stat"]):
         return
-    kept = [r for r in state.get(key) or [] if (r["place"], r["reason"]) != (scored["place"], scored["reason"])]
-    here = [r for r in kept if r["place"] == scored["place"]]
+    kept = [(r, n) for r, n in kept_checks(state, key) if (r["place"], r["reason"]) != (scored["place"], scored["reason"])]
+    here = [row for row in kept if row[0]["place"] == scored["place"]]
     if len(here) >= _WON_PER_PLACE:
         kept.remove(here[0])
-    state[key] = [*kept, scored]
+    state["placeCount"] = state.get("placeCount", 0) + 1
+    kept.append((scored, state["placeCount"]))
+    state[key] = [r for r, _ in kept]
+    state.setdefault("placeNumbers", {})[key] = [n for _, n in kept]
+
+
+def kept_checks(state: Dict[str, Any], key: str) -> List[Any]:
+    """#2577: [(record, its number)] of the checks kept for their places, counted as they were
+    made ("placeNumbers", beside the records); 0 for one that an older save kept uncounted."""
+    rows, numbers = state.get(key) or [], (state.get("placeNumbers") or {}).get(key) or []
+    return list(zip(rows, [0] * (len(rows) - len(numbers)) + numbers))
+
+
+@_locked
+def keep_parts_after(numbers: Dict[str, int]) -> None:
+    """#2577: {a quest's part: the last check made before what it comes `after` was done}
+    (optional key; utils/quest_parts.py). Only a later one can be its deed."""
+    state = load_checks_state()
+    if numbers != (state.get("partsAfter") or {}):
+        state["partsAfter"] = numbers
+        write_checks_state(state)
 
 
 @_locked

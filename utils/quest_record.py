@@ -1184,7 +1184,7 @@ def typed_open_ids(module, *, root=".") -> List[str]:
     return [ident for ident, _ in blocks if not is_closed(records.get(ident))]
 
 
-def _part_done(module, key, row, root) -> None:
+def _part_done(module, key, row, root) -> bool:
     from core.nql import occupants
 
     request_id = "part:%s:%s" % (module, key)
@@ -1192,8 +1192,9 @@ def _part_done(module, key, row, root) -> None:
     answer = occupants.request(line, request_id, root=root, bounded=True)
     if answer and answer.get("ok"):
         info("QUESTS: part done %s: %s" % (request_id, line), category="plot_updates")
-    else:
-        warning("QUESTS: part %s not recorded (%s)" % (key, (answer or {}).get("fault")), category="plot_updates")
+        return True
+    warning("QUESTS: part %s not recorded (%s)" % (key, (answer or {}).get("fault")), category="plot_updates")
+    return False
 
 
 def _close_with_parts(module, root) -> List[str]:
@@ -1296,15 +1297,28 @@ def _closed_note(ident, impact) -> str:
 
 
 def _close_parts(module, parts, places, done, root) -> None:
-    """Complete each open part that is done by the game's own records, once."""
+    """Complete each open part that is done by the game's own records, once; what another one
+    comes `after` first. The checks made until then are none of its deeds, now or later."""
+    from core.managers import checks_state
+
     view = quest_view(module, root=root) or {}
     seen = quest_parts.Seen(module, places, root=root)
-    waiting = [(key, row) for own in parts.values() for key, row in own.items()
-               if (view.get(key) or {}).get("status") in ("unstarted", "started")]
-    for key, row in waiting:
-        if "part:%s:%s" % (module, key) not in done and quest_parts.met(row, seen, _completion_met):
-            _part_done(module, key, row, root)
-    quest_parts.keep_held([row for _, row in waiting], seen)
+    waiting = {key: own for own in parts.values() for key in own
+               if (view.get(key) or {}).get("status") in ("unstarted", "started")}
+    too_early, by = dict(seen.checks.get("partsAfter") or {}), {}
+    for key, own in sorted(waiting.items(), key=lambda row: len(quest_parts.before(row[1], row[0]))):
+        name = "%s/%s" % (module, key)
+        after = max([too_early.get(name, quest_parts.NOT_BY_CHECK),
+                     *(by.get(other, seen.checks.get("placeCount", 0)) for other in quest_parts.needs(own, key, waiting))])
+        number = None if "part:%s:%s" % (module, key) in done else quest_parts.met(own[key], seen, _completion_met, after)
+        if number is not None and _part_done(module, key, own[key], root):
+            by[key] = number
+        elif after > 0:
+            too_early[name] = after
+    checks_state.keep_parts_after(too_early)
+    quest_parts.keep_held([own[key] for key, own in waiting.items()], seen)
+
+
 # Going on (#2577) ----------------------------------------------------------
 # The main line is a chain, and most of its steps close only when the
 # storyteller says so. A step that nobody closed must not hold up the story:
