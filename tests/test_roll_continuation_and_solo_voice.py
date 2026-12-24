@@ -4661,8 +4661,9 @@ def test_the_arrival_line_is_for_the_first_time_there(monkeypatch):
     assert main._too_hard_arrival_line(dict(module_name="M"), {}) is None
 
 
-def _back_at_the_second_forge(monkeypatch, game, left_at, now):
-    """The party walks from the second forge to the third and back; `left_at` None: it was never at the second."""
+def _back_at_the_second_forge(monkeypatch, game, left_at, now, arrived_again=None):
+    """The party walks from the second forge to the third and back; `left_at` None: it was never at the second.
+    `arrived_again`: a later arrival there whose departure was never recorded."""
     import json
     import main
     from core.nql import journal
@@ -4671,6 +4672,8 @@ def _back_at_the_second_forge(monkeypatch, game, left_at, now):
     been = [] if left_at is None else [
         dict(id="journal:earlier/arrival", kind="arrival", place=place, tick=left_at - 1200),
         dict(id="journal:earlier/departure", kind="departure", place=place, tick=left_at)]
+    if arrived_again is not None:
+        been.append(dict(id="journal:again/arrival", kind="arrival", place=place, tick=arrived_again))
     this_trip = dict(id=journal.entry_id(game.module, "op", "arrival"), kind="arrival", place=place, tick=now)
     monkeypatch.setattr(journal, "at", lambda where, kinds: [e for e in been + [this_trip] if e["place"] == where])
     monkeypatch.setattr(main, "_transition_trip_minutes", lambda checkpoint: 6)
@@ -4701,6 +4704,15 @@ def test_a_first_arrival_and_an_unknown_time_name_no_last_visit(monkeypatch, thr
     assert "only from the supplied facts, such as the time since the player left. Otherwise it is a first" in text
     text, facts = _back_at_the_second_forge(monkeypatch, three_forges, 500000, 400000)  # the clock was set back
     assert facts["previousVisit"] is True and "last at" not in text
+
+
+def test_no_last_visit_is_timed_when_the_last_departure_was_never_recorded(monkeypatch, three_forges):
+    """Left nine days ago, back two days ago, and no record of leaving since: neither "9 days" nor "2 days" is true."""
+    now = 500000 + 9 * 86400
+    text, facts = _back_at_the_second_forge(monkeypatch, three_forges, 500000, now, arrived_again=now - 2 * 86400)
+    assert facts["previousVisit"] is True and "last at" not in text and "Otherwise it is a first arrival." in text
+    text, _facts = _back_at_the_second_forge(monkeypatch, three_forges, 500000, now)
+    assert "last at Deepvein Smithy 9 days ago" in text
 
 
 _GATE_CROWD = "Bandit Captain Gorvek, Bandit Sentries and Bandit Warriors"

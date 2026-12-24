@@ -3405,7 +3405,8 @@ def _transition_previous_visit(checkpoint, party):
     if not entries:
         return None
     minutes = None
-    left = [entry for entry in entries if entry.get("kind") == "departure"]
+    # Only when the newest entry is a departure: after a later arrival the party's leaving was never recorded.
+    left = entries[-1:] if entries[-1].get("kind") == "departure" else []
     if left:
         now = _transition_trip_arrival_tick(checkpoint)
         if now is None:
