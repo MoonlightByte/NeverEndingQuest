@@ -8,7 +8,7 @@ import pytest
 
 from core.ai import srd_spell_attacks
 from core.combat.bonus_actions import bonus_action_problem
-from core.combat.pipeline import CombatIntentError, resolve_claimed_window
+from core.combat.pipeline import CombatIntentError, _record_character_state_after, resolve_claimed_window
 from core.combat import resolver as r
 from core.nql import item_use
 
@@ -2968,12 +2968,13 @@ def rescue(tmp_path, monkeypatch):
             table.told.append(kwargs["correction"])
             table.heard.append(player_input)
             answer = answers[len(table.told) - 1]
-            return {"stateVersion": encounter["combatState"]["revision"], "intents": [
-                {"actorId": creatures[2]["combatantId"], "mode": "known", "action": "defend"},
-                dict(deepcopy(answer or plan), actorId=plan["actorId"])]}
+            deeds = {creatures[2]["combatantId"]: {"actorId": creatures[2]["combatantId"], "mode": "known", "action": "defend"},
+                     plan["actorId"]: dict(deepcopy(answer or plan), actorId=plan["actorId"])}
+            return {"stateVersion": encounter["combatState"]["revision"], "intents": [deeds[i] for i in pending["actorIds"]]}
 
         table.events = co.execute_agentic_turn(
-            str(fight), [creatures[2]["combatantId"], plan["actorId"]], {n: str(p) for n, p in paths.items()}, sheets, line,
+            str(fight), [c["combatantId"] for c in sorted(creatures[1:], key=lambda c: -c["initiative"])],
+            {n: str(p) for n, p in paths.items()}, sheets, line,
             intent_provider=scripted, narrator=lambda *a, **k: {
                 "narration": "Told.", "coveredEventIds": [e["eventId"] for e in a[1]]})["events"]
         table.fight = json.loads(fight.read_text())
@@ -3229,3 +3230,236 @@ def test_the_player_is_asked_when_their_own_remedy_is_gone(marking):
     assert marking.turn("I drink it.", plan, plan) == ("You have no Potion of Healing left. Nothing was spent. "
                                                        "What do you do instead?")
     assert marking.corrections == [None, "You have no Potion of Healing left. Nothing was spent."]
+
+
+# Whoever lay at 0 hit points and is healed is awake (#2577, seat 43): one place in the settlement for every kind.
+def _fallen(name, hp=0, **more):
+    down = hp == 0
+    return dict({"name": name, "class": "Fighter", "level": 3, "hitPoints": hp, "maxHitPoints": 20, "armorClass": 14,
+                 "speed": 30, "abilities": dict.fromkeys(("strength", "dexterity", "constitution", "intelligence", "wisdom",
+                                                          "charisma"), 12),
+                 "equipment": [], "temporaryEffects": [], "status": "unconscious" if down else "alive",
+                 "condition": "unconscious" if down else "none", "condition_affected": ["unconscious"] if down else []}, **more)
+
+
+TABLE = {"Runa": ("player", "party"), "Ivo": ("player", "party"), "Sten": ("npc", "party"), "Hask": ("npc", "hostile")}
+
+
+def _table(**sheets):
+    """Two heroes, a companion, a hostile person with a sheet and one without; everybody not named stands."""
+    sheets = {name: sheets.get(name) or _fallen(name, 20) for name in TABLE}
+    rows = [{"combatantId": name.lower(), "name": name, "type": kind, "faction": side, "armorClass": 14, "maxHitPoints": 20,
+             "currentHitPoints": sheets[name]["hitPoints"], "status": sheets[name]["status"],
+             "conditions": list(sheets[name]["condition_affected"])} for name, (kind, side) in TABLE.items()]
+    rows.append({"combatantId": "ulf", "name": "Ulf", "type": "enemy", "faction": "hostile", "person": True, "armorClass": 12,
+                 "maxHitPoints": 20, "currentHitPoints": 0, "status": "unconscious", "conditions": [], "activeEffects": []})
+    return {"encounterId": "E", "creatures": rows, "combatState": {"revision": 1, "round": 1, "appliedEventIds": []}}, sheets
+
+
+def _at(who, before, after, status="alive"):
+    return {"combatantId": who.lower(), "hpBefore": before, "hpAfter": after, "statusAfter": status}
+
+
+def _deed(*records, bonus=None, effects=()):
+    event = {"eventId": "deed", "actorId": "sten", "stateVersion": 1, "intent": {"action": "adjudicated"},
+             "outcome": {"kind": "adjudicated", "targets": list(records)}, "resources": [], "rolls": [], "effects": list(effects)}
+    return dict(event, bonusAction=dict(bonus, resources=[], rolls=[])) if bonus else event
+
+
+def _gift(who, name="Aid"):
+    """An effect that gives 5 hit points, as Aid does."""
+    effect = {"effectId": "EFF-gift", "name": name, "description": "Bolstered.", "authoredBy": "engine",
+              "modifiers": [{"stat": "maxHitPoints", "value": 5}] if name == "Aid" else [],
+              "onApply": [{"stat": "hitPoints", "delta": 5}], "durationKind": "encounter", "duration": "encounter"}
+    return {"op": "add", "effect": effect, **({"combatantId": "ulf"} if who == "Ulf" else {"owner": who})}
+
+
+def _healings(who):
+    """Every way back: what the settlement gets for it."""
+    healed = _at(who, 0, 8)
+    ways = {"a spell or a feature as the Action": _deed(healed),
+            "a feature as the Bonus Action": _deed(bonus={"featureName": "Lay On Hands", "outcome": {"targets": [healed]}}),
+            "a Bonus Action after the Action": _deed(bonus={"featureName": "Healing Word", "order": "afterAction",
+                                                            "outcome": {"targets": [healed]}}),
+            "a potion": _deed(bonus={"item": {"nqlId": "item:tonic"}, "targetId": who.lower(), "outcome": {"targets": [healed]}}),
+            "hit points of an effect": _deed(effects=[_gift(who, "Mending")])}
+    if who != "Ulf":
+        ways["Aid"] = _deed(effects=[_gift(who)])
+        ways["Aid with its target line"] = _deed(_at(who, 0, 0), effects=[_gift(who)])
+    return ways
+
+
+def _settled(encounter, sheets, event, who):
+    """The row and the sheet after the event, and the sheet after the engine wrote it once more."""
+    from core.nql import resources
+
+    after, written = r.apply_resolution(encounter, sheets, r.resolution_from_event(encounter, sheets, event))
+    row = next(c for c in after["creatures"] if c["name"] == who)
+    sheet = written.get(who)
+    later = resources.apply_deltas(sheet, {"hpDelta": -1}).sheet if sheet else None
+    return after, written, row, later
+
+
+@pytest.mark.parametrize("who, way", [(who, way) for who in [*TABLE, "Ulf"] for way in _healings(who)])
+def test_whoever_is_healed_from_zero_is_awake(who, way):
+    from core.managers.combat_state import is_turn_eligible
+
+    encounter, sheets = _table(**({} if who == "Ulf" else {who: _fallen(who)}))
+    after, written, row, later = _settled(encounter, sheets, _healings(who)[way], who)
+    assert row["currentHitPoints"] > 0 and row["status"] == "alive" and row["conditions"] == [] and is_turn_eligible(row)
+    if later is not None:
+        assert (written[who]["status"], written[who]["condition"], written[who]["condition_affected"]) == ("alive", "none", [])
+        assert (later["status"], later["condition_affected"]) == ("alive", [])
+    # After a crash the sheets may be written and the fight not: it comes out the same.
+    staged = _healings(who)[way]
+    _record_character_state_after(staged, sheets, written)
+    again, sheets_again, row_again, _ = _settled(encounter, written, staged, who)
+    assert row_again == row and sheets_again == written
+
+
+@pytest.mark.parametrize("bonus", (False, True))
+def test_a_sheet_written_by_an_earlier_version_is_healed_by_the_replay(bonus):
+    """Only the event's records tell it then: the second of two, by the Action or the Bonus Action."""
+    encounter, sheets = _table(Runa=_fallen("Runa", 8, condition="unconscious", condition_affected=["unconscious"]))
+    encounter["creatures"][0].update(currentHitPoints=0, status="unconscious")
+    records = [_at("Sten", 9, 17), _at("Runa", 0, 8)]
+    event = _deed(bonus={"featureName": "Healing Word", "outcome": {"targets": records}}) if bonus else _deed(*records)
+    _, written, row, later = _settled(encounter, sheets, event, "Runa")
+    assert (row["status"], written["Runa"]["condition_affected"], later["status"]) == ("alive", [], "alive")
+
+
+def test_one_spell_wakes_two_and_leaves_every_other_condition():
+    listed = ["poisoned", "prone", "unconscious"]
+    encounter, sheets = _table(Runa=_fallen("Runa", condition_affected=listed), Sten=_fallen("Sten"))
+    event = _deed(_at("Runa", 0, 4), _at("Sten", 0, 4), _at("Ivo", 20, 20))
+    _, written, row, later = _settled(encounter, sheets, event, "Runa")
+    assert row["conditions"] == written["Runa"]["condition_affected"] == ["poisoned", "prone"]
+    assert later["condition_affected"] == ["poisoned", "prone"] and later["status"] == "alive"
+    assert (written["Sten"]["status"], written["Sten"]["condition_affected"]) == ("alive", [])
+
+
+def test_healed_and_felled_again_in_one_event_stays_down():
+    encounter, sheets = _table(Runa=_fallen("Runa"))
+    event = _deed(_at("Runa", 7, 0, "unconscious"), bonus={"item": {"nqlId": "item:tonic"}, "targetId": "runa",
+                                                          "outcome": {"targets": [_at("Runa", 0, 7)]}})
+    after, written = r.apply_resolution(encounter, sheets, r.resolution_from_event(encounter, sheets, event))
+    assert (written["Runa"]["hitPoints"], written["Runa"]["status"]) == (0, "unconscious")
+    assert after["creatures"][0]["status"] == "unconscious"
+
+
+def test_temporary_hit_points_wake_nobody():
+    encounter, sheets = _table(Runa=_fallen("Runa"))
+    event = _deed(dict(_at("Runa", 0, 0, "unconscious"), tempHpBefore=0, tempHpAfter=6))
+    after, written = r.apply_resolution(encounter, sheets, r.resolution_from_event(encounter, sheets, event))
+    assert (written["Runa"]["temporaryHitPoints"], written["Runa"]["status"]) == (6, "unconscious")
+    assert written["Runa"]["condition_affected"] == ["unconscious"] and after["creatures"][0]["status"] == "unconscious"
+
+
+@pytest.mark.parametrize("status", ["dead", "defeated"])
+def test_the_dead_and_the_defeated_are_not_woken(status):
+    encounter, sheets = _table(Runa=_fallen("Runa", status=status))
+    encounter["creatures"][0]["status"] = status
+    after, written = r.apply_resolution(encounter, sheets, r.resolution_from_event(
+        encounter, sheets, _deed(_at("Runa", 0, 5, status))))
+    assert written["Runa"]["status"] == after["creatures"][0]["status"] == status
+
+
+def test_a_sleeper_above_zero_is_not_woken_by_a_heal():
+    encounter, sheets = _table(Hask=_fallen("Hask", 5, status="unconscious", condition="unconscious",
+                                            condition_affected=["unconscious"]))
+    _, written, row, later = _settled(encounter, sheets, _deed(_at("Hask", 5, 9, "unconscious")), "Hask")
+    assert written["Hask"]["condition_affected"] == row["conditions"] == ["unconscious"] and row["status"] == "unconscious"
+    assert later["status"] == "unconscious"
+
+
+def test_a_sleep_effect_outlasts_the_heal():
+    sleep = {"effectId": "EFF-sleep", "name": "Sleep", "description": "Asleep.", "authoredBy": "engine", "incapacitates": True,
+             "conditions": ["unconscious"], "durationKind": "encounter", "duration": "encounter", "sourceEncounterId": "E"}
+    encounter, sheets = _table(Runa=_fallen("Runa", temporaryEffects=[sleep]))
+    _, written, row, _ = _settled(encounter, sheets, _deed(_at("Runa", 0, 8)), "Runa")
+    assert written["Runa"]["condition_affected"] == row["conditions"] == ["unconscious"]
+    assert row["effectIncapacitated"] is True and row["currentHitPoints"] == 8
+
+
+def test_what_the_fall_ended_stays_ended():
+    """Rage ends as its user falls; that write puts "unconscious" on the sheet, which held Brakk down after the heal (seat 43)."""
+    from core.effects.lifecycle import apply_effect_ops
+
+    raging = apply_effect_ops(_fallen("Runa", 20, **{"class": "Barbarian", "classFeatures": [
+        {"name": "Rage", "description": "", "usage": {"current": 1, "max": 2, "refreshOn": "longRest"}}]}),
+        [{"op": "add", "effect": {"effectId": "EFF-rage", "name": "Rage", "description": "Raging.", "durationKind": "encounter", "duration": "encounter"}}])
+    encounter, sheets = _table(Runa=raging)
+    fallen, down = r.apply_resolution(encounter, sheets, r.resolution_from_event(
+        encounter, sheets, _deed(_at("Runa", 20, 0, "unconscious"))))
+    assert down["Runa"]["temporaryEffects"] == [] and down["Runa"]["condition_affected"] == ["unconscious"]
+    _, written, row, later = _settled(fallen, down, dict(_deed(_at("Runa", 0, 13)), eventId="heal"), "Runa")
+    assert written["Runa"]["temporaryEffects"] == later["temporaryEffects"] == []
+    assert (row["status"], row["conditions"], later["status"]) == ("alive", [], "alive")
+
+
+@pytest.mark.parametrize("healer, foe_at, same_round", (("first", 12, True), ("first", 8, True), ("last", 12, False)))
+@pytest.mark.parametrize("deed", ("spell", "potion"))
+def test_the_healed_hero_is_asked_again_at_their_next_place(rescue, monkeypatch, healer, foe_at, same_round, deed):
+    """Healed before their place they still act this round; healed after it, in the next. The party is not defeated.
+    What lasts to the end of their turn, or of the round, is counted down when that end comes, and once."""
+    from core.managers import combat_state as cs
+
+    creatures, sheets, plan = deepcopy(RESCUES["invented"])
+    hero, friend, foe = creatures
+    friend["initiative"], foe["initiative"] = 14 if healer == "first" else 6, foe_at
+    for owner, end in ((hero, "end_of_turn"), (friend, "end_of_round")):
+        sheets[owner["name"]]["temporaryEffects"] = [{
+            "effectId": "EFF-" + end, "name": "Chill", "description": "Cold.", "authoredBy": "engine", "modifiers": [],
+            "durationKind": "rounds", "duration": "3 rounds", "roundsRemaining": 3, "tickTrigger": end}]
+    sheets[hero["name"]].update(condition="unconscious", condition_affected=["unconscious"])
+    hero["conditions"] = ["unconscious"]
+    if deed == "spell":
+        plan = {"action": "cast", "mode": "adjudicated", "ability": "Cure Wounds", "actorId": plan["actorId"],
+                "description": "Tuva mends Odo.", "targetId": hero["combatantId"], "resources": [{
+                    "owner": friend["name"], "kind": "spellSlot", "name": "level1", "delta": -1}],
+                "targets": [{"combatantId": hero["combatantId"], "hpDelta": 5}]}
+        sheets[friend["name"]].update({"class": "Cleric", "spellcasting": {
+            "ability": "wisdom", "spells": {"level1": ["Cure Wounds"]}, "spellSlots": {"level1": {"current": 1, "max": 2}}}})
+    monkeypatch.setitem(RESCUES, "invented", (creatures, sheets, plan))
+    table = rescue("invented", None)
+    fight = table.fight
+    state = fight["combatState"]
+    assert table.sheets[hero["name"]]["condition_affected"] == [] and not cs.all_party_resolved(fight)
+    assert (state["round"], hero["combatantId"] in state["actedThisRound"]) == (1 if same_round else 2, False)
+    left = [table.sheets[who["name"]]["temporaryEffects"][0]["roundsRemaining"] for who in (hero, friend)]
+    assert left == ([3, 3] if same_round else [2, 2])
+    state["pendingDelivery"] = None
+    if same_round:
+        assert cs.recovery_action(fight) == {"action": "continue", "actorIds": [hero["combatantId"]]}
+    else:
+        assert cs.recovery_action(fight)["actorIds"] == [foe["combatantId"]]
+        assert cs.expected_actor_ids(fight) == [foe["combatantId"], hero["combatantId"]]
+
+
+@pytest.mark.parametrize("case", ("healed", "the row reads it", "asleep by an effect", "pending turn", "never at zero", "still down"))
+def test_a_saved_fight_frees_whoever_was_healed_and_still_reads_unconscious(tmp_path, monkeypatch, case):
+    """A fight saved by an earlier version, on load and at the loop top."""
+    from core.managers import combat_manager as cm
+
+    hp = 0 if case == "still down" else 13
+    stuck = _fallen("Runa", hp, condition="unconscious", condition_affected=["prone", "unconscious"],
+                    status="alive" if case == "healed" else "unconscious")
+    if case == "asleep by an effect":
+        stuck["temporaryEffects"] = [{"effectId": "EFF-s", "name": "Sleep", "conditions": ["unconscious"]}]
+    encounter, sheets = _table(Runa=stuck)
+    encounter["creatures"][0]["combatMinHitPoints"] = 6 if case == "never at zero" else 0
+    encounter["combatState"]["pendingTurn"] = {"turnId": "t"} if case == "pending turn" else None
+    paths = {name: str(tmp_path / (name + ".json")) for name in sheets}
+    for name, path in paths.items():
+        Path(path).write_text(json.dumps(sheets[name]))
+    fight = tmp_path / "fight.json"
+    fight.write_text(json.dumps(encounter))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cm, "_agentic_combat_context", lambda *args: (paths, {}))
+    seen = cm._wake_healed(str(fight), None, None)
+    row, sheet = json.loads(fight.read_text())["creatures"][0], json.loads(Path(paths["Runa"]).read_text())
+    assert seen["creatures"][0] == row
+    if case in ("healed", "the row reads it"):
+        assert (sheet["status"], sheet["condition_affected"]) == (row["status"], row["conditions"]) == ("alive", ["prone"])
+    else:
+        assert sheet == stuck and row == encounter["creatures"][0]

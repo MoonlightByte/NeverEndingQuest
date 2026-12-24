@@ -1291,6 +1291,35 @@ def _skipped_actor_ids_through_window(encounter, actor_ids):
     return skipped
 
 
+def woken_before_their_turn(encounter, pending, events):
+    """Whom this window skipped as down although their place comes after the heal.
+
+    The claim passes the places of those who are down. Whoever is healed from 0
+    hit points before the order reaches them has a turn left in this round, so
+    their place is not used up. A place that lay before the healer's is gone:
+    they act in the next round. ``encounter`` holds the events; the cursor is
+    still the claim's. Only the events' records are read, so staging, commit
+    and a replay agree.
+    """
+    state = encounter.get("combatState") or {}
+    order = list(state.get("initiativeOrder") or [])
+    cursor = state.get("turnCursor") if type(state.get("turnCursor")) is int else 0
+    place = {actor_id: (index - cursor) % len(order) for index, actor_id in enumerate(order)}
+    skipped = set(pending.get("skippedActorIds") or [])
+    woken = []
+    for event in events or []:
+        bonus = event.get("bonusAction") if isinstance(event.get("bonusAction"), dict) else {}
+        for deed in (event, bonus):
+            for record in (deed.get("outcome") or {}).get("targets") or []:
+                target_id = record.get("combatantId")
+                if (record.get("hpBefore") == 0 and record.get("statusAfter") == ACTIVE_STATUS
+                        and target_id in skipped and target_id not in woken
+                        and place.get(event.get("actorId"), len(order)) < place.get(target_id, -1)
+                        and is_turn_eligible(combatant_by_id(encounter, target_id))):
+                    woken.append(target_id)
+    return woken
+
+
 def begin_turn(encounter, actor_ids, turn_id=None, expected_revision=None):
     """Persist a recoverable turn claim before any model or mechanical work."""
     state = ensure_combat_state(encounter)
@@ -1585,7 +1614,11 @@ def commit_turn(encounter, turn_id, applied_event_ids):
             state["completion"]["endedBy"] = "standoff"
 
     actor_ids = pending["actorIds"]
-    consumed_actor_ids = list(pending.get("skippedActorIds") or []) + actor_ids
+    # Whoever was healed before the order reached them still acts this round.
+    waiting = woken_before_their_turn(encounter, pending, pending.get("events"))
+    consumed_actor_ids = [
+        actor_id for actor_id in pending.get("skippedActorIds") or [] if actor_id not in waiting
+    ] + actor_ids
     for actor_id in consumed_actor_ids:
         if actor_id not in state["actedThisRound"]:
             state["actedThisRound"].append(actor_id)

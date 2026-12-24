@@ -247,6 +247,32 @@ def restore_woken(sheet):
     return True
 
 
+def free_healed(sheet):
+    """Somebody who lay at 0 hit points and has some again is conscious: status
+    alive, and "unconscious" off the sheet's conditions. Every other condition
+    stays (prone too), and what the fall ended stays ended. While a live effect
+    states unconscious, its entry stays and only the status changes; dead and
+    defeated are left alone. The caller knows that the sheet lay at 0: above 0
+    alone tells nothing, a sleeper is there too. True when changed."""
+    from core.managers.combat_state import normalize_status
+    from core.nql import stats
+
+    if not isinstance(sheet, dict):
+        return False
+    hp, status = sheet.get("hitPoints"), normalize_status(sheet.get("status"))
+    if type(hp) is not int or hp <= 0 or status not in ("alive", UNCONSCIOUS):
+        return False
+    if effect_states_unconscious(sheet):
+        sheet["status"] = "alive"
+        return status != "alive"
+    if status == "alive" and not states_unconscious(sheet):
+        return False
+    stats.carry_states({"status": "alive"}, sheet)
+    # The roll modes describe the old states; the engine's next write brings its own.
+    sheet.pop(stats.ROLL_MODES_FIELD, None)
+    return True
+
+
 def restore_woken_after(before, after):
     """C6 on every sheet whose wake effect is gone between ``before`` and
     ``after`` ({name: sheet}). A function of the two states, so a replay of the
@@ -467,6 +493,55 @@ def wake_marked(encounter_path, character_paths, timeout_seconds=5.0):
             row.pop(WAKE_MARKER, None)
         _write_object(encounter_path, encounter, "sleeper wake receipt")
         return encounter, woken
+
+
+def healed_rows(encounter):
+    """The rows that lay at 0 hit points in this fight, have more now and still
+    read unconscious: what a heal left behind in an earlier version."""
+    from core.managers.combat_state import normalize_status
+
+    rows = []
+    for row in (encounter or {}).get("creatures") or []:
+        if not isinstance(row, dict) or row.get("type") not in ("player", "npc"):
+            continue
+        low, hp = row.get("combatMinHitPoints"), row.get("currentHitPoints")
+        if type(low) not in (int, float) or low > 0 or type(hp) not in (int, float) or hp <= 0:
+            continue
+        if normalize_status(row.get("status")) == UNCONSCIOUS or states_unconscious(
+                {"condition_affected": row.get("conditions")}):
+            rows.append(row)
+    return rows
+
+
+def wake_healed_rows(encounter_path, character_paths, timeout_seconds=5.0):
+    """Free the ``healed_rows`` under the combat leases, each sheet first and
+    then the encounter. Somebody whom a live effect holds asleep stays asleep. A
+    pending turn is left alone, for its journal was made from these sheets.
+    Returns the names woken."""
+    from core.managers.combat_state import normalize_status
+    from core.managers.combat_transaction import _combat_leases, _load_object, _write_object
+
+    woken = []
+    with _combat_leases(encounter_path, character_paths, timeout_seconds):
+        encounter = _load_object(encounter_path, "encounter")
+        if (encounter.get("combatState") or {}).get("pendingTurn") is not None:
+            return woken
+        for row in healed_rows(encounter):
+            path = (character_paths or {}).get(row.get("name"))
+            if not path:
+                continue
+            sheet = _load_object(path, "character %s" % row["name"])
+            if effect_states_unconscious(sheet):
+                continue
+            if free_healed(sheet):
+                _write_object(path, sheet, "healed and awake: %s" % row["name"])
+            hp = sheet.get("hitPoints")
+            if type(hp) is int and hp > 0 and normalize_status(sheet.get("status")) == "alive":
+                row["status"], row["conditions"] = "alive", list(sheet.get("condition_affected") or [])
+                woken.append(row["name"])
+        if woken:
+            _write_object(encounter_path, encounter, "healed and awake")
+    return woken
 
 
 def sweep_encounter_sheets(encounter_path, character_paths, timeout_seconds=5.0):
