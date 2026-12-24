@@ -5172,7 +5172,7 @@ def reviewed(under_way, monkeypatch):
     monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
     monkeypatch.setattr(game.handler, "pre_validate_transition", check)
 
-    def run(scope, drafts, verdicts, category=None, player_turn=True):
+    def run(scope, drafts, verdicts, category=None, player_turn=True, history=None):
         left, answers, seen = [d if isinstance(d, str) else game.draft(*d) for d in drafts], list(verdicts), []
 
         def judge(text, *args, **kw):
@@ -5186,9 +5186,10 @@ def reviewed(under_way, monkeypatch):
         monkeypatch.setattr(main, "_get_live_ai_response", lambda *a, **kw: left.pop(0))
         monkeypatch.setattr(main, "validate_ai_response", judge)
         result = main._review_dm_candidate(
-            None, accepted_history=[dict(role="user", content="We go on.")], player_input="We go on.", party=game.party,
-            validation_prompt="V", npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None,
-            location_graph=None, campaign_end=False, turn_roster={}, player_turn=player_turn, module_snapshot=game.snapshot)
+            None, accepted_history=history or [dict(role="user", content="We go on.")], player_input="We go on.",
+            party=game.party, validation_prompt="V", npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope,
+            path_manager=None, location_graph=None, campaign_end=False, turn_roster={}, player_turn=player_turn,
+            module_snapshot=game.snapshot)
         assert not left and not answers
         return result, json.loads(result["candidate"])["actions"] if "candidate" in result else None, seen
 
@@ -5292,6 +5293,7 @@ def smithy(reviewed, monkeypatch):
                                  person("Anvil hound", "KD01", kind="monster")])
     game.recorded = lambda *a, **kw: game.world
     monkeypatch.setattr(occupants, "party_world", lambda *a, **kw: game.recorded(*a, **kw))
+    game.guardian = party_guardian.review_party_membership
     monkeypatch.setattr(party_guardian, "review_party_membership", lambda *a, **kw: (True, ""))
     game.join = lambda who, at="KD01", **more: dict(action="updatePartyNPCs", parameters=dict(dict(
         operation="add", occupantId=game.ident(who, at), npc=dict(name=who, **{"class": "Smith"})), **more))
@@ -5314,6 +5316,39 @@ def test_who_joins_joins_on_a_turn_without_a_trip(smithy):
     # So does one beside an action that the reviewer has to judge.
     check = dict(action="rollCheck", parameters=dict(characterName="Pip", stat="skill:persuasion", dc=12, reason="asking"))
     assert game.run(LiveTurnScope(), [[join("Brunna"), check], [join("Brunna")]], [False, True], "travel")[2][1] == [join("Brunna")]
+
+
+def test_the_guardian_never_gets_the_rulebook(smithy, monkeypatch, tmp_path):
+    """After a turn with an item or a move the history is read from disk again, and no message is the object it was."""
+    import json
+    import shutil
+    from types import SimpleNamespace
+    import main
+    from core.npc import party_guardian
+    from utils.capture import multi_model_capture
+    from utils.capture.live_provider_call import LiveTurnScope
+    from utils.prompt_blocks import load_prompt
+    for name in ("system_prompt.txt", "validation/party_guardian_prompt.txt"):
+        Path("prompts", name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(Path(__file__).resolve().parents[1] / "prompts" / name, Path("prompts", name))
+    packets = []
+
+    def answer(*args, messages, **kw):
+        packets.append(json.loads(messages[1]["content"]))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"valid": true}'))])
+
+    monkeypatch.setattr(party_guardian, "review_party_membership", smithy.guardian)
+    monkeypatch.setattr(multi_model_capture, "capture_and_fanout", answer)
+    rulebook = load_prompt("prompts/system_prompt.txt")
+    # All else stays, also a player who types the rulebook's first words.
+    told = [dict(role="system", content="WORLD STATE CONTEXT: three forges, all cold."), dict(role="user", content=rulebook[:80]),
+            dict(role="assistant", content="Brunna looks up from her anvil.")]
+    whole, saved = main.ensure_main_system_prompt(told, rulebook), tmp_path / "history.json"
+    saved.write_text(json.dumps(whole))
+    for history in (whole, main._reload_conversation_history_if_safe(whole, str(saved)), told):
+        kept = json.loads(json.dumps(history))
+        assert smithy.run(LiveTurnScope(), [[smithy.join("Brunna")]], [True], history=history)[1] == [smithy.join("Brunna")]
+        assert packets.pop()["accepted_history"] == told and not packets and history == kept  # the game's own is untouched
 
 
 @pytest.mark.parametrize("case", ["a check", "the clock", "a quest", "an item", "nothing", "somebody leaves", "not here",

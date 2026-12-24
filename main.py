@@ -16534,7 +16534,7 @@ def _review_dm_candidate_body(
                     player_input=player_input, party=party,
                     review_feedback=guardian_feedback,
                     invocation_claim=invocation_claim, detached_context=detached_context,
-                    turn_roster=turn_roster, main_rulebook=main_rulebook,
+                    turn_roster=turn_roster,
                 )
                 require_current()
                 if guardian_result is None:
