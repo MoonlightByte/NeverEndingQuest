@@ -1378,6 +1378,20 @@ def _here(root: str, place: str) -> Optional[Dict[str, Any]]:
     return views[0] if views else None
 
 
+def _kept_elsewhere(live, occupant_id: str, module: str, location_id: str, root: str) -> Tuple[str, bool]:
+    """(the id the engine has, whether they still stand at another place) for a person whom the
+    author places here too: the engine keeps them once, at their home (roster_conversion.declared_homes),
+    so the story may call them by that id or by the one that this place would give."""
+    from utils.quest_record import declared_people
+
+    module = (module or "").replace(" ", "_")
+    here = {"occ:%s/%s/%s" % (module, room, name): home
+            for (room, name), home in declared_people(module, root=root).items() if room == location_id}
+    known = occupant_id if world_occupant(live, occupant_id) else here.get(occupant_id, occupant_id)
+    person = world_occupant(live, known) if known in here.values() else None
+    return known, bool(person) and person.get("count") != 0 and person.get("location") != place_id(module, location_id)
+
+
 # #1953: the refusal of a return from defeated on a creature group.
 BEATEN_RETURN_PROBLEM = "%s is a creature group, and members recorded defeated stay beaten and are not brought back"
 
@@ -1408,6 +1422,8 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
         return {"ok": False, "correction": INVALID}
     place = place_id(module, location_id)
     try:
+        from utils.roster_conversion import q
+
         line, problem = dm_action_line(action_type, parameters, module)
         if problem:
             return {"ok": False, "correction": correction(action_type, problem, _here(root, place))}
@@ -1435,7 +1451,16 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
             # own reason, then the DM's resolve: one request. A join goes
             # through updatePartyNPCs; they are one member.
             current = request(view=(place,), root=root)
-            occupant = world_occupant((current or {}).get("live_state"), oid) if current and current.get("ok") else None
+            occupant, bring = None, ""
+            if current and current.get("ok"):
+                known, away = _kept_elsewhere(current.get("live_state"), oid, module, location_id, root)
+                if known != oid:
+                    oid, parameters = known, {**parameters, "occupantId": known}
+                    line = dm_action_line(action_type, parameters, module)[0]
+                occupant = world_occupant(current.get("live_state"), oid)
+                if away:  # the party met them here: here it is recorded, as after a fight or a join
+                    bring = "move occupant %s to %s;" % (q(oid), q(place))
+                    occupant = {**occupant, "location": place}
             entry = returnable_entry(occupant, place)
             if joined_in_name_only(occupant, parameters):
                 info("OCCUPANTS: %s: %s as joined changes nothing; a person joins only through updatePartyNPCs"
@@ -1476,6 +1501,7 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
                     and "count" not in occupant and isinstance(occupant.get("range"), dict)):
                 # Counted first: as the least authored, but never as fewer than the DM's number that goes.
                 line = count_line(oid, max(_members(parameters.get("count"))[0] or 0, occupant["range"]["min"])) + line
+            line = bring + line
         if action_type == "moveOccupant":
             current = request(view=(place,), root=root)
             if not current or not current.get("ok"):

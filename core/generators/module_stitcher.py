@@ -1018,6 +1018,8 @@ class ModuleStitcher:
                         entry.pop("completedScenes", None)
                         entry.pop("publicLead", None)
                         entry.pop("parts", None)
+                        entry.pop("doneWhen", None)
+                        entry.pop("tells", None)
                         entry.pop("xpTier", None)  # an unknown size is read as none given
                         entry.pop("rewardOccupant", None)  # and a link to nobody as no link
                 validate_available_schema(data, schema_name, filename)

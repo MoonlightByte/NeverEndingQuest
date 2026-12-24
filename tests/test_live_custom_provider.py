@@ -130,12 +130,30 @@ def handler(request):
         Path('overlap').mkdir(exist_ok=True)
         Path('overlap',str(os.getpid())).touch()
         deadline=time.monotonic()+plan['overlap']
-        while len(list(Path('overlap').iterdir()))<2 and time.monotonic()<deadline:
+        while len(list(Path('overlap').iterdir()))<plan.get('together',2) and time.monotonic()<deadline:
             time.sleep(0.01)
-        assert len(list(Path('overlap').iterdir()))==2, 'Provider calls were serialized'
+        assert len(list(Path('overlap').iterdir()))==plan.get('together',2), 'Provider calls were serialized'
     if plan.get("block"):
         import time
         time.sleep(30)
+    asked = json.dumps(body)
+    if plan.get("count_running"):
+        import time
+        running = Path("running"); running.mkdir(exist_ok=True)
+        mine = running / str(record["pid"]); mine.touch()
+        time.sleep(0.5)
+        record["running"] = len(list(running.iterdir()))
+        Path("http-requests", "%d.json" % calls).write_text(json.dumps(record))
+        mine.unlink()
+    if plan.get("alive") and plan["alive"] in asked:
+        # It keeps sending signs of life and never answers.
+        def endless():
+            import time
+            yield b'data: {"type":"response.created","response":{"id":"fixture-endless","object":"response","status":"in_progress","model":"fixture","output":[]}}\n\n'
+            for _ in range(300):
+                time.sleep(0.1)
+                yield b'data: {"type":"response.in_progress","response":{"id":"fixture-endless","object":"response","status":"in_progress","model":"fixture","output":[]}}\n\n'
+        return httpx.Response(200,headers={"Content-Type":"text/event-stream"},content=endless())
     if request.url.host == "unavailable.invalid":
         raise httpx.ConnectError("Fixture connection unavailable", request=request)
     if plan.get('require_key') and not record['auth_matches']:
@@ -151,6 +169,8 @@ def handler(request):
     if plan.get("delay_first") and calls == 1:
         __import__("time").sleep(plan["delay_first"])
     text = plan.get("content", '{"ok":true}')
+    if plan.get("own_answer"):
+        text = json.dumps({"asked": next(mark for mark in plan["own_answer"] if mark in asked)})
     if "generateContent" in request.url.path:
         return httpx.Response(200, json={"candidates":[{"content":{"parts":[{"text":text}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":3,"totalTokenCount":7}})
     if request.url.path.endswith("/responses"):
@@ -315,6 +335,65 @@ try:
         elif scenario.get('ordinary_probe'):
             from core.generators.module_declaration import _t122_call
             result={'kind':'ordinary','ordinary':_t122_call('Ordinary T122 fixture')}
+        elif scenario.get('side_by_side'):
+            from core.generators import module_declaration as declaration
+            context=usage.get_module_build_usage_context()
+            context.connection.armed=True
+            declaration.SIDE_BY_SIDE_BEAT_SECONDS=0.3
+            if scenario.get('limit'):
+                live._WHOLE_CALL_SECONDS['T134']=scenario['limit']
+            if scenario.get('optional_total'):
+                live._OPTIONAL_LADDER_TOTAL_SECONDS=scenario['optional_total']
+            if scenario.get('stop_hook'):
+                # As the toolkit's Cancel button sets it.
+                from core.nql.apply import engine_stop_check
+                def pressed():
+                    if requested():
+                        raise RuntimeError('Cancel pressed')
+                engine_stop_check.set(pressed)
+            if scenario.get('player_turn'):
+                # A background build: the player's turn goes first.
+                live.begin_build_attempt=lambda *a:(time.sleep(scenario['player_turn']),object())[1]
+                live.end_build_attempt=lambda *a,**k:None
+            beats=[]
+            def on_beat(done,every):
+                beats.append([done,every])
+                if scenario.get('cancel_pressed') and requested():
+                    raise RuntimeError('Cancel pressed')
+            started=time.monotonic()
+            try:
+                result={'kind':'success','answers':declaration.side_by_side('T134','fixture_deeds',
+                    [({'type':'object'},prompt) for prompt in scenario['side_by_side']],scope,on_beat)}
+            except (RuntimeError,live.LiveProviderSuperseded) as exc:
+                result={'kind':type(exc).__name__,'error':str(exc)}
+            result.update(beats=beats,seconds=time.monotonic()-started,sends=scope.provider_generations,
+                          stop=context.connection.stopped_class)
+        elif scenario.get('side_work'):
+            # Beside the game, in a thread of its own: no build, and no player's turn.
+            from core.generators import module_declaration as declaration
+            result, work = {}, live.SideWorkScope()
+            def beside():
+                try:
+                    with live.bind_side_work(work):
+                        result.update(kind='success', answers=declaration.side_by_side('T134', 'fixture_places',
+                            [({'type':'object'}, prompt) for prompt in scenario['side_work']], work))
+                except BaseException as exc:
+                    result['kind']=type(exc).__name__
+            turn=live.open_live_turn_scope()
+            started=time.monotonic()
+            thread=threading.Thread(target=beside, daemon=True); thread.start()
+            while not requested():
+                time.sleep(0.05)
+            if scenario['meanwhile'] == 'turn':  # the player's own turn ends and is given up
+                turn.request_supersession('player_acted'); live.close_live_turn_scope(turn)
+            elif scenario['meanwhile'] == 'load':
+                live.bump_game_epoch('restore')
+            elif scenario['meanwhile'] == 'quit':
+                work.stop_requested.set()
+            thread.join(60)
+            if scenario['meanwhile'] != 'turn':
+                live.close_live_turn_scope(turn)
+            result.update(build=live._spend_is_build(work), seconds=time.monotonic()-started, sends=work.provider_generations, over=work.quiescent.is_set() and not thread.is_alive())
         elif scenario.get('parallel'):
             from concurrent.futures import ThreadPoolExecutor
             from contextvars import copy_context
@@ -676,6 +755,123 @@ def test_independent_provider_calls_remain_parallel(run_case):
     assert len(result['http_requests'])==2, result['fixture_dir']
     assert len({r['pid'] for r in result['http_requests']})==2, result['fixture_dir']
     assert len(result['usage_rows'])==2
+
+
+SMITHIES = ["Relight the first smithy", "Relight the second smithy", "Relight the third smithy"]
+
+
+def test_a_creation_sends_its_quest_calls_side_by_side(run_case):
+    result = run_case({"side_by_side": SMITHIES, "provider": "openai"},
+                      {"overlap": OVERLAP_SECONDS, "together": 3, "own_answer": SMITHIES})
+    assert result["kind"] == "success", result
+    assert result["answers"] == [{"asked": mark} for mark in SMITHIES]
+    assert len({request["pid"] for request in result["http_requests"]}) == 3 == result["sends"]
+    assert result["beats"][-1] == [3, 3] and not result["statuses"]
+    assert {request["body"]["reasoning"]["effort"] for request in result["http_requests"]} == {"low"}
+    assert len(result["usage_rows"]) == 3
+
+
+def test_one_quest_call_that_never_ends_costs_only_itself(run_case):
+    result = run_case({"side_by_side": SMITHIES, "provider": "openai", "limit": 15},
+                      {"alive": SMITHIES[1], "own_answer": SMITHIES})
+    assert result["answers"] == [{"asked": SMITHIES[0]}, None, {"asked": SMITHIES[2]}], result
+    assert 15 <= result["seconds"] < 25
+    assert result["sends"] == len(result["http_requests"]) == 3  # it is not sent again
+    assert len(result["beats"]) > 5 and result["beats"][-1] == [3, 3]  # and the waiting is told
+    assert result["stop"] is None
+
+
+def test_a_quest_call_may_be_silent_for_ten_seconds_before_it_is_sent_again(monkeypatch):
+    from utils import response_times
+    from utils.capture import live_provider_call as live
+    monkeypatch.setattr(response_times, "first_window", lambda *_: None)
+    assert live.ladder_windows("T134", "openai", "low", advisory=True)[0] == 10
+
+
+def test_a_quest_call_has_its_own_limit_and_not_that_of_other_advisory_calls(run_case):
+    result = run_case({"side_by_side": SMITHIES[:1], "provider": "openai", "optional_total": 2},
+                      {"delay_first": 5, "own_answer": SMITHIES})
+    assert result["answers"] == [{"asked": SMITHIES[0]}] and result["sends"] == 1, result
+
+
+def test_a_local_model_has_no_limit_for_a_quest_call(run_case):
+    result = run_case({"side_by_side": SMITHIES[:1], "limit": 2}, {"delay_first": 5, "own_answer": SMITHIES})
+    assert result["answers"] == [{"asked": SMITHIES[0]}] and result["sends"] == 1, result
+
+
+def test_the_limit_of_a_quest_call_holds_for_gemini_too(run_case):
+    result = run_case({"side_by_side": SMITHIES[:1], "provider": "gemini", "limit": 6}, {"block": True})
+    assert result["answers"] == [None] and result["sends"] == 1 and 6 <= result["seconds"] < 15, result
+
+
+def test_waiting_for_the_players_turn_is_not_the_calls_own_time(run_case):
+    result = run_case({"side_by_side": SMITHIES[:1], "provider": "openai", "limit": 6, "player_turn": 7},
+                      {"alive": SMITHIES[0]})
+    assert result["answers"] == [None] and result["sends"] == 1 and result["seconds"] >= 13, result
+
+
+@pytest.mark.parametrize("plan", [{"statuses": [500]}, {"statuses": [401]}, {"content": "no list at all"}])
+def test_quest_calls_without_an_answer_never_end_the_creation(run_case, plan):
+    result = run_case({"side_by_side": SMITHIES[:1], "provider": "openai"}, plan)
+    assert (result["kind"], result["answers"], result["stop"]) == ("success", [None], None), result
+
+
+@pytest.mark.parametrize(("stop", "kind"), [("cancel_pressed", "RuntimeError"), ("stop_hook", "RuntimeError"),
+                                            ("cancel", "LiveProviderSuperseded")])
+def test_a_stop_ends_every_quest_call(run_case, stop, kind):
+    result = run_case({"side_by_side": SMITHIES, "provider": "openai", stop: True},
+                      {"alive": "smithy", "own_answer": SMITHIES})
+    assert result["kind"] == kind, result
+    assert result["children"] == 3 and result["seconds"] < 20
+
+
+def test_work_beside_the_game_does_not_care_how_a_turn_ends(run_case):
+    """How a new adventure's places look later (core/generators/finished_places.py): the real sender, outside a build."""
+    result = run_case({"side_work": SMITHIES, "provider": "openai", "meanwhile": "turn"},
+                      {"overlap": OVERLAP_SECONDS, "together": 3, "own_answer": SMITHIES})
+    assert (result["kind"], result["over"], result["sends"]) == ("success", True, 3), result
+    assert result["build"]  # the cost line of the turn does not count it
+    assert result["answers"] == [{"asked": mark} for mark in SMITHIES] and not result["statuses"]
+
+
+@pytest.mark.parametrize("meanwhile", ["load", "quit"])
+def test_work_beside_the_game_ends_with_its_game(run_case, meanwhile):
+    result = run_case({"side_work": SMITHIES, "provider": "openai", "meanwhile": meanwhile},
+                      {"alive": "smithy", "own_answer": SMITHIES})
+    assert (result["kind"], result["over"]) == ("LiveProviderSuperseded", True) and result["seconds"] < 20, result
+    assert not result["statuses"]
+
+
+def test_a_local_model_gets_the_quest_calls_one_after_the_other(run_case):
+    result = run_case({"side_by_side": SMITHIES}, {"own_answer": SMITHIES, "count_running": True})
+    assert result["answers"] == [{"asked": mark} for mark in SMITHIES], result
+    assert [request["running"] for request in result["http_requests"]] == [1, 1, 1]
+
+
+def test_calls_in_flight_side_by_side_are_counted_until_the_last_one_ends(monkeypatch):
+    from utils.capture import live_provider_call as live
+    fence = live.BuildFence(None, live.game_epoch())
+    fence.build_yield, fence.local_wait = live.BuildYield(fence, extra_scopes=lambda: ()), True
+    monkeypatch.setattr(live, "_active_build_fence", fence)
+    monkeypatch.setattr(live, "_current_build_fence", lambda: fence)
+    monkeypatch.setattr(live, "_game_busy_operations", lambda _more=None: ())
+    first, second = live.begin_build_attempt(), live.begin_build_attempt()
+    live.end_build_attempt(first)
+    assert live.local_build_attempt_in_flight()  # the player's turn still waits for the other one
+    live.end_build_attempt(second)
+    assert not live.local_build_attempt_in_flight()
+
+
+def test_calls_that_wait_side_by_side_count_a_second_once(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from utils.capture import live_provider_call as live
+    fence = live.BuildFence(None, live.game_epoch())
+    waiting = live.BuildYield(fence, beat=0.02, max_turns=99, max_seconds=0.6)
+    monkeypatch.setattr(live, "_game_busy_operations", lambda _more=None: ("the player's turn",))
+    started = time.monotonic()
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda _n: waiting.wait_before_attempt(), range(4))) == ["time"] * 4
+    assert time.monotonic() - started >= 0.6
 
 
 def test_non_live_local_path_keeps_existing_routing(run_case):

@@ -685,6 +685,8 @@ def module_plot(module, *, root=".", busy_raises=None, told=False) -> Optional[D
         record.pop("xpTier", None)  # D-XP-9: only core/nql/quest_xp.py reads these two
         record.pop("rewardOccupant", None)
         record.pop(quest_parts.FIELD, None)  # #2577: told in words of its own (utils/quest_parts.py)
+        record.pop(quest_parts.WHEN, None)
+        record.pop(quest_parts.TELLS, None)
     view = quest_view(module, root=root, busy_raises=busy_raises)
     if view is None:
         # No document yet (before the first DM turn) is silent: the headless
@@ -807,7 +809,11 @@ def update_line(module, parameters, view, *, root=".") -> Dict[str, Any]:
             out["line"] = "start quest %s%s;" % (q(qid), text)  # the engine answers E_QUEST status
     elif status == COMPLETED:
         waits = [key for key in parts.get(ident, ()) if known.get(key, {}).get("status") != "completed"]
-        if waits:
+        if (waits and len(parts[ident]) == 1 and now in ("unstarted", "started")
+                and known.get(waits[0], {}).get("status") in ("unstarted", "started")):
+            # Its one deed is the quest: the game closes both. What is told stays the quest's (_keep_told).
+            out["line"] = "complete quest %s%s;" % (q(quest_id(module, waits[0])), text)
+        elif waits:
             # The game closes it with its last part. The rest of the reply stands.
             notes.append("left open: not done yet: %s" % ", ".join(waits))
             out["line"] = ""

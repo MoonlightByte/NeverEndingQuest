@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2024 MoonlightByte
 # SPDX-License-Identifier: Fair-Source-1.0
 # License: See LICENSE file in the repository root
-"""The parts of a quest (#2577): a plot entry that needs several deeds may list them.
+"""The parts of a quest (#2577): a plot entry may list the deeds that it needs, one or several.
 
     "parts": [{"id": "north", "label": "Mend the north mill",
                "done": {"checks": [{"locationId": "A02", "stat": "skill:athletics", "dc": 12}]}}, ...]
@@ -17,18 +17,23 @@ what the game can see for itself; any one way is enough:
 - solved: the module's puzzle is on record as solved.
 
 A part without a way that can be seen is the storyteller's to report by its id.
+`locationId` is the place of a part whose ways name none (a thing found, a puzzle).
 `after` names parts of the same entry without which this one cannot be done: when
 it is done, so are they, whoever saw it. A check is its deed only when it was made
 after those of them that the game can see were done: one before that was for
 something else.
-The list is read from the played file, as `completion` is: a game that began
-without parts plays as before. Only ids, numbers and records are compared, never
+An entry that is a search may say where the party can hear of its goal:
+`"tells": ["A03", "B01"]`, places that are not its own. utils/quest_leads.py sends
+the party to one of them first. Without it, it leads to the goal at once.
+The lists are read from the played file, as `completion` is: a game that began
+without them plays as before. Only ids, numbers and records are compared, never
 words. utils/quest_record.py declares the parts and closes them.
 """
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
 FIELD = "parts"
+TELLS = "tells"
 MOST = 12
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # What a row of each way must name.
@@ -38,6 +43,8 @@ _ROWS = {
     "resolved": {"locationId": str, "occupant": str},
 }
 _LISTS = ("found", "solved", "visited")
+WHEN = "doneWhen"  # an entry's own sentence, for the storyteller: "Done when ..."
+WHEN_FORM = "Done when "
 
 
 def _said(value, kind):
@@ -48,13 +55,19 @@ def read(entry) -> List[Dict[str, Any]]:
     """The entry's parts, or [] when it has none or the list is not usable as a
     whole: a quest that lost one of its parts would close too early."""
     rows = entry.get(FIELD) if isinstance(entry, dict) else None
-    if not isinstance(rows, list) or not 2 <= len(rows) <= MOST:
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MOST:
         return []
     for row in rows:
         if (not isinstance(row, dict) or not _said(row.get("id"), str) or not _ID.fullmatch(row["id"])
                 or not _said(row.get("label"), str) or not row["label"].strip()):
             return []
     return rows if len({row["id"] for row in rows}) == len(rows) else []
+
+
+def tellers(entry) -> List[str]:
+    """The places where the party can hear of a search's goal, in the author's order, or []."""
+    rooms = entry.get(TELLS) if isinstance(entry, dict) else None
+    return rooms if isinstance(rooms, list) and all(_said(room, str) for room in rooms) and len(set(rooms)) == len(rooms) else []
 
 
 def ways(part) -> Dict[str, list]:
@@ -93,10 +106,18 @@ def before(own, key) -> List[str]:
     return out
 
 
+def goals(entry) -> set:
+    """Every place where a typed deed of this entry is done."""
+    block = entry.get("completion") if isinstance(entry.get("completion"), dict) else {}
+    own = {row.get("locationId") for row in block.get("resolved") or () if isinstance(row, dict)}
+    return own.union(room for room in block.get("visited") or () if isinstance(room, str)).union(*map(rooms, read(entry)))
+
+
 def rooms(part) -> set:
-    """Every place that a usable way of this part names."""
+    """Every place that a usable way of this part names, or else its own."""
     way = ways(part)
-    return {row["locationId"] for rows in way.values() for row in rows if isinstance(row, dict)} | set(way.get("visited", ()))
+    named = {row["locationId"] for rows in way.values() for row in rows if isinstance(row, dict)} | set(way.get("visited", ()))
+    return named or {part["locationId"]} if _said(part.get("locationId"), str) else named
 
 
 def declared(plot) -> Dict[str, Dict[str, Dict[str, Any]]]:
@@ -125,12 +146,52 @@ def with_entries(plot) -> List[Tuple[Any, Any, Dict[str, Any]]]:
     return out
 
 
-def faults(plot, rooms, occupants_at, items, puzzles) -> List[str]:
+def _same_end(plot, people) -> List[str]:
+    """A person or a group ends once. Two deeds that only the end of the same one can do are one deed: the second
+    would wait for somebody who is gone. Any one way is enough, for a part and for a `completion`: whoever else is
+    named, and a place to be visited, do it too. Two quests may end with the same one when the `completion` of both
+    says so, but not two plot points: the later one would be over before it has begun."""
+    from utils.quest_record import entries
+
+    def ended(way):
+        return {people.get((row["locationId"], row["occupant"]), "%s/%s" % (row["locationId"], row["occupant"]))
+                for row in way.get("resolved", ())}
+
+    parts, wanted, wished = declared(plot), {}, {}
+    for ident, parent, entry in entries(plot):
+        if not isinstance(ident, str):
+            continue
+        authored = ways({"done": entry.get("completion")})
+        wished[ident] = (parent is not None, ended(authored))
+        for key, way in ({key: ways(part) for key, part in parts[ident].items()} if ident in parts else {ident: authored}).items():
+            if set(way) == {"resolved"} and len(ended(way)) == 1:
+                wanted.setdefault(ended(way).pop(), []).append((key, ident))
+
+    def together(who, one, other):
+        return one != other and any(wished[ident][0] for ident in (one, other)) and all(who in wished[ident][1] for ident in (one, other))
+
+    own, out = {key for rows in parts.values() for key in rows}, []
+    for who, keys in wanted.items():
+        keys = [key for key, ident in keys if any(key != other and not together(who, ident, entry) for other, entry in keys)]
+        if own & set(keys):
+            out.append("%s: the end of %s is the deed of %s too, and it can happen only once"
+                       % (keys[-1], who, " and ".join(keys[:-1])))
+    return out
+
+
+def faults(plot, rooms, occupants_at, items, puzzles, people=None) -> List[str]:
     """What a part names that the module does not have, one line each. ``rooms`` is
-    {location id: location}, ``items`` and ``puzzles`` the module's own ids."""
+    {location id: location}, ``items`` and ``puzzles`` the module's own ids, ``people``
+    {(place, name slug): id} of those who are at several places (quest_record.declared_people)."""
     from utils.quest_record import entries
 
     out = ["%s: parts are not usable" % ident for ident, _, entry in entries(plot) if FIELD in entry and not read(entry)]
+    for ident, _, entry in entries(plot):
+        told = tellers(entry)
+        if TELLS in entry and not told:
+            out.append("%s: `tells` is not usable" % ident)
+        out += ["%s: place %r in `tells` is not a location" % (ident, room) for room in told if room not in rooms]
+        out += ["%s: place %r in `tells` is where the quest leads" % (ident, room) for room in told if room in goals(entry)]
     for own in declared(plot).values():
         for key, part in own.items():
             way = ways(part)
@@ -144,7 +205,9 @@ def faults(plot, rooms, occupants_at, items, puzzles) -> List[str]:
                 if len(way.get(kind, ())) != (len(rows) if isinstance(rows, list) else -1):
                     out.append("%s: `done` names %s that the game cannot use" % (key, kind))
             places = [row["locationId"] for kind in _ROWS for row in way.get(kind, ())] + way.get("visited", [])
-            out += ["%s: place %r is not a location" % (key, place) for place in places if place not in rooms]
+            places += [part["locationId"]] if "locationId" in part else []
+            out += ["%s: place %r is not a location" % (key, place) for place in places
+                    if not isinstance(place, str) or place not in rooms]
             out += ["%s: %r is not an occupant of %s" % (key, row["occupant"], row["locationId"])
                     for row in way.get("resolved", ())
                     if row["locationId"] in rooms and row["occupant"] not in occupants_at(rooms[row["locationId"]])]
@@ -152,7 +215,7 @@ def faults(plot, rooms, occupants_at, items, puzzles) -> List[str]:
                     for item in [row["itemKey"] for row in way.get("handedOver", ())] + way.get("found", []) if item not in items]
             out += ["%s: puzzle %r is not a puzzle of the module" % (key, item)
                     for item in way.get("solved", ()) if item not in puzzles]
-    return out
+    return out + _same_end(plot, people or {})
 
 
 def deed(stat) -> str:
@@ -351,9 +414,9 @@ def standing(module, *, root=".") -> List[Tuple[str, str, List[Dict[str, Any]]]]
 
 
 def journal(module, *, root=".") -> Dict[str, List[Dict[str, str]]]:
-    """{entry id: [{"label", "state"}]} for the player's journal."""
+    """{entry id: [{"label", "state"}]} for the player's journal. A single deed is the quest itself."""
     return {ident: [{"label": row["label"], "state": row["state"]} for row in rows]
-            for ident, _, rows in standing(module, root=root)}
+            for ident, _, rows in standing(module, root=root) if len(rows) > 1}
 
 
 # The replayed words (replay95, replay102), byte for byte: a changed word needs a new replay.
@@ -367,6 +430,7 @@ _LOST = (' A failed part can never be done, so the quest cannot be completed any
 _REPORT = 'send updatePlot with plotPointId "%s" and "completed" in the reply that tells it.'
 _HERE = ' Here "%s" is done %s. When the party does it in another good way%s, ' + _REPORT
 _ONLY_YOU = ' Only you can tell when "%s" is done: ' + _REPORT
+_ONLY_YOU_WHEN = "only you can tell when %s: " + _REPORT  # a main step without a deed that the game sees
 _REVIEW = (" A done part may be told, shown and used, without a check. A draft that says an open part is done is wrong, "
            "unless the party does it in this turn; it then sends updatePlot with that part's id and \"completed\", and if "
            "only that is missing, ask for it.")
@@ -438,23 +502,40 @@ def _words(ident, title, rows, seen: Seen) -> Tuple[str, str]:
     return told, review + (_REVIEW_LOST if lost else _REVIEW_LEAVE % ident)
 
 
+def _by_word(module, plot, root) -> List[Tuple[str, str]]:
+    """The words on each main step in progress whose end the game cannot see, by what its author wrote that it is done
+    by. A step with parts has their labels, and one that names somebody is over with them."""
+    from utils import quest_record as quests
+
+    own, view, told = declared(plot), quests.quest_view(module, root=root) or {}, []
+    for ident, parent, entry in quests.entries(plot):
+        when, end = entry.get(WHEN), entry.get("completion")
+        if (parent is None and ident not in own and _said(when, str) and when.startswith(WHEN_FORM)
+                and not (isinstance(end, dict) and end.get("resolved"))
+                and str((view.get(ident) or {}).get("status")) == "started"):
+            told.append((_ONLY_YOU_WHEN % (" ".join(when[len(WHEN_FORM):].split()).rstrip("."), ident), ""))
+    return told
+
+
 def notes(module, *, root=".") -> Optional[Tuple[str, str]]:
-    """(the storyteller's note, its reviewer's note) on the quests in progress that
-    have parts and to which the party's place belongs, or None."""
+    """(the storyteller's note, its reviewer's note or "") on the quests in progress that have parts and to which the
+    party's place belongs, and on the main steps that only the storyteller can end; or None."""
     from utils import quest_record as quests
 
     seen = Seen((module or "").replace(" ", "_"), (), root=root)
-    rooms = {ident: entry.get("involvedLocations") for ident, _, entry in quests.entries(quests.played_plot(root, seen.module))}
+    plot = quests.played_plot(root, seen.module)
+    about = {ident: entry.get("involvedLocations") for ident, _, entry in quests.entries(plot)}
     own = []
     for ident, title, rows in standing(module, root=root):
-        named = {row["locationId"] for r in rows for way in ways(r["part"]).values() for row in way if isinstance(row, dict)}
-        here = seen.here in named
-        if here or not rooms.get(ident) or seen.here in rooms[ident]:
+        here = any(seen.here in rooms(r["part"]) for r in rows)
+        if here or not about.get(ident) or seen.here in about[ident]:
             own.append((not here, ident, title, rows))
-    told = [_words(ident, title, rows, seen) for _, ident, title, rows in sorted(own, key=lambda row: row[0])]
-    while len(told) > 1 and len(" ".join(words for words, _ in told).encode("utf-8")) > MOST_TOLD:
+    told = _by_word(seen.module, plot, root)
+    first = len(told)
+    told += [_words(ident, title, rows, seen) for _, ident, title, rows in sorted(own, key=lambda row: row[0])]
+    while len(told) > first + 1 and len(" ".join(words for words, _ in told[first:]).encode("utf-8")) > MOST_TOLD:
         told.pop()
     if not told:
         return None
-    storyteller, reviewer = (" ".join(words[0].upper() + words[1:] for words in side) for side in zip(*told))
-    return "Engine note: " + storyteller[0].lower() + storyteller[1:], "Engine note for this review. " + reviewer
+    storyteller, reviewer = (" ".join(words[0].upper() + words[1:] for words in side if words) for side in zip(*told))
+    return "Engine note: " + storyteller[0].lower() + storyteller[1:], reviewer and "Engine note for this review. " + reviewer

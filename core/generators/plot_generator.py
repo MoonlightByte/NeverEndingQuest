@@ -71,7 +71,7 @@ def model_facing_plot_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     point = schema.get("properties", {}).get("plotPoints", {}).get("items", {}).get("properties", {})
     point.pop("prerequisites", None)
     side = point.get("sideQuests", {}).get("items", {}).get("properties", {})
-    for authored_only in ("completedScenes", "publicLead", "xpTier", "rewardOccupant", "parts"):
+    for authored_only in ("completedScenes", "publicLead", "xpTier", "rewardOccupant", "parts", "tells", "doneWhen"):
         point.pop(authored_only, None)
         side.pop(authored_only, None)
     if isinstance(point.get("location"), dict):
@@ -598,6 +598,8 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
                 entry.pop("completedScenes", None)
                 entry.pop("publicLead", None)
                 entry.pop("parts", None)
+                entry.pop("doneWhen", None)
+                entry.pop("tells", None)
                 entry.pop("xpTier", None)
                 entry.pop("rewardOccupant", None)
             prompt += (
@@ -673,6 +675,8 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
             entry.pop("completedScenes", None)
             entry.pop("publicLead", None)
             entry.pop("parts", None)
+            entry.pop("doneWhen", None)
+            entry.pop("tells", None)
             entry.pop("xpTier", None)
             entry.pop("rewardOccupant", None)
         structure = _drop_null_keys(structure)

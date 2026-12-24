@@ -4627,6 +4627,40 @@ def test_a_part_is_done_by_what_the_game_has_on_record(forges):
 
 
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_quest_of_one_deed_is_that_deed(forges):
+    """Its journal shows no list, a report of the quest closes it once, and what is told of it stays the quest's."""
+    from core.managers import checks_state
+    from utils import quest_parts, quest_record
+
+    game, one = forges, [{"id": "ore", "label": "Fetch the ore", "done": {"checks": [{"locationId": "RO04", "stat": "skill:athletics", "dc": 12}]}}]
+    told = lambda: [entry.get("text") for entry in game.row()["log"]] + [  # noqa: E731
+        row["text"] for row in checks_state.load_checks_state().get("questTold", []) if row["quest"].endswith("/SQ001")]
+    game.anew(one)
+    assert game.tell("SQ001", "in progress")["outcome"] == "applied" and quest_parts.journal(game.module) == {}
+    done = game.tell("SQ001", "completed", impact="The ore is home.")
+    assert done == {"ok": True, "outcome": "applied", "ident": "SQ001", "correction": None}
+    assert game.states() == {"ore": "completed"} and game.row()["status"] == "completed" and game.look() == []
+    game.anew(one)  # also when nobody had begun it
+    assert game.tell("SQ001", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
+    # A quest that failed stays as it is: its deed is not done behind its back, to complete it when it is taken up again.
+    game.anew(one)
+    game.tell("SQ001", "failed")
+    assert game.tell("SQ001", "completed")["outcome"] == "no_change" and game.states() == {"ore": "unstarted"}
+    game.tell("SQ001", "reopened", impact="There is hope.")
+    assert game.look() == [] and game.row()["status"] == "in progress"
+    # Told on a move whose arrival closes the quest first: the words are kept for the journal, as with two deeds.
+    for more in ([], [{"id": "gate", "label": "Mend the gate forge", "done": {"checks": [{"locationId": "RO04", "stat": "skill:athletics", "dc": 12}]}}]):
+        game.anew(one + more)
+        game.tell("SQ001", "in progress")
+        receipt = quest_record.prepare_travel_update(
+            {"plotPointId": "SQ001", "newStatus": "completed", "plotImpact": "The ore is home."}, "trip:%d" % len(more), game.module)
+        checks_state.add_result("a roll", won=_won(game.module, "RO04"))
+        assert receipt["ident"] == "SQ001" and game.look() == ["SQ001"]
+        assert quest_record.apply_travel_receipt(receipt) == "committed"
+        assert "The ore is home." in told()
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
 def test_parts_never_lock_a_game(forges):
     """A game that began before the quest had parts plays as before; so does one whose list cannot be used. A failed
     part keeps the quest from being completed, and the storyteller may end it as failed."""
@@ -4637,7 +4671,7 @@ def test_parts_never_lock_a_game(forges):
     game = forges
     parts = [{"id": "upper", "label": "Mend the upper forge"}, {"id": "gate", "label": "Mend the gate forge"}]
     folder = game.root / "modules" / game.module
-    for listed in (None, 7, parts[:1], [parts[0]] * 2, [parts[0], {"id": "Gate", "label": "x"}], [parts[0], {"id": "gate"}],
+    for listed in (None, 7, [], [parts[0]] * 2, [parts[0], {"id": "Gate", "label": "x"}], [parts[0], {"id": "gate"}],
                    [parts[0], {"id": "gate", "label": " "}], parts * 7):
         (folder / "module_plot_BU.json").write_text(json.dumps(_forges(parts)))
         (folder / "module_plot.json").write_text(json.dumps(_forges(listed)))
@@ -4945,6 +4979,67 @@ def salt_road(quest_game, monkeypatch):
     game.ready = lambda: [p["id"][-1] for p in quest_record.module_plot(game.module)["plotPoints"] if p["ready"] and p["status"] == "not started"]
     game.done = lambda: quest_record.module_complete(quest_record.module_plot(game.module))
     return game
+
+
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+def test_the_storyteller_is_told_when_a_step_is_done_that_the_game_cannot_see(salt_road, monkeypatch):
+    """The author's sentence stands in the note in place of the title, for a main step in progress that has neither a
+    part nor somebody to beat; and in no request as a field."""
+    import json
+    from utils import quest_leads, quest_parts, quest_record
+
+    game, note = salt_road, 'Engine note: only you can tell when %s: send updatePlot with plotPointId "%s" and "completed" in the reply that tells it.'
+    part = [{"id": "ask", "label": "Ask for the way", "done": {"visited": ["RO05"]}}]
+    game.begin(("RO06", None), (["RO05"], None), (["RO05"], ("RO06", "bandit")), ("RO05", None), parts={4: part})
+    path = game.root / "modules" / game.module / "module_plot.json"
+    plot = json.loads(path.read_text())
+    for number, point in enumerate(plot["plotPoints"], 1):
+        point["doneWhen"] = "Done when the party has seen  sign %d." % number
+        point["sideQuests"] = [dict(id="SQ00%d" % number, title="Aside", description="", involvedLocations=[], status="not started",
+                                    plotImpact="", doneWhen="Done when nobody asks.")]
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        (path.parent / name).write_text(json.dumps(plot))
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert game.occupants.request(view=("loc:%s/RO06" % game.module,))["ok"] and quest_record.quest_view(game.module, create=True)
+    assert "doneWhen" not in str(quest_record.module_plot(game.module)) and "doneWhen" not in str(quest_leads.strip(json.loads(path.read_text())))
+    assert quest_parts.notes(game.module) is None  # nothing is in progress
+    game.tell(1)
+    assert quest_parts.notes(game.module) == (note % ("the party has seen sign 1", "PP001"), "")
+    # The reviewer's own note stays as it is, and the storyteller's goes on after the others.
+    assert quest_leads.with_parts(("Leads.", "For the review."), quest_parts.notes(game.module)) == (
+        "Leads. " + note % ("the party has seen sign 1", "PP001"), "For the review.")
+    assert quest_record.apply_update(dict(plotPointId="SQ001", newStatus="in progress", plotImpact="Told."), "aside", game.module)["outcome"] == "applied"
+    assert quest_record.module_plot(game.module)["plotPoints"][0]["sideQuests"][0]["status"] == "in progress"
+    assert quest_parts.notes(game.module)[0] == note % ("the party has seen sign 1", "PP001")  # a side quest has no such words
+    game.tell(1, "completed")
+    game.tell(2)
+    assert quest_parts.notes(game.module)[0] == note % ("the party has seen sign 2", "PP002")
+    game.tell(2, "completed")
+    game.tell(3)
+    assert quest_parts.notes(game.module) is None  # it is over with the bandit
+    game.tell(3, "completed")
+    game.tell(4)
+    told, review = quest_parts.notes(game.module)
+    assert "sign 4" not in told and '"Ask for the way" (PP004.ask)' in told and review.startswith("Engine note for this review. The quest")
+    # Beside such a step the deeds of the quest at hand are told, however long both are.
+    with monkeypatch.context() as patch:
+        patch.setattr(quest_parts, "MOST_TOLD", 1)
+        patch.setattr(quest_parts, "_by_word", lambda *_: [("only you can tell.", "")])
+        assert quest_parts.notes(game.module) == ("Engine note: only you can tell. The" + told[len("Engine note: the"):], review)
+    with monkeypatch.context() as patch:
+        two = quest_parts.standing(game.module) * 2
+        patch.setattr(quest_parts, "standing", lambda *_, **__: two)
+        patch.setattr(quest_parts, "_by_word", lambda *_: [("only you can tell" + "." * quest_parts.MOST_TOLD, "")])
+        assert quest_parts.notes(game.module)[0].count('"Ask for the way" (PP004.ask)') == len(two) == 2
+    # An author who writes no such sentence, or one of another form, gets the game as it was.
+    for other in ("When it is over.", "", 7, None):
+        for point in plot["plotPoints"]:
+            point.pop("parts", None)
+            point.pop("completion", None)
+            point["doneWhen"] = other
+        path.write_text(json.dumps(plot))
+        assert quest_parts.notes(game.module) is None
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
@@ -5573,6 +5668,70 @@ def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
         assert declared_homes(odd, "M") == {}
     assert declared_homes([{"name": "Osk", "home": "RO01", "appearances": ["RO01", None], "aliases": "Oskar", "names": {"RO01": 7}}], "M") == {
         ("RO01", "osk"): one}
+
+
+@pytest.mark.parametrize("group_game", ["The_Three_Cold_Forges"], indirect=True)
+def test_a_smith_who_is_talked_into_leaving_is_recorded_where_the_party_met_him(salt_road):
+    """A smith whom the author places at two forges stands once in the record, at his home. The storyteller reports that
+    he left the second one, by the id he has or by the one that this place would give: it is recorded there."""
+    import json
+
+    game, name, asked = salt_road, "Tolm Ash, smith", iter(range(100))
+    folder = game.root / "modules" / game.module
+    for path in (folder / "areas").glob("*.json"):
+        area = json.loads(path.read_text())
+        for room in area["locations"]:
+            if room["locationId"] in ("RO01", "RO04"):
+                room.setdefault("npcs", []).append({"name": name, "description": "Mends bellows.", "disposition": "friendly"})
+        path.write_text(json.dumps(area))
+    declared = json.loads((folder / "module_declaration.json").read_text())
+    declared["beings"] = [{"name": name, "home": "RO01", "appearances": ["RO01", "RO04"], "names": {"RO04": "Tolm"}}]
+    (folder / "module_declaration.json").write_text(json.dumps(declared))
+    home, second = ("occ:%s/%s" % (game.module, end) for end in ("RO01/tolm_ash_smith", "RO04/tolm"))
+
+    def say(oid, room, outcome="departed", number=None, reason="The party talked him into going home."):
+        return game.occupants.apply_dm_action("resolveOccupant", {"occupantId": oid, "outcome": outcome, "reason": reason},
+                                              "dm:%d" % (next(asked) if number is None else number), game.module, room)
+
+    def smith():
+        answer = game.occupants.request(view=(game.place,), align=False)
+        return next(o for o in answer["live_state"]["occupants"] if o["id"] == home)
+
+    place = "loc:%s/%%s" % game.module
+    for oid in (home, second):
+        game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+        game.go("RO04")
+        assert say(oid, "RO04", "joined")["ok"] and smith()["location"] == place % "RO01"  # that is updatePartyNPCs' to do
+        assert game.look() == []
+        assert say(oid, "RO04", number=50) == {"ok": True, "correction": None}
+        assert (smith()["location"], smith()["count"]) == (place % "RO04", 0)
+        assert say(oid, "RO04", number=50) == {"ok": True, "correction": None}  # the reply sent again
+        assert [row["count"] for row in smith()["tally"]] == [1] and game.look() == ["PP001"]
+    # He walks off from his own forge: that is not the deed at the other one.
+    game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+    game.go("RO01")
+    assert say(home, "RO01")["ok"] and smith()["location"] == place % "RO01"
+    game.go("RO04")
+    assert game.look() == [] and not say(second, "RO04", "died")["ok"] and smith()["location"] == place % "RO01"
+    # Where the author does not place him, nothing is made up.
+    game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+    game.go("RO03")
+    assert not say("occ:%s/RO03/tolm" % game.module, "RO03")["ok"] and smith()["count"] == 1
+    assert say(home, "RO03")["ok"] and smith()["location"] == place % "RO01"
+    # Nor does he come back from his own forge, where he had yielded, to leave the other one.
+    game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+    assert say(home, "RO01", "surrendered")["ok"]
+    refused = say(second, "RO04")
+    assert not refused["ok"] and "Recorded at this location" not in refused["correction"]
+    assert smith()["location"] == place % "RO01" and [row["outcome"] for row in smith()["tally"]] == ["surrendered"]
+    # A smith in good health does not die of a story.
+    sheet = game.root / "characters/tolm_ash_smith.json"
+    sheet.parent.mkdir(exist_ok=True)
+    sheet.write_text(json.dumps({"name": name, "hitPoints": 9}))
+    game.begin((["RO04"], ("RO04", "tolm")), ("RO05", None))
+    game.go("RO04")
+    refused = say(second, "RO04", "died")
+    assert not refused["ok"] and "present at 9 HP" in refused["correction"] and smith()["count"] == 1
 
 
 def test_which_places_a_step_still_waits_for():
