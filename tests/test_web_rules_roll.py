@@ -4094,20 +4094,65 @@ def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
     # Who fled can come back; who yielded there is dealt with.
     tell_engine("resolve occupant %s as surrendered;" % home)
     assert game.look() == ["PP001"] and game.step(1)["plotImpact"] == "The author's words."
-    # What became of them at home is another deed. Then nobody can do this one, and it stays the storyteller's.
+    # What became of them at home is another deed. Then nobody can do this one: the step ends by the party's ways.
     game.begin(*steps)
     blocks = lambda: dict(quest_record._played_blocks(quest_record.played_plot(".", game.module), game.module, "."))  # noqa: E731
     deed = lambda: quest_record._deed("PP001", blocks(), game.module, ".")  # noqa: E731
     assert deed() == "undone"
     tell_engine("resolve occupant %s as joined;" % home)
-    assert deed() == "untold" and game.look() == []
-    game.go("RO04"), game.go("RO02")
-    assert game.look() == [] and game.step(1)["status"] == "not started"
-    assert game.tell(1, "completed") == "applied" and game.look() == [] and game.step(2)["status"] == "in progress"
+    assert deed() == "gone" and game.look() == [] and game.step(1)["status"] == "not started"
+    game.go("RO04")
+    assert game.look() == [] and game.step(1)["status"] == "in progress"
+    game.go("RO02")
+    assert game.look() == ["PP001"] and game.step(1)["plotImpact"] == "the party was there and went on"
+    assert game.step(2)["status"] == "in progress"
+    # Two are named, and one of them still stands, or is not on record: the step waits.
+    for other in ({"locationId": "RO06", "occupant": "bandit"}, {"locationId": "RO04", "occupant": "nobody"}):
+        game.begin(*steps)
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            plot = json.loads((folder / name).read_text())
+            plot["plotPoints"][0]["completion"]["resolved"].append(other)
+            (folder / name).write_text(json.dumps(plot))
+        tell_engine("resolve occupant %s as joined;" % home)
+        assert deed() == ("undone" if other["occupant"] == "bandit" else "untold")
+        for room in ("RO04", "RO06", "RO02"):
+            game.go(room)
+        assert game.look() == [] and game.step(1)["status"] == "not started"
+    # Nor does the story end so.
+    game.begin(steps[1], steps[0])
+    tell_engine("resolve occupant %s as died;" % home)
+    for room in ("RO02", "RO04", "RO03"):
+        game.go(room), game.look()
+    assert [game.step(n)["status"] for n in (1, 2)] == ["completed", "in progress"]
     # A later step that meets them there again is not over by the first meeting.
     game.begin(steps[0], (["RO04"], ("RO04", "osk")), ("RO05", None))
     tell_engine(bring % "RO04"), tell_engine("resolve occupant %s as surrendered;" % home), game.go("RO04")
     assert game.look() == ["PP001"] and game.look() == [] and game.step(2)["status"] == "not started" and game.ready() == ["2"]
+    # In another room it is another meeting; and a side quest may ask for the same one as the main line.
+    game.begin(steps[0], (None, ("RO01", "osk")), ("RO05", None))
+    side = dict(id="SQ001", title="The Lamp", description="", involvedLocations=[], status="not started", plotImpact="",
+                completion={"version": 1, "resolved": [{"locationId": "RO01", "occupant": "osk"}], "impact": "It is lit."})
+    for name in ("module_plot_BU.json", "module_plot.json"):
+        plot = json.loads((folder / name).read_text())
+        plot["plotPoints"][1]["sideQuests"] = [side]
+        (folder / name).write_text(json.dumps(plot))
+    (game.root / "live_state.json").unlink()
+    quest_record._VIEW_CACHE.clear()
+    assert game.occupants.request(view=(game.place,))["ok"] and quest_record.quest_view(game.module, create=True)
+    game.tell(1), game.tell(1, "completed"), tell_engine("resolve occupant %s as surrendered;" % home)
+    assert game.look() == ["PP002", "SQ001"]
+    # A step that names nobody's place but theirs.
+    game.begin((None, ("RO04", "osk")), ("RO05", None))
+    tell_engine("resolve occupant %s as died;" % home)
+    game.go("RO03")
+    assert game.look() == []
+    game.go("RO04"), game.go("RO03")
+    assert game.look() == ["PP001"]
+    # Two of the name on record: the one with the step's own id has to be dealt with as well.
+    game.begin(*steps)
+    tell_engine('create occupant "occ:%s/RO04/osk" named "Osk" at "loc:%s/RO04" { person; attitude hostile; };' % (game.module, game.module))
+    tell_engine(bring % "RO04"), tell_engine("resolve occupant %s as surrendered;" % home)
+    assert deed() == "undone" and game.look() == []
     # Fled from there: undone.
     game.begin(*steps)
     tell_engine(bring % "RO04"), tell_engine("resolve occupant %s as fled;" % home)
@@ -4130,6 +4175,7 @@ def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
     twin = {"name": "Tove", "home": "RO05", "appearances": ["RO05", "RO04"], "aliases": ["The Warden"]}
     both = declared_homes([osk, twin], "M")
     assert ("RO04", "the_warden") not in both and both["RO05", "the_warden"] == both["RO04", "tove"] == "occ:M/RO05/tove"
+    assert set(declared_homes([dict(osk, names={"RO01": "Old Osk"})], "M").values()) == {"occ:M/RO01/old_osk"}
     for odd in (None, {}, [None, "Osk", {"name": "Osk"}, {"name": 1, "home": "RO01", "appearances": ["RO01"]},
                            {"name": "Osk", "home": "RO09", "appearances": ["RO01"]}, {"name": "Osk", "home": "RO01"},
                            {"name": "Osk", "home": "RO01", "appearances": 7}]):
