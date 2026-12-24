@@ -8090,6 +8090,29 @@ def test_quests_find_their_things_before_the_texts_get_the_new_ids(forge_writer,
     assert "B01" not in json.dumps(_forge_read(same_ids.modules / "Three_Cold_Forges", "module_plot.json"))
 
 
+def test_a_name_with_an_id_in_it_stays_the_name(same_ids):
+    """The step of the story finds its enemy by an id that is made of the name."""
+    import json
+
+    from utils.roster_conversion import slug
+
+    same_ids.install("One")
+    same_ids.install("Two")
+    for path in (same_ids.modules / "Two").rglob("*.json"):
+        text = path.read_text().replace("Slag Hound", "Hound B01").replace("slag_hound", "hound_b01").replace("Tolm Ash", "Tolm of A02 Yard").replace("Bram Oke", "Hound B01 Keeper of A03")
+        path.write_text(text.replace("The hound guards it.", "Hound B01 guards B01. Ask Tolm of A02 Yard in A02, or Hound B01 Keeper of A03."))
+    assert same_ids.start() == ["One", "Two"]
+    ids = same_ids.rooms("Two")
+    folder = same_ids.modules / "Two"
+    for name in ("%s.json", "%s_BU.json"):
+        lair = _forge_read(folder, "areas/" + name % ids[4])["locations"][0]
+        assert lair["monsters"][0]["name"] == "Hound B01"
+        assert lair["dmInstructions"] == "Hound B01 guards %s. Ask Tolm of A02 Yard in %s, or Hound B01 Keeper of A03." % (ids[5], ids[2])
+        assert _forge_read(folder, "areas/" + name % ids[0])["locations"][1]["npcs"][0]["name"] == "Tolm of A02 Yard"
+    end = _forge_read(folder, "module_plot.json")["plotPoints"][1]
+    assert '"%s"' % slug("Hound B01") in json.dumps(end) and "slag_hound" not in json.dumps(end)
+
+
 @pytest.mark.parametrize("stop", ["before the first move", "between the two moves", "before the registry"])
 def test_a_stop_in_the_middle_of_new_ids_loses_no_adventure(same_ids, monkeypatch, stop):
     class Stopped(BaseException):

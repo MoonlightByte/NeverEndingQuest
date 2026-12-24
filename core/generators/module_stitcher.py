@@ -3919,13 +3919,40 @@ Create atmospheric travel narration that leads into this adventure."""
         Runs last on the hidden candidate, since they still compare its texts
         with what was written. Only this adventure's own ids are replaced, as
         whole words, in values with a space in them (a text, never a key or an
-        id made of another one) and in occupant ids. A text that cannot be
-        rewritten stays as it is: no adventure is lost over it.
+        id made of another one) and in occupant ids. A name stays a name, by
+        itself and inside a text ("Hound B01"): occupant ids are made of it. A
+        text that cannot be rewritten stays as it is: no adventure is lost
+        over it.
         """
-        renames = [
-            (re.compile(r"\b(?:%s)\b" % "|".join(map(re.escape, sorted(ids)))), ids)
-            for ids in normalization or () if ids
-        ]
+        from utils.transient_filesystem import ReadOnlySaveStop
+
+        if not any(normalization or ()):
+            return
+        documents, names = {}, set()
+
+        def collect(value, named=False):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    collect(item, named or key in ("name", "names", "areaName", "moduleName", "module"))
+            elif isinstance(value, list):
+                for item in value:
+                    collect(item, named)
+            elif named and isinstance(value, str) and " " in value:
+                names.add(value)
+
+        for path in sorted(Path(module_path).rglob("*.json")):
+            try:
+                documents[path] = safe_json_load(str(path))
+            except (OSError, ValueError) as exc:
+                warning(f"The texts of {path.name} keep their old place ids: {exc}",
+                        category="module_integration")
+            else:
+                collect(documents[path])
+        renames = []
+        for ids in filter(None, normalization):
+            words = re.compile(r"\b(?:%s)\b" % "|".join(map(re.escape, sorted(ids))))
+            kept = sorted(filter(words.search, names), key=len, reverse=True)  # the longest first
+            renames.append((re.compile("|".join([*(r"(?<!\w)%s(?!\w)" % re.escape(name) for name in kept), words.pattern])), ids))
 
         def renamed(value):
             if isinstance(value, dict):
@@ -3934,14 +3961,11 @@ Create atmospheric travel narration that leads into this adventure."""
                 return [renamed(item) for item in value]
             if isinstance(value, str) and (" " in value or value.startswith("occ:")):
                 for pattern, ids in renames:
-                    value = pattern.sub(lambda match: ids[match.group()], value)
+                    value = pattern.sub(lambda match: ids.get(match.group(), match.group()), value)
             return value
 
-        from utils.transient_filesystem import ReadOnlySaveStop
-
-        for path in sorted(Path(module_path).rglob("*.json")) if renames else ():
+        for path, before in documents.items():
             try:
-                before = safe_json_load(str(path))
                 after = renamed(before)
                 if after != before and safe_write_json(str(path), after, create_backup=False) is not True:
                     raise OSError("not written")
