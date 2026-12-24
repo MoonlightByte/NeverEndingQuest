@@ -26,6 +26,7 @@ from ..contracts import (
 from ..execution import (
     CompletionGateway,
     SemanticCorrectionError,
+    StageExecutionError,
     execute_structured_stage,
 )
 from ..settings import STAGE_POLICIES, StagePolicy
@@ -90,6 +91,16 @@ def referenced_creatures(areas) -> List[str]:
                 if key not in seen:
                     seen.add(key)
                     result.append(monster["name"].strip())
+    return result
+
+
+def without_a_file_of_their_own(references) -> List[str]:
+    """Names that give no file name, or the one of an earlier creature."""
+    taken, result = {""}, []
+    for name in references:
+        if safe_filename(name) in taken:
+            result.append(name)
+        taken.add(safe_filename(name))
     return result
 
 
@@ -328,7 +339,8 @@ def run(
     gateway: CompletionGateway,
     policy: StagePolicy = STAGE_POLICIES["creature_compile"],
 ) -> AcceptedCreatures:
-    """Compile only referenced accepted briefs; return no files or side effects."""
+    """Compile only referenced accepted briefs; return no files or side effects.
+    A creature whose sheet is refused, or has no file name of its own, is left without one."""
     outline_value = mutable_copy(outline.value)
     area_values = mutable_copy(areas.areas)
     briefs = {
@@ -339,9 +351,7 @@ def run(
     missing = [name for name in references if name.casefold() not in briefs]
     if missing:
         raise ValueError(f"unbriefed creature references: {missing}")
-    filenames = [safe_filename(name) for name in references]
-    if any(not name for name in filenames) or len(filenames) != len(set(filenames)):
-        raise ValueError("creature references have unsafe or colliding filenames")
+    fileless = without_a_file_of_their_own(references)
     if not references:
         return AcceptedCreatures(
             monsters=(),
@@ -358,6 +368,7 @@ def run(
                 "creatures": (),
                 "originalCount": 0,
                 "srdExactCount": 0,
+                "sheetsMissing": (),
             },
         )
     contract = _response_contract(production_schema)
@@ -365,7 +376,23 @@ def run(
     guidance_by_creature = {}
     evidence = []
     creature_metrics = []
+    sheetless = []
+
+    def leave_out(name, failed=None):
+        sheetless.append(name)
+        evidence.append(
+            StageEvidence(
+                stage=f"creature_compile:{safe_filename(name)}",
+                attempts=failed.attempts if failed else 0,
+                result="skipped",
+                failure_classes=failed.failure_classes if failed else (),
+            )
+        )
+
     for name in references:
+        if name in fileless:
+            leave_out(name)
+            continue
         brief = briefs[name.casefold()]
         appearances = appearance_context(area_values, name)
         system = """Compile one accepted creature brief into the exact frozen monster
@@ -402,28 +429,34 @@ JSON."""
             _, metrics, _ = _validate_creature(value, current_brief, production_schema)
             return metrics
 
-        execution = execute_structured_stage(
-            stage=f"creature_compile:{safe_filename(name)}",
-            task_id=TASK_ID,
-            schema_name=SCHEMA_NAME,
-            provider=provider,
-            model=model,
-            model_options=model_options,
-            temperature=policy.temperature,
-            schema=contract,
-            system_prompt=system,
-            user_prompt=user,
-            max_attempts=policy.max_attempts,
-            semantic_gate=gate,
-            gateway=gateway,
-            correction_guidance=(
-                "Return legendaryActions as an empty array. A Multiattack action needs "
-                "multiattackSequence naming the creature's own attack entries; "
-                "otherwise set multiattackSequence to null. "
-                "Express only complete supported actions; preserve unrepresentable story "
-                "flavor as non-mechanical dmGuidance."
-            ),
-        )
+        try:
+            execution = execute_structured_stage(
+                stage=f"creature_compile:{safe_filename(name)}",
+                task_id=TASK_ID,
+                schema_name=SCHEMA_NAME,
+                provider=provider,
+                model=model,
+                model_options=model_options,
+                temperature=policy.temperature,
+                schema=contract,
+                system_prompt=system,
+                user_prompt=user,
+                max_attempts=policy.max_attempts,
+                semantic_gate=gate,
+                gateway=gateway,
+                correction_guidance=(
+                    "Return legendaryActions as an empty array. A Multiattack action needs "
+                    "multiattackSequence naming the creature's own attack entries; "
+                    "otherwise set multiattackSequence to null. "
+                    "Express only complete supported actions; preserve unrepresentable story "
+                    "flavor as non-mechanical dmGuidance."
+                ),
+            )
+        except StageExecutionError as exc:
+            # The adventure is finished by now. The fight makes a missing sheet itself when it begins, as in
+            # every classic adventure (combat_builder.load_or_create_monster) (#2577).
+            leave_out(name, exc.evidence)
+            continue
         normalized, metrics, guidance = _validate_creature(
             execution.value, brief, production_schema
         )
@@ -456,5 +489,6 @@ JSON."""
             "creatures": creature_metrics,
             "originalCount": len(creature_metrics),
             "srdExactCount": 0,
+            "sheetsMissing": tuple(sheetless),
         },
     )

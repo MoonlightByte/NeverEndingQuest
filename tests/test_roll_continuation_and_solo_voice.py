@@ -8611,7 +8611,7 @@ def _forge_advice(*levels, guards=("Slag Hound",), place="B01"):
                               levelGuidance=[dict(level=level, guidance="Use %d hound." % level) for level in levels])])
 
 
-def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None):
+def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None, sheet=lambda answer: answer):
     """(the finished build, {task: its requests}): the whole story-first pipeline on the three smithies; T102 gives ``advice``, one after the other."""
     import copy
     import json
@@ -8648,6 +8648,7 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
             answer = _form(request.schema_copy())
             blow = _form(request.schema_copy()["properties"]["actions"]["items"])
             answer.update(name="Slag Hound", challengeRating=1, condition="Alive", dmGuidance="", actions=[dict(blow, name="Bite", damageDice="1d6", damageType="fire")])
+            answer = sheet(answer)
         else:
             answer = dict(T098=outline, T099=binding, T100=story).get(request.task_id) or left.pop(0)
         return CompletionPayload(raw=json.dumps(answer), finish_reason="stop")
@@ -8688,6 +8689,23 @@ def test_a_person_twice_in_the_same_place_is_there_once(tmp_path, monkeypatch):
     done, _ = _forge_pipeline(tmp_path, monkeypatch, {}, {}, {}, _forge_advice(1, 2), rooms=twice)
     room = done.areas[0]["locations"][1]
     assert [npc["name"] for npc in room["npcs"]] == ["Tolm Ash"] and "ONE PERSON" not in room["dmInstructions"]
+
+
+def test_a_creature_whose_sheet_is_refused_is_left_without_one(tmp_path, monkeypatch):
+    """The fight makes it when it begins, as in every classic adventure."""
+    make = lambda: _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), sheet=lambda answer: dict(answer, actions=[]))
+    done, sent = make()
+    assert len(sent["T103"]) == 3 and done.monsters == () and done.areas[1]["locations"][0]["monsters"][0]["name"] == "Slag Hound"
+    last = done.evidence[-1]
+    assert (last.stage, last.result, last.attempts, len(last.failure_classes)) == ("creature_compile:slag_hound", "skipped", 3, 3)
+    again, sent = make()
+    assert not sent and again.areas == done.areas and again.monsters == ()
+
+
+def test_two_creatures_never_share_a_file():
+    from core.generators.story_first.stages.creature_compile import without_a_file_of_their_own
+
+    assert without_a_file_of_their_own(["Slag Hound", "Soot Rat", "Slag-Hound", "???"]) == ["Slag-Hound", "???"]
 
 
 def test_the_rooms_of_a_story_come_with_their_side_quests_and_treasure(tmp_path, monkeypatch):

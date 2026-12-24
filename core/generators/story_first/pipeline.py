@@ -986,21 +986,20 @@ class StoryFirstPipeline:
             ):
                 raise ValueError("creature guidance must map names to text")
             refs = creature_compile.referenced_creatures(_json_value(hardened.areas))
-            filenames = [safe_filename(name) for name in refs]
-            if any(not name for name in filenames) or len(filenames) != len(
-                set(filenames)
-            ):
-                raise ValueError(
-                    "creature references have unsafe or colliding filenames"
-                )
+            sheetless = accepted.metrics["sheetsMissing"]
+            if set(sheetless) - set(refs) or set(
+                creature_compile.without_a_file_of_their_own(refs)
+            ) - set(sheetless):
+                raise ValueError("creatures without a sheet changed")
+            compiled = [name for name in refs if name not in sheetless]
             briefs = {
                 brief["name"].strip().casefold(): brief
                 for brief in accepted_outline.value["creatureBriefs"]
             }
-            if [monster["name"] for monster in accepted.monsters] != refs:
+            if [monster["name"] for monster in accepted.monsters] != compiled:
                 raise ValueError("compiled creature identity/order changed")
             creature_metrics = accepted.metrics["creatures"]
-            if len(creature_metrics) != len(refs):
+            if len(creature_metrics) != len(compiled):
                 raise ValueError("compiled creature metrics count changed")
             if refs and len(accepted.evidence) != len(refs):
                 raise ValueError("compiled creature evidence count changed")
@@ -1011,6 +1010,9 @@ class StoryFirstPipeline:
                     or accepted.evidence[0].attempts != 0
                 ):
                     raise ValueError("skipped creature evidence changed")
+            evidence_of = dict(zip(refs, accepted.evidence))
+            if any(evidence_of[name].result != "skipped" for name in sheetless):
+                raise ValueError("compiled creature evidence identity changed")
             for index, monster in enumerate(accepted.monsters):
                 name = monster["name"]
                 response_value = _json_value(monster)
@@ -1026,7 +1028,7 @@ class StoryFirstPipeline:
                     or metric["challengeRating"] != normalized["challengeRating"]
                 ):
                     raise ValueError("restored creature CR is inconsistent")
-                evidence = accepted.evidence[index]
+                evidence = evidence_of[name]
                 expected_stage = f"creature_compile:{safe_filename(name)}"
                 if evidence.stage != expected_stage or evidence.result != "accepted":
                     raise ValueError("compiled creature evidence identity changed")
