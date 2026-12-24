@@ -151,12 +151,10 @@ def keep_parts_after(numbers: Dict[str, int]) -> None:
 
 
 @_locked
-def keep_quest_held(items: List[str]) -> None:
-    """#2577: the catalog ids of the things a quest's part wants handed over that
-    are in the party's packs now (optional key; utils/quest_parts.py)."""
+def drop_quest_held() -> None:
+    """#2577: `questHeld` of an older game is in the engine's book of things now (core/nql/things.py)."""
     state = load_checks_state()
-    if items != (state.get("questHeld") or []):
-        state["questHeld"] = items
+    if state.pop("questHeld", None) is not None:
         write_checks_state(state)
 
 

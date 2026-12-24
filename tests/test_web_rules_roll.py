@@ -4548,7 +4548,7 @@ def test_the_last_part_and_its_quest_in_one_reply(forges, order, leaving):
 def test_a_part_is_done_by_what_the_game_has_on_record(forges):
     """A thing handed over, a thing taken, a foe gone and a puzzle solved each close their part, where they happened."""
     import json
-    from core.managers import checks_state
+    from core.nql import things
     from core.nql.item_catalog import module_catalog_id
     from utils import quest_parts
 
@@ -4563,31 +4563,31 @@ def test_a_part_is_done_by_what_the_game_has_on_record(forges):
                 {"id": "walk", "label": "Reach the shaft", "done": {"visited": ["RO04"]}}])
     packs = lambda name, **rows: (game.root / "characters" / (name + ".json")).write_text(json.dumps(dict(  # noqa: E731
         name=name.title(), level=1, experience_points=0, hitPoints=10, maxHitPoints=10, **rows)))
-    held = lambda: checks_state.load_checks_state().get("questHeld")  # noqa: E731
+    at = lambda: things.where(game.module).get(crystal)  # noqa: E731
     row = {"item_name": "Hide", "quantity": 1, "catalog_id": crystal}
     done = lambda: [key for key, status in game.states().items() if status == "completed"]  # noqa: E731
     game.tell("SQ001", "in progress")
     game.look()
-    assert done() == [] and held() is None
+    assert done() == [] and at() == {("lies", "RO02")}
     # Never had it: standing there without it hands nothing over. Sold on the road: not handed over either.
     packs("hilda", equipment=[row])
     game.look()
-    assert held() == [crystal] and done() == []
+    assert at() == {("has", "char:hilda")} and done() == []
     game.tracker(world={"currentLocationId": "RO05"})
     packs("hilda", equipment=[])
     game.look()
     game.tracker(world={"currentLocationId": "RO06"})
     game.look()
-    assert held() == [] and done() == []
+    assert at() == {("left", "RO05")} and done() == []
     packs("mara", equipment=[row]), game.look()
     # In the party's own chest it is still the party's.
     chest = game.root / "player_storage.json"
     chest.write_text(json.dumps({"playerStorage": [{"locationId": "RO06", "contents": [row]}]}))
     packs("mara", equipment=[]), game.look()
-    assert held() == [crystal] and done() == []
+    assert at() == {("chest", things.OWN_CHESTS)} and done() == []
     # A file that cannot be read now is no hand-over.
     chest.write_text("{"), game.look()
-    assert held() == [crystal] and done() == []
+    assert at() == {("chest", things.OWN_CHESTS)} and done() == []
     chest.write_text("{}"), packs("mara", equipment=[row]), game.look()
     packs("mara", equipment=[{**row, "quantity": 0}]), game.look()
     assert done() == ["hide"]
@@ -4601,9 +4601,267 @@ def test_a_part_is_done_by_what_the_game_has_on_record(forges):
     book["subjects"]["puzzle:%s/coke-store" % game.module] = {"source": "puzzle", "xp": 25}
     (game.root / "modules" / "event_xp.json").write_text(json.dumps(book))
     game.look()
-    assert done() == ["hide", "charm", "thief", "lock"] and held() == []
+    assert done() == ["hide", "charm", "thief", "lock"] and at() == {("left", "RO06")}
     assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["done"] * 4 + ["open"]
     assert game.tell("SQ001.walk", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
+
+
+@pytest.fixture
+def smithies(forges):
+    """Three smithies to repair: coke lies at the first, the hide for the bellows at the second, the tongs at the third.
+    The party picks up and hands on by the game's own functions."""
+    import json
+    from core.managers import checks_state, item_acquisition, item_transfer
+    from core.nql import item_catalog, things
+
+    game, folder = forges, forges.root / "modules" / forges.module
+    named = {"coke": "Sack of coke", "hide": "Ox hide", "tongs": "Long tongs"}
+    (folder / "module_items.json").write_text(json.dumps(dict(
+        format="neq-module-items", version=1, namespace="three_cold_forges", items=[dict(
+            itemKey=key, name=name, description="For a smithy.", kind="miscellaneous", magical=False, consumable=False,
+            equipment=None) for key, name in named.items()])))
+    lies = {"RO04": [dict(itemKey="coke", quantity=3)], "RO05": [dict(itemKey="hide", quantity=1)], "RO06": [dict(itemKey="tongs", quantity=1)]}
+    for path in list((folder / "areas").glob("*_BU.json")):
+        area = json.loads(path.read_text(encoding="utf-8"))
+        for room in area["locations"]:
+            room["lootItems"] = lies.get(room["locationId"], [])
+        for name in (path.name, path.name.replace("_BU", "")):  # as its author wrote it, and as it is played
+            (folder / "areas" / name).write_text(json.dumps(area), encoding="utf-8")
+    ids = {key: item_catalog.module_catalog_id(game.module, key) for key in named}
+    assert all(ids.values())
+    tracker = lambda: json.loads((game.root / "party_tracker.json").read_text())  # noqa: E731
+    turns = iter(range(1000))
+
+    def go(room):
+        game.tracker(world={"currentLocationId": room})
+        closed, kept = game.look(), game.book.exists() and game.book.read_bytes()
+        assert game.look() == [] and (game.book.exists() and game.book.read_bytes()) == kept  # one look is enough
+        return closed
+
+    def take(who, key, count=1):
+        done = item_acquisition.execute_acquisition(who, None, count, 0, "take:%d" % next(turns), tracker(), catalog_id=ids[key])
+        assert done.get("success"), done
+
+    def hand(who, to, key, count=1):
+        done = item_transfer.execute_transfer(who, to, named[key], count, tracker())
+        assert done.get("success"), done
+
+    def lose(who, key, count=1):
+        """As updateCharacterInfo leaves the sheet when a thing is given away, used up or laid down."""
+        path = game.root / "characters" / (who.lower() + ".json")
+        sheet = json.loads(path.read_text())
+        row = next(row for row in sheet["equipment"] if row.get("catalog_id") == ids[key])
+        row["quantity"] = row.get("quantity", 1) - count
+        sheet["equipment"] = [row for row in sheet["equipment"] if row.get("quantity", 1) > 0]
+        path.write_text(json.dumps(sheet))
+
+    game.go, game.take, game.hand, game.lose, game.ids = go, take, hand, lose, ids
+    game.where = lambda key: things.where(game.module).get(ids[key])
+    game.book = game.root / "modules" / "things_state.json"
+    game.done = lambda: sorted(key for key, status in game.states().items() if status == "completed")
+    checks_state.write_checks_state(checks_state._empty())
+    return game
+
+
+SMITHIES = [{"id": "hide", "label": "Find an ox hide", "done": {"found": ["hide"]}},
+            {"id": "bellows", "label": "Bring the hide to the gate smithy", "after": ["hide"],
+             "done": {"handedOver": [{"itemKey": "hide", "locationId": "RO06"}]}},
+            {"id": "fire", "label": "Bring coke to the gate smithy", "done": {"handedOver": [{"itemKey": "coke", "locationId": "RO06"}]}}]
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_engine_keeps_the_things_of_an_adventure(smithies):
+    """An evening with three smithies: picked up, handed on, saved, given away, loaded and played on once more."""
+    from updates.save_game_manager import SaveGameManager
+
+    game, saves = smithies, SaveGameManager()
+    game.begin(SMITHIES)
+    game.tell("SQ001", "in progress")
+    game.go("RO04")
+    assert game.where("coke") == {("lies", "RO04")} and game.done() == []
+    game.take("Mara", "coke", 2)
+    assert game.where("coke") == {("lies", "RO04"), ("has", "char:mara")}
+    game.go("RO05"), game.hand("Mara", "Hilda", "coke"), game.take("Hilda", "hide")
+    assert game.where("coke") == {("lies", "RO04"), ("has", "char:mara"), ("has", "char:hilda")}
+    game.go("RO05")
+    assert game.where("hide") == {("has", "char:hilda")} and game.done() == ["hide"]
+    made, said = saves.create_save_game("The hide is ours.")
+    assert made, said
+    kept = game.book.read_bytes()
+    for evening in range(2):
+        game.go("RO06")
+        game.lose("Hilda", "hide"), game.lose("Mara", "coke")
+        game.go("RO06")
+        # One sack is left with Hilda: the coke is not handed over yet. The hide is, wherever the party goes now.
+        assert game.where("coke") == {("lies", "RO04"), ("left", "RO06"), ("has", "char:hilda")}
+        assert game.where("hide") == {("left", "RO06")} and game.done() == ["bellows", "hide"]
+        game.lose("Hilda", "coke"), game.go("RO06")
+        assert game.done() == ["bellows", "fire", "hide"] and game.row()["status"] == "completed"
+        game.go("RO04")
+        assert game.where("hide") == {("left", "RO06")}
+        loaded, said = saves.restore_save_game(saves.list_save_games()[0]["save_folder"])
+        assert loaded, said
+        assert game.book.read_bytes() == kept and game.done() == ["hide"]
+        assert game.where("coke") == {("lies", "RO04"), ("has", "char:mara"), ("has", "char:hilda")}
+    from utils import reset_campaign
+
+    reset_campaign._reset_global_state_locked(reset_prepared=True)
+    assert not game.book.exists()  # a new game knows nothing of the old one's things
+
+
+@pytest.mark.parametrize("harm", ["gone", "cut", "bytes", "version", "a list", "no book", "other places", "history", "steps", "no engine"])
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_book_of_things_that_is_no_good_is_built_anew(smithies, monkeypatch, harm):
+    """Missing, cut off, of another version, changed by hand, too long, or the engine is not there: the evening goes on
+    with what the sheets, the chests and the take receipts say, and nothing that was done is undone or done again."""
+    import json
+    from core.managers import checks_state
+    from core.nql import apply, things
+    from updates.save_game_manager import SaveGameManager
+
+    game = smithies
+    game.begin(SMITHIES)
+    game.tell("SQ001", "in progress")
+    game.go("RO04"), game.take("Mara", "coke", 2), game.go("RO05"), game.take("Hilda", "hide"), game.go("RO06")
+    game.lose("Hilda", "hide"), game.lose("Mara", "coke"), game.go("RO06")
+    assert game.done() == ["bellows", "hide"]
+    whole = {"hide": {("left", "RO06")}, "coke": {("lies", "RO04"), ("left", "RO06"), ("has", "char:mara")}}
+    known = {"hide": {("unknown", "")}, "coke": {("lies", "RO04"), ("has", "char:mara")}}
+    assert {key: game.where(key) for key in whole} == whole
+    text, book = game.book.read_text(), json.loads(game.book.read_text())
+    mine = book["books"][game.module]
+    steps, expected = mine["Head"], known
+    if harm == "gone":
+        game.book.unlink()
+    elif harm == "cut":
+        game.book.write_text(text[:len(text) // 2])
+    elif harm == "bytes":
+        game.book.write_bytes(bytes(range(256)))
+    elif harm == "version":
+        game.book.write_text(json.dumps(dict(book, version=99)))
+    elif harm == "a list":
+        game.book.write_text("[]")
+    elif harm == "no book":
+        game.book.write_text(json.dumps(dict(book, books={game.module: 7})))
+    elif harm == "other places":
+        mine["State"]["locations"] = mine["State"]["locations"][:1]
+        game.book.write_text(json.dumps(book))
+        expected = whole
+    elif harm == "history":  # what it says of the things still counts
+        mine["History"] = mine["History"][1:]
+        game.book.write_text(json.dumps(book))
+        expected = whole
+    elif harm == "steps":
+        monkeypatch.setattr(things, "MOST_STEPS", steps)
+        expected = whole
+    elif harm == "no engine":
+        real = apply.call
+        monkeypatch.setattr(things.apply, "call", lambda document, **more: real(document, **more) if "live_state" in document
+                            or "new_live_state" in document else (_ for _ in ()).throw(apply.EngineUnavailable("gone")))
+        expected = whole
+    assert {key: game.where(key) for key in whole} == expected
+    game.go("RO05")
+    assert {key: game.where(key) for key in whole} == expected and game.done() == ["bellows", "hide"]
+    made, said = SaveGameManager().create_save_game("Go on.")
+    assert made, said
+    if harm == "no engine":
+        assert game.book.read_text() == text
+        game.lose("Mara", "coke"), game.go("RO06")  # nobody can say now where it went
+        assert game.done() == ["bellows", "hide"]
+        monkeypatch.undo()
+        monkeypatch.chdir(game.root)
+    else:
+        game.go("RO06"), game.lose("Mara", "coke")
+    game.go("RO06")
+    assert ("left", "RO06") in game.where("coke") and game.done() == ["bellows", "fire", "hide"]
+    game.quests.settle()
+    after = json.loads(game.book.read_text())
+    assert (after["format"], after["version"]) == (things.FORMAT, things.VERSION)
+    assert after["books"][game.module]["Head"] < steps or harm == "no engine"
+    assert game.row()["status"] == "completed" and game.xp_of() == [100, 100]
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_hand_over_told_too_early_counts_when_it_happens(smithies, before):
+    """The storyteller tells it as done, takes that back, and the coke is brought then, or for a second time."""
+    game = smithies
+    game.begin(SMITHIES)
+    game.tell("SQ001", "in progress")
+    game.go("RO04"), game.take("Hilda", "coke"), game.go("RO04"), game.take("Mara", "coke", 2), game.go("RO04")
+    assert game.where("coke") == {("has", "char:mara"), ("has", "char:hilda")}
+    game.hand("Hilda", "Mara", "coke"), game.go("RO06")
+    game.tell("SQ001.fire", "completed")
+    if before:  # it had left the packs too
+        game.lose("Mara", "coke", 3), game.go("RO06")
+        assert game.where("coke") == {("left", "RO06")}
+    assert game.tell("SQ001.fire", "reopened", impact="The smith gives it back.")["outcome"] == "applied"
+    assert game.go("RO06") == [] and game.done() == []
+    assert game.where("coke") == {("unknown", "") if before else ("has", "char:mara")}
+    if before:
+        path = game.root / "characters" / "mara.json"
+        import json
+        sheet = json.loads(path.read_text())
+        sheet["equipment"] = [{"item_name": "Sack of coke", "quantity": 3, "catalog_id": game.ids["coke"]}]
+        path.write_text(json.dumps(sheet))
+        game.go("RO06")
+        assert ("has", "char:mara") in game.where("coke") and game.done() == []
+    game.lose("Mara", "coke", 3), game.go("RO06")
+    assert game.done() == ["fire"]
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_who_leaves_with_a_thing_hands_nothing_over(smithies):
+    """Hilda goes her own way at the gate smithy with the coke in her pack. She has it still, also when she comes back."""
+    game = smithies
+    game.begin(SMITHIES)
+    game.tell("SQ001", "in progress")
+    game.go("RO04"), game.take("Hilda", "coke"), game.go("RO06")
+    game.tracker(partyMembers=["Mara"]), game.go("RO06")
+    assert game.where("coke") == {("lies", "RO04"), ("away", "char:hilda")} and game.done() == []
+    game.tracker(partyMembers=["Mara", "Hilda"]), game.go("RO06")
+    assert game.where("coke") == {("lies", "RO04"), ("has", "char:hilda")} and game.done() == []
+    game.lose("Hilda", "coke"), game.go("RO06")
+    assert game.done() == ["fire"]
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_an_older_save_goes_on_without_a_book(smithies):
+    """What was done or handed over before the update stands; a thing that was with the party then, and went, counts."""
+    import json
+    from core.managers import checks_state
+    from core.nql import things
+    from updates.save_game_manager import SaveGameManager
+
+    game, saves = smithies, SaveGameManager()
+    game.begin(SMITHIES)
+    game.tell("SQ001", "in progress")
+    game.go("RO04"), game.take("Mara", "coke", 1), game.go("RO05"), game.take("Hilda", "hide"), game.go("RO06")
+    game.lose("Hilda", "hide"), game.go("RO06")
+    assert game.done() == ["bellows", "hide"]
+    # As the game before wrote it: the things that an open part asks for, and no book.
+    game.book.unlink()
+    state = checks_state.load_checks_state()
+    checks_state.write_checks_state(dict(state, questHeld=[game.ids["coke"]]))
+    made, said = saves.create_save_game("Before the update.")
+    assert made, said
+    old = saves.list_save_games()[0]["save_folder"]
+    for gone in (True, False):
+        game.go("RO04")
+        assert game.book.exists() and "questHeld" not in checks_state.load_checks_state()
+        loaded, said = saves.restore_save_game(old)
+        assert loaded, said
+        assert not game.book.exists() and game.done() == ["bellows", "hide"]
+        if gone:  # it left the packs in the last turn before the update
+            game.lose("Mara", "coke")
+        game.go("RO06")
+        assert game.done() == ["bellows", *["fire"] * gone, "hide"] and game.where("hide") == {("unknown", "")}
+        assert game.where("coke") == {("lies", "RO04"), ("left", "RO06") if gone else ("has", "char:mara")}
+    # An adventure that asks for no things gets no book.
+    game.anew([{"id": "gate", "label": "Mend the gate forge"}])
+    game.book.unlink()
+    game.look()
+    assert not game.book.exists()
 
 
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
