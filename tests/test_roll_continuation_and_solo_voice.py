@@ -5150,7 +5150,7 @@ def reviewed(under_way, monkeypatch):
 
     game = under_way
     outcome = game.handler.TransitionPrevalidationOutcome
-    game.routes, game.astray, game.unread, game.stop_notes, game.facts = {}, set(), [], [], []
+    game.routes, game.astray, game.unread, game.stop_notes, game.facts, game.read = {}, set(), [], [], [], []
     game.engine_check = game.handler.pre_validate_transition
 
     def check(parameters, *args, **options):
@@ -5173,11 +5173,12 @@ def reviewed(under_way, monkeypatch):
     monkeypatch.setattr(game.handler, "pre_validate_transition", check)
 
     def run(scope, drafts, verdicts, category=None, player_turn=True):
-        left, answers, seen = [game.draft(*draft) for draft in drafts], list(verdicts), []
+        left, answers, seen = [d if isinstance(d, str) else game.draft(*d) for d in drafts], list(verdicts), []
 
         def judge(text, *args, **kw):
             seen.append(json.loads(text)["actions"])
             game.unread.append(kw.get("words_unread", False))
+            game.read.append(main._MOVE_WORDS_LINE if game.unread[-1] else json.loads(text)["narration"])
             game.stop_notes.append(kw.get("stop_note"))
             game.facts.append(kw.get("transition_facts"))
             return (True, text) if answers.pop(0) else (False, "Something is wrong.", category)
@@ -5191,7 +5192,7 @@ def reviewed(under_way, monkeypatch):
         assert not left and not answers
         return result, json.loads(result["candidate"])["actions"] if "candidate" in result else None, seen
 
-    game.run = run
+    game.run, game.main = run, main
     return game
 
 
@@ -5738,9 +5739,122 @@ def test_the_reviewer_is_told_when_nobody_reads_the_words_of_a_move(reviewed, mo
         draft = [game.clock]
     unread = case == "a plain move"
     result, accepted, _ = game.run(LiveTurnScope(), [draft, draft], [False, True], player_turn=case != "not the player's turn")
-    assert accepted == draft and game.unread == [unread, unread] and result["words_unread"] is unread
+    # The same steps again after a refusal: the reviewer reads the draft's own words, and still no player does.
+    assert accepted == draft and game.unread == [unread, False] and result["words_unread"] is unread
+    if not unread:  # words that the player is shown are read each time, as before
+        assert len(game.run(LiveTurnScope(), [draft] * 3, [False, False, True], player_turn=case != "not the player's turn")[2]) == 3
     context = main._dm_review_context(result, [], "We go on.", party_snapshot={}, campaign_end=False)
     assert context["words_unread"] is unread and context["candidate"] == result["candidate"]
+
+
+def _saying(words, *actions):
+    import json
+    return json.dumps(dict(narration=words, actions=list(actions)))
+
+
+@pytest.mark.parametrize("turn", ["companions", "somebody who cannot come"])
+def test_the_same_move_again_is_read_with_its_own_words(reviewed, turn):
+    """Two real turns that were lost: the reviewer asked five and four times for words that
+    stood in the draft, and read "You set out." each time (seat 41, 762 to 772; kit 124, BIND-NEW-1)."""
+    import json
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, escort = game.move, game.escort
+    clock = lambda minutes: dict(action="updateTime", parameters=dict(timeEstimate=minutes))  # noqa: E731
+    if turn == "companions":
+        del game.record["goal"]
+        game.party["partyNPCs"] = [dict(name="Gareth", occupantId="occ:gareth"), dict(name="Kael", occupantId="occ:kael")]
+        drafts = [_saying("You leave the trail behind.", move("TW05"), clock(12)),
+                  _saying("You set off, with Gareth to your left and Kael to your right.", move("TW05"), clock(12))]
+        steps = [move("TW05"), clock(5)]
+    else:
+        both = [escort("kael", "TW05"), escort("gareth", "TW05")]
+        drafts = [_saying("Kael and Gareth lift Malarok between them.", move("TW05", "RO01"), clock(8), *both),
+                  # The time is left out and the people stand the other way round: the same steps.
+                  _saying("Malarok stays behind, bound. Kael and Gareth go with you.", move("TW05", "RO01"), *both[::-1])]
+        steps = [move("TW05", "RO01"), clock(5), *both]
+    result, accepted, seen = game.run(LiveTurnScope(), drafts, [False, True], category="travel")
+    order = lambda rows: sorted(map(str, rows))  # noqa: E731
+    assert [order(rows) for rows in seen] == [order(steps)] * 2 and order(accepted) == order(steps)
+    assert game.read == ["You set out.", json.loads(drafts[1])["narration"]] and result["words_unread"] is True
+
+
+def test_which_moves_count_as_the_same(reviewed):
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    game.people.clear()
+    goal = game.record.pop("goal")
+    move, clock, line = game.move, game.clock, "You set out."
+    record = lambda text: dict(action="updatePlot", parameters=dict(  # noqa: E731
+        plotPointId="PP002", newStatus="completed", plotImpact=text))
+    east, west = [move("TW05", "TW05"), clock], [move("TW01"), clock]
+    turn = LiveTurnScope()
+    # Another place is another move, and only the first review of a move reads the line.
+    game.run(turn, [_saying("One.", *east), _saying("Two.", *west), _saying("Three.", *east), _saying("Four.", *west)],
+             [False, False, False, True])
+    assert game.read == [line, line, "Three.", "Four."]
+    # Another review of the same turn still knows them; the next turn does not.
+    game.read.clear()
+    game.run(turn, [_saying("Five.", *east)], [True])
+    game.run(LiveTurnScope(), [_saying("Six.", *east)], [True])
+    game.run(None, [_saying("Seven.", *east), _saying("Eight.", *east)], [False, True])
+    game.run(None, [_saying("Nine.", *east)], [True])
+    assert game.read == ["Five.", line, line, "Eight.", line]
+    # A move written as a change of the party's record is the same move.
+    game.read.clear()
+    tracker = dict(action="updatePartyTracker", parameters=dict(currentLocationId="TW01", currentLocation="Ambush Site"))
+    seen = game.run(LiveTurnScope(), [_saying("By name.", *west), _saying("By the record.", tracker, clock)], [False, True])[2]
+    assert seen == [west, west] and game.read == [line, "By the record."]
+    # An accepted move is not remembered.
+    game.read.clear()
+    game.run(turn := LiveTurnScope(), [_saying("Ten.", *west)], [True])
+    game.run(turn, [_saying("Eleven.", *west)], [True])
+    assert game.read == [line, line] and not turn.refused_moves
+    steps = game.main._move_steps
+    assert steps([*west, record("One text.")]) == steps([record("Another text."), *west]) != steps(west)
+    sheet = lambda who, text: [dict(action="updateCharacterInfo", parameters=dict(characterName=who, changes=text))]  # noqa: E731
+    assert steps(sheet("Pip", "One text.")) == steps(sheet("Pip", "Another text.")) != steps(sheet("Kira", "One text."))
+    assert steps([dict(action="updateTime")]) == steps([dict(action="updateTime", parameters=None)])
+    # The steps are those the reviewer read: with a goal that the engine put in only once, it is another move.
+    game.record["goal"], turn = goal, LiveTurnScope()
+    game.read.clear()
+    seen = game.run(turn, [_saying(words, *west) for words in ("Twelve.", "Thirteen.", "Fourteen.")], [False, False, True])[2]
+    assert [rows[0] for rows in seen] == [move("TW01", goal), move("TW01"), move("TW01")] and game.read == [line, line, "Fourteen."]
+
+
+def test_a_draft_the_reviewer_has_read_word_for_word_goes_back_without_a_review(reviewed, monkeypatch):
+    """It counts as a try, and the storyteller gets the reason that was given before."""
+    from dataclasses import replace
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    game.people.clear()
+    del game.record["goal"]
+    rows, asked = [game.move("TW05"), game.clock], []
+    game.reads = lambda history, latest, feedback, *a, **kw: asked.append(
+        [row["reason"] for row in feedback]) or list(history)
+    same, other = _saying("You go east.", *rows), _saying("You go east at last.", *rows)
+    # Read as the line, read as it is, not read, and the new words are read again.
+    result, _, seen = game.run(LiveTurnScope(), [same, same, same, other], [False, False, True], category="travel")
+    assert result["status"] == "accepted" and len(seen) == 3
+    assert game.read == ["You set out.", "You go east.", "You go east at last."]
+    assert [len(reasons) for reasons in asked] == [0, 1, 2, 3] and len(set(asked[-1])) == 1
+    # Nor does it read its line twice when that is all the draft says.
+    game.read.clear()
+    game.run(LiveTurnScope(), [_saying("You set out.", *rows)] * 2 + [other], [False, True], category="travel")
+    assert game.read == ["You set out.", "You go east at last."]
+    # The same draft beside other travel facts, or another note of the engine, is another text.
+    check, times = game.handler.pre_validate_transition, iter(range(9))
+    with monkeypatch.context() as patch:
+        patch.setattr(game.handler, "pre_validate_transition", lambda *a, **kw: replace(check(*a, **kw), facts=dict(tide=next(times))))
+        assert len(game.run(LiveTurnScope(), [same] * 3, [False, False, True])[2]) == 3
+    with monkeypatch.context() as patch:
+        patch.setattr(game.main, "_beside_the_way", lambda *a: "Note %d" % next(times))
+        assert len(game.run(LiveTurnScope(), [same] * 3, [False, False, True])[2]) == 3
+    # Five tries end the turn, read or not; nobody has moved.
+    game.read.clear()
+    result, _, seen = game.run(LiveTurnScope(), [same] * 5, [False, False], category="travel")
+    assert result == dict(status="review_exhausted", player_message="You have not set off yet; you are still at Bandit Trail.")
+    assert game.read == ["You set out.", "You go east."]
 
 
 @pytest.mark.parametrize("provider", ["openai", "lmstudio"])
@@ -5863,14 +5977,14 @@ def test_the_engine_says_itself_that_nobody_moved(reviewed, monkeypatch, known):
     monkeypatch.setattr(main, "capture_and_fanout", model)
     visited = ["loc:The_Thornwood_Watch/TW02"] if known else []
     monkeypatch.setattr(occupants, "_load", lambda root: dict(map=dict(visited=visited)))
-    draft = [game.move("TW01"), game.clock]
-    result, _, _ = game.run(LiveTurnScope(), [draft] * 5, [False] * 5, category="travel")
+    drafts = [_saying("Try %d." % number, game.move("TW01"), game.clock) for number in range(5)]
+    result, _, _ = game.run(LiveTurnScope(), drafts, [False] * 5, category="travel")
     assert result == dict(status="review_exhausted", player_message=(
         "You have not set off yet; you are still at Bandit Trail." if known
         else "The move didn't go through. You're still where you were."))
     model.assert_not_called()
     # A reply refused for another reason keeps the line of that reason.
-    other = game.run(LiveTurnScope(), [draft] * 5, [False] * 5, category="roll")[0]
+    other = game.run(LiveTurnScope(), drafts, [False] * 5, category="roll")[0]
     assert other["generic_rejection"] is True and "set off" not in other["player_message"]
 
 
