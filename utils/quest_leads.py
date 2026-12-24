@@ -130,10 +130,10 @@ def ways(module: str, *, root: str = ".") -> Optional[str]:
 
 def too_hard_here(module: str, *, root: str = ".") -> Optional[str]:
     """The player's own line when the party's last move ended at a place that the records
-    call too hard for the hero, or None. The caller knows whether it is their first time
-    there. The author's mark for the place decides (``recommendedLevel`` of a publicLead);
-    in an adventure that has none, the level its author gave the area, when the party first
-    enters it. Only where the ground gets harder: not on the way out of a hard area."""
+    call too hard for the hero, or None; the first time there only, by the party's own moves.
+    The author's mark for the place decides (``recommendedLevel`` of a publicLead), once in
+    an area for places marked alike; in an adventure that has none, the level its author gave
+    the area, when the party first enters it. Not on the way out of an area as hard."""
     return _read(module, None, root, _hard_arrival)
 
 
@@ -143,17 +143,24 @@ def _hard_arrival(module, _, party, live, folder, authored, root):
     if not atlas.ready or level is None or came not in atlas.nodes:
         return None
     clean_leads(authored, [node["location_data"] for node in atlas.nodes.values()])
-    marks = [way for _, _, entry in quests.entries(authored) if FIELD in entry
-             for way in entry[FIELD]["waypoints"] if "recommendedLevel" in way]
+    prefix, area = "loc:%s/" % module, atlas.nodes[atlas.here]["area_id"]
+    before = [entry["place"][len(prefix):] for entry in live["journal"]["entries"]
+              if entry["kind"] in ("departure", "arrival") and entry["place"].startswith(prefix)][:-1]
+    inside = [key for key in before if key in atlas.nodes and atlas.nodes[key]["area_id"] == area]
+    marks: Dict[str, int] = {}
+    for _, _, entry in quests.entries(authored):
+        for way in entry[FIELD]["waypoints"] if FIELD in entry else ():
+            if "recommendedLevel" in way:
+                key = way["destinationLocationId"]
+                marks[key] = max(marks.get(key, 1), way["recommendedLevel"])
     if marks:
-        needed = max((way["recommendedLevel"] for way in marks if way["destinationLocationId"] == atlas.here), default=1)
+        needed = marks.get(atlas.here, 1)
+        told = any(marks.get(key, 1) >= needed for key in inside)
     else:
-        prefix, area = "loc:%s/" % module, atlas.nodes[atlas.here]["area_id"]
-        before = [entry["place"][len(prefix):] for entry in live["journal"]["entries"]
-                  if entry["kind"] in ("departure", "arrival") and entry["place"].startswith(prefix)][:-1]
-        inside = any(key in atlas.nodes and atlas.nodes[key]["area_id"] == area for key in before)
-        needed = 1 if inside else atlas.area_level(atlas.here)
-    return TOO_HARD if needed > max(level, atlas.area_level(came)) else None
+        needed, told = atlas.area_level(atlas.here), bool(inside)
+    # From within the area its own level says nothing: the way in may have no mark.
+    ground = 1 if atlas.nodes[came]["area_id"] == area else atlas.area_level(came)
+    return TOO_HARD if needed > max(level, ground) and not told else None
 
 
 def with_ways(notes, listed):
