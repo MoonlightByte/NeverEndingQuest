@@ -8693,9 +8693,10 @@ def test_each_area_is_told_its_part_of_the_one_story():
     assert part_of_story(["Upper Town"], 0, []) == ""
     first, last = part_of_story(names, 0, []), part_of_story(names, 2, [
         ("Upper Town", [dict(title="Cold", description="The flue is\nblocked", sideQuests=[dict(title="A Valve")])]), ("Low Road", [dict(title="Slag", description="A hound.")])])
-    assert "This is written already" not in first and "It is reached only in Deep Hearth" in first and "go on to Low Road" in first
+    assert "This is written already" not in first and "happens later, in Deep Hearth, and whoever" in first and "leads it on to Low Road" in first
+    assert "Upper Town has a trouble of its own" in first and not [word for word in ("goal", "adventure ends", "about this request") if word in first]
     assert "\n- Upper Town: Cold. The flue is blocked. Side quests there: A Valve.\n- Low Road: Slag. A hound.\n" in last
-    assert "only your last plot point tells the end" in last and "It is reached only in" not in last
+    assert "only your last plot point tells the end" in last and "happens later" not in last
 
 
 def test_t037_is_told_what_stands_in_the_places(monkeypatch):

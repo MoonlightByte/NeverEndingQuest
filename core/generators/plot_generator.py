@@ -95,14 +95,12 @@ def part_of_story(names, here, written):
                    "which are listed under availableLocations; the last one may lead back to a place of an earlier area "
                    "if the story ends there.\n")
     else:
-        out.append(f"\nThe main objective above is the goal of the whole adventure. It is reached only in {names[-1]}, so do "
-                   "not let the party reach it here, and do not tell how the adventure ends. Whoever stands against the "
-                   "party in the whole adventure is not beaten, driven off or won over here. Give this area a smaller goal "
-                   "of its own, which the party does reach here; the climactic encounter here is about that goal. Your plot "
-                   f"points happen in the places of {me}, which are listed under availableLocations. The last one gives the "
-                   f"party its reason to go on to {names[here + 1]}, and its nextPoints stays empty.\n")
-    out.append("\nThe player reads your texts. Tell only what is there and what happens: no word about parts of the "
-               "adventure, about this request, or about what is not told again.\n")
+        out.append(f"\nWhat the main objective above asks for happens later, in {names[-1]}, and whoever stands against the "
+                   f"party in it is faced there. {me} has a trouble of its own, for those who live, work or travel there; "
+                   "its places tell of it. The climactic encounter here is about that trouble, and the party settles it "
+                   f"here. Your plot points happen in the places of {me}, which are listed under availableLocations. In "
+                   f"the last one the party finds what leads it on to {names[here + 1]}, and its nextPoints stays empty.\n")
+    out.append("\nThe player reads your texts. Tell what is there and what happens, as a storyteller at the table would.\n")
     return "".join(out)
 
 
