@@ -2315,6 +2315,27 @@ def test_a_landed_hit_stands_whatever_the_reader_and_the_planner_make_of_the_lin
     assert marking.turn("5") == "turn played" and marking.now() == (1, (20, 0))
 
 
+@pytest.mark.parametrize("asked_by", ["the game", "the planner"])
+def test_what_the_player_read_of_the_blow_stands_above_the_card_for_the_d20(marking, asked_by):
+    sword = {**SWORD, "rollLead": "You swing. Roll to hit!", "hitLead": "It lands. Roll the damage!"}
+    row, answers = {"targets": [{"combatantId": "g0"}]}, []
+    if asked_by == "the planner":  # its own prompt was shown, and no lead
+        answers = [{**sword, **row, "playerRoll": {"phase": "attack", "faces": [[17]]}}]
+        sword = {**sword, **row, "requiresPlayerInput": {
+            "kind": "roll", "phase": "attack", "die": "1d20", "weaponName": "Longsword", "prompt": "Roll 1d20."}}
+    marking.turn("I strike.", sword)
+    assert marking.turn("17", *answers).startswith("Longsword hit" if answers else "It lands. Roll the damage!")
+    kept = [exchange.get("rollLead") for exchange in pending_turn(marking)["playerExchanges"]]
+    assert kept == [None if answers else "You swing. Roll to hit!", None]
+
+
+def test_the_games_own_words_above_a_card_are_no_lead_the_player_read(marking):
+    marking.start(**knows(marking, "Magic Missile", level1=(1, 2)))
+    assert "darts streak toward" in marking.turn("I start.", {
+        "ability": "Magic Missile", "resources": [SLOT], "rollLead": "Your missiles hiss away. Roll!"})
+    assert "rollLead" not in pending_turn(marking)["playerExchanges"][0]
+
+
 @pytest.mark.parametrize("answers", [(), (GIVEN_UP,)])
 @pytest.mark.parametrize("plan", [SWORD, {"ability": "Magic Missile", "resources": [SLOT]}])
 def test_the_d20_and_dice_without_an_attack_roll_can_be_given_up(marking, monkeypatch, plan, answers):

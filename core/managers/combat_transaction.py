@@ -1370,7 +1370,7 @@ def _recheck_bound_attack(encounter_path, encounter, pending, proof, character_p
 # answer's own keys (playerInput, rolledBy, rolledFaces, ...) stay.
 _ASK_FIELDS = ("dmRequest", "requestedDie", "requestedPhase", "requestedRoll", "requestedSlotLevel",
                "requestedDc", "riderOffer", "riderReasked", "attackBinding", "weaponRoll", "weaponRowRequiredFor",
-               "requestedCheck")
+               "requestedCheck", "rollLead")
 
 
 def check_identity(fields):
@@ -1590,6 +1590,7 @@ def write_weapon_attack(
     rolled_faces=None,
     withdraw=False,
     keep_damage_receipt=False,
+    roll_lead=None,
     expected_pending=None,
     invocation_claim=None,
     character_paths=None,
@@ -1607,7 +1608,9 @@ def write_weapon_attack(
     (with ``record`` None, #1118 r4) marks every exchange so far as the
     player's withdrawn action: the swing did not happen, and T096 rules only
     the lines after it. A completed swing that falls back can retain its
-    typed damage receipt beside the stored game roll for #1606.
+    typed damage receipt beside the stored game roll for #1606. ``roll_lead``
+    is the planner's rollLead when ``player_message`` shows it: the player has
+    read it, and the storyteller must not tell the act otherwise.
     """
     with _player_attack_write_lock(encounter_path, timeout_seconds, invocation_claim,
                                    expected_pending, character_paths):
@@ -1644,6 +1647,8 @@ def write_weapon_attack(
             # model request, so the die check never reads this wording.
             if isinstance(requested_phase, str) and requested_phase.strip():
                 exchanges[-1]["requestedPhase"] = requested_phase.strip()
+            if roll_lead:
+                exchanges[-1]["rollLead"] = roll_lead
         pending["playerExchanges"] = exchanges
         if record is None:
             pending.pop("weaponAttack", None)

@@ -166,6 +166,13 @@ def valid_pending_delivery(delivery):
     return True
 
 
+# What the storyteller needs of an exchange; rolled faces and bindings stay behind.
+_TOLD_EXCHANGE_FIELDS = (
+    "playerInput", "offeredAction", "dmRequest", "requestedDie", "requestedRoll", "requestedPhase",
+    "rollLead", "withdrawn",
+)
+
+
 class CombatStateConflict(ValueError):
     """Raised when stale or out-of-order work attempts to mutate combat."""
 
@@ -1613,6 +1620,13 @@ def commit_turn(encounter, turn_id, applied_event_ids):
         "narrationFallback": None,
         "narrationAttempts": [],
     }
+    # The player's words of this turn, for the storyteller (combat_narration).
+    exchanges = [
+        {key: exchange[key] for key in _TOLD_EXCHANGE_FIELDS if key in exchange}
+        for exchange in pending.get("playerExchanges") or [] if isinstance(exchange, dict)
+    ]
+    if exchanges:
+        state["pendingDelivery"]["playerExchanges"] = exchanges
     voice_envelope = normalize_npc_voice_intents(
         pending.get("npcVoiceIntents")
     )

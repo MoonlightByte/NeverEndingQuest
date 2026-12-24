@@ -4142,7 +4142,8 @@ def resolve_player_spell_auto_hit(encounter, characters, intent, record, event_i
     event["intent"]["targets"] = []
     if not event["intent"].get("description"):
         # The ruling's own description is never read, as it could state another
-        # total. The round summary (T042) is the only reader of this line.
+        # total. The round summary (T042) and the storyteller of the fight (T097,
+        # heroAct) read this line.
         caster = combatant_by_id(encounter, record.get("actorId")) or {}
         event["intent"]["description"] = "%s's darts strike %s." % (caster.get("name") or "The caster", record.get("targetName"))
     event["rolls"] = [{"die": spell.get("damageDice"), "value": sum(faces), "faces": list(faces), "purpose": "damage",

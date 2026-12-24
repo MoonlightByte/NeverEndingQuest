@@ -5349,11 +5349,13 @@ def execute_agentic_turn(
                 # Item 3: the player's plain melee swing. Code asks for the
                 # d20 now; the dice, not another model pass, finish the window.
                 record, _entry = takeover
+                roll_lead = _roll_lead(record, "rollLead")
                 written = write_weapon_attack(
                     encounter_path,
                     pending.get("turnId"),
                     record,
                     player_message=record.get("prompt"),
+                    roll_lead=roll_lead if roll_lead == record.get("lead") else None,
                     requested_die=record.get("dice"),
                     npc_voice_intents=immutable_voice_intents,
                     requested_phase=record.get("phase"),
