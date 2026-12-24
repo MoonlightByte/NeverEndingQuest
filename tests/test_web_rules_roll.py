@@ -2343,6 +2343,54 @@ def test_foes_that_pass_by_a_hidden_party_are_recorded_and_pay_nothing(bargain, 
         {"outcome": claim.get("outcome", "departed"), "count": 2, "reason": "agreed to go"}]
 
 
+@SAID
+@pytest.mark.parametrize("outcome, fits, booked", [
+    ("departed", ("parley",), "parley"), ("surrendered", ("parley", "submission"), "submission"),
+    ("defeated", ("takedown",), "takedown"), ("died", ("takedown",), "takedown")])
+def test_a_method_that_does_not_fit_counts_as_none(bargain, said, outcome, fits, booked):
+    """Seat 43, calls 49 to 64: a shout drove two bandits off. The reviewer wanted "submission" for it, the engine took no
+    such departure, and three lines of the player were lost. What became of them stands, and the engine books it."""
+    import json
+
+    game = bargain
+    given = isinstance(said, str) and said in fits
+    named = lambda method: game.action(2, outcome, method)
+    draft = named(None) if said is None else named("x")
+    if said is not None:
+        draft["parameters"]["resolutionMethod"] = said
+    act, = _tidied(game, draft)
+    assert act == (named(said) if given else named(None))
+    assert game.xp.problem([act], game.xp.freeze(game.party)) is None
+    game.play(act)
+    assert game.each() == [25, 25] and [(e["outcome"], e["count"]) for e in game.row()["tally"]] == [(outcome, 2)]
+    with open("modules/event_xp.json") as stream:
+        paid, = json.load(stream)["subjects"].values()
+    assert paid == {"source": "settlement", "xp": 50, "method": said if given else booked,
+                    "methodSource": "given" if given else "derived"}
+
+
+@pytest.mark.parametrize("said", ["submission", "takedown"])
+def test_a_misfit_still_says_that_the_foes_were_dealt_with(bargain, said):
+    """Without a method foes that go pay nothing where the party hides, or in the reply in which it leaves."""
+    game = bargain
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    # In the reply in which the party leaves it stays a parley, and so it is paid.
+    assert _tidied(game, game.action(2, "departed", said), move)[0] == game.action(2, "departed", "parley")
+    _roll(game, "hides")
+    act, = _tidied(game, game.action(2, "departed", said))
+    assert act == game.action(2, "departed", "parley")
+    game.play(act)
+    assert game.each() == [25, 25]
+
+
+@POST
+def test_a_misfit_for_somebody_who_is_no_foe_goes_back_as_before(group_game):
+    game = group_game
+    claim = _parley("occ:%s/RO01/ranger_elen" % game.module, "departed", "submission")
+    assert _tidied(game, claim) == [claim]
+    assert game.xp.problem([claim], game.xp.freeze(game.party)) == game.xp.INVALID
+
+
 @pytest.mark.parametrize("kept, paid", [([], False), (["persuades"], True)])
 def test_a_save_that_did_not_count_the_checks_before_the_hiding_pays_in_doubt(bargain, kept, paid):
     from core.managers import checks_state
@@ -2382,7 +2430,7 @@ def test_who_passed_by_a_hidden_party_still_pays_when_beaten_later(bargain):
     assert game.fight(2, 2) == 0
 
 
-def test_the_method_of_a_flight_is_taken_out_and_of_nothing_else(group_game):
+def test_the_method_of_a_flight_is_taken_out_and_else_only_one_that_does_not_fit(group_game):
     import json
     from dataclasses import replace
 
@@ -2393,8 +2441,11 @@ def test_the_method_of_a_flight_is_taken_out_and_of_nothing_else(group_game):
     for left in (_flight(away), _flight(away, "parley"), _flight(nobody, "parley"), _flight([game.oid], "parley"),
                  _flight(None, "parley"), dict(_flight(game.oid), parameters=None),
                  dict(_flight(game.oid, "parley"), action="moveOccupant"),
-                 *map(other, ("departed", "surrendered", "defeated", "died", "joined", "gone", None, ["fled"]))):
+                 *map(other, ("departed", "surrendered", "joined", "gone", None, ["fled"]))):
         assert _tidied(game, left, origin=origin) == [left]
+    for misfit in map(other, ("defeated", "died")):
+        bare = {key: value for key, value in misfit["parameters"].items() if key != "resolutionMethod"}
+        assert _tidied(game, misfit, origin=origin) == [dict(misfit, parameters=bare)]
     # Written loosely it is still a flight.
     loose = _flight(" %s " % game.oid, "parley", count=2)
     loose["parameters"]["outcome"] = " Fled"
@@ -2402,7 +2453,7 @@ def test_the_method_of_a_flight_is_taken_out_and_of_nothing_else(group_game):
     assert "resolutionMethod" not in act["parameters"] and game.xp.is_settlement(act, origin)
     assert game.xp.problem([act], origin) is None
     # In a fight, and where the place could not be read, nothing is touched.
-    for blind in (None, replace(origin, eligible=(), standing=())):
+    for blind in (None, replace(origin, eligible=(), standing=(), foes=())):
         assert game.xp.plain_departures([_flight(game.oid, "parley")], blind) == [_flight(game.oid, "parley")]
     assert game.xp.needs_origin(_flight(game.oid))
     # Text that is right already goes on as it was written.
@@ -3548,13 +3599,15 @@ def test_who_is_settled_here_is_settled_before_the_move_wherever_listed(group_ga
     listed = game.action(2)
     listed["parameters"]["occupantId"] = [game.oid]
     along = {"action": "moveOccupant", "parameters": {"occupantId": game.oid, "locationId": "RO03"}}
-    for unusable in ([move, game.action(5)], [move, game.action(2, "died")], [move, listed], [move, settle, along]):
+    for unusable in ([move, game.action(5)], [move, game.action(2, "joined")], [move, listed], [move, settle, along]):
         actions, movement = review(unusable)
         if player_turn:
             assert settle not in actions and actions[0] == move
             assert movement == {"droppedActionTypes": ["resolveOccupant"]}
         else:
             assert actions == unusable
+    # "Died" by a parley can be committed: they died, and the engine adds how that is booked.
+    assert review([move, game.action(2, "died")]) == ([game.action(2, "died", None), move], None)
     if player_turn:
         # Someone at the destination, or any later action, stays dropped as before.
         assert review([move, there, clock]) == ([move, clock], {"droppedActionTypes": ["resolveOccupant"]})
