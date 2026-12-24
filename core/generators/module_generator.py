@@ -218,6 +218,7 @@ def _parse_generated_field_value(
             if isinstance(stage, dict):
                 stage.pop("completedScenes", None)  # author-only, never from T031
                 stage.pop("publicLead", None)
+                stage.pop("parts", None)
     try:
         jsonschema.validate(value, schema_info)
     except jsonschema.ValidationError as exc:

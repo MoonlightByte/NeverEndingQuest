@@ -223,6 +223,10 @@ class ApprovedTransitionPlan:
     # #2577: a draft of this player turn named the destination as the trip's own
     # end, with no `toward`; the player may have asked for this very place.
     named_stop: bool = False
+    # #2577: set when the destination does not lie on the way to the goal: the name of the
+    # place where the way there leads first. The player may have asked for this stop, or the
+    # storyteller guessed at the way: the reviewer is told, and judges it.
+    leads_first: str = ""
 
 
 @dataclass(frozen=True)
@@ -2900,6 +2904,7 @@ def pre_validate_transition(
     detached_context=None,
     turn_context=None,
     engine_only=False,
+    own_stop=False,
 ):
     """
     Pre-validate a transitionLocation action using the transition intelligence agent.
@@ -2912,6 +2917,7 @@ def pre_validate_transition(
         location_graph: LocationGraph instance
         path_manager: ModulePathManager instance
         engine_only: refuse, and ask no model, when the engine cannot answer
+        own_stop: let the party stop at a place beside the way to `toward` and keep that goal
 
     Returns:
         Tuple (approved: bool, error_message: str), or a private
@@ -2933,6 +2939,7 @@ def pre_validate_transition(
     # carries it to T065.
     goal_facts = {}
     goal_route = []  # #1862: NEQ's route to that goal, for the engine
+    leads_first = ""  # #2577: where the way to that goal leads, when this stop is beside it
 
     def finish(
         approved,
@@ -2953,6 +2960,8 @@ def pre_validate_transition(
                     goal_location_id=str(goal_facts["goal_location_id"]),
                     goal_location_name=str(goal_facts.get("goal_location_name") or ""),
                     stop_reason=(facts.get("trip_stop") or {}).get("stop_reason", ""),
+                    named_stop=bool(leads_first),
+                    leads_first=leads_first,
                 )
         if return_plan:
             return TransitionPrevalidationOutcome(
@@ -3071,7 +3080,9 @@ def pre_validate_transition(
                 engine_way = _travel.engine_route(
                     current_module, current_location_id, toward_id, goal_path) or {}
                 on_way = engine_way.get("verdict") == "halt" and engine_way.get("stop") == new_location_id
-            if not on_way:
+                if own_stop and not on_way and next_step:
+                    leads_first = str(node_name(engine_way.get("stop") or next_step))
+            if not on_way and not leads_first:
                 goal_name = node_name(toward_id)
                 if next_step:
                     message = (
@@ -3101,7 +3112,7 @@ def pre_validate_transition(
             goal_facts.update(
                 goal_location_id=str(toward_id),
                 goal_location_name=str(node_name(toward_id)),
-                on_shortest_path_to_goal=True,
+                **({} if leads_first else {"on_shortest_path_to_goal": True}),
             )
             goal_route = list(goal_path)
 
@@ -3664,23 +3675,23 @@ def next_stop_of_trip(actions, party_tracker_data):
     return [dict(actions[0], parameters=move)] + [onward(action) for action in actions[1:]]
 
 
-def engine_stop_of_move(actions, party_tracker_data, snapshot, *, judged=()):
+def engine_stop_of_move(actions, party_tracker_data, snapshot):
     """#2577: a draft that names where the party is going, as the move the engine lets it
     make this turn: to the first place where it stops the party, with the goal beyond it.
     `actions` begins with the move and what is changed is returned as a new list; whoever
     goes along to the place named goes along to the stop.
 
-    A stop that does not lead to the draft's own `toward` is a wrong guess at the way: the
-    goal stands and the engine finds the stop. Such a `toward` is dropped, and the trip ends
-    at the place named, when it is no place the party can go to and when a reviewer has seen
-    that goal in a draft of this turn (`judged`): a storyteller who then names the same place
-    again means it.
+    A stop that does not lead to the draft's own `toward` stays as it is, when the party can
+    go there now and on to that goal later: the player may have asked for it ("first to the
+    smithy, then to the mill"), and only the reviewer can tell that from a wrong guess at the
+    way (own_stop of pre_validate_transition). Else that `toward` is dropped, and the trip
+    ends at the place named.
 
     Unchanged when the engine gives no answer or no such stop, and when the reply also writes
     a quest note, which may tell of the place named: the route check then sends it back."""
     move = dict(_parameters_of(actions[0]))
     here = party_tracker_data["worldConditions"]["currentLocationId"]
-    place = named = move.get("newLocation")
+    named = move.get("newLocation")
     if not isinstance(named, str) or named in ("", here):
         return actions
 
@@ -3694,12 +3705,10 @@ def engine_stop_of_move(actions, party_tracker_data, snapshot, *, judged=()):
     way, stop = ask(**{key: move[key] for key in ("newLocation", "toward") if key in move})
     goal = move.get("toward") or named
     if way.reason_code == "not_toward_goal":
-        onward = ask(newLocation=goal)[1] if isinstance(goal, str) and goal not in (here, *judged) else ""
-        if onward:
-            place, stop = goal, onward
-        else:
-            goal, stop = named, ask(newLocation=named)[1]
-            move["toward"] = named
+        own, stop = ask(newLocation=named)
+        if own.approved and isinstance(goal, str) and goal != here and ask(newLocation=goal)[1]:
+            return actions
+        goal = move["toward"] = named
     rows = actions[1:]
     if (stop not in ("", named)
             and not any(isinstance(row, dict) and row.get("action") == "updatePlot" for row in rows)
@@ -3707,7 +3716,7 @@ def engine_stop_of_move(actions, party_tracker_data, snapshot, *, judged=()):
         move.update(newLocation=stop, toward=goal)
         rows = [dict(row, parameters=dict(_parameters_of(row), locationId=stop))
                 if isinstance(row, dict) and row.get("action") == "moveOccupant"
-                and _parameters_of(row).get("locationId") in (named, place) else row for row in rows]
+                and _parameters_of(row).get("locationId") == named else row for row in rows]
     if move == _parameters_of(actions[0]):
         return actions
     return [dict(actions[0], parameters=move)] + rows

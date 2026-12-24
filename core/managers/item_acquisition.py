@@ -144,6 +144,26 @@ def location_receipt_ids(location_id: Any, *, wait=None) -> set:
     return taken
 
 
+def taken_catalog_ids(*, wait=None) -> set:
+    """#2577: the catalogIds with a typed take receipt from any location."""
+    return {r["catalogId"] for r in _campaign_receipts(wait=wait) if isinstance(r.get("catalogId"), str)}
+
+
+def held_catalog_ids(party_tracker: Dict[str, Any], *, wait=None) -> Optional[set]:
+    """#2577: the catalog ids that are the party's: in its packs, its companions'
+    packs and its own chests. None when one of these files cannot be read now, as
+    a thing in it would seem gone."""
+    sheets = [_holder_sheet(path, wait) for path in _held_member_paths(party_tracker, wait=wait)]
+    stored = _holder_sheet("player_storage.json", wait) if os.path.isfile("player_storage.json") else {}
+    if not all(isinstance(sheet, dict) for sheet in [*sheets, stored]):
+        return None
+    lists = [sheet.get(field) for sheet in sheets for field in ("equipment", "ammunition")]
+    chests = stored.get("playerStorage")
+    lists += [chest.get("contents") for chest in chests if isinstance(chest, dict)] if isinstance(chests, list) else []
+    return {row["catalog_id"] for rows in lists if isinstance(rows, list) for row in rows
+            if isinstance(row, dict) and isinstance(row.get("catalog_id"), str) and row.get("quantity", 1) != 0}
+
+
 def _turn_location_id(party: Dict[str, Any]) -> str:
     return str((party.get("worldConditions") or {}).get("currentLocationId") or "party")
 

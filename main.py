@@ -145,6 +145,7 @@ from core.ai.conversation_utils import (
     _effect_note,
     _effects_runtime_view,
     _format_temporary_effects,
+    mark_quest_context,
     update_conversation_history,
     update_character_data,
 )
@@ -3120,9 +3121,14 @@ def generate_seamless_transition_narration(departure_narration, arrival_narratio
             " The player's line for this turn is given last. If it asks for something "
             "beyond the move, name that choice and its condition in the story's voice, "
             "politely leave the decision to the player next turn, then ask what they "
-            "do. Never carry it out, and do not repeat the line. When the invitation "
-            "also offers the road on, name that choice after the road onward, in the "
-            "same closing, and ask only one question."
+            "do. Never carry it out, and do not repeat the line."
+        )
+        # #2577: only a trip that goes on has a road on to offer. At its end these words
+        # made the closing send the player away from the place they had just reached.
+        closing += (
+            " When the invitation also offers the road on, name that choice after the road "
+            "onward, in the same closing, and ask only one question."
+            if onward_goal else " Ask only one question."
         )
 
     stitching_prompt = f"""
@@ -3864,10 +3870,13 @@ def _transition_outcome_lines(checkpoint, party):
 
 
 def _append_transition_outcomes(narration, checkpoint, party):
+    from utils.completed_scenes import arrival_line
+
     lines = _transition_outcome_lines(checkpoint, party)
-    if not lines:
-        return narration
-    return "%s\n\n%s" % (narration.rstrip(), " ".join(lines))
+    world = party.get("worldConditions") if isinstance(party, dict) else None
+    told = arrival_line(party.get("module"), world.get("currentLocationId")) if isinstance(world, dict) else None
+    paragraphs = [text for text in (told, " ".join(lines)) if text]  # #2577: what a finished deed brings here
+    return "\n\n".join([narration.rstrip(), *paragraphs]) if paragraphs else narration
 
 
 def _publish_transition_narration(checkpoint, scope, publish, publication):
@@ -4661,12 +4670,27 @@ def _verdict_log_reason(reason, limit=200):
     return text if len(text) <= limit else text[:limit] + "..."
 
 
-# What the reviewer reads in place of a plain move's own words (#2577). The place is
-# not named: the game may lead the party on past a stop it knows.
-_MOVE_WORDS_LINE = (
-    "(The game writes the way and the arrival after this review. The draft's own words "
-    "are not used and are left out here. Judge the actions against what the player said.)"
+# What the reviewer reads in place of a plain move's own words (#2577). It is told as a scene
+# and names no place, as the game may lead the party on past a stop it knows: a line about the
+# review itself was sent back as no scene, and no other draft could cure that.
+_MOVE_WORDS_LINE = "You set out."
+
+# The reviewer's note on a stop that does not lie on the way to the draft's own goal (#2577):
+# only the player's line tells a stop they asked for from a wrong guess at the way.
+_BESIDE_THE_WAY = (
+    "Engine note for this review. {stop} does not lie on the way to {goal}, the place in `toward`: "
+    "the way there leads to {first} first. The game can go to {stop} now and keep {goal} as the goal "
+    "of the trip. This is right when the player's line asks for {stop} first, or for the way by "
+    "{stop}: then the move is complete as it stands. When the player's line only asks for {goal}, "
+    "the stop is a wrong guess: reject the draft and name {first} as the stop."
 )
+
+
+def _beside_the_way(plan, facts):
+    """That note for this move, or "" when its stop lies on the way or it has no goal beyond."""
+    first = getattr(plan, "leads_first", "")
+    return first and _BESIDE_THE_WAY.format(
+        stop=facts["destination_location_name"], goal=plan.goal_location_name, first=first)
 
 
 def _move_words_unread(actions, event_origin):
@@ -5791,6 +5815,7 @@ def validate_ai_response(
     bounded_fence=False,
     lead_note=None,
     words_unread=False,
+    stop_note=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6490,10 +6515,16 @@ def validate_ai_response(
         )
     won_here = won_here_line(turn_marker)
     if won_here:
-        # #2577: the last words before the player's own: a deed done here needs no roll again.
+        # #2577: close to the player's own words: a deed done here needs no roll again.
         validation_messages_to_send.insert(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": won_here},
+        )
+    if stop_note:
+        # #2577: the last words before the player's own.
+        validation_messages_to_send.insert(
+            len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
+            {"role": "system", "content": stop_note},
         )
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
@@ -7577,6 +7608,17 @@ def _show_read_only_save_stop(path):
 
 
 
+
+
+def _close_met_quests(module, conversation_history):
+    """The typed closing at the start of a turn; returns the closed ids. The room and
+    the plot status were written at the end of the last turn: when the record is
+    another one now, they are written anew before the storyteller reads them."""
+    before = quest_record.quest_view(module)
+    closed = quest_record.apply_typed_completions(module)
+    if quest_record.quest_view(module) != before:
+        mark_quest_context(conversation_history)
+    return closed
 
 
 def prepare_conversation_for_ai_request(conversation_history, bounded=False):
@@ -12580,6 +12622,11 @@ def _main_game_loop(startup_authority, turn_authority):
 
     finish_interrupted_checks()
 
+    # A Load in the terminal starts this loop anew in the same process.
+    from utils.quest_leads import forget_steps_done
+
+    forget_steps_done()
+
     # Ensure debug directories and files exist
     import os
     os.makedirs("debug/logs", exist_ok=True)
@@ -13420,6 +13467,13 @@ def _main_game_loop(startup_authority, turn_authority):
 
         companion_advancement.run(conversation_history)
 
+        # The last thing on the screen before the player writes: a main step ended, and what is next.
+        from utils import quest_leads
+
+        step_line = _optional_turn_note("Step line", lambda: quest_leads.step_done(party_tracker_data.get("module")))
+        if step_line:
+            show_player_notice(step_line)
+
         if player_data_current:
             current_hp = player_data_current.get("hitPoints", "N/A")
             max_hp = player_data_current.get("maxHitPoints", "N/A")
@@ -13679,7 +13733,7 @@ def _main_game_loop(startup_authority, turn_authority):
         quest_xp.settle()
         helper_close_first = bool(party_helpers.tagged(party_tracker_data.get("partyNPCs")))
         if helper_close_first:
-            if quest_record.apply_typed_completions(party_tracker_data.get("module", "").replace(" ", "_")):
+            if _close_met_quests(party_tracker_data.get("module", "").replace(" ", "_"), conversation_history):
                 quest_xp.settle()
             party_helpers.release(party_tracker_data)
 
@@ -13724,7 +13778,7 @@ def _main_game_loop(startup_authority, turn_authority):
             current_plot_manager = ModulePathManager(current_module_for_plot)
             # #1733: a typed plot condition met since the last turn closes here,
             # so this turn's note and quest log already show it.
-            if (not helper_close_first and quest_record.apply_typed_completions(current_module_for_plot)
+            if (not helper_close_first and _close_met_quests(current_module_for_plot, conversation_history)
                     and quest_xp.settle()):
                 # The note below shows the XP just paid.
                 party_members_stats, _ = _party_members_stats(party_tracker_data, path_manager)
@@ -15381,7 +15435,41 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
         party, check_failed=check_failed, campaign_end=campaign_end))
     if check_failed or campaign_end:
         return told
-    return quest_leads.with_who(told, _optional_turn_note("Who is here", lambda: quest_leads.who(module)))
+    told = quest_leads.with_who(told, _optional_turn_note("Who is here", lambda: quest_leads.who(module)))
+    from utils import quest_parts
+
+    return quest_leads.with_parts(told, _optional_turn_note("Quest parts", lambda: quest_parts.notes(module)))
+
+
+def _spent_check_refusal(actions, party, told, last_attempt):
+    """#2577: why a draft's rollCheck is sent back before anything is shown, or None: at
+    this place that skill and DC belong to a part of a quest that is over. Said once in
+    a turn for each check (``told``): the storyteller may know of another deed. On the
+    last attempt the draft passes, so the turn never fails on it."""
+    from core.nql import checks
+
+    if last_attempt:
+        return None
+    spent = None
+    for action in actions:
+        parameters = action.get("parameters") if isinstance(action, dict) and action.get("action") == "rollCheck" else None
+        if not isinstance(parameters, dict) or parameters.get("hazardId"):
+            continue
+        check = (checks.stat_id(parameters.get("stat")), parameters.get("dc"))
+        if check[0] is None or type(check[1]) is not int or check in told:
+            continue
+        if spent is None:
+            from utils import completed_scenes
+
+            module = str(party.get("module") or "")
+            place = str((party.get("worldConditions") or {}).get("currentLocationId") or "")
+            spent = _optional_turn_note("Checks done", lambda: completed_scenes.spent_checks(module, place)) or {}
+        if check in spent:
+            from utils.quest_parts import SPENT_CHECK
+
+            told.add(check)
+            return SPENT_CHECK % (check + (spent[check],))
+    return None
 
 
 def _turn_ways(party, *, check_failed, campaign_end):
@@ -15607,6 +15695,8 @@ def _review_dm_candidate_body(
     counted_retry_count = 0
     # potion1: each useItem the engine scored or refused in this review.
     item_scores = {}
+    # #2577: the checks of finished quest parts that this review sent back.
+    spent_checks_told = set()
     counted_provider_failures = 0
     # #729: unusable T114 verdicts in this review; never reset before the
     # return, whichever draft drew them.
@@ -16011,6 +16101,27 @@ def _review_dm_candidate_body(
                     )
                     review_retry_status(retry_count)
 
+                spent_refusal = (
+                    _spent_check_refusal(
+                        actions, party, spent_checks_told,
+                        rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1)
+                    if transition_check_passed else None
+                )
+                if spent_refusal:
+                    retry_count += 1
+                    transition_check_passed = False
+                    rejected_candidate = ai_response_content
+                    retry_correction = (
+                        "The previous structured response was rejected before "
+                        "anything was shown: " + spent_refusal
+                        + " Return the complete corrected JSON."
+                    )
+                    info(
+                        f"VALIDATION: rollCheck of a finished quest part sent back; retry {retry_count}",
+                        category="ai_validation",
+                    )
+                    review_retry_status(retry_count)
+
                 # #1863: a party change the commit would refuse is corrected
                 # here, so its narration is never shown and then retold.
                 party_refusal = (
@@ -16214,7 +16325,7 @@ def _review_dm_candidate_body(
                     if not leaving and not check_damage.untold():
                         before = actions[:]
                         staged = _trip_step(lambda: action_handler.engine_stop_of_move(
-                            before, party, module_snapshot, judged=trip_judged), before)
+                            before, party, module_snapshot), before)
                         if staged is not before:
                             actions[:] = staged
                             ai_response_content = json.dumps(response_data)
@@ -16431,6 +16542,7 @@ def _review_dm_candidate_body(
                         detached_context=detached_context,
                         turn_context={"player_input": user_input_text},
                         module_snapshot=module_snapshot,
+                        own_stop=True,
                     )
                 except LiveProviderSuperseded:
                     raise
@@ -16595,6 +16707,7 @@ def _review_dm_candidate_body(
                 if normalization.get("movement"):
                     review_facts["movementOnly"] = normalization["movement"]
             retry_stage = "validator"
+            stop_note = _beside_the_way(approved_transition_plan, planner_projection)
             validation_result = validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,
@@ -16612,6 +16725,7 @@ def _review_dm_candidate_body(
                 **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": reviewer_leads} if reviewer_leads else {}),
                 **({"words_unread": True} if words_unread else {}),
+                **({"stop_note": stop_note} if stop_note else {}),
             )
             require_current()
             if validation_result is _T065_EXHAUSTED:

@@ -127,6 +127,21 @@ describe('restored parchment journal', () => {
     expect(screen.queryByRole('region', { name: 'Leads' })).toBeNull()
   })
 
+  it.each([true, false])('ticks the parts of a quest that are done (desktop %s)', desktop => {
+    viewport.desktop = desktop
+    const side = { ...quest('Three Cold Forges', 'in progress'), parts: [
+      { label: 'Mend the upper forge', state: 'done' as const }, { label: 'Mend the <b>river</b> forge', state: 'open' as const },
+      { label: 'Mend the gate forge', state: 'failed' as const }] }
+    useWorld.setState({ plot: { plotPoints: [quest('Cold Iron', 'in progress', [side, quest('The Blue Goat', 'in progress')])] }, plotError: null })
+    openJournal()
+    const left = screen.getByRole('region', { name: 'Current Objectives' })
+    expect(within(left).getByText('1 of 3 done')).toBeTruthy()
+    expect(within(left).getAllByRole('listitem').map(row => [row.textContent, row.dataset['state']])).toEqual([
+      ['Mend the upper forge (done)', 'done'], ['Mend the <b>river</b> forge', 'open'], ['Mend the gate forge (failed)', 'failed']])
+    expect(left.querySelector('b')).toBeNull()
+    expect(left.querySelectorAll('.neq-journal-parts')).toHaveLength(1)
+  })
+
   it('preserves the existing phone book and blank loading pages', () => {
     viewport.desktop = false
     openJournal()

@@ -564,6 +564,25 @@ def declaration_recruitment_blocks(data, module, *, require_home=True):
     return out
 
 
+def declared_homes(beings, module):
+    """{(place, name slug): occupant id}: whom a declaration's `beings` keep once, at their
+    home, by each name they have in each of their places. The id is the one seeds() gives. A
+    name that two of them share at one place says nobody."""
+    found = {}
+    texts = lambda value: [x for x in value if isinstance(x, str) and x.strip()] if isinstance(value, list) else []  # noqa: E731
+    for being in beings if isinstance(beings, list) else []:
+        being = being if isinstance(being, dict) else {}
+        name, home, places = being.get("name"), being.get("home"), texts(being.get("appearances"))
+        if not (isinstance(name, str) and name.strip() and home in places):
+            continue
+        names = being.get("names") if isinstance(being.get("names"), dict) else {}
+        at = lambda place: names[place] if texts([names.get(place)]) else name  # noqa: B023,E731
+        for place in places:
+            for known in (name, at(place), *texts(being.get("aliases"))):
+                found.setdefault((place, slug(known)), set()).add("occ:%s/%s/%s" % (module, home, slug(at(home))))
+    return {key: next(iter(ids)) for key, ids in found.items() if len(ids) == 1}
+
+
 def seeds(game, notes, *, posts=None, require_readable=False):
     """Every authored monster and NPC of the masters, in file order, with
     IDs occ:<Module>/<LocationId>/<slug>, -2, -3 for repeats at one place.

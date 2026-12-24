@@ -733,11 +733,27 @@ def _kept_plot_message(history):
     return {"role": "system", "content": _PLOT_MARKER + "\n", hm.CONTEXT_STALE_FIELD: _STALE_PLOT}
 
 
+def mark_quest_context(conversation_history):
+    """The quest record has changed since these messages were built: the room and
+    the plot status are marked stale, and refresh_stale_context rebuilds them
+    before the next DM request."""
+    for index, message in enumerate(conversation_history):
+        if _is_location_message(message):
+            kind = _STALE_LOCATION
+        elif (isinstance(message, dict) and message.get("role") == "system"
+                and _PLOT_MARKER in str(message.get("content", ""))):
+            kind = _STALE_PLOT
+        else:
+            continue
+        conversation_history[index] = dict(message, **{hm.CONTEXT_STALE_FIELD: kind})
+
+
 def refresh_stale_context(conversation_history, *, busy_raises=None):
     """S8 R7: rebuild the context messages the reply loop kept stale.
 
     A message carrying hm.CONTEXT_STALE_FIELD was kept from an earlier turn
-    because the engine stayed busy (update_conversation_history(bounded=True)).
+    because the engine stayed busy (update_conversation_history(bounded=True)),
+    or the quest record has changed since (mark_quest_context).
     No DM request is sent with one: this rebuilds each kept kind from the
     engine and the party tracker now and puts it in place of the kept one.
     ``busy_raises`` bounds the engine reads and raises that class when the

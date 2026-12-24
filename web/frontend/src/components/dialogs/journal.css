@@ -1,3 +1,9 @@
+/* #2577: the deeds a quest needs, ticked as the engine records them. */
+.neq-journal-parts ul { list-style: none; margin: 0 0 0.6em; padding: 0; }
+.neq-journal-parts li { padding-left: 1.4em; text-indent: -1.4em; }
+.neq-journal-parts li::before { content: '\2610'; display: inline-block; width: 1.4em; text-indent: 0; }
+.neq-journal-parts li[data-state='done']::before { content: '\2611'; }
+.neq-journal-parts li[data-state='failed']::before { content: '\2612'; }
 /* The journal is an in-world parchment book, not an Ember settings card.
  * Paper, ink, page shadows and binding reuse the original tokens.css rules.
  * Keep these small desktop affordances away from the existing phone book. */
