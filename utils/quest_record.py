@@ -604,6 +604,15 @@ def _mark_bypassed(plot):
                     target["bypassed"] = True
                     if e.get("id") not in target["bypassedBy"]:
                         target["bypassedBy"].append(e.get("id"))
+    # #2577: what came before a bypassed step, and was not begun either, went the same way.
+    behind = [e for e in entries_ if e.get("bypassed")]
+    while behind:
+        later = behind.pop()
+        for key in later.get("requires") or []:
+            target = by_id.get(key)
+            if target is not None and target.get("status") == NOT_STARTED and target.get("bypassed") is False:
+                target["bypassed"], target["bypassedBy"] = True, list(later["bypassedBy"])
+                behind.append(target)
 
 
 def is_closed(record) -> bool:
@@ -631,6 +640,7 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
     data = played_plot(root, module)
     if not data:
         return None
+    played, places = _typed_blocks(data, module, _arrivals(root, module)), _step_places(data)
     for _, _, record in entries(data):
         record.pop("completedScenes", None)
         record.pop("completion", None)  # #1733: the engine's input, not a reader's
@@ -658,6 +668,7 @@ def module_plot(module, *, root=".", busy_raises=None) -> Optional[Dict[str, Any
             if isinstance(sq, dict) and view.get(sq.get("id")) is not None:
                 _overlay(sq, view[sq.get("id")], sq.get("plotImpact"))
     _mark_bypassed(data)
+    _offer_next(data, module, root, dict(played), places, view)
     return data
 
 
@@ -1123,6 +1134,256 @@ def _completion_met(block, module, places) -> bool:
     return False
 
 
+# Going on (#2577) ----------------------------------------------------------
+# The main line is a chain, and most of its steps close only when the
+# storyteller says so. A step that nobody closed must not hold up the story:
+# at the place of the next step, that one may be taken up; and once the party is
+# past a step, by the engine's own ticks, it is over. Only ids, places, statuses
+# and ticks are read. A step whose deed the game can still see undone is passed
+# only on ground that is new since it began: not by going home again.
+
+def _step_places(plot) -> Dict[str, set]:
+    """{main step: the rooms of its `completion`, or else its location (a room or an area)}."""
+    out = {}
+    for ident, parent, record in entries(plot):
+        if parent is not None or not isinstance(ident, str):
+            continue
+        block = record.get("completion")
+        block = block if isinstance(block, dict) else {}
+        rooms = {x for x in block.get("visited") or [] if isinstance(x, str)}
+        rooms |= {x.get("locationId") for x in block.get("resolved") or [] if isinstance(x, dict)}
+        out[ident] = rooms or {record.get("location")}
+    return out
+
+
+def _party_at(module, root) -> set:
+    """The ids of the party's place and area, or nothing when it is not in this module."""
+    party = safe_read_json(os.path.join(root, "party_tracker.json"), quiet=True)
+    if not isinstance(party, dict) or str(party.get("module") or "").replace(" ", "_") != module:
+        return set()
+    world = party.get("worldConditions") or {}
+    return {world.get("currentLocationId"), world.get("currentAreaId")} - {None, ""}
+
+
+def _deed(ident, blocks, module, root) -> str:
+    """What the engine can see of the deed of this step: "done", "undone" (who fled or went
+    elsewhere is not dealt with; no answer counts as undone), or "untold": it has no typed
+    deed, or names only such as the engine has no record of, whom nobody can deal with."""
+    from core.nql import occupants
+
+    block = blocks.get(ident)
+    if not block:
+        return "untold"
+    answer = occupants.request(view=_completion_places([(ident, block)], module), root=root, bounded=True)
+    if not answer or not answer.get("ok"):
+        return "undone"
+    if _completion_met(block, module, _by_place(answer)):
+        return "done"
+    known = {o.get("id") for o in (answer.get("live_state") or {}).get("occupants") or []}
+    return "undone" if block.get("visited") or any(
+        "occ:%s/%s/%s" % (module, x.get("locationId"), x.get("occupant")) in known
+        for x in block.get("resolved") or []) else "untold"
+
+
+def _by_place(response) -> Dict[Any, Dict[str, Any]]:
+    out = {}
+    for place in response.get("locations") or []:
+        ref = place.get("location")
+        out[ref.get("id") if isinstance(ref, dict) else ref] = place
+    return out
+
+
+def _new_ground(rooms, since, module, root) -> bool:
+    """Whether the party first came where it stands, one of these rooms, after this tick,
+    by the engine's journal of its ways. The place it set out from has a departure first."""
+    from core.nql import occupants
+
+    for room in rooms:
+        answer = occupants.request(journal_view={"place": occupants.place_id(module, room), "kind": ["departure", "arrival"]},
+                                   root=root, create=False, bounded=True)
+        found = sorted((((answer or {}).get("journal") or {}).get("entries") or []), key=lambda e: e["seq"])
+        if found and found[0]["kind"] == "arrival" and since is not None and found[0]["tick"] > since:
+            return True
+    return False
+
+
+def _may_pass(ident, rooms, view, blocks, module, root) -> bool:
+    """Whether a party at the place of a later step (``rooms``) leaves this begun one behind."""
+    return bool(rooms) and (_deed(ident, blocks, module, root) != "undone"
+                            or _new_ground(rooms, _last(view[ident], "started", "reopened"), module, root))
+
+
+def _left_since(rooms, since, module, root) -> bool:
+    """Whether the party set out from one of these rooms at this tick or later: the clock
+    often stands still from an arrival to the next departure."""
+    from core.nql import occupants
+
+    for room in rooms if since is not None else ():
+        answer = occupants.request(journal_view={"place": occupants.place_id(module, room), "kind": ["departure"]},
+                                   root=root, create=False, bounded=True)
+        if any(e["tick"] >= since for e in ((answer or {}).get("journal") or {}).get("entries") or []):
+            return True
+    return False
+
+
+def _offer_next(plot, module, root, blocks, places, view) -> None:
+    """A step not begun is ready as well when the party stands at its place and may pass
+    the steps it waits for, all begun. What it waits for stays listed."""
+    try:
+        steps = {p.get("id"): p for p in plot.get("plotPoints") or [] if isinstance(p, dict)}
+        waiting = [p for p in steps.values() if p.get("status") == NOT_STARTED and p.get("open") and all(
+                   (steps.get(key) or {}).get("status") == IN_PROGRESS for key in p["open"])]
+        here = _party_at(module, root) if waiting else set()
+        for point in waiting:
+            rooms = places.get(point.get("id"), set()) & here
+            if rooms and all(_may_pass(key, rooms, view, blocks, module, root) for key in point["open"]):
+                point["ready"] = True
+    except Exception as exc:  # fail forward: the step waits, as before
+        from core.managers.campaign_manager import pass_visible_wait_interrupt
+
+        pass_visible_wait_interrupt(exc)
+        warning("QUESTS: the next step could not be offered (%s)" % exc, category="plot_updates")
+
+
+def _begun_before(record, records, steps, block, blocks, module, root) -> Optional[List[str]]:
+    """What a step whose typed deed is done still waits for, when that is begun and may be passed,
+    and the party stood where the deed was done: it is there, and this step is begun as well or
+    some time has gone by since that began, or it has left from there since. Else None: then
+    the step waits."""
+    from core.nql import game_clock
+
+    rooms = {x.get("locationId") for x in block.get("resolved") or []}
+    if not rooms or any(key not in steps or (records.get(key) or {}).get("status") != IN_PROGRESS for key in record["open"]):
+        return None
+    view, here, now = quest_view(module, root=root) or {}, rooms & _party_at(module, root), game_clock.clock_tick(root)
+    for key in record["open"]:
+        since = _last(view.get(key) or {}, "started", "reopened")
+        if key not in view or since is None:
+            return None
+        if here and (record.get("status") == IN_PROGRESS or now is not None and now > since):
+            if not _may_pass(key, here, view, blocks, module, root):
+                return None
+        elif here or _deed(key, blocks, module, root) == "undone" or not _left_since(rooms, since, module, root):
+            return None
+    return list(record["open"])
+
+
+def _last(record, *kinds) -> Optional[int]:
+    """The tick of the newest log entry of these kinds, or None."""
+    return max((e["tick"] for e in record.get("log") or [] if e.get("kind") in kinds and type(e.get("tick")) is int), default=None)
+
+
+def _end_line(module, ident, view, over, later, titles) -> str:
+    """The engine line that ends a begun step without new words: its journal keeps what was told."""
+    waits = [r for r in view[ident].get("open") or [] if _short(r) not in over]
+    return "complete quest %s%s;" % (q(quest_id(module, ident)), " ahead because %s" % q(
+        clean(WENT_ON % (titles.get(later) or later))[0]) if waits else "")
+
+
+# Read in the plot as why such a step was completed without one before it.
+WENT_ON = "the story went on to %s"
+
+
+def _go_on(module, root, blocks) -> List[str]:
+    """End every begun step that the party is past: a later one is completed, or is begun and
+    the party stands at its place. One that failed ends nothing. Returns the closed ids."""
+    from core.nql import occupants
+
+    view = quest_view(module, root=root) or {}
+    plot = played_plot(root, module)
+    places, titles = _step_places(plot), _titles(module, root)
+    begun = [ident for ident in places if str((view.get(ident) or {}).get("status")) == "started"]
+    if not begun:
+        return []
+    here = _party_at(module, root)
+    before = {ident: [_short(r) for r in (view.get(ident) or {}).get("requires") or []] for ident in places}
+
+    def past(ident):
+        since, seen = _last(view[ident], "started", "reopened"), set()
+        again = _last(view[ident], "reopened") == since  # reopened: only what comes after it counts
+        nexts = [key for key in places if ident in before[key]]
+        while nexts:
+            key = nexts.pop(0)
+            if key in seen or key not in view:
+                continue
+            seen.add(key)
+            nexts += [other for other in places if key in before[other]]
+            status = str(view[key].get("status"))
+            if status == "completed":
+                at = _last(view[key], status)
+            elif status == "started" and _may_pass(ident, places[key] & here, view, blocks, module, root):
+                at = _last(view[key], "started", "reopened")
+            else:
+                continue
+            if at is not None and since is not None and (at > since or at == since and status == "completed" and not again):
+                return key
+        return None
+
+    over: List[str] = []
+    left = [(ident, later) for ident, later in ((ident, past(ident)) for ident in begun) if later]
+    while left:  # a step after the ones it waits for
+        ident, later = next((row for row in left if not any(row2[0] in before[row[0]] for row2 in left)), left[0])
+        left.remove((ident, later))
+        waits = [r for r in view[ident].get("open") or [] if _short(r) not in over]
+        if not waits and _last(view[ident], "reopened") is None and _deed(ident, blocks, module, root) == "done":
+            continue  # the typed closing that follows has the author's words
+        request_id = "went-on:%s:%s:%d" % (module, ident, len(view[ident].get("log") or []))
+        line = _end_line(module, ident, view, over, later, titles)
+        answer = occupants.request(line, request_id, root=root, bounded=True)
+        if not answer or not answer.get("ok"):
+            warning("QUESTS: %s not ended (%s)" % (ident, (answer or {}).get("fault")), category="plot_updates")
+            continue
+        over.append(ident)
+        info("QUESTS: the party is past %s, at %s: %s" % (ident, later, line), category="plot_updates")
+    return over
+
+
+def _typed_pass(module, root, blocks, steps) -> List[str]:
+    """One pass of the typed closing, in authored order. Returns the closed ids."""
+    from core.managers import checks_state
+    from core.nql import occupants
+
+    closed: List[str] = []
+    # S8 R7: a busy fence gives None here; nothing closes on this pass,
+    # and the next pass reads again.
+    response = (occupants.request(view=_completion_places(blocks, module), root=root, bounded=True)
+                if blocks else None)
+    if response and response.get("ok"):
+        places = _by_place(response)
+        live = response.get("live_state") or {}
+        done = {r.get("id") for r in live.get("requests") or [] if isinstance(r, dict)}
+        for ident, block in blocks:
+            request_id = "typed:%s:%s" % (module, ident)
+            if request_id in done or not _completion_met(block, module, places):
+                continue
+            records = {i: r for i, _, r in entries(module_plot(module, root=root) or {})}
+            record = records.get(ident)
+            if not record or is_closed(record) or not (record.get("ready") or record.get("open")):
+                continue
+            first, ended = "", _begun_before(record, records, steps, block, dict(blocks), module, root) if record.get("open") else []
+            if ended is None:
+                continue
+            if ended:
+                view, titles = quest_view(module, root=root) or {}, _titles(module, root)
+                first = "".join(_end_line(module, key, view, (), ident, titles) + "\n" for key in ended)
+            impact, _ = clean(block.get("impact"))
+            line = first + "complete quest %s impact %s;" % (q(quest_id(module, ident)), q(impact or ""))
+            # S8 R7: a busy fence leaves it unrecorded; the next turn
+            # sends it again under the same request id, so it lands once.
+            answer = occupants.request(line, request_id, root=root, bounded=True)
+            if not answer or not answer.get("ok"):
+                warning("QUESTS: typed completion of %s not recorded (%s)"
+                        % (ident, (answer or {}).get("fault")), category="plot_updates")
+                continue
+            closed += [*ended, ident]
+            info("QUESTS: typed completion %s: %s" % (request_id, line), category="plot_updates")
+            checks_state.add_quest_note(request_id, (
+                "QUEST: %s is complete in the quest record, its authored condition met (%s). Do not send an "
+                "updatePlot for it; tell the player only what the scene shows." % (ident, impact)),
+                kind="typed_close")
+    return closed
+
+
 def owe_journal(module, *, root=".") -> None:
     """The next turn boundary refreshes the journal (a close whose travel
     update did not commit: the travel journal step did not run)."""
@@ -1136,48 +1397,17 @@ def apply_typed_completions(module, *, root=".", journal=True) -> List[str]:
     hears only what the DM tells them. Returns the closed ids. With
     journal=False the caller owns the journal step."""
     from core.combat.invocation import InvocationSupersededError
-    from core.managers import checks_state
-    from core.nql import occupants
     from utils.capture.live_provider_call import LiveProviderSuperseded
     from utils.transient_filesystem import ReadOnlySaveStop
     module = (module or "").replace(" ", "_")
     closed: List[str] = []
     try:
-        blocks = _typed_blocks(played_plot(root, module), module, _arrivals(root, module))
-        # S8 R7: a busy fence gives None here; nothing closes on this pass,
-        # and the next pass reads again.
-        response = (occupants.request(view=_completion_places(blocks, module), root=root, bounded=True)
-                    if blocks else None)
-        if response and response.get("ok"):
-            places = {}
-            for place in response.get("locations") or []:
-                ref = place.get("location")
-                places[ref.get("id") if isinstance(ref, dict) else ref] = place
-            live = response.get("live_state") or {}
-            done = {r.get("id") for r in live.get("requests") or [] if isinstance(r, dict)}
-            for ident, block in blocks:
-                request_id = "typed:%s:%s" % (module, ident)
-                if request_id in done or not _completion_met(block, module, places):
-                    continue
-                records = {i: r for i, _, r in entries(module_plot(module, root=root) or {})}
-                record = records.get(ident)
-                if not record or is_closed(record) or not record.get("ready"):
-                    continue
-                impact, _ = clean(block.get("impact"))
-                line = "complete quest %s impact %s;" % (q(quest_id(module, ident)), q(impact or ""))
-                # S8 R7: a busy fence leaves it unrecorded; the next turn
-                # sends it again under the same request id, so it lands once.
-                answer = occupants.request(line, request_id, root=root, bounded=True)
-                if not answer or not answer.get("ok"):
-                    warning("QUESTS: typed completion of %s not recorded (%s)"
-                            % (ident, (answer or {}).get("fault")), category="plot_updates")
-                    continue
-                closed.append(ident)
-                info("QUESTS: typed completion %s: %s" % (request_id, line), category="plot_updates")
-                checks_state.add_quest_note(request_id, (
-                    "QUEST: %s is complete in the quest record, its authored condition met (%s). Do not send an "
-                    "updatePlot for it; tell the player only what the scene shows." % (ident, impact)),
-                    kind="typed_close")
+        plot = played_plot(root, module)
+        blocks, steps = _typed_blocks(plot, module, _arrivals(root, module)), _step_places(plot)
+        # The typed closing comes first and so is spent: what the DM reopens stays open.
+        closed += _typed_pass(module, root, blocks, steps)
+        passed = _go_on(module, root, dict(blocks))
+        closed += passed + (_typed_pass(module, root, blocks, steps) if passed else [])
     except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
         # A superseded turn or a save stop ends the turn, not just the close (#1108).
         raise

@@ -42,14 +42,15 @@ def _at(point):
 
 
 def _requires(point, titles):
-    if point.get('open'):
+    if point.get('open') and not point.get('ready'):
         return "  - Still requires: " + ", ".join(
             f"{x} ({titles.get(x, 'Unknown')})" for x in point['open']) + "\n"
     return ""
 
 
-def plot_points_here(plot_data, area_id):
-    """The DM Note's open plot points in this area (C3: ids only). #1723: with
+def plot_points_here(plot_data, area_id, rooms=()):
+    """The DM Note's open plot points in this area (C3: ids only): those located in the
+    area or, as some adventures write it, in one of its ``rooms``. #1723: with
     the engine's record, a not-started point is named only once its
     requirements are complete, as the next objective; a started one is
     active. Without an engine view (no ready field) the ids are listed as
@@ -57,7 +58,7 @@ def plot_points_here(plot_data, area_id):
     from utils import quest_record
     out = []
     for point in (plot_data or {}).get("plotPoints") or []:
-        if not (isinstance(point, dict) and point.get("location") == area_id
+        if not (isinstance(point, dict) and point.get("location") in (area_id, *rooms)
                 and not quest_record.is_closed(point) and point.get("id")):
             continue
         if "ready" not in point:
