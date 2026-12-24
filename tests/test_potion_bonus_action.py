@@ -971,6 +971,7 @@ NO_COINS = {"gold": 0, "silver": 0, "copper": 0}
 def looting(tmp_path, monkeypatch):
     """Sable in Keep of Doom, in a room whose loot is ``room``."""
     from types import SimpleNamespace
+    import main  # noqa: F401  before the patch below: what it loads copies current_location_data, and would keep the stand-in
     from core.managers import current_location, item_acquisition as buy
 
     monkeypatch.chdir(tmp_path)
