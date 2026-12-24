@@ -4578,7 +4578,7 @@ def test_a_part_is_done_by_what_the_game_has_on_record(forges):
     game.look()
     game.tracker(world={"currentLocationId": "RO06"})
     game.look()
-    assert at() == {("left", "RO05")} and done() == []
+    assert at() == {("last", "RO05")} and done() == []
     packs("mara", equipment=[row]), game.look()
     # In the party's own chest it is still the party's.
     chest = game.root / "player_storage.json"
@@ -4601,7 +4601,7 @@ def test_a_part_is_done_by_what_the_game_has_on_record(forges):
     book["subjects"]["puzzle:%s/coke-store" % game.module] = {"source": "puzzle", "xp": 25}
     (game.root / "modules" / "event_xp.json").write_text(json.dumps(book))
     game.look()
-    assert done() == ["hide", "charm", "thief", "lock"] and at() == {("left", "RO06")}
+    assert done() == ["hide", "charm", "thief", "lock"] and at() == {("last", "RO06")}
     assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["done"] * 4 + ["open"]
     assert game.tell("SQ001.walk", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
 
@@ -4694,11 +4694,11 @@ def test_the_engine_keeps_the_things_of_an_adventure(smithies):
         game.go("RO06")
         # One sack is left with Hilda: the coke is not handed over yet. The hide is, wherever the party goes now.
         assert game.where("coke") == {("lies", "RO04"), ("left", "RO06"), ("has", "char:hilda")}
-        assert game.where("hide") == {("left", "RO06")} and game.done() == ["bellows", "hide"]
+        assert game.where("hide") == {("last", "RO06")} and game.done() == ["bellows", "hide"]
         game.lose("Hilda", "coke"), game.go("RO06")
         assert game.done() == ["bellows", "fire", "hide"] and game.row()["status"] == "completed"
         game.go("RO04")
-        assert game.where("hide") == {("left", "RO06")}
+        assert game.where("hide") == {("last", "RO06")}
         loaded, said = saves.restore_save_game(saves.list_save_games()[0]["save_folder"])
         assert loaded, said
         assert game.book.read_bytes() == kept and game.done() == ["hide"]
@@ -4725,7 +4725,7 @@ def test_a_book_of_things_that_is_no_good_is_built_anew(smithies, monkeypatch, h
     game.go("RO04"), game.take("Mara", "coke", 2), game.go("RO05"), game.take("Hilda", "hide"), game.go("RO06")
     game.lose("Hilda", "hide"), game.lose("Mara", "coke"), game.go("RO06")
     assert game.done() == ["bellows", "hide"]
-    whole = {"hide": {("left", "RO06")}, "coke": {("lies", "RO04"), ("left", "RO06"), ("has", "char:mara")}}
+    whole = {"hide": {("last", "RO06")}, "coke": {("lies", "RO04"), ("left", "RO06"), ("has", "char:mara")}}
     known = {"hide": {("unknown", "")}, "coke": {("lies", "RO04"), ("has", "char:mara")}}
     assert {key: game.where(key) for key in whole} == whole
     text, book = game.book.read_text(), json.loads(game.book.read_text())
@@ -4773,7 +4773,7 @@ def test_a_book_of_things_that_is_no_good_is_built_anew(smithies, monkeypatch, h
     else:
         game.go("RO06"), game.lose("Mara", "coke")
     game.go("RO06")
-    assert ("left", "RO06") in game.where("coke") and game.done() == ["bellows", "fire", "hide"]
+    assert ("last", "RO06") in game.where("coke") and game.done() == ["bellows", "fire", "hide"]
     game.quests.settle()
     after = json.loads(game.book.read_text())
     assert (after["format"], after["version"]) == (things.FORMAT, things.VERSION)
@@ -4794,7 +4794,7 @@ def test_a_hand_over_told_too_early_counts_when_it_happens(smithies, before):
     game.tell("SQ001.fire", "completed")
     if before:  # it had left the packs too
         game.lose("Mara", "coke", 3), game.go("RO06")
-        assert game.where("coke") == {("left", "RO06")}
+        assert game.where("coke") == {("last", "RO06")}
     assert game.tell("SQ001.fire", "reopened", impact="The smith gives it back.")["outcome"] == "applied"
     assert game.go("RO06") == [] and game.done() == []
     assert game.where("coke") == {("unknown", "") if before else ("has", "char:mara")}
@@ -4822,6 +4822,25 @@ def test_who_leaves_with_a_thing_hands_nothing_over(smithies):
     game.tracker(partyMembers=["Mara", "Hilda"]), game.go("RO06")
     assert game.where("coke") == {("lies", "RO04"), ("has", "char:hilda")} and game.done() == []
     game.lose("Hilda", "coke"), game.go("RO06")
+    assert game.done() == ["fire"]
+
+
+@pytest.mark.parametrize("begun", [True, False])
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_only_the_last_one_is_handed_over(smithies, begun):
+    """Two sacks: one burns at the gate smithy, the last is sold in another one. That hands nothing over at the gate
+    smithy, neither from afar nor when the party is back there. A third sack that is left there does."""
+    game = smithies
+    game.begin(SMITHIES)
+    if begun:
+        game.tell("SQ001", "in progress")
+    game.go("RO04"), game.take("Mara", "coke", 2), game.go("RO06"), game.lose("Mara", "coke"), game.go("RO06")
+    assert game.where("coke") == {("lies", "RO04"), ("left", "RO06"), ("has", "char:mara")} and game.done() == []
+    game.go("RO05"), game.lose("Mara", "coke"), game.go("RO05")
+    sold = {("lies", "RO04"), ("left", "RO06"), ("last", "RO05")}
+    for room in ("RO05", "RO04", "RO06"):
+        assert game.go(room) == [] and game.where("coke") == sold and game.done() == []
+    game.go("RO04"), game.take("Hilda", "coke"), game.go("RO06"), game.lose("Hilda", "coke"), game.go("RO06")
     assert game.done() == ["fire"]
 
 
@@ -4856,7 +4875,7 @@ def test_an_older_save_goes_on_without_a_book(smithies):
             game.lose("Mara", "coke")
         game.go("RO06")
         assert game.done() == ["bellows", *["fire"] * gone, "hide"] and game.where("hide") == {("unknown", "")}
-        assert game.where("coke") == {("lies", "RO04"), ("left", "RO06") if gone else ("has", "char:mara")}
+        assert game.where("coke") == {("lies", "RO04"), ("last", "RO06") if gone else ("has", "char:mara")}
     # An adventure that asks for no things gets no book.
     game.anew([{"id": "gate", "label": "Mend the gate forge"}])
     game.book.unlink()

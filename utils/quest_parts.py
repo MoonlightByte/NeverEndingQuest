@@ -352,9 +352,9 @@ class Seen:
         return any(kind != "lies" for kind, _ in self.things.get(self.item(key), ()))
 
     def handed_over(self, row) -> bool:
-        """It left the party in this place, and the party has no other."""
+        """The last one that the party had left it in this place, wherever the party is now, and it has no other since."""
         item = self.item(row["itemKey"])
-        return ("left", row["locationId"]) in self.things.get(item, ()) and not self.is_held(item)
+        return ("last", row["locationId"]) in self.things.get(item, ()) and not self.is_held(item)
 
 
 NOT_BY_CHECK = -1

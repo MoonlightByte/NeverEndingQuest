@@ -9,7 +9,9 @@ module_items.json that is somewhere is an item of the engine, by its catalog id,
 
 - a character: that member has it, or the party's own chests (OWN_CHESTS);
 - a place: it lies there, where the author put it;
-- the container "left:" of a place: it left the party there, given away, used up or laid down;
+- the container "last:" of a place: it left the party there, given away, used up or laid down, and the party kept no
+  other. Only that hands a thing over, and it stays true wherever the party goes and whatever it brings there later;
+- the container "left:" of a place: it left the party there too, while the party kept another;
 - none, or the container "before:" of a place: the party had it, and where it is now is open. A deed that was done by
   leaving it there has been taken back, or nobody can say where it went.
 
@@ -35,7 +37,8 @@ MOST_STEPS = 200  # then the book is built anew from its own state: it is replay
 _MOST_LINES = 100  # the engine takes 128 operations in one request
 _CALL_SECONDS = 10
 
-HAS, CHEST, AWAY, LIES, LEFT, UNKNOWN = "has", "chest", "away", "lies", "left", "unknown"
+HAS, CHEST, AWAY, LIES, LEFT, LAST, UNKNOWN = "has", "chest", "away", "lies", "left", "last", "unknown"
+_BEFORE = "before"
 Where = Dict[str, Set[Tuple[str, str]]]  # {catalog id: {(one of these, the holder or the place)}}
 
 
@@ -54,8 +57,14 @@ def _place(module, room) -> str:
     return "loc:%s/%s" % (module, room)
 
 
-def _left(module, room) -> str:
-    return "left:%s/%s" % (module, room)
+def _bag(kind, module, room) -> str:
+    """The container for what left the party at a place: LEFT, LAST or _BEFORE."""
+    return "%s:%s/%s" % (kind, module, room)
+
+
+def _new_bag(kind, module, room) -> str:
+    return ('item %s named "Left here" { container true; custody location %s; }'
+            % (_q(_bag(kind, module, room)), _q(_place(module, room))))
 
 
 def _call(**document) -> Dict[str, Any]:
@@ -114,34 +123,35 @@ def _built(module, rows, rooms, holders, here) -> Dict[str, Any]:
     count, stock = Counter(), Counter()
     for thing, quantity, kind, where in rows:
         stock[thing, kind, where] += quantity
-    places = {*rooms, *(where for _, kind, where in stock if kind in (LIES, LEFT)), here, ELSEWHERE}
+    bags = {(kind, where) for _, kind, where in stock if kind in (LEFT, LAST)}
+    places = {*rooms, *(where for _, kind, where in stock if kind == LIES), *(where for _, where in bags), here, ELSEWHERE}
     holders = {*holders, *(where for _, kind, where in stock if kind == HAS)}
     lines = ["rules { transfer unequips; wear any; }"]
     lines += ["location %s named %s;" % (_q(_place(module, room)), _q(room)) for room in sorted(places)]
     lines += ["character %s named %s at %s { }" % (_q(who), _q(who), _q(_place(module, here))) for who in sorted(holders)]
-    lines += ['item %s named "Left here" { container true; custody location %s; }'
-              % (_q(_left(module, room)), _q(_place(module, room))) for room in sorted(places)]
+    lines += [_new_bag(kind, module, room) for kind, room in sorted(bags)]
     for (thing, kind, where), quantity in sorted(stock.items()):
         count[thing] += 1
         custody = {HAS: "custody character %s; " % _q(where), LIES: "custody location %s; " % _q(_place(module, where)),
-                   LEFT: "custody item %s; " % _q(_left(module, where)), UNKNOWN: ""}[kind]
+                   LEFT: "custody item %s; " % _q(_bag(LEFT, module, where)),
+                   LAST: "custody item %s; " % _q(_bag(LAST, module, where)), UNKNOWN: ""}[kind]
         lines.append("item %s named %s { %squantity %d; }"
                      % (_q("%s#%d" % (thing, count[thing])), _q(thing), custody, quantity))
     return _call(world="\n".join(lines), world_name="things.nql")
 
 
 def _stacks(book) -> List[Dict[str, Any]]:
-    """The things of a book, each stack with its id, catalog id, quantity, kind (HAS, LIES, LEFT, UNKNOWN) and where."""
+    """The things of a book, each stack with its id, catalog id, quantity, kind (HAS, LIES, LEFT, LAST, UNKNOWN) and where."""
     out = []
     for item in book["State"]["items"]:
         if item.get("container") or item.get("quantity", 1) < 1:
             continue
         custody = item.get("custody") or {"kind": UNKNOWN, "id": ""}
-        kind = {"character": HAS, "location": LIES, "item": LEFT, UNKNOWN: UNKNOWN}[custody["kind"]]
-        if kind == LEFT and not custody["id"].startswith("left:"):
+        kind = {"character": HAS, "location": LIES, "item": custody["id"].partition(":")[0], UNKNOWN: UNKNOWN}[custody["kind"]]
+        if kind not in (HAS, LIES, LEFT, LAST):
             kind, custody = UNKNOWN, {"id": ""}
         out.append(dict(id=item["id"], thing=item["id"].rpartition("#")[0], quantity=item.get("quantity", 1), kind=kind,
-                        where=custody["id"].rpartition("/")[2] if kind in (LIES, LEFT) else custody["id"]))
+                        where=custody["id"] if kind == HAS else custody["id"].rpartition("/")[2]))
     return out
 
 
@@ -174,8 +184,13 @@ class _Moves:
         self.at[who] = room
 
     def _ref(self, kind, where) -> str:
-        return {HAS: "character " + _q(where), LIES: "location " + _q(_place(self.module, where)),
-                LEFT: "item " + _q(_left(self.module, where))}[kind]
+        if kind in (HAS, LIES):
+            return "character " + _q(where) if kind == HAS else "location " + _q(_place(self.module, where))
+        bag = _bag(kind, self.module, where)
+        if bag not in self.ids:
+            self.ids.add(bag)
+            self.lines.append("create %s;" % _new_bag(kind, self.module, where))
+        return "item " + _q(bag)
 
     def _carry(self, stack, quantity, kind, where, hand) -> None:
         """So many of a stack go to another place or person; `hand` is who does it, on the spot."""
@@ -183,8 +198,8 @@ class _Moves:
         if quantity < stack["quantity"]:
             ident = self._new(stack["thing"])
             self.lines.append("split %s quantity %d into %s by %s;" % (_q(stack["id"]), quantity, _q(ident), _q(hand)))
-        self.lines.append("place %s from %s to %s by %s;"
-                          % (_q(ident), self._ref(stack["kind"], stack["where"]), self._ref(kind, where), _q(hand)))
+        away, to = self._ref(stack["kind"], stack["where"]), self._ref(kind, where)
+        self.lines.append("place %s from %s to %s by %s;" % (_q(ident), away, to, _q(hand)))
         stack["quantity"] -= quantity
         self.stacks.append(dict(stack, id=ident, quantity=quantity, kind=kind, where=where))
 
@@ -200,15 +215,16 @@ class _Moves:
             for who in sorted(over):
                 if over[who] < 0:
                     self._get(thing, who, over)
+            kept = any(things.get(thing) for things in held.values())
             for who in sorted(over):
-                self._give_up(thing, who, over[who])
+                self._give_up(thing, who, over[who], LEFT if kept else LAST)
         return self.lines
 
     def _get(self, thing, who, over) -> None:
         """From another member; else from where it lies or was left, here first; else from one who went away; else it is
         new to the book."""
         def order(row):
-            return ([LIES, LEFT].index(row["kind"]) + 2 * (row["where"] != self.here) if row["kind"] != HAS
+            return ((row["kind"] != LIES) + 2 * (row["where"] != self.here) if row["kind"] != HAS
                     else -1 if row["where"] in over else 9)
 
         for row in sorted((row for row in self.stacks if row["thing"] == thing and row["kind"] != UNKNOWN), key=order):
@@ -231,22 +247,18 @@ class _Moves:
 
     def take_back(self, thing, room) -> List[str]:
         """What was left at this place of a thing goes into the container "before:" there."""
-        who, before = min(self.at), "before:%s/%s" % (self.module, room)
-        for row in self._of(thing, LEFT, room):
+        who = min(self.at)
+        for row in [*self._of(thing, LEFT, room), *self._of(thing, LAST, room)]:
             self._walk(who, room)
-            if before not in self.ids:
-                self.ids.add(before)
-                self.lines.append('create item %s named "Left here before" { container true; custody location %s; };'
-                                  % (_q(before), _q(_place(self.module, room))))
-            self.lines.append("place %s from %s to item %s by %s;" % (_q(row["id"]), self._ref(LEFT, room), _q(before), _q(who)))
+            self._carry(row, row["quantity"], _BEFORE, room, who)
         return self.lines
 
-    def _give_up(self, thing, who, count) -> None:
+    def _give_up(self, thing, who, count, kind) -> None:
         for row in self._of(thing, HAS, who):
             part = min(count, row["quantity"])
             if part > 0:
                 self._walk(who, self.here)
-                self._carry(row, part, LEFT, self.here, who)
+                self._carry(row, part, kind, self.here, who)
                 count -= part
 
 
@@ -259,11 +271,11 @@ def _moved(book, lines) -> Dict[str, Any]:
     return book
 
 
-def _settled(module, book, held, party, root) -> Optional[Dict[str, Any]]:
+def _settled(module, book, held, here, root) -> Optional[Dict[str, Any]]:
     """The book, brought up to the sheets; None when the engine takes none at all. EngineUnavailable goes through."""
     from core.managers.item_acquisition import taken_things
 
-    typed, here = _typed(module), _here(module, party)
+    typed = _typed(module)
     if not typed or not held:
         return book
     mine = {who: {thing: count for thing, count in things.items() if thing in typed} for who, things in held.items()}
@@ -338,7 +350,8 @@ def _stops():
 
 def keep(module, asked, *, root=".") -> None:
     """Bring every book up to what the sheets show, before the game looks for deeds that are done. ``asked``: a quest
-    of this adventure asks for a thing, so it needs a book."""
+    of this adventure asks for a thing, so it needs a book. For the game's own thread only: it takes no lock, and a late
+    write from a thread beside the game would bring back a book that a Load or Start over has removed."""
     from core.managers import checks_state
     from core.managers.item_acquisition import held_things
 
@@ -350,7 +363,7 @@ def keep(module, asked, *, root=".") -> None:
         held = held_things(party)
         if not held:
             return  # a sheet cannot be read now: what was known stays known
-        new = {name: _settled(name, books.get(name), held, party, root) for name in {*books, *([module] if asked else [])}}
+        new = {name: _settled(name, books.get(name), held, _here(name, party), root) for name in {*books, *([module] if asked else [])}}
         new = {name: book for name, book in new.items() if book is not None and book is not books.get(name)}
         if new and not _write(root, books, new):
             return
@@ -391,7 +404,7 @@ def where(module, *, root=".") -> Where:
         held, book = held_things(party), _books(root).get(module)
         try:
             if held:
-                book = _settled(module, book, held, party, root)
+                book = _settled(module, book, held, _here(module, party), root)
         except apply.EngineUnavailable as error:
             warning("THINGS: engine unavailable (%s); what was known stays known" % error, category="plot_updates")
         if book is not None:
