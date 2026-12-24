@@ -4265,11 +4265,22 @@ def test_a_first_arrival_is_too_hard_by_the_author_s_mark(shipped_ways):
 
     assert line("NC02", "NC05", 2) == line("NC02", "NC05", 1) == _HARD_HERE
     assert line("NC02", "NC05", 3) is None
-    assert line("TW01", "TW02", 1) == line("TW02", "TW05", 1) == _HARD_HERE
+    assert line("TW01", "TW02", 1) == line("TW04", "TW05", 1) == _HARD_HERE
+    assert line("TW02", "TW05", 1) is None  # marked alike, and told at the first of the two
+    assert line("TW05", "TW02", 1, ("NC05", "TW05")) is None  # nor on the way back out of the forest
+    assert line("NC02", "NC05", 1, ("NC02", "NC05"), ("NC05", "NC02")) is None  # been there
     assert line("NC01", "TW05", 1) is None  # out of the harder forest: the ground gets no harder
     assert line("NC01", "NC02", 1) is None  # the author marks other places, and not this one
     game.stand("NC05", ())
     assert quest_leads.too_hard_here(game.module) is None  # no move ended here
+    # The mercenaries' area is made for level 5; its author marked only the room deep inside.
+    game.load("Keep_of_Doom")
+    way_in = ("B06", "D01"), ("D01", "D02"), ("D02", "D03")
+    assert line("D03", "D04", 4, *way_in) == line("D03", "D04", 3, *way_in) == _HARD_HERE
+    assert line("D03", "D04", 5, *way_in) is None
+    keep = ("B07", "C01"), ("C01", "C04")
+    assert line("B07", "C01", 3) == _HARD_HERE and line("C04", "C05", 3, *keep) is None
+    assert line("E06", "E07", 3, *keep, ("C04", "E01"), ("E01", "E06")) == _HARD_HERE  # another area, marked alike
 
 
 def test_a_first_arrival_is_too_hard_by_the_area_when_no_place_is_marked(three_forges):
@@ -4294,6 +4305,13 @@ def test_a_first_arrival_is_too_hard_by_the_area_when_no_place_is_marked(three_f
         for name in ("module_plot_BU.json", "module_plot.json"):
             (game.folder / name).write_text(json.dumps(game.plot))
         assert [line(road[:n]) for n in (1, 2, 3)] == told
+    # Two smithies marked alike: once, at the first. The mine marked only deep inside: there, not at its mouth.
+    for places, told in ((("V02", "V03"), [_HARD_HERE, None, None, None]), (("M02",), [None, None, None, _HARD_HERE])):
+        game.plot["plotPoints"][0]["publicLead"] = dict(version=1, waypoints=[
+            dict(label="Warm this forge", destinationLocationId=key, recommendedLevel=3) for key in places])
+        for name in ("module_plot_BU.json", "module_plot.json"):
+            (game.folder / name).write_text(json.dumps(game.plot))
+        assert [line([*road, ("M01", "M02")][:n]) for n in (1, 2, 3, 4)] == told
 
 
 @pytest.mark.parametrize("notice", [None, _HARD_HERE])
