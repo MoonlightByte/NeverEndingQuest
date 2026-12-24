@@ -1410,6 +1410,37 @@ def test_a_file_that_cannot_be_read_is_no_room_that_is_gone(group_game, salt_cel
     assert cellar.held() == ["loc:Salt_Cellar/A01", "loc:Salt_Cellar/A02"]
 
 
+@pytest.mark.parametrize("group_game", ["My_Own_Module"], indirect=True)
+@pytest.mark.parametrize("attitude", ["friendly", "indifferent"])
+@pytest.mark.parametrize("missing", ["folder", "area file", "authored copies"])
+def test_a_price_lost_between_review_and_commit_is_never_booked_for_nothing(
+        group_game, salt_cellar, tmp_path, missing, attitude):
+    """The review found a price for them; at the commit the files of their room are gone for a moment. Recorded for
+    nothing then, a friend could never be paid again: it is refused, and paid once when the files are back."""
+    import json
+    import shutil
+
+    game, folder, away = group_game, tmp_path / "modules" / group_game.module, tmp_path / "away"
+    act = stand_down(game.oid, attitude)
+    origin = game.xp.freeze(game.party)
+    candidate = json.dumps({"narration": "Peace.", "actions": [act]})
+    gone = [folder] if missing == "folder" else sorted(
+        (folder / "areas").glob("RO001*.json" if missing == "area file" else "*_BU.json"))
+    before = (tmp_path / "live_state.json").read_bytes()
+    away.mkdir()
+    for path in gone:
+        shutil.move(str(path), str(away / path.name))
+    with pytest.raises(game.xp.SettlementChanged):
+        game.xp.commit(candidate, act, game.xp.Approval(candidate, origin), current=lambda: None)
+    assert gone and (tmp_path / "live_state.json").read_bytes() == before and game.each() == [0, 0]
+    assert not (tmp_path / "modules" / "event_xp.json").exists()
+    for path in gone:
+        shutil.move(str(away / path.name), str(path))
+    assert commit_all(game, [act]) is None
+    assert game.row()["attitude"] == attitude and game.each() == [25, 25]
+    assert not game.xp.is_settlement(act, game.xp.freeze(game.party))
+
+
 def camp(game):
     import json
 
