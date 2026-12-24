@@ -1169,14 +1169,20 @@ def _journal_file_owed(module, root=".") -> bool:
 ARRIVALS = "arrivals"
 
 
-def _declared(root, module, field):
-    """One list of the author's declaration, or nothing."""
+def _declared(root, module, field, unread=()):
+    """One list of the author's declaration; () where the author says nothing, or has no such
+    file. ``unread``: the answer where there is one that cannot be read, or not just now, for a
+    caller that must not take this for silence."""
     from utils.completed_scenes import authored_field
     try:
         named = authored_field(root, module, field)
-    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+    except FileNotFoundError:
         return ()
-    return named if isinstance(named, list) else ()
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return unread
+    if named is None:
+        return ()
+    return named if isinstance(named, list) else unread
 
 
 def _played_blocks(plot, module, root) -> List[Tuple[str, Dict[str, Any]]]:
@@ -1222,12 +1228,15 @@ def lets_pass(deed, module, known, root) -> bool:
     people whom the engine has as friendly: a party that got past them and went on is past the
     step. Never another person or the declared boss, nor somebody the engine has no record of;
     and never where the author has written which steps end by coming there (`arrivals`), for then
-    the others do not. ``known``: as in on_record."""
+    the others do not. A declaration that cannot be read may say either, so nobody is passed
+    until it can. ``known``: as in on_record."""
     rows = (deed or {}).get("resolved") or []
-    if not rows or _declared(root, module, ARRIVALS):
+    arrivals = _declared(root, module, ARRIVALS, unread=None)
+    great = _declared(root, module, "bossEncounters", unread=None)
+    if not rows or arrivals or arrivals is None or great is None:
         return False
     bosses = {"occ:%s/%s/%s" % (module, row.get("locationId"), row.get("occupant"))
-              for row in _declared(root, module, "bossEncounters") if isinstance(row, dict)}
+              for row in great if isinstance(row, dict)}
     named = [on_record(row, module, known) for row in rows]
     return all(who is not None and (who.get("count") == 0 or who["id"] not in bosses and (
         who.get("kind") == "creatures" or who.get("attitude") == "friendly")) for who in named)

@@ -3226,6 +3226,8 @@ def test_made_lead_returns_to_a_typed_enemy_that_still_stands(smith_game):
     for fields in (dict(arrivals=["M1"]), dict(bossEncounters=[dict(locationId="H01", occupant="frost_spirit")])):
         declared.write_text(json.dumps(fields))
         assert game.ask() == [SPRING + " Head to Frozen Spring."]
+    declared.write_text("{")  # it may say so; it cannot be read just now
+    assert game.ask() == [SPRING + " Head to Frozen Spring."]
     declared.unlink()
     del game.steps["M3"]
     game.steps["M2"]["completion"]["resolved"].append(dict(locationId="H02", occupant="ice_rat"))

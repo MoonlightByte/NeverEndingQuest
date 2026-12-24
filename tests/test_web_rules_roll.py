@@ -5467,6 +5467,57 @@ def test_nobody_gets_past_whom_the_story_needs(salt_road, who):
         assert game.look() == [] and game.step(1)["status"] == "in progress"
 
 
+@pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
+@pytest.mark.parametrize("says", ["nothing", "arrivals", "the boss", "no file"])
+@pytest.mark.parametrize("fault", ["in use", "half written", "a linked folder"])
+def test_what_the_author_says_and_nobody_can_read_lets_nobody_pass(salt_road, monkeypatch, fault, says):
+    """A file that another program holds for one turn is not an author who says nothing."""
+    import builtins
+    import json
+
+    game, foe = salt_road, ("RO06", "bandit")
+    modules = game.root / "modules"
+    path, elsewhere = modules / game.module / "module_declaration.json", game.root / "elsewhere"
+    game.begin((None, foe), (["RO02"], None), (["RO03"], None), boss=says == "the boss")
+    if says == "arrivals":
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), arrivals=["PP003"])))
+    game.go("RO02"), game.go("RO06"), game.tell(1), game.go("RO02")
+    if says == "no file":  # an adventure of long ago
+        path.unlink()
+    whole, opened, refused = path.read_bytes() if path.exists() else None, builtins.open, []
+
+    def held(file, *args, **kwargs):
+        if str(file).endswith("module_declaration.json"):
+            refused.append(file)
+            raise PermissionError(13, "in use", str(file))
+        return opened(file, *args, **kwargs)
+
+    if whole is not None or fault == "a linked folder":
+        if fault == "in use":
+            monkeypatch.setattr(builtins, "open", held)
+        elif fault == "half written":
+            path.write_bytes(whole[:40])
+        else:
+            modules.rename(elsewhere)
+            try:
+                modules.symlink_to(elsewhere, target_is_directory=True)
+            except OSError:
+                elsewhere.rename(modules)
+                pytest.skip("symlinks unavailable")
+        assert game.look() == [] and game.step(1)["status"] == "in progress"
+        assert bool(refused) == (fault == "in use")
+        monkeypatch.setattr(builtins, "open", opened)
+        if fault == "half written":
+            path.write_bytes(whole)
+        elif fault == "a linked folder":
+            modules.unlink()
+            elsewhere.rename(modules)
+    # Now it can be read, and the story goes on where the author has nothing against it.
+    over = says in ("nothing", "no file")
+    assert game.look() == (["PP001"] if over else [])
+    assert game.step(1)["status"] == ("completed" if over else "in progress")
+
+
 @pytest.mark.parametrize("group_game", ["The_Lantern_Fair"], indirect=True)
 def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
     """The warden has one record, at home, by the full name. A step that names them short, in another of their places,
